@@ -32,7 +32,10 @@ fn convert(doc: &Document, format: Format) -> Document {
     import(format, &bytes).unwrap().document
 }
 
-fn outline(doc: &Document) -> Vec<(String, String, Option<(ListKind, u8)>)> {
+/// Style, text and list membership of a paragraph.
+type OutlineEntry = (String, String, Option<(ListKind, u8)>);
+
+fn outline(doc: &Document) -> Vec<OutlineEntry> {
     doc.paragraphs()
         .map(|(_, p)| {
             let list = p
