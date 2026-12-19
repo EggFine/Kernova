@@ -1,0 +1,45 @@
+//! Kernova's document model.
+//!
+//! A [`Document`] is a list of [`Block`]s, each with a stable [`BlockId`].
+//! Paragraphs hold [`Run`]s of text with character formatting, a paragraph
+//! style and direct paragraph formatting, at the level of detail DOCX needs.
+//! Markdown maps onto a subset of it.
+//!
+//! Every change goes through [`Document::edit`], which records a
+//! [`Transaction`]. The editor, the AI assistant and MCP clients all use this
+//! one path, so each of their changes can be undone with [`History`] and
+//! carries the [`Origin`] that made it.
+//!
+//! Text offsets are byte offsets into a paragraph's text and must fall on
+//! UTF-8 character boundaries. In run text, `'\n'` is a line break, `'\t'` a
+//! tab and `'\u{c}'` (form feed) a page break.
+
+mod document;
+mod error;
+mod history;
+mod id;
+mod list;
+mod page;
+mod paragraph;
+mod style;
+mod transaction;
+
+pub use document::{Block, BlockContent, Document, DocumentBuilder, Metadata, Position, Range};
+pub use error::EditError;
+pub use history::History;
+pub use id::{BlockId, ListId, StyleId};
+pub use list::{ListDef, ListKind, ListRef, MAX_LIST_LEVEL};
+pub use page::{Margins, PageSetup};
+pub use paragraph::{Paragraph, Run};
+pub use style::{
+    Alignment, Color, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style,
+    StyleKind, Styles, VerticalAlign,
+};
+pub use transaction::{Origin, Step, Transaction, Tx};
+
+/// The line-break character in run text.
+pub const LINE_BREAK: char = '\n';
+/// The tab character in run text.
+pub const TAB: char = '\t';
+/// The page-break character in run text.
+pub const PAGE_BREAK: char = '\u{c}';
