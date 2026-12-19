@@ -1,0 +1,12 @@
+[package]
+name = "kernova-docx"
+description = "DOCX (Office Open XML) import and export for Kernova documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kernova-document.workspace = true
+quick-xml.workspace = true
+thiserror.workspace = true
+zip.workspace = true

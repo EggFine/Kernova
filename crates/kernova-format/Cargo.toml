@@ -1,0 +1,15 @@
+[package]
+name = "kernova-format"
+description = "Reading and writing Kernova documents: the native format, Markdown and DOCX"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kernova-document.workspace = true
+kernova-docx.workspace = true
+kernova-markdown.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true

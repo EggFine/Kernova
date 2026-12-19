@@ -1,0 +1,289 @@
+//! The Open Packaging Conventions layer: parts in a ZIP archive and the
+//! relationships between them.
+
+use crate::DocxError;
+use crate::xml::{self, Element};
+use std::io::{Cursor, Read, Write};
+use zip::ZipArchive;
+use zip::write::{SimpleFileOptions, ZipWriter};
+
+/// Parts larger than this when unpacked are refused, so a small malicious
+/// file cannot exhaust memory.
+const MAX_PART_SIZE: u64 = 128 * 1024 * 1024;
+
+/// Relationship type suffixes. Transitional and Strict OOXML use different
+/// URI prefixes but the same final segment.
+pub(crate) mod rel_type {
+    pub const OFFICE_DOCUMENT: &str = "/officeDocument";
+    pub const STYLES: &str = "/styles";
+    pub const NUMBERING: &str = "/numbering";
+    pub const CORE_PROPERTIES: &str = "/core-properties";
+}
+
+/// A relationship from one part to another part or to an external resource.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Relationship {
+    pub id: String,
+    pub kind: String,
+    /// For internal targets, the part name without a leading `/`; for
+    /// external ones, the target as written.
+    pub target: String,
+    pub external: bool,
+}
+
+/// The relationships of one part.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Relationships {
+    pub list: Vec<Relationship>,
+}
+
+impl Relationships {
+    pub fn by_id(&self, id: &str) -> Option<&Relationship> {
+        self.list.iter().find(|rel| rel.id == id)
+    }
+
+    /// The first internal relationship whose type ends with `suffix`.
+    pub fn part_of_type(&self, suffix: &str) -> Option<&str> {
+        self.list
+            .iter()
+            .find(|rel| !rel.external && rel.kind.ends_with(suffix))
+            .map(|rel| rel.target.as_str())
+    }
+}
+
+/// A package opened for reading.
+pub(crate) struct Package<'a> {
+    archive: ZipArchive<Cursor<&'a [u8]>>,
+    names: Vec<String>,
+}
+
+impl<'a> Package<'a> {
+    pub fn open(bytes: &'a [u8]) -> Result<Self, DocxError> {
+        if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+            return Err(DocxError::Invalid(
+                "this is a Word 97-2003 (.doc) or password-protected file, which cannot be \
+                 opened as DOCX"
+                    .into(),
+            ));
+        }
+        let archive = ZipArchive::new(Cursor::new(bytes))?;
+        let names = archive
+            .file_names()
+            .filter_map(Result::ok)
+            .map(|name| name.into_owned())
+            .collect();
+        Ok(Package { archive, names })
+    }
+
+    /// The archive entry holding a part. Part names are compared without
+    /// regard to case, as the packaging conventions require.
+    fn entry_name(&self, part: &str) -> Option<String> {
+        let part = part.trim_start_matches('/');
+        let decoded = percent_decode(part);
+        [part, decoded.as_str()].into_iter().find_map(|wanted| {
+            self.names
+                .iter()
+                .find(|name| *name == wanted)
+                .or_else(|| {
+                    self.names
+                        .iter()
+                        .find(|name| name.eq_ignore_ascii_case(wanted))
+                })
+                .cloned()
+        })
+    }
+
+    pub fn has_part(&self, part: &str) -> bool {
+        self.entry_name(part).is_some()
+    }
+
+    /// The bytes of a part, or `None` if the package has no such part.
+    pub fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, DocxError> {
+        let Some(name) = self.entry_name(part) else {
+            return Ok(None);
+        };
+        let file = self.archive.by_name(&name)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_PART_SIZE + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_PART_SIZE {
+            return Err(DocxError::TooLarge(name));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// A part parsed as XML, or `None` if the package has no such part.
+    pub fn read_xml(&mut self, part: &str) -> Result<Option<Element>, DocxError> {
+        let Some(bytes) = self.read(part)? else {
+            return Ok(None);
+        };
+        xml::parse(&bytes)
+            .map(Some)
+            .map_err(|message| DocxError::Xml {
+                part: part.trim_start_matches('/').to_owned(),
+                message,
+            })
+    }
+
+    /// The relationships of a part; `""` names the package itself.
+    pub fn relationships(&mut self, source: &str) -> Result<Relationships, DocxError> {
+        let (dir, file) = split_part(source);
+        let rels_part = if source.is_empty() {
+            "_rels/.rels".to_owned()
+        } else {
+            join(dir, &format!("_rels/{file}.rels"))
+        };
+        let Some(root) = self.read_xml(&rels_part)? else {
+            return Ok(Relationships::default());
+        };
+        let list = root
+            .children_named("rel:Relationship")
+            .chain(root.children_named("Relationship"))
+            .filter_map(|rel| {
+                let id = rel.attr("Id")?.to_owned();
+                let kind = rel.attr("Type").unwrap_or_default().to_owned();
+                let target = rel.attr("Target")?.trim();
+                let external = rel
+                    .attr("TargetMode")
+                    .is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
+                let target = if external {
+                    target.to_owned()
+                } else {
+                    resolve(dir, target)
+                };
+                Some(Relationship {
+                    id,
+                    kind,
+                    target,
+                    external,
+                })
+            })
+            .collect();
+        Ok(Relationships { list })
+    }
+}
+
+/// Splits a part name into its folder and file name.
+fn split_part(part: &str) -> (&str, &str) {
+    let part = part.trim_start_matches('/');
+    match part.rsplit_once('/') {
+        Some((dir, file)) => (dir, file),
+        None => ("", part),
+    }
+}
+
+fn join(dir: &str, path: &str) -> String {
+    if dir.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{dir}/{path}")
+    }
+}
+
+/// Resolves a relationship target against the folder of its source part.
+fn resolve(dir: &str, target: &str) -> String {
+    let target = target.split(['#', '?']).next().unwrap_or_default();
+    let combined = match target.strip_prefix('/') {
+        Some(absolute) => absolute.to_owned(),
+        None => join(dir, target),
+    };
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in combined.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    segments.join("/")
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Writes parts into a ZIP archive.
+pub(crate) struct PackageWriter {
+    zip: ZipWriter<Cursor<Vec<u8>>>,
+}
+
+impl PackageWriter {
+    pub fn new() -> Self {
+        PackageWriter {
+            zip: ZipWriter::new(Cursor::new(Vec::new())),
+        }
+    }
+
+    pub fn add(&mut self, name: &str, content: &str) -> Result<(), DocxError> {
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        self.zip.start_file(name, options)?;
+        self.zip.write_all(content.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>, DocxError> {
+        Ok(self.zip.finish()?.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_relative_and_absolute_targets() {
+        assert_eq!(resolve("word", "styles.xml"), "word/styles.xml");
+        assert_eq!(resolve("word", "/word/styles.xml"), "word/styles.xml");
+        assert_eq!(
+            resolve("word", "../customXml/item1.xml"),
+            "customXml/item1.xml"
+        );
+        assert_eq!(resolve("", "word/document.xml"), "word/document.xml");
+        assert_eq!(resolve("a/b", "./c.xml"), "a/b/c.xml");
+        assert_eq!(resolve("", "../../x.xml"), "x.xml");
+    }
+
+    #[test]
+    fn decodes_percent_escapes() {
+        assert_eq!(percent_decode("a%20b%e4%b8%ad"), "a b中");
+        assert_eq!(percent_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn writes_and_reads_parts() {
+        let mut writer = PackageWriter::new();
+        writer.add("Word/Document.xml", "<a>1</a>").unwrap();
+        let bytes = writer.finish().unwrap();
+        let mut package = Package::open(&bytes).unwrap();
+        assert!(package.has_part("/word/document.xml"));
+        let root = package.read_xml("word/document.xml").unwrap().unwrap();
+        assert_eq!(root.text(), "1");
+        assert!(package.read("missing.xml").unwrap().is_none());
+    }
+
+    #[test]
+    fn refuses_legacy_doc_files() {
+        let ole = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0];
+        assert!(matches!(Package::open(&ole), Err(DocxError::Invalid(_))));
+    }
+}
