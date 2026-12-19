@@ -1,0 +1,250 @@
+//! Editing through the keyboard, the input method and the clipboard, in a
+//! test window.
+
+use gpui_kit::{Entity, EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
+use kernova_document::{Document, ListDef, ListRef, Paragraph, StyleId};
+use kernova_editor::Editor;
+
+fn open(cx: &mut TestAppContext, doc: Document) -> (Entity<Editor>, &mut VisualTestContext) {
+    cx.update(kernova_editor::init);
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(doc, cx));
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    cx.run_until_parked();
+    (editor, cx)
+}
+
+fn text(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    editor.read_with(cx, |editor, _| editor.document().plain_text())
+}
+
+fn type_text(editor: &Entity<Editor>, cx: &mut VisualTestContext, text: &str) {
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.insert(text, window, cx)));
+}
+
+fn compose(editor: &Entity<Editor>, cx: &mut VisualTestContext, text: &str) {
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, text, None, window, cx)
+        })
+    });
+}
+
+fn commit(editor: &Entity<Editor>, cx: &mut VisualTestContext, text: &str) {
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, text, window, cx)
+        })
+    });
+}
+
+fn marked(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Option<std::ops::Range<usize>> {
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.marked_text_range(window, cx)))
+}
+
+fn doc_of(paragraphs: Vec<Paragraph>, lists: &[ListDef]) -> Document {
+    let mut builder = Document::builder();
+    for list in lists {
+        builder.add_list(list.clone());
+    }
+    for paragraph in paragraphs {
+        builder.push(paragraph);
+    }
+    builder.build()
+}
+
+#[gpui_kit::test]
+fn a_burst_of_typing_is_undone_at_once(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "你好");
+    type_text(&editor, cx, "世界");
+    assert_eq!(text(&editor, cx), "你好世界");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "");
+    cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(text(&editor, cx), "你好世界");
+}
+
+#[gpui_kit::test]
+fn pinyin_composition_stays_out_of_the_history(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "前");
+    for pinyin in ["n", "ni", "ni h", "ni hao"] {
+        compose(&editor, cx, pinyin);
+        assert_eq!(text(&editor, cx), format!("前{pinyin}"));
+    }
+    assert_eq!(marked(&editor, cx), Some(1..7));
+    commit(&editor, cx, "你好");
+    assert_eq!(text(&editor, cx), "前你好");
+    assert_eq!(marked(&editor, cx), None);
+
+    // The committed text joins the typing before it; no pinyin is left
+    // behind in the history.
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "");
+    cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(text(&editor, cx), "前你好");
+}
+
+#[gpui_kit::test]
+fn unmarking_keeps_the_composed_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, Document::new());
+    compose(&editor, cx, "abc");
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.unmark_text(window, cx)));
+    assert_eq!(text(&editor, cx), "abc");
+    assert_eq!(marked(&editor, cx), None);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "");
+}
+
+#[gpui_kit::test]
+fn composing_over_a_selection_replaces_it(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("旧文字")], &[]));
+    cx.simulate_keystrokes("ctrl-a");
+    compose(&editor, cx, "x");
+    assert_eq!(text(&editor, cx), "x");
+    commit(&editor, cx, "新");
+    assert_eq!(text(&editor, cx), "新");
+    cx.simulate_keystrokes("ctrl-z");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "旧文字");
+}
+
+#[gpui_kit::test]
+fn enter_splits_and_ends_lists(cx: &mut TestAppContext) {
+    let list = ListRef {
+        list: kernova_document::ListId(1),
+        level: 0,
+    };
+    let doc = doc_of(
+        vec![Paragraph::with_text("第一项").with_list(list)],
+        &[ListDef::bullet()],
+    );
+    let (editor, cx) = open(cx, doc);
+    cx.simulate_keystrokes("ctrl-end enter");
+    type_text(&editor, cx, "第二项");
+    cx.simulate_keystrokes("enter enter");
+    let lists: Vec<bool> = editor.read_with(cx, |editor, _| {
+        editor
+            .document()
+            .paragraphs()
+            .map(|(_, p)| p.list.is_some())
+            .collect()
+    });
+    // The second Enter, in an empty item, ends the list.
+    assert_eq!(lists, [true, true, false]);
+    assert_eq!(text(&editor, cx), "第一项\n第二项\n");
+}
+
+#[gpui_kit::test]
+fn backspace_and_tab_in_list_items(cx: &mut TestAppContext) {
+    let list = ListRef {
+        list: kernova_document::ListId(1),
+        level: 0,
+    };
+    let doc = doc_of(
+        vec![
+            Paragraph::with_text("一").with_list(list),
+            Paragraph::with_text("二").with_list(list),
+        ],
+        &[ListDef::ordered(1)],
+    );
+    let (editor, cx) = open(cx, doc);
+    // To the start of the second item.
+    cx.simulate_keystrokes("right right");
+    cx.simulate_keystrokes("tab");
+    let level = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .document()
+                .paragraphs()
+                .map(|(_, p)| p.list.map(|l| l.level))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(level(&editor, cx), [Some(0), Some(1)]);
+    cx.simulate_keystrokes("shift-tab backspace");
+    assert_eq!(level(&editor, cx), [Some(0), None]);
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(text(&editor, cx), "一二");
+}
+
+#[gpui_kit::test]
+fn bold_applies_to_the_selection_and_to_what_is_typed_next(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "ab");
+    cx.simulate_keystrokes("ctrl-a ctrl-b");
+    let bold_runs = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            let (_, p) = editor.document().paragraphs().next().unwrap();
+            p.runs
+                .iter()
+                .map(|run| (run.text.clone(), run.props.bold == Some(true)))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(bold_runs(&editor, cx), [("ab".to_owned(), true)]);
+    // Turn bold off at the end and keep typing.
+    cx.simulate_keystrokes("ctrl-end ctrl-b");
+    assert!(!editor.read_with(cx, |editor, _| editor.formatting().bold));
+    type_text(&editor, cx, "c");
+    assert_eq!(
+        bold_runs(&editor, cx),
+        [("ab".to_owned(), true), ("c".to_owned(), false)]
+    );
+}
+
+#[gpui_kit::test]
+fn copy_and_paste_keep_paragraph_styles(cx: &mut TestAppContext) {
+    let doc = doc_of(
+        vec![
+            Paragraph::with_text("标题").with_style(StyleId::heading(1)),
+            Paragraph::with_text("正文"),
+        ],
+        &[],
+    );
+    let (editor, cx) = open(cx, doc);
+    cx.simulate_keystrokes("ctrl-a ctrl-c ctrl-end enter ctrl-v");
+    let styles: Vec<(String, String)> = editor.read_with(cx, |editor, _| {
+        editor
+            .document()
+            .paragraphs()
+            .map(|(_, p)| (p.style.as_str().to_owned(), p.text()))
+            .collect()
+    });
+    assert_eq!(
+        styles,
+        [
+            ("Heading1".to_owned(), "标题".to_owned()),
+            ("Normal".to_owned(), "正文".to_owned()),
+            ("Normal".to_owned(), "标题".to_owned()),
+            ("Normal".to_owned(), "正文".to_owned()),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn deleting_across_paragraphs_joins_them(cx: &mut TestAppContext) {
+    let doc = doc_of(
+        vec![
+            Paragraph::with_text("甲"),
+            Paragraph::with_text("乙"),
+            Paragraph::with_text("丙"),
+        ],
+        &[],
+    );
+    let (editor, cx) = open(cx, doc);
+    cx.simulate_keystrokes("right shift-right shift-right shift-right backspace");
+    assert_eq!(text(&editor, cx), "甲丙");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "甲\n乙\n丙");
+    assert!(editor.read_with(cx, |editor, _| editor.is_modified()));
+}
+
+#[gpui_kit::test]
+fn plain_text_with_line_breaks_becomes_paragraphs(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "一\r\n二\n三");
+    let count = editor.read_with(cx, |editor, _| editor.document().blocks().len());
+    assert_eq!(count, 3);
+    assert_eq!(text(&editor, cx), "一\n二\n三");
+}

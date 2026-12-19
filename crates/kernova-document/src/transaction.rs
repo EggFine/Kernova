@@ -90,6 +90,11 @@ impl Step {
 pub struct Transaction {
     pub origin: Origin,
     pub steps: Vec<Step>,
+    /// The selection before the edit, so undoing it can restore the
+    /// selection. Editors fill this in; [`Document::edit`] leaves it `None`.
+    pub selection_before: Option<Range>,
+    /// The selection after the edit, restored by redo.
+    pub selection_after: Option<Range>,
 }
 
 impl Transaction {
@@ -102,6 +107,8 @@ impl Transaction {
         Transaction {
             origin: self.origin,
             steps: self.steps.iter().rev().map(Step::inverted).collect(),
+            selection_before: self.selection_after,
+            selection_after: self.selection_before,
         }
     }
 
@@ -143,6 +150,8 @@ impl Document {
                 Transaction {
                     origin,
                     steps: tx.steps,
+                    selection_before: None,
+                    selection_after: None,
                 },
             )),
             Err(error) => {

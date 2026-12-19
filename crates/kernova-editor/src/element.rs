@@ -1,0 +1,311 @@
+//! The element that paints the editor's pages and routes mouse and text
+//! input to it.
+
+use crate::editor::{Editor, Frame, PAGE_GAP, SCROLLBAR_WIDTH, thumb};
+use gpui_kit::{
+    App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
+    Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, Style, TextAlign, Window,
+    fill, point, px, relative, rgb, rgba, size,
+};
+
+/// Paints an [`Editor`]'s document as pages.
+pub struct DocumentElement {
+    editor: Entity<Editor>,
+}
+
+impl DocumentElement {
+    pub fn new(editor: Entity<Editor>) -> Self {
+        DocumentElement { editor }
+    }
+}
+
+pub struct PrepaintState {
+    frame: Frame,
+    hitbox: Hitbox,
+}
+
+fn desk_color() -> Hsla {
+    rgb(0xE6E6E6).into()
+}
+
+fn page_color() -> Hsla {
+    rgb(0xFFFFFF).into()
+}
+
+fn shadow_color() -> Hsla {
+    rgba(0x0000001F).into()
+}
+
+fn selection_color() -> Hsla {
+    rgba(0x3B82F655).into()
+}
+
+fn caret_color() -> Hsla {
+    rgb(0x111111).into()
+}
+
+fn scrollbar_color() -> Hsla {
+    rgba(0x00000040).into()
+}
+
+impl Element for DocumentElement {
+    type RequestLayoutState = ();
+    type PrepaintState = PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let frame = self
+            .editor
+            .update(cx, |editor, cx| editor.prepare_frame(bounds, window, cx));
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        PrepaintState { frame, hitbox }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        state: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus_handle = self.editor.read(cx).focus_handle(cx);
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.editor.clone()),
+            cx,
+        );
+        window.set_cursor_style(CursorStyle::IBeam, &state.hitbox);
+        let focused = focus_handle.is_focused(window);
+
+        window.paint_quad(fill(bounds, desk_color()));
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            paint_pages(&state.frame, bounds, focused, window, cx);
+            paint_scrollbars(&state.frame, bounds, window);
+        });
+
+        let editor = self.editor.clone();
+        let hitbox = state.hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                editor.update(cx, |editor, cx| editor.mouse_down(event, window, cx));
+            }
+        });
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                editor.update(cx, |editor, cx| editor.mouse_move(event, window, cx));
+            }
+        });
+        let editor = self.editor.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                editor.update(cx, |editor, cx| editor.mouse_up(event, window, cx));
+            }
+        });
+        let editor = self.editor.clone();
+        let hitbox = state.hitbox.clone();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                editor.update(cx, |editor, cx| editor.scroll_wheel(event, window, cx));
+            }
+        });
+    }
+}
+
+fn paint_pages(
+    frame: &Frame,
+    bounds: Bounds<Pixels>,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let layout = &frame.layout;
+    let geometry = layout.geometry;
+    let stride = geometry.height + PAGE_GAP;
+    let origin = bounds.origin - frame.scroll;
+    let first_page = ((frame.scroll.y - PAGE_GAP) / stride).floor().max(0.0) as usize;
+
+    let (selection_start, selection_end) =
+        ordered(frame, frame.selection.anchor, frame.selection.head);
+    let selection_rects = if frame.selection.is_collapsed() {
+        Vec::new()
+    } else {
+        layout.range_rects(selection_start, selection_end)
+    };
+    let composition_rects = frame
+        .composition
+        .map(|(start, end)| layout.range_rects(start, end))
+        .unwrap_or_default();
+    let caret = (focused && frame.selection.is_collapsed())
+        .then(|| layout.caret(frame.selection.head, frame.selection.upstream))
+        .flatten();
+
+    for page in first_page..layout.page_count {
+        let page_origin = origin + point(frame.page_left, PAGE_GAP + stride * page as f32);
+        if page_origin.y > bounds.bottom() {
+            break;
+        }
+        let page_bounds = Bounds::new(page_origin, size(geometry.width, geometry.height));
+        window.paint_quad(fill(
+            Bounds::new(page_origin + point(px(1.), px(2.)), page_bounds.size),
+            shadow_color(),
+        ));
+        window.paint_quad(fill(page_bounds, page_color()));
+
+        for (rect_page, rect) in &selection_rects {
+            if *rect_page == page {
+                window.paint_quad(fill(
+                    Bounds::new(page_origin + rect.origin, rect.size),
+                    selection_color(),
+                ));
+            }
+        }
+
+        for index in layout.lines_on_page(page) {
+            let (placed, line) = layout.line(index);
+            let paragraph = &layout.paragraphs[placed.paragraph].1;
+            let line_top = page_origin.y + geometry.margin_top + placed.y;
+            let line_left = page_origin.x + geometry.margin_left + line.left;
+            let baseline = line_top + line.baseline;
+            for fragment in &line.fragments {
+                let height = fragment.ascent() + fragment.descent();
+                let top = baseline - fragment.baseline_shift - fragment.ascent();
+                let at = point(line_left + fragment.x, top);
+                let _ =
+                    fragment
+                        .shaped
+                        .paint_background(at, height, TextAlign::Left, None, window, cx);
+            }
+            for fragment in &line.fragments {
+                let height = fragment.ascent() + fragment.descent();
+                let top = baseline - fragment.baseline_shift - fragment.ascent();
+                let at = point(line_left + fragment.x, top);
+                let _ = fragment
+                    .shaped
+                    .paint(at, height, TextAlign::Left, None, window, cx);
+            }
+            if placed.line == 0 {
+                if let Some(marker) = &paragraph.marker {
+                    let height = marker.ascent() + marker.descent();
+                    let at = point(
+                        page_origin.x + geometry.margin_left + marker.x,
+                        baseline - marker.ascent(),
+                    );
+                    let _ = marker
+                        .shaped
+                        .paint(at, height, TextAlign::Left, None, window, cx);
+                }
+                if paragraph.rule {
+                    let y = line_top + line.height / 2.;
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(page_origin.x + geometry.margin_left, y),
+                            size(geometry.content_width, px(1.)),
+                        ),
+                        rgb(0x999999),
+                    ));
+                }
+            }
+        }
+
+        for (rect_page, rect) in &composition_rects {
+            if *rect_page == page {
+                let underline = Bounds::new(
+                    page_origin + point(rect.origin.x, rect.origin.y + rect.size.height - px(2.)),
+                    size(rect.size.width, px(1.5)),
+                );
+                window.paint_quad(fill(underline, caret_color()));
+            }
+        }
+
+        if let Some(caret) = caret.filter(|caret| caret.page == page) {
+            let at = page_origin + point(caret.x, caret.top);
+            window.paint_quad(fill(
+                Bounds::new(
+                    at,
+                    size(px(1.5).max(px(1.) * frame_zoom(frame)), caret.height),
+                ),
+                caret_color(),
+            ));
+        }
+    }
+}
+
+/// How much the page is magnified, judged from its width against A4 at 96
+/// dpi; used only to thicken the caret when zoomed in.
+fn frame_zoom(frame: &Frame) -> f32 {
+    (f32::from(frame.layout.geometry.width) / 794.0).clamp(0.5, 3.0)
+}
+
+fn ordered(
+    frame: &Frame,
+    a: kernova_document::Position,
+    b: kernova_document::Position,
+) -> (kernova_document::Position, kernova_document::Position) {
+    let layout = &frame.layout;
+    let key = |pos: kernova_document::Position| {
+        (
+            layout.paragraph_index(pos.block).unwrap_or(usize::MAX),
+            pos.offset,
+        )
+    };
+    if key(a) <= key(b) { (a, b) } else { (b, a) }
+}
+
+fn paint_scrollbars(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window) {
+    let content = frame.content_size;
+    if content.height > bounds.size.height {
+        let (start, length) = thumb(bounds.size.height, content.height, frame.scroll.y);
+        let thumb_bounds = Bounds::new(
+            point(
+                bounds.right() - SCROLLBAR_WIDTH + px(2.),
+                bounds.top() + start,
+            ),
+            size(SCROLLBAR_WIDTH - px(4.), length),
+        );
+        window.paint_quad(fill(thumb_bounds, scrollbar_color()).corner_radii(px(3.)));
+    }
+    if content.width > bounds.size.width {
+        let (start, length) = thumb(bounds.size.width, content.width, frame.scroll.x);
+        let thumb_bounds = Bounds::new(
+            point(
+                bounds.left() + start,
+                bounds.bottom() - SCROLLBAR_WIDTH + px(2.),
+            ),
+            size(length, SCROLLBAR_WIDTH - px(4.)),
+        );
+        window.paint_quad(fill(thumb_bounds, scrollbar_color()).corner_radii(px(3.)));
+    }
+}

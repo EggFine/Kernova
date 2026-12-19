@@ -5,7 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-gpui-kit = "1.0.0"
+anyhow = "1"
+gpui-kit.workspace = true
+kernova-document.workspace = true
+kernova-editor.workspace = true
+kernova-format.workspace = true
 
 [workspace]
 members = ["crates/*"]
@@ -17,8 +21,11 @@ edition = "2024"
 rust-version = "1.100"
 
 [workspace.dependencies]
+gpui-kit = "1.0.0"
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
+kernova-editor = { path = "crates/kernova-editor" }
+kernova-format = { path = "crates/kernova-format" }
 kernova-markdown = { path = "crates/kernova-markdown" }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.42"

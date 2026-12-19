@@ -1,0 +1,17 @@
+[package]
+name = "kernova-editor"
+description = "Kernova's paginated document editor view, built on GPUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+kernova-document.workspace = true
+log = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation = "1"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
