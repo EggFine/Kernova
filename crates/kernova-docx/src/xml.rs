@@ -1,0 +1,444 @@
+//! A small XML tree for reading package parts, and a writer for producing
+//! them.
+//!
+//! Element and attribute names in the tree are canonical: the namespaces
+//! DOCX uses are given fixed prefixes (`w:` for WordprocessingML in both its
+//! Transitional and Strict flavours, `r:` for relationships, and so on),
+//! whatever prefixes the file declared. Names in other namespaces become
+//! `{uri}local`, so they never match a name the importer looks for.
+
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::reader::Reader;
+use std::borrow::Cow;
+
+/// Elements nested deeper than this are rejected, which keeps recursive
+/// walks over the tree (and dropping it) well within the stack.
+const MAX_DEPTH: usize = 256;
+
+const NAMESPACES: &[(&str, &str)] = &[
+    (
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "w",
+    ),
+    ("http://purl.oclc.org/ooxml/wordprocessingml/main", "w"),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "r",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/relationships",
+        "r",
+    ),
+    (
+        "http://schemas.openxmlformats.org/package/2006/relationships",
+        "rel",
+    ),
+    (
+        "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
+        "cp",
+    ),
+    ("http://purl.org/dc/elements/1.1/", "dc"),
+    ("http://purl.org/dc/terms/", "dcterms"),
+    (
+        "http://schemas.openxmlformats.org/markup-compatibility/2006",
+        "mc",
+    ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/math",
+        "m",
+    ),
+    ("http://purl.oclc.org/ooxml/officeDocument/math", "m"),
+    ("http://www.w3.org/XML/1998/namespace", "xml"),
+];
+
+/// An element with canonical names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Element {
+    pub name: String,
+    pub attrs: Vec<(String, String)>,
+    pub children: Vec<Node>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Node {
+    Element(Element),
+    Text(String),
+}
+
+impl Element {
+    pub fn is(&self, name: &str) -> bool {
+        self.name == name
+    }
+
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Child elements, skipping text.
+    pub fn elements(&self) -> impl Iterator<Item = &Element> {
+        self.children.iter().filter_map(|node| match node {
+            Node::Element(element) => Some(element),
+            Node::Text(_) => None,
+        })
+    }
+
+    pub fn child(&self, name: &str) -> Option<&Element> {
+        self.elements().find(|element| element.is(name))
+    }
+
+    pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> {
+        self.elements().filter(move |element| element.is(name))
+    }
+
+    /// The text directly inside the element.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for node in &self.children {
+            if let Node::Text(part) = node {
+                text.push_str(part);
+            }
+        }
+        text
+    }
+
+    fn push_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(Node::Text(last)) = self.children.last_mut() {
+            last.push_str(text);
+        } else {
+            self.children.push(Node::Text(text.to_owned()));
+        }
+    }
+}
+
+/// Decodes the bytes of a part: UTF-8 with or without a byte order mark, or
+/// UTF-16 with one. Invalid UTF-8 is replaced rather than rejected.
+fn decode(bytes: &[u8]) -> Cow<'_, str> {
+    if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
+        return String::from_utf8_lossy(rest);
+    }
+    let utf16 = |rest: &[u8], from: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| from(*pair))
+            .collect();
+        Cow::Owned(String::from_utf16_lossy(&units))
+    };
+    if let Some(rest) = bytes.strip_prefix(b"\xFF\xFE") {
+        return utf16(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xFE\xFF") {
+        return utf16(rest, u16::from_be_bytes);
+    }
+    String::from_utf8_lossy(bytes)
+}
+
+/// Namespace declarations in scope, innermost last. The empty prefix is the
+/// default namespace.
+#[derive(Default)]
+struct Scopes {
+    bindings: Vec<(String, String)>,
+}
+
+impl Scopes {
+    fn uri(&self, prefix: &str) -> Option<&str> {
+        self.bindings
+            .iter()
+            .rev()
+            .find(|(bound, _)| bound == prefix)
+            .map(|(_, uri)| uri.as_str())
+    }
+
+    /// The canonical form of a qualified name. Attributes without a prefix
+    /// have no namespace; elements without one take the default namespace.
+    fn canonical(&self, qname: &str, is_attribute: bool) -> String {
+        let (prefix, local) = match qname.split_once(':') {
+            Some((prefix, local)) => (prefix, local),
+            None if is_attribute => return qname.to_owned(),
+            None => ("", qname),
+        };
+        if prefix == "xml" {
+            return format!("xml:{local}");
+        }
+        match self.uri(prefix) {
+            Some("") | None if prefix.is_empty() => local.to_owned(),
+            // An undeclared prefix: keep the name as written, which lets
+            // files that forgot their declarations still be read.
+            None => qname.to_owned(),
+            Some(uri) => match NAMESPACES.iter().find(|(known, _)| *known == uri) {
+                Some((_, short)) => format!("{short}:{local}"),
+                None => format!("{{{uri}}}{local}"),
+            },
+        }
+    }
+}
+
+/// Parses a part into a tree.
+pub(crate) fn parse(bytes: &[u8]) -> Result<Element, String> {
+    let text = decode(bytes);
+    let mut reader = Reader::from_str(&text);
+    let mut scopes = Scopes::default();
+    // Open elements with the number of namespace bindings before each.
+    let mut stack: Vec<(Element, usize)> = Vec::new();
+    let mut root = None;
+    let position = |reader: &Reader<&[u8]>| reader.error_position();
+    loop {
+        let event = reader
+            .read_event()
+            .map_err(|error| format!("{error} (at byte {})", position(&reader)))?;
+        match event {
+            Event::Start(_) | Event::Empty(_) if root.is_some() => {
+                return Err("content after the root element".into());
+            }
+            Event::Start(start) => {
+                if stack.len() >= MAX_DEPTH {
+                    return Err("elements are nested too deeply".into());
+                }
+                let mark = scopes.bindings.len();
+                let element = open(&start, &mut scopes);
+                stack.push((element, mark));
+            }
+            Event::Empty(start) => {
+                let mark = scopes.bindings.len();
+                let element = open(&start, &mut scopes);
+                scopes.bindings.truncate(mark);
+                close(element, &mut stack, &mut root);
+            }
+            Event::End(_) => {
+                let (element, mark) = stack
+                    .pop()
+                    .ok_or_else(|| "an end tag without a start tag".to_string())?;
+                scopes.bindings.truncate(mark);
+                close(element, &mut stack, &mut root);
+            }
+            Event::Text(text) => {
+                if let Some((top, _)) = stack.last_mut() {
+                    top.push_text(&text.xml10_content());
+                }
+            }
+            Event::CData(data) => {
+                if let Some((top, _)) = stack.last_mut() {
+                    top.push_text(&data.xml10_content());
+                }
+            }
+            Event::GeneralRef(reference) => {
+                let Some((top, _)) = stack.last_mut() else {
+                    continue;
+                };
+                match reference.resolve_char_ref() {
+                    Ok(Some(ch)) => top.push_text(ch.encode_utf8(&mut [0; 4])),
+                    Ok(None) => match quick_xml::escape::resolve_predefined_entity(&reference) {
+                        Some(replacement) => top.push_text(replacement),
+                        // Entities from a DTD are never expanded.
+                        None => top.push_text(&format!("&{};", &*reference)),
+                    },
+                    Err(_) => top.push_text("\u{FFFD}"),
+                }
+            }
+            Event::Eof => break,
+            Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => {}
+        }
+    }
+    if !stack.is_empty() {
+        return Err("the XML ends before all elements are closed".into());
+    }
+    root.ok_or_else(|| "the XML has no root element".into())
+}
+
+fn open(start: &BytesStart<'_>, scopes: &mut Scopes) -> Element {
+    let mut raw = Vec::new();
+    for attribute in start.attributes().with_checks(false).flatten() {
+        let key = attribute.key.as_ref().to_owned();
+        let value = attribute
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map(Cow::into_owned)
+            .unwrap_or_else(|_| attribute.value.clone().into_owned());
+        if key == "xmlns" {
+            scopes.bindings.push((String::new(), value));
+        } else if let Some(prefix) = key.strip_prefix("xmlns:") {
+            scopes.bindings.push((prefix.to_owned(), value));
+        } else {
+            raw.push((key, value));
+        }
+    }
+    let attrs = raw
+        .into_iter()
+        .map(|(key, value)| (scopes.canonical(&key, true), value))
+        .collect();
+    Element {
+        name: scopes.canonical(start.name().as_ref(), false),
+        attrs,
+        children: Vec::new(),
+    }
+}
+
+fn close(element: Element, stack: &mut [(Element, usize)], root: &mut Option<Element>) {
+    match stack.last_mut() {
+        Some((parent, _)) => parent.children.push(Node::Element(element)),
+        None => *root = Some(element),
+    }
+}
+
+/// Builds XML text. Names are written as given; text and attribute values
+/// are escaped, and characters XML 1.0 cannot hold are dropped.
+pub(crate) struct Writer {
+    out: String,
+}
+
+impl Writer {
+    /// A writer for a whole part, starting with the XML declaration.
+    pub fn new() -> Self {
+        Writer {
+            out: String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"),
+        }
+    }
+
+    /// A writer for a piece of markup to [`Writer::raw`] into another.
+    pub fn fragment() -> Self {
+        Writer { out: String::new() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.out.is_empty()
+    }
+
+    /// Appends markup made by a fragment writer.
+    pub fn raw(&mut self, fragment: Writer) {
+        self.out.push_str(&fragment.out);
+    }
+
+    fn tag(&mut self, name: &str, attrs: &[(&str, &str)]) {
+        self.out.push('<');
+        self.out.push_str(name);
+        for (key, value) in attrs {
+            self.out.push(' ');
+            self.out.push_str(key);
+            self.out.push_str("=\"");
+            escape_into(&mut self.out, value, true);
+            self.out.push('"');
+        }
+    }
+
+    pub fn open(&mut self, name: &str, attrs: &[(&str, &str)]) {
+        self.tag(name, attrs);
+        self.out.push('>');
+    }
+
+    pub fn empty(&mut self, name: &str, attrs: &[(&str, &str)]) {
+        self.tag(name, attrs);
+        self.out.push_str("/>");
+    }
+
+    pub fn close(&mut self, name: &str) {
+        self.out.push_str("</");
+        self.out.push_str(name);
+        self.out.push('>');
+    }
+
+    pub fn text(&mut self, text: &str) {
+        escape_into(&mut self.out, text, false);
+    }
+
+    /// An element holding only text.
+    pub fn text_element(&mut self, name: &str, attrs: &[(&str, &str)], text: &str) {
+        self.open(name, attrs);
+        self.text(text);
+        self.close(name);
+    }
+
+    pub fn finish(self) -> String {
+        self.out
+    }
+}
+
+/// Whether XML 1.0 can hold the character at all.
+pub(crate) fn is_xml_char(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+}
+
+fn escape_into(out: &mut String, text: &str, attribute: bool) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if attribute => out.push_str("&quot;"),
+            '\t' if attribute => out.push_str("&#9;"),
+            '\n' if attribute => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            ch if is_xml_char(ch) => out.push(ch),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalizes_namespace_prefixes() {
+        let xml = r#"<?xml version="1.0"?>
+            <x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                        xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+                        xmlns:o="urn:other">
+              <x:p x:rsid="1" rel:id="rId1" plain="v"><o:thing/></x:p>
+            </x:document>"#;
+        let root = parse(xml.as_bytes()).unwrap();
+        assert_eq!(root.name, "w:document");
+        let p = root.child("w:p").unwrap();
+        assert_eq!(p.attr("w:rsid"), Some("1"));
+        assert_eq!(p.attr("r:id"), Some("rId1"));
+        assert_eq!(p.attr("plain"), Some("v"));
+        assert_eq!(p.elements().next().unwrap().name, "{urn:other}thing");
+    }
+
+    #[test]
+    fn default_namespace_and_entities() {
+        let xml = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+                   a &amp; b &#x4E2D;&#25991; &lt;<![CDATA[<c>]]></Types>";
+        let root = parse(xml.as_bytes()).unwrap();
+        assert_eq!(root.name, "rel:Types");
+        assert_eq!(root.text(), "a & b 中文 <<c>");
+    }
+
+    #[test]
+    fn decodes_utf16_and_bom() {
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "<a>文</a>".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(parse(&utf16).unwrap().text(), "文");
+        assert_eq!(parse(b"\xEF\xBB\xBF<a>x</a>").unwrap().text(), "x");
+    }
+
+    #[test]
+    fn rejects_malformed_xml() {
+        assert!(parse(b"<a><b></a>").is_err());
+        assert!(parse(b"<a>").is_err());
+        assert!(parse(b"").is_err());
+        assert!(parse(b"<a/><b/>").is_err());
+        let deep = "<a>".repeat(MAX_DEPTH + 1) + &"</a>".repeat(MAX_DEPTH + 1);
+        assert!(parse(deep.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn writer_escapes_and_drops_invalid_characters() {
+        let mut w = Writer::new();
+        w.open("a", &[("k", "\"<&>\"")]);
+        w.text("x<y & \u{1}z");
+        w.close("a");
+        let out = w.finish();
+        assert!(out.ends_with("<a k=\"&quot;&lt;&amp;&gt;&quot;\">x&lt;y &amp; z</a>"));
+        let root = parse(out.as_bytes()).unwrap();
+        assert_eq!(root.attr("k"), Some("\"<&>\""));
+        assert_eq!(root.text(), "x<y & z");
+    }
+}

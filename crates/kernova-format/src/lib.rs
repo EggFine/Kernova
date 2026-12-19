@@ -1,0 +1,284 @@
+//! Reading and writing Kernova documents: the native `.kn` format,
+//! DOCX and Markdown.
+//!
+//! [`open`] and [`save`] pick the format from the file name; [`import`] and
+//! [`export`] work on bytes in a given [`Format`].
+
+pub mod native;
+
+pub use kernova_document::Imported;
+pub use kernova_docx::DocxError;
+pub use native::NativeError;
+
+use kernova_document::Document;
+use std::fmt;
+use std::fs;
+use std::io::{self, Cursor, Write};
+use std::path::{Path, PathBuf};
+
+/// A file format Kernova reads and writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Format {
+    /// Kernova's own format; keeps everything.
+    Native,
+    /// Word's Office Open XML format.
+    Docx,
+    /// CommonMark with the GitHub extensions; keeps structure and basic
+    /// formatting.
+    Markdown,
+}
+
+impl Format {
+    pub const ALL: [Format; 3] = [Format::Native, Format::Docx, Format::Markdown];
+
+    /// The extension new files get, without a dot.
+    pub fn extension(self) -> &'static str {
+        self.extensions()[0]
+    }
+
+    /// Every extension recognized as this format, without dots.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Format::Native => &["kn"],
+            Format::Docx => &["docx"],
+            Format::Markdown => &["md", "markdown"],
+        }
+    }
+
+    /// The format with this extension, ignoring case and a leading dot.
+    pub fn from_extension(extension: &str) -> Option<Format> {
+        let extension = extension.strip_prefix('.').unwrap_or(extension);
+        Format::ALL.into_iter().find(|format| {
+            format
+                .extensions()
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
+    }
+
+    /// The format of a file, judged by its extension.
+    pub fn from_path(path: &Path) -> Option<Format> {
+        Format::from_extension(path.extension()?.to_str()?)
+    }
+
+    /// The format of a file, judged by its content: a Kernova package, some
+    /// other ZIP package with Office content types (DOCX), or UTF-8 text
+    /// (Markdown).
+    pub fn sniff(bytes: &[u8]) -> Option<Format> {
+        if !bytes.starts_with(b"PK\x03\x04") {
+            return std::str::from_utf8(bytes)
+                .is_ok()
+                .then_some(Format::Markdown);
+        }
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+        if native::is_package(&mut archive) {
+            Some(Format::Native)
+        } else if archive.index_for_name("[Content_Types].xml").is_some() {
+            Some(Format::Docx)
+        } else {
+            None
+        }
+    }
+
+    /// The name shown to the user.
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Native => "Kernova Document",
+            Format::Docx => "Word Document",
+            Format::Markdown => "Markdown",
+        }
+    }
+
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Format::Native => native::MIME_TYPE,
+            Format::Docx => {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            }
+            Format::Markdown => "text/markdown",
+        }
+    }
+
+    /// Whether saving in this format keeps everything in the document.
+    pub fn is_lossless(self) -> bool {
+        self == Format::Native
+    }
+}
+
+impl fmt::Display for Format {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Why a document could not be read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum FormatError {
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error(transparent)]
+    Docx(#[from] DocxError),
+    #[error("{} is not in a format Kernova can open", .0.display())]
+    UnknownFormat(PathBuf),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// Reads a document from bytes in the given format.
+pub fn import(format: Format, bytes: &[u8]) -> Result<Imported, FormatError> {
+    match format {
+        Format::Native => Ok(native::import(bytes)?),
+        Format::Docx => Ok(kernova_docx::import(bytes)?),
+        Format::Markdown => Ok(import_markdown(bytes)),
+    }
+}
+
+/// Writes a document as bytes in the given format.
+pub fn export(format: Format, doc: &Document) -> Result<Vec<u8>, FormatError> {
+    match format {
+        Format::Native => Ok(native::export(doc)?),
+        Format::Docx => Ok(kernova_docx::export(doc)?),
+        Format::Markdown => Ok(kernova_markdown::export(doc).into_bytes()),
+    }
+}
+
+/// Opens a file, choosing the format by extension, or by content when the
+/// extension is not one Kernova knows.
+pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
+    let bytes = fs::read(path)?;
+    let format = Format::from_path(path)
+        .or_else(|| Format::sniff(&bytes))
+        .ok_or_else(|| FormatError::UnknownFormat(path.to_owned()))?;
+    Ok((format, import(format, &bytes)?))
+}
+
+/// Saves a document in the given format. The file is written in full
+/// beside the target and then moved over it, so a crash or full disk never
+/// leaves a half-written document behind.
+pub fn save(path: &Path, format: Format, doc: &Document) -> Result<(), FormatError> {
+    let bytes = export(format, doc)?;
+    write_atomically(path, &bytes)?;
+    Ok(())
+}
+
+fn import_markdown(bytes: &[u8]) -> Imported {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => kernova_markdown::import(text),
+        Err(_) => {
+            let mut imported = kernova_markdown::import(&String::from_utf8_lossy(bytes));
+            imported.warnings.insert(
+                0,
+                "The file is not valid UTF-8 text; unreadable characters were replaced.".into(),
+            );
+            imported
+        }
+    }
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name"))?;
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let written = (|| {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernova_document::{Origin, Paragraph};
+
+    #[test]
+    fn extensions() {
+        assert_eq!(Format::from_extension("DOCX"), Some(Format::Docx));
+        assert_eq!(Format::from_extension(".markdown"), Some(Format::Markdown));
+        assert_eq!(Format::from_extension("KN"), Some(Format::Native));
+        assert_eq!(Format::from_extension("kernova"), None);
+        assert_eq!(Format::from_extension("doc"), None);
+        assert_eq!(
+            Format::from_path(Path::new("notes/报告.MD")),
+            Some(Format::Markdown)
+        );
+        assert_eq!(Format::from_path(Path::new("README")), None);
+        for format in Format::ALL {
+            assert_eq!(Format::from_extension(format.extension()), Some(format));
+        }
+    }
+
+    #[test]
+    fn sniffing() {
+        let native = native::export(&Document::new()).unwrap();
+        assert_eq!(Format::sniff(&native), Some(Format::Native));
+        assert_eq!(Format::sniff("# 标题".as_bytes()), Some(Format::Markdown));
+        assert_eq!(Format::sniff(b"\xFF\xFE\x00"), None);
+
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            "[Content_Types].xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"<Types/>").unwrap();
+        let docx_like = zip.finish().unwrap().into_inner();
+        assert_eq!(Format::sniff(&docx_like), Some(Format::Docx));
+    }
+
+    #[test]
+    fn save_and_open_native() {
+        let dir = std::env::temp_dir().join(format!("kernova-format-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("测试.kn");
+
+        let mut doc = Document::new();
+        let start = doc.start();
+        doc.edit(Origin::User, |tx| tx.insert_text(start, "保存我"))
+            .unwrap();
+        save(&path, Format::Native, &doc).unwrap();
+        // Saving again replaces the file.
+        doc.edit(Origin::User, |tx| {
+            tx.insert_paragraphs(None, vec![Paragraph::with_text("第一段")])
+        })
+        .unwrap();
+        save(&path, Format::Native, &doc).unwrap();
+
+        let (format, imported) = open(&path).unwrap();
+        assert_eq!(format, Format::Native);
+        assert_eq!(imported.document, doc);
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn open_reports_unknown_formats() {
+        let dir =
+            std::env::temp_dir().join(format!("kernova-format-unknown-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("binary.bin");
+        fs::write(&path, b"\xFF\xFE\x00\x01").unwrap();
+        assert!(matches!(open(&path), Err(FormatError::UnknownFormat(_))));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

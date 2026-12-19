@@ -18,7 +18,8 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 kernova-document = { path = "crates/kernova-document" }
-kernova-format = { path = "crates/kernova-format" }
+kernova-docx = { path = "crates/kernova-docx" }
+kernova-markdown = { path = "crates/kernova-markdown" }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }

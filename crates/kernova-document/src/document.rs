@@ -22,6 +22,16 @@ pub struct Metadata {
     pub description: Option<String>,
 }
 
+/// A document read from another format, with notes on what could not be
+/// carried over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Imported {
+    pub document: Document,
+    /// One line per kind of content that was dropped or approximated, for
+    /// showing to the user.
+    pub warnings: Vec<String>,
+}
+
 /// What a block holds. Paragraphs for now; tables and images come later.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]

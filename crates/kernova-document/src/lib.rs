@@ -24,7 +24,9 @@ mod paragraph;
 mod style;
 mod transaction;
 
-pub use document::{Block, BlockContent, Document, DocumentBuilder, Metadata, Position, Range};
+pub use document::{
+    Block, BlockContent, Document, DocumentBuilder, Imported, Metadata, Position, Range,
+};
 pub use error::EditError;
 pub use history::History;
 pub use id::{BlockId, ListId, StyleId};
