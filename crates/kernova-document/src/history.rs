@@ -40,7 +40,8 @@ impl History {
 
     /// Records a transaction as part of the previous one if both have the
     /// same origin, so that a burst of typing is undone in one step. The
-    /// caller decides what counts as a burst.
+    /// caller decides what counts as a burst. The merged transaction keeps
+    /// the first one's `selection_before` and this one's `selection_after`.
     pub fn record_merged(&mut self, transaction: Transaction) {
         if transaction.is_empty() {
             return;
@@ -49,6 +50,7 @@ impl History {
             Some(last) if last.origin == transaction.origin => {
                 self.redo.clear();
                 last.steps.extend(transaction.steps);
+                last.selection_after = transaction.selection_after;
             }
             _ => self.record(transaction),
         }
