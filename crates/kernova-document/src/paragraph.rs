@@ -1,0 +1,331 @@
+use crate::{ListRef, ParagraphProps, RunProps, StyleId};
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
+
+/// A stretch of text with one set of character formatting.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "RunProps::is_empty")]
+    pub props: RunProps,
+}
+
+impl Run {
+    pub fn new(text: impl Into<String>) -> Self {
+        Run {
+            text: text.into(),
+            props: RunProps::default(),
+        }
+    }
+
+    pub fn styled(text: impl Into<String>, props: RunProps) -> Self {
+        Run {
+            text: text.into(),
+            props,
+        }
+    }
+}
+
+/// A paragraph: runs of text with a paragraph style, direct paragraph
+/// formatting and, for list items, a list membership.
+///
+/// The text-editing methods take byte offsets into [`Paragraph::text`] and
+/// panic if one is past the end or not on a character boundary. Transactions
+/// check offsets before calling them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Paragraph {
+    pub style: StyleId,
+    #[serde(default, skip_serializing_if = "ParagraphProps::is_empty")]
+    pub props: ParagraphProps,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<ListRef>,
+    #[serde(default)]
+    pub runs: Vec<Run>,
+}
+
+impl Default for Paragraph {
+    fn default() -> Self {
+        Paragraph {
+            style: StyleId::NORMAL,
+            props: ParagraphProps::default(),
+            list: None,
+            runs: Vec::new(),
+        }
+    }
+}
+
+impl Paragraph {
+    /// An empty paragraph in the `Normal` style.
+    pub fn new() -> Self {
+        Paragraph::default()
+    }
+
+    /// A `Normal` paragraph holding unformatted text.
+    pub fn with_text(text: impl Into<String>) -> Self {
+        Paragraph::new().with_run(Run::new(text))
+    }
+
+    pub fn with_style(mut self, style: StyleId) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn with_list(mut self, list: ListRef) -> Self {
+        self.list = Some(list);
+        self
+    }
+
+    pub fn with_run(mut self, run: Run) -> Self {
+        self.push(run);
+        self
+    }
+
+    /// Appends a run, joining it to the last run if their formatting matches.
+    pub fn push(&mut self, run: Run) {
+        if run.text.is_empty() {
+            return;
+        }
+        match self.runs.last_mut() {
+            Some(last) if last.props == run.props => last.text.push_str(&run.text),
+            _ => self.runs.push(run),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.runs.iter().map(|run| run.text.as_str()).collect()
+    }
+
+    /// Length of the text in bytes.
+    pub fn len(&self) -> usize {
+        self.runs.iter().map(|run| run.text.len()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.runs.iter().all(|run| run.text.is_empty())
+    }
+
+    /// Whether `offset` is a valid position in the text.
+    pub fn is_char_boundary(&self, offset: usize) -> bool {
+        let mut start = 0;
+        for run in &self.runs {
+            let end = start + run.text.len();
+            if offset <= end {
+                return run.text.is_char_boundary(offset - start);
+            }
+            start = end;
+        }
+        offset == start
+    }
+
+    /// The formatting text typed at `offset` takes: that of the character
+    /// before it, or of the first character at the start.
+    pub fn props_at(&self, offset: usize) -> RunProps {
+        let mut start = 0;
+        for run in &self.runs {
+            let end = start + run.text.len();
+            if offset <= end && (offset > start || start == 0) && !run.text.is_empty() {
+                return run.props.clone();
+            }
+            start = end;
+        }
+        RunProps::default()
+    }
+
+    /// Inserts `text` at `offset` with the given formatting.
+    pub fn insert(&mut self, offset: usize, text: &str, props: RunProps) {
+        if text.is_empty() {
+            return;
+        }
+        let index = self.split_at(offset);
+        self.runs.insert(index, Run::styled(text, props));
+        self.normalize();
+    }
+
+    /// Removes the text in `range`.
+    pub fn delete(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let start = self.split_at(range.start);
+        let end = self.split_at(range.end);
+        self.runs.drain(start..end);
+        self.normalize();
+    }
+
+    /// Changes the formatting of the text in `range`.
+    pub fn format(&mut self, range: Range<usize>, mut f: impl FnMut(&mut RunProps)) {
+        if range.is_empty() {
+            return;
+        }
+        let start = self.split_at(range.start);
+        let end = self.split_at(range.end);
+        for run in &mut self.runs[start..end] {
+            f(&mut run.props);
+        }
+        self.normalize();
+    }
+
+    /// Cuts the paragraph at `offset` and returns the runs after it.
+    pub fn split_off(&mut self, offset: usize) -> Vec<Run> {
+        let index = self.split_at(offset);
+        let tail = self.runs.split_off(index);
+        self.normalize();
+        tail
+    }
+
+    /// Appends runs at the end.
+    pub fn append(&mut self, runs: impl IntoIterator<Item = Run>) {
+        for run in runs {
+            self.push(run);
+        }
+    }
+
+    /// Copies the runs of the text in `range`.
+    pub fn slice(&self, range: Range<usize>) -> Vec<Run> {
+        let mut copy = self.clone();
+        let start = copy.split_at(range.start);
+        let end = copy.split_at(range.end);
+        copy.runs.drain(start..end).collect()
+    }
+
+    /// Drops empty runs and joins neighbours with the same formatting.
+    pub fn normalize(&mut self) {
+        let runs = std::mem::take(&mut self.runs);
+        for run in runs {
+            self.push(run);
+        }
+    }
+
+    /// Splits the run containing `offset` so that a run starts there, and
+    /// returns that run's index.
+    fn split_at(&mut self, offset: usize) -> usize {
+        let mut start = 0;
+        for index in 0..self.runs.len() {
+            if offset == start {
+                return index;
+            }
+            let len = self.runs[index].text.len();
+            if offset < start + len {
+                let tail = self.runs[index].text.split_off(offset - start);
+                let props = self.runs[index].props.clone();
+                self.runs.insert(index + 1, Run::styled(tail, props));
+                return index + 1;
+            }
+            start += len;
+        }
+        assert!(
+            offset == start,
+            "offset {offset} is past the end of a paragraph of {start} bytes"
+        );
+        self.runs.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bold() -> RunProps {
+        RunProps {
+            bold: Some(true),
+            ..Default::default()
+        }
+    }
+
+    fn sample() -> Paragraph {
+        Paragraph::new()
+            .with_run(Run::new("Hello "))
+            .with_run(Run::styled("big", bold()))
+            .with_run(Run::new(" world"))
+    }
+
+    #[test]
+    fn push_joins_matching_runs() {
+        let p = Paragraph::new()
+            .with_run(Run::new("a"))
+            .with_run(Run::new("b"))
+            .with_run(Run::new(""));
+        assert_eq!(p.runs, vec![Run::new("ab")]);
+    }
+
+    #[test]
+    fn insert_in_the_middle_of_a_run() {
+        let mut p = sample();
+        p.insert(7, "XX", bold());
+        assert_eq!(p.text(), "Hello bXXig world");
+        assert_eq!(p.runs.len(), 3);
+        assert_eq!(p.runs[1], Run::styled("bXXig", bold()));
+    }
+
+    #[test]
+    fn props_at_follows_the_previous_character() {
+        let p = sample();
+        assert_eq!(p.props_at(0), RunProps::default());
+        assert_eq!(p.props_at(6), RunProps::default());
+        assert_eq!(p.props_at(7), bold());
+        assert_eq!(p.props_at(9), bold());
+        assert_eq!(p.props_at(10), RunProps::default());
+        assert_eq!(Paragraph::new().props_at(0), RunProps::default());
+
+        let starts_bold = Paragraph::new().with_run(Run::styled("x", bold()));
+        assert_eq!(starts_bold.props_at(0), bold());
+    }
+
+    #[test]
+    fn delete_across_runs_rejoins_neighbours() {
+        let mut p = sample();
+        p.delete(5..13);
+        assert_eq!(p.text(), "Hellold");
+        assert_eq!(p.runs, vec![Run::new("Hellold")]);
+    }
+
+    #[test]
+    fn format_splits_and_rejoins_runs() {
+        let mut p = Paragraph::with_text("one two three");
+        p.format(4..7, |props| props.italic = Some(true));
+        assert_eq!(p.runs.len(), 3);
+        assert_eq!(p.runs[1].text, "two");
+        p.format(4..7, |props| props.italic = None);
+        assert_eq!(p.runs, vec![Run::new("one two three")]);
+    }
+
+    #[test]
+    fn split_off_and_append() {
+        let mut p = sample();
+        let tail = p.split_off(8);
+        assert_eq!(p.text(), "Hello bi");
+        assert_eq!(tail, vec![Run::styled("g", bold()), Run::new(" world")]);
+        p.append(tail);
+        assert_eq!(p, sample());
+    }
+
+    #[test]
+    fn slice_copies_formatting() {
+        let p = sample();
+        assert_eq!(
+            p.slice(4..8),
+            vec![Run::new("o "), Run::styled("bi", bold())]
+        );
+        assert_eq!(p.slice(3..3), Vec::<Run>::new());
+    }
+
+    #[test]
+    fn char_boundaries_in_multibyte_text() {
+        let p = Paragraph::with_text("中文");
+        assert_eq!(p.len(), 6);
+        assert!(p.is_char_boundary(0));
+        assert!(!p.is_char_boundary(1));
+        assert!(p.is_char_boundary(3));
+        assert!(p.is_char_boundary(6));
+        assert!(!p.is_char_boundary(7));
+        assert!(Paragraph::new().is_char_boundary(0));
+        assert!(!Paragraph::new().is_char_boundary(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "past the end")]
+    fn split_past_the_end_panics() {
+        Paragraph::with_text("abc").split_off(4);
+    }
+}
