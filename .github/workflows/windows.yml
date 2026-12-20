@@ -1,0 +1,90 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace --locked
+
+  package:
+    name: Package
+    runs-on: windows-latest
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p kernova
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'kernova').version
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $label = '${{ github.ref_name }}'
+          } else {
+            $label = "$version-$('${{ github.sha }}'.Substring(0, 7))"
+          }
+          $name = "Kernova-$label-windows-x64"
+          New-Item -ItemType Directory -Path "dist/$name" | Out-Null
+          Copy-Item target/release/kernova.exe "dist/$name/Kernova.exe"
+          Copy-Item README.md "dist/$name/README.md"
+          "name=$name" >> $env:GITHUB_OUTPUT
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/${{ steps.package.outputs.name }}/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: github.ref_type == 'tag'
+    needs: [test, package]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.package.outputs.name }}
+          path: ${{ needs.package.outputs.name }}
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path '${{ needs.package.outputs.name }}/*' -DestinationPath '${{ needs.package.outputs.name }}.zip'
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ needs.package.outputs.name }}.zip
