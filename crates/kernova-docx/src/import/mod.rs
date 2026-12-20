@@ -10,8 +10,9 @@ use crate::package::{Package, rel_type};
 use crate::units::parse_length;
 use crate::xml::Element;
 use body::BodyReader;
-use kernova_document::{Document, Imported, Metadata, PageSetup};
+use kernova_document::{Document, ImageData, Imported, Metadata, PageSetup};
 use numbering::Numbering;
+use std::collections::HashMap;
 use styles::StyleSheet;
 
 const NO_MAIN_PART: &str = "文件中找不到 Word 文档的正文，它可能不是 .docx 文件，或者已经损坏。";
@@ -22,6 +23,7 @@ const NO_MAIN_PART: &str = "文件中找不到 Word 文档的正文，它可能�
 pub(crate) enum Warning {
     Tables,
     Images,
+    FloatingImages,
     Objects,
     Sections,
     HeadersFooters,
@@ -39,7 +41,8 @@ impl Warning {
     fn message(self) -> &'static str {
         match self {
             Warning::Tables => "表格已转换为普通段落，每个单元格一段。",
-            Warning::Images => "图片、形状、图表和文本框没有导入。",
+            Warning::Images => "形状、图表、文本框和无法识别格式的图片没有导入。",
+            Warning::FloatingImages => "浮动的图片已改为随文字排列。",
             Warning::Objects => "嵌入的对象（如 MathType 公式、嵌入的文档）没有导入。",
             Warning::Sections => "文档分成了多个节，只保留了最后一节的页面设置。",
             Warning::HeadersFooters => "页眉和页脚没有导入。",
@@ -152,11 +155,22 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
     let mut builder = Document::builder();
     builder.meta = meta;
     builder.page = final_section.map(page_setup).unwrap_or_default();
+    // The pictures the body can show, by relationship id.
+    let pictures: HashMap<String, ImageData> = rels
+        .list
+        .iter()
+        .filter(|rel| !rel.external && rel.kind.ends_with(rel_type::IMAGE))
+        .filter_map(|rel| {
+            let bytes = package.read(&rel.target).ok()??;
+            Some((rel.id.clone(), ImageData::from_bytes(bytes)?))
+        })
+        .collect();
     BodyReader::new(
         &mut builder,
         &styles,
         numbering.as_ref(),
         &rels,
+        &pictures,
         &mut warnings,
         line_pitch,
     )

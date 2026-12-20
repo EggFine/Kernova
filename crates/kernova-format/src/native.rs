@@ -13,7 +13,7 @@
 //! not know. The manifest's `version` goes up only when a reader of an older
 //! version would misread the file; such a file is refused, not guessed at.
 
-use kernova_document::{Document, Imported};
+use kernova_document::{Document, ImageData, ImageId, Imported};
 use serde::{Deserialize, Serialize};
 use std::io::{Cursor, Read, Write};
 use zip::result::ZipError;
@@ -75,8 +75,14 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
     zip.write_all(MIME_TYPE.as_bytes())?;
     zip.start_file("manifest.json", deflated)?;
     serde_json::to_writer_pretty(&mut zip, &manifest).map_err(damaged)?;
+    let doc = doc.without_unused_images();
     zip.start_file("document.json", deflated)?;
-    serde_json::to_writer(&mut zip, doc).map_err(damaged)?;
+    serde_json::to_writer(&mut zip, &doc).map_err(damaged)?;
+    // Pictures are compressed already.
+    for (id, image) in doc.images() {
+        zip.start_file(media_entry(*id, image), stored)?;
+        zip.write_all(&image.bytes)?;
+    }
     Ok(zip.finish()?.into_inner())
 }
 
@@ -112,11 +118,29 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
 
     let document = read_entry(&mut archive, "document.json")?
         .ok_or_else(|| NativeError::Damaged("缺少 document.json".into()))?;
-    let document: Document = serde_json::from_slice(&document).map_err(damaged)?;
-    Ok(Imported {
-        document,
-        warnings: Vec::new(),
-    })
+    let mut document: Document = serde_json::from_slice(&document).map_err(damaged)?;
+    let images: Vec<(ImageId, String)> = document
+        .images()
+        .iter()
+        .map(|(id, image)| (*id, media_entry(*id, image)))
+        .collect();
+    let mut missing = 0;
+    for (id, entry) in images {
+        match read_entry(&mut archive, &entry)? {
+            Some(bytes) => document.set_image_bytes(id, bytes),
+            None => missing += 1,
+        }
+    }
+    let mut warnings = Vec::new();
+    if missing > 0 {
+        warnings.push(format!("有 {missing} 张图片的数据缺失，显示为空白。"));
+    }
+    Ok(Imported { document, warnings })
+}
+
+/// The entry that holds a picture's bytes, such as `media/img3.png`.
+fn media_entry(id: ImageId, image: &ImageData) -> String {
+    format!("media/{id}.{}", image.format.extension())
 }
 
 /// Whether a ZIP archive is a Kernova package, judged by its `mimetype`.
@@ -191,6 +215,35 @@ mod tests {
         let imported = import(&bytes).unwrap();
         assert_eq!(imported.document, doc);
         assert!(imported.warnings.is_empty());
+    }
+
+    #[test]
+    fn pictures_are_stored_beside_the_document() {
+        let mut doc = rich_document();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 3, 8, 6, 0, 0, 0]);
+        let start = doc.start();
+        doc.edit(kernova_document::Origin::User, |tx| {
+            let image = tx.add_image(ImageData::from_bytes(png.clone()).unwrap())?;
+            // A picture no text shows is not saved.
+            tx.add_image(ImageData::from_bytes(png.clone()).unwrap())?;
+            tx.insert_image(
+                start,
+                kernova_document::InlineImage {
+                    image,
+                    width: 3.0,
+                    height: 2.25,
+                },
+            )
+        })
+        .unwrap();
+        let imported = import(&export(&doc).unwrap()).unwrap();
+        assert!(imported.warnings.is_empty());
+        assert_eq!(imported.document, doc.without_unused_images());
+        assert_eq!(imported.document.images().len(), 1);
+        let (_, image) = imported.document.images().iter().next().unwrap();
+        assert_eq!(&image.bytes[..], &png[..]);
+        assert_eq!((image.width, image.height), (4, 3));
     }
 
     #[test]

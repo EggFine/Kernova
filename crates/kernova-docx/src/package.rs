@@ -18,6 +18,7 @@ pub(crate) mod rel_type {
     pub const STYLES: &str = "/styles";
     pub const NUMBERING: &str = "/numbering";
     pub const CORE_PROPERTIES: &str = "/core-properties";
+    pub const IMAGE: &str = "/image";
 }
 
 /// A relationship from one part to another part or to an external resource.
@@ -238,6 +239,15 @@ impl PackageWriter {
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         self.zip.start_file(name, options)?;
         self.zip.write_all(content.as_bytes())?;
+        Ok(())
+    }
+
+    /// Adds a part that is compressed already, such as a picture.
+    pub fn add_stored(&mut self, name: &str, content: &[u8]) -> Result<(), DocxError> {
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        self.zip.start_file(name, options)?;
+        self.zip.write_all(content)?;
         Ok(())
     }
 

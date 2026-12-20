@@ -12,11 +12,14 @@ use gpui_kit::{
     px,
 };
 use kernova_document::{
-    Alignment, BlockId, Color, Document, EditError, History, ListKind, ListRef, MAX_LIST_LEVEL,
-    Origin, PageSetup, Paragraph, Position, Range, Run, RunProps, StyleId, Transaction, Tx,
+    Alignment, BlockId, Color, Document, EditError, History, IMAGE_CHAR, ImageData, ImageFormat,
+    ImageId, InlineImage, ListKind, ListRef, MAX_LIST_LEVEL, Origin, PageSetup, Paragraph,
+    Position, Range, Run, RunProps, StyleId, Transaction, Tx,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -145,6 +148,18 @@ enum EditKind {
 #[derive(Serialize, Deserialize)]
 struct ClipboardFragment {
     kernova: Vec<Paragraph>,
+    /// The pictures the fragment's images show, so they paste into another
+    /// document too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<ClipboardImage>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ClipboardImage {
+    id: ImageId,
+    format: ImageFormat,
+    /// The picture's bytes in base64.
+    data: String,
 }
 
 /// Everything the element needs to paint a frame.
@@ -160,6 +175,8 @@ pub(crate) struct Frame {
     /// The ascent and descent of the text typed next, when the person chose
     /// its formatting before typing; the caret takes its height.
     pub caret_metrics: Option<(Pixels, Pixels)>,
+    /// The pictures images show, ready for GPUI to decode and draw.
+    pub images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
 }
 
 /// A paginated document editor.
@@ -189,6 +206,9 @@ pub struct Editor {
     pages_reported: (usize, usize),
     word_count: std::cell::Cell<Option<(u64, usize)>>,
     search: Option<Search>,
+    /// The document's pictures as GPUI images, kept while their bytes stay
+    /// the same so each is decoded once.
+    images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -226,6 +246,7 @@ impl Editor {
             pages_reported: (0, 0),
             word_count: std::cell::Cell::new(None),
             search: None,
+            images: Rc::new(HashMap::new()),
         }
     }
 
@@ -752,7 +773,32 @@ impl Editor {
                 (search.matches.clone(), current)
             }),
             caret_metrics,
+            images: self.gpui_images(),
         }
+    }
+
+    /// The document's pictures as GPUI images, made again only for pictures
+    /// that are new or changed.
+    fn gpui_images(&mut self) -> Rc<HashMap<ImageId, Arc<gpui_kit::Image>>> {
+        let pictures = self.doc.images();
+        let current = pictures.len() == self.images.len()
+            && pictures.iter().all(|(id, data)| {
+                self.images
+                    .get(id)
+                    .is_some_and(|image| image.bytes() == &data.bytes[..])
+            });
+        if !current {
+            let images = pictures
+                .iter()
+                .map(|(id, data)| {
+                    let image =
+                        gpui_kit::Image::from_bytes(gpui_format(data.format), data.bytes.to_vec());
+                    (*id, Arc::new(image))
+                })
+                .collect();
+            self.images = Rc::new(images);
+        }
+        self.images.clone()
     }
 
     // ----- Mouse ---------------------------------------------------------
@@ -1259,14 +1305,33 @@ impl Editor {
         let Ok(fragment) = self.doc.copy_fragment(self.selection.range()) else {
             return false;
         };
+        // Other programs get the text without the image characters.
         let text = fragment
             .iter()
-            .map(Paragraph::text)
+            .map(|paragraph| paragraph.text().replace(IMAGE_CHAR, ""))
             .collect::<Vec<_>>()
             .join("\n");
+        let used: std::collections::BTreeSet<ImageId> = fragment
+            .iter()
+            .flat_map(|paragraph| paragraph.images().map(|(_, image)| image.image))
+            .collect();
+        let images = used
+            .into_iter()
+            .filter_map(|id| {
+                let data = self.doc.image(id)?;
+                Some(ClipboardImage {
+                    id,
+                    format: data.format,
+                    data: kernova_document::base64::encode(&data.bytes),
+                })
+            })
+            .collect();
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
             text,
-            ClipboardFragment { kernova: fragment },
+            ClipboardFragment {
+                kernova: fragment,
+                images,
+            },
         ));
         true
     }
@@ -1786,14 +1851,21 @@ impl Editor {
         let fragment = item
             .metadata()
             .and_then(|json| serde_json::from_str::<ClipboardFragment>(json).ok())
-            .map(|fragment| fragment.kernova)
-            .filter(|fragment| !fragment.is_empty());
+            .filter(|fragment| !fragment.kernova.is_empty());
+        let picture = item.entries().iter().find_map(|entry| match entry {
+            gpui_kit::ClipboardEntry::Image(image) => ImageData::from_bytes(image.bytes().to_vec()),
+            _ => None,
+        });
         if let Some(fragment) = fragment {
-            let fragment = self.adopt(fragment);
+            let pictures = fragment.images;
+            let fragment = self.adopt(fragment.kernova);
             self.edit(EditKind::Other, window, cx, |tx, selection| {
+                let fragment = adopt_pictures(tx, fragment, pictures)?;
                 let at = delete_selection(tx, selection)?;
                 Ok(Selection::collapsed(tx.insert_fragment(at, fragment)?))
             });
+        } else if let Some(picture) = picture {
+            self.insert_picture(picture, window, cx);
         } else if let Some(text) = item.text() {
             self.insert(&text, window, cx);
         }
@@ -1870,6 +1942,20 @@ impl Editor {
         self.set_style(StyleId::heading(3), window, cx);
     }
     /// Gives the selected paragraphs a style, or Normal if they all have it.
+    /// Inserts a picture in place of the selection, at its natural size made
+    /// smaller to fit between the margins.
+    pub fn insert_picture(&mut self, data: ImageData, window: &mut Window, cx: &mut Context<Self>) {
+        let max_width = self.doc.page().content_width();
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            let at = delete_selection(tx, selection)?;
+            let image = InlineImage::fitting(ImageId(0), &data, max_width);
+            let id = tx.add_image(data)?;
+            Ok(Selection::collapsed(
+                tx.insert_image(at, InlineImage { image: id, ..image })?,
+            ))
+        });
+    }
+
     /// Changes the paper and margins of the document, as one step to undo.
     pub fn set_page_setup(&mut self, page: PageSetup, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(EditKind::Other, window, cx, |tx, selection| {
@@ -2195,6 +2281,57 @@ fn replace_range(tx: &mut Tx<'_>, range: Range, replacement: &str) -> Result<Pos
     let props = paragraph.props_at(first);
     let at = tx.delete(range)?;
     tx.insert_text_with(at, replacement, props)
+}
+
+/// Gives pasted images pictures of this document: the same picture if the
+/// document has it under the same id, else a copy added from the clipboard.
+/// Images whose picture neither has are dropped.
+fn adopt_pictures(
+    tx: &mut Tx<'_>,
+    mut fragment: Vec<Paragraph>,
+    pictures: Vec<ClipboardImage>,
+) -> Result<Vec<Paragraph>, EditError> {
+    let mut ids: HashMap<ImageId, ImageId> = HashMap::new();
+    for picture in pictures {
+        let Some(bytes) = kernova_document::base64::decode(&picture.data) else {
+            continue;
+        };
+        let same = tx
+            .doc()
+            .image(picture.id)
+            .is_some_and(|data| data.bytes[..] == bytes[..]);
+        let id = if same {
+            picture.id
+        } else {
+            tx.add_image(ImageData::new(picture.format, bytes))?
+        };
+        ids.insert(picture.id, id);
+    }
+    for paragraph in &mut fragment {
+        for run in &mut paragraph.runs {
+            if let Some(image) = &mut run.props.image {
+                match ids.get(&image.image) {
+                    Some(id) => image.image = *id,
+                    None if tx.doc().image(image.image).is_some() => {}
+                    None => run.text.clear(),
+                }
+            }
+        }
+        paragraph.normalize();
+    }
+    Ok(fragment)
+}
+
+fn gpui_format(format: ImageFormat) -> gpui_kit::ImageFormat {
+    match format {
+        ImageFormat::Png => gpui_kit::ImageFormat::Png,
+        ImageFormat::Jpeg => gpui_kit::ImageFormat::Jpeg,
+        ImageFormat::Gif => gpui_kit::ImageFormat::Gif,
+        ImageFormat::Bmp => gpui_kit::ImageFormat::Bmp,
+        ImageFormat::Webp => gpui_kit::ImageFormat::Webp,
+        ImageFormat::Tiff => gpui_kit::ImageFormat::Tiff,
+        ImageFormat::Svg => gpui_kit::ImageFormat::Svg,
+    }
 }
 
 fn delete_selection(tx: &mut Tx<'_>, selection: Selection) -> Result<Position, EditError> {

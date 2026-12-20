@@ -14,10 +14,12 @@
 //! UTF-8 character boundaries. In run text, `'\n'` is a line break, `'\t'` a
 //! tab and `'\u{c}'` (form feed) a page break.
 
+pub mod base64;
 mod document;
 mod error;
 mod history;
 mod id;
+mod image;
 mod list;
 mod page;
 mod paragraph;
@@ -31,6 +33,7 @@ pub use document::{
 pub use error::EditError;
 pub use history::History;
 pub use id::{BlockId, ListId, StyleId};
+pub use image::{IMAGE_CHAR, ImageData, ImageFormat, ImageId, InlineImage};
 pub use list::{ListDef, ListKind, ListRef, MAX_LIST_LEVEL};
 pub use page::{Margins, PageSetup, PaperSize};
 pub use paragraph::{Paragraph, Run};

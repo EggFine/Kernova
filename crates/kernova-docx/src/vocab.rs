@@ -4,6 +4,12 @@ use kernova_document::{Color, StyleId, StyleKind};
 
 pub(crate) const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(crate) const NS_WP: &str =
+    "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+pub(crate) const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(crate) const NS_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+pub(crate) const REL_IMAGE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 pub(crate) const NS_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 pub(crate) const NS_CONTENT_TYPES: &str =
     "http://schemas.openxmlformats.org/package/2006/content-types";

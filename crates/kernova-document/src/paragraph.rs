@@ -1,4 +1,4 @@
-use crate::{ListRef, ParagraphProps, RunProps, StyleId};
+use crate::{IMAGE_CHAR, ListRef, ParagraphProps, RunProps, StyleId};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -82,10 +82,38 @@ impl Paragraph {
     }
 
     /// Appends a run, joining it to the last run if their formatting matches.
+    /// Appends a run, joining it to the last one if their formatting is the
+    /// same. In a run that shows an image, characters other than
+    /// [`IMAGE_CHAR`] lose the image.
     pub fn push(&mut self, run: Run) {
         if run.text.is_empty() {
             return;
         }
+        if run.props.image.is_some() && run.text.chars().any(|ch| ch != IMAGE_CHAR) {
+            let mut plain = run.props.clone();
+            plain.image = None;
+            let mut start = 0;
+            let mut pieces = Vec::new();
+            let mut last_is_image = None;
+            for (at, ch) in run.text.char_indices() {
+                let is_image = ch == IMAGE_CHAR;
+                if last_is_image.is_some_and(|last| last != is_image) {
+                    pieces.push((start..at, last_is_image == Some(true)));
+                    start = at;
+                }
+                last_is_image = Some(is_image);
+            }
+            pieces.push((start..run.text.len(), last_is_image == Some(true)));
+            for (range, is_image) in pieces {
+                let props = if is_image { &run.props } else { &plain };
+                self.push_plain(Run::styled(&run.text[range], props.clone()));
+            }
+            return;
+        }
+        self.push_plain(run);
+    }
+
+    fn push_plain(&mut self, run: Run) {
         match self.runs.last_mut() {
             Some(last) if last.props == run.props => last.text.push_str(&run.text),
             _ => self.runs.push(run),
@@ -119,17 +147,33 @@ impl Paragraph {
     }
 
     /// The formatting text typed at `offset` takes: that of the character
-    /// before it, or of the first character at the start.
+    /// before it, or of the first character at the start, without an image.
     pub fn props_at(&self, offset: usize) -> RunProps {
         let mut start = 0;
         for run in &self.runs {
             let end = start + run.text.len();
             if offset <= end && (offset > start || start == 0) && !run.text.is_empty() {
-                return run.props.clone();
+                let mut props = run.props.clone();
+                props.image = None;
+                return props;
             }
             start = end;
         }
         RunProps::default()
+    }
+
+    /// The images the paragraph shows, with the byte offset of each.
+    pub fn images(&self) -> impl Iterator<Item = (usize, crate::InlineImage)> + '_ {
+        let mut start = 0;
+        self.runs.iter().flat_map(move |run| {
+            let run_start = start;
+            start += run.text.len();
+            run.props.image.into_iter().flat_map(move |image| {
+                run.text
+                    .char_indices()
+                    .map(move |(at, _)| (run_start + at, image))
+            })
+        })
     }
 
     /// Inserts `text` at `offset` with the given formatting.

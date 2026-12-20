@@ -25,7 +25,7 @@
 
 use crate::chars::{is_punctuation, is_word};
 use crate::import::parse_paragraphs;
-use kernova_document::{PAGE_BREAK, Run, RunProps, StyleId};
+use kernova_document::{IMAGE_CHAR, PAGE_BREAK, Run, RunProps, StyleId};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
@@ -238,9 +238,15 @@ impl Inline {
                 if c == PAGE_BREAK || (c.is_control() && c != '\n' && c != '\t') {
                     continue;
                 }
+                // An image character stands in for its image until the
+                // export writes it; one that shows no image means nothing.
+                let image = c == IMAGE_CHAR;
+                if image && run.props.image.is_none() {
+                    continue;
+                }
                 let mut attr = attr;
-                // Code spans cannot hold line breaks.
-                attr.code &= c != '\n';
+                // Code spans cannot hold line breaks or images.
+                attr.code &= c != '\n' && !image;
                 inline.chars.push(c);
                 inline.attrs.push(attr);
             }

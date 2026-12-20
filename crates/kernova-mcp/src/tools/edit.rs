@@ -8,8 +8,9 @@ use super::{
 };
 use kernova_document::find_in_text;
 use kernova_document::{
-    Alignment, BlockId, Color, Document, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, PaperSize,
-    Paragraph, Position, Range, StyleId, StyleKind, Styles,
+    Alignment, BlockId, Color, Document, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListDef,
+    ListKind, ListRef, MAX_LIST_LEVEL, PaperSize, Paragraph, Position, Range, Run, RunProps,
+    StyleId, StyleKind, Styles,
 };
 use serde_json::json;
 use std::ops::Range as Bytes;
@@ -23,7 +24,7 @@ pub(crate) fn insert_paragraphs(
 ) -> Result<PreparedEdit, ToolError> {
     args.allow(&["markdown", "after"])?;
     let doc = context.document;
-    let parsed = parse(args.required_str("markdown")?);
+    let parsed = parse(args.required_str("markdown")?, doc);
     let after = match args.str("after")? {
         Some("start") => None,
         Some(id) => Some(paragraph_id(doc, id)?),
@@ -45,7 +46,7 @@ pub(crate) fn replace_paragraph(
     args.allow(&["id", "markdown"])?;
     let doc = context.document;
     let id = paragraph_id(doc, args.required_str("id")?)?;
-    let parsed = parse(args.required_str("markdown")?);
+    let parsed = parse(args.required_str("markdown")?, doc);
     let target = doc
         .paragraph(id)
         .expect("paragraph_id checks the id")
@@ -482,5 +483,54 @@ pub(crate) fn set_page_setup(
     Ok(PreparedEdit::new(move |tx| {
         tx.set_page(page)?;
         Ok(super::page_info(&page))
+    }))
+}
+
+pub(crate) fn insert_image(
+    args: &Args,
+    context: &DocumentContext,
+) -> Result<PreparedEdit, ToolError> {
+    args.allow(&["data", "after", "width_cm"])?;
+    let doc = context.document;
+    let data = args
+        .str("data")?
+        .ok_or_else(|| ToolError::new("`path` is required: the picture file to insert."))?;
+    let bytes = kernova_document::base64::decode(data)
+        .ok_or_else(|| ToolError::new("The picture data is not base64."))?;
+    let picture = ImageData::from_bytes(bytes).ok_or_else(|| {
+        ToolError::new("The file is not a picture Kernova knows; use PNG, JPEG, GIF, BMP or WebP.")
+    })?;
+    let after = match args.str("after")? {
+        Some("start") => None,
+        Some(id) => Some(paragraph_id(doc, id)?),
+        None => doc.blocks().last().map(|block| block.id),
+    };
+    let width = match args.number("width_cm")? {
+        Some(cm) if (0.1..=100.0).contains(&cm) => Some(cm as f32 * super::POINTS_PER_CM),
+        Some(_) => return Err(ToolError::new("`width_cm` must be from 0.1 to 100.")),
+        None => None,
+    };
+    let max_width = doc.page().content_width();
+    Ok(PreparedEdit::new(move |tx| {
+        let mut shown = InlineImage::fitting(ImageId(0), &picture, max_width);
+        if let Some(width) = width {
+            shown.height *= width / shown.width;
+            shown.width = width;
+        }
+        shown.image = tx.add_image(picture)?;
+        let paragraph = Paragraph::new().with_run(Run::styled(
+            IMAGE_CHAR.to_string(),
+            RunProps {
+                image: Some(shown),
+                ..Default::default()
+            },
+        ));
+        let ids = tx.insert_paragraphs(after, vec![paragraph])?;
+        Ok(json!({
+            "inserted": id_strings(&ids),
+            "image": shown.image.to_string(),
+            "width_cm": super::cm(shown.width),
+            "height_cm": super::cm(shown.height),
+        }))
     }))
 }

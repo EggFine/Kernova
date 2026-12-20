@@ -164,7 +164,7 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Imported, FormatError> {
     match format {
         Format::Native => Ok(native::import(bytes)?),
         Format::Docx => Ok(kernova_docx::import(bytes)?),
-        Format::Markdown => Ok(import_markdown(bytes)),
+        Format::Markdown => Ok(import_markdown(bytes, None)),
     }
 }
 
@@ -184,6 +184,10 @@ pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
     let format = Format::from_path(path)
         .or_else(|| Format::sniff(&bytes))
         .ok_or_else(|| FormatError::UnknownFormat(path.to_owned()))?;
+    // Markdown names its pictures by paths from its own folder.
+    if format == Format::Markdown {
+        return Ok((format, import_markdown(&bytes, path.parent())));
+    }
     Ok((format, import(format, &bytes)?))
 }
 
@@ -196,12 +200,16 @@ pub fn save(path: &Path, format: Format, doc: &Document) -> Result<(), FormatErr
     Ok(())
 }
 
-fn import_markdown(bytes: &[u8]) -> Imported {
+/// Reads Markdown, finding the pictures it names by relative paths in
+/// `folder`.
+fn import_markdown(bytes: &[u8], folder: Option<&Path>) -> Imported {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let load = |destination: &str| picture_file(folder?, destination);
     match std::str::from_utf8(bytes) {
-        Ok(text) => kernova_markdown::import(text),
+        Ok(text) => kernova_markdown::import_with(text, &load),
         Err(_) => {
-            let mut imported = kernova_markdown::import(&String::from_utf8_lossy(bytes));
+            let mut imported =
+                kernova_markdown::import_with(&String::from_utf8_lossy(bytes), &load);
             imported.warnings.insert(
                 0,
                 "文件不是有效的 UTF-8 文本，无法识别的字符已被替换。".into(),
@@ -209,6 +217,44 @@ fn import_markdown(bytes: &[u8]) -> Imported {
             imported
         }
     }
+}
+
+/// The bytes of a picture a Markdown file names, if it is a local file.
+fn picture_file(folder: &Path, destination: &str) -> Option<Vec<u8>> {
+    /// Pictures larger than this are left out rather than read.
+    const MAX_PICTURE: u64 = 64 * 1024 * 1024;
+    if destination.contains("://") && !destination.starts_with("file://") {
+        return None;
+    }
+    let destination = destination.strip_prefix("file://").unwrap_or(destination);
+    let path = folder.join(percent_decode(destination));
+    if fs::metadata(&path).ok()?.len() > MAX_PICTURE {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
+/// Undoes the `%20`-style escapes of a URL path.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(Some(high)), Some(Some(low))) = (
+                bytes.get(i + 1).map(|b| hex(*b)),
+                bytes.get(i + 2).map(|b| hex(*b)),
+            )
+        {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -316,6 +362,26 @@ mod tests {
         let error = open(&path).unwrap_err();
         assert!(matches!(error, FormatError::UnknownFormat(_)));
         assert!(error.to_string().contains("“binary.bin”"), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn markdown_finds_its_pictures_beside_it() {
+        let dir = std::env::temp_dir().join(format!("kernova-format-md-{}", std::process::id()));
+        fs::create_dir_all(dir.join("图片")).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0, 0, 0]);
+        fs::write(dir.join("图片").join("a b.png"), &png).unwrap();
+        fs::write(
+            dir.join("说明.md"),
+            "![](图片/a%20b.png)\n\n![](https://example.com/x.png)\n",
+        )
+        .unwrap();
+        let (_, imported) = open(&dir.join("说明.md")).unwrap();
+        assert_eq!(imported.document.images().len(), 1);
+        // A picture on the web is not fetched; it keeps its alt text.
+        assert_eq!(imported.warnings.len(), 1);
+        assert_eq!(percent_decode("a%E4%B8%ADb%2"), "a中b%2");
         fs::remove_dir_all(&dir).unwrap();
     }
 

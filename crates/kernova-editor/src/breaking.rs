@@ -31,7 +31,8 @@ pub fn classify(c: char) -> CharClass {
         '-' | '\u{2010}' | '\u{2013}' => CharClass::Hyphen,
         _ if is_closing(c) => CharClass::Close,
         _ if is_opening(c) => CharClass::Open,
-        _ if is_east_asian(c) => CharClass::Ideographic,
+        // An inline image breaks like a Chinese character, on either side.
+        _ if is_east_asian(c) || c == kernova_document::IMAGE_CHAR => CharClass::Ideographic,
         _ => CharClass::Other,
     }
 }

@@ -2,8 +2,8 @@
 
 use crate::{chars, front_matter};
 use kernova_document::{
-    Document, DocumentBuilder, Imported, ListDef, ListId, ListRef, MAX_LIST_LEVEL, Paragraph, Run,
-    RunProps, StyleId,
+    Document, DocumentBuilder, IMAGE_CHAR, ImageData, Imported, InlineImage, ListDef, ListId,
+    ListRef, MAX_LIST_LEVEL, Paragraph, Run, RunProps, StyleId,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
@@ -28,10 +28,10 @@ pub(crate) fn options() -> Options {
         | Options::ENABLE_FOOTNOTES
 }
 
-pub(crate) fn import(text: &str) -> Imported {
+pub(crate) fn import(text: &str, load: &dyn Fn(&str) -> Option<Vec<u8>>) -> Imported {
     let text = normalize_line_endings(text);
     let (yaml, body) = front_matter::split(&text);
-    let mut importer = Importer::new();
+    let mut importer = Importer::new(load);
     if let Some(yaml) = yaml
         && front_matter::parse(yaml, &mut importer.builder.meta)
     {
@@ -53,7 +53,7 @@ pub(crate) fn import(text: &str) -> Imported {
 /// Parses a Markdown fragment into paragraphs, without building a document.
 /// The exporter uses it to check what it wrote.
 pub(crate) fn parse_paragraphs(text: &str) -> Vec<Paragraph> {
-    let mut importer = Importer::new();
+    let mut importer = Importer::new(&|_| None);
     importer.run(text);
     importer.builder.paragraphs
 }
@@ -84,7 +84,9 @@ impl Warning {
     fn message(self) -> &'static str {
         match self {
             Warning::Table => "暂不支持表格：表格的每一行导入为一段，单元格之间用制表符分隔。",
-            Warning::Image => "暂不支持图片：每张图片都换成了它的说明文字。",
+            Warning::Image => {
+                "有图片没能读取（找不到图片文件，或不是 Kernova 能识别的格式），已换成它的说明文字。"
+            }
             Warning::Html => "HTML 代码已作为普通文字保留。",
             Warning::Footnote => "脚注已转换为普通文字。",
             Warning::FrontMatter => {
@@ -117,8 +119,10 @@ struct Table {
     cells: usize,
 }
 
-struct Importer {
+struct Importer<'a> {
     builder: DocumentBuilder,
+    /// Finds the bytes of images that are not `data:` URLs.
+    load: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     warnings: Vec<Warning>,
     /// The paragraph being filled. Tight list items and table rows have no
     /// paragraph events, so one is also opened on demand for their text.
@@ -129,8 +133,10 @@ struct Importer {
     emphasis: usize,
     strikethrough: usize,
     links: Vec<String>,
-    /// The formatting outside each open image, which its alt text keeps.
-    images: Vec<RunProps>,
+    /// The formatting outside each open image, which its alt text keeps,
+    /// and whether the image shows its picture, which leaves out the alt
+    /// text.
+    images: Vec<(RunProps, bool)>,
     soft_break: Option<SoftBreak>,
     code: Option<String>,
     html: Option<String>,
@@ -139,10 +145,11 @@ struct Importer {
     prefix: Option<String>,
 }
 
-impl Importer {
-    fn new() -> Self {
+impl<'a> Importer<'a> {
+    fn new(load: &'a dyn Fn(&str) -> Option<Vec<u8>>) -> Self {
         Importer {
             builder: Document::builder(),
+            load,
             warnings: Vec::new(),
             current: None,
             quote_depth: 0,
@@ -177,6 +184,7 @@ impl Importer {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
+            Event::Text(_) | Event::Code(_) if self.in_picture() => {}
             Event::Text(text) => {
                 if let Some(code) = &mut self.code {
                     code.push_str(&text);
@@ -319,10 +327,19 @@ impl Importer {
             Tag::Strong => self.strong += 1,
             Tag::Strikethrough => self.strikethrough += 1,
             Tag::Link { dest_url, .. } => self.links.push(dest_url.into_string()),
-            Tag::Image { .. } => {
-                self.warn(Warning::Image);
+            Tag::Image { dest_url, .. } => {
                 let outside = self.props();
-                self.images.push(outside);
+                let picture = self.picture(&dest_url);
+                if let Some(picture) = &picture {
+                    let max_width = self.builder.page.content_width();
+                    let id = self.builder.add_image(picture.clone());
+                    let mut props = outside.clone();
+                    props.image = Some(InlineImage::fitting(id, picture, max_width));
+                    self.text(&IMAGE_CHAR.to_string(), props);
+                } else {
+                    self.warn(Warning::Image);
+                }
+                self.images.push((outside, picture.is_some()));
             }
             // Not enabled; their content reads as ordinary text.
             Tag::DefinitionList
@@ -405,9 +422,31 @@ impl Importer {
         }
     }
 
+    /// Whether the innermost open image shows its picture, so its alt text
+    /// is left out.
+    fn in_picture(&self) -> bool {
+        self.images.last().is_some_and(|(_, shown)| *shown)
+    }
+
+    /// The picture an image's destination gives: a `data:` URL's, or what
+    /// the loader finds.
+    fn picture(&self, destination: &str) -> Option<ImageData> {
+        let bytes = match destination.trim().strip_prefix("data:") {
+            Some(data) => {
+                let (meta, payload) = data.split_once(',')?;
+                if !meta.ends_with(";base64") {
+                    return None;
+                }
+                kernova_document::base64::decode(payload)?
+            }
+            None => (self.load)(destination.trim())?,
+        };
+        ImageData::from_bytes(bytes)
+    }
+
     /// The character formatting text gets at this point.
     fn props(&self) -> RunProps {
-        if let Some(outside) = self.images.last() {
+        if let Some((outside, _)) = self.images.last() {
             // Alt text is plain text: formatting inside the image is ignored.
             return outside.clone();
         }
@@ -496,6 +535,7 @@ impl Importer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::import;
     use kernova_document::{ListKind, Metadata};
 
     fn doc(md: &str) -> Document {

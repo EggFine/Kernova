@@ -179,10 +179,20 @@ impl Server {
         if !tools::is_tool(name) {
             return Err((-32602, format!("Unknown tool: {name}")));
         }
-        let arguments = params
+        let mut arguments = params
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        // The window may run elsewhere than the agent, so a picture is read
+        // here, where its path means what the agent meant.
+        if name == "insert_image"
+            && let Err(message) = read_picture(&mut arguments)
+        {
+            return Ok(json!({
+                "content": [{ "type": "text", "text": message }],
+                "isError": true,
+            }));
+        }
         let (text, is_error) = match self.answer(name, &arguments) {
             Ok(answer) => (
                 serde_json::to_string_pretty(&answer).unwrap_or_default(),
@@ -222,6 +232,37 @@ impl Server {
         }
         Err(NOT_RUNNING.into())
     }
+}
+
+/// Replaces an `insert_image` call's `path` with the file's bytes.
+fn read_picture(arguments: &mut Value) -> Result<(), String> {
+    /// Pictures larger than this are refused rather than sent on.
+    const MAX_PICTURE: u64 = 64 * 1024 * 1024;
+    let Some(arguments) = arguments.as_object_mut() else {
+        return Ok(());
+    };
+    let Some(path) = arguments.remove("path") else {
+        return Ok(());
+    };
+    let path = path.as_str().ok_or("`path` must be a string.")?;
+    let path = std::path::absolute(path.trim())
+        .map_err(|error| format!("`{path}` is not a usable path: {error}"))?;
+    let size = std::fs::metadata(&path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?
+        .len();
+    if size > MAX_PICTURE {
+        return Err(format!(
+            "{} is larger than 64 MB, too large to insert.",
+            path.display()
+        ));
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    arguments.insert(
+        "data".into(),
+        json!(kernova_document::base64::encode(&bytes)),
+    );
+    Ok(())
 }
 
 fn error_response(id: Value, code: i64, message: &str) -> Value {

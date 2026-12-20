@@ -42,14 +42,39 @@ mod front_matter;
 mod import;
 mod inline;
 
-use kernova_document::{Document, Imported};
+use kernova_document::{Document, ImageData, Imported, InlineImage};
 
-/// Reads CommonMark with the GitHub extensions into a document.
+/// Reads CommonMark with the GitHub extensions into a document. Images
+/// given as `data:` URLs become pictures; others keep their alt text.
 pub fn import(text: &str) -> Imported {
-    import::import(text)
+    import::import(text, &|_| None)
 }
 
-/// Writes a document as CommonMark.
+/// Reads Markdown as [`import`] does, asking `load` for the bytes of each
+/// image that is not a `data:` URL, given its destination as written. An
+/// image `load` does not find keeps its alt text.
+pub fn import_with(text: &str, load: &dyn Fn(&str) -> Option<Vec<u8>>) -> Imported {
+    import::import(text, load)
+}
+
+/// Writes a document as CommonMark, its images as `data:` URLs.
 pub fn export(doc: &Document) -> String {
-    export::export(doc)
+    export::export(doc, &|image| data_url(doc.image(image.image)))
+}
+
+/// Writes a document as [`export`] does, with the destination `link` gives
+/// for each image.
+pub fn export_with(doc: &Document, link: &dyn Fn(&InlineImage) -> String) -> String {
+    export::export(doc, link)
+}
+
+/// A picture as a `data:` URL, or nothing if there is no picture.
+fn data_url(image: Option<&ImageData>) -> String {
+    image.map_or_else(String::new, |image| {
+        format!(
+            "data:{};base64,{}",
+            image.format.mime_type(),
+            kernova_document::base64::encode(&image.bytes)
+        )
+    })
 }

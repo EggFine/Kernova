@@ -58,6 +58,7 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
         .sum();
     answer.insert("paragraphs".into(), json!(paragraphs));
     answer.insert("characters".into(), json!(characters));
+    answer.insert("images".into(), json!(doc.referenced_images().len()));
     let headings: Vec<Value> = doc
         .paragraphs()
         .filter_map(|(id, p)| {
@@ -146,6 +147,19 @@ fn describe(
             item.insert("number".into(), json!(number));
         }
         entry.insert("list".into(), Value::Object(item));
+    }
+    let images: Vec<Value> = paragraph
+        .images()
+        .map(|(_, image)| {
+            json!({
+                "id": image.image.to_string(),
+                "width_cm": super::cm(image.width),
+                "height_cm": super::cm(image.height),
+            })
+        })
+        .collect();
+    if !images.is_empty() {
+        entry.insert("images".into(), Value::Array(images));
     }
     if markdown {
         let mut markdown = to_markdown(doc, paragraph);

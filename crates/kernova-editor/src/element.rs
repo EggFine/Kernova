@@ -150,6 +150,32 @@ impl Element for DocumentElement {
     }
 }
 
+/// Draws a picture, or a placeholder while it is decoding or if it cannot be.
+fn paint_image(
+    frame: &Frame,
+    image: kernova_document::ImageId,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let decoded = frame
+        .images
+        .get(&image)
+        .and_then(|image| image.clone().use_render_image(window, cx));
+    match decoded {
+        Some(decoded) => {
+            let _ = window.paint_image(bounds, bounds, Default::default(), decoded, 0, false);
+        }
+        None => {
+            window.paint_quad(fill(bounds, placeholder_color()));
+        }
+    }
+}
+
+fn placeholder_color() -> Hsla {
+    rgba(0x0000000F).into()
+}
+
 fn paint_pages(
     frame: &Frame,
     bounds: Bounds<Pixels>,
@@ -250,6 +276,13 @@ fn paint_pages(
                 let _ = fragment
                     .shaped
                     .paint(at, height, TextAlign::Left, None, window, cx);
+            }
+            for placed in &line.images {
+                let image_bounds = Bounds::new(
+                    point(line_left + placed.x, baseline - placed.height),
+                    size(placed.width, placed.height),
+                );
+                paint_image(frame, placed.image, image_bounds, window, cx);
             }
             if placed.line == 0 {
                 if let Some(marker) = &paragraph.marker {
