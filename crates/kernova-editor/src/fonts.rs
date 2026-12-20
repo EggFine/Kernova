@@ -361,7 +361,11 @@ mod tests {
     fn fonts_reported_by_their_chinese_names_are_found_by_either_name() {
         // Chinese Windows may report families by their Chinese names.
         let fonts = book(&["等线", "宋体", "Arial", "仿宋"]);
-        assert_eq!(fonts.east_asian(None).as_ref(), "等线");
+        assert_eq!(fonts.east_asian(Some("DengXian")).as_ref(), "等线");
+        // The Windows default, DengXian, is found by its Chinese name too.
+        if cfg!(target_os = "windows") {
+            assert_eq!(fonts.east_asian(None).as_ref(), "等线");
+        }
         assert_eq!(fonts.east_asian(Some("SimSun")).as_ref(), "宋体");
         assert_eq!(fonts.latin(Some("DengXian")).as_ref(), "等线");
         assert_eq!(fonts.families(), ["宋体", "仿宋", "等线", "Arial"]);
