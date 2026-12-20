@@ -8,8 +8,14 @@ use std::path::PathBuf;
 use workspace::Workspace;
 
 fn main() {
+    let argument = std::env::args_os().nth(1);
+    // `kernova mcp` is the MCP server agents start; it relays their tool
+    // calls to the open window and shows none of its own.
+    if argument.as_deref() == Some(std::ffi::OsStr::new("mcp")) {
+        std::process::exit(kernova_mcp::serve_stdio());
+    }
     // A file passed on the command line, as when opened from Explorer.
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    let path = argument.map(PathBuf::from);
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

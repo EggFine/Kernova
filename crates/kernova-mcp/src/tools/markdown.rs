@@ -1,0 +1,150 @@
+//! Paragraphs written and read as Markdown, through `kernova-markdown`.
+
+use kernova_document::{
+    Document, EditError, ListDef, ListId, ListRef, Paragraph, StyleId, StyleKind, Styles, Tx,
+};
+use std::collections::BTreeMap;
+
+/// Paragraphs parsed from Markdown, still referring to the lists of the
+/// scratch document they were parsed into.
+pub(crate) struct Parsed {
+    paragraphs: Vec<Paragraph>,
+    lists: BTreeMap<ListId, ListDef>,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl Parsed {
+    fn list_kind(&self, list: ListId) -> Option<kernova_document::ListKind> {
+        self.lists.get(&list).map(|def| def.kind)
+    }
+}
+
+pub(crate) fn parse(markdown: &str) -> Parsed {
+    let imported = kernova_markdown::import(markdown);
+    let doc = imported.document;
+    Parsed {
+        paragraphs: doc.paragraphs().map(|(_, p)| p.clone()).collect(),
+        lists: doc.lists().clone(),
+        warnings: imported.warnings,
+    }
+}
+
+/// One paragraph as Markdown, with its heading, quote or list marker.
+pub(crate) fn to_markdown(doc: &Document, paragraph: &Paragraph) -> String {
+    let mut builder = Document::builder();
+    builder.styles = doc.styles().clone();
+    if let Some(list) = paragraph.list
+        && let Some(def) = doc.list(list.list)
+    {
+        builder.lists.insert(list.list, def.clone());
+    }
+    builder.push(paragraph.clone());
+    let markdown = kernova_markdown::export(&builder.build());
+    markdown.trim_end().to_owned()
+}
+
+/// Brings parsed paragraphs into the document: adds the built-in styles they
+/// use that the document lacks, and defines their lists. The first list
+/// joins `join`, the list the paragraphs go next to, if both are the same
+/// kind. Returns the paragraphs as the document can hold them.
+pub(crate) fn adopt(
+    tx: &mut Tx<'_>,
+    parsed: Parsed,
+    join: Option<ListRef>,
+) -> Result<Vec<Paragraph>, EditError> {
+    let builtin = Styles::builtin();
+    let mut lists: BTreeMap<ListId, ListId> = BTreeMap::new();
+    if let Some(join) = join
+        && let Some(first) = parsed.paragraphs.iter().find_map(|p| p.list)
+        && tx.doc().list(join.list).map(|def| def.kind) == parsed.list_kind(first.list)
+    {
+        lists.insert(first.list, join.list);
+    }
+    let mut adopted = Vec::with_capacity(parsed.paragraphs.len());
+    for mut paragraph in parsed.paragraphs {
+        paragraph.style = adopt_style(tx, &builtin, &paragraph.style, StyleKind::Paragraph)?
+            .unwrap_or(StyleId::NORMAL);
+        for run in &mut paragraph.runs {
+            if let Some(style) = run.props.style.take() {
+                run.props.style = adopt_style(tx, &builtin, &style, StyleKind::Character)?;
+            }
+        }
+        if let Some(list) = &mut paragraph.list {
+            list.list = match lists.get(&list.list) {
+                Some(id) => *id,
+                None => {
+                    let def = parsed
+                        .lists
+                        .get(&list.list)
+                        .cloned()
+                        .unwrap_or_else(ListDef::bullet);
+                    let id = tx.define_list(def)?;
+                    lists.insert(list.list, id);
+                    id
+                }
+            };
+        }
+        adopted.push(paragraph);
+    }
+    Ok(adopted)
+}
+
+/// The style to use for `id`: the document's own, or the built-in one added
+/// to the document, or `None` if neither is of the right kind.
+fn adopt_style(
+    tx: &mut Tx<'_>,
+    builtin: &Styles,
+    id: &StyleId,
+    kind: StyleKind,
+) -> Result<Option<StyleId>, EditError> {
+    if let Some(style) = tx.doc().styles().get(id) {
+        return Ok((style.kind == kind).then(|| id.clone()));
+    }
+    let Some(style) = builtin.get(id).filter(|style| style.kind == kind) else {
+        return Ok(None);
+    };
+    let mut style = style.clone();
+    let styles = tx.doc().styles();
+    style.based_on = style.based_on.filter(|base| styles.contains(base));
+    style.next = style.next.filter(|next| styles.contains(next));
+    tx.set_style(style)?;
+    Ok(Some(id.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernova_document::{Origin, Style};
+
+    #[test]
+    fn paragraphs_read_as_markdown() {
+        let doc = kernova_markdown::import("# 标题\n\n有 **加粗** 的正文\n\n- 一项\n").document;
+        let markdown: Vec<String> = doc
+            .paragraphs()
+            .map(|(_, paragraph)| to_markdown(&doc, paragraph))
+            .collect();
+        assert_eq!(markdown, ["# 标题", "有 **加粗** 的正文", "- 一项"]);
+    }
+
+    #[test]
+    fn adopting_adds_missing_styles_and_joins_the_neighbouring_list() {
+        let mut builder = Document::builder();
+        builder.styles = Styles::from(vec![Style::paragraph(StyleId::NORMAL, "Normal")]);
+        let list = builder.add_list(ListDef::bullet());
+        builder.push(Paragraph::with_text("existing").with_list(ListRef { list, level: 0 }));
+        let mut doc = builder.build();
+        let join = doc.paragraphs().next().and_then(|(_, p)| p.list);
+
+        let parsed = parse("- joined\n\n## Heading\n\n1. new list\n");
+        let (paragraphs, _) = doc.edit(Origin::Mcp, |tx| adopt(tx, parsed, join)).unwrap();
+        assert_eq!(paragraphs[0].list, Some(ListRef { list, level: 0 }));
+        assert_eq!(paragraphs[1].style, StyleId::heading(2));
+        assert!(doc.styles().contains(&StyleId::heading(2)));
+        let numbered = paragraphs[2].list.unwrap().list;
+        assert_ne!(numbered, list);
+        assert_eq!(
+            doc.list(numbered).map(|def| def.kind),
+            Some(kernova_document::ListKind::Ordered)
+        );
+    }
+}

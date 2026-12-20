@@ -1,0 +1,499 @@
+//! The document tools: their MCP definitions, and checking a call against
+//! the open document.
+//!
+//! A call is answered in two parts. [`prepare`] reads the document, checks
+//! the arguments and works out what to do; it never changes anything, so a
+//! bad call is refused with a [`ToolError`] the agent can act on. A reading
+//! tool is then done. An editing tool returns a [`PreparedEdit`], which the
+//! window applies in one transaction right away, so the positions it worked
+//! out still hold.
+//!
+//! Paragraphs are addressed by their stable [`BlockId`], written `b12`.
+//! Offsets shown to agents count characters, not bytes.
+
+mod edit;
+mod markdown;
+mod read;
+mod text;
+
+use kernova_document::{BlockId, Document, EditError, Range, Tx};
+use serde_json::{Map, Value, json};
+use std::fmt;
+
+/// The open document as the tools see it: its content, the person's
+/// selection and the file it belongs to.
+pub struct DocumentContext<'a> {
+    document: &'a Document,
+    selection: Range,
+    file_name: Option<String>,
+    modified: bool,
+}
+
+impl<'a> DocumentContext<'a> {
+    /// A document with the given selection, not saved to a file.
+    pub fn new(document: &'a Document, selection: Range) -> Self {
+        DocumentContext {
+            document,
+            selection,
+            file_name: None,
+            modified: false,
+        }
+    }
+
+    /// The name of the file the document was opened from or saved to.
+    pub fn file_name(mut self, file_name: Option<String>) -> Self {
+        self.file_name = file_name;
+        self
+    }
+
+    /// Whether the document has changes that are not saved yet.
+    pub fn modified(mut self, modified: bool) -> Self {
+        self.modified = modified;
+        self
+    }
+}
+
+/// A tool call checked against the document.
+pub enum Prepared {
+    /// The answer of a tool that only reads.
+    Read(Value),
+    /// The change an editing tool makes.
+    Edit(PreparedEdit),
+}
+
+type Apply = Box<dyn FnOnce(&mut Tx<'_>) -> Result<Value, EditError>>;
+
+/// An edit worked out by [`prepare`], waiting to be applied.
+pub struct PreparedEdit(Apply);
+
+impl PreparedEdit {
+    fn new(apply: impl FnOnce(&mut Tx<'_>) -> Result<Value, EditError> + 'static) -> Self {
+        PreparedEdit(Box::new(apply))
+    }
+
+    /// Makes the edit and returns the tool's answer. Apply it to the
+    /// document it was prepared against before anything else changes it.
+    pub fn apply(self, tx: &mut Tx<'_>) -> Result<Value, EditError> {
+        (self.0)(tx)
+    }
+}
+
+/// Why a tool call was refused. The message is written for the agent that
+/// made the call, saying what to do instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolError(String);
+
+impl ToolError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        ToolError(message.into())
+    }
+
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+/// Checks a call to `tool` against the document and works out its answer
+/// or its edit. Changes nothing.
+pub fn prepare(
+    tool: &str,
+    arguments: &Value,
+    context: &DocumentContext<'_>,
+) -> Result<Prepared, ToolError> {
+    let args = Args::new(arguments)?;
+    let answer = |answer: Result<Value, ToolError>| answer.map(Prepared::Read);
+    let change = |edit: Result<PreparedEdit, ToolError>| edit.map(Prepared::Edit);
+    match tool {
+        "get_document" => answer(read::get_document(&args, context)),
+        "read_paragraphs" => answer(read::read_paragraphs(&args, context)),
+        "search" => answer(read::search(&args, context)),
+        "get_selection" => answer(read::get_selection(&args, context)),
+        "insert_paragraphs" => change(edit::insert_paragraphs(&args, context)),
+        "replace_paragraph" => change(edit::replace_paragraph(&args, context)),
+        "replace_text" => change(edit::replace_text(&args, context)),
+        "delete_paragraphs" => change(edit::delete_paragraphs(&args, context)),
+        "set_paragraph_format" => change(edit::set_paragraph_format(&args, context)),
+        "format_text" => change(edit::format_text(&args, context)),
+        _ => Err(ToolError::new(format!("There is no tool named `{tool}`."))),
+    }
+}
+
+/// Whether `tool` is one of the tools in [`definitions`].
+pub fn is_tool(tool: &str) -> bool {
+    definitions()
+        .iter()
+        .any(|definition| definition["name"] == tool)
+}
+
+/// The tools in the form of MCP's `tools/list` answer.
+pub fn definitions() -> Vec<Value> {
+    let id = |description: &str| json!({ "type": "string", "description": description });
+    let ids = |description: &str| {
+        json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1,
+            "description": description,
+        })
+    };
+    let markdown_input = json!({
+        "type": "string",
+        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code` and [links](url). Each block becomes one paragraph.",
+    });
+    let all = json!({
+        "type": "boolean",
+        "description": "Act on every occurrence instead of requiring exactly one. Defaults to false.",
+    });
+    vec![
+        tool(
+            "get_document",
+            "Get document overview",
+            "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup, how many paragraphs it has, the outline of its headings with their paragraph ids, and the paragraph styles it defines. Call this first.",
+            json!({}),
+            &[],
+            Hints::READ,
+        ),
+        tool(
+            "read_paragraphs",
+            "Read paragraphs",
+            "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
+            json!({
+                "from": id("Id of the first paragraph to read, such as \"b12\". Omit to start at the beginning."),
+                "count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": read::MAX_READ,
+                    "description": format!("How many paragraphs to read. Defaults to {}.", read::DEFAULT_READ),
+                },
+                "format": {
+                    "type": "string",
+                    "enum": ["text", "markdown"],
+                    "description": "\"text\" (the default) or \"markdown\".",
+                },
+            }),
+            &[],
+            Hints::READ,
+        ),
+        tool(
+            "search",
+            "Search the document",
+            "Finds text in the document and lists the paragraphs that contain it, each with the text around the match.",
+            json!({
+                "query": { "type": "string", "description": "The text to find." },
+                "case_sensitive": {
+                    "type": "boolean",
+                    "description": "Match upper and lower case exactly. Defaults to false.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": read::MAX_MATCHES,
+                    "description": format!("The most matches to list. Defaults to {}.", read::DEFAULT_MATCHES),
+                },
+            }),
+            &["query"],
+            Hints::READ,
+        ),
+        tool(
+            "get_selection",
+            "Get the user's selection",
+            "Returns the text the user has selected in Kernova, or where the cursor is if nothing is selected, together with the whole paragraphs it touches. Use it when the user speaks of \"this\", \"the selection\" or \"here\".",
+            json!({}),
+            &[],
+            Hints::READ,
+        ),
+        tool(
+            "insert_paragraphs",
+            "Insert paragraphs",
+            "Inserts new paragraphs written in Markdown. List items join a list of the same kind just before them. Returns the ids of the new paragraphs.",
+            json!({
+                "markdown": markdown_input.clone(),
+                "after": id("Id of the paragraph to insert after, or \"start\" to insert at the beginning. Omit to add at the end."),
+            }),
+            &["markdown"],
+            Hints::EDIT,
+        ),
+        tool(
+            "replace_paragraph",
+            "Replace a paragraph",
+            "Replaces one paragraph with content written in Markdown, which may be several paragraphs. The first keeps the paragraph's id, and its alignment and spacing if its style stays the same. Fonts, colors and sizes not expressible in Markdown are lost; for a change inside a paragraph use replace_text, which keeps them.",
+            json!({
+                "id": id("Id of the paragraph to replace, such as \"b12\"."),
+                "markdown": markdown_input,
+            }),
+            &["id", "markdown"],
+            Hints::DESTRUCTIVE,
+        ),
+        tool(
+            "replace_text",
+            "Replace text",
+            "Replaces exact text, keeping the formatting of the text it replaces. The text must occur exactly once in the paragraph given by `id`, or in the whole document without one, unless `all` is true. A \"\\n\" in `replace` is a line break inside the paragraph; use replace_paragraph to make new paragraphs.",
+            json!({
+                "find": { "type": "string", "description": "The exact text to replace, within one paragraph." },
+                "replace": { "type": "string", "description": "The new text. Empty to delete." },
+                "id": id("Id of the one paragraph to search. Omit to search the whole document."),
+                "all": all.clone(),
+            }),
+            &["find", "replace"],
+            Hints::EDIT,
+        ),
+        tool(
+            "delete_paragraphs",
+            "Delete paragraphs",
+            "Deletes whole paragraphs. A document keeps at least one paragraph.",
+            json!({ "ids": ids("Ids of the paragraphs to delete.") }),
+            &["ids"],
+            Hints::DESTRUCTIVE,
+        ),
+        tool(
+            "set_paragraph_format",
+            "Format paragraphs",
+            "Changes the style, alignment or list membership of whole paragraphs.",
+            json!({
+                "ids": ids("Ids of the paragraphs to change."),
+                "style": {
+                    "type": "string",
+                    "description": "A paragraph style id from get_document, such as \"Normal\", \"Title\", \"Heading1\" to \"Heading6\", \"Quote\" or \"CodeBlock\".",
+                },
+                "alignment": { "type": "string", "enum": ["left", "center", "right", "justify"] },
+                "list": {
+                    "type": "string",
+                    "enum": ["bullet", "numbered", "none"],
+                    "description": "Make the paragraphs items of a bulleted or numbered list, joining such a list just before them, or take them out of their list.",
+                },
+                "list_level": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": kernova_document::MAX_LIST_LEVEL,
+                    "description": "Nesting level of list items, from 0.",
+                },
+            }),
+            &["ids"],
+            Hints::IDEMPOTENT,
+        ),
+        tool(
+            "format_text",
+            "Format text",
+            "Changes character formatting in one paragraph: of `text` within it, which must occur once unless `all` is true, or of the whole paragraph when `text` is omitted. Set only the properties to change.",
+            json!({
+                "id": id("Id of the paragraph."),
+                "text": { "type": "string", "description": "The exact text to format. Omit to format the whole paragraph." },
+                "all": all,
+                "bold": { "type": "boolean" },
+                "italic": { "type": "boolean" },
+                "underline": { "type": "boolean" },
+                "strikethrough": { "type": "boolean" },
+                "color": {
+                    "type": "string",
+                    "description": "Text color as \"#RRGGBB\", or \"\" to use the style's color.",
+                },
+                "font_size": {
+                    "type": "number",
+                    "description": "Font size in points, or 0 to use the style's size.",
+                },
+            }),
+            &["id"],
+            Hints::IDEMPOTENT,
+        ),
+    ]
+}
+
+/// MCP's hints about what a tool does to the document.
+#[derive(Clone, Copy)]
+struct Hints {
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+}
+
+impl Hints {
+    const READ: Hints = Hints {
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+    };
+    const EDIT: Hints = Hints {
+        read_only: false,
+        destructive: false,
+        idempotent: false,
+    };
+    const IDEMPOTENT: Hints = Hints {
+        read_only: false,
+        destructive: false,
+        idempotent: true,
+    };
+    const DESTRUCTIVE: Hints = Hints {
+        read_only: false,
+        destructive: true,
+        idempotent: false,
+    };
+}
+
+fn tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+    hints: Hints,
+) -> Value {
+    json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        },
+        "annotations": {
+            "title": title,
+            "readOnlyHint": hints.read_only,
+            "destructiveHint": hints.destructive,
+            "idempotentHint": hints.idempotent,
+            "openWorldHint": false,
+        },
+    })
+}
+
+/// A call's arguments, read with checks that explain what is wrong.
+pub(crate) struct Args<'a> {
+    map: Option<&'a Map<String, Value>>,
+}
+
+impl<'a> Args<'a> {
+    fn new(arguments: &'a Value) -> Result<Self, ToolError> {
+        match arguments {
+            Value::Null => Ok(Args { map: None }),
+            Value::Object(map) => Ok(Args { map: Some(map) }),
+            _ => Err(ToolError::new("The arguments must be a JSON object.")),
+        }
+    }
+
+    /// Refuses arguments the tool does not take, which are usually typos.
+    pub(crate) fn allow(&self, names: &[&str]) -> Result<(), ToolError> {
+        let Some(map) = self.map else {
+            return Ok(());
+        };
+        if let Some(unknown) = map.keys().find(|key| !names.contains(&key.as_str())) {
+            let accepted = if names.is_empty() {
+                "no arguments".to_owned()
+            } else {
+                names.join(", ")
+            };
+            return Err(ToolError::new(format!(
+                "Unknown argument `{unknown}`. This tool takes {accepted}."
+            )));
+        }
+        Ok(())
+    }
+
+    fn get(&self, name: &str) -> Option<&'a Value> {
+        self.map?.get(name).filter(|value| !value.is_null())
+    }
+
+    pub(crate) fn str(&self, name: &str) -> Result<Option<&'a str>, ToolError> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text)),
+            Some(_) => Err(ToolError::new(format!("`{name}` must be a string."))),
+        }
+    }
+
+    pub(crate) fn required_str(&self, name: &str) -> Result<&'a str, ToolError> {
+        self.str(name)?
+            .ok_or_else(|| ToolError::new(format!("`{name}` is required.")))
+    }
+
+    pub(crate) fn bool(&self, name: &str) -> Result<Option<bool>, ToolError> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::Bool(value)) => Ok(Some(*value)),
+            Some(_) => Err(ToolError::new(format!("`{name}` must be true or false."))),
+        }
+    }
+
+    pub(crate) fn number(&self, name: &str) -> Result<Option<f64>, ToolError> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::Number(value)) => Ok(value.as_f64()),
+            Some(_) => Err(ToolError::new(format!("`{name}` must be a number."))),
+        }
+    }
+
+    /// A whole number from `min` to `max`.
+    pub(crate) fn integer(&self, name: &str, min: u64, max: u64) -> Result<Option<u64>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        match value.as_u64() {
+            Some(n) if (min..=max).contains(&n) => Ok(Some(n)),
+            _ => Err(ToolError::new(format!(
+                "`{name}` must be a whole number from {min} to {max}."
+            ))),
+        }
+    }
+
+    pub(crate) fn str_list(&self, name: &str) -> Result<Option<Vec<&'a str>>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        let items = value
+            .as_array()
+            .ok_or_else(|| ToolError::new(format!("`{name}` must be an array of strings.")))?;
+        items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .ok_or_else(|| ToolError::new(format!("`{name}` must be an array of strings.")))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+}
+
+/// The paragraph with the id an agent wrote, such as `b12`.
+pub(crate) fn paragraph_id(doc: &Document, written: &str) -> Result<BlockId, ToolError> {
+    let id = written.trim().parse::<BlockId>().map_err(|_| {
+        ToolError::new(format!(
+            "`{written}` is not a paragraph id; ids look like \"b12\"."
+        ))
+    })?;
+    if doc.paragraph(id).is_none() {
+        return Err(ToolError::new(format!(
+            "There is no paragraph {id}. The document may have changed: read it again to get current ids."
+        )));
+    }
+    Ok(id)
+}
+
+/// The paragraphs with the ids an agent wrote, in document order and each
+/// once.
+pub(crate) fn paragraph_ids(doc: &Document, written: &[&str]) -> Result<Vec<BlockId>, ToolError> {
+    let mut ids = written
+        .iter()
+        .map(|id| paragraph_id(doc, id))
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.sort_by_key(|id| doc.index_of(*id));
+    ids.dedup();
+    if ids.is_empty() {
+        return Err(ToolError::new("Give at least one paragraph id."));
+    }
+    Ok(ids)
+}
+
+fn id_strings(ids: &[BlockId]) -> Vec<String> {
+    ids.iter().map(BlockId::to_string).collect()
+}
+
+#[cfg(test)]
+mod tests;

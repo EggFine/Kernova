@@ -1,0 +1,296 @@
+//! Tools that read the document.
+
+use super::markdown::to_markdown;
+use super::text::{char_offset, excerpt, find_all};
+use super::{Args, DocumentContext, ToolError, paragraph_id};
+use kernova_document::{
+    BlockId, Document, ListId, ListKind, MAX_LIST_LEVEL, PageSetup, Paragraph, Position, StyleKind,
+};
+use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+
+pub(crate) const DEFAULT_READ: u64 = 100;
+pub(crate) const MAX_READ: u64 = 500;
+pub(crate) const DEFAULT_MATCHES: u64 = 50;
+pub(crate) const MAX_MATCHES: u64 = 200;
+/// The most headings `get_document` lists.
+const MAX_OUTLINE: usize = 300;
+/// The most paragraphs `get_selection` returns in full.
+const MAX_SELECTED_PARAGRAPHS: usize = 50;
+/// Characters of context on each side of a search match.
+const EXCERPT_CHARS: usize = 30;
+
+pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
+    args.allow(&[])?;
+    let doc = context.document;
+    let mut answer = Map::new();
+    answer.insert("file".into(), json!(context.file_name));
+    answer.insert("modified".into(), json!(context.modified));
+    let meta = doc.meta();
+    for (key, value) in [
+        ("title", &meta.title),
+        ("author", &meta.author),
+        ("subject", &meta.subject),
+        ("keywords", &meta.keywords),
+        ("description", &meta.description),
+    ] {
+        if let Some(value) = value {
+            answer.insert(key.into(), json!(value));
+        }
+    }
+    answer.insert("page".into(), page(doc.page()));
+    let paragraphs = doc.paragraphs().count();
+    let characters: usize = doc
+        .paragraphs()
+        .map(|(_, p)| {
+            p.runs
+                .iter()
+                .map(|run| run.text.chars().count())
+                .sum::<usize>()
+        })
+        .sum();
+    answer.insert("paragraphs".into(), json!(paragraphs));
+    answer.insert("characters".into(), json!(characters));
+    let headings: Vec<Value> = doc
+        .paragraphs()
+        .filter_map(|(id, p)| {
+            let level = doc.heading_level(p)?;
+            Some(json!({ "id": id.to_string(), "level": level, "text": p.text() }))
+        })
+        .collect();
+    if headings.len() > MAX_OUTLINE {
+        answer.insert("outline_truncated".into(), json!(true));
+    }
+    answer.insert(
+        "outline".into(),
+        Value::Array(headings.into_iter().take(MAX_OUTLINE).collect()),
+    );
+    let styles: Vec<Value> = doc
+        .styles()
+        .iter()
+        .filter(|style| style.kind == StyleKind::Paragraph)
+        .map(|style| json!({ "id": style.id.as_str(), "name": style.name }))
+        .collect();
+    answer.insert("paragraph_styles".into(), Value::Array(styles));
+    Ok(Value::Object(answer))
+}
+
+fn page(page: &PageSetup) -> Value {
+    let close = |a: f32, b: f32| (a - b).abs() < 1.0;
+    let matches = |paper: PageSetup| {
+        (close(page.width, paper.width) && close(page.height, paper.height))
+            || (close(page.width, paper.height) && close(page.height, paper.width))
+    };
+    let size = if matches(PageSetup::a4()) {
+        "A4"
+    } else if matches(PageSetup::letter()) {
+        "Letter"
+    } else {
+        "custom"
+    };
+    json!({
+        "size": size,
+        "orientation": if page.is_landscape() { "landscape" } else { "portrait" },
+        "width_pt": page.width.round(),
+        "height_pt": page.height.round(),
+    })
+}
+
+pub(crate) fn read_paragraphs(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
+    args.allow(&["from", "count", "format"])?;
+    let doc = context.document;
+    let start = match args.str("from")? {
+        Some(from) => doc
+            .index_of(paragraph_id(doc, from)?)
+            .expect("paragraph_id checks the id"),
+        None => 0,
+    };
+    let count = args.integer("count", 1, MAX_READ)?.unwrap_or(DEFAULT_READ) as usize;
+    let markdown = match args.str("format")? {
+        None | Some("text") => false,
+        Some("markdown") => true,
+        Some(other) => {
+            return Err(ToolError::new(format!(
+                "Unknown format `{other}`; use \"text\" or \"markdown\"."
+            )));
+        }
+    };
+    let numbers = item_numbers(doc);
+    let blocks = &doc.blocks()[start..];
+    let paragraphs: Vec<Value> = blocks
+        .iter()
+        .take(count)
+        .filter_map(|block| {
+            let paragraph = block.as_paragraph()?;
+            Some(describe(doc, &numbers, block.id, paragraph, markdown))
+        })
+        .collect();
+    let next = blocks.get(count).map(|block| block.id.to_string());
+    Ok(json!({
+        "total": doc.blocks().len(),
+        "paragraphs": paragraphs,
+        "next": next,
+    }))
+}
+
+/// A paragraph as `read_paragraphs` and `get_selection` show it.
+fn describe(
+    doc: &Document,
+    numbers: &HashMap<BlockId, u32>,
+    id: BlockId,
+    paragraph: &Paragraph,
+    markdown: bool,
+) -> Value {
+    let mut entry = Map::new();
+    entry.insert("id".into(), json!(id.to_string()));
+    entry.insert("style".into(), json!(paragraph.style.as_str()));
+    let number = numbers.get(&id).copied();
+    if let Some(list) = paragraph.list {
+        let mut item = Map::new();
+        item.insert(
+            "kind".into(),
+            json!(if number.is_some() {
+                "numbered"
+            } else {
+                "bullet"
+            }),
+        );
+        item.insert("level".into(), json!(list.level));
+        if let Some(number) = number {
+            item.insert("number".into(), json!(number));
+        }
+        entry.insert("list".into(), Value::Object(item));
+    }
+    if markdown {
+        let mut markdown = to_markdown(doc, paragraph);
+        if let Some(number) = number {
+            markdown = renumber(&markdown, number);
+        }
+        entry.insert("markdown".into(), json!(markdown));
+    } else {
+        entry.insert("text".into(), json!(paragraph.text()));
+    }
+    Value::Object(entry)
+}
+
+pub(crate) fn search(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
+    args.allow(&["query", "case_sensitive", "limit"])?;
+    let query = args.required_str("query")?;
+    if query.is_empty() {
+        return Err(ToolError::new("`query` must not be empty."));
+    }
+    let case_sensitive = args.bool("case_sensitive")?.unwrap_or(false);
+    let limit = args
+        .integer("limit", 1, MAX_MATCHES)?
+        .unwrap_or(DEFAULT_MATCHES) as usize;
+    let mut matches = Vec::new();
+    let mut total = 0;
+    for (id, paragraph) in context.document.paragraphs() {
+        let text = paragraph.text();
+        for range in find_all(&text, query, case_sensitive) {
+            total += 1;
+            if matches.len() < limit {
+                matches.push(json!({
+                    "id": id.to_string(),
+                    "offset": char_offset(&text, range.start),
+                    "text": excerpt(&text, range, EXCERPT_CHARS),
+                }));
+            }
+        }
+    }
+    Ok(json!({ "total": total, "matches": matches }))
+}
+
+pub(crate) fn get_selection(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
+    args.allow(&[])?;
+    let doc = context.document;
+    let range = context.selection;
+    let (start, end) = match doc.compare(range.start, range.end) {
+        Some(std::cmp::Ordering::Greater) => (range.end, range.start),
+        Some(_) => (range.start, range.end),
+        None => (doc.start(), doc.start()),
+    };
+    let text = doc
+        .copy_fragment(kernova_document::Range::new(start, end))
+        .map(|fragment| {
+            fragment
+                .iter()
+                .map(Paragraph::text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let first = doc.index_of(start.block).unwrap_or(0);
+    let last = doc.index_of(end.block).unwrap_or(first);
+    let numbers = item_numbers(doc);
+    let paragraphs: Vec<Value> = doc.blocks()[first..=last]
+        .iter()
+        .take(MAX_SELECTED_PARAGRAPHS)
+        .filter_map(|block| {
+            let paragraph = block.as_paragraph()?;
+            Some(describe(doc, &numbers, block.id, paragraph, false))
+        })
+        .collect();
+    Ok(json!({
+        "empty": start == end,
+        "text": text,
+        "start": position(doc, start),
+        "end": position(doc, end),
+        "paragraphs": paragraphs,
+        "paragraphs_truncated": last - first + 1 > MAX_SELECTED_PARAGRAPHS,
+    }))
+}
+
+/// The number each item of a numbered list shows, counted as the editor
+/// counts them: per list and level, an item resetting the levels below it,
+/// and only the top level starting at the list's start number.
+fn item_numbers(doc: &Document) -> HashMap<BlockId, u32> {
+    const LEVELS: usize = MAX_LIST_LEVEL as usize + 1;
+    let mut counts: HashMap<ListId, [u32; LEVELS]> = HashMap::new();
+    let mut numbers = HashMap::new();
+    for (id, paragraph) in doc.paragraphs() {
+        let Some(list) = paragraph.list else {
+            continue;
+        };
+        let Some(def) = doc.list(list.list) else {
+            continue;
+        };
+        let level = usize::from(list.level.min(MAX_LIST_LEVEL));
+        let count = counts.entry(list.list).or_insert([0; LEVELS]);
+        count[level] += 1;
+        for deeper in &mut count[level + 1..] {
+            *deeper = 0;
+        }
+        if def.kind == ListKind::Ordered {
+            let start = if level == 0 { def.start } else { 1 };
+            numbers.insert(id, start + count[level] - 1);
+        }
+    }
+    numbers
+}
+
+/// Markdown for one numbered item, exported on its own as item 1, with the
+/// number it has in the document.
+fn renumber(markdown: &str, number: u32) -> String {
+    let indent = markdown.len() - markdown.trim_start().len();
+    let digits = markdown[indent..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if digits == 0 || !markdown[indent + digits..].starts_with(['.', ')']) {
+        return markdown.to_owned();
+    }
+    format!(
+        "{}{number}{}",
+        &markdown[..indent],
+        &markdown[indent + digits..]
+    )
+}
+
+fn position(doc: &Document, at: Position) -> Value {
+    let text = doc
+        .paragraph(at.block)
+        .map(Paragraph::text)
+        .unwrap_or_default();
+    json!({ "id": at.block.to_string(), "offset": char_offset(&text, at.offset) })
+}

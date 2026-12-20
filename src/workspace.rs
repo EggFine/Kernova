@@ -1,5 +1,7 @@
 //! The main window: toolbar, the paginated editor and a status bar, with
-//! opening and saving files.
+//! opening and saving files, and answering MCP agents.
+
+mod mcp;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
@@ -9,10 +11,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kernova_document::{Alignment, Document, ListKind, StyleId};
+use kernova_document::{Alignment, Document, ListKind, Origin, StyleId};
 use kernova_editor::actions as editor_actions;
 use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
+use mcp::McpLink;
 use std::path::{Path, PathBuf};
 
 actions!(
@@ -62,6 +65,7 @@ pub struct Workspace {
     /// Set once the user agreed to close, so the next close goes through.
     closing: bool,
     busy: bool,
+    mcp: McpLink,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -81,23 +85,29 @@ impl Workspace {
                 .unwrap_or(true)
         });
         window.focus(&editor.focus_handle(cx), cx);
-        let this = Workspace {
+        let mut this = Workspace {
             editor,
             file: None,
             closing: false,
             busy: false,
+            mcp: McpLink::new(),
             _subscriptions: vec![subscription],
         };
         this.update_title(window, cx);
+        this.start_mcp(window, cx);
         this
     }
 
-    fn display_name(&self) -> String {
+    /// The name of the document's file, if it has one.
+    fn file_name(&self) -> Option<String> {
         self.file
             .as_ref()
             .and_then(|file| file.path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "未命名文档".to_owned())
+    }
+
+    fn display_name(&self) -> String {
+        self.file_name().unwrap_or_else(|| "未命名文档".to_owned())
     }
 
     fn update_title(&self, window: &mut Window, cx: &App) {
@@ -158,6 +168,7 @@ impl Workspace {
         match next {
             AfterSave::NewDocument => {
                 self.file = None;
+                self.mcp.document_replaced();
                 self.editor
                     .update(cx, |editor, cx| editor.set_document(Document::new(), cx));
                 self.update_title(window, cx);
@@ -220,6 +231,7 @@ impl Workspace {
                 match result {
                     Ok((format, imported)) => {
                         this.file = Some(FileInfo { path, format });
+                        this.mcp.document_replaced();
                         this.editor
                             .update(cx, |editor, cx| editor.set_document(imported.document, cx));
                         this.update_title(window, cx);
@@ -367,6 +379,11 @@ impl Workspace {
         let formatting = editor.formatting();
         let can_undo = editor.can_undo();
         let can_redo = editor.can_redo();
+        let undo_tooltip = if editor.undo_origin() == Some(Origin::Mcp) {
+            "撤销 MCP 所做的修改 (Ctrl+Z)"
+        } else {
+            "撤销 (Ctrl+Z)"
+        };
         let zoom = editor.zoom();
         let style = formatting.style.clone();
 
@@ -427,7 +444,7 @@ impl Workspace {
                     .ghost()
                     .small()
                     .label("撤销")
-                    .tooltip("撤销 (Ctrl+Z)")
+                    .tooltip(undo_tooltip)
                     .disabled(!can_undo)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editor
@@ -637,8 +654,12 @@ impl Workspace {
                 editor.page_count()
             ))
             .child(format!("{} 字", editor.word_count()))
+            .when(editor.undo_origin() == Some(Origin::Mcp), |row| {
+                row.child("上一次修改来自 MCP，按 Ctrl+Z 可撤销")
+            })
             .child(div().flex_1())
             .when(self.busy, |row| row.child("正在处理…"))
+            .when_some(self.mcp.status(), |row, status| row.child(status))
             .child(format)
     }
 }
