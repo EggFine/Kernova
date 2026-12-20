@@ -1,4 +1,4 @@
-use crate::{Document, EditError, Transaction};
+use crate::{Document, EditError, Origin, Transaction};
 
 /// Undo and redo stacks of transactions.
 #[derive(Clone, Debug)]
@@ -58,6 +58,11 @@ impl History {
 
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
+    }
+
+    /// Who made the change [`History::undo`] would undo next.
+    pub fn undo_origin(&self) -> Option<Origin> {
+        self.undo.last().map(|transaction| transaction.origin)
     }
 
     pub fn can_redo(&self) -> bool {

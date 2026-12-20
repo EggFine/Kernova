@@ -248,3 +248,67 @@ fn plain_text_with_line_breaks_becomes_paragraphs(cx: &mut TestAppContext) {
     assert_eq!(count, 3);
     assert_eq!(text(&editor, cx), "一\n二\n三");
 }
+
+#[gpui_kit::test]
+fn an_mcp_edit_keeps_the_cursor_on_its_text_and_undoes_first(cx: &mut TestAppContext) {
+    use kernova_document::Origin;
+
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "正文");
+    let first = editor.read_with(cx, |editor, _| editor.document().blocks()[0].id);
+
+    // An MCP client adds a heading above and text before the cursor.
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor
+                .edit_document(Origin::Mcp, window, cx, |tx| {
+                    tx.insert_paragraphs(
+                        None,
+                        vec![Paragraph::with_text("标题").with_style(StyleId::heading(1))],
+                    )?;
+                    tx.insert_text(kernova_document::Position::new(first, 0), "新")
+                })
+                .unwrap();
+        })
+    });
+    assert_eq!(text(&editor, cx), "标题\n新正文");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.selection().head.block, first);
+        assert_eq!(editor.selection().head.offset, "新正文".len());
+        assert_eq!(editor.undo_origin(), Some(Origin::Mcp));
+        assert!(editor.is_modified());
+    });
+
+    // Typing goes where the cursor was, then Ctrl+Z undoes the typing, the
+    // MCP edit and the earlier typing, in that order.
+    type_text(&editor, cx, "。");
+    assert_eq!(text(&editor, cx), "标题\n新正文。");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "标题\n新正文");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "正文");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "");
+}
+
+#[gpui_kit::test]
+fn a_failed_mcp_edit_changes_nothing(cx: &mut TestAppContext) {
+    use kernova_document::{EditError, Origin};
+
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "keep");
+    let result = cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.edit_document(Origin::Mcp, window, cx, |tx| {
+                let start = tx.doc().start();
+                tx.insert_text(start, "lost ")?;
+                Err::<(), _>(EditError::Mismatch)
+            })
+        })
+    });
+    assert_eq!(result, Err(EditError::Mismatch));
+    assert_eq!(text(&editor, cx), "keep");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.undo_origin(), Some(kernova_document::Origin::User))
+    });
+}
