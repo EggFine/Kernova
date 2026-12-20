@@ -14,6 +14,7 @@ Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 开发的跨平台类 W
 - **格式**：标题、正文、引用、代码块；加粗、倾斜、下划线、删除线；项目符号和编号列表（多级）；对齐方式。
 - **编辑**：键盘和鼠标选择、中文输入法、复制粘贴（Kernova 内部粘贴保留格式）、撤销和重做、缩放。
 - **文件格式**：Kernova 文档 `.kn`（完整保留所有内容）、Word 文档 `.docx`、Markdown `.md`。打开时自动识别格式；保存时先写临时文件再替换，中途出错不会损坏原文件。
+- **MCP 接入**：Claude Code、Codex 等 AI 智能体可以通过 MCP 读写正在打开的文档，每次修改都能用 Ctrl+Z 撤销，见下文 [MCP 接入](#mcp-接入)。
 
 ## 下载
 
@@ -29,6 +30,7 @@ Windows 版由 GitHub Actions 自动构建（`.github/workflows/windows.yml`）�
 ```sh
 cargo run                 # 新建文档
 cargo run -- 报告.docx     # 打开文件
+cargo run -- mcp          # 运行 MCP 服务器（智能体会自己启动它）
 ```
 
 也可以把文件拖进窗口打开。
@@ -43,6 +45,62 @@ sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
 ```
 
 其他平台的要求见 [GPUI Kit 文档](https://gpui-kit.com)。
+
+## MCP 接入
+
+Kernova 打开后，会在本机开一个只有当前用户能连接的通道（Windows 上是命名管道，其他系统上是权限为 0600 的 Unix 套接字）。AI 智能体运行 `Kernova mcp` 后，就能通过 [MCP](https://modelcontextprotocol.io) 读写 Kernova 窗口里正在打开的文档：
+
+- 修改会立即显示在窗口里，你的光标留在原来的文字上。每次工具调用算一次修改，可以用 Ctrl+Z 单独撤销。
+- 状态栏会显示已连接的智能体；如果上一次修改来自 MCP，状态栏和撤销按钮的提示里也会写明。
+- 智能体不会替你保存文件，保存与否由你决定。
+- 如果你在智能体读过文档之后打开了另一个文件，它之前拿到的段落编号就作废了，Kernova 会拒绝它的修改，让它先重新读取。
+- 同时只有一个 Kernova 窗口提供 MCP；再打开的窗口状态栏会显示“MCP 不可用”。
+
+### 配置智能体
+
+下面的 `C:\Apps\Kernova\Kernova.exe` 换成你电脑上 `Kernova.exe` 的实际路径；自己编译时可以用 `target\release\kernova.exe`。
+
+Claude Code：
+
+```sh
+claude mcp add kernova -s user -- "C:\Apps\Kernova\Kernova.exe" mcp
+```
+
+Codex（`~/.codex/config.toml`）：
+
+```toml
+[mcp_servers.kernova]
+command = 'C:\Apps\Kernova\Kernova.exe'
+args = ["mcp"]
+```
+
+Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
+
+```json
+"kernova": {
+  "command": "C:\\Apps\\Kernova\\Kernova.exe",
+  "args": ["mcp"]
+}
+```
+
+智能体可以在 Kernova 打开之前就启动 `Kernova mcp`；这时调用工具会得到“Kernova 没有运行”的提示，打开 Kernova 后再调用即可。
+
+### 工具
+
+段落用固定的编号（如 `b12`）指定，编辑时不会变。
+
+| 工具 | 作用 |
+| --- | --- |
+| `get_document` | 文档概况：文件名、是否有未保存的修改、页面设置、段落数、标题大纲、可用的段落样式 |
+| `read_paragraphs` | 按顺序读取段落，可以分页；可选纯文本或 Markdown |
+| `search` | 查找文字，列出所在段落和上下文 |
+| `get_selection` | 你在 Kernova 里选中的文字，以及它涉及的段落 |
+| `insert_paragraphs` | 用 Markdown 插入新段落（标题、列表、引用、代码块、加粗等） |
+| `replace_paragraph` | 用 Markdown 改写一个段落 |
+| `replace_text` | 精确替换文字，保留原有格式 |
+| `delete_paragraphs` | 删除段落 |
+| `set_paragraph_format` | 设置段落样式、对齐方式、列表 |
+| `format_text` | 设置加粗、倾斜、下划线、删除线、颜色、字号 |
 
 ## 快捷键
 
@@ -69,7 +127,8 @@ macOS 上用 Cmd 代替 Ctrl。
 | `kernova-docx` | DOCX 导入导出，兼容中文版 Word 和 WPS |
 | `kernova-markdown` | Markdown 导入导出 |
 | `kernova-editor` | 编辑器：断行、排版分页、绘制、光标选区、输入法 |
-| `kernova`（根目录） | 应用窗口：工具栏、状态栏、文件操作 |
+| `kernova-mcp` | MCP 服务器：文档工具、`Kernova mcp` 命令，以及它和 Kernova 窗口之间的本地通道 |
+| `kernova`（根目录） | 应用窗口：工具栏、状态栏、文件操作、回答 MCP 智能体的调用 |
 
 ```sh
 cargo test --workspace     # 运行全部测试

@@ -10,6 +10,10 @@ gpui-kit.workspace = true
 kernova-document.workspace = true
 kernova-editor.workspace = true
 kernova-format.workspace = true
+kernova-mcp.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [workspace]
 members = ["crates/*"]
@@ -21,11 +25,14 @@ edition = "2024"
 rust-version = "1.100"
 
 [workspace.dependencies]
+async-channel = "2"
 gpui-kit = "1.0.0"
+interprocess = "2.4"
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-editor = { path = "crates/kernova-editor" }
 kernova-format = { path = "crates/kernova-format" }
+kernova-mcp = { path = "crates/kernova-mcp" }
 kernova-markdown = { path = "crates/kernova-markdown" }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.42"

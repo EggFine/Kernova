@@ -1,0 +1,14 @@
+[package]
+name = "kernova-mcp"
+description = "Kernova's MCP server: document tools for AI agents, relayed to the open Kernova window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+interprocess.workspace = true
+kernova-document.workspace = true
+kernova-markdown.workspace = true
+serde.workspace = true
+serde_json.workspace = true

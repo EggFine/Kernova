@@ -1,0 +1,424 @@
+use super::*;
+use kernova_document::{Alignment, History, ListKind, Origin, Position, StyleId};
+
+fn doc(markdown: &str) -> Document {
+    kernova_markdown::import(markdown).document
+}
+
+fn ids(doc: &Document) -> Vec<String> {
+    doc.blocks()
+        .iter()
+        .map(|block| block.id.to_string())
+        .collect()
+}
+
+fn texts(doc: &Document) -> Vec<String> {
+    doc.paragraphs().map(|(_, p)| p.text()).collect()
+}
+
+fn read_with(doc: &Document, selection: Range, tool: &str, args: Value) -> Value {
+    let context = DocumentContext::new(doc, selection).file_name(Some("报告.kn".into()));
+    match prepare(tool, &args, &context) {
+        Ok(Prepared::Read(answer)) => answer,
+        Ok(Prepared::Edit(_)) => panic!("{tool} should only read"),
+        Err(error) => panic!("{tool} was refused: {error}"),
+    }
+}
+
+fn read(doc: &Document, tool: &str, args: Value) -> Value {
+    read_with(doc, Range::collapsed(doc.start()), tool, args)
+}
+
+/// Prepares and applies an edit, returning its answer and the transaction.
+fn edit(doc: &mut Document, tool: &str, args: Value) -> (Value, kernova_document::Transaction) {
+    let prepared = {
+        let context = DocumentContext::new(doc, Range::collapsed(doc.start()));
+        prepare(tool, &args, &context)
+    };
+    match prepared {
+        Ok(Prepared::Edit(edit)) => doc.edit(Origin::Mcp, |tx| edit.apply(tx)).unwrap(),
+        Ok(Prepared::Read(_)) => panic!("{tool} should edit"),
+        Err(error) => panic!("{tool} was refused: {error}"),
+    }
+}
+
+fn refusal(doc: &Document, tool: &str, args: Value) -> String {
+    let context = DocumentContext::new(doc, Range::collapsed(doc.start()));
+    match prepare(tool, &args, &context) {
+        Err(error) => error.message().to_owned(),
+        Ok(_) => panic!("{tool} should have been refused"),
+    }
+}
+
+#[test]
+fn every_definition_is_a_tool_with_a_schema() {
+    let definitions = definitions();
+    let mut names: Vec<&str> = definitions
+        .iter()
+        .map(|definition| definition["name"].as_str().unwrap())
+        .collect();
+    for definition in &definitions {
+        assert!(definition["description"].as_str().unwrap().len() > 20);
+        assert_eq!(definition["inputSchema"]["type"], "object");
+        for required in definition["inputSchema"]["required"].as_array().unwrap() {
+            let name = required.as_str().unwrap();
+            assert!(definition["inputSchema"]["properties"].get(name).is_some());
+        }
+    }
+    assert!(names.iter().all(|name| is_tool(name)));
+    assert!(!is_tool("format_disk"));
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), definitions.len());
+
+    let doc = Document::new();
+    assert!(refusal(&doc, "format_disk", json!({})).contains("no tool"));
+}
+
+#[test]
+fn get_document_gives_the_outline_and_styles() {
+    let doc = doc("# 第一章\n\n正文\n\n## 第一节\n\n更多正文\n");
+    let answer = read(&doc, "get_document", json!({}));
+    assert_eq!(answer["file"], "报告.kn");
+    assert_eq!(answer["paragraphs"], 4);
+    assert_eq!(answer["characters"], 12);
+    assert_eq!(answer["page"]["size"], "A4");
+    let ids = ids(&doc);
+    assert_eq!(
+        answer["outline"],
+        json!([
+            { "id": ids[0], "level": 1, "text": "第一章" },
+            { "id": ids[2], "level": 2, "text": "第一节" },
+        ])
+    );
+    let styles = answer["paragraph_styles"].as_array().unwrap();
+    assert!(styles.iter().any(|style| style["id"] == "Heading1"));
+    assert!(refusal(&doc, "get_document", json!({ "x": 1 })).contains("no arguments"));
+}
+
+#[test]
+fn read_paragraphs_pages_through_text_or_markdown() {
+    let doc = doc("# 标题\n\n有 **加粗** 的正文\n\n- 一项\n- 二项\n");
+    let ids = ids(&doc);
+    let first = read(&doc, "read_paragraphs", json!({ "count": 2 }));
+    assert_eq!(first["total"], 4);
+    assert_eq!(first["next"], ids[2]);
+    assert_eq!(
+        first["paragraphs"],
+        json!([
+            { "id": ids[0], "style": "Heading1", "text": "标题" },
+            { "id": ids[1], "style": "Normal", "text": "有 加粗 的正文" },
+        ])
+    );
+    let rest = read(
+        &doc,
+        "read_paragraphs",
+        json!({ "from": ids[1], "format": "markdown" }),
+    );
+    assert_eq!(rest["next"], Value::Null);
+    assert_eq!(rest["paragraphs"][0]["markdown"], "有 **加粗** 的正文");
+    assert_eq!(
+        rest["paragraphs"][1]["list"],
+        json!({ "kind": "bullet", "level": 0 })
+    );
+    assert!(
+        refusal(&doc, "read_paragraphs", json!({ "from": "b99" })).contains("no paragraph b99")
+    );
+    assert!(refusal(&doc, "read_paragraphs", json!({ "count": 0 })).contains("from 1"));
+    assert!(
+        refusal(&doc, "read_paragraphs", json!({ "form": "x" }))
+            .contains("Unknown argument `form`")
+    );
+}
+
+#[test]
+fn numbered_items_show_the_numbers_the_user_sees() {
+    let doc = doc("1. 甲\n2. 乙\n   1. 子\n   2. 丑\n3. 丙\n");
+    let answer = read(&doc, "read_paragraphs", json!({ "format": "markdown" }));
+    let markdown: Vec<&str> = answer["paragraphs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["markdown"].as_str().unwrap())
+        .collect();
+    // Each paragraph stands alone, so nesting shows in `list.level`.
+    assert_eq!(markdown, ["1. 甲", "2. 乙", "1. 子", "2. 丑", "3. 丙"]);
+    assert_eq!(answer["paragraphs"][2]["list"]["level"], 1);
+    let text = read(&doc, "read_paragraphs", json!({}));
+    assert_eq!(
+        text["paragraphs"][4]["list"],
+        json!({ "kind": "numbered", "level": 0, "number": 3 })
+    );
+}
+
+#[test]
+fn search_lists_matches_with_context() {
+    let doc = doc("Kernova 是一个编辑器。\n\n我们用 kernova 写文档。\n");
+    let ids = ids(&doc);
+    let answer = read(&doc, "search", json!({ "query": "KERNOVA" }));
+    assert_eq!(answer["total"], 2);
+    assert_eq!(answer["matches"][1]["id"], ids[1]);
+    assert_eq!(answer["matches"][1]["offset"], 4);
+    assert_eq!(answer["matches"][1]["text"], "我们用 kernova 写文档。");
+    let exact = read(
+        &doc,
+        "search",
+        json!({ "query": "KERNOVA", "case_sensitive": true }),
+    );
+    assert_eq!(exact["total"], 0);
+}
+
+#[test]
+fn get_selection_returns_the_selected_text_and_its_paragraphs() {
+    let doc = doc("第一段文字\n\n第二段文字\n\n第三段\n");
+    let blocks = doc.blocks();
+    let selection = Range::new(
+        Position::new(blocks[1].id, "第二段".len()),
+        Position::new(blocks[0].id, "第一".len()),
+    );
+    let answer = read_with(&doc, selection, "get_selection", json!({}));
+    assert_eq!(answer["empty"], false);
+    assert_eq!(answer["text"], "段文字\n第二段");
+    assert_eq!(
+        answer["start"],
+        json!({ "id": blocks[0].id.to_string(), "offset": 2 })
+    );
+    assert_eq!(
+        answer["end"],
+        json!({ "id": blocks[1].id.to_string(), "offset": 3 })
+    );
+    assert_eq!(answer["paragraphs"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn insert_paragraphs_places_markdown_and_joins_lists() {
+    let mut doc = doc("开头\n\n- 甲\n- 乙\n\n结尾\n");
+    let before = ids(&doc);
+    let (answer, _) = edit(
+        &mut doc,
+        "insert_paragraphs",
+        json!({ "markdown": "- 丙\n\n## 小节\n\n**新**内容", "after": before[2] }),
+    );
+    let inserted = answer["inserted"].as_array().unwrap();
+    assert_eq!(inserted.len(), 3);
+    assert_eq!(
+        texts(&doc),
+        ["开头", "甲", "乙", "丙", "小节", "新内容", "结尾"]
+    );
+    let list_of = |doc: &Document, i: usize| doc.blocks()[i].as_paragraph().unwrap().list;
+    assert_eq!(
+        list_of(&doc, 3).unwrap().list,
+        list_of(&doc, 2).unwrap().list
+    );
+    assert_eq!(
+        doc.blocks()[4].as_paragraph().unwrap().style,
+        StyleId::heading(2)
+    );
+
+    edit(
+        &mut doc,
+        "insert_paragraphs",
+        json!({ "markdown": "最前", "after": "start" }),
+    );
+    edit(&mut doc, "insert_paragraphs", json!({ "markdown": "最后" }));
+    let texts = texts(&doc);
+    assert_eq!(texts.first().unwrap(), "最前");
+    assert_eq!(texts.last().unwrap(), "最后");
+}
+
+#[test]
+fn replace_paragraph_keeps_the_id_and_adds_the_rest_after_it() {
+    let mut doc = doc("旧的一段\n\n后面\n");
+    let target = doc.blocks()[0].id;
+    let (answer, _) = edit(
+        &mut doc,
+        "replace_paragraph",
+        json!({ "id": target.to_string(), "markdown": "# 新标题\n\n新的正文" }),
+    );
+    assert_eq!(answer["id"], target.to_string());
+    assert_eq!(answer["inserted"].as_array().unwrap().len(), 1);
+    assert_eq!(texts(&doc), ["新标题", "新的正文", "后面"]);
+    assert_eq!(doc.blocks()[0].id, target);
+    assert_eq!(doc.paragraph(target).unwrap().style, StyleId::heading(1));
+}
+
+#[test]
+fn replace_text_needs_a_unique_match_and_keeps_formatting() {
+    let mut doc = doc("这是 **重要** 的事，重要的事说三遍。\n\n不重要\n");
+    let first = doc.blocks()[0].id;
+    assert!(
+        refusal(
+            &doc,
+            "replace_text",
+            json!({ "find": "重要", "replace": "关键" })
+        )
+        .contains("3 times")
+    );
+    assert!(
+        refusal(
+            &doc,
+            "replace_text",
+            json!({ "find": "没有", "replace": "x" })
+        )
+        .contains("not in the document")
+    );
+
+    edit(
+        &mut doc,
+        "replace_text",
+        json!({ "find": "这是 重要", "replace": "这是 关键", "id": first.to_string() }),
+    );
+    let paragraph = doc.paragraph(first).unwrap();
+    assert_eq!(paragraph.text(), "这是 关键 的事，重要的事说三遍。");
+    // The replacement takes the formatting of the first character it
+    // replaced, which is plain.
+    assert!(
+        paragraph
+            .runs
+            .iter()
+            .all(|run| run.props.bold != Some(true))
+    );
+
+    let (answer, _) = edit(
+        &mut doc,
+        "replace_text",
+        json!({ "find": "重要", "replace": "要紧", "all": true }),
+    );
+    assert_eq!(answer["replaced"], 2);
+    assert_eq!(texts(&doc), ["这是 关键 的事，要紧的事说三遍。", "不要紧"]);
+}
+
+#[test]
+fn replacing_formatted_text_keeps_its_formatting() {
+    let mut doc = doc("普通 **加粗词** 普通\n");
+    edit(
+        &mut doc,
+        "replace_text",
+        json!({ "find": "加粗词", "replace": "新词" }),
+    );
+    let paragraph = doc.blocks()[0].as_paragraph().unwrap();
+    let bold: Vec<&str> = paragraph
+        .runs
+        .iter()
+        .filter(|run| run.props.bold == Some(true))
+        .map(|run| run.text.as_str())
+        .collect();
+    assert_eq!(bold, ["新词"]);
+}
+
+#[test]
+fn delete_paragraphs_keeps_one() {
+    let mut doc = doc("一\n\n二\n\n三\n");
+    let ids = ids(&doc);
+    assert!(refusal(&doc, "delete_paragraphs", json!({ "ids": ids })).contains("at least one"));
+    edit(
+        &mut doc,
+        "delete_paragraphs",
+        json!({ "ids": [ids[2], ids[0], ids[2]] }),
+    );
+    assert_eq!(texts(&doc), ["二"]);
+}
+
+#[test]
+fn set_paragraph_format_changes_style_alignment_and_lists() {
+    let mut doc = doc("1. 第一\n\n第二\n\n第三\n");
+    let ids = ids(&doc);
+    edit(
+        &mut doc,
+        "set_paragraph_format",
+        json!({ "ids": [ids[1]], "list": "numbered" }),
+    );
+    let list_of = |doc: &Document, i: usize| doc.blocks()[i].as_paragraph().unwrap().list;
+    assert_eq!(
+        list_of(&doc, 1).unwrap().list,
+        list_of(&doc, 0).unwrap().list
+    );
+
+    edit(
+        &mut doc,
+        "set_paragraph_format",
+        json!({ "ids": [ids[2]], "style": "heading 2", "alignment": "center" }),
+    );
+    let third = doc.blocks()[2].as_paragraph().unwrap();
+    assert_eq!(third.style, StyleId::heading(2));
+    assert_eq!(third.props.alignment, Some(Alignment::Center));
+
+    edit(
+        &mut doc,
+        "set_paragraph_format",
+        json!({ "ids": [ids[0], ids[1]], "list": "none" }),
+    );
+    assert!(list_of(&doc, 0).is_none() && list_of(&doc, 1).is_none());
+    assert!(
+        refusal(
+            &doc,
+            "set_paragraph_format",
+            json!({ "ids": [ids[0]], "list_level": 1 })
+        )
+        .contains("not in a list")
+    );
+    assert!(
+        refusal(
+            &doc,
+            "set_paragraph_format",
+            json!({ "ids": [ids[0]], "style": "Fancy" })
+        )
+        .contains("no paragraph style")
+    );
+    assert!(
+        refusal(&doc, "set_paragraph_format", json!({ "ids": [ids[0]] }))
+            .contains("Nothing to change")
+    );
+    let kinds: Vec<ListKind> = doc.lists().values().map(|def| def.kind).collect();
+    assert!(kinds.contains(&ListKind::Ordered));
+}
+
+#[test]
+fn format_text_formats_a_match_or_the_paragraph() {
+    let mut doc = doc("请注意这一句。\n");
+    let id = doc.blocks()[0].id.to_string();
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "text": "注意", "bold": true, "color": "#C00000" }),
+    );
+    let paragraph = doc.blocks()[0].as_paragraph().unwrap();
+    let bold: Vec<&str> = paragraph
+        .runs
+        .iter()
+        .filter(|run| run.props.bold == Some(true))
+        .map(|run| run.text.as_str())
+        .collect();
+    assert_eq!(bold, ["注意"]);
+
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "font_size": 14 }),
+    );
+    let paragraph = doc.blocks()[0].as_paragraph().unwrap();
+    assert!(
+        paragraph
+            .runs
+            .iter()
+            .all(|run| run.props.font_size == Some(14.0))
+    );
+    assert!(refusal(&doc, "format_text", json!({ "id": id, "color": "red" })).contains("#RRGGBB"));
+    assert!(refusal(&doc, "format_text", json!({ "id": id })).contains("Nothing to change"));
+}
+
+#[test]
+fn an_edit_is_one_undoable_transaction() {
+    let mut doc = doc("一\n\n二\n");
+    let before = doc.clone();
+    let mut history = History::default();
+    let (_, tx) = edit(
+        &mut doc,
+        "insert_paragraphs",
+        json!({ "markdown": "- 列表\n\n# 标题\n", "after": "start" }),
+    );
+    assert_eq!(tx.origin, Origin::Mcp);
+    history.record(tx);
+    history.undo(&mut doc).unwrap();
+    assert_eq!(doc, before);
+}
