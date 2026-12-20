@@ -1,5 +1,7 @@
-// Keep the console window away on Windows release builds.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// A window program on Windows, so opening Kernova shows no console. Whoever
+// starts it with pipes, such as `cargo run` or an agent starting
+// `kernova mcp`, still gets its output, since they hand it their handles.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod assets;
 mod workspace;
