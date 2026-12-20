@@ -16,7 +16,7 @@ Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 开发的跨平台类 W
 - **编辑**：键盘和鼠标选择、中文输入法、复制粘贴（Kernova 内部粘贴保留格式）、撤销和重做、缩放。
 - **查找和替换**：在文档上方的查找栏里查找文字，所有匹配处高亮显示，可以逐个跳转、区分大小写、逐处替换或全部替换（全部替换只算一步撤销）。
 - **文件格式**：Kernova 文档 `.kn`（完整保留所有内容）、Word 文档 `.docx`、Markdown `.md`。打开时自动识别格式；保存时先写临时文件再替换，中途出错不会损坏原文件。
-- **MCP 接入**：Claude Code、Codex 等 AI 智能体可以通过 MCP 读写正在打开的文档，每次修改都能用 Ctrl+Z 撤销，见下文 [MCP 接入](#mcp-接入)。
+- **MCP 接入**：Claude Code、Codex 等 AI 智能体可以通过 MCP 读写正在打开的文档，每次修改都能用 Ctrl+Z 撤销；没有窗口时也能无头使用，直接打开、编辑和保存文件，见下文 [MCP 接入](#mcp-接入)。
 
 ## 下载
 
@@ -33,6 +33,7 @@ Windows 版由 GitHub Actions 自动构建（`.github/workflows/windows.yml`）�
 cargo run                 # 新建文档
 cargo run -- 报告.docx     # 打开文件
 cargo run -- mcp          # 运行 MCP 服务器（智能体会自己启动它）
+cargo run -- mcp --headless   # 无头模式的 MCP 服务器，不连接窗口
 ```
 
 也可以把文件拖进窗口打开。
@@ -93,7 +94,14 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 }
 ```
 
-智能体可以在 Kernova 打开之前就启动 `Kernova mcp`；这时调用工具会得到“Kernova 没有运行”的提示，打开 Kernova 后再调用即可。
+### 无头模式
+
+没有打开 Kernova 窗口时，智能体也能用 Kernova：`Kernova mcp` 会在自己的进程里管理一份文档，智能体用 `open_document` 打开 `.kn`、`.docx`、`.md` 文件（或用 `new_document` 新建），用其他工具编辑，再用 `save_document` 保存。适合在服务器、CI 或后台任务里批量处理文档。
+
+- 一个会话在第一次找到窗口、或第一次打开/新建/修改无头文档时就定下来：之后一直用窗口，或一直用无头文档，不会中途换成另一份文档。只读不改的调用不算。`get_document` 返回的 `mode` 会说明是 `window` 还是 `headless`。
+- 命令最后加上 `--headless` 就始终用无头模式、不连接窗口，例如：`claude mcp add kernova-headless -s user -- "C:\Apps\Kernova\Kernova.exe" mcp --headless`。
+- 无头模式不会替你自动保存；保存到另一个已经存在的文件时，需要明确允许覆盖。有未保存的修改时，打开或新建文档需要明确放弃修改。
+- 智能体可以用 `undo` 撤销自己的上一次修改；在窗口里它只能撤销智能体做的修改，撤销不了你自己的输入。
 
 ### 工具
 
@@ -112,6 +120,8 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 | `set_paragraph_format` | 设置段落样式、对齐方式、列表 |
 | `format_text` | 设置加粗、倾斜、下划线、删除线、颜色、字号 |
 | `set_page_setup` | 设置纸张、方向和页边距 |
+| `undo` | 撤销智能体的上一次修改 |
+| `open_document` / `new_document` / `save_document` | 打开、新建、保存文件（仅无头模式；窗口里由你操作） |
 
 ## 快捷键
 

@@ -4088,6 +4088,7 @@ dependencies = [
  "async-channel",
  "interprocess",
  "kernova-document",
+ "kernova-format",
  "kernova-markdown",
  "serde",
  "serde_json",

@@ -8,6 +8,9 @@ use kernova_mcp::relay::{self, ConnectionId, RelayEvent, ToolCall};
 use kernova_mcp::tools::{self, DocumentContext, Prepared, ToolError};
 use std::collections::BTreeMap;
 
+const NOT_AN_AGENT_CHANGE: &str =
+    "The last change in the Kernova window is not one an agent made, so it is the user's to undo.";
+
 const REPLACED: &str = "The user opened another document in Kernova since you last read it, so the paragraph ids you have belong to the old one. Read the document again before editing it.";
 
 /// Agents connected to this window, and whether they can connect at all.
@@ -136,6 +139,16 @@ impl Workspace {
                 .map_err(|error| {
                     format!("Kernova could not make the change ({error}). Read the document again and retry.")
                 }),
+            Ok(Prepared::Undo) => self.editor.update(cx, |editor, cx| {
+                // Only an agent's change: the user's own typing is theirs to undo.
+                match editor.undo_origin() {
+                    Some(Origin::Mcp) => {}
+                    Some(_) => return Err(NOT_AN_AGENT_CHANGE.to_owned()),
+                    None => return Err("There is nothing to undo.".to_owned()),
+                }
+                editor.undo_action(window, cx);
+                Ok(serde_json::json!({ "undone": true }))
+            }),
         };
         call.reply(answer);
     }
@@ -156,6 +169,8 @@ fn decide(
         Ok(Prepared::Edit(_)) if seen.is_some_and(|seen| seen != generation) => {
             (Err(REPLACED.to_owned()), false)
         }
+        // Undoing shows nothing of what the document holds.
+        Ok(Prepared::Undo) => (Ok(Prepared::Undo), false),
         Ok(prepared) => (Ok(prepared), true),
     }
 }

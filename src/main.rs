@@ -15,7 +15,9 @@ fn main() {
     // `kernova mcp` is the MCP server agents start; it relays their tool
     // calls to the open window and shows none of its own.
     if argument.as_deref() == Some(std::ffi::OsStr::new("mcp")) {
-        std::process::exit(kernova_mcp::serve_stdio());
+        // `--headless` works on files without ever looking for a window.
+        let headless = std::env::args_os().skip(2).any(|arg| arg == "--headless");
+        std::process::exit(kernova_mcp::serve_stdio(headless));
     }
     // A file passed on the command line, as when opened from Explorer.
     let path = argument.map(PathBuf::from);

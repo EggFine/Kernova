@@ -11,8 +11,6 @@ kernova-document.workspace = true
 kernova-editor.workspace = true
 kernova-format.workspace = true
 kernova-mcp.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
 
 [features]

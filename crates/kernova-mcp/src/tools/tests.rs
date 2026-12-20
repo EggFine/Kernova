@@ -21,6 +21,7 @@ fn read_with(doc: &Document, selection: Range, tool: &str, args: Value) -> Value
     match prepare(tool, &args, &context) {
         Ok(Prepared::Read(answer)) => answer,
         Ok(Prepared::Edit(_)) => panic!("{tool} should only read"),
+        Ok(Prepared::Undo) => panic!("{tool} should only read"),
         Err(error) => panic!("{tool} was refused: {error}"),
     }
 }
@@ -38,6 +39,7 @@ fn edit(doc: &mut Document, tool: &str, args: Value) -> (Value, kernova_document
     match prepared {
         Ok(Prepared::Edit(edit)) => doc.edit(Origin::Mcp, |tx| edit.apply(tx)).unwrap(),
         Ok(Prepared::Read(_)) => panic!("{tool} should edit"),
+        Ok(Prepared::Undo) => panic!("{tool} should edit"),
         Err(error) => panic!("{tool} was refused: {error}"),
     }
 }
@@ -450,4 +452,18 @@ fn set_page_setup_changes_paper_orientation_and_margins() {
         )
         .contains("less than 2 cm")
     );
+}
+
+#[test]
+fn undo_is_prepared_and_file_tools_belong_to_headless_work() {
+    let doc = Document::new();
+    let context = DocumentContext::new(&doc, Range::collapsed(doc.start()));
+    assert!(matches!(
+        prepare("undo", &json!({}), &context),
+        Ok(Prepared::Undo)
+    ));
+    for tool in ["open_document", "new_document", "save_document"] {
+        assert!(is_tool(tool));
+        assert!(refusal(&doc, tool, json!({})).contains("--headless"));
+    }
 }
