@@ -122,6 +122,7 @@ pub fn prepare(
         "delete_paragraphs" => change(edit::delete_paragraphs(&args, context)),
         "set_paragraph_format" => change(edit::set_paragraph_format(&args, context)),
         "format_text" => change(edit::format_text(&args, context)),
+        "set_page_setup" => change(edit::set_page_setup(&args, context)),
         _ => Err(ToolError::new(format!("There is no tool named `{tool}`."))),
     }
 }
@@ -156,7 +157,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "get_document",
             "Get document overview",
-            "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup, how many paragraphs it has, the outline of its headings with their paragraph ids, and the paragraph styles it defines. Call this first.",
+            "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup (paper, orientation, size and margins in centimetres), how many paragraphs it has, the outline of its headings with their paragraph ids, and the paragraph styles it defines. Call this first.",
             json!({}),
             &[],
             Hints::READ,
@@ -301,6 +302,25 @@ pub fn definitions() -> Vec<Value> {
                 },
             }),
             &["id"],
+            Hints::IDEMPOTENT,
+        ),
+        tool(
+            "set_page_setup",
+            "Set up the page",
+            "Changes the paper size, orientation or margins of the whole document. Give only what changes. Turning the page also turns its margins with it, as Word does.",
+            json!({
+                "paper": {
+                    "type": "string",
+                    "enum": ["A4", "A3", "A5", "B5", "16开", "32开", "Letter", "Legal"],
+                    "description": "Paper size. B5 is the ISO size, 17.6 × 25 cm.",
+                },
+                "orientation": { "type": "string", "enum": ["portrait", "landscape"] },
+                "margin_top_cm": { "type": "number", "minimum": 0 },
+                "margin_bottom_cm": { "type": "number", "minimum": 0 },
+                "margin_left_cm": { "type": "number", "minimum": 0 },
+                "margin_right_cm": { "type": "number", "minimum": 0 },
+            }),
+            &[],
             Hints::IDEMPOTENT,
         ),
     ]
@@ -489,6 +509,31 @@ pub(crate) fn paragraph_ids(doc: &Document, written: &[&str]) -> Result<Vec<Bloc
         return Err(ToolError::new("Give at least one paragraph id."));
     }
     Ok(ids)
+}
+
+/// Points in a centimetre.
+pub(crate) const POINTS_PER_CM: f32 = 72.0 / 2.54;
+
+/// A length in points as centimetres, to two decimals.
+pub(crate) fn cm(points: f32) -> f64 {
+    (f64::from(points / POINTS_PER_CM) * 100.0).round() / 100.0
+}
+
+/// The page setup as `get_document` and `set_page_setup` describe it.
+pub(crate) fn page_info(page: &kernova_document::PageSetup) -> Value {
+    let margins = page.margins;
+    json!({
+        "paper": page.paper_size().map_or("custom", |paper| paper.name()),
+        "orientation": if page.is_landscape() { "landscape" } else { "portrait" },
+        "width_cm": cm(page.width),
+        "height_cm": cm(page.height),
+        "margins_cm": {
+            "top": cm(margins.top),
+            "bottom": cm(margins.bottom),
+            "left": cm(margins.left),
+            "right": cm(margins.right),
+        },
+    })
 }
 
 fn id_strings(ids: &[BlockId]) -> Vec<String> {

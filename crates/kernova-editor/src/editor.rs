@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     Alignment, BlockId, Color, Document, EditError, History, ListKind, ListRef, MAX_LIST_LEVEL,
-    Origin, Paragraph, Position, Range, Run, RunProps, StyleId, Transaction, Tx,
+    Origin, PageSetup, Paragraph, Position, Range, Run, RunProps, StyleId, Transaction, Tx,
 };
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
@@ -1843,6 +1843,14 @@ impl Editor {
         self.set_style(StyleId::heading(3), window, cx);
     }
     /// Gives the selected paragraphs a style, or Normal if they all have it.
+    /// Changes the paper and margins of the document, as one step to undo.
+    pub fn set_page_setup(&mut self, page: PageSetup, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            tx.set_page(page)?;
+            Ok(selection)
+        });
+    }
+
     /// Gives the selected paragraphs a paragraph style. Unlike the heading
     /// shortcuts, applying the style they already have keeps it.
     pub fn apply_style(&mut self, style: StyleId, window: &mut Window, cx: &mut Context<Self>) {

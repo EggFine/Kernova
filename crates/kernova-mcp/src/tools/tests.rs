@@ -82,7 +82,8 @@ fn get_document_gives_the_outline_and_styles() {
     assert_eq!(answer["file"], "报告.kn");
     assert_eq!(answer["paragraphs"], 4);
     assert_eq!(answer["characters"], 12);
-    assert_eq!(answer["page"]["size"], "A4");
+    assert_eq!(answer["page"]["paper"], "A4");
+    assert_eq!(answer["page"]["margins_cm"]["top"], 2.54);
     let ids = ids(&doc);
     assert_eq!(
         answer["outline"],
@@ -421,4 +422,32 @@ fn an_edit_is_one_undoable_transaction() {
     history.record(tx);
     history.undo(&mut doc).unwrap();
     assert_eq!(doc, before);
+}
+
+#[test]
+fn set_page_setup_changes_paper_orientation_and_margins() {
+    let mut doc = doc("正文\n");
+    let (answer, _) = edit(
+        &mut doc,
+        "set_page_setup",
+        json!({ "paper": "a3", "orientation": "landscape", "margin_left_cm": 2 }),
+    );
+    assert_eq!(answer["paper"], "A3");
+    assert_eq!(answer["orientation"], "landscape");
+    assert_eq!(answer["width_cm"], 42.0);
+    assert_eq!(answer["margins_cm"]["left"], 2.0);
+    // Turning the page moved Word's 2.54 cm top margin to the right.
+    assert_eq!(answer["margins_cm"]["right"], 2.54);
+    assert!(doc.page().is_landscape());
+
+    assert!(refusal(&doc, "set_page_setup", json!({})).contains("Nothing to change"));
+    assert!(refusal(&doc, "set_page_setup", json!({ "paper": "A6" })).contains("Unknown paper"));
+    assert!(
+        refusal(
+            &doc,
+            "set_page_setup",
+            json!({ "margin_left_cm": 30, "margin_right_cm": 30 })
+        )
+        .contains("less than 2 cm")
+    );
 }
