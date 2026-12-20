@@ -26,8 +26,8 @@ pub const PX_PER_PT: f32 = 96.0 / 72.0;
 const LIST_INDENT_PT: f32 = 21.0;
 /// Distance between default tab stops: two Chinese characters at 10.5 pt.
 const TAB_INTERVAL_PT: f32 = 21.0;
-/// Font size when no style sets one.
-const DEFAULT_FONT_SIZE_PT: f32 = 10.5;
+/// Font size of text whose styles set none, in points.
+pub const DEFAULT_FONT_SIZE_PT: f32 = 10.5;
 /// Width drawn for a selected paragraph end, in points.
 const PARAGRAPH_MARK_PT: f32 = 4.0;
 

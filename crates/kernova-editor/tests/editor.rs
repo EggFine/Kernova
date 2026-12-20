@@ -312,3 +312,51 @@ fn a_failed_mcp_edit_changes_nothing(cx: &mut TestAppContext) {
         assert_eq!(editor.undo_origin(), Some(kernova_document::Origin::User))
     });
 }
+
+#[gpui_kit::test]
+fn format_selection_sets_fonts_colors_and_sizes(cx: &mut TestAppContext) {
+    use kernova_document::Color;
+
+    let (editor, cx) = open(cx, Document::new());
+    // At a cursor, the formatting applies to what is typed next.
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.format_selection(window, cx, |props| props.font_size = Some(16.0))
+        })
+    });
+    type_text(&editor, cx, "大字");
+    editor.read_with(cx, |editor, _| {
+        let formatting = editor.formatting();
+        assert_eq!(formatting.font_size, 16.0);
+        assert!(formatting.east_asian);
+        let paragraph = &editor.document().blocks()[0];
+        let run = &paragraph.as_paragraph().unwrap().runs[0];
+        assert_eq!(run.props.font_size, Some(16.0));
+    });
+
+    // On a selection, quick successive changes, as while dragging a color
+    // slider, are one undo step.
+    cx.simulate_keystrokes("ctrl-a");
+    for shade in [0x40, 0x80, 0xC0] {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.format_selection(window, cx, |props| {
+                    props.color = Some(Color::rgb(shade, 0, 0));
+                    props.font_family_east_asia = Some("SimHei".into());
+                })
+            })
+        });
+    }
+    editor.read_with(cx, |editor, _| {
+        let formatting = editor.formatting();
+        assert_eq!(formatting.color, Some(Color::rgb(0xC0, 0, 0)));
+        assert_eq!(formatting.font_family_east_asia.as_deref(), Some("SimHei"));
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    editor.read_with(cx, |editor, _| {
+        let formatting = editor.formatting();
+        assert_eq!(formatting.color, None);
+        assert_eq!(formatting.font_family_east_asia, None);
+        assert_eq!(editor.document().plain_text(), "大字");
+    });
+}

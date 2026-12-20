@@ -1,6 +1,7 @@
 // Keep the console window away on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod assets;
 mod workspace;
 
 use gpui_kit::*;
@@ -18,7 +19,7 @@ fn main() {
     let path = argument.map(PathBuf::from);
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             kernova_editor::init(cx);
