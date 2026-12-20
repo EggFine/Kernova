@@ -21,7 +21,7 @@ fn read_with(doc: &Document, selection: Range, tool: &str, args: Value) -> Value
     match prepare(tool, &args, &context) {
         Ok(Prepared::Read(answer)) => answer,
         Ok(Prepared::Edit(_)) => panic!("{tool} should only read"),
-        Ok(Prepared::Undo) => panic!("{tool} should only read"),
+        Ok(Prepared::Undo | Prepared::ExportPdf { .. }) => panic!("{tool} should only read"),
         Err(error) => panic!("{tool} was refused: {error}"),
     }
 }
@@ -39,7 +39,7 @@ fn edit(doc: &mut Document, tool: &str, args: Value) -> (Value, kernova_document
     match prepared {
         Ok(Prepared::Edit(edit)) => doc.edit(Origin::Mcp, |tx| edit.apply(tx)).unwrap(),
         Ok(Prepared::Read(_)) => panic!("{tool} should edit"),
-        Ok(Prepared::Undo) => panic!("{tool} should edit"),
+        Ok(Prepared::Undo | Prepared::ExportPdf { .. }) => panic!("{tool} should edit"),
         Err(error) => panic!("{tool} was refused: {error}"),
     }
 }
@@ -710,4 +710,25 @@ fn cells_are_merged_and_split_by_agents() {
         json!({ "table": "t1", "action": "split_cell", "row": 1, "column": 1 }),
     );
     assert!(doc.tables().values().next().unwrap().merges.is_empty());
+}
+
+#[test]
+fn pdf_targets_are_checked_before_anything_is_written() {
+    let doc = Document::new();
+    let here = std::env::temp_dir().join("kernova-pdf-target-test.pdf");
+    let _ = std::fs::remove_file(&here);
+    let context = DocumentContext::new(&doc, Range::collapsed(doc.start()));
+    let prepared = prepare("export_pdf", &json!({ "path": here.to_str() }), &context);
+    assert!(matches!(prepared, Ok(Prepared::ExportPdf { path }) if path == here));
+    assert!(refusal(&doc, "export_pdf", json!({ "path": "报告.docx" })).contains(".pdf"));
+    assert!(refusal(&doc, "export_pdf", json!({ "path": "相对.pdf" })).contains("absolute"));
+    std::fs::write(&here, b"%PDF").unwrap();
+    assert!(refusal(&doc, "export_pdf", json!({ "path": here.to_str() })).contains("overwrite"));
+    let replacing = prepare(
+        "export_pdf",
+        &json!({ "path": here.to_str(), "overwrite": true }),
+        &context,
+    );
+    assert!(matches!(replacing, Ok(Prepared::ExportPdf { .. })));
+    let _ = std::fs::remove_file(&here);
 }

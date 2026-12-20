@@ -70,6 +70,41 @@ pub enum Prepared {
     Edit(PreparedEdit),
     /// Undo the last change, if an agent made it.
     Undo,
+    /// Write the document as PDF to `path`, which is absolute and free to
+    /// write: [`check_pdf_target`] passed.
+    ExportPdf { path: std::path::PathBuf },
+}
+
+/// Refuses a PDF path that is not absolute, does not end in .pdf, or names a
+/// file already there when `overwrite` is false.
+pub fn check_pdf_target(path: &std::path::Path, overwrite: bool) -> Result<(), ToolError> {
+    let is_pdf = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+    if !is_pdf {
+        return Err(ToolError::new("`path` must end in .pdf."));
+    }
+    if !path.is_absolute() {
+        return Err(ToolError::new(format!(
+            "{} is not an absolute path.",
+            path.display()
+        )));
+    }
+    if path.exists() && !overwrite {
+        return Err(ToolError::new(format!(
+            "{} already exists. Pass overwrite: true to replace it.",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The answer of `export_pdf` once the file is written.
+pub fn pdf_exported(path: &std::path::Path, pages: Option<usize>) -> Value {
+    match pages {
+        Some(pages) => json!({ "exported": path.display().to_string(), "pages": pages }),
+        None => json!({ "exported": path.display().to_string() }),
+    }
 }
 
 type Apply = Box<dyn FnOnce(&mut Tx<'_>) -> Result<Value, EditError>>;
@@ -141,6 +176,12 @@ pub fn prepare(
         "undo" => {
             args.allow(&[])?;
             Ok(Prepared::Undo)
+        }
+        "export_pdf" => {
+            args.allow(&["path", "overwrite"])?;
+            let path = std::path::PathBuf::from(args.required_str("path")?.trim());
+            check_pdf_target(&path, args.bool("overwrite")?.unwrap_or(false))?;
+            Ok(Prepared::ExportPdf { path })
         }
         // The headless document answers these itself; in the window the
         // person opens and saves files.
@@ -445,6 +486,17 @@ pub fn definitions() -> Vec<Value> {
             }),
             &["table", "action"],
             Hints::DESTRUCTIVE,
+        ),
+        tool(
+            "export_pdf",
+            "Export as PDF",
+            "Writes the document as a PDF file, with its pages, header, footer, tables and pictures as Kernova lays them out. The document itself does not change. Refuses to replace an existing file unless overwrite is true. Returns the file's path and page count.",
+            json!({
+                "path": { "type": "string", "description": "The PDF file to write, ending in .pdf. A relative path is taken from the directory kernova mcp runs in." },
+                "overwrite": { "type": "boolean", "description": "Replace the file if it exists. Defaults to false." },
+            }),
+            &["path"],
+            Hints::IDEMPOTENT,
         ),
         tool(
             "undo",

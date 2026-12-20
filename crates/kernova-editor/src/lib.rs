@@ -15,6 +15,7 @@ mod element;
 pub mod fonts;
 pub mod layout;
 pub mod numbering;
+pub mod pdf;
 
 pub use editor::{
     Editor, EditorEvent, Formatting, SearchStatus, Selection, TableCommand, TablePlace,

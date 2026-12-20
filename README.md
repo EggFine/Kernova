@@ -19,6 +19,7 @@ Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 开发的跨平台类 W
 - **表格**：工具栏的表格按钮里拖出行列数插入表格；Tab / Shift+Tab 在格子间移动，最后一格按 Tab 自动加一行；“表格”菜单可以插入或删除行和列、合并和拆分单元格、设置标题行、开关边框；拖动格子的竖线可以调整列宽。格子里的文字自动换行，整行一起变高；跨页时整行移到下一页，标题行在每一页顶部重复。DOCX 的表格（含列宽、边框、标题行、合并单元格）和 Markdown 的表格都能导入导出。
 - **查找和替换**：在文档上方的查找栏里查找文字，所有匹配处高亮显示，可以逐个跳转、区分大小写、逐处替换或全部替换（全部替换只算一步撤销）。
 - **文件格式**：Kernova 文档 `.kn`（完整保留所有内容）、Word 文档 `.docx`、Markdown `.md`。打开时自动识别格式；保存时先写临时文件再替换，中途出错不会损坏原文件。
+- **导出 PDF 和打印**：工具栏的打印按钮可以导出 PDF，或者打印（Ctrl+P，先生成 PDF，再用系统的 PDF 阅读器打开，在那里选择打印机）。PDF 和屏幕上的分页、字体、表格、图片、页眉页脚完全一致，字体会嵌入文件。命令行也能导出：`kernova export-pdf 报告.docx 报告.pdf`。
 - **防丢失**：打开 DOCX 或 Markdown 时有内容没能导入的，保存回原文件前会先提醒，默认建议另存为。没有保存的文档每 15 秒自动备份一次；Kernova 意外退出后，下次打开会提示恢复。
 - **MCP 接入**：Claude Code、Codex 等 AI 智能体可以通过 MCP 读写正在打开的文档，每次修改都能用 Ctrl+Z 撤销；没有窗口时也能无头使用，直接打开、编辑和保存文件，见下文 [MCP 接入](#mcp-接入)。
 
@@ -38,6 +39,7 @@ cargo run                 # 新建文档
 cargo run -- 报告.docx     # 打开文件
 cargo run -- mcp          # 运行 MCP 服务器（智能体会自己启动它）
 cargo run -- mcp --headless   # 无头模式的 MCP 服务器，不连接窗口
+cargo run -- export-pdf 报告.kn 报告.pdf   # 导出 PDF，不打开窗口
 ```
 
 也可以把文件拖进窗口打开。
@@ -128,6 +130,7 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 | `set_header_footer` | 设置页眉、页脚和页码（`{page}`、`{pages}`），首页是否显示 |
 | `insert_image` | 插入图片文件（路径按智能体的工作目录解析）；Markdown 里可以用 `![](kernova:img3)` 再次引用文档中的图片 |
 | `edit_table` | 插入或删除行和列、合并或拆分单元格、设置标题行、边框和列宽，或删除表格 |
+| `export_pdf` | 把文档导出为 PDF（不会覆盖已有文件，除非指定 `overwrite`） |
 | `undo` | 撤销智能体的上一次修改 |
 | `open_document` / `new_document` / `save_document` | 打开、新建、保存文件（仅无头模式；窗口里由你操作） |
 
@@ -138,6 +141,7 @@ macOS 上用 Cmd 代替 Ctrl。
 | 操作 | 快捷键 |
 | --- | --- |
 | 新建 / 打开 / 保存 / 另存为 | Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S |
+| 打印 | Ctrl+P |
 | 撤销 / 重做 | Ctrl+Z / Ctrl+Y |
 | 查找 / 替换 | Ctrl+F / Ctrl+H（macOS 上是 Cmd+F / Cmd+Alt+F） |
 | 下一个 / 上一个匹配 | F3 / Shift+F3，或在查找框里按 Enter / Shift+Enter（macOS 上是 Cmd+G / Cmd+Shift+G） |

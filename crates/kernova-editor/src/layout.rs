@@ -61,6 +61,9 @@ pub struct Fragment {
     pub shaped: ShapedLine,
     /// Raises the fragment above the baseline (superscript) or below it.
     pub baseline_shift: Pixels,
+    /// The fragment's text runs: their colors, highlights and lines, for
+    /// drawing it other than on screen, as in a PDF.
+    pub runs: Vec<TextRun>,
 }
 
 impl Fragment {
@@ -226,6 +229,7 @@ pub struct PageTextLine {
     /// Its baseline, from the page's top edge.
     pub baseline: Pixels,
     pub shaped: ShapedLine,
+    pub runs: Vec<TextRun>,
 }
 
 /// The header and footer of page `page` (from 0) of `pages`, shaped, in
@@ -260,7 +264,7 @@ pub fn page_texts(
         if shown.trim().is_empty() {
             continue;
         }
-        let shaped = context.shape_plain(&shown, &style);
+        let (shaped, runs) = context.shape_plain(&shown, &style);
         let width = shaped.width();
         let x = geometry.margin_left
             + match text.alignment {
@@ -277,6 +281,7 @@ pub fn page_texts(
             x,
             baseline,
             shaped,
+            runs,
         });
     }
     lines
@@ -1231,7 +1236,8 @@ impl Context<'_> {
             };
             first_line = px(0.);
             if let Some(marker) = marker {
-                let shaped = self.shape_marker(marker, &styles[style_index_at(&styles, 0)].1);
+                let (shaped, runs) =
+                    self.shape_marker(marker, &styles[style_index_at(&styles, 0)].1);
                 let gap = shaped.font_size * 0.4;
                 let needed = shaped.width() + gap;
                 if needed > hanging {
@@ -1241,6 +1247,7 @@ impl Context<'_> {
                     x: left - hanging,
                     shaped,
                     baseline_shift: px(0.),
+                    runs,
                 });
             }
         }
@@ -1410,10 +1417,12 @@ impl Context<'_> {
                 for pair in cuts.windows(2) {
                     let piece = cursors[index].take_until(pair[1] - segment.range.start);
                     cursor_at[index] = pair[1] - segment.range.start;
+                    let start = segment.range.start;
                     fragments.push(Fragment {
                         x: x_at(pair[0]),
                         shaped: piece,
                         baseline_shift: segment.baseline_shift,
+                        runs: slice_runs(&segment.runs, pair[0] - start..pair[1] - start),
                     });
                 }
             }
@@ -1535,8 +1544,9 @@ impl Context<'_> {
         (segments, styles)
     }
 
-    /// Text in one style, each character in the font for its script.
-    fn shape_plain(&self, text: &str, style: &TextStyle) -> ShapedLine {
+    /// Text in one style, each character in the font for its script, and
+    /// its runs.
+    fn shape_plain(&self, text: &str, style: &TextStyle) -> (ShapedLine, Vec<TextRun>) {
         let mut runs: Vec<TextRun> = Vec::new();
         let mut last_font: Option<&Font> = None;
         for ch in text.chars() {
@@ -1553,23 +1563,29 @@ impl Context<'_> {
                 }
             }
         }
-        self.text_system
-            .shape_line(SharedString::from(text.to_owned()), style.size, &runs, None)
+        let shaped = self.text_system.shape_line(
+            SharedString::from(text.to_owned()),
+            style.size,
+            &runs,
+            None,
+        );
+        (shaped, runs)
     }
 
-    fn shape_marker(&self, marker: &str, style: &TextStyle) -> ShapedLine {
+    fn shape_marker(&self, marker: &str, style: &TextStyle) -> (ShapedLine, Vec<TextRun>) {
         let run = TextRun {
             underline: None,
             strikethrough: None,
             background_color: None,
             ..style.run(&style.latin, marker.len())
         };
-        self.text_system.shape_line(
+        let shaped = self.text_system.shape_line(
             SharedString::from(marker.to_owned()),
             style.size,
-            &[run],
+            std::slice::from_ref(&run),
             None,
-        )
+        );
+        (shaped, vec![run])
     }
 
     /// The ascent and descent of a line of text in `style`, measured as
@@ -1589,6 +1605,23 @@ impl Context<'_> {
             .shape_line(SAMPLE.into(), style.size, &[run], None);
         (shaped.ascent, shaped.descent)
     }
+}
+
+/// The runs covering `range` of the text that `runs` cover.
+fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
+    let mut sliced = Vec::new();
+    let mut at = 0;
+    for run in runs {
+        let (from, to) = (at.max(range.start), (at + run.len).min(range.end));
+        if from < to {
+            sliced.push(TextRun {
+                len: to - from,
+                ..run.clone()
+            });
+        }
+        at += run.len;
+    }
+    sliced
 }
 
 /// The index of the style in effect at an offset.

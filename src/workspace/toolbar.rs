@@ -632,6 +632,7 @@ impl Workspace {
                         this.choose_picture(&super::InsertPicture, window, cx)
                     })),
             )
+            .child(self.print_menu(cx))
             .child(
                 Button::new("find")
                     .ghost()
@@ -724,6 +725,31 @@ impl Workspace {
                     .child(div().pb_1().text_sm().child(title))
                     .children(squares),
             )
+    }
+
+    /// Printing and exporting as PDF.
+    fn print_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = cx.entity().downgrade();
+        Button::new("print-menu")
+            .ghost()
+            .small()
+            .icon(IconName::Printer)
+            .accessibility_label("打印和导出 PDF")
+            .tooltip("打印 (Ctrl+P) 或导出为 PDF…")
+            .dropdown_menu(move |menu, _, _| {
+                let print = workspace.clone();
+                let export = workspace.clone();
+                menu.item(PopupMenuItem::new("打印…").on_click(move |_, window, cx| {
+                    let _ = print.update(cx, |this, cx| this.print(&super::Print, window, cx));
+                }))
+                .item(
+                    PopupMenuItem::new("导出为 PDF…").on_click(move |_, window, cx| {
+                        let _ = export.update(cx, |this, cx| {
+                            this.export_pdf(&super::ExportPdf, window, cx)
+                        });
+                    }),
+                )
+            })
     }
 
     /// The menu of changes to the table the cursor is in, usable only there.

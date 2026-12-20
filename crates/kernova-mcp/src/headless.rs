@@ -91,6 +91,7 @@ impl HeadlessDocument {
                     false,
                 ),
             },
+            Ok(Prepared::ExportPdf { path }) => (self.export_pdf(&path), false),
             Ok(Prepared::Undo) => match self.history.undo(&mut self.doc) {
                 Ok(Some(_)) => {
                     self.modified = true;
@@ -103,6 +104,38 @@ impl HeadlessDocument {
                 ),
             },
         }
+    }
+
+    /// Writes the document as PDF with `kernova export-pdf`, since laying
+    /// it out takes the text system of a window process.
+    fn export_pdf(&self, path: &std::path::Path) -> Result<Value, String> {
+        let program = std::env::current_exe()
+            .map_err(|error| format!("Could not find Kernova to write the PDF: {error}"))?;
+        let scratch = std::env::temp_dir().join(format!(
+            "kernova-export-{}-{}.kn",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos())
+        ));
+        kernova_format::save(&scratch, kernova_format::Format::Native, &self.doc)
+            .map_err(|error| format!("Could not prepare the PDF: {error}"))?;
+        let output = std::process::Command::new(program)
+            .arg("export-pdf")
+            .arg(&scratch)
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .output();
+        let _ = std::fs::remove_file(&scratch);
+        let output = output.map_err(|error| format!("Could not write the PDF: {error}"))?;
+        if !output.status.success() {
+            let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(format!("Could not write the PDF: {reason}"));
+        }
+        let pages = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("pages: ")?.trim().parse().ok());
+        Ok(tools::pdf_exported(path, pages))
     }
 
     fn check_discard(&self, discard: bool) -> Result<(), String> {

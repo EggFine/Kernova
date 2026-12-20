@@ -4,6 +4,7 @@
 mod agent_dialog;
 mod autosave;
 mod confirm;
+mod export;
 mod find_bar;
 mod mcp;
 mod page_setup;
@@ -37,7 +38,9 @@ actions!(
         FindPrevious,
         CloseFind,
         EditPageSetup,
-        InsertPicture
+        InsertPicture,
+        ExportPdf,
+        Print
     ]
 );
 
@@ -77,6 +80,7 @@ pub fn bind_keys(cx: &mut App) {
             SaveDocumentAs,
             Some(CONTEXT),
         ),
+        KeyBinding::new(key("cmd-p", "ctrl-p"), Print, Some(CONTEXT)),
         KeyBinding::new(key("cmd-f", "ctrl-f"), Find, Some(CONTEXT)),
         KeyBinding::new(key("cmd-alt-f", "ctrl-h"), Replace, Some(CONTEXT)),
         KeyBinding::new(key("cmd-g", "f3"), FindNext, Some(CONTEXT)),
@@ -666,6 +670,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_find))
             .on_action(cx.listener(Self::edit_page_setup))
             .on_action(cx.listener(Self::choose_picture))
+            .on_action(cx.listener(Self::export_pdf))
+            .on_action(cx.listener(Self::print))
             .on_drop(cx.listener(Self::on_drop))
             .child(self.toolbar(cx))
             .children(self.find_bar(cx))
