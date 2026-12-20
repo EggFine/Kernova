@@ -139,6 +139,15 @@ impl Workspace {
                 .map_err(|error| {
                     format!("Kernova could not make the change ({error}). Read the document again and retry.")
                 }),
+            Ok(Prepared::ExportPdf { path }) => self
+                .editor
+                .update(cx, |editor, _| editor.export_pdf(window))
+                .map_err(|error| error.to_string())
+                .and_then(|pdf| {
+                    std::fs::write(&path, &pdf.bytes)
+                        .map(|()| kernova_mcp::tools::pdf_exported(&path, Some(pdf.pages)))
+                        .map_err(|error| format!("Could not write {}: {error}", path.display()))
+                }),
             Ok(Prepared::Undo) => self.editor.update(cx, |editor, cx| {
                 // Only an agent's change: the user's own typing is theirs to undo.
                 match editor.undo_origin() {

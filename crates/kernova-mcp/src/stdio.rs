@@ -185,6 +185,14 @@ impl Server {
             .unwrap_or_else(|| json!({}));
         // The window may run elsewhere than the agent, so a picture is read
         // here, where its path means what the agent meant.
+        // A PDF goes where the agent's path means, wherever the window runs.
+        if name == "export_pdf"
+            && let Some(path) = arguments.get_mut("path")
+            && let Some(written) = path.as_str()
+            && let Ok(absolute) = std::path::absolute(written.trim())
+        {
+            *path = json!(absolute.display().to_string());
+        }
         if name == "insert_image"
             && let Err(message) = read_picture(&mut arguments)
         {
@@ -316,6 +324,7 @@ mod tests {
                                 .map(|(answer, _)| answer)
                                 .map_err(|error| error.to_string()),
                             Ok(Prepared::Undo) => Err("Nothing to undo here.".into()),
+                            Ok(Prepared::ExportPdf { .. }) => Err("No PDF here.".into()),
                             Err(error) => Err(error.message().to_owned()),
                         };
                         call.reply(answer);

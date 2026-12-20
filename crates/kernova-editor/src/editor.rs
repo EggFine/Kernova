@@ -2306,6 +2306,18 @@ impl Editor {
     ) {
         self.set_style(StyleId::heading(3), window, cx);
     }
+    /// The document as PDF, laid out as the editor shows it at 100%.
+    pub fn export_pdf(
+        &mut self,
+        window: &mut Window,
+    ) -> Result<crate::pdf::PdfFile, crate::pdf::PdfError> {
+        let fonts = self
+            .fonts
+            .get_or_insert_with(|| FontBook::new(window.text_system().all_font_names()))
+            .clone();
+        crate::pdf::export_pdf(&self.doc, &fonts, window.text_system())
+    }
+
     /// Inserts a picture in place of the selection, at its natural size made
     /// smaller to fit between the margins.
     pub fn insert_picture(&mut self, data: ImageData, window: &mut Window, cx: &mut Context<Self>) {

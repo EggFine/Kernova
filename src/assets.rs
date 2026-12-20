@@ -30,6 +30,7 @@ gpui_kit::assets::icon_assets!(
         ImagePlus,
         Table,
         TableProperties,
+        Printer,
     ]
 );
 
