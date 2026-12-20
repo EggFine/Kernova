@@ -561,3 +561,31 @@ fn tables_round_trip() {
     assert_well_formed("word/document.xml", &xml);
     assert!(xml.contains("<w:tblHeader/>"), "{xml}");
 }
+
+#[test]
+fn headers_and_footers_round_trip() {
+    use kernova_document::{Alignment, HeaderFooter, Origin, PageText};
+    let mut doc = Document::new();
+    let header_footer = HeaderFooter {
+        header: Some(PageText::from_template("年度报告", Alignment::Right)),
+        footer: Some(PageText::from_template(
+            "第 {page} 页，共 {pages} 页",
+            Alignment::Center,
+        )),
+        different_first_page: true,
+    };
+    doc.edit(Origin::User, |tx| {
+        tx.set_header_footer(header_footer.clone())
+    })
+    .unwrap();
+    let bytes = kernova_docx::export(&doc).unwrap();
+    for name in ["word/header1.xml", "word/footer2.xml", "word/document.xml"] {
+        let xml = part(&bytes, name).unwrap_or_else(|| panic!("no {name}"));
+        assert_well_formed(name, &xml);
+    }
+    let document = part(&bytes, "word/document.xml").unwrap();
+    assert!(document.contains("<w:titlePg/>"), "{document}");
+    let imported = kernova_docx::import(&bytes).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    assert_eq!(imported.document.header_footer(), &header_footer);
+}

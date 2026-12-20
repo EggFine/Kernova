@@ -127,6 +127,9 @@ impl Workspace {
                 this.unsaved_edits = true;
                 this.update_title(window, cx);
             }
+            if *event == EditorEvent::EditHeaderFooter {
+                this.edit_page_setup(&EditPageSetup, window, cx);
+            }
             this.sync_format_controls(window, cx);
             cx.notify();
         });

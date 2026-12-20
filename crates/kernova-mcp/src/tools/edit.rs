@@ -10,8 +10,8 @@ use super::{
 use kernova_document::find_in_text;
 use kernova_document::{
     Alignment, BlockId, CellRef, Color, Document, IMAGE_CHAR, ImageData, ImageId, InlineImage,
-    ListDef, ListKind, ListRef, MAX_LIST_LEVEL, MAX_TABLE_SIZE, PaperSize, Paragraph, Position,
-    Range, Run, RunProps, StyleId, StyleKind, Styles, TableId,
+    ListDef, ListKind, ListRef, MAX_LIST_LEVEL, MAX_TABLE_SIZE, PageText, PaperSize, Paragraph,
+    Position, Range, Run, RunProps, StyleId, StyleKind, Styles, TableId,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -385,7 +385,7 @@ fn paragraph_style(
     )))
 }
 
-fn alignment(written: &str) -> Result<Alignment, ToolError> {
+pub(super) fn alignment(written: &str) -> Result<Alignment, ToolError> {
     match written {
         "left" => Ok(Alignment::Left),
         "center" => Ok(Alignment::Center),
@@ -794,4 +794,55 @@ pub(crate) fn table_size(doc: &Document, id: TableId) -> Value {
         "borders": table.borders,
         "column_widths_cm": table.columns.iter().map(|c| super::cm(c.width)).collect::<Vec<_>>(),
     })
+}
+
+pub(crate) fn set_header_footer(
+    args: &Args,
+    context: &DocumentContext,
+) -> Result<PreparedEdit, ToolError> {
+    args.allow(&[
+        "header",
+        "footer",
+        "header_alignment",
+        "footer_alignment",
+        "different_first_page",
+    ])?;
+    let mut header_footer = context.document.header_footer().clone();
+    let mut changed = false;
+    for (text_name, alignment_name, slot) in [
+        ("header", "header_alignment", &mut header_footer.header),
+        ("footer", "footer_alignment", &mut header_footer.footer),
+    ] {
+        let old_alignment = slot.as_ref().map(|text| text.alignment);
+        let alignment = match args.str(alignment_name)? {
+            Some("justify") | None => None,
+            Some(written) => Some(alignment(written)?),
+        };
+        match args.str(text_name)? {
+            Some(template) => {
+                let alignment = alignment.or(old_alignment).unwrap_or(Alignment::Center);
+                *slot = Some(PageText::from_template(template, alignment));
+                changed = true;
+            }
+            None => {
+                if let (Some(alignment), Some(text)) = (alignment, slot.as_mut()) {
+                    text.alignment = alignment;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if let Some(first) = args.bool("different_first_page")? {
+        header_footer.different_first_page = first;
+        changed = true;
+    }
+    if !changed {
+        return Err(ToolError::new(
+            "Nothing to change: give header, footer, an alignment or different_first_page.",
+        ));
+    }
+    Ok(PreparedEdit::new(move |tx| {
+        tx.set_header_footer(header_footer)?;
+        Ok(super::header_footer_info(tx.doc().header_footer()))
+    }))
 }

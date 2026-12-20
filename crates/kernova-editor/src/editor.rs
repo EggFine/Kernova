@@ -150,6 +150,8 @@ pub enum EditorEvent {
     SelectionChanged,
     /// The page count or the cursor's page changed.
     PagesChanged,
+    /// The person double-clicked a page's header or footer, to change it.
+    EditHeaderFooter,
 }
 
 /// Text being composed with an input method: inserted into the document so
@@ -209,6 +211,8 @@ pub(crate) struct Frame {
     pub caret_metrics: Option<(Pixels, Pixels)>,
     /// The pictures images show, ready for GPUI to decode and draw.
     pub images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
+    /// The header and footer of each page in view.
+    pub page_texts: Vec<(usize, Vec<layout::PageTextLine>)>,
 }
 
 /// A paginated document editor.
@@ -804,6 +808,26 @@ impl Editor {
                 Position::new(composition.block, composition.range.end),
             )
         });
+        let page_texts = if self.doc.header_footer().is_empty() {
+            Vec::new()
+        } else {
+            let stride = layout.geometry.height + PAGE_GAP;
+            let first = ((self.scroll.y - PAGE_GAP) / stride).floor().max(0.0) as usize;
+            let last = ((self.scroll.y + self.viewport.size.height) / stride).ceil() as usize;
+            (first..=last.min(layout.page_count.saturating_sub(1)))
+                .map(|page| {
+                    let lines = layout::page_texts(
+                        &self.doc,
+                        &fonts,
+                        window.text_system(),
+                        Scale(self.zoom),
+                        page,
+                        layout.page_count,
+                    );
+                    (page, lines)
+                })
+                .collect()
+        };
         Frame {
             page_left: self.page_left(&layout),
             content_size: self.content_size(&layout),
@@ -817,7 +841,29 @@ impl Editor {
             }),
             caret_metrics,
             images: self.gpui_images(),
+            page_texts,
         }
+    }
+
+    /// Whether a point in window coordinates is in the top or bottom margin
+    /// of a page, where its header and footer are.
+    fn in_page_margin(&self, at: Point<Pixels>) -> bool {
+        let Some(layout) = self.layout.as_ref() else {
+            return false;
+        };
+        let geometry = layout.geometry;
+        let content = at - self.viewport.origin + self.scroll;
+        let stride = geometry.height + PAGE_GAP;
+        let page = ((content.y - PAGE_GAP) / stride).floor();
+        if page < 0.0 || page as usize >= layout.page_count {
+            return false;
+        }
+        let x = content.x - self.page_left(layout);
+        let y = content.y - self.page_top(layout, page as usize);
+        let across = x >= px(0.) && x <= geometry.width;
+        let top = y >= px(0.) && y < geometry.margin_top;
+        let bottom = y > geometry.margin_top + geometry.content_height && y <= geometry.height;
+        across && (top || bottom)
     }
 
     /// The document's pictures as GPUI images, made again only for pictures
@@ -899,6 +945,10 @@ impl Editor {
             };
             self.drag = Some(drag);
             self.drag_scrollbar(drag, event.position, cx);
+            return;
+        }
+        if event.click_count == 2 && self.in_page_margin(event.position) {
+            cx.emit(EditorEvent::EditHeaderFooter);
             return;
         }
         let Some((pos, upstream)) = self.window_hit(event.position) else {
@@ -2215,6 +2265,21 @@ impl Editor {
     pub fn set_page_setup(&mut self, page: PageSetup, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(EditKind::Other, window, cx, |tx, selection| {
             tx.set_page(page)?;
+            Ok(selection)
+        });
+    }
+
+    /// Changes the paper, margins, header and footer, as one step to undo.
+    pub fn set_page_layout(
+        &mut self,
+        page: PageSetup,
+        header_footer: kernova_document::HeaderFooter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            tx.set_page(page)?;
+            tx.set_header_footer(header_footer)?;
             Ok(selection)
         });
     }

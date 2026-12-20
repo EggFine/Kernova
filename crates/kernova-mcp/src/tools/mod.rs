@@ -135,6 +135,7 @@ pub fn prepare(
         "set_paragraph_format" => change(edit::set_paragraph_format(&args, context)),
         "format_text" => change(edit::format_text(&args, context)),
         "set_page_setup" => change(edit::set_page_setup(&args, context)),
+        "set_header_footer" => change(edit::set_header_footer(&args, context)),
         "insert_image" => change(edit::insert_image(&args, context)),
         "edit_table" => change(edit::edit_table(&args, context)),
         "undo" => {
@@ -180,7 +181,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "get_document",
             "Get document overview",
-            "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup (paper, orientation, size and margins in centimetres), how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines. Call this first.",
+            "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup (paper, orientation, size and margins in centimetres), its header and footer, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines. Call this first.",
             json!({}),
             &[],
             Hints::READ,
@@ -359,6 +360,20 @@ pub fn definitions() -> Vec<Value> {
                 "margin_bottom_cm": { "type": "number", "minimum": 0 },
                 "margin_left_cm": { "type": "number", "minimum": 0 },
                 "margin_right_cm": { "type": "number", "minimum": 0 },
+            }),
+            &[],
+            Hints::IDEMPOTENT,
+        ),
+        tool(
+            "set_header_footer",
+            "Set the header and footer",
+            "Sets the one line of text at the top (header) or bottom (footer) of every page. In the text, {page} stands for the page number and {pages} for the number of pages, as in \"第 {page} 页，共 {pages} 页\". Give \"\" to remove one. Give only what changes.",
+            json!({
+                "header": { "type": "string", "description": "The header text, or \"\" for none." },
+                "footer": { "type": "string", "description": "The footer text, or \"\" for none." },
+                "header_alignment": { "type": "string", "enum": ["left", "center", "right"], "description": "Defaults to center for a new header." },
+                "footer_alignment": { "type": "string", "enum": ["left", "center", "right"], "description": "Defaults to center for a new footer." },
+                "different_first_page": { "type": "boolean", "description": "Show neither on the first page, such as a cover." },
             }),
             &[],
             Hints::IDEMPOTENT,
@@ -751,6 +766,29 @@ pub(crate) const POINTS_PER_CM: f32 = 72.0 / 2.54;
 /// A length in points as centimetres, to two decimals.
 pub(crate) fn cm(points: f32) -> f64 {
     (f64::from(points / POINTS_PER_CM) * 100.0).round() / 100.0
+}
+
+/// The header and footer as `get_document` and `set_header_footer`
+/// describe them.
+pub(crate) fn header_footer_info(header_footer: &kernova_document::HeaderFooter) -> Value {
+    let text = |text: &Option<kernova_document::PageText>| {
+        text.as_ref().map(|text| {
+            let alignment = match text.alignment {
+                kernova_document::Alignment::Center => "center",
+                kernova_document::Alignment::Right => "right",
+                _ => "left",
+            };
+            json!({
+                "text": text.template(kernova_document::FieldNames::English),
+                "alignment": alignment,
+            })
+        })
+    };
+    json!({
+        "header": text(&header_footer.header),
+        "footer": text(&header_footer.footer),
+        "different_first_page": header_footer.different_first_page,
+    })
 }
 
 /// The page setup as `get_document` and `set_page_setup` describe it.

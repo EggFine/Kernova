@@ -649,3 +649,33 @@ fn markdown_starting_with_a_table_replaces_a_paragraph() {
         "{markdown}"
     );
 }
+
+#[test]
+fn headers_and_footers_are_set_and_reported() {
+    let mut doc = doc("正文");
+    let (answer, _) = edit(
+        &mut doc,
+        "set_header_footer",
+        json!({ "footer": "第 {page} 页，共 {pages} 页", "different_first_page": true }),
+    );
+    assert_eq!(answer["footer"]["text"], "第 {page} 页，共 {pages} 页");
+    assert_eq!(answer["footer"]["alignment"], "center");
+    assert_eq!(answer["header"], Value::Null);
+    edit(
+        &mut doc,
+        "set_header_footer",
+        json!({ "header": "报告", "header_alignment": "right" }),
+    );
+    let overview = read(&doc, "get_document", json!({}));
+    assert_eq!(overview["header_footer"]["header"]["alignment"], "right");
+    assert_eq!(overview["header_footer"]["different_first_page"], true);
+    let footer = doc.header_footer().footer.as_ref().unwrap();
+    assert_eq!(footer.render(2, 5), "第 2 页，共 5 页");
+    edit(
+        &mut doc,
+        "set_header_footer",
+        json!({ "header": "", "footer": "" }),
+    );
+    assert!(doc.header_footer().is_empty());
+    assert!(refusal(&doc, "set_header_footer", json!({})).contains("Nothing to change"));
+}

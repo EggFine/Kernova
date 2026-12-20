@@ -102,11 +102,6 @@ impl<'a> BodyReader<'a> {
     }
 
     fn section(&mut self, section: &Element) {
-        if section.child("w:headerReference").is_some()
-            || section.child("w:footerReference").is_some()
-        {
-            self.warnings.add(Warning::HeadersFooters);
-        }
         let kind = section
             .child("w:type")
             .and_then(|kind| kind.attr("w:val"))

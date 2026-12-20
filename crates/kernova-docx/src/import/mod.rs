@@ -1,6 +1,7 @@
 //! Reading a DOCX package into a document.
 
 mod body;
+mod header_footer;
 mod numbering;
 mod props;
 mod styles;
@@ -46,8 +47,10 @@ impl Warning {
             Warning::Images => "形状、图表、文本框和无法识别格式的图片没有导入。",
             Warning::FloatingImages => "浮动的图片已改为随文字排列。",
             Warning::Objects => "嵌入的对象（如 MathType 公式、嵌入的文档）没有导入。",
-            Warning::Sections => "文档分成了多个节，只保留了最后一节的页面设置。",
-            Warning::HeadersFooters => "页眉和页脚没有导入。",
+            Warning::Sections => "文档分成了多个节，只保留了最后一节的页面设置和页眉页脚。",
+            Warning::HeadersFooters => {
+                "页眉和页脚只导入了一行文字和页码；其中的图片、表格，首页和偶数页单独的页眉页脚没有导入。"
+            }
             Warning::TrackedChanges => "修订已全部接受。",
             Warning::Notes => "脚注和尾注没有导入。",
             Warning::Comments => "批注没有导入。",
@@ -177,6 +180,10 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
         line_pitch,
     )
     .read(body, final_section);
+    if let Some(section) = final_section {
+        builder.header_footer =
+            header_footer::read(&mut package, &rels, section, &styles, &mut warnings);
+    }
     builder.styles = styles.styles;
 
     Ok(Imported {

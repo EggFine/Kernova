@@ -46,6 +46,12 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
         }
     }
     answer.insert("page".into(), super::page_info(doc.page()));
+    if !doc.header_footer().is_empty() {
+        answer.insert(
+            "header_footer".into(),
+            super::header_footer_info(doc.header_footer()),
+        );
+    }
     let paragraphs = doc.paragraphs().count();
     let characters: usize = doc
         .paragraphs()
