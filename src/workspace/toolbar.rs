@@ -1,10 +1,11 @@
 //! The toolbar: file commands, undo, the paragraph style, the font, size and
-//! colors of the text, character formatting, lists, alignment, pictures and
-//! search.
+//! colors of the text, character formatting, lists, alignment, tables,
+//! pictures and search.
 
 use super::{NewDocument, OpenDocument, SaveDocument, SaveDocumentAs, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{
@@ -12,10 +13,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use kernova_document::{Color, Document, ListKind, Origin, RunProps, Style, StyleId, StyleKind};
-use kernova_editor::Editor;
 use kernova_editor::actions as editor_actions;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_editor::layout::to_hsla;
+use kernova_editor::{Editor, Formatting, TableCommand};
 
 /// Chinese font sizes, as Chinese Word lists them first, in points.
 const NAMED_SIZES: &[(&str, f32)] = &[
@@ -79,6 +80,9 @@ const HIGHLIGHT_COLORS: &[(&str, Color)] = &[
     ("灰色 25%", Color::rgb(0xC0, 0xC0, 0xC0)),
     ("黑色", Color::rgb(0x00, 0x00, 0x00)),
 ];
+
+/// The rows and columns the insert-table grid offers, as Word's does.
+const TABLE_GRID: (usize, usize) = (8, 10);
 
 /// Built-in paragraph styles, in the order the style list shows them.
 const STYLE_ORDER: &[&str] = &[
@@ -167,6 +171,10 @@ pub(super) struct FormatControls {
     size: Entity<SelectState<Vec<SizeChoice>>>,
     fonts: FontBook,
     open_palette: Option<Palette>,
+    /// Whether the insert-table grid is open, and the rows and columns of
+    /// the table it would insert.
+    table_picker_open: bool,
+    table_size: (usize, usize),
     /// The styles the style list holds, to rebuild it when they change.
     style_ids: Vec<StyleId>,
     /// The font family and size shown when they are not in their lists.
@@ -213,6 +221,8 @@ impl FormatControls {
             size,
             fonts,
             open_palette: None,
+            table_picker_open: false,
+            table_size: (0, 0),
             style_ids: style_ids(doc),
             family_shown: SharedString::default(),
             size_shown: 0.0,
@@ -609,6 +619,8 @@ impl Workspace {
                 |e, w, cx| e.align_justify(&editor_actions::AlignJustify, w, cx),
             ))
             .child(separator(cx))
+            .child(self.table_picker(&formatting, cx))
+            .child(self.table_menu(&formatting))
             .child(
                 Button::new("insert-picture")
                     .ghost()
@@ -631,6 +643,128 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| this.find(&super::Find, window, cx)),
                     ),
             )
+    }
+
+    /// The insert-table button and its grid: pointing at a square picks a
+    /// table that size, clicking inserts it.
+    fn table_picker(&self, formatting: &Formatting, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.format.table_picker_open;
+        let (rows, columns) = self.format.table_size;
+        let theme = cx.theme();
+        let squares = (0..TABLE_GRID.0).map(|row| {
+            h_flex()
+                .gap(px(2.))
+                .children((0..TABLE_GRID.1).map(|column| {
+                    let size = (row + 1, column + 1);
+                    let picked = row < rows && column < columns;
+                    Button::new(ElementId::NamedInteger(
+                        "table-size".into(),
+                        (row * TABLE_GRID.1 + column) as u64,
+                    ))
+                    .ghost()
+                    .p_0()
+                    .size(px(16.))
+                    .accessibility_label(format!("插入 {} 行 {} 列的表格", size.0, size.1))
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .border_1()
+                            .border_color(if picked { theme.primary } else { theme.border })
+                            .bg(if picked {
+                                theme.primary.opacity(0.25)
+                            } else {
+                                theme.background
+                            }),
+                    )
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && this.format.table_size != size {
+                            this.format.table_size = size;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.format.table_picker_open = false;
+                        this.format.table_size = (0, 0);
+                        this.editor.update(cx, |editor, cx| {
+                            editor.insert_table(size.0, size.1, window, cx)
+                        });
+                        this.focus_editor(window, cx);
+                    }))
+                }))
+        });
+        let title = if rows == 0 {
+            "插入表格".to_owned()
+        } else {
+            format!("{rows} 行 × {columns} 列")
+        };
+        Popover::new("insert-table")
+            .open(open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.format.table_picker_open = *open;
+                this.format.table_size = (0, 0);
+                cx.notify();
+            }))
+            .trigger(
+                Button::new("insert-table-button")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Table)
+                    .accessibility_label("插入表格")
+                    .tooltip(if formatting.table.is_some() {
+                        "表格里不能再插入表格"
+                    } else {
+                        "插入表格…"
+                    })
+                    .disabled(formatting.table.is_some())
+                    .selected(open),
+            )
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(div().pb_1().text_sm().child(title))
+                    .children(squares),
+            )
+    }
+
+    /// The menu of changes to the table the cursor is in, usable only there.
+    fn table_menu(&self, formatting: &Formatting) -> impl IntoElement {
+        let editor = self.editor.clone();
+        let place = formatting.table;
+        Button::new("table-menu")
+            .ghost()
+            .small()
+            .icon(IconName::TableProperties)
+            .accessibility_label("表格")
+            .tooltip(if place.is_some() {
+                "插入或删除行和列…"
+            } else {
+                "把光标放在表格里，再插入或删除行和列"
+            })
+            .disabled(place.is_none())
+            .dropdown_menu(move |menu, _, _| {
+                let item = |label: &'static str, command: TableCommand| {
+                    let editor = editor.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            editor.table_command(command, window, cx);
+                            window.focus(&editor.focus_handle(cx), cx);
+                        });
+                    })
+                };
+                let header = place.is_some_and(|place| place.header);
+                let borders = place.is_none_or(|place| place.borders);
+                menu.item(item("在上方插入行", TableCommand::InsertRowAbove))
+                    .item(item("在下方插入行", TableCommand::InsertRowBelow))
+                    .item(item("在左侧插入列", TableCommand::InsertColumnLeft))
+                    .item(item("在右侧插入列", TableCommand::InsertColumnRight))
+                    .separator()
+                    .item(item("删除行", TableCommand::DeleteRows))
+                    .item(item("删除列", TableCommand::DeleteColumns))
+                    .item(item("删除表格", TableCommand::DeleteTable).danger())
+                    .separator()
+                    .item(item("标题行", TableCommand::ToggleHeaderRows).checked(header))
+                    .item(item("边框", TableCommand::ToggleBorders).checked(borders))
+            })
     }
 
     fn file_button(

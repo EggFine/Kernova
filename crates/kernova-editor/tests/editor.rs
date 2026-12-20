@@ -429,3 +429,85 @@ fn search_steps_through_matches_and_replaces_them(cx: &mut TestAppContext) {
     cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_search("", false, cx)));
     assert_eq!(status(&editor, cx), None);
 }
+
+/// Each paragraph's text with its cell as (row, column) indices, if any.
+fn cells(
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+) -> Vec<(String, Option<(usize, usize)>)> {
+    editor.read_with(cx, |editor, _| {
+        let doc = editor.document();
+        doc.paragraphs()
+            .map(|(_, p)| {
+                let cell = p
+                    .cell
+                    .and_then(|cell| doc.table(cell.table)?.cell_index(cell));
+                (p.text(), cell)
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn tab_moves_through_a_table_and_adds_a_row_at_its_end(cx: &mut TestAppContext) {
+    use kernova_editor::TableCommand;
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "前");
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.insert_table(1, 2, window, cx)));
+    type_text(&editor, cx, "甲");
+    cx.simulate_keystrokes("tab");
+    type_text(&editor, cx, "乙");
+    // Tab in the last cell adds a row.
+    cx.simulate_keystrokes("tab");
+    type_text(&editor, cx, "丙");
+    assert_eq!(
+        cells(&editor, cx),
+        [
+            ("前".into(), None),
+            ("甲".into(), Some((0, 0))),
+            ("乙".into(), Some((0, 1))),
+            ("丙".into(), Some((1, 0))),
+            (String::new(), Some((1, 1))),
+            (String::new(), None),
+        ]
+    );
+    // Backspace at the start of a cell joins nothing; Enter stays in it.
+    cx.simulate_keystrokes("home backspace");
+    assert_eq!(cells(&editor, cx)[3], ("丙".into(), Some((1, 0))));
+    cx.simulate_keystrokes("end enter");
+    type_text(&editor, cx, "丁");
+    assert_eq!(cells(&editor, cx)[4], ("丁".into(), Some((1, 0))));
+    // Shift+Tab selects the cell before, so typing replaces its text.
+    cx.simulate_keystrokes("up shift-tab");
+    type_text(&editor, cx, "乙二");
+    assert_eq!(cells(&editor, cx)[2], ("乙二".into(), Some((0, 1))));
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.table_command(TableCommand::InsertColumnRight, window, cx)
+        })
+    });
+    let grid: Vec<Option<(usize, usize)>> = cells(&editor, cx).into_iter().map(|c| c.1).collect();
+    assert_eq!(
+        grid,
+        [
+            None,
+            Some((0, 0)),
+            Some((0, 1)),
+            Some((0, 2)),
+            Some((1, 0)),
+            Some((1, 0)),
+            Some((1, 1)),
+            Some((1, 2)),
+            None
+        ]
+    );
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.table_command(TableCommand::DeleteTable, window, cx)
+        })
+    });
+    assert_eq!(text(&editor, cx), "前\n");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(cells(&editor, cx).len(), 9);
+}

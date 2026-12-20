@@ -495,3 +495,69 @@ fn pictures_round_trip() {
         .collect();
     assert_eq!(sizes, [(120.0, 60.0), (30.0, 15.0)]);
 }
+
+#[test]
+fn tables_round_trip() {
+    use kernova_document::{Origin, TableDef};
+    let mut doc = Document::new();
+    let start = doc.start();
+    let (table, _) = doc
+        .edit(Origin::User, |tx| {
+            let at = tx.insert_text(start, "前文")?;
+            let (table, first) = tx.insert_table(at, TableDef::new(2, 3, 300.0))?;
+            tx.insert_text(first, "甲")?;
+            tx.update_table(table, |grid| {
+                grid.rows[0].header = true;
+                grid.columns[0].width = 60.0;
+            })?;
+            Ok(table)
+        })
+        .unwrap();
+    let blocks: Vec<_> = doc.paragraphs().map(|(id, _)| id).collect();
+    doc.edit(Origin::User, |tx| {
+        let at = kernova_document::Position::new(blocks[2], 0);
+        let at = tx.insert_text(at, "乙")?;
+        tx.split_block(at)?;
+        tx.insert_text(kernova_document::Position::new(blocks[6], 0), "末格")
+    })
+    .unwrap();
+
+    let bytes = kernova_docx::export(&doc).unwrap();
+    let imported = kernova_docx::import(&bytes).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let back = imported.document;
+    let grid = back.tables().values().next().unwrap();
+    let original = doc.table(table).unwrap();
+    assert_eq!(grid.rows.len(), 2);
+    assert!(grid.rows[0].header && !grid.rows[1].header);
+    let widths: Vec<f32> = grid.columns.iter().map(|c| c.width).collect();
+    let expected: Vec<f32> = original.columns.iter().map(|c| c.width).collect();
+    assert_eq!(widths, expected);
+    assert!(grid.borders);
+    let cells: Vec<(String, Option<(usize, usize)>)> = back
+        .paragraphs()
+        .map(|(_, p)| {
+            let cell = p
+                .cell
+                .and_then(|cell| back.table(cell.table)?.cell_index(cell));
+            (p.text(), cell)
+        })
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            ("前文".into(), None),
+            ("甲".into(), Some((0, 0))),
+            ("乙".into(), Some((0, 1))),
+            (String::new(), Some((0, 1))),
+            (String::new(), Some((0, 2))),
+            (String::new(), Some((1, 0))),
+            (String::new(), Some((1, 1))),
+            ("末格".into(), Some((1, 2))),
+            (String::new(), None),
+        ]
+    );
+    let xml = part(&bytes, "word/document.xml").unwrap();
+    assert_well_formed("word/document.xml", &xml);
+    assert!(xml.contains("<w:tblHeader/>"), "{xml}");
+}

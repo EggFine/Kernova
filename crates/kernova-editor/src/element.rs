@@ -2,6 +2,7 @@
 //! input to it.
 
 use crate::editor::{Editor, Frame, PAGE_GAP, SCROLLBAR_WIDTH, thumb};
+use crate::layout::CellBox;
 use gpui_kit::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
@@ -45,6 +46,16 @@ fn selection_color() -> Hsla {
 /// shows as the selection instead.
 fn match_color() -> Hsla {
     rgba(0xFFD54F80).into()
+}
+
+/// Table borders, as Word's default single line.
+fn border_color() -> Hsla {
+    rgb(0x000000).into()
+}
+
+/// The grid of a table without borders, shown for editing but not printed.
+fn gridline_color() -> Hsla {
+    rgba(0x0000002E).into()
 }
 
 fn caret_color() -> Hsla {
@@ -236,6 +247,11 @@ fn paint_pages(
         ));
         window.paint_quad(fill(page_bounds, page_color()));
 
+        let content_origin = page_origin + point(geometry.margin_left, geometry.margin_top);
+        for cell in layout.cells.iter().filter(|cell| cell.page == page) {
+            paint_cell_edges(cell, content_origin, window);
+        }
+
         for (rect_page, rect) in &match_rects {
             if *rect_page == page {
                 window.paint_quad(fill(
@@ -328,6 +344,39 @@ fn paint_pages(
                 caret_color(),
             ));
         }
+    }
+}
+
+/// Draws a table cell's top and left edges, and its right and bottom ones
+/// where no neighbour draws them.
+fn paint_cell_edges(cell: &CellBox, content_origin: gpui_kit::Point<Pixels>, window: &mut Window) {
+    let color = if cell.borders {
+        border_color()
+    } else {
+        gridline_color()
+    };
+    let bounds = Bounds::new(content_origin + cell.bounds.origin, cell.bounds.size);
+    let line = px(1.);
+    let width = bounds.size.width + if cell.right_edge { line } else { px(0.) };
+    window.paint_quad(fill(Bounds::new(bounds.origin, size(width, line)), color));
+    window.paint_quad(fill(
+        Bounds::new(bounds.origin, size(line, bounds.size.height)),
+        color,
+    ));
+    if cell.right_edge {
+        window.paint_quad(fill(
+            Bounds::new(
+                point(bounds.right(), bounds.top()),
+                size(line, bounds.size.height),
+            ),
+            color,
+        ));
+    }
+    if cell.bottom_edge {
+        window.paint_quad(fill(
+            Bounds::new(point(bounds.left(), bounds.bottom()), size(width, line)),
+            color,
+        ));
     }
 }
 

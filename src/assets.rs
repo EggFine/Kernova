@@ -29,6 +29,7 @@ gpui_kit::assets::icon_assets!(
         ChevronDown,
         ImagePlus,
         Table,
+        TableProperties,
     ]
 );
 

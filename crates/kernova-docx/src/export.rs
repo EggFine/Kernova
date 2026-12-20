@@ -7,7 +7,7 @@ use crate::vocab::*;
 use crate::xml::Writer;
 use kernova_document::{
     Alignment, Document, ImageId, InlineImage, LineSpacing, ListId, ListKind, Paragraph,
-    ParagraphProps, Run, RunProps, Style, StyleId, StyleKind, VerticalAlign,
+    ParagraphProps, Run, RunProps, Style, StyleId, StyleKind, TableDef, VerticalAlign,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -313,13 +313,126 @@ fn document_part(
         ],
     );
     w.open("w:body", &[]);
-    for (_, paragraph) in doc.paragraphs() {
-        write_paragraph(&mut w, paragraph, numbering, links, pictures);
+    let paragraphs: Vec<&Paragraph> = doc.paragraphs().map(|(_, p)| p).collect();
+    let mut index = 0;
+    while index < paragraphs.len() {
+        let table = paragraphs[index]
+            .cell
+            .and_then(|cell| Some((cell.table, doc.table(cell.table)?)));
+        let Some((id, table)) = table else {
+            write_paragraph(&mut w, paragraphs[index], numbering, links, pictures);
+            index += 1;
+            continue;
+        };
+        let end = paragraphs[index..]
+            .iter()
+            .position(|p| p.cell.is_none_or(|cell| cell.table != id))
+            .map_or(paragraphs.len(), |len| index + len);
+        let mut context = Context {
+            numbering,
+            links,
+            pictures,
+        };
+        write_table(&mut w, table, &paragraphs[index..end], &mut context);
+        index = end;
+    }
+    // Word wants a paragraph after a table that ends the body.
+    if paragraphs.last().is_some_and(|p| p.cell.is_some()) {
+        w.empty("w:p", &[]);
     }
     write_section(&mut w, doc);
     w.close("w:body");
     w.close("w:document");
     w.finish()
+}
+
+/// What writing paragraphs needs besides the writer.
+struct Context<'a> {
+    numbering: &'a NumberingIds,
+    links: &'a mut Links,
+    pictures: &'a mut Pictures,
+}
+
+/// A table with its grid, borders and heading rows, and the paragraphs of
+/// its cells, which are in reading order.
+fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], context: &mut Context) {
+    let border = if table.borders { "single" } else { "nil" };
+    w.open("w:tbl", &[]);
+    w.open("w:tblPr", &[]);
+    w.empty("w:tblW", &[("w:w", "0"), ("w:type", "auto")]);
+    w.open("w:tblBorders", &[]);
+    for side in [
+        "w:top",
+        "w:left",
+        "w:bottom",
+        "w:right",
+        "w:insideH",
+        "w:insideV",
+    ] {
+        w.empty(
+            side,
+            &[
+                ("w:val", border),
+                ("w:sz", "4"),
+                ("w:space", "0"),
+                ("w:color", "auto"),
+            ],
+        );
+    }
+    w.close("w:tblBorders");
+    w.empty("w:tblLayout", &[("w:type", "fixed")]);
+    w.close("w:tblPr");
+    w.open("w:tblGrid", &[]);
+    let widths: Vec<String> = table
+        .columns
+        .iter()
+        .map(|column| unsigned_twips(column.width).max(1).to_string())
+        .collect();
+    for width in &widths {
+        w.empty("w:gridCol", &[("w:w", width)]);
+    }
+    w.close("w:tblGrid");
+    let in_cell = |paragraph: &&Paragraph, row: u32, column: u32| {
+        paragraph
+            .cell
+            .is_some_and(|cell| cell.row == row && cell.column == column)
+    };
+    let mut rest = paragraphs;
+    for row in &table.rows {
+        w.open("w:tr", &[]);
+        if row.header {
+            w.open("w:trPr", &[]);
+            w.empty("w:tblHeader", &[]);
+            w.close("w:trPr");
+        }
+        for (column, width) in table.columns.iter().zip(&widths) {
+            w.open("w:tc", &[]);
+            w.open("w:tcPr", &[]);
+            w.empty("w:tcW", &[("w:w", width), ("w:type", "dxa")]);
+            w.close("w:tcPr");
+            let count = rest
+                .iter()
+                .take_while(|p| in_cell(p, row.id, column.id))
+                .count();
+            // A cell must end with a paragraph.
+            if count == 0 {
+                w.empty("w:p", &[]);
+            }
+            for paragraph in &rest[..count] {
+                write_paragraph(
+                    w,
+                    paragraph,
+                    context.numbering,
+                    context.links,
+                    context.pictures,
+                );
+            }
+            rest = &rest[count..];
+            w.close("w:tc");
+        }
+        w.close("w:tr");
+    }
+    w.close("w:tbl");
 }
 
 fn write_section(w: &mut Writer, doc: &Document) {

@@ -21,7 +21,8 @@ const NO_MAIN_PART: &str = "文件中找不到 Word 文档的正文，它可能�
 /// once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Warning {
-    Tables,
+    MergedCells,
+    NestedTables,
     Images,
     FloatingImages,
     Objects,
@@ -40,7 +41,8 @@ pub(crate) enum Warning {
 impl Warning {
     fn message(self) -> &'static str {
         match self {
-            Warning::Tables => "表格已转换为普通段落，每个单元格一段。",
+            Warning::MergedCells => "合并的单元格已拆开，内容放在第一个格子里。",
+            Warning::NestedTables => "表格里的表格已改为它所在格子里的段落。",
             Warning::Images => "形状、图表、文本框和无法识别格式的图片没有导入。",
             Warning::FloatingImages => "浮动的图片已改为随文字排列。",
             Warning::Objects => "嵌入的对象（如 MathType 公式、嵌入的文档）没有导入。",

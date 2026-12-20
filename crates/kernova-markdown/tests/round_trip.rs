@@ -835,3 +835,32 @@ fn images_round_trip_as_data_urls() {
     assert!(loaded.warnings.is_empty());
     assert_eq!(loaded.document.images().len(), 1);
 }
+
+#[test]
+fn tables_round_trip() {
+    let markdown = "前文\n\n| 姓名 | 分数 | 备注 |\n| --- | --: | --- |\n| 张三 | 90 | **好**<br>第二段 |\n| a\\|b | `x\\|y` |  |\n\n后文\n";
+    let imported = kernova_markdown::import(markdown);
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let doc = imported.document;
+    let texts: Vec<String> = doc.paragraphs().map(|(_, p)| p.text()).collect();
+    assert_eq!(
+        texts,
+        [
+            "前文",
+            "姓名",
+            "分数",
+            "备注",
+            "张三",
+            "90",
+            "好",
+            "第二段",
+            "a|b",
+            "x|y",
+            "",
+            "后文"
+        ]
+    );
+    let exported = kernova_markdown::export(&doc);
+    assert_eq!(exported, markdown);
+    assert_eq!(kernova_markdown::import(&exported).document, doc);
+}

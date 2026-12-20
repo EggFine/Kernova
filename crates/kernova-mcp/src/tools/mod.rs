@@ -16,7 +16,7 @@ mod markdown;
 mod read;
 mod text;
 
-use kernova_document::{BlockId, Document, EditError, Range, Tx};
+use kernova_document::{BlockId, CellRef, Document, EditError, Range, TableId, Tx};
 use serde_json::{Map, Value, json};
 use std::fmt;
 
@@ -126,6 +126,7 @@ pub fn prepare(
         "get_document" => answer(read::get_document(&args, context)),
         "read_paragraphs" => answer(read::read_paragraphs(&args, context)),
         "search" => answer(read::search(&args, context)),
+        "read_table" => answer(read::read_table(&args, context)),
         "get_selection" => answer(read::get_selection(&args, context)),
         "insert_paragraphs" => change(edit::insert_paragraphs(&args, context)),
         "replace_paragraph" => change(edit::replace_paragraph(&args, context)),
@@ -135,6 +136,7 @@ pub fn prepare(
         "format_text" => change(edit::format_text(&args, context)),
         "set_page_setup" => change(edit::set_page_setup(&args, context)),
         "insert_image" => change(edit::insert_image(&args, context)),
+        "edit_table" => change(edit::edit_table(&args, context)),
         "undo" => {
             args.allow(&[])?;
             Ok(Prepared::Undo)
@@ -168,7 +170,7 @@ pub fn definitions() -> Vec<Value> {
     };
     let markdown_input = json!({
         "type": "string",
-        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code`, [links](url), and images: ![](kernova:img3) shows a picture the document has, ![](data:image/png;base64,...) a new one. Each block becomes one paragraph.",
+        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code`, [links](url), images: ![](kernova:img3) shows a picture the document has, ![](data:image/png;base64,...) a new one, and GitHub tables (| a | b |, then | --- | --- |), whose first row becomes a heading row and where <br> starts a new paragraph within a cell. Each other block becomes one paragraph.",
     });
     let all = json!({
         "type": "boolean",
@@ -178,7 +180,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "get_document",
             "Get document overview",
-            "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup (paper, orientation, size and margins in centimetres), how many paragraphs it has, the outline of its headings with their paragraph ids, and the paragraph styles it defines. Call this first.",
+            "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup (paper, orientation, size and margins in centimetres), how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines. Call this first.",
             json!({}),
             &[],
             Hints::READ,
@@ -186,7 +188,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "read_paragraphs",
             "Read paragraphs",
-            "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. A picture in text is the character U+FFFC, and the paragraph lists its pictures under `images`. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
+            "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. A picture in text is the character U+FFFC, and the paragraph lists its pictures under `images`. A paragraph in a table names its `cell`: the table id, and the row and column from 0; read_table shows a table as a grid. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
             json!({
                 "from": id("Id of the first paragraph to read, such as \"b12\". Omit to start at the beginning."),
                 "count": {
@@ -225,6 +227,23 @@ pub fn definitions() -> Vec<Value> {
             Hints::READ,
         ),
         tool(
+            "read_table",
+            "Read a table",
+            "Reads a table as a grid: for each row whether it is a heading row, and for each cell its text and the ids of its paragraphs, which the paragraph tools change. Also gives the table's size, borders and column widths in centimetres.",
+            json!({
+                "table": id("Id of the table, such as \"t1\", from get_document or a paragraph's `cell`."),
+                "from_row": { "type": "integer", "minimum": 0, "description": "The first row to read, from 0. Defaults to 0." },
+                "rows": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": read::MAX_TABLE_ROWS,
+                    "description": "How many rows to read. Defaults to all, up to 200.",
+                },
+            }),
+            &["table"],
+            Hints::READ,
+        ),
+        tool(
             "get_selection",
             "Get the user's selection",
             "Returns the text the user has selected in Kernova, or where the cursor is if nothing is selected, together with the whole paragraphs it touches. Use it when the user speaks of \"this\", \"the selection\" or \"here\".",
@@ -235,10 +254,10 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "insert_paragraphs",
             "Insert paragraphs",
-            "Inserts new paragraphs written in Markdown. List items join a list of the same kind just before them. Returns the ids of the new paragraphs.",
+            "Inserts new paragraphs written in Markdown, which may hold tables. List items join a list of the same kind just before them. After a paragraph in a table cell, the new paragraphs go into that cell. Returns the ids of the new paragraphs.",
             json!({
                 "markdown": markdown_input.clone(),
-                "after": id("Id of the paragraph to insert after, or \"start\" to insert at the beginning. Omit to add at the end."),
+                "after": id("Id of the paragraph to insert after, a table id such as \"t1\" to insert after that table, or \"start\" to insert at the beginning. Omit to add at the end."),
             }),
             &["markdown"],
             Hints::EDIT,
@@ -246,7 +265,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "replace_paragraph",
             "Replace a paragraph",
-            "Replaces one paragraph with content written in Markdown, which may be several paragraphs. The first keeps the paragraph's id, and its alignment and spacing if its style stays the same. Fonts, colors and sizes not expressible in Markdown are lost; for a change inside a paragraph use replace_text, which keeps them.",
+            "Replaces one paragraph with content written in Markdown, which may be several paragraphs, or a table outside tables. In a table cell, the content stays in the cell. The first paragraph keeps the paragraph's id, and its alignment and spacing if its style stays the same. Fonts, colors and sizes not expressible in Markdown are lost; for a change inside a paragraph use replace_text, which keeps them.",
             json!({
                 "id": id("Id of the paragraph to replace, such as \"b12\"."),
                 "markdown": markdown_input,
@@ -270,7 +289,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "delete_paragraphs",
             "Delete paragraphs",
-            "Deletes whole paragraphs. A document keeps at least one paragraph.",
+            "Deletes whole paragraphs. A document keeps at least one paragraph. Deleting every paragraph of a table deletes the table; a table cell keeps one paragraph, so deleting all of a cell's paragraphs empties its first one.",
             json!({ "ids": ids("Ids of the paragraphs to delete.") }),
             &["ids"],
             Hints::DESTRUCTIVE,
@@ -347,14 +366,56 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "insert_image",
             "Insert a picture",
-            "Inserts a picture from a file as a paragraph of its own. It is shown at its natural size, made smaller to fit between the margins, or at `width_cm` wide. Returns the new paragraph's id and the picture's id, such as img3, which Markdown can show again as ![](kernova:img3).",
+            "Inserts a picture from a file as a paragraph of its own. It is shown at its natural size, made smaller to fit between the margins or in its table cell, or at `width_cm` wide. Returns the new paragraph's id and the picture's id, such as img3, which Markdown can show again as ![](kernova:img3).",
             json!({
                 "path": { "type": "string", "description": "The picture file: PNG, JPEG, GIF, BMP or WebP. A relative path is taken from the directory kernova mcp runs in." },
-                "after": id("Id of the paragraph to insert after, or \"start\". Omit to add at the end."),
+                "after": id("Id of the paragraph to insert after, which puts the picture in its table cell if it is in one; a table id to insert after that table; or \"start\". Omit to add at the end."),
                 "width_cm": { "type": "number", "description": "Width to show it at, in centimetres; the height follows." },
             }),
             &["path"],
             Hints::EDIT,
+        ),
+        tool(
+            "edit_table",
+            "Change a table",
+            "Changes a table's rows and columns, heading rows, borders or column widths, or deletes it. New rows and columns are empty, and the answer gives the paragraph id of each new cell, row by row, to fill with replace_paragraph. To make a new table, insert Markdown with insert_paragraphs.",
+            json!({
+                "table": id("Id of the table, such as \"t1\"."),
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "insert_rows",
+                        "insert_columns",
+                        "delete_rows",
+                        "delete_columns",
+                        "set_header_rows",
+                        "set_borders",
+                        "set_column_widths",
+                        "delete",
+                    ],
+                },
+                "at": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "insert_rows and insert_columns: where the new ones go, as the index, from 0, of the row or column they go before. Defaults to after the last.",
+                },
+                "count": { "type": "integer", "minimum": 1, "maximum": 100, "description": "insert_rows and insert_columns: how many. Defaults to 1." },
+                "indices": {
+                    "type": "array",
+                    "items": { "type": "integer", "minimum": 0 },
+                    "minItems": 1,
+                    "description": "delete_rows and delete_columns: the indices of the rows or columns to delete, from 0. Deleting all of them deletes the table.",
+                },
+                "header_rows": { "type": "integer", "minimum": 0, "description": "set_header_rows: how many rows at the top are heading rows, which repeat on each page in Word." },
+                "borders": { "type": "boolean", "description": "set_borders: whether lines are drawn around the cells." },
+                "widths_cm": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "description": "set_column_widths: the width of every column, in centimetres.",
+                },
+            }),
+            &["table", "action"],
+            Hints::DESTRUCTIVE,
         ),
         tool(
             "undo",
@@ -536,6 +597,47 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// An array of whole numbers from `min` to `max`.
+    pub(crate) fn integer_list(
+        &self,
+        name: &str,
+        min: u64,
+        max: u64,
+    ) -> Result<Option<Vec<u64>>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        let error = || {
+            ToolError::new(format!(
+                "`{name}` must be an array of whole numbers from {min} to {max}."
+            ))
+        };
+        let items = value.as_array().ok_or_else(error)?;
+        items
+            .iter()
+            .map(|item| {
+                item.as_u64()
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or_else(error)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
+    /// An array of numbers.
+    pub(crate) fn number_list(&self, name: &str) -> Result<Option<Vec<f64>>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        let error = || ToolError::new(format!("`{name}` must be an array of numbers."));
+        let items = value.as_array().ok_or_else(error)?;
+        items
+            .iter()
+            .map(|item| item.as_f64().ok_or_else(error))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
     pub(crate) fn str_list(&self, name: &str) -> Result<Option<Vec<&'a str>>, ToolError> {
         let Some(value) = self.get(name) else {
             return Ok(None);
@@ -583,6 +685,65 @@ pub(crate) fn paragraph_ids(doc: &Document, written: &[&str]) -> Result<Vec<Bloc
     }
     Ok(ids)
 }
+
+/// The table with the id an agent wrote, such as `t1`.
+pub(crate) fn table_id(doc: &Document, written: &str) -> Result<TableId, ToolError> {
+    let written = written.trim();
+    let id = written
+        .strip_prefix('t')
+        .and_then(|number| number.parse::<u32>().ok())
+        .map(TableId)
+        .ok_or_else(|| {
+            ToolError::new(format!(
+                "`{written}` is not a table id; ids look like \"t1\"."
+            ))
+        })?;
+    if doc.table_blocks(id).is_none() {
+        return Err(ToolError::new(format!(
+            "There is no table {id}. The document may have changed: call get_document for the current tables."
+        )));
+    }
+    Ok(id)
+}
+
+/// Where new paragraphs go, from an `after` argument: after a paragraph,
+/// into its cell if it is in a table; after a table, given its id; at the
+/// start with "start"; or at the end without one.
+pub(crate) struct Insertion {
+    pub after: Option<BlockId>,
+    pub cell: Option<CellRef>,
+}
+
+pub(crate) fn insertion(doc: &Document, after: Option<&str>) -> Result<Insertion, ToolError> {
+    Ok(match after.map(str::trim) {
+        Some("start") => Insertion {
+            after: None,
+            cell: None,
+        },
+        Some(written) if written.starts_with('t') => {
+            let table = table_id(doc, written)?;
+            let range = doc.table_blocks(table).expect("table_id checks it");
+            Insertion {
+                after: Some(doc.blocks()[range.end - 1].id),
+                cell: None,
+            }
+        }
+        Some(written) => {
+            let id = paragraph_id(doc, written)?;
+            Insertion {
+                after: Some(id),
+                cell: doc.paragraph(id).and_then(|p| p.cell),
+            }
+        }
+        None => Insertion {
+            after: doc.blocks().last().map(|block| block.id),
+            cell: None,
+        },
+    })
+}
+
+/// The refusal of a table where one cannot go.
+pub(crate) const NO_TABLE_IN_CELL: &str = "A table cannot go inside a table cell. To put a table after this one, give `after` its table id, such as \"t1\".";
 
 /// Points in a centimetre.
 pub(crate) const POINTS_PER_CM: f32 = 72.0 / 2.54;

@@ -5,10 +5,11 @@ use super::props::{RawParagraph, RawRun};
 use super::styles::StyleSheet;
 use super::{Warning, Warnings};
 use crate::package::Relationships;
+use crate::units::parse_length;
 use crate::xml::{Element, Node};
 use kernova_document::{
-    DocumentBuilder, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListId, ListRef, Paragraph, Run,
-    RunProps, StyleId,
+    CellRef, DocumentBuilder, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListId, ListRef,
+    Paragraph, Run, RunProps, StyleId, TableColumn, TableDef, TableRow,
 };
 use std::collections::HashMap;
 
@@ -46,6 +47,9 @@ pub(crate) struct BodyReader<'a> {
     section_ends: Vec<usize>,
     /// The `w:type` of each section, in order.
     section_types: Vec<Option<String>>,
+    /// The cell being read, and the style of its table.
+    cell: Option<CellRef>,
+    table_style: Option<String>,
 }
 
 impl<'a> BodyReader<'a> {
@@ -71,6 +75,8 @@ impl<'a> BodyReader<'a> {
             fields: Vec::new(),
             section_ends: Vec::new(),
             section_types: Vec::new(),
+            cell: None,
+            table_style: None,
         }
     }
 
@@ -113,10 +119,7 @@ impl<'a> BodyReader<'a> {
         for child in parent.elements() {
             match child.name.as_str() {
                 "w:p" => self.paragraph(child),
-                "w:tbl" => {
-                    self.warnings.add(Warning::Tables);
-                    self.table(child);
-                }
+                "w:tbl" => self.table(child),
                 "w:sdt" => {
                     if let Some(content) = child.child("w:sdtContent") {
                         self.blocks(content);
@@ -139,19 +142,129 @@ impl<'a> BodyReader<'a> {
         }
     }
 
-    /// The cells of a table, in reading order, as plain paragraphs.
+    /// A table: its grid, and the paragraphs of its cells. A table inside
+    /// a cell becomes paragraphs of that cell.
     fn table(&mut self, element: &Element) {
-        for child in element.elements() {
-            match child.name.as_str() {
-                "w:tr" | "w:sdtContent" | "w:customXml" => self.table(child),
-                "w:sdt" => {
-                    if let Some(content) = child.child("w:sdtContent") {
-                        self.table(content);
-                    }
+        if self.cell.is_some() {
+            self.warnings.add(Warning::NestedTables);
+            for row in table_rows(element) {
+                for cell in row_cells(row) {
+                    self.blocks(cell);
                 }
-                "w:tc" => self.blocks(child),
-                _ => {}
             }
+            return;
+        }
+        let properties = element.child("w:tblPr");
+        let style = properties
+            .and_then(|pr| pr.child("w:tblStyle"))
+            .and_then(|style| style.attr("w:val"))
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        let borders = properties
+            .and_then(|pr| pr.child("w:tblBorders"))
+            .and_then(super::styles::borders_drawn)
+            .or_else(|| self.styles.table_borders(style.as_deref()))
+            .unwrap_or(false);
+        let grid: Vec<f32> = element
+            .child("w:tblGrid")
+            .map(|grid| {
+                grid.children_named("w:gridCol")
+                    .map(|column| column.attr("w:w").and_then(parse_twips).unwrap_or(0.0))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        // Each row's cells with the grid columns they start at and span.
+        let rows: Vec<GridRow> = table_rows(element)
+            .map(|row| {
+                let properties = row.child("w:trPr");
+                let header = properties
+                    .and_then(|pr| pr.child("w:tblHeader"))
+                    .and_then(super::props::on_off)
+                    .unwrap_or(false);
+                let mut column = grid_count(properties, "w:gridBefore");
+                let cells = row_cells(row)
+                    .map(|cell| {
+                        let span = cell
+                            .child("w:tcPr")
+                            .and_then(|pr| pr.child("w:gridSpan"))
+                            .and_then(|span| span.attr("w:val"))
+                            .and_then(|span| span.trim().parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, kernova_document::MAX_TABLE_SIZE);
+                        let start = column;
+                        column += span;
+                        GridCell { cell, start, span }
+                    })
+                    .collect();
+                GridRow { header, cells }
+            })
+            .filter(|row| !row.cells.is_empty())
+            .take(kernova_document::MAX_TABLE_SIZE)
+            .collect();
+        let columns = rows
+            .iter()
+            .filter_map(|row| row.cells.last().map(|cell| cell.start + cell.span))
+            .max()
+            .unwrap_or(0)
+            .max(grid.len())
+            .min(kernova_document::MAX_TABLE_SIZE);
+        if rows.is_empty() || columns == 0 {
+            return;
+        }
+        // Columns the grid leaves out take the average width of the others.
+        let known: Vec<f32> = grid.iter().copied().filter(|w| *w > 0.0).collect();
+        let fallback = if known.is_empty() {
+            72.0
+        } else {
+            known.iter().sum::<f32>() / known.len() as f32
+        };
+        let table = TableDef {
+            columns: (0..columns)
+                .map(|index| TableColumn {
+                    id: index as u32,
+                    width: grid
+                        .get(index)
+                        .copied()
+                        .filter(|w| *w > 0.0)
+                        .unwrap_or(fallback),
+                })
+                .collect(),
+            rows: rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| TableRow {
+                    id: index as u32,
+                    header: row.header,
+                })
+                .collect(),
+            borders,
+        };
+        let id = self.builder.add_table(table);
+        self.table_style = style;
+        let mut merged = false;
+        for (row_index, row) in rows.iter().enumerate() {
+            for &GridCell { cell, start, span } in &row.cells {
+                let continues = cell
+                    .child("w:tcPr")
+                    .and_then(|pr| pr.child("w:vMerge"))
+                    .is_some();
+                merged |= span > 1 || continues;
+                if start >= columns {
+                    continue;
+                }
+                self.cell = Some(CellRef {
+                    table: id,
+                    row: row_index as u32,
+                    column: start as u32,
+                });
+                self.blocks(cell);
+            }
+        }
+        self.cell = None;
+        self.table_style = None;
+        if merged {
+            self.warnings.add(Warning::MergedCells);
         }
     }
 
@@ -159,12 +272,21 @@ impl<'a> BodyReader<'a> {
         let ppr = p.child("w:pPr");
         let raw = ppr.map(RawParagraph::parse).unwrap_or_default();
         let style = self.styles.paragraph_style(raw.style.as_deref());
-        let props = raw.resolve(self.styles.font_size(&style), self.line_pitch);
+        let mut props = raw.resolve(self.styles.font_size(&style), self.line_pitch);
+        if self.cell.is_some() {
+            let table = self
+                .styles
+                .table_paragraph(self.table_style.as_deref(), &style);
+            props.space_before = props.space_before.or(table.space_before);
+            props.space_after = props.space_after.or(table.space_after);
+            props.line_spacing = props.line_spacing.or(table.line_spacing);
+        }
         let list = self.list(&raw, &style);
         let mut paragraph = Paragraph {
             style,
             props,
             list,
+            cell: self.cell,
             runs: Vec::new(),
         };
         let base = RunProps::default();
@@ -486,6 +608,77 @@ impl<'a> BodyReader<'a> {
             }
         }
     }
+}
+
+/// A row of a table as read, before it is placed in the grid.
+struct GridRow<'e> {
+    header: bool,
+    cells: Vec<GridCell<'e>>,
+}
+
+/// A cell, and the grid columns it starts at and spans.
+#[derive(Clone, Copy)]
+struct GridCell<'e> {
+    cell: &'e Element,
+    start: usize,
+    span: usize,
+}
+
+/// The rows of a table, also those in content controls and custom XML.
+fn table_rows(table: &Element) -> impl Iterator<Item = &Element> {
+    let mut rows = Vec::new();
+    fn walk<'e>(parent: &'e Element, rows: &mut Vec<&'e Element>) {
+        for child in parent.elements() {
+            match child.name.as_str() {
+                "w:tr" => rows.push(child),
+                "w:sdt" => {
+                    if let Some(content) = child.child("w:sdtContent") {
+                        walk(content, rows);
+                    }
+                }
+                "w:customXml" | "w:sdtContent" => walk(child, rows),
+                _ => {}
+            }
+        }
+    }
+    walk(table, &mut rows);
+    rows.into_iter()
+}
+
+/// The cells of a row, also those in content controls and custom XML.
+fn row_cells(row: &Element) -> impl Iterator<Item = &Element> {
+    let mut cells = Vec::new();
+    fn walk<'e>(parent: &'e Element, cells: &mut Vec<&'e Element>) {
+        for child in parent.elements() {
+            match child.name.as_str() {
+                "w:tc" => cells.push(child),
+                "w:sdt" => {
+                    if let Some(content) = child.child("w:sdtContent") {
+                        walk(content, cells);
+                    }
+                }
+                "w:customXml" | "w:sdtContent" => walk(child, cells),
+                _ => {}
+            }
+        }
+    }
+    walk(row, &mut cells);
+    cells.into_iter()
+}
+
+/// A count such as `w:gridBefore` of a row's properties.
+fn grid_count(properties: Option<&Element>, name: &str) -> usize {
+    properties
+        .and_then(|pr| pr.child(name))
+        .and_then(|count| count.attr("w:val"))
+        .and_then(|count| count.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(kernova_document::MAX_TABLE_SIZE)
+}
+
+/// A length in twentieths of a point, as `w:gridCol` gives, in points.
+fn parse_twips(value: &str) -> Option<f32> {
+    parse_length(value, 20.0).filter(|points| points.is_finite() && *points >= 0.0)
 }
 
 /// English Metric Units, DrawingML's length, per point.

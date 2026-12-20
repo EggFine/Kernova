@@ -24,11 +24,21 @@ fn paragraph<'a>(doc: &'a Document, text: &str) -> &'a Paragraph {
 #[test]
 fn python_docx_sample() {
     let imported = fixture("python-docx-sample.docx");
-    assert_eq!(
-        imported.warnings,
-        ["表格已转换为普通段落，每个单元格一段。"]
-    );
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     let doc = imported.document;
+    // The table keeps its grid, its "Table Grid" borders and the style's
+    // single-spaced cells.
+    assert_eq!(doc.tables().len(), 1);
+    let (&table, grid) = doc.tables().iter().next().unwrap();
+    assert_eq!((grid.rows.len(), grid.columns.len()), (2, 3));
+    assert!(grid.borders);
+    let cells: Vec<&kernova_document::Paragraph> = doc
+        .paragraphs()
+        .map(|(_, p)| p)
+        .filter(|p| p.cell.is_some_and(|cell| cell.table == table))
+        .collect();
+    assert_eq!(cells.len(), 6);
+    assert_eq!(cells[0].props.space_after, Some(0.0));
     let texts: Vec<String> = doc.paragraphs().map(|(_, p)| p.text()).collect();
     assert_eq!(
         texts,

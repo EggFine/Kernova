@@ -1,4 +1,4 @@
-use crate::{IMAGE_CHAR, ListRef, ParagraphProps, RunProps, StyleId};
+use crate::{CellRef, IMAGE_CHAR, ListRef, ParagraphProps, RunProps, StyleId};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -27,7 +27,7 @@ impl Run {
 }
 
 /// A paragraph: runs of text with a paragraph style, direct paragraph
-/// formatting and, for list items, a list membership.
+/// formatting, for list items a list membership and, in a table, its cell.
 ///
 /// The text-editing methods take byte offsets into [`Paragraph::text`] and
 /// panic if one is past the end or not on a character boundary. Transactions
@@ -40,6 +40,9 @@ pub struct Paragraph {
     pub props: ParagraphProps,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<ListRef>,
+    /// The table cell the paragraph is in, if it is in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<CellRef>,
     #[serde(default)]
     pub runs: Vec<Run>,
 }
@@ -50,6 +53,7 @@ impl Default for Paragraph {
             style: StyleId::NORMAL,
             props: ParagraphProps::default(),
             list: None,
+            cell: None,
             runs: Vec::new(),
         }
     }
@@ -73,6 +77,11 @@ impl Paragraph {
 
     pub fn with_list(mut self, list: ListRef) -> Self {
         self.list = Some(list);
+        self
+    }
+
+    pub fn with_cell(mut self, cell: CellRef) -> Self {
+        self.cell = Some(cell);
         self
     }
 

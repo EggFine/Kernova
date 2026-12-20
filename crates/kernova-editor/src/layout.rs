@@ -5,6 +5,11 @@
 //! the line ends without being shaped again. Paragraph layouts are cached by
 //! content, so an edit lays out only the paragraph it touched; pagination
 //! then runs over the cached line heights.
+//!
+//! A table cell's paragraphs are laid out in the cell's width, with their
+//! lines moved to the cell's place across the page. Pagination stacks a
+//! table's rows, each as tall as its tallest cell, and moves a row that does
+//! not fit to the next page whole.
 
 use crate::breaking::{self, BreakWidths, Item, LineEnd, can_break_between, is_east_asian};
 use crate::fonts::FontBook;
@@ -14,7 +19,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     Alignment, BlockId, Color, Document, ImageId, LineSpacing, PageSetup, Paragraph, Position,
-    RunProps, StyleId, Styles, VerticalAlign,
+    RunProps, StyleId, Styles, TableDef, TableId, VerticalAlign,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -30,6 +35,11 @@ const TAB_INTERVAL_PT: f32 = 21.0;
 pub const DEFAULT_FONT_SIZE_PT: f32 = 10.5;
 /// Width drawn for a selected paragraph end, in points.
 const PARAGRAPH_MARK_PT: f32 = 4.0;
+/// Space between a table cell's left and right edges and its text: Word's
+/// default of 0.19 cm.
+const CELL_PADDING_PT: f32 = 5.4;
+/// Space between a table cell's top and bottom edges and its text.
+const CELL_PADDING_VERTICAL_PT: f32 = 1.0;
 
 /// Converts document points to screen pixels at a zoom factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,6 +182,30 @@ pub struct PlacedLine {
     pub y: Pixels,
 }
 
+/// A table cell laid out on a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellBox {
+    pub page: usize,
+    /// The cell's edges, from the top-left corner of the page's content
+    /// area.
+    pub bounds: Bounds<Pixels>,
+    pub table: TableId,
+    pub row: usize,
+    pub column: usize,
+    /// Whether the cell's right edge is drawn: it is in the last column.
+    /// Others draw their top and left edges only, which are their
+    /// neighbours' bottom and right edges.
+    pub right_edge: bool,
+    /// Whether the cell's bottom edge is drawn: it is in the last row on its
+    /// page.
+    pub bottom_edge: bool,
+    /// Whether the table has borders; without them the editor draws faint
+    /// grid lines.
+    pub borders: bool,
+    /// The cell's lines, as indices into [`DocumentLayout::placed`].
+    pub lines: Range<usize>,
+}
+
 /// Where the cursor is drawn, relative to its page's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caret {
@@ -198,6 +232,10 @@ pub struct DocumentLayout {
     /// For each page, the index of its first line in `placed`.
     page_starts: Vec<usize>,
     paragraph_mark: Pixels,
+    /// Every table cell, in reading order.
+    pub cells: Vec<CellBox>,
+    /// For each paragraph, the index in `cells` of the cell it is in.
+    paragraph_cell: Vec<Option<usize>>,
 }
 
 impl DocumentLayout {
@@ -268,31 +306,124 @@ impl DocumentLayout {
 
     /// The position nearest to a point on a page, relative to the page's
     /// top-left corner, and whether it is the upstream end of a wrapped line.
+    /// A point in a table cell finds a position in that cell.
     pub fn hit(&self, page: usize, at: Point<Pixels>) -> Option<(Position, bool)> {
         let lines = self.lines_on_page(page);
         if lines.is_empty() {
             return None;
         }
-        let y = at.y - self.geometry.margin_top;
+        let local = point(
+            at.x - self.geometry.margin_left,
+            at.y - self.geometry.margin_top,
+        );
+        let lines = match self
+            .cells
+            .iter()
+            .find(|cell| cell.page == page && cell.bounds.contains(&local))
+        {
+            Some(cell) if !cell.lines.is_empty() => cell.lines.clone(),
+            _ => lines,
+        };
         let mut best = lines.start;
-        let mut best_distance = f32::MAX;
+        let mut best_distance = (f32::MAX, f32::MAX);
         for index in lines {
             let (placed, line) = self.line(index);
-            let top = placed.y;
-            let bottom = placed.y + line.height;
-            let distance = if y < top {
-                f32::from(top - y)
-            } else if y >= bottom {
-                f32::from(y - bottom)
-            } else {
-                0.0
-            };
-            if distance < best_distance {
+            let dy = distance_outside(local.y, placed.y, placed.y + line.height);
+            let (left, right) = self.span(placed.paragraph);
+            let dx = distance_outside(local.x, left, right);
+            if (dy, dx) < best_distance {
                 best = index;
-                best_distance = distance;
+                best_distance = (dy, dx);
             }
         }
         Some(self.hit_line(best, at.x))
+    }
+
+    /// The left and right edges of what a paragraph's lines may fill, from
+    /// the content area's left edge: its cell, or anywhere.
+    fn span(&self, paragraph: usize) -> (Pixels, Pixels) {
+        match self.paragraph_cell[paragraph] {
+            Some(cell) => {
+                let bounds = self.cells[cell].bounds;
+                (bounds.left(), bounds.right())
+            }
+            None => (px(f32::MIN), px(f32::MAX)),
+        }
+    }
+
+    /// The line an arrow key moves to from the line `current`, below it or
+    /// above it, nearest to `x` from the page's left edge. In a table it
+    /// keeps to the column: from a cell's last line down is the cell below,
+    /// and from the table's last row down is what follows the table.
+    pub fn vertical(&self, current: usize, down: bool, x: Pixels) -> Option<usize> {
+        let x = x - self.geometry.margin_left;
+        let paragraph = self.placed[current].paragraph;
+        let next = match self.paragraph_cell[paragraph].map(|cell| &self.cells[cell]) {
+            Some(cell) => {
+                let within = if down {
+                    current + 1 < cell.lines.end
+                } else {
+                    current > cell.lines.start
+                };
+                if within {
+                    return Some(if down { current + 1 } else { current - 1 });
+                }
+                let row = if down {
+                    cell.row + 1
+                } else {
+                    match cell.row.checked_sub(1) {
+                        Some(row) => row,
+                        None => usize::MAX,
+                    }
+                };
+                let beside = self.cells.iter().find(|other| {
+                    other.table == cell.table && other.row == row && other.column == cell.column
+                });
+                if let Some(beside) = beside {
+                    return Some(if down {
+                        beside.lines.start
+                    } else {
+                        beside.lines.end - 1
+                    });
+                }
+                // Out of the table: past its first or last line.
+                let table: Vec<&CellBox> = self
+                    .cells
+                    .iter()
+                    .filter(|other| other.table == cell.table)
+                    .collect();
+                if down {
+                    table.last()?.lines.end
+                } else {
+                    table.first()?.lines.start.checked_sub(1)?
+                }
+            }
+            None if down => current + 1,
+            None => current.checked_sub(1)?,
+        };
+        if next >= self.placed.len() {
+            return None;
+        }
+        // Into a table: the cell of its first or last row nearest to `x`.
+        let entered =
+            self.paragraph_cell[self.placed[next].paragraph].map(|cell| &self.cells[cell]);
+        let Some(entered) = entered else {
+            return Some(next);
+        };
+        let nearest = self
+            .cells
+            .iter()
+            .filter(|cell| cell.table == entered.table && cell.row == entered.row)
+            .min_by(|a, b| {
+                let da = distance_outside(x, a.bounds.left(), a.bounds.right());
+                let db = distance_outside(x, b.bounds.left(), b.bounds.right());
+                da.total_cmp(&db)
+            })?;
+        Some(if down {
+            nearest.lines.start
+        } else {
+            nearest.lines.end - 1
+        })
     }
 
     /// The position on a line nearest to an x position from the page's left
@@ -390,6 +521,8 @@ pub struct LayoutCache {
 struct CacheEntry {
     paragraph: Paragraph,
     marker: Option<String>,
+    /// The left edge and width of the cell the paragraph was laid out in.
+    frame: Option<(Pixels, Pixels)>,
     layout: Rc<ParagraphLayout>,
 }
 
@@ -400,8 +533,6 @@ impl LayoutCache {
     }
 }
 
-/// Lays out the whole document, reusing cached paragraphs that have not
-/// changed.
 /// The ascent and descent of text with `props` in `paragraph`, as a line of
 /// it would measure: for the caret before such text is typed.
 pub fn text_metrics(
@@ -423,6 +554,8 @@ pub fn text_metrics(
     context.font_metrics(&context.text_style(paragraph, props))
 }
 
+/// Lays out the whole document, reusing cached paragraphs that have not
+/// changed.
 pub fn layout_document(
     doc: &Document,
     fonts: &FontBook,
@@ -449,21 +582,58 @@ pub fn layout_document(
         content_width: geometry.content_width,
         content_height: geometry.content_height,
     };
+    let padding = scale.pt(CELL_PADDING_PT);
 
     let mut paragraphs = Vec::with_capacity(doc.blocks().len());
+    let mut slots = Vec::with_capacity(doc.blocks().len());
+    let mut columns: HashMap<TableId, Vec<(Pixels, Pixels)>> = HashMap::new();
     for (id, paragraph) in doc.paragraphs() {
         let marker = markers.get(&id).cloned();
+        let slot = paragraph.cell.and_then(|cell| {
+            let table = doc.table(cell.table)?;
+            let (row, column) = table.cell_index(cell)?;
+            let edges = columns
+                .entry(cell.table)
+                .or_insert_with(|| column_edges(table, scale, geometry.content_width));
+            let (x, width) = edges[column];
+            Some(Slot {
+                table: cell.table,
+                row,
+                column,
+                x,
+                width,
+                last_column: column + 1 == edges.len(),
+                borders: table.borders,
+            })
+        });
+        // A cell's text keeps clear of its edges.
+        let frame = slot.map(|slot| (slot.x + padding, (slot.width - padding * 2.).max(px(1.))));
         let layout = match cache.entries.get(&id) {
-            Some(entry) if entry.paragraph == *paragraph && entry.marker == marker => {
+            Some(entry)
+                if entry.paragraph == *paragraph
+                    && entry.marker == marker
+                    && entry.frame == frame =>
+            {
                 entry.layout.clone()
             }
             _ => {
-                let layout = Rc::new(context.layout_paragraph(paragraph, marker.as_deref()));
+                let layout = match frame {
+                    Some((x, width)) => {
+                        let cell = Context {
+                            content_width: width,
+                            ..context
+                        };
+                        shifted(cell.layout_paragraph(paragraph, marker.as_deref()), x)
+                    }
+                    None => context.layout_paragraph(paragraph, marker.as_deref()),
+                };
+                let layout = Rc::new(layout);
                 cache.entries.insert(
                     id,
                     CacheEntry {
                         paragraph: paragraph.clone(),
                         marker,
+                        frame,
                         layout: layout.clone(),
                     },
                 );
@@ -471,6 +641,7 @@ pub fn layout_document(
             }
         };
         paragraphs.push((id, layout));
+        slots.push(slot);
     }
     if cache.entries.len() > paragraphs.len() {
         let present: std::collections::HashSet<BlockId> =
@@ -478,60 +649,257 @@ pub fn layout_document(
         cache.entries.retain(|id, _| present.contains(id));
     }
 
-    paginate(paragraphs, geometry, scale.pt(PARAGRAPH_MARK_PT))
+    paginate(
+        paragraphs,
+        &slots,
+        geometry,
+        scale.pt(PARAGRAPH_MARK_PT),
+        scale.pt(CELL_PADDING_VERTICAL_PT),
+    )
 }
 
-fn paginate(
-    paragraphs: Vec<(BlockId, Rc<ParagraphLayout>)>,
-    geometry: PageGeometry,
-    paragraph_mark: Pixels,
-) -> DocumentLayout {
-    let page_height = geometry.content_height;
-    let mut placed = Vec::new();
-    let mut first_placed = Vec::with_capacity(paragraphs.len());
-    let mut page = 0;
-    let mut y = px(0.);
-    for (index, (_, paragraph)) in paragraphs.iter().enumerate() {
-        if paragraph.page_break_before && y > px(0.) {
-            page += 1;
-            y = px(0.);
+/// Where a paragraph in a table cell goes across the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slot {
+    table: TableId,
+    row: usize,
+    column: usize,
+    /// The cell's left edge and width, from the content area's left edge.
+    x: Pixels,
+    width: Pixels,
+    last_column: bool,
+    borders: bool,
+}
+
+/// The left edge and width of each column of a table, from the content
+/// area's left edge. A table wider than the page's text shrinks to fit it.
+fn column_edges(table: &TableDef, scale: Scale, content_width: Pixels) -> Vec<(Pixels, Pixels)> {
+    let total = scale.pt(table.width());
+    let fit = if total > content_width {
+        content_width / total
+    } else {
+        1.0
+    };
+    let mut x = px(0.);
+    table
+        .columns
+        .iter()
+        .map(|column| {
+            let width = scale.pt(column.width) * fit;
+            let edge = (x, width);
+            x += width;
+            edge
+        })
+        .collect()
+}
+
+/// A paragraph layout moved right by `x`, as for a table cell.
+fn shifted(mut layout: ParagraphLayout, x: Pixels) -> ParagraphLayout {
+    for line in &mut layout.lines {
+        line.left += x;
+    }
+    if let Some(marker) = &mut layout.marker {
+        marker.x += x;
+    }
+    layout
+}
+
+/// The distance from `value` to the nearest point of `start..end`, or zero
+/// inside it.
+fn distance_outside(value: Pixels, start: Pixels, end: Pixels) -> f32 {
+    if value < start {
+        f32::from(start - value)
+    } else if value >= end {
+        f32::from(value - end)
+    } else {
+        0.0
+    }
+}
+
+/// Places lines on pages as it goes down the document.
+struct Paginator<'a> {
+    paragraphs: &'a [(BlockId, Rc<ParagraphLayout>)],
+    page_height: Pixels,
+    placed: Vec<PlacedLine>,
+    first_placed: Vec<usize>,
+    cells: Vec<CellBox>,
+    paragraph_cell: Vec<Option<usize>>,
+    page: usize,
+    y: Pixels,
+}
+
+impl Paginator<'_> {
+    fn new_page(&mut self) {
+        self.page += 1;
+        self.y = px(0.);
+    }
+
+    fn paragraph(&mut self, index: usize) {
+        let paragraph = &self.paragraphs[index].1;
+        let page_height = self.page_height;
+        if paragraph.page_break_before && self.y > px(0.) {
+            self.new_page();
         }
-        if y > px(0.) {
-            y += paragraph.space_before;
+        if self.y > px(0.) {
+            self.y += paragraph.space_before;
         }
         if paragraph.keep_with_next
-            && y > px(0.)
-            && let Some((_, next)) = paragraphs.get(index + 1)
+            && self.y > px(0.)
+            && let Some((_, next)) = self.paragraphs.get(index + 1)
         {
             let needed = paragraph.lines_height()
                 + paragraph.space_after
                 + next.space_before
                 + next.lines[0].height;
-            if y + needed > page_height && needed <= page_height {
-                page += 1;
-                y = px(0.);
+            if self.y + needed > page_height && needed <= page_height {
+                self.new_page();
             }
         }
-        first_placed.push(placed.len());
+        self.first_placed.push(self.placed.len());
         for (line_index, line) in paragraph.lines.iter().enumerate() {
-            if y + line.height > page_height && y > px(0.) {
-                page += 1;
-                y = px(0.);
+            if self.y + line.height > page_height && self.y > px(0.) {
+                self.new_page();
             }
-            placed.push(PlacedLine {
+            self.placed.push(PlacedLine {
                 paragraph: index,
                 line: line_index,
-                page,
-                y,
+                page: self.page,
+                y: self.y,
             });
-            y += line.height;
+            self.y += line.height;
             if line.ends_with == LineEnd::PageBreak {
-                page += 1;
-                y = px(0.);
+                self.new_page();
             }
         }
-        y += paragraph.space_after;
+        self.y += paragraph.space_after;
     }
+
+    /// Places the rows of the table whose paragraphs are `range`, with
+    /// `slots` saying where each goes. A row that does not fit on the page
+    /// starts the next one; one taller than a page runs off its bottom.
+    fn table(&mut self, range: Range<usize>, slots: &[Option<Slot>], padding: Pixels) {
+        let slot = |index: usize| slots[index].expect("a table's paragraphs have slots");
+        let mut row_start = range.start;
+        let mut last_row: Range<usize> = 0..0;
+        while row_start < range.end {
+            let row = slot(row_start).row;
+            let row_end = (row_start..range.end)
+                .find(|&index| slot(index).row != row)
+                .unwrap_or(range.end);
+            let mut cells: Vec<(Slot, Range<usize>)> = Vec::new();
+            let mut start = row_start;
+            while start < row_end {
+                let column = slot(start).column;
+                let end = (start..row_end)
+                    .find(|&index| slot(index).column != column)
+                    .unwrap_or(row_end);
+                cells.push((slot(start), start..end));
+                start = end;
+            }
+            let content = cells
+                .iter()
+                .map(|(_, paragraphs)| {
+                    paragraphs
+                        .clone()
+                        .map(|index| {
+                            let paragraph = &self.paragraphs[index].1;
+                            paragraph.space_before
+                                + paragraph.lines_height()
+                                + paragraph.space_after
+                        })
+                        .fold(px(0.), |sum, height| sum + height)
+                })
+                .fold(px(0.), Pixels::max);
+            let height = content + padding * 2.;
+            if self.y > px(0.) && self.y + height > self.page_height {
+                for cell in &mut self.cells[last_row.clone()] {
+                    cell.bottom_edge = true;
+                }
+                self.new_page();
+            }
+            let row_cells = self.cells.len()..self.cells.len() + cells.len();
+            for (slot, paragraphs) in cells {
+                let first_line = self.placed.len();
+                let mut y = self.y + padding;
+                for index in paragraphs {
+                    self.first_placed.push(self.placed.len());
+                    self.paragraph_cell[index] = Some(self.cells.len());
+                    let paragraph = &self.paragraphs[index].1;
+                    y += paragraph.space_before;
+                    for (line_index, line) in paragraph.lines.iter().enumerate() {
+                        self.placed.push(PlacedLine {
+                            paragraph: index,
+                            line: line_index,
+                            page: self.page,
+                            y,
+                        });
+                        y += line.height;
+                    }
+                    y += paragraph.space_after;
+                }
+                self.cells.push(CellBox {
+                    page: self.page,
+                    bounds: Bounds::new(point(slot.x, self.y), size(slot.width, height)),
+                    table: slot.table,
+                    row: slot.row,
+                    column: slot.column,
+                    right_edge: slot.last_column,
+                    bottom_edge: false,
+                    borders: slot.borders,
+                    lines: first_line..self.placed.len(),
+                });
+            }
+            self.y += height;
+            last_row = row_cells;
+            row_start = row_end;
+        }
+        for cell in &mut self.cells[last_row] {
+            cell.bottom_edge = true;
+        }
+    }
+}
+
+fn paginate(
+    paragraphs: Vec<(BlockId, Rc<ParagraphLayout>)>,
+    slots: &[Option<Slot>],
+    geometry: PageGeometry,
+    paragraph_mark: Pixels,
+    cell_padding: Pixels,
+) -> DocumentLayout {
+    let mut paginator = Paginator {
+        paragraphs: &paragraphs,
+        page_height: geometry.content_height,
+        placed: Vec::new(),
+        first_placed: Vec::with_capacity(paragraphs.len()),
+        cells: Vec::new(),
+        paragraph_cell: vec![None; paragraphs.len()],
+        page: 0,
+        y: px(0.),
+    };
+    let mut index = 0;
+    while index < paragraphs.len() {
+        match slots[index] {
+            Some(slot) => {
+                let end = (index..paragraphs.len())
+                    .find(|&i| slots[i].is_none_or(|other| other.table != slot.table))
+                    .unwrap_or(paragraphs.len());
+                paginator.table(index..end, slots, cell_padding);
+                index = end;
+            }
+            None => {
+                paginator.paragraph(index);
+                index += 1;
+            }
+        }
+    }
+    let Paginator {
+        placed,
+        first_placed,
+        cells,
+        paragraph_cell,
+        page,
+        ..
+    } = paginator;
 
     let page_count = page + 1;
     let mut page_starts = Vec::with_capacity(page_count);
@@ -557,6 +925,8 @@ fn paginate(
         first_placed,
         page_starts,
         paragraph_mark,
+        cells,
+        paragraph_cell,
     }
 }
 
@@ -613,6 +983,7 @@ struct Segment {
     last_font: Font,
 }
 
+#[derive(Clone, Copy)]
 struct Context<'a> {
     doc: &'a Document,
     fonts: &'a FontBook,

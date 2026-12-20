@@ -514,3 +514,138 @@ fn pictures_are_inserted_read_and_shown_again_by_markdown() {
     );
     assert!(refusal(&doc, "insert_image", json!({})).contains("`path` is required"));
 }
+
+#[test]
+fn tables_are_inserted_read_changed_and_deleted() {
+    let mut doc = doc("开头\n\n结尾");
+    let first = ids(&doc)[0].clone();
+    let (answer, _) = edit(
+        &mut doc,
+        "insert_paragraphs",
+        json!({ "after": first, "markdown": "| 项目 | 金额 |\n| --- | --: |\n| 房租 | 3000 |" }),
+    );
+    assert_eq!(answer["inserted"].as_array().unwrap().len(), 4);
+    let overview = read(&doc, "get_document", json!({}));
+    let table = overview["tables"][0].clone();
+    assert_eq!(table["table"], "t1");
+    assert_eq!(
+        (table["rows"].as_u64(), table["columns"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(table["header_rows"], 1);
+    // The table is as wide as the text of the page.
+    let widths: f64 = table["column_widths_cm"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_f64().unwrap())
+        .sum();
+    assert!(
+        (widths - cm(doc.page().content_width())).abs() < 0.05,
+        "{widths}"
+    );
+
+    let grid = read(&doc, "read_table", json!({ "table": "t1" }));
+    assert_eq!(grid["cells"][1]["cells"][1]["text"], "3000");
+    let rent = grid["cells"][1]["cells"][0]["paragraphs"][0].clone();
+    let paragraphs = read(&doc, "read_paragraphs", json!({ "from": rent, "count": 1 }));
+    assert_eq!(
+        paragraphs["paragraphs"][0]["cell"],
+        json!({ "table": "t1", "row": 1, "column": 0 })
+    );
+
+    // A paragraph inserted after one in a cell joins the cell; a table
+    // cannot go there.
+    edit(
+        &mut doc,
+        "insert_paragraphs",
+        json!({ "after": rent, "markdown": "（每月）" }),
+    );
+    let grid = read(&doc, "read_table", json!({ "table": "t1" }));
+    assert_eq!(grid["cells"][1]["cells"][0]["text"], "房租\n（每月）");
+    assert!(
+        refusal(
+            &doc,
+            "insert_paragraphs",
+            json!({ "after": rent, "markdown": "| a |\n| - |" })
+        )
+        .contains("inside a table cell")
+    );
+    // After the table's id, outside it.
+    edit(
+        &mut doc,
+        "insert_paragraphs",
+        json!({ "after": "t1", "markdown": "表后" }),
+    );
+    assert_eq!(texts(&doc).last().unwrap(), "结尾");
+    assert_eq!(texts(&doc)[texts(&doc).len() - 2], "表后");
+
+    let (answer, _) = edit(
+        &mut doc,
+        "edit_table",
+        json!({ "table": "t1", "action": "insert_rows", "count": 1 }),
+    );
+    assert_eq!(answer["rows"], 3);
+    let new_cells = answer["new_cells"][0].as_array().unwrap().clone();
+    assert_eq!(new_cells.len(), 2);
+    edit(
+        &mut doc,
+        "replace_paragraph",
+        json!({ "id": new_cells[0], "markdown": "水电\n\n另计" }),
+    );
+    let grid = read(&doc, "read_table", json!({ "table": "t1" }));
+    assert_eq!(grid["cells"][2]["cells"][0]["text"], "水电\n另计");
+
+    // Deleting all of a cell's paragraphs empties it; deleting a whole
+    // table removes it.
+    let cell = grid["cells"][2]["cells"][0]["paragraphs"].clone();
+    let (answer, _) = edit(&mut doc, "delete_paragraphs", json!({ "ids": cell }));
+    assert_eq!(answer["emptied"].as_array().unwrap().len(), 1);
+    let grid = read(&doc, "read_table", json!({ "table": "t1" }));
+    assert_eq!(grid["cells"][2]["cells"][0]["text"], "");
+
+    edit(
+        &mut doc,
+        "edit_table",
+        json!({ "table": "t1", "action": "set_column_widths", "widths_cm": [3, 4] }),
+    );
+    let grid = read(&doc, "read_table", json!({ "table": "t1" }));
+    assert_eq!(grid["column_widths_cm"], json!([3.0, 4.0]));
+    assert!(
+        refusal(
+            &doc,
+            "edit_table",
+            json!({ "table": "t1", "action": "set_column_widths", "widths_cm": [3] })
+        )
+        .contains("all 2 columns")
+    );
+
+    let (answer, _) = edit(
+        &mut doc,
+        "edit_table",
+        json!({ "table": "t1", "action": "delete_rows", "indices": [0, 1, 2] }),
+    );
+    assert_eq!(answer["deleted_table"], "t1");
+    assert_eq!(texts(&doc), ["开头", "表后", "结尾"]);
+    assert!(refusal(&doc, "read_table", json!({ "table": "t1" })).contains("no table"));
+}
+
+#[test]
+fn markdown_starting_with_a_table_replaces_a_paragraph() {
+    let mut doc = doc("占位\n\n后文");
+    let placeholder = ids(&doc)[0].clone();
+    let (answer, _) = edit(
+        &mut doc,
+        "replace_paragraph",
+        json!({ "id": placeholder, "markdown": "| 甲 | 乙 |\n| - | - |\n| 1 | 2 |\n\n说明" }),
+    );
+    assert_eq!(answer["removed"], placeholder);
+    assert_eq!(texts(&doc), ["甲", "乙", "1", "2", "说明", "后文"]);
+    assert_eq!(doc.tables().len(), 1);
+    // In Markdown, the table reads back as a table.
+    let markdown = kernova_markdown::export(&doc);
+    assert!(
+        markdown.starts_with("| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |\n"),
+        "{markdown}"
+    );
+}

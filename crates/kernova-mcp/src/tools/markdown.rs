@@ -2,7 +2,7 @@
 
 use kernova_document::{
     Document, EditError, ImageData, ImageId, ListDef, ListId, ListRef, Paragraph, StyleId,
-    StyleKind, Styles, Tx,
+    StyleKind, Styles, TableDef, TableId, Tx,
 };
 use std::collections::BTreeMap;
 
@@ -12,10 +12,21 @@ pub(crate) struct Parsed {
     paragraphs: Vec<Paragraph>,
     lists: BTreeMap<ListId, ListDef>,
     images: BTreeMap<ImageId, ImageData>,
+    tables: BTreeMap<TableId, TableDef>,
     pub(crate) warnings: Vec<String>,
 }
 
 impl Parsed {
+    /// Whether the Markdown holds a table.
+    pub(crate) fn has_table(&self) -> bool {
+        self.paragraphs.iter().any(|p| p.cell.is_some())
+    }
+
+    /// Whether the Markdown starts with a table.
+    pub(crate) fn starts_with_table(&self) -> bool {
+        self.paragraphs.first().is_some_and(|p| p.cell.is_some())
+    }
+
     fn list_kind(&self, list: ListId) -> Option<kernova_document::ListKind> {
         self.lists.get(&list).map(|def| def.kind)
     }
@@ -36,10 +47,18 @@ pub(crate) fn parse(markdown: &str, doc: &Document) -> Parsed {
     };
     let imported = kernova_markdown::import_with(markdown, &load);
     let doc = imported.document;
+    let mut paragraphs: Vec<Paragraph> = doc.paragraphs().map(|(_, p)| p.clone()).collect();
+    // The paragraph the scratch document added after a table that ends it
+    // is not part of the Markdown.
+    let len = paragraphs.len();
+    if len > 1 && paragraphs[len - 2].cell.is_some() && paragraphs[len - 1].is_empty() {
+        paragraphs.pop();
+    }
     Parsed {
-        paragraphs: doc.paragraphs().map(|(_, p)| p.clone()).collect(),
+        paragraphs,
         lists: doc.lists().clone(),
         images: doc.images().clone(),
+        tables: doc.tables().clone(),
         warnings: imported.warnings,
     }
 }
@@ -61,9 +80,11 @@ pub(crate) fn to_markdown(doc: &Document, paragraph: &Paragraph) -> String {
 }
 
 /// Brings parsed paragraphs into the document: adds the built-in styles they
-/// use that the document lacks, and defines their lists. The first list
-/// joins `join`, the list the paragraphs go next to, if both are the same
-/// kind. Returns the paragraphs as the document can hold them.
+/// use that the document lacks, and defines their lists and tables. The
+/// first list joins `join`, the list the paragraphs go next to, if both are
+/// the same kind. Tables, whose Markdown gives no widths, are as wide as the
+/// text between the margins. Returns the paragraphs as the document can
+/// hold them.
 pub(crate) fn adopt(
     tx: &mut Tx<'_>,
     parsed: Parsed,
@@ -92,8 +113,21 @@ pub(crate) fn adopt(
         };
         images.insert(id, target);
     }
+    let width = tx.doc().page().content_width();
+    let mut tables: BTreeMap<TableId, TableId> = BTreeMap::new();
+    for (id, mut table) in parsed.tables {
+        let scale = width / table.width();
+        for column in &mut table.columns {
+            column.width *= scale;
+        }
+        tables.insert(id, tx.add_table(table)?);
+    }
     let mut adopted = Vec::with_capacity(parsed.paragraphs.len());
     for mut paragraph in parsed.paragraphs {
+        paragraph.cell = paragraph.cell.and_then(|mut cell| {
+            cell.table = *tables.get(&cell.table)?;
+            Some(cell)
+        });
         for run in &mut paragraph.runs {
             if let Some(image) = &mut run.props.image
                 && let Some(target) = images.get(&image.image)

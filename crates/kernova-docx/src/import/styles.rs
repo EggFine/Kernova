@@ -75,6 +75,42 @@ pub(crate) struct StyleSheet {
     ids: HashMap<String, StyleId>,
     /// List membership that paragraph styles carry.
     numbering: HashMap<StyleId, NumPr>,
+    /// The spacing each paragraph style sets itself, not taking it from
+    /// the document defaults.
+    own_spacing: HashMap<StyleId, Spacing>,
+    /// Table styles by the file's id.
+    tables: HashMap<String, TableStyle>,
+    /// The table style of tables that name none.
+    default_table: Option<String>,
+}
+
+/// Which of a paragraph's spacing a style sets.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Spacing {
+    before: bool,
+    after: bool,
+    line: bool,
+}
+
+/// What Kernova takes from a table style.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TableStyle {
+    based_on: Option<String>,
+    /// The spacing it gives the paragraphs in its cells.
+    paragraph: ParagraphProps,
+    /// Whether it draws borders, if it says.
+    borders: Option<bool>,
+}
+
+/// Whether a `w:tblBorders` draws any line: `None` if it names no side.
+pub(crate) fn borders_drawn(borders: &Element) -> Option<bool> {
+    let mut any = None;
+    for side in borders.elements() {
+        let value = side.attr("w:val").map(str::trim).unwrap_or("single");
+        let drawn = !matches!(value, "nil" | "none");
+        any = Some(any.unwrap_or(false) || drawn);
+    }
+    any
 }
 
 impl StyleSheet {
@@ -111,7 +147,51 @@ impl StyleSheet {
             .filter_map(RawStyle::parse)
             .filter(|style| seen.insert(style.id.clone()))
             .collect();
-        StyleSheet::build(raw, defaults_paragraph, defaults_run, line_pitch)
+        let mut sheet = StyleSheet::build(raw, defaults_paragraph, defaults_run, line_pitch);
+        for style in root.children_named("w:style") {
+            if style.attr("w:type").map(str::trim) != Some("table") {
+                continue;
+            }
+            let Some(id) = style
+                .attr("w:styleId")
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            let spacing = style.child("w:pPr").map(RawParagraph::parse);
+            let paragraph = spacing
+                .map(|raw| {
+                    let props = raw.resolve(WORD_FONT_SIZE, line_pitch);
+                    ParagraphProps {
+                        space_before: props.space_before,
+                        space_after: props.space_after,
+                        line_spacing: props.line_spacing,
+                        ..ParagraphProps::default()
+                    }
+                })
+                .unwrap_or_default();
+            let borders = style
+                .child("w:tblPr")
+                .and_then(|pr| pr.child("w:tblBorders"))
+                .and_then(borders_drawn);
+            let based_on = style
+                .child("w:basedOn")
+                .and_then(|b| b.attr("w:val"))
+                .map(|v| v.trim().to_owned());
+            if style
+                .attr("w:default")
+                .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
+            {
+                sheet.default_table = Some(id.to_owned());
+            }
+            sheet.tables.entry(id.to_owned()).or_insert(TableStyle {
+                based_on,
+                paragraph,
+                borders,
+            });
+        }
+        sheet
     }
 
     fn build(
@@ -139,8 +219,20 @@ impl StyleSheet {
         let mut imported = Styles::empty();
         let mut numbering = HashMap::new();
         let mut relative = Vec::new();
+        let mut own_spacing = HashMap::new();
         for style in &raw {
             let id = ids[&style.id].clone();
+            if style.kind == StyleKind::Paragraph {
+                let raw = &style.paragraph;
+                own_spacing.insert(
+                    id.clone(),
+                    Spacing {
+                        before: raw.props.space_before.is_some() || raw.before_lines.is_some(),
+                        after: raw.props.space_after.is_some() || raw.after_lines.is_some(),
+                        line: raw.props.line_spacing.is_some(),
+                    },
+                );
+            }
             let builtin_style = builtin.get(&id).filter(|b| b.kind == style.kind);
             let mapped = builtin_style.is_some()
                 && builtin_for_name(&style.name, style.kind) == Some(id.clone())
@@ -260,7 +352,59 @@ impl StyleSheet {
             styles,
             ids,
             numbering,
+            own_spacing,
+            tables: HashMap::new(),
+            default_table: None,
         }
+    }
+
+    /// The spacing a table style gives the paragraphs in its cells where
+    /// their paragraph style sets none: Word ranks a table style above the
+    /// document defaults and below paragraph styles. `table` is the style
+    /// the table names, if any.
+    pub fn table_paragraph(&self, table: Option<&str>, paragraph: &StyleId) -> ParagraphProps {
+        let mut props = ParagraphProps::default();
+        for style in self.table_chain(table) {
+            let own = &style.paragraph;
+            props.space_before = props.space_before.or(own.space_before);
+            props.space_after = props.space_after.or(own.space_after);
+            props.line_spacing = props.line_spacing.or(own.line_spacing);
+        }
+        let mut set = Spacing::default();
+        let mut current = Some(paragraph.clone());
+        let mut seen = HashSet::new();
+        while let Some(id) = current.filter(|id| seen.insert(id.clone())) {
+            if let Some(own) = self.own_spacing.get(&id) {
+                set.before |= own.before;
+                set.after |= own.after;
+                set.line |= own.line;
+            }
+            current = self.styles.get(&id).and_then(|s| s.based_on.clone());
+        }
+        ParagraphProps {
+            space_before: props.space_before.filter(|_| !set.before),
+            space_after: props.space_after.filter(|_| !set.after),
+            line_spacing: props.line_spacing.filter(|_| !set.line),
+            ..ParagraphProps::default()
+        }
+    }
+
+    /// Whether a table style draws borders, if it or a style it is based
+    /// on says.
+    pub fn table_borders(&self, table: Option<&str>) -> Option<bool> {
+        self.table_chain(table).find_map(|style| style.borders)
+    }
+
+    /// A table style and the ones it is based on, nearest first.
+    fn table_chain<'a>(&'a self, table: Option<&'a str>) -> impl Iterator<Item = &'a TableStyle> {
+        let mut current = table.or(self.default_table.as_deref());
+        let mut seen = HashSet::new();
+        std::iter::from_fn(move || {
+            let id = current.filter(|id| seen.insert(*id))?;
+            let style = self.tables.get(id)?;
+            current = style.based_on.as_deref();
+            Some(style)
+        })
     }
 
     /// The model id of a paragraph style reference; Normal for none, for an

@@ -2,10 +2,10 @@
 
 use super::markdown::to_markdown;
 use super::text::{char_offset, excerpt};
-use super::{Args, DocumentContext, ToolError, paragraph_id};
+use super::{Args, DocumentContext, ToolError, paragraph_id, table_id};
 use kernova_document::find_in_text;
 use kernova_document::{
-    BlockId, Document, ListId, ListKind, MAX_LIST_LEVEL, Paragraph, Position, StyleKind,
+    BlockId, CellRef, Document, ListId, ListKind, MAX_LIST_LEVEL, Paragraph, Position, StyleKind,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -59,6 +59,17 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
     answer.insert("paragraphs".into(), json!(paragraphs));
     answer.insert("characters".into(), json!(characters));
     answer.insert("images".into(), json!(doc.referenced_images().len()));
+    let tables: Vec<Value> = doc
+        .tables()
+        .keys()
+        .filter_map(|&id| {
+            let range = doc.table_blocks(id)?;
+            let mut table = super::edit::table_size(doc, id);
+            table["first_paragraph"] = json!(doc.blocks()[range.start].id.to_string());
+            Some(table)
+        })
+        .collect();
+    answer.insert("tables".into(), Value::Array(tables));
     let headings: Vec<Value> = doc
         .paragraphs()
         .filter_map(|(id, p)| {
@@ -161,6 +172,14 @@ fn describe(
     if !images.is_empty() {
         entry.insert("images".into(), Value::Array(images));
     }
+    if let Some(cell) = paragraph.cell
+        && let Some((row, column)) = doc.table(cell.table).and_then(|t| t.cell_index(cell))
+    {
+        entry.insert(
+            "cell".into(),
+            json!({ "table": cell.table.to_string(), "row": row, "column": column }),
+        );
+    }
     if markdown {
         let mut markdown = to_markdown(doc, paragraph);
         if let Some(number) = number {
@@ -171,6 +190,58 @@ fn describe(
         entry.insert("text".into(), json!(paragraph.text()));
     }
     Value::Object(entry)
+}
+
+/// The most rows `read_table` returns at once.
+pub(crate) const MAX_TABLE_ROWS: u64 = 200;
+
+pub(crate) fn read_table(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
+    args.allow(&["table", "from_row", "rows"])?;
+    let doc = context.document;
+    let id = table_id(doc, args.required_str("table")?)?;
+    let table = doc.table(id).expect("table_id checks it");
+    let from = args
+        .integer("from_row", 0, table.rows.len() as u64 - 1)?
+        .unwrap_or(0) as usize;
+    let count = args
+        .integer("rows", 1, MAX_TABLE_ROWS)?
+        .unwrap_or(MAX_TABLE_ROWS) as usize;
+    let rows: Vec<Value> = table
+        .rows
+        .iter()
+        .enumerate()
+        .skip(from)
+        .take(count)
+        .map(|(index, row)| {
+            let cells: Vec<Value> = table
+                .columns
+                .iter()
+                .map(|column| {
+                    let blocks = doc.cell_blocks(CellRef {
+                        table: id,
+                        row: row.id,
+                        column: column.id,
+                    });
+                    let text: Vec<String> = blocks
+                        .iter()
+                        .filter_map(|block| Some(doc.paragraph(*block)?.text()))
+                        .collect();
+                    json!({
+                        "paragraphs": blocks.iter().map(BlockId::to_string).collect::<Vec<_>>(),
+                        "text": text.join("\n"),
+                    })
+                })
+                .collect();
+            json!({ "row": index, "header": row.header, "cells": cells })
+        })
+        .collect();
+    let mut answer = super::edit::table_size(doc, id);
+    answer["cells"] = Value::Array(rows);
+    let next = from + count;
+    if next < table.rows.len() {
+        answer["next_row"] = json!(next);
+    }
+    Ok(answer)
 }
 
 pub(crate) fn search(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {

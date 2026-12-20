@@ -12,9 +12,9 @@ use gpui_kit::{
     px,
 };
 use kernova_document::{
-    Alignment, BlockId, Color, Document, EditError, History, IMAGE_CHAR, ImageData, ImageFormat,
-    ImageId, InlineImage, ListKind, ListRef, MAX_LIST_LEVEL, Origin, PageSetup, Paragraph,
-    Position, Range, Run, RunProps, StyleId, Transaction, Tx,
+    Alignment, BlockId, CellRef, Color, Document, EditError, History, IMAGE_CHAR, ImageData,
+    ImageFormat, ImageId, InlineImage, ListKind, ListRef, MAX_LIST_LEVEL, Origin, PageSetup,
+    Paragraph, Position, Range, Run, RunProps, StyleId, TableDef, TableId, Transaction, Tx,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -90,6 +90,38 @@ pub struct Formatting {
     pub font_size: f32,
     pub color: Option<Color>,
     pub highlight: Option<Color>,
+    /// The table the cursor is in.
+    pub table: Option<TablePlace>,
+}
+
+/// The cell the cursor is in, and its table's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TablePlace {
+    pub table: TableId,
+    pub row: usize,
+    pub column: usize,
+    pub rows: usize,
+    pub columns: usize,
+    /// Whether the cursor's row is a heading row.
+    pub header: bool,
+    pub borders: bool,
+}
+
+/// A change to the table the selection is in, for its rows and columns: the
+/// ones the selection spans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableCommand {
+    InsertRowAbove,
+    InsertRowBelow,
+    InsertColumnLeft,
+    InsertColumnRight,
+    DeleteRows,
+    DeleteColumns,
+    DeleteTable,
+    /// Makes the rows heading rows, or ordinary ones if they all are.
+    ToggleHeaderRows,
+    ToggleBorders,
 }
 
 /// Where the selection is among the matches of the search a find bar set.
@@ -401,6 +433,19 @@ impl Editor {
             font_size: run.font_size.unwrap_or(layout::DEFAULT_FONT_SIZE_PT),
             color: run.color,
             highlight: run.highlight,
+            table: paragraph.cell.and_then(|cell| {
+                let table = self.doc.table(cell.table)?;
+                let (row, column) = table.cell_index(cell)?;
+                Some(TablePlace {
+                    table: cell.table,
+                    row,
+                    column,
+                    rows: table.rows.len(),
+                    columns: table.columns.len(),
+                    header: table.rows[row].header,
+                    borders: table.borders,
+                })
+            }),
         }
     }
 
@@ -545,16 +590,14 @@ impl Editor {
             return;
         };
         let goal = self.goal_x.unwrap_or(caret.x);
-        let last = layout.placed.len() as isize - 1;
-        let target = (current as isize + lines).clamp(0, last) as usize;
-        let (head, upstream) = if target == current {
-            if lines < 0 {
-                (self.doc.start(), false)
-            } else {
-                (self.doc.end(), false)
-            }
-        } else {
-            layout.hit_line(target, goal)
+        let mut target = Some(current);
+        for _ in 0..lines.unsigned_abs() {
+            target = target.and_then(|line| layout.vertical(line, lines > 0, goal));
+        }
+        let (head, upstream) = match target {
+            Some(target) => layout.hit_line(target, goal),
+            None if lines < 0 => (self.doc.start(), false),
+            None => (self.doc.end(), false),
         };
         self.move_head(head, upstream, extend, window, cx);
         self.goal_x = Some(goal);
@@ -1605,9 +1648,47 @@ impl Editor {
         if from == head {
             return;
         }
+        if self.crosses_cells(from, head) {
+            self.remove_empty_beside_table(head, from, window, cx);
+            return;
+        }
         self.edit(EditKind::Other, window, cx, |tx, _| {
             Ok(Selection::collapsed(tx.delete(Range::new(from, head))?))
         });
+    }
+
+    /// Whether two positions are in different table cells, or one in a
+    /// table and the other not: Backspace and Delete do not join them.
+    fn crosses_cells(&self, a: Position, b: Position) -> bool {
+        let cell = |at: Position| self.doc.paragraph(at.block).and_then(|p| p.cell);
+        cell(a) != cell(b)
+    }
+
+    /// Removes the empty paragraph at `at` that stands beside a table, as
+    /// Backspace or Delete there does, and moves the cursor to `to`, into
+    /// the table. A paragraph with text, in a cell or the last one, stays.
+    fn remove_empty_beside_table(
+        &mut self,
+        at: Position,
+        to: Position,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let removable = self
+            .doc
+            .paragraph(at.block)
+            .is_some_and(|p| p.is_empty() && p.cell.is_none())
+            && self
+                .doc
+                .blocks()
+                .last()
+                .is_some_and(|last| last.id != at.block);
+        if removable {
+            self.edit(EditKind::Other, window, cx, |tx, _| {
+                tx.remove_block(at.block)?;
+                Ok(Selection::collapsed(to))
+            });
+        }
     }
 
     fn delete_forward(&mut self, by_word: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1620,6 +1701,10 @@ impl Editor {
         let head = self.selection.head;
         let to = self.step(head, true, by_word);
         if to == head {
+            return;
+        }
+        if self.crosses_cells(head, to) {
+            self.remove_empty_beside_table(head, to, window, cx);
             return;
         }
         self.edit(EditKind::Other, window, cx, |tx, _| {
@@ -1823,6 +1908,9 @@ impl Editor {
         });
     }
     fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_to_cell(true, window, cx) {
+            return;
+        }
         let at_item_start = self.selection.is_collapsed() && self.selection.head.offset == 0;
         let spans = !self.selection.is_collapsed()
             && self.selection.anchor.block != self.selection.head.block;
@@ -1832,7 +1920,63 @@ impl Editor {
         self.insert("\t", window, cx);
     }
     fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_to_cell(false, window, cx) {
+            return;
+        }
         self.change_list_level(false, window, cx);
+    }
+
+    /// Selects the text of the next or previous cell, as Tab and Shift+Tab
+    /// do in a table. Tab in the last cell adds a row. False outside tables.
+    fn move_to_cell(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.commit_composition();
+        let head = self.selection.head;
+        let Some(cell) = self.doc.paragraph(head.block).and_then(|p| p.cell) else {
+            return false;
+        };
+        let Some(table) = self.doc.table(cell.table).cloned() else {
+            return false;
+        };
+        let Some((row, column)) = table.cell_index(cell) else {
+            return false;
+        };
+        let columns = table.columns.len();
+        let index = row * columns + column;
+        if forward && index + 1 == table.rows.len() * columns {
+            self.edit(EditKind::Other, window, cx, |tx, _| {
+                let rows = tx.insert_rows(cell.table, table.rows.len(), 1)?;
+                let first = CellRef {
+                    table: cell.table,
+                    row: rows[0],
+                    column: table.columns[0].id,
+                };
+                let block = tx.doc().cell_blocks(first)[0];
+                Ok(Selection::collapsed(Position::new(block, 0)))
+            });
+            return true;
+        }
+        let Some(target) = (if forward {
+            Some(index + 1)
+        } else {
+            index.checked_sub(1)
+        }) else {
+            return true;
+        };
+        let Some(target) = table.cell_at(cell.table, target / columns, target % columns) else {
+            return true;
+        };
+        let blocks = self.doc.cell_blocks(target);
+        let (Some(&first), Some(&last)) = (blocks.first(), blocks.last()) else {
+            return true;
+        };
+        let end = self.doc.paragraph(last).map_or(0, Paragraph::len);
+        let selection = Selection {
+            anchor: Position::new(first, 0),
+            head: Position::new(last, end),
+            upstream: false,
+        };
+        self.select(selection, window, cx);
+        true
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         self.copy_selection(cx);
@@ -1941,7 +2085,6 @@ impl Editor {
     ) {
         self.set_style(StyleId::heading(3), window, cx);
     }
-    /// Gives the selected paragraphs a style, or Normal if they all have it.
     /// Inserts a picture in place of the selection, at its natural size made
     /// smaller to fit between the margins.
     pub fn insert_picture(&mut self, data: ImageData, window: &mut Window, cx: &mut Context<Self>) {
@@ -1953,6 +2096,118 @@ impl Editor {
             Ok(Selection::collapsed(
                 tx.insert_image(at, InlineImage { image: id, ..image })?,
             ))
+        });
+    }
+
+    /// Inserts an empty table of `rows` by `columns` in place of the
+    /// selection, as wide as the text between the margins, and puts the
+    /// cursor in its first cell. Nothing happens in a table.
+    pub fn insert_table(
+        &mut self,
+        rows: usize,
+        columns: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let width = self.doc.page().content_width();
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            let at = delete_selection(tx, selection)?;
+            let (_, first) = tx.insert_table(at, TableDef::new(rows, columns, width))?;
+            Ok(Selection::collapsed(first))
+        });
+    }
+
+    /// Changes the table the selection is in. Nothing happens outside one.
+    pub fn table_command(
+        &mut self,
+        command: TableCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (start, end) = self.ordered_selection();
+        let cell_at = |at: Position| self.doc.paragraph(at.block).and_then(|p| p.cell);
+        let Some(first) = cell_at(start) else {
+            return;
+        };
+        let id = first.table;
+        let last = cell_at(end)
+            .filter(|cell| cell.table == id)
+            .unwrap_or(first);
+        let Some(table) = self.doc.table(id).cloned() else {
+            return;
+        };
+        let (Some((row0, column0)), Some((row1, column1))) =
+            (table.cell_index(first), table.cell_index(last))
+        else {
+            return;
+        };
+        let rows = row0.min(row1)..row0.max(row1) + 1;
+        let columns = column0.min(column1)..column0.max(column1) + 1;
+        let row_ids: Vec<u32> = table.rows[rows.clone()].iter().map(|r| r.id).collect();
+        let column_ids: Vec<u32> = table.columns[columns.clone()]
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        // The start of a cell after the change, or of what is there now.
+        let start_of = |tx: &Tx<'_>, row: usize, column: usize| -> Position {
+            let grid = tx.doc().table(id);
+            let cell = grid.and_then(|grid| {
+                let row = row.min(grid.rows.len().checked_sub(1)?);
+                let column = column.min(grid.columns.len().checked_sub(1)?);
+                grid.cell_at(id, row, column)
+            });
+            match cell.and_then(|cell| tx.doc().cell_blocks(cell).first().copied()) {
+                Some(block) => Position::new(block, 0),
+                None => tx.doc().start(),
+            }
+        };
+        self.edit(EditKind::Other, window, cx, move |tx, selection| {
+            Ok(match command {
+                TableCommand::InsertRowAbove => {
+                    tx.insert_rows(id, rows.start, rows.len())?;
+                    Selection::collapsed(start_of(tx, rows.start, column0))
+                }
+                TableCommand::InsertRowBelow => {
+                    tx.insert_rows(id, rows.end, rows.len())?;
+                    Selection::collapsed(start_of(tx, rows.end, column0))
+                }
+                TableCommand::InsertColumnLeft => {
+                    tx.insert_columns(id, columns.start, columns.len())?;
+                    Selection::collapsed(start_of(tx, row0, columns.start))
+                }
+                TableCommand::InsertColumnRight => {
+                    tx.insert_columns(id, columns.end, columns.len())?;
+                    Selection::collapsed(start_of(tx, row0, columns.end))
+                }
+                TableCommand::DeleteRows if row_ids.len() == table.rows.len() => {
+                    Selection::collapsed(tx.remove_table(id)?)
+                }
+                TableCommand::DeleteRows => {
+                    tx.remove_rows(id, &row_ids)?;
+                    Selection::collapsed(start_of(tx, rows.start, column0))
+                }
+                TableCommand::DeleteColumns if column_ids.len() == table.columns.len() => {
+                    Selection::collapsed(tx.remove_table(id)?)
+                }
+                TableCommand::DeleteColumns => {
+                    tx.remove_columns(id, &column_ids)?;
+                    Selection::collapsed(start_of(tx, row0, columns.start))
+                }
+                TableCommand::DeleteTable => Selection::collapsed(tx.remove_table(id)?),
+                TableCommand::ToggleHeaderRows => {
+                    let all = table.rows[rows.clone()].iter().all(|row| row.header);
+                    tx.update_table(id, |grid| {
+                        for row in &mut grid.rows[rows.clone()] {
+                            row.header = !all;
+                        }
+                    })?;
+                    selection
+                }
+                TableCommand::ToggleBorders => {
+                    tx.update_table(id, |grid| grid.borders = !grid.borders)?;
+                    selection
+                }
+            })
         });
     }
 

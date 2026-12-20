@@ -75,7 +75,7 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
     zip.write_all(MIME_TYPE.as_bytes())?;
     zip.start_file("manifest.json", deflated)?;
     serde_json::to_writer_pretty(&mut zip, &manifest).map_err(damaged)?;
-    let doc = doc.without_unused_images();
+    let doc = doc.without_unused();
     zip.start_file("document.json", deflated)?;
     serde_json::to_writer(&mut zip, &doc).map_err(damaged)?;
     // Pictures are compressed already.
@@ -239,11 +239,37 @@ mod tests {
         .unwrap();
         let imported = import(&export(&doc).unwrap()).unwrap();
         assert!(imported.warnings.is_empty());
-        assert_eq!(imported.document, doc.without_unused_images());
+        assert_eq!(imported.document, doc.without_unused());
         assert_eq!(imported.document.images().len(), 1);
         let (_, image) = imported.document.images().iter().next().unwrap();
         assert_eq!(&image.bytes[..], &png[..]);
         assert_eq!((image.width, image.height), (4, 3));
+    }
+
+    #[test]
+    fn tables_are_kept() {
+        let mut doc = rich_document();
+        let start = doc.start();
+        doc.edit(kernova_document::Origin::User, |tx| {
+            let (table, first) =
+                tx.insert_table(start, kernova_document::TableDef::new(2, 2, 200.0))?;
+            tx.insert_text(first, "格")?;
+            tx.update_table(table, |grid| {
+                grid.rows[0].header = true;
+                grid.borders = false;
+            })?;
+            // A table no paragraph is in any more is not saved.
+            let (gone, _) = tx.insert_table(start, kernova_document::TableDef::new(1, 1, 50.0))?;
+            tx.remove_table(gone)?;
+            Ok(())
+        })
+        .unwrap();
+        let imported = import(&export(&doc).unwrap()).unwrap();
+        assert!(imported.warnings.is_empty());
+        assert_eq!(imported.document, doc.without_unused());
+        assert_eq!(imported.document.tables().len(), 1);
+        let (_, table) = imported.document.tables().iter().next().unwrap();
+        assert!(table.rows[0].header && !table.borders);
     }
 
     #[test]
