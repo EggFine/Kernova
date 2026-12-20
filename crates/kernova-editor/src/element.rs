@@ -188,7 +188,15 @@ fn paint_pages(
         .unwrap_or_default();
     let caret = (focused && frame.selection.is_collapsed())
         .then(|| layout.caret(frame.selection.head, frame.selection.upstream))
-        .flatten();
+        .flatten()
+        .map(|mut caret| {
+            // Formatting chosen for the text typed next sizes the caret.
+            if let Some((ascent, descent)) = frame.caret_metrics {
+                caret.top = caret.baseline - ascent;
+                caret.height = ascent + descent;
+            }
+            caret
+        });
 
     for page in first_page..layout.page_count {
         let page_origin = origin + point(frame.page_left, PAGE_GAP + stride * page as f32);

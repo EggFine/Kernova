@@ -167,6 +167,8 @@ pub struct Caret {
     pub x: Pixels,
     pub top: Pixels,
     pub height: Pixels,
+    /// The baseline of the caret's line, from the top of the page.
+    pub baseline: Pixels,
 }
 
 /// The whole document laid out on pages.
@@ -242,6 +244,7 @@ impl DocumentLayout {
             x: self.geometry.margin_left + line.left + line.x_of(pos.offset),
             top: self.geometry.margin_top + placed.y + line.baseline - line.ascent,
             height: line.ascent + line.descent,
+            baseline: self.geometry.margin_top + placed.y + line.baseline,
         })
     }
 
@@ -387,6 +390,26 @@ impl LayoutCache {
 
 /// Lays out the whole document, reusing cached paragraphs that have not
 /// changed.
+/// The ascent and descent of text with `props` in `paragraph`, as a line of
+/// it would measure: for the caret before such text is typed.
+pub fn text_metrics(
+    doc: &Document,
+    fonts: &FontBook,
+    text_system: &WindowTextSystem,
+    scale: Scale,
+    paragraph: &Paragraph,
+    props: &RunProps,
+) -> (Pixels, Pixels) {
+    let context = Context {
+        doc,
+        fonts,
+        text_system,
+        scale,
+        content_width: px(0.),
+    };
+    context.font_metrics(&context.text_style(paragraph, props))
+}
+
 pub fn layout_document(
     doc: &Document,
     fonts: &FontBook,
@@ -922,12 +945,22 @@ impl Context<'_> {
         )
     }
 
+    /// The ascent and descent of a line of text in `style`, measured as
+    /// lines of text measure theirs: by shaping a Chinese character. The
+    /// font's own metrics would not do, since platforms differ in their sign
+    /// and in what they include.
     fn font_metrics(&self, style: &TextStyle) -> (Pixels, Pixels) {
-        let font_id = self.text_system.resolve_font(&style.east_asian);
-        (
-            self.text_system.ascent(font_id, style.size),
-            self.text_system.descent(font_id, style.size),
-        )
+        const SAMPLE: &str = "国";
+        let run = TextRun {
+            underline: None,
+            strikethrough: None,
+            background_color: None,
+            ..style.run(&style.east_asian, SAMPLE.len())
+        };
+        let shaped = self
+            .text_system
+            .shape_line(SAMPLE.into(), style.size, &[run], None);
+        (shaped.ascent, shaped.descent)
     }
 }
 
