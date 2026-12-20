@@ -2,8 +2,9 @@
 
 use crate::{chars, front_matter};
 use kernova_document::{
-    Document, DocumentBuilder, IMAGE_CHAR, ImageData, Imported, InlineImage, ListDef, ListId,
-    ListRef, MAX_LIST_LEVEL, Paragraph, Run, RunProps, StyleId,
+    Alignment, CellRef, Document, DocumentBuilder, IMAGE_CHAR, ImageData, Imported, InlineImage,
+    LineSpacing, ListDef, ListId, ListRef, MAX_LIST_LEVEL, MAX_TABLE_SIZE, PageSetup, Paragraph,
+    ParagraphProps, Run, RunProps, StyleId, TableDef,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
@@ -72,7 +73,6 @@ fn normalize_line_endings(text: &str) -> Cow<'_, str> {
 /// Something the document cannot represent, reported once per import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Warning {
-    Table,
     Image,
     Html,
     Footnote,
@@ -83,7 +83,6 @@ enum Warning {
 impl Warning {
     fn message(self) -> &'static str {
         match self {
-            Warning::Table => "暂不支持表格：表格的每一行导入为一段，单元格之间用制表符分隔。",
             Warning::Image => {
                 "有图片没能读取（找不到图片文件，或不是 Kernova 能识别的格式），已换成它的说明文字。"
             }
@@ -114,9 +113,56 @@ struct SoftBreak {
     before: Option<char>,
 }
 
+/// A GFM table being read.
 struct Table {
-    in_head: bool,
-    cells: usize,
+    /// The alignment of each column.
+    alignments: Vec<pulldown_cmark::Alignment>,
+    /// Whether the table has a header row, which is its first.
+    head: bool,
+    /// The rows read so far: the paragraphs of each of their cells.
+    rows: Vec<Vec<Vec<Paragraph>>>,
+    /// Between the start and end of a cell.
+    in_cell: bool,
+}
+
+impl Table {
+    /// A new paragraph of the cell being read.
+    fn paragraph(&self) -> Paragraph {
+        let column = self
+            .rows
+            .last()
+            .map_or(0, |row| row.len().saturating_sub(1));
+        cell_paragraph(&self.alignments, column)
+    }
+}
+
+/// An empty paragraph of a cell in `column`: single-spaced without space
+/// after, as table text is, aligned as its column.
+fn cell_paragraph(alignments: &[pulldown_cmark::Alignment], column: usize) -> Paragraph {
+    let alignment = match alignments.get(column) {
+        Some(pulldown_cmark::Alignment::Center) => Some(Alignment::Center),
+        Some(pulldown_cmark::Alignment::Right) => Some(Alignment::Right),
+        _ => None,
+    };
+    Paragraph {
+        props: ParagraphProps {
+            alignment,
+            space_after: Some(0.0),
+            line_spacing: Some(LineSpacing::Multiple(1.0)),
+            ..ParagraphProps::default()
+        },
+        ..Paragraph::new()
+    }
+}
+
+/// Whether inline HTML is a line break tag: `<br>`, `<br/>` or `<br />`.
+fn is_br(html: &str) -> bool {
+    let tag: String = html
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(tag.as_str(), "<br>" | "<br/>")
 }
 
 struct Importer<'a> {
@@ -207,6 +253,13 @@ impl<'a> Importer<'a> {
                     self.text(&html, self.props());
                 }
             },
+            // A table cell holds one line; `<br>` is how its text breaks
+            // into paragraphs.
+            Event::InlineHtml(html) if self.in_cell() && is_br(&html) => {
+                self.close_paragraph();
+                let paragraph = self.new_paragraph(StyleId::NORMAL);
+                self.current = Some(paragraph);
+            }
             Event::InlineHtml(html) => {
                 self.warn(Warning::Html);
                 self.text(&html, self.props());
@@ -298,30 +351,32 @@ impl<'a> Importer<'a> {
                 self.warn(Warning::Footnote);
                 self.prefix = Some(format!("[^{label}]: "));
             }
-            Tag::Table(_) => {
+            Tag::Table(alignments) => {
                 self.close_paragraph();
-                self.warn(Warning::Table);
                 self.table = Some(Table {
-                    in_head: false,
-                    cells: 0,
+                    alignments,
+                    head: false,
+                    rows: Vec::new(),
+                    in_cell: false,
                 });
             }
             Tag::TableHead | Tag::TableRow => {
                 self.close_paragraph();
                 if let Some(table) = &mut self.table {
-                    table.in_head = matches!(tag, Tag::TableHead);
-                    table.cells = 0;
+                    table.head |= matches!(tag, Tag::TableHead);
+                    table.rows.push(Vec::new());
                 }
-                self.open_paragraph(StyleId::NORMAL);
             }
             Tag::TableCell => {
-                let cells = self.table.as_mut().map_or(0, |table| {
-                    table.cells += 1;
-                    table.cells
-                });
-                if cells > 1 {
-                    self.paragraph().push(Run::new("\t"));
+                self.close_paragraph();
+                if let Some(table) = &mut self.table {
+                    if let Some(row) = table.rows.last_mut() {
+                        row.push(Vec::new());
+                    }
+                    table.in_cell = true;
                 }
+                let paragraph = self.new_paragraph(StyleId::NORMAL);
+                self.current = Some(paragraph);
             }
             Tag::Emphasis => self.emphasis += 1,
             Tag::Strong => self.strong += 1,
@@ -395,14 +450,17 @@ impl<'a> Importer<'a> {
             }
             TagEnd::Table => {
                 self.close_paragraph();
-                self.table = None;
-            }
-            TagEnd::TableHead | TagEnd::TableRow => {
-                self.close_paragraph();
-                if let Some(table) = &mut self.table {
-                    table.in_head = false;
+                if let Some(table) = self.table.take() {
+                    self.add_table(table);
                 }
             }
+            TagEnd::TableCell => {
+                self.close_paragraph();
+                if let Some(table) = &mut self.table {
+                    table.in_cell = false;
+                }
+            }
+            TagEnd::TableHead | TagEnd::TableRow => self.close_paragraph(),
             TagEnd::Emphasis => self.emphasis = self.emphasis.saturating_sub(1),
             TagEnd::Strong => self.strong = self.strong.saturating_sub(1),
             TagEnd::Strikethrough => self.strikethrough = self.strikethrough.saturating_sub(1),
@@ -412,8 +470,7 @@ impl<'a> Importer<'a> {
             TagEnd::Image => {
                 self.images.pop();
             }
-            TagEnd::TableCell
-            | TagEnd::DefinitionList
+            TagEnd::DefinitionList
             | TagEnd::DefinitionListTitle
             | TagEnd::DefinitionListDefinition
             | TagEnd::Superscript
@@ -451,10 +508,9 @@ impl<'a> Importer<'a> {
             return outside.clone();
         }
         let link = self.links.last().cloned();
-        let header = self.table.as_ref().is_some_and(|table| table.in_head);
         RunProps {
             style: link.is_some().then_some(StyleId::HYPERLINK),
-            bold: (self.strong > 0 || header).then_some(true),
+            bold: (self.strong > 0).then_some(true),
             italic: (self.emphasis > 0).then_some(true),
             strikethrough: (self.strikethrough > 0).then_some(true),
             link,
@@ -495,13 +551,72 @@ impl<'a> Importer<'a> {
         // alt text, say) has nothing to separate.
         self.soft_break = None;
         if let Some(paragraph) = self.current.take() {
-            self.builder.push(paragraph);
+            let cell = self
+                .table
+                .as_mut()
+                .filter(|table| table.in_cell)
+                .and_then(|table| table.rows.last_mut()?.last_mut());
+            match cell {
+                Some(cell) => cell.push(paragraph),
+                None => {
+                    self.builder.push(paragraph);
+                }
+            }
+        }
+    }
+
+    fn in_cell(&self) -> bool {
+        self.table.as_ref().is_some_and(|table| table.in_cell)
+    }
+
+    /// Adds a table that has been read, as wide as the text of a default
+    /// page, its header row a heading row. Cells a row lacks are empty.
+    fn add_table(&mut self, table: Table) {
+        let rows: Vec<Vec<Vec<Paragraph>>> = table
+            .rows
+            .into_iter()
+            .filter(|row| !row.is_empty())
+            .take(MAX_TABLE_SIZE)
+            .collect();
+        let columns = rows
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .max(table.alignments.len())
+            .min(MAX_TABLE_SIZE);
+        if rows.is_empty() || columns == 0 {
+            return;
+        }
+        let mut def = TableDef::new(rows.len(), columns, PageSetup::default().content_width());
+        def.rows[0].header = table.head;
+        let id = self.builder.add_table(def);
+        for (row_index, mut row) in rows.into_iter().enumerate() {
+            row.resize_with(columns, Vec::new);
+            for (column, paragraphs) in row.into_iter().take(columns).enumerate() {
+                let cell = CellRef {
+                    table: id,
+                    row: row_index as u32,
+                    column: column as u32,
+                };
+                if paragraphs.is_empty() {
+                    let blank = cell_paragraph(&table.alignments, column);
+                    self.builder.push(blank.with_cell(cell));
+                    continue;
+                }
+                for paragraph in paragraphs {
+                    self.builder.push(paragraph.with_cell(cell));
+                }
+            }
         }
     }
 
     /// A new paragraph in its surroundings: quoted, and the first paragraph
     /// of a list item or a continuation of one.
     fn new_paragraph(&mut self, style: StyleId) -> Paragraph {
+        if let Some(table) = self.table.as_ref().filter(|table| table.in_cell) {
+            return table.paragraph();
+        }
         // Inside a block quote, paragraphs and headings take the Quote style:
         // a heading quoted from elsewhere is not part of this document's
         // outline. List items in a quote keep their list membership as well.
@@ -765,22 +880,46 @@ mod tests {
     }
 
     #[test]
-    fn tables_become_tab_separated_rows() {
-        let imported = import("| A | B |\n|---|:-:|\n| 1 | *2* |\n|  | 4 |\n");
-        let ps: Vec<_> = imported
-            .document
+    fn tables_become_tables() {
+        let imported = import("before\n\n| A | B |\n|---|:-:|\n| 1 | *2*<br>two |\n| 3 |\n\nafter");
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+        let doc = imported.document;
+        let (_, table) = doc.tables().iter().next().unwrap();
+        assert_eq!((table.rows.len(), table.columns.len()), (3, 2));
+        assert!(table.rows[0].header && !table.rows[1].header);
+        let found: Vec<(String, Option<(usize, usize)>)> = doc
             .paragraphs()
-            .map(|(_, p)| p.clone())
+            .map(|(_, p)| {
+                let cell = p
+                    .cell
+                    .and_then(|cell| doc.table(cell.table)?.cell_index(cell));
+                (p.text(), cell)
+            })
             .collect();
-        assert_eq!(ps.len(), 3);
-        assert_eq!(ps[0].text(), "A\tB");
-        assert_eq!(ps[0].runs[0], Run::styled("A", bold()));
-        assert_eq!(ps[0].runs[1], Run::new("\t"));
-        assert_eq!(ps[1].text(), "1\t2");
-        assert_eq!(ps[2].text(), "\t4");
-        assert!(ps.iter().all(|p| p.style == StyleId::NORMAL));
-        assert_eq!(imported.warnings.len(), 1);
-        assert!(imported.warnings[0].contains("表格"));
+        assert_eq!(
+            found,
+            [
+                ("before".into(), None),
+                ("A".into(), Some((0, 0))),
+                ("B".into(), Some((0, 1))),
+                ("1".into(), Some((1, 0))),
+                ("2".into(), Some((1, 1))),
+                ("two".into(), Some((1, 1))),
+                ("3".into(), Some((2, 0))),
+                (String::new(), Some((2, 1))),
+                ("after".into(), None),
+            ]
+        );
+        let cells: Vec<&Paragraph> = doc.paragraphs().map(|(_, p)| p).collect();
+        assert_eq!(
+            cells[4].runs[0],
+            Run::styled("2", props(|p| p.italic = Some(true)))
+        );
+        // The centered column's cells are centered, the empty one too.
+        assert_eq!(cells[4].props.alignment, Some(Alignment::Center));
+        assert_eq!(cells[7].props.alignment, Some(Alignment::Center));
+        assert_eq!(cells[3].props.alignment, None);
+        assert_eq!(cells[3].props.space_after, Some(0.0));
     }
 
     #[test]
@@ -816,8 +955,11 @@ mod tests {
 
     #[test]
     fn warnings_are_reported_once_each() {
-        let imported = import("![a](x) ![b](y)\n\n|a|\n|-|\n\n|b|\n|-|\n\n<i>x</i> <b>y</b>");
-        assert_eq!(imported.warnings.len(), 3);
+        let imported = import("![a](x) ![b](y)\n\n<i>x</i> <b>y</b>\n\n`<i>`<i>z</i>");
+        assert_eq!(
+            imported.warnings,
+            [Warning::Image.message(), Warning::Html.message()]
+        );
     }
 
     #[test]

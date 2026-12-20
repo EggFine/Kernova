@@ -16,7 +16,9 @@ pub mod fonts;
 pub mod layout;
 pub mod numbering;
 
-pub use editor::{Editor, EditorEvent, Formatting, SearchStatus, Selection};
+pub use editor::{
+    Editor, EditorEvent, Formatting, SearchStatus, Selection, TableCommand, TablePlace,
+};
 
 /// Registers the editor's key bindings. Call once at startup.
 pub fn init(cx: &mut gpui_kit::App) {

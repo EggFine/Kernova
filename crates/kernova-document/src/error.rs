@@ -1,4 +1,4 @@
-use crate::{BlockId, ImageId, ListId, StyleId, StyleKind};
+use crate::{BlockId, ImageId, ListId, StyleId, StyleKind, TableId};
 
 /// Why an edit could not be made. A failed [`Document::edit`](crate::Document::edit)
 /// leaves the document as it was.
@@ -18,6 +18,14 @@ pub enum EditError {
     UnknownList(ListId),
     #[error("image {0} does not exist")]
     UnknownImage(ImageId),
+    #[error("table {0} does not exist")]
+    UnknownTable(TableId),
+    /// The edit would leave a table with a cell without paragraphs, with
+    /// its paragraphs out of order or apart, or with an unusable grid.
+    #[error("the change would break table {0}")]
+    BrokenTable(TableId),
+    #[error("a table cannot be put inside another table")]
+    TableInTable,
     #[error("list level {0} is deeper than the deepest level")]
     InvalidListLevel(u8),
     #[error("the document must keep at least one block")]

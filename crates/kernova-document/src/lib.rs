@@ -3,6 +3,7 @@
 //! A [`Document`] is a list of [`Block`]s, each with a stable [`BlockId`].
 //! Paragraphs hold [`Run`]s of text with character formatting, a paragraph
 //! style and direct paragraph formatting, at the level of detail DOCX needs.
+//! Tables are paragraphs marked with their cell; see [`TableDef`].
 //! Markdown maps onto a subset of it.
 //!
 //! Every change goes through [`Document::edit`], which records a
@@ -25,6 +26,7 @@ mod page;
 mod paragraph;
 mod search;
 mod style;
+mod table;
 mod transaction;
 
 pub use document::{
@@ -42,6 +44,7 @@ pub use style::{
     Alignment, Color, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style,
     StyleKind, Styles, VerticalAlign,
 };
+pub use table::{CellRef, MAX_TABLE_SIZE, TableColumn, TableDef, TableId, TableRow};
 pub use transaction::{Origin, Step, Transaction, Tx};
 
 /// The line-break character in run text.

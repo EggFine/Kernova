@@ -4,7 +4,8 @@ use crate::front_matter;
 use crate::import::LIST_INDENT;
 use crate::inline::{Context, Inline};
 use kernova_document::{
-    Document, IMAGE_CHAR, InlineImage, ListId, ListKind, PAGE_BREAK, Paragraph, StyleId,
+    Alignment, Document, IMAGE_CHAR, InlineImage, ListId, ListKind, PAGE_BREAK, Paragraph, StyleId,
+    TableDef,
 };
 use std::collections::BTreeMap;
 
@@ -25,8 +26,23 @@ pub(crate) fn export(doc: &Document, link: &dyn Fn(&InlineImage) -> String) -> S
         writer.lines.extend(front.lines().map(str::to_owned));
         writer.started = true;
     }
-    for (_, paragraph) in doc.paragraphs() {
-        writer.paragraph(paragraph);
+    let paragraphs: Vec<&Paragraph> = doc.paragraphs().map(|(_, p)| p).collect();
+    let mut index = 0;
+    while index < paragraphs.len() {
+        let table = paragraphs[index]
+            .cell
+            .and_then(|cell| Some((cell.table, doc.table(cell.table)?)));
+        let Some((id, table)) = table else {
+            writer.paragraph(paragraphs[index]);
+            index += 1;
+            continue;
+        };
+        let end = paragraphs[index..]
+            .iter()
+            .position(|p| p.cell.is_none_or(|cell| cell.table != id))
+            .map_or(paragraphs.len(), |len| index + len);
+        writer.table(table, &paragraphs[index..end]);
+        index = end;
     }
     if writer.lines.is_empty() {
         return String::new();
@@ -88,33 +104,9 @@ impl Writer<'_> {
         let Some(mut block) = self.block(paragraph) else {
             return;
         };
-        // Images were written as image characters, which Markdown reads like
-        // the `!` that starts an image, so the formatting around them was
-        // checked the same; each becomes its image now.
-        let mut images = paragraph.images().map(|(_, image)| {
-            let link = (self.link)(&image);
-            if link.is_empty() {
-                String::new()
-            } else if link.contains(|c: char| c.is_whitespace() || "()<>".contains(c)) {
-                format!("![](<{link}>)")
-            } else {
-                format!("![]({link})")
-            }
-        });
+        let mut images = self.images(paragraph).into_iter();
         for line in &mut block.lines {
-            if line.contains(IMAGE_CHAR) {
-                *line = line
-                    .split(IMAGE_CHAR)
-                    .enumerate()
-                    .map(|(ix, piece)| {
-                        if ix == 0 {
-                            piece.to_owned()
-                        } else {
-                            format!("{}{piece}", images.next().unwrap_or_default())
-                        }
-                    })
-                    .collect();
-            }
+            *line = with_images(line, &mut images);
         }
         let indent = paragraph.props.indent_left.unwrap_or(0.0);
         if let Some(list) = paragraph.list {
@@ -128,6 +120,90 @@ impl Writer<'_> {
             let lines = block.into_lines(rule);
             self.emit(lines, quoted, false, paragraph);
         }
+    }
+
+    /// The Markdown of a paragraph's images, in order. They were written as
+    /// image characters, which Markdown reads like the `!` that starts an
+    /// image, so the formatting around them was checked the same; each
+    /// becomes its image with [`with_images`].
+    fn images(&self, paragraph: &Paragraph) -> Vec<String> {
+        paragraph
+            .images()
+            .map(|(_, image)| {
+                let link = (self.link)(&image);
+                if link.is_empty() {
+                    String::new()
+                } else if link.contains(|c: char| c.is_whitespace() || "()<>".contains(c)) {
+                    format!("![](<{link}>)")
+                } else {
+                    format!("![]({link})")
+                }
+            })
+            .collect()
+    }
+
+    /// Writes a table as a GFM table. Its first row is the header row, as
+    /// Markdown tables must have one; the paragraphs of a cell are joined
+    /// with `<br>`, and a column whose cells are all centered or all right
+    /// aligned is aligned so.
+    fn table(&mut self, table: &TableDef, paragraphs: &[&Paragraph]) {
+        self.items.clear();
+        let mut rest = paragraphs;
+        let mut rows: Vec<Vec<String>> = Vec::with_capacity(table.rows.len());
+        // The alignment of every paragraph of each column.
+        let mut aligned: Vec<Vec<Alignment>> = vec![Vec::new(); table.columns.len()];
+        for row in &table.rows {
+            let mut cells = Vec::with_capacity(table.columns.len());
+            for (column_index, column) in table.columns.iter().enumerate() {
+                let count = rest
+                    .iter()
+                    .take_while(|p| {
+                        p.cell
+                            .is_some_and(|cell| cell.row == row.id && cell.column == column.id)
+                    })
+                    .count();
+                let texts: Vec<String> = rest[..count].iter().map(|p| self.cell_text(p)).collect();
+                aligned[column_index].extend(rest[..count].iter().map(|paragraph| {
+                    self.doc
+                        .effective_paragraph_props(paragraph)
+                        .alignment
+                        .unwrap_or_default()
+                }));
+                cells.push(texts.join("<br>"));
+                rest = &rest[count..];
+            }
+            rows.push(cells);
+        }
+        let line = |cells: &[String]| format!("| {} |", cells.join(" | "));
+        let delimiter: Vec<String> = aligned
+            .iter()
+            .map(|column| {
+                let all = |alignment| !column.is_empty() && column.iter().all(|a| *a == alignment);
+                if all(Alignment::Center) {
+                    ":-:"
+                } else if all(Alignment::Right) {
+                    "--:"
+                } else {
+                    "---"
+                }
+            })
+            .map(str::to_owned)
+            .collect();
+        let mut lines = Vec::with_capacity(rows.len() + 1);
+        lines.push(line(&rows[0]));
+        lines.push(line(&delimiter));
+        lines.extend(rows[1..].iter().map(|cells| line(cells)));
+        self.emit(lines, false, false, false);
+    }
+
+    /// The Markdown of a paragraph in a table cell, on one line.
+    fn cell_text(&self, paragraph: &Paragraph) -> String {
+        let inline = Inline::new(&paragraph.runs, true);
+        if inline.is_empty() {
+            return String::new();
+        }
+        let text = inline.render(Context::Atx);
+        escape_pipes(&with_images(&text, &mut self.images(paragraph).into_iter()))
     }
 
     /// Renders a paragraph's content, or `None` if it has nothing to show.
@@ -393,6 +469,43 @@ impl Block {
             self.lines
         }
     }
+}
+
+/// A line with each image character replaced by the next image's Markdown.
+fn with_images(line: &str, images: &mut impl Iterator<Item = String>) -> String {
+    if !line.contains(IMAGE_CHAR) {
+        return line.to_owned();
+    }
+    line.split(IMAGE_CHAR)
+        .enumerate()
+        .map(|(ix, piece)| {
+            if ix == 0 {
+                piece.to_owned()
+            } else {
+                format!("{}{piece}", images.next().unwrap_or_default())
+            }
+        })
+        .collect()
+}
+
+/// Escapes the pipes of a table cell's Markdown, which would end the cell,
+/// leaving those already escaped.
+fn escape_pipes(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut chars = markdown.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                out.push(ch);
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '|' => out.push_str("\\|"),
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 fn split_lines(text: &str) -> Vec<String> {

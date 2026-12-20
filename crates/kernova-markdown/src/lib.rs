@@ -1,7 +1,7 @@
 //! Markdown import and export for Kernova documents.
 //!
 //! Markdown covers a subset of the document model, so export drops what it
-//! cannot express (fonts, colors, alignment, spacing) and import reports what
+//! cannot express (fonts, colors, alignment, spacing, column widths) and import reports what
 //! it had to approximate in [`Imported::warnings`].
 //!
 //! Import reads CommonMark with the GitHub extensions (tables, task lists,
@@ -27,7 +27,7 @@
 //! | `` `code` ``                   | the `InlineCode` character style                        |
 //! | `[text](url)`, `<url>`         | `link` plus the `Hyperlink` character style             |
 //! | hard / soft line break         | `'\n'` / a space, or nothing between Chinese or Japanese characters |
-//! | table rows                     | `Normal` paragraphs, cells separated by `'\t'`, header bold (warns) |
+//! | GFM tables                     | tables, the header a heading row; `<br>` separates a cell's paragraphs, column alignment aligns them; export writes the first row as the header |
 //! | images, raw HTML, footnotes    | alt text, literal text, `[^label]` text (warns)         |
 //! | front matter                   | [`Metadata`](kernova_document::Metadata)                |
 //!

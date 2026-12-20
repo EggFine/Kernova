@@ -1,11 +1,10 @@
 use crate::{
-    BlockId, EditError, ImageData, ImageId, ListDef, ListId, MAX_LIST_LEVEL, PageSetup, Paragraph,
-    ParagraphProps, RunProps, Style, StyleId, StyleKind, Styles,
+    BlockId, CellRef, EditError, ImageData, ImageId, ListDef, ListId, MAX_LIST_LEVEL, PageSetup,
+    Paragraph, ParagraphProps, RunProps, Style, StyleId, StyleKind, Styles, TableDef, TableId,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Descriptive information about a document.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +32,8 @@ pub struct Imported {
     pub warnings: Vec<String>,
 }
 
-/// What a block holds. Paragraphs for now; tables and images come later.
+/// What a block holds: a paragraph. Tables are paragraphs marked with their
+/// cell, and images are characters in a paragraph's text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BlockContent {
@@ -109,6 +109,8 @@ pub struct Document {
     lists: BTreeMap<ListId, ListDef>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     images: BTreeMap<ImageId, ImageData>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    tables: BTreeMap<TableId, TableDef>,
     blocks: Vec<Block>,
     #[serde(skip)]
     next_block_id: u64,
@@ -163,13 +165,53 @@ impl Document {
             .collect()
     }
 
-    /// The document without the pictures no paragraph shows, which an undo
-    /// may have left behind: what a file should hold.
-    pub fn without_unused_images(&self) -> Document {
-        let used = self.referenced_images();
+    /// The document without the pictures no paragraph shows and the tables
+    /// no paragraph is in, which edits may leave behind: what a file should
+    /// hold.
+    pub fn without_unused(&self) -> Document {
+        let images = self.referenced_images();
+        let tables: BTreeSet<TableId> = self
+            .paragraphs()
+            .filter_map(|(_, paragraph)| Some(paragraph.cell?.table))
+            .collect();
         let mut doc = self.clone();
-        doc.images.retain(|id, _| used.contains(id));
+        doc.images.retain(|id, _| images.contains(id));
+        doc.tables.retain(|id, _| tables.contains(id));
         doc
+    }
+
+    /// The tables, whose cells' paragraphs name them.
+    pub fn tables(&self) -> &BTreeMap<TableId, TableDef> {
+        &self.tables
+    }
+
+    pub fn table(&self, id: TableId) -> Option<&TableDef> {
+        self.tables.get(&id)
+    }
+
+    /// The range of indices in [`Document::blocks`] that a table's
+    /// paragraphs take up, or `None` if no paragraph is in it.
+    pub fn table_blocks(&self, id: TableId) -> Option<std::ops::Range<usize>> {
+        let in_table =
+            |block: &Block| block.as_paragraph().and_then(|p| p.cell).map(|c| c.table) == Some(id);
+        let start = self.blocks.iter().position(in_table)?;
+        let len = self.blocks[start..]
+            .iter()
+            .take_while(|block| in_table(block))
+            .count();
+        Some(start..start + len)
+    }
+
+    /// The ids of the paragraphs in a cell, in order.
+    pub fn cell_blocks(&self, cell: CellRef) -> Vec<BlockId> {
+        let Some(range) = self.table_blocks(cell.table) else {
+            return Vec::new();
+        };
+        self.blocks[range]
+            .iter()
+            .filter(|block| block.as_paragraph().and_then(|p| p.cell) == Some(cell))
+            .map(|block| block.id)
+            .collect()
     }
 
     /// Gives a picture the bytes a file format stored apart from the
@@ -344,6 +386,61 @@ impl Document {
         {
             return Err(EditError::UnknownImage(image.image));
         }
+        if let Some(cell) = paragraph.cell {
+            let table = self
+                .tables
+                .get(&cell.table)
+                .ok_or(EditError::UnknownTable(cell.table))?;
+            if table.cell_index(cell).is_none() {
+                return Err(EditError::BrokenTable(cell.table));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the tables `ids`: that each one paragraphs name exists, has a
+    /// usable grid, and has its paragraphs together, cell by cell in reading
+    /// order, with at least one in every cell. A table no paragraph is in
+    /// passes.
+    pub(crate) fn validate_tables(&self, ids: &BTreeSet<TableId>) -> Result<(), EditError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        // The index of each table's first and last paragraph, and its cells
+        // in document order.
+        let mut found: HashMap<TableId, (usize, usize, Vec<CellRef>)> = HashMap::new();
+        for (index, block) in self.blocks.iter().enumerate() {
+            let Some(cell) = block.as_paragraph().and_then(|p| p.cell) else {
+                continue;
+            };
+            if ids.contains(&cell.table) {
+                let entry = found
+                    .entry(cell.table)
+                    .or_insert_with(|| (index, index, Vec::new()));
+                entry.1 = index;
+                entry.2.push(cell);
+            }
+        }
+        for (id, (first, last, cells)) in found {
+            let table = self.tables.get(&id).ok_or(EditError::UnknownTable(id))?;
+            if !table.is_valid() || last - first + 1 != cells.len() {
+                return Err(EditError::BrokenTable(id));
+            }
+            let mut expected = table.cells(id);
+            let mut current = None;
+            for cell in cells {
+                if current == Some(cell) {
+                    continue;
+                }
+                if expected.next() != Some(cell) {
+                    return Err(EditError::BrokenTable(id));
+                }
+                current = Some(cell);
+            }
+            if expected.next().is_some() {
+                return Err(EditError::BrokenTable(id));
+            }
+        }
         Ok(())
     }
 
@@ -370,6 +467,21 @@ impl Document {
 
     pub(crate) fn next_image_id(&self) -> ImageId {
         ImageId(self.images.keys().next_back().map_or(1, |id| id.0 + 1))
+    }
+
+    pub(crate) fn next_table_id(&self) -> TableId {
+        TableId(self.tables.keys().next_back().map_or(1, |id| id.0 + 1))
+    }
+
+    pub(crate) fn set_table_raw(&mut self, id: TableId, table: Option<TableDef>) {
+        match table {
+            Some(table) => {
+                self.tables.insert(id, table);
+            }
+            None => {
+                self.tables.remove(&id);
+            }
+        }
     }
 
     pub(crate) fn set_image_raw(&mut self, id: ImageId, image: Option<ImageData>) {
@@ -431,6 +543,7 @@ impl PartialEq for Document {
             && self.styles == other.styles
             && self.lists == other.lists
             && self.images == other.images
+            && self.tables == other.tables
             && self.blocks == other.blocks
     }
 }
@@ -445,8 +558,10 @@ impl Default for Document {
 /// an imported file. Building records no history.
 ///
 /// [`DocumentBuilder::build`] repairs what would break the document's rules:
-/// a style or list that a paragraph names but the builder lacks is added, and
-/// an empty document gets one empty paragraph.
+/// a style or list that a paragraph names but the builder lacks is added, a
+/// table's paragraphs are put in order with an empty one for each cell that
+/// has none, a table that ends the document is followed by an empty
+/// paragraph, and an empty document gets one empty paragraph.
 #[derive(Clone, Debug, Default)]
 pub struct DocumentBuilder {
     pub meta: Metadata,
@@ -454,6 +569,7 @@ pub struct DocumentBuilder {
     pub styles: Styles,
     pub lists: BTreeMap<ListId, ListDef>,
     pub images: BTreeMap<ImageId, ImageData>,
+    pub tables: BTreeMap<TableId, TableDef>,
     pub paragraphs: Vec<Paragraph>,
 }
 
@@ -469,6 +585,14 @@ impl DocumentBuilder {
     pub fn add_image(&mut self, image: ImageData) -> ImageId {
         let id = ImageId(self.images.keys().next_back().map_or(1, |id| id.0 + 1));
         self.images.insert(id, image);
+        id
+    }
+
+    /// Adds a table's grid and returns its id, for the paragraphs of its
+    /// cells to name.
+    pub fn add_table(&mut self, table: TableDef) -> TableId {
+        let id = TableId(self.tables.keys().next_back().map_or(1, |id| id.0 + 1));
+        self.tables.insert(id, table);
         id
     }
 
@@ -490,6 +614,11 @@ impl DocumentBuilder {
             styles.insert(normal.clone());
         }
         let images = self.images;
+        let mut tables = self.tables;
+        repair_tables(&mut paragraphs, &mut tables);
+        if paragraphs.last().is_some_and(|p| p.cell.is_some()) {
+            paragraphs.push(Paragraph::new());
+        }
         for paragraph in &mut paragraphs {
             // An image of a picture the builder lacks has nothing to show.
             paragraph.runs.retain(|run| {
@@ -528,10 +657,73 @@ impl DocumentBuilder {
             styles,
             lists,
             images,
+            tables,
             next_block_id: blocks.len() as u64 + 1,
             blocks,
         }
     }
+}
+
+/// Makes the tables of built paragraphs follow the document's rules. A
+/// paragraph naming a missing table, row or column leaves the table; a
+/// table's paragraphs apart from its first ones leave it too. Each table's
+/// paragraphs are put in reading order, a cell without any gets an empty
+/// one, and tables without paragraphs or with an unusable grid are dropped.
+fn repair_tables(paragraphs: &mut Vec<Paragraph>, tables: &mut BTreeMap<TableId, TableDef>) {
+    tables.retain(|_, table| table.is_valid());
+    if tables.is_empty() {
+        for paragraph in paragraphs.iter_mut() {
+            paragraph.cell = None;
+        }
+        return;
+    }
+    let mut seen = HashSet::new();
+    let mut current = None;
+    for paragraph in paragraphs.iter_mut() {
+        if let Some(cell) = paragraph.cell
+            && tables
+                .get(&cell.table)
+                .and_then(|t| t.cell_index(cell))
+                .is_none()
+        {
+            paragraph.cell = None;
+        }
+        let table = paragraph.cell.map(|cell| cell.table);
+        if table != current {
+            if let Some(id) = table
+                && !seen.insert(id)
+            {
+                paragraph.cell = None;
+            }
+            current = paragraph.cell.map(|cell| cell.table);
+        }
+    }
+    let mut repaired = Vec::with_capacity(paragraphs.len());
+    let mut rest = std::mem::take(paragraphs).into_iter().peekable();
+    while let Some(paragraph) = rest.next() {
+        let Some(id) = paragraph.cell.map(|cell| cell.table) else {
+            repaired.push(paragraph);
+            continue;
+        };
+        let table = &tables[&id];
+        let mut run = vec![paragraph];
+        while let Some(next) = rest.next_if(|p| p.cell.is_some_and(|cell| cell.table == id)) {
+            run.push(next);
+        }
+        run.sort_by_key(|p| p.cell.and_then(|cell| table.cell_index(cell)));
+        let mut run = run.into_iter().peekable();
+        for cell in table.cells(id) {
+            let before = repaired.len();
+            while let Some(p) = run.next_if(|p| p.cell == Some(cell)) {
+                repaired.push(p);
+            }
+            if repaired.len() == before {
+                repaired.push(Paragraph::new().with_cell(cell));
+            }
+        }
+    }
+    *paragraphs = repaired;
+    tables.retain(|id, _| seen.contains(id));
 }
 
 /// The serialized form of a document, checked before it becomes one.
@@ -548,6 +740,8 @@ struct DocumentData {
     lists: BTreeMap<ListId, ListDef>,
     #[serde(default)]
     images: BTreeMap<ImageId, ImageData>,
+    #[serde(default)]
+    tables: BTreeMap<TableId, TableDef>,
     blocks: Vec<Block>,
 }
 
@@ -571,6 +765,7 @@ impl TryFrom<DocumentData> for Document {
             styles: data.styles,
             lists: data.lists,
             images: data.images,
+            tables: data.tables,
             blocks: data.blocks,
             next_block_id,
         };
@@ -579,6 +774,10 @@ impl TryFrom<DocumentData> for Document {
                 .validate_paragraph(paragraph)
                 .map_err(|error| error.to_string())?;
         }
+        let tables = document.tables.keys().copied().collect();
+        document
+            .validate_tables(&tables)
+            .map_err(|error| error.to_string())?;
         Ok(document)
     }
 }
@@ -636,6 +835,63 @@ mod tests {
         let json = serde_json::to_string(&doc).unwrap();
         let back: Document = serde_json::from_str(&json).unwrap();
         assert_eq!(back, doc);
+    }
+
+    #[test]
+    fn builder_puts_table_paragraphs_in_order_and_fills_empty_cells() {
+        use crate::{CellRef, TableDef};
+        let mut builder = Document::builder();
+        let table = builder.add_table(TableDef::new(2, 2, 100.0));
+        let cell = |row, column| CellRef { table, row, column };
+        builder
+            .push(Paragraph::with_text("before"))
+            .push(Paragraph::with_text("b").with_cell(cell(0, 1)))
+            .push(Paragraph::with_text("a").with_cell(cell(0, 0)))
+            .push(Paragraph::with_text("d").with_cell(cell(1, 1)))
+            .push(Paragraph::with_text("between"))
+            .push(Paragraph::with_text("stray").with_cell(cell(1, 0)))
+            .push(Paragraph::with_text("nowhere").with_cell(CellRef {
+                table: crate::TableId(9),
+                row: 0,
+                column: 0,
+            }));
+        let doc = builder.build();
+        let found: Vec<(String, Option<(u32, u32)>)> = doc
+            .paragraphs()
+            .map(|(_, p)| (p.text(), p.cell.map(|c| (c.row, c.column))))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("before".into(), None),
+                ("a".into(), Some((0, 0))),
+                ("b".into(), Some((0, 1))),
+                (String::new(), Some((1, 0))),
+                ("d".into(), Some((1, 1))),
+                ("between".into(), None),
+                ("stray".into(), None),
+                ("nowhere".into(), None),
+            ]
+        );
+        let json = serde_json::to_string(&doc).unwrap();
+        assert_eq!(serde_json::from_str::<Document>(&json).unwrap(), doc);
+
+        // A file whose table lacks a cell is refused.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value["blocks"].as_array_mut().unwrap().remove(3);
+        assert!(serde_json::from_value::<Document>(value).is_err());
+
+        // A table at the end gets a paragraph after it.
+        let mut builder = Document::builder();
+        let table = builder.add_table(TableDef::new(1, 1, 100.0));
+        builder.push(Paragraph::new().with_cell(CellRef {
+            table,
+            row: 0,
+            column: 0,
+        }));
+        let doc = builder.build();
+        assert_eq!(doc.blocks().len(), 2);
+        assert!(doc.paragraphs().last().unwrap().1.cell.is_none());
     }
 
     #[test]

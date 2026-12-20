@@ -4,15 +4,17 @@
 
 use super::markdown::{adopt, parse};
 use super::{
-    Args, DocumentContext, PreparedEdit, ToolError, id_strings, paragraph_id, paragraph_ids,
+    Args, DocumentContext, NO_TABLE_IN_CELL, PreparedEdit, ToolError, id_strings, insertion,
+    paragraph_id, paragraph_ids, table_id,
 };
 use kernova_document::find_in_text;
 use kernova_document::{
-    Alignment, BlockId, Color, Document, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListDef,
-    ListKind, ListRef, MAX_LIST_LEVEL, PaperSize, Paragraph, Position, Range, Run, RunProps,
-    StyleId, StyleKind, Styles,
+    Alignment, BlockId, CellRef, Color, Document, IMAGE_CHAR, ImageData, ImageId, InlineImage,
+    ListDef, ListKind, ListRef, MAX_LIST_LEVEL, MAX_TABLE_SIZE, PaperSize, Paragraph, Position,
+    Range, Run, RunProps, StyleId, StyleKind, Styles, TableId,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::ops::Range as Bytes;
 
 /// The byte ranges of matches, by paragraph.
@@ -25,15 +27,20 @@ pub(crate) fn insert_paragraphs(
     args.allow(&["markdown", "after"])?;
     let doc = context.document;
     let parsed = parse(args.required_str("markdown")?, doc);
-    let after = match args.str("after")? {
-        Some("start") => None,
-        Some(id) => Some(paragraph_id(doc, id)?),
-        None => doc.blocks().last().map(|block| block.id),
-    };
+    let place = insertion(doc, args.str("after")?)?;
+    if place.cell.is_some() && parsed.has_table() {
+        return Err(ToolError::new(NO_TABLE_IN_CELL));
+    }
+    let (after, cell) = (place.after, place.cell);
     let join = after.and_then(|id| doc.paragraph(id)).and_then(|p| p.list);
     Ok(PreparedEdit::new(move |tx| {
         let warnings = parsed.warnings.clone();
-        let paragraphs = adopt(tx, parsed, join)?;
+        let mut paragraphs = adopt(tx, parsed, join)?;
+        if let Some(cell) = cell {
+            for paragraph in &mut paragraphs {
+                paragraph.cell = Some(cell);
+            }
+        }
         let ids = tx.insert_paragraphs(after, paragraphs)?;
         Ok(json!({ "inserted": id_strings(&ids), "warnings": warnings }))
     }))
@@ -51,9 +58,30 @@ pub(crate) fn replace_paragraph(
         .paragraph(id)
         .expect("paragraph_id checks the id")
         .clone();
+    if target.cell.is_some() && parsed.has_table() {
+        return Err(ToolError::new(NO_TABLE_IN_CELL));
+    }
+    let starts_with_table = parsed.starts_with_table();
     Ok(PreparedEdit::new(move |tx| {
         let warnings = parsed.warnings.clone();
-        let mut paragraphs = adopt(tx, parsed, target.list)?.into_iter();
+        let mut paragraphs = adopt(tx, parsed, target.list)?;
+        if let Some(cell) = target.cell {
+            for paragraph in &mut paragraphs {
+                paragraph.cell = Some(cell);
+            }
+        }
+        // A table cannot take the paragraph's place under its id: the
+        // paragraph goes, and the content comes in where it was.
+        if starts_with_table {
+            let inserted = tx.insert_paragraphs(Some(id), paragraphs)?;
+            tx.remove_block(id)?;
+            return Ok(json!({
+                "removed": id.to_string(),
+                "inserted": id_strings(&inserted),
+                "warnings": warnings,
+            }));
+        }
+        let mut paragraphs = paragraphs.into_iter();
         let first = paragraphs.next().unwrap_or_default();
         tx.update_paragraph(id, |paragraph| {
             if paragraph.style != first.style {
@@ -168,11 +196,59 @@ pub(crate) fn delete_paragraphs(
             "A document keeps at least one paragraph. Leave one, or replace it with replace_paragraph.",
         ));
     }
+    // A table all of whose paragraphs go is removed; a cell all of whose
+    // paragraphs go keeps its first one, emptied.
+    let listed: BTreeSet<BlockId> = ids.iter().copied().collect();
+    let cell_of = |id: &BlockId| doc.paragraph(*id).and_then(|p| p.cell);
+    let mut tables = BTreeSet::new();
+    let mut emptied = Vec::new();
+    for cell in ids
+        .iter()
+        .filter_map(cell_of)
+        .collect::<BTreeSet<CellRef>>()
+    {
+        let whole_table = doc.table_blocks(cell.table).is_some_and(|range| {
+            doc.blocks()[range]
+                .iter()
+                .all(|block| listed.contains(&block.id))
+        });
+        if whole_table {
+            tables.insert(cell.table);
+            continue;
+        }
+        let blocks = doc.cell_blocks(cell);
+        if blocks.iter().all(|id| listed.contains(id)) {
+            emptied.push(blocks[0]);
+        }
+    }
+    let removed: Vec<BlockId> = ids
+        .iter()
+        .copied()
+        .filter(|id| !emptied.contains(id))
+        .filter(|id| cell_of(id).is_none_or(|cell| !tables.contains(&cell.table)))
+        .collect();
     Ok(PreparedEdit::new(move |tx| {
-        for id in &ids {
+        for table in &tables {
+            tx.remove_table(*table)?;
+        }
+        for id in &removed {
             tx.remove_block(*id)?;
         }
-        Ok(json!({ "deleted": id_strings(&ids) }))
+        for id in &emptied {
+            tx.update_paragraph(*id, |paragraph| paragraph.runs.clear())?;
+        }
+        let mut answer = json!({ "deleted": id_strings(&ids) });
+        if !emptied.is_empty() {
+            answer["emptied"] = json!(id_strings(&emptied));
+            answer["note"] = json!(
+                "A table cell keeps a paragraph, so the last one of each emptied cell stays, without its text."
+            );
+        }
+        if !tables.is_empty() {
+            let tables: Vec<String> = tables.iter().map(TableId::to_string).collect();
+            answer["deleted_tables"] = json!(tables);
+        }
+        Ok(answer)
     }))
 }
 
@@ -500,17 +576,22 @@ pub(crate) fn insert_image(
     let picture = ImageData::from_bytes(bytes).ok_or_else(|| {
         ToolError::new("The file is not a picture Kernova knows; use PNG, JPEG, GIF, BMP or WebP.")
     })?;
-    let after = match args.str("after")? {
-        Some("start") => None,
-        Some(id) => Some(paragraph_id(doc, id)?),
-        None => doc.blocks().last().map(|block| block.id),
-    };
+    let place = insertion(doc, args.str("after")?)?;
+    let (after, cell) = (place.after, place.cell);
     let width = match args.number("width_cm")? {
         Some(cm) if (0.1..=100.0).contains(&cm) => Some(cm as f32 * super::POINTS_PER_CM),
         Some(_) => return Err(ToolError::new("`width_cm` must be from 0.1 to 100.")),
         None => None,
     };
-    let max_width = doc.page().content_width();
+    // In a table cell, the picture fits the cell.
+    let max_width = cell
+        .and_then(|cell| {
+            let table = doc.table(cell.table)?;
+            let (_, column) = table.cell_index(cell)?;
+            Some(table.columns[column].width - 10.8)
+        })
+        .unwrap_or_else(|| doc.page().content_width())
+        .max(10.0);
     Ok(PreparedEdit::new(move |tx| {
         let mut shown = InlineImage::fitting(ImageId(0), &picture, max_width);
         if let Some(width) = width {
@@ -518,13 +599,14 @@ pub(crate) fn insert_image(
             shown.width = width;
         }
         shown.image = tx.add_image(picture)?;
-        let paragraph = Paragraph::new().with_run(Run::styled(
+        let mut paragraph = Paragraph::new().with_run(Run::styled(
             IMAGE_CHAR.to_string(),
             RunProps {
                 image: Some(shown),
                 ..Default::default()
             },
         ));
+        paragraph.cell = cell;
         let ids = tx.insert_paragraphs(after, vec![paragraph])?;
         Ok(json!({
             "inserted": id_strings(&ids),
@@ -533,4 +615,183 @@ pub(crate) fn insert_image(
             "height_cm": super::cm(shown.height),
         }))
     }))
+}
+
+/// The widest a table column may be set, in centimetres.
+const MAX_COLUMN_CM: f64 = 100.0;
+
+pub(crate) fn edit_table(
+    args: &Args,
+    context: &DocumentContext,
+) -> Result<PreparedEdit, ToolError> {
+    args.allow(&[
+        "table",
+        "action",
+        "at",
+        "count",
+        "indices",
+        "header_rows",
+        "borders",
+        "widths_cm",
+    ])?;
+    let doc = context.document;
+    let id = table_id(doc, args.required_str("table")?)?;
+    let table = doc.table(id).expect("table_id checks it").clone();
+    let (rows, columns) = (table.rows.len(), table.columns.len());
+    let action = args.required_str("action")?;
+    let edit = match action {
+        "insert_rows" | "insert_columns" => {
+            let is_rows = action == "insert_rows";
+            let len = if is_rows { rows } else { columns };
+            let at = args.integer("at", 0, len as u64)?.unwrap_or(len as u64) as usize;
+            let count = args.integer("count", 1, 100)?.unwrap_or(1) as usize;
+            if len + count > MAX_TABLE_SIZE {
+                return Err(ToolError::new(format!(
+                    "A table has at most {MAX_TABLE_SIZE} rows and {MAX_TABLE_SIZE} columns."
+                )));
+            }
+            PreparedEdit::new(move |tx| {
+                let new = if is_rows {
+                    tx.insert_rows(id, at, count)?
+                } else {
+                    tx.insert_columns(id, at, count)?
+                };
+                // The paragraph of each new cell, row by row.
+                let grid = tx.doc().table(id).cloned().unwrap_or(table);
+                let cells: Vec<Vec<String>> = grid
+                    .rows
+                    .iter()
+                    .filter(|row| !is_rows || new.contains(&row.id))
+                    .map(|row| {
+                        grid.columns
+                            .iter()
+                            .filter(|column| is_rows || new.contains(&column.id))
+                            .filter_map(|column| {
+                                let cell = CellRef {
+                                    table: id,
+                                    row: row.id,
+                                    column: column.id,
+                                };
+                                tx.doc().cell_blocks(cell).first().map(BlockId::to_string)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let mut answer = table_size(tx.doc(), id);
+                answer["new_cells"] = json!(cells);
+                Ok(answer)
+            })
+        }
+        "delete_rows" | "delete_columns" => {
+            let is_rows = action == "delete_rows";
+            let len = if is_rows { rows } else { columns };
+            let indices = args
+                .integer_list("indices", 0, len as u64 - 1)?
+                .filter(|indices| !indices.is_empty())
+                .ok_or_else(|| {
+                    ToolError::new("`indices` is required: the row or column numbers, from 0.")
+                })?;
+            let ids: Vec<u32> = indices
+                .iter()
+                .map(|&index| {
+                    if is_rows {
+                        table.rows[index as usize].id
+                    } else {
+                        table.columns[index as usize].id
+                    }
+                })
+                .collect();
+            PreparedEdit::new(move |tx| {
+                let every = if is_rows {
+                    table.rows.iter().all(|row| ids.contains(&row.id))
+                } else {
+                    table.columns.iter().all(|column| ids.contains(&column.id))
+                };
+                if every {
+                    tx.remove_table(id)?;
+                    return Ok(json!({ "deleted_table": id.to_string() }));
+                }
+                if is_rows {
+                    tx.remove_rows(id, &ids)?;
+                } else {
+                    tx.remove_columns(id, &ids)?;
+                }
+                Ok(table_size(tx.doc(), id))
+            })
+        }
+        "set_header_rows" => {
+            let count = args
+                .integer("header_rows", 0, rows as u64)?
+                .ok_or_else(|| {
+                    ToolError::new(
+                        "`header_rows` is required: how many rows at the top are headings.",
+                    )
+                })? as usize;
+            PreparedEdit::new(move |tx| {
+                tx.update_table(id, |grid| {
+                    for (index, row) in grid.rows.iter_mut().enumerate() {
+                        row.header = index < count;
+                    }
+                })?;
+                Ok(table_size(tx.doc(), id))
+            })
+        }
+        "set_borders" => {
+            let borders = args
+                .bool("borders")?
+                .ok_or_else(|| ToolError::new("`borders` is required: true or false."))?;
+            PreparedEdit::new(move |tx| {
+                tx.update_table(id, |grid| grid.borders = borders)?;
+                Ok(table_size(tx.doc(), id))
+            })
+        }
+        "set_column_widths" => {
+            let widths = args
+                .number_list("widths_cm")?
+                .ok_or_else(|| ToolError::new("`widths_cm` is required."))?;
+            if widths.len() != columns {
+                return Err(ToolError::new(format!(
+                    "`widths_cm` must give all {columns} columns a width."
+                )));
+            }
+            if widths.iter().any(|w| !(0.2..=MAX_COLUMN_CM).contains(w)) {
+                return Err(ToolError::new(format!(
+                    "Each width must be from 0.2 to {MAX_COLUMN_CM} cm."
+                )));
+            }
+            PreparedEdit::new(move |tx| {
+                tx.update_table(id, |grid| {
+                    for (column, width) in grid.columns.iter_mut().zip(&widths) {
+                        column.width = *width as f32 * super::POINTS_PER_CM;
+                    }
+                })?;
+                Ok(table_size(tx.doc(), id))
+            })
+        }
+        "delete" => PreparedEdit::new(move |tx| {
+            tx.remove_table(id)?;
+            Ok(json!({ "deleted_table": id.to_string() }))
+        }),
+        other => {
+            return Err(ToolError::new(format!(
+                "Unknown action `{other}`; use insert_rows, insert_columns, delete_rows, delete_columns, set_header_rows, set_borders, set_column_widths or delete."
+            )));
+        }
+    };
+    Ok(edit)
+}
+
+/// A table's id, size, heading rows and column widths.
+pub(crate) fn table_size(doc: &Document, id: TableId) -> Value {
+    let Some(table) = doc.table(id) else {
+        return json!({ "table": id.to_string() });
+    };
+    json!({
+        "table": id.to_string(),
+        "rows": table.rows.len(),
+        "columns": table.columns.len(),
+        "header_rows": table.rows.iter().take_while(|row| row.header).count(),
+        "borders": table.borders,
+        "column_widths_cm": table.columns.iter().map(|c| super::cm(c.width)).collect::<Vec<_>>(),
+    })
 }

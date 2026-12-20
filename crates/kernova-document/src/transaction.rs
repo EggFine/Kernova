@@ -1,9 +1,11 @@
 use crate::{
-    Block, BlockContent, BlockId, Document, EditError, IMAGE_CHAR, ImageData, ImageId, InlineImage,
-    ListDef, ListId, ListRef, Metadata, PageSetup, Paragraph, Position, Range, RunProps, Style,
-    StyleId,
+    Block, BlockContent, BlockId, CellRef, Document, EditError, IMAGE_CHAR, ImageData, ImageId,
+    InlineImage, LineSpacing, ListDef, ListId, ListRef, MAX_TABLE_SIZE, Metadata, PageSetup,
+    Paragraph, ParagraphProps, Position, Range, RunProps, Style, StyleId, TableColumn, TableDef,
+    TableId, TableRow,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Who made a change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -56,6 +58,12 @@ pub enum Step {
         old: Option<Box<ImageData>>,
         new: Option<Box<ImageData>>,
     },
+    /// Adds, changes or removes a table's grid.
+    SetTable {
+        id: TableId,
+        old: Option<Box<TableDef>>,
+        new: Option<Box<TableDef>>,
+    },
 }
 
 impl Step {
@@ -89,6 +97,11 @@ impl Step {
                 new: old.clone(),
             },
             Step::SetImage { id, old, new } => Step::SetImage {
+                id: *id,
+                old: new.clone(),
+                new: old.clone(),
+            },
+            Step::SetTable { id, old, new } => Step::SetTable {
                 id: *id,
                 old: new.clone(),
                 new: old.clone(),
@@ -242,7 +255,10 @@ fn clamp_to_paragraph(doc: &Document, pos: Position) -> Position {
 
 impl Document {
     /// Makes an edit. The closure changes the document through [`Tx`]; if it
-    /// returns an error, every change it made is rolled back.
+    /// returns an error, or leaves a table it changed broken, every change it
+    /// made is rolled back. An edit that leaves a table at the end of the
+    /// document adds an empty paragraph after it, as Word keeps one there,
+    /// so there is somewhere to write after the table.
     ///
     /// Returns the closure's result and the transaction to record in
     /// [`History`](crate::History).
@@ -254,8 +270,14 @@ impl Document {
         let mut tx = Tx {
             doc: self,
             steps: Vec::new(),
+            tables: BTreeSet::new(),
         };
-        match f(&mut tx) {
+        let result = f(&mut tx).and_then(|value| {
+            tx.end_with_paragraph()?;
+            tx.doc.validate_tables(&tx.tables)?;
+            Ok(value)
+        });
+        match result {
             Ok(value) => Ok((
                 value,
                 Transaction {
@@ -352,6 +374,12 @@ impl Document {
                 }
                 self.set_image_raw(*id, new.as_deref().cloned());
             }
+            Step::SetTable { id, old, new } => {
+                if self.table(*id) != old.as_deref() {
+                    return Err(EditError::Mismatch);
+                }
+                self.set_table_raw(*id, new.as_deref().cloned());
+            }
         }
         Ok(())
     }
@@ -362,6 +390,9 @@ impl Document {
 pub struct Tx<'a> {
     doc: &'a mut Document,
     steps: Vec<Step>,
+    /// The tables a step changed, or put paragraphs next to, to be checked
+    /// when the edit ends.
+    tables: BTreeSet<TableId>,
 }
 
 impl Tx<'_> {
@@ -399,12 +430,23 @@ impl Tx<'_> {
 
     /// Deletes the text in a range, joining the paragraphs at its ends, and
     /// returns where the range began.
+    ///
+    /// Paragraphs of different table cells are not joined: a range over
+    /// several cells empties the part of each that it covers. A table the
+    /// range covers whole, with text beyond it, is removed.
     pub fn delete(&mut self, range: Range) -> Result<Position, EditError> {
         let (start, end) = self.doc.ordered(range)?;
         let (start_index, start_paragraph) = self.doc.checked(start)?;
         let (end_index, end_paragraph) = self.doc.checked(end)?;
         if start == end {
             return Ok(start);
+        }
+        let blocks = &self.doc.blocks()[start_index..=end_index];
+        if blocks
+            .iter()
+            .any(|block| cell_of(block) != start_paragraph.cell)
+        {
+            return self.delete_across_cells(start, end, start_index, end_index);
         }
         let mut joined = start_paragraph.clone();
         joined.delete(start.offset..joined.len());
@@ -436,6 +478,7 @@ impl Tx<'_> {
             style,
             props,
             list: head.list,
+            cell: head.cell,
             runs: tail_runs,
         };
         let tail_block = self.new_block(tail);
@@ -550,13 +593,15 @@ impl Tx<'_> {
     /// Pastes paragraphs at a position, as from the clipboard, and returns
     /// the position after the pasted content. The first paragraph's text joins
     /// the paragraph at `at`; the last one's text runs into the rest of it.
+    /// The pasted paragraphs go into the cell `at` is in, or into none.
     pub fn insert_fragment(
         &mut self,
         at: Position,
-        fragment: Vec<Paragraph>,
+        mut fragment: Vec<Paragraph>,
     ) -> Result<Position, EditError> {
         let (index, paragraph) = self.doc.checked(at)?;
-        for pasted in &fragment {
+        for pasted in &mut fragment {
+            pasted.cell = paragraph.cell;
             self.doc.validate_paragraph(pasted)?;
         }
         let mut head = paragraph.clone();
@@ -670,6 +715,287 @@ impl Tx<'_> {
         self.insert_text_with(at, &IMAGE_CHAR.to_string(), props)
     }
 
+    /// Adds a table's grid, for paragraphs to fill, and returns its id. The
+    /// edit fails unless it gives every cell a paragraph.
+    pub fn add_table(&mut self, table: TableDef) -> Result<TableId, EditError> {
+        let id = self.doc.next_table_id();
+        if !table.is_valid() {
+            return Err(EditError::BrokenTable(id));
+        }
+        self.push(Step::SetTable {
+            id,
+            old: None,
+            new: Some(Box::new(table)),
+        })?;
+        Ok(id)
+    }
+
+    /// Changes a table's grid as a whole, such as its column widths or
+    /// heading rows. Its rows and columns must stay those its paragraphs
+    /// name.
+    pub fn update_table(
+        &mut self,
+        id: TableId,
+        f: impl FnOnce(&mut TableDef),
+    ) -> Result<(), EditError> {
+        let old = self
+            .doc
+            .table(id)
+            .cloned()
+            .ok_or(EditError::UnknownTable(id))?;
+        let mut table = old.clone();
+        f(&mut table);
+        if table == old {
+            return Ok(());
+        }
+        if !table.is_valid() {
+            return Err(EditError::BrokenTable(id));
+        }
+        self.push(Step::SetTable {
+            id,
+            old: Some(Box::new(old)),
+            new: Some(Box::new(table)),
+        })
+    }
+
+    /// Inserts a table with `table`'s grid and an empty paragraph in each
+    /// cell at `at`, and returns its id and the start of its first cell.
+    ///
+    /// At the start of a paragraph the table goes before it, at the end after
+    /// it, and in the middle the paragraph is split around it. A table at the
+    /// end of the document is followed by an empty paragraph, so there is
+    /// somewhere to write after it.
+    pub fn insert_table(
+        &mut self,
+        at: Position,
+        table: TableDef,
+    ) -> Result<(TableId, Position), EditError> {
+        let (index, paragraph) = self.doc.checked(at)?;
+        if paragraph.cell.is_some() {
+            return Err(EditError::TableInTable);
+        }
+        let len = paragraph.len();
+        let id = self.add_table(table)?;
+        let index = if at.offset == 0 {
+            index
+        } else if at.offset == len {
+            index + 1
+        } else {
+            let tail = self.split_block(at)?;
+            self.doc.index_of(tail.block).expect("just split")
+        };
+        let table = self.doc.table(id).expect("just added").clone();
+        let mut blocks: Vec<Block> = table
+            .cells(id)
+            .map(|cell| self.new_block(cell_paragraph(cell, None)))
+            .collect();
+        let first = Position::new(blocks[0].id, 0);
+        let after = self.doc.blocks().get(index);
+        if after.is_none_or(|block| cell_of(block).is_some()) {
+            blocks.push(self.new_block(Paragraph::new()));
+        }
+        self.replace(index, 0, blocks)?;
+        Ok((id, first))
+    }
+
+    /// Inserts `count` empty rows into a table before the row at `index`, or
+    /// after the last row when `index` is the number of rows, and returns
+    /// their ids. Their cells take the paragraph formatting of the row
+    /// above, or of the first row.
+    pub fn insert_rows(
+        &mut self,
+        id: TableId,
+        index: usize,
+        count: usize,
+    ) -> Result<Vec<u32>, EditError> {
+        let old = self
+            .doc
+            .table(id)
+            .cloned()
+            .ok_or(EditError::UnknownTable(id))?;
+        if index > old.rows.len() || old.rows.len() + count > MAX_TABLE_SIZE {
+            return Err(EditError::BrokenTable(id));
+        }
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let template = old.rows[index.saturating_sub(1).min(old.rows.len() - 1)].id;
+        let first_id = old.next_row_id();
+        let ids: Vec<u32> = (first_id..first_id + count as u32).collect();
+        let at = match old.rows.get(index) {
+            Some(row) => self.first_block_of(CellRef {
+                table: id,
+                row: row.id,
+                column: old.columns[0].id,
+            })?,
+            None => self.table_range(id)?.end,
+        };
+        let mut blocks = Vec::new();
+        for &row in &ids {
+            for column in &old.columns {
+                let like = self.first_paragraph_of(CellRef {
+                    table: id,
+                    row: template,
+                    column: column.id,
+                });
+                let cell = CellRef {
+                    table: id,
+                    row,
+                    column: column.id,
+                };
+                blocks.push(self.new_block(cell_paragraph(cell, like.as_ref())));
+            }
+        }
+        let mut table = old;
+        let rows = ids.iter().map(|&id| TableRow { id, header: false });
+        table.rows.splice(index..index, rows);
+        self.update_table(id, |grid| *grid = table)?;
+        self.replace(at, 0, blocks)?;
+        Ok(ids)
+    }
+
+    /// Removes rows of a table with their text. Removing every row removes
+    /// the table.
+    pub fn remove_rows(&mut self, id: TableId, rows: &[u32]) -> Result<(), EditError> {
+        let old = self
+            .doc
+            .table(id)
+            .cloned()
+            .ok_or(EditError::UnknownTable(id))?;
+        if rows.iter().any(|row| old.row_index(*row).is_none()) {
+            return Err(EditError::BrokenTable(id));
+        }
+        if old.rows.iter().all(|row| rows.contains(&row.id)) {
+            return self.remove_table(id).map(|_| ());
+        }
+        self.remove_cells(id, |cell| rows.contains(&cell.row))?;
+        self.update_table(id, |table| table.rows.retain(|row| !rows.contains(&row.id)))
+    }
+
+    /// Inserts `count` empty columns into a table before the column at
+    /// `index`, or after the last when `index` is the number of columns, and
+    /// returns their ids. The table keeps its width: the columns share it.
+    pub fn insert_columns(
+        &mut self,
+        id: TableId,
+        index: usize,
+        count: usize,
+    ) -> Result<Vec<u32>, EditError> {
+        let old = self
+            .doc
+            .table(id)
+            .cloned()
+            .ok_or(EditError::UnknownTable(id))?;
+        if index > old.columns.len() || old.columns.len() + count > MAX_TABLE_SIZE {
+            return Err(EditError::BrokenTable(id));
+        }
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let template = old.columns[index.saturating_sub(1).min(old.columns.len() - 1)].id;
+        let first_id = old.next_column_id();
+        let ids: Vec<u32> = (first_id..first_id + count as u32).collect();
+        let mut table = old.clone();
+        let width = old.width();
+        let added = width / old.columns.len() as f32;
+        let columns = ids.iter().map(|&id| TableColumn { id, width: added });
+        table.columns.splice(index..index, columns);
+        let shrink = width / table.width();
+        for column in &mut table.columns {
+            column.width *= shrink;
+        }
+        // Row by row, from the last, so the indices of the rows still to do
+        // stay as they are.
+        for row in old.rows.iter().rev() {
+            let at = match old.columns.get(index) {
+                Some(column) => self.first_block_of(CellRef {
+                    table: id,
+                    row: row.id,
+                    column: column.id,
+                })?,
+                None => {
+                    let last = CellRef {
+                        table: id,
+                        row: row.id,
+                        column: old.columns[old.columns.len() - 1].id,
+                    };
+                    self.last_block_of(last)? + 1
+                }
+            };
+            let like = self.first_paragraph_of(CellRef {
+                table: id,
+                row: row.id,
+                column: template,
+            });
+            let blocks: Vec<Block> = ids
+                .iter()
+                .map(|&column| {
+                    let cell = CellRef {
+                        table: id,
+                        row: row.id,
+                        column,
+                    };
+                    self.new_block(cell_paragraph(cell, like.as_ref()))
+                })
+                .collect();
+            self.replace(at, 0, blocks)?;
+        }
+        self.update_table(id, |grid| *grid = table)?;
+        Ok(ids)
+    }
+
+    /// Removes columns of a table with their text. The other columns keep
+    /// their widths. Removing every column removes the table.
+    pub fn remove_columns(&mut self, id: TableId, columns: &[u32]) -> Result<(), EditError> {
+        let old = self
+            .doc
+            .table(id)
+            .cloned()
+            .ok_or(EditError::UnknownTable(id))?;
+        if columns
+            .iter()
+            .any(|column| old.column_index(*column).is_none())
+        {
+            return Err(EditError::BrokenTable(id));
+        }
+        if old
+            .columns
+            .iter()
+            .all(|column| columns.contains(&column.id))
+        {
+            return self.remove_table(id).map(|_| ());
+        }
+        self.remove_cells(id, |cell| columns.contains(&cell.column))?;
+        self.update_table(id, |table| {
+            table.columns.retain(|column| !columns.contains(&column.id))
+        })
+    }
+
+    /// Removes a table with its text, and returns the position where it
+    /// was: the start of what followed it.
+    pub fn remove_table(&mut self, id: TableId) -> Result<Position, EditError> {
+        let old = self
+            .doc
+            .table(id)
+            .cloned()
+            .ok_or(EditError::UnknownTable(id))?;
+        let range = self.table_range(id)?;
+        let mut inserted = Vec::new();
+        if range.len() == self.doc.blocks().len() {
+            inserted.push(self.new_block(Paragraph::new()));
+        }
+        self.replace(range.start, range.len(), inserted)?;
+        self.push(Step::SetTable {
+            id,
+            old: Some(Box::new(old)),
+            new: None,
+        })?;
+        Ok(match self.doc.blocks().get(range.start) {
+            Some(block) => Position::new(block.id, 0),
+            None => self.doc.end(),
+        })
+    }
+
     /// Changes an existing list definition.
     pub fn update_list(&mut self, id: ListId, list: ListDef) -> Result<(), EditError> {
         let old = self
@@ -687,8 +1013,161 @@ impl Tx<'_> {
         })
     }
 
+    /// Deletes a range whose paragraphs are in different cells, or some in a
+    /// table and some not: see [`Tx::delete`].
+    fn delete_across_cells(
+        &mut self,
+        start: Position,
+        end: Position,
+        start_index: usize,
+        end_index: usize,
+    ) -> Result<Position, EditError> {
+        let blocks = self.doc.blocks()[start_index..=end_index].to_vec();
+        let last = blocks.len() - 1;
+        let end_len = blocks[last].as_paragraph().map_or(0, Paragraph::len);
+        // Tables covered whole by a range that reaches beyond them go.
+        let mut gone = BTreeSet::new();
+        let tables: BTreeSet<TableId> = blocks
+            .iter()
+            .filter_map(|block| Some(cell_of(block)?.table))
+            .collect();
+        for id in tables {
+            let range = self.table_range(id)?;
+            let (first, final_) = (range.start, range.end - 1);
+            let from_before = first > start_index || (first == start_index && start.offset == 0);
+            let to_after = final_ < end_index || (final_ == end_index && end.offset == end_len);
+            let beyond = first > start_index || final_ < end_index;
+            if from_before && to_after && beyond {
+                gone.insert(id);
+            }
+        }
+        // What is left falls into stretches of paragraphs in one cell, or in
+        // none. Each becomes one paragraph: the text of its first paragraph
+        // before the range joined with that of its last after it.
+        let mut groups: Vec<(Option<CellRef>, usize, usize)> = Vec::new();
+        for (index, block) in blocks.iter().enumerate() {
+            let cell = cell_of(block);
+            if cell.is_some_and(|cell| gone.contains(&cell.table)) {
+                continue;
+            }
+            match groups.last_mut() {
+                Some((group, _, to)) if *group == cell => *to = index,
+                _ => groups.push((cell, index, index)),
+            }
+        }
+        let mut inserted = Vec::new();
+        for &(_, first, final_) in &groups {
+            let head = &blocks[first];
+            let mut joined = head.as_paragraph().expect("checked").clone();
+            let from = if first == 0 { start.offset } else { 0 };
+            joined.delete(from..joined.len());
+            let tail = blocks[final_].as_paragraph().expect("checked");
+            let to = if final_ == last {
+                end.offset
+            } else {
+                tail.len()
+            };
+            joined.append(tail.slice(to..tail.len()));
+            inserted.push(paragraph_block(head.id, joined));
+        }
+        let at = match groups.first() {
+            Some(&(_, first, _)) => {
+                Position::new(blocks[first].id, if first == 0 { start.offset } else { 0 })
+            }
+            None => {
+                let block = self.new_block(Paragraph::new());
+                let at = Position::new(block.id, 0);
+                inserted.push(block);
+                at
+            }
+        };
+        if inserted == blocks {
+            return Ok(start);
+        }
+        self.replace(start_index, blocks.len(), inserted)?;
+        for id in gone {
+            let old = self.doc.table(id).cloned().map(Box::new);
+            self.push(Step::SetTable { id, old, new: None })?;
+        }
+        Ok(at)
+    }
+
+    /// Adds an empty paragraph after a table that ends the document.
+    fn end_with_paragraph(&mut self) -> Result<(), EditError> {
+        let blocks = self.doc.blocks();
+        if blocks.last().and_then(cell_of).is_none() || self.steps.is_empty() {
+            return Ok(());
+        }
+        let len = blocks.len();
+        let block = self.new_block(Paragraph::new());
+        self.replace(len, 0, vec![block])
+    }
+
+    /// Removes the paragraphs of a table's cells that `remove` picks.
+    fn remove_cells(
+        &mut self,
+        id: TableId,
+        remove: impl Fn(CellRef) -> bool,
+    ) -> Result<(), EditError> {
+        let range = self.table_range(id)?;
+        let blocks = &self.doc.blocks()[range.clone()];
+        let kept: Vec<Block> = blocks
+            .iter()
+            .filter(|block| cell_of(block).is_none_or(|cell| !remove(cell)))
+            .cloned()
+            .collect();
+        self.replace(range.start, range.len(), kept)
+    }
+
+    /// The blocks of a table's paragraphs.
+    fn table_range(&self, id: TableId) -> Result<std::ops::Range<usize>, EditError> {
+        self.doc.table_blocks(id).ok_or(EditError::BrokenTable(id))
+    }
+
+    fn first_block_of(&self, cell: CellRef) -> Result<usize, EditError> {
+        let id = *self
+            .doc
+            .cell_blocks(cell)
+            .first()
+            .ok_or(EditError::BrokenTable(cell.table))?;
+        Ok(self.doc.index_of(id).expect("listed"))
+    }
+
+    fn last_block_of(&self, cell: CellRef) -> Result<usize, EditError> {
+        let id = *self
+            .doc
+            .cell_blocks(cell)
+            .last()
+            .ok_or(EditError::BrokenTable(cell.table))?;
+        Ok(self.doc.index_of(id).expect("listed"))
+    }
+
+    fn first_paragraph_of(&self, cell: CellRef) -> Option<Paragraph> {
+        let id = *self.doc.cell_blocks(cell).first()?;
+        self.doc.paragraph(id).cloned()
+    }
+
     fn push(&mut self, step: Step) -> Result<(), EditError> {
         self.doc.apply_step(&step)?;
+        match &step {
+            Step::ReplaceBlocks {
+                index,
+                removed,
+                inserted,
+            } => {
+                // Paragraphs put between two of a table's break it too.
+                let blocks = self.doc.blocks();
+                let before = index.checked_sub(1).and_then(|i| blocks.get(i));
+                let after = blocks.get(index + inserted.len());
+                let changed = removed.iter().chain(inserted).chain(before).chain(after);
+                self.tables
+                    .extend(changed.filter_map(|block| Some(cell_of(block)?.table)));
+            }
+            Step::SetTable { id, .. } => {
+                self.tables.insert(*id);
+            }
+            _ => {}
+        }
         self.steps.push(step);
         Ok(())
     }
@@ -714,6 +1193,36 @@ impl Tx<'_> {
 
     fn new_block(&mut self, paragraph: Paragraph) -> Block {
         paragraph_block(self.doc.alloc_block_id(), paragraph)
+    }
+}
+
+fn cell_of(block: &Block) -> Option<CellRef> {
+    block.as_paragraph().and_then(|paragraph| paragraph.cell)
+}
+
+/// An empty paragraph for a new cell, formatted as `like` or, without one,
+/// as table text: single-spaced with no space after.
+fn cell_paragraph(cell: CellRef, like: Option<&Paragraph>) -> Paragraph {
+    match like {
+        Some(like) => Paragraph {
+            style: like.style.clone(),
+            props: ParagraphProps {
+                page_break_before: None,
+                ..like.props.clone()
+            },
+            list: None,
+            cell: Some(cell),
+            runs: Vec::new(),
+        },
+        None => Paragraph {
+            props: ParagraphProps {
+                space_after: Some(0.0),
+                line_spacing: Some(LineSpacing::Multiple(1.0)),
+                ..ParagraphProps::default()
+            },
+            cell: Some(cell),
+            ..Paragraph::new()
+        },
     }
 }
 
@@ -1085,6 +1594,233 @@ mod tests {
 
         let (_, tx) = doc.edit(Origin::Mcp, |tx| tx.remove_block(ids[2])).unwrap();
         assert_eq!(tx.map_position(&doc, Position::new(ids[2], 0)), doc.end());
+    }
+
+    fn table_doc() -> (Document, TableId) {
+        let mut doc = doc_with(&["before", "after"]);
+        let at = Position::new(ids(&doc)[0], 6);
+        let ((table, _), _) = doc
+            .edit(Origin::User, |tx| {
+                tx.insert_table(at, TableDef::new(2, 2, 200.0))
+            })
+            .unwrap();
+        (doc, table)
+    }
+
+    /// The text of each paragraph with its cell as (row, column), if any.
+    fn cells(doc: &Document) -> Vec<(String, Option<(u32, u32)>)> {
+        doc.paragraphs()
+            .map(|(_, p)| (p.text(), p.cell.map(|cell| (cell.row, cell.column))))
+            .collect()
+    }
+
+    #[test]
+    fn tables_are_inserted_between_paragraphs_and_undone() {
+        let mut doc = doc_with(&["onetwo"]);
+        let original = doc.clone();
+        let at = Position::new(ids(&doc)[0], 3);
+        let ((table, first), tx) = doc
+            .edit(Origin::User, |tx| {
+                tx.insert_table(at, TableDef::new(1, 2, 200.0))
+            })
+            .unwrap();
+        assert_eq!(
+            cells(&doc),
+            [
+                ("one".into(), None),
+                (String::new(), Some((0, 0))),
+                (String::new(), Some((0, 1))),
+                ("two".into(), None),
+            ]
+        );
+        assert_eq!(
+            doc.paragraph(first.block).unwrap().cell.unwrap().table,
+            table
+        );
+        let cell = doc.paragraph(first.block).unwrap();
+        assert_eq!(cell.props.space_after, Some(0.0));
+        doc.apply(&tx.inverted()).unwrap();
+        assert_eq!(doc, original);
+
+        // At the end of the document, an empty paragraph follows the table.
+        let mut doc = doc_with(&["end"]);
+        let at = Position::new(ids(&doc)[0], 3);
+        doc.edit(Origin::User, |tx| {
+            tx.insert_table(at, TableDef::new(1, 1, 100.0))
+        })
+        .unwrap();
+        assert_eq!(
+            cells(&doc),
+            [
+                ("end".into(), None),
+                (String::new(), Some((0, 0))),
+                (String::new(), None)
+            ]
+        );
+        // Not inside another table.
+        let inner = Position::new(ids(&doc)[1], 0);
+        assert_eq!(
+            doc.edit(Origin::User, |tx| tx
+                .insert_table(inner, TableDef::new(1, 1, 50.0))),
+            Err(EditError::TableInTable)
+        );
+    }
+
+    #[test]
+    fn edits_that_would_break_a_table_are_refused() {
+        let (mut doc, _) = table_doc();
+        let original = doc.clone();
+        let cell_ids = ids(&doc)[1..5].to_vec();
+        // A cell keeps a paragraph.
+        assert!(matches!(
+            doc.edit(Origin::User, |tx| tx.remove_block(cell_ids[1])),
+            Err(EditError::BrokenTable(_))
+        ));
+        // Body text cannot go between the cells.
+        assert!(matches!(
+            doc.edit(Origin::User, |tx| tx.insert_paragraphs(
+                Some(cell_ids[0]),
+                vec![Paragraph::with_text("x")]
+            )),
+            Err(EditError::BrokenTable(_))
+        ));
+        assert_eq!(doc, original);
+        // Enter in a cell keeps the new paragraph in it.
+        let at = Position::new(cell_ids[0], 0);
+        doc.edit(Origin::User, |tx| {
+            let at = tx.insert_text(at, "ab")?;
+            tx.split_block(Position::new(at.block, 1))
+        })
+        .unwrap();
+        assert_eq!(
+            cells(&doc)[1..4],
+            [
+                ("a".into(), Some((0, 0))),
+                ("b".into(), Some((0, 0))),
+                (String::new(), Some((0, 1)))
+            ]
+        );
+    }
+
+    #[test]
+    fn deleting_across_cells_empties_them_and_whole_tables_go() {
+        let (mut doc, table) = table_doc();
+        let blocks = ids(&doc);
+        doc.edit(Origin::User, |tx| {
+            for (block, text) in blocks[1..5].iter().zip(["a1", "b1", "a2", "b2"]) {
+                tx.insert_text(Position::new(*block, 0), text)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let filled = doc.clone();
+
+        // From the middle of one cell to the middle of a later one.
+        let range = Range::new(Position::new(blocks[1], 1), Position::new(blocks[3], 1));
+        let (at, _) = doc.edit(Origin::User, |tx| tx.delete(range)).unwrap();
+        assert_eq!(at, Position::new(blocks[1], 1));
+        let texts: Vec<String> = cells(&doc).into_iter().map(|(text, _)| text).collect();
+        assert_eq!(texts, ["before", "a", "", "2", "b2", "after"]);
+
+        // Backspace at the start of a cell changes nothing.
+        let mut doc = filled.clone();
+        let range = Range::new(Position::new(blocks[1], 2), Position::new(blocks[2], 0));
+        let (_, tx) = doc.edit(Origin::User, |tx| tx.delete(range)).unwrap();
+        assert!(tx.is_empty());
+
+        // From text before the table into a cell: the cells before the end
+        // are emptied, the table stays.
+        let mut doc = filled.clone();
+        let range = Range::new(Position::new(blocks[0], 3), Position::new(blocks[2], 1));
+        doc.edit(Origin::User, |tx| tx.delete(range)).unwrap();
+        let texts: Vec<String> = cells(&doc).into_iter().map(|(text, _)| text).collect();
+        assert_eq!(texts, ["bef", "", "1", "a2", "b2", "after"]);
+
+        // Over the whole table and beyond it: the table goes, and the text
+        // around it joins.
+        let mut doc = filled.clone();
+        let range = Range::new(Position::new(blocks[0], 3), Position::new(blocks[5], 2));
+        let (_, tx) = doc.edit(Origin::User, |tx| tx.delete(range)).unwrap();
+        assert_eq!(cells(&doc), [("befter".into(), None)]);
+        assert!(doc.table(table).is_none());
+        doc.apply(&tx.inverted()).unwrap();
+        assert_eq!(doc, filled);
+    }
+
+    #[test]
+    fn rows_and_columns_are_added_and_removed() {
+        let (mut doc, table) = table_doc();
+        let original = doc.clone();
+        let (rows, tx) = doc
+            .edit(Origin::User, |tx| tx.insert_rows(table, 1, 1))
+            .unwrap();
+        assert_eq!(rows, [2]);
+        let grid: Vec<Option<(u32, u32)>> = cells(&doc).into_iter().map(|(_, c)| c).collect();
+        assert_eq!(
+            grid,
+            [
+                None,
+                Some((0, 0)),
+                Some((0, 1)),
+                Some((2, 0)),
+                Some((2, 1)),
+                Some((1, 0)),
+                Some((1, 1)),
+                None
+            ]
+        );
+        doc.apply(&tx.inverted()).unwrap();
+        assert_eq!(doc, original);
+
+        doc.edit(Origin::User, |tx| tx.insert_columns(table, 2, 1))
+            .unwrap();
+        let def = doc.table(table).unwrap();
+        assert_eq!(def.columns.len(), 3);
+        assert!((def.width() - 200.0).abs() < 0.01);
+        let grid: Vec<Option<(u32, u32)>> = cells(&doc).into_iter().map(|(_, c)| c).collect();
+        assert_eq!(
+            grid[1..7],
+            [
+                Some((0, 0)),
+                Some((0, 1)),
+                Some((0, 2)),
+                Some((1, 0)),
+                Some((1, 1)),
+                Some((1, 2))
+            ]
+        );
+
+        doc.edit(Origin::User, |tx| {
+            tx.remove_columns(table, &[0])?;
+            tx.remove_rows(table, &[1])
+        })
+        .unwrap();
+        let grid: Vec<Option<(u32, u32)>> = cells(&doc).into_iter().map(|(_, c)| c).collect();
+        assert_eq!(grid, [None, Some((0, 1)), Some((0, 2)), None]);
+
+        // Removing the last row removes the table.
+        doc.edit(Origin::User, |tx| tx.remove_rows(table, &[0]))
+            .unwrap();
+        assert!(doc.table(table).is_none());
+        assert_eq!(
+            cells(&doc),
+            [("before".into(), None), ("after".into(), None)]
+        );
+    }
+
+    #[test]
+    fn pasted_paragraphs_go_into_the_cell() {
+        let (mut doc, _) = table_doc();
+        let cell = ids(&doc)[1];
+        let fragment = vec![Paragraph::with_text("x"), Paragraph::with_text("y")];
+        doc.edit(Origin::User, |tx| {
+            tx.insert_fragment(Position::new(cell, 0), fragment)
+        })
+        .unwrap();
+        assert_eq!(
+            cells(&doc)[1..3],
+            [("x".into(), Some((0, 0))), ("y".into(), Some((0, 0)))]
+        );
     }
 
     #[test]
