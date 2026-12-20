@@ -36,29 +36,19 @@ pub(crate) enum Warning {
 impl Warning {
     fn message(self) -> &'static str {
         match self {
-            Warning::Tables => "Tables were converted to plain paragraphs, one per cell.",
-            Warning::Images => "Images, shapes, charts and text boxes were left out.",
-            Warning::Objects => {
-                "Embedded objects, such as MathType equations or embedded documents, were left out."
-            }
-            Warning::Sections => {
-                "The document has several sections; only the page setup of the last one was kept."
-            }
-            Warning::HeadersFooters => "Headers and footers were left out.",
-            Warning::TrackedChanges => "Tracked changes were accepted.",
-            Warning::Notes => "Footnotes and endnotes were left out.",
-            Warning::Comments => "Comments were left out.",
-            Warning::Equations => "Equations were converted to plain text.",
-            Warning::HiddenText => "Hidden text was imported as visible text.",
-            Warning::UnreadableStyles => {
-                "The style definitions could not be read, so default styles were used."
-            }
-            Warning::UnreadableNumbering => {
-                "The list definitions could not be read, so list formatting was dropped."
-            }
-            Warning::UnreadableProperties => {
-                "The document properties (title, author and so on) could not be read."
-            }
+            Warning::Tables => "表格已转换为普通段落，每个单元格一段。",
+            Warning::Images => "图片、形状、图表和文本框没有导入。",
+            Warning::Objects => "嵌入的对象（如 MathType 公式、嵌入的文档）没有导入。",
+            Warning::Sections => "文档分成了多个节，只保留了最后一节的页面设置。",
+            Warning::HeadersFooters => "页眉和页脚没有导入。",
+            Warning::TrackedChanges => "修订已全部接受。",
+            Warning::Notes => "脚注和尾注没有导入。",
+            Warning::Comments => "批注没有导入。",
+            Warning::Equations => "公式已转换为普通文字。",
+            Warning::HiddenText => "隐藏文字已作为普通文字导入。",
+            Warning::UnreadableStyles => "无法读取样式定义，已改用默认样式。",
+            Warning::UnreadableNumbering => "无法读取列表定义，列表格式已去掉。",
+            Warning::UnreadableProperties => "无法读取文档属性（标题、作者等）。",
         }
     }
 }

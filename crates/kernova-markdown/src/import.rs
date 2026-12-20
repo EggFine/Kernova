@@ -83,20 +83,14 @@ enum Warning {
 impl Warning {
     fn message(self) -> &'static str {
         match self {
-            Warning::Table => {
-                "Tables are not supported yet. Each table row was imported as a paragraph with its cells separated by tabs."
-            }
-            Warning::Image => {
-                "Images are not supported yet. Each image was replaced by its description (alt text)."
-            }
-            Warning::Html => "Raw HTML was kept as plain text.",
-            Warning::Footnote => "Footnotes were converted to plain text.",
+            Warning::Table => "暂不支持表格：表格的每一行导入为一段，单元格之间用制表符分隔。",
+            Warning::Image => "暂不支持图片：每张图片都换成了它的说明文字。",
+            Warning::Html => "HTML 代码已作为普通文字保留。",
+            Warning::Footnote => "脚注已转换为普通文字。",
             Warning::FrontMatter => {
-                "Front matter fields other than title, author, subject, description and keywords were not imported."
+                "文件开头的 YAML 信息中，只导入了标题、作者、主题、描述和关键词。"
             }
-            Warning::DeepList => {
-                "Lists nested deeper than nine levels were flattened to the ninth level."
-            }
+            Warning::DeepList => "超过九层的嵌套列表已并入第九层。",
         }
     }
 }
@@ -746,7 +740,7 @@ mod tests {
         assert_eq!(ps[2].text(), "\t4");
         assert!(ps.iter().all(|p| p.style == StyleId::NORMAL));
         assert_eq!(imported.warnings.len(), 1);
-        assert!(imported.warnings[0].contains("Tables"));
+        assert!(imported.warnings[0].contains("表格"));
     }
 
     #[test]
@@ -757,7 +751,7 @@ mod tests {
         assert_eq!(p.runs[0], Run::new("an image and "));
         assert_eq!(p.runs[1], Run::styled("linked", link("http://l")));
         assert_eq!(imported.warnings.len(), 1);
-        assert!(imported.warnings[0].contains("Images"));
+        assert!(imported.warnings[0].contains("图片"));
     }
 
     #[test]
