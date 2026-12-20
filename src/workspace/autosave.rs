@@ -71,29 +71,30 @@ impl Workspace {
                 )
             })
             .collect();
-        let detail = format!(
-            "找到 {} 份没有保存的文档：\n{}\n\n恢复后请记得保存。放弃后这些内容将无法找回。",
-            orphans.len(),
-            list.join("\n")
-        );
-        let answer = window.prompt(
-            PromptLevel::Info,
-            "Kernova 上次没有正常关闭",
-            Some(&detail),
-            &["恢复", "放弃"],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await.unwrap_or(0);
-            let _ = this.update_in(cx, |this, window, cx| {
-                if answer == 0 {
-                    this.recover(orphans, window, cx);
-                } else {
-                    orphans.into_iter().for_each(Orphan::discard);
-                }
-            });
-        })
-        .detach();
+        let mut detail = vec![format!("找到 {} 份没有保存的文档：", orphans.len())];
+        detail.extend(list);
+        detail.push("恢复后请记得保存。放弃后这些内容将无法找回。".into());
+        let question = super::confirm::Question {
+            title: "Kernova 上次没有正常关闭".into(),
+            detail,
+            choices: vec![
+                super::confirm::Choice::primary("恢复"),
+                super::confirm::Choice::danger("放弃"),
+            ],
+            // Both answers keep something or lose it for good.
+            escape: None,
+        };
+        let orphans = std::cell::RefCell::new(Some(orphans));
+        self.ask(question, window, cx, move |this, answer, window, cx| {
+            let Some(orphans) = orphans.borrow_mut().take() else {
+                return;
+            };
+            if answer == 0 {
+                this.recover(orphans, window, cx);
+            } else {
+                orphans.into_iter().for_each(Orphan::discard);
+            }
+        });
     }
 
     /// Opens recovered documents: the first in this window if it holds
