@@ -26,7 +26,7 @@ fn python_docx_sample() {
     let imported = fixture("python-docx-sample.docx");
     assert_eq!(
         imported.warnings,
-        ["Tables were converted to plain paragraphs, one per cell."]
+        ["表格已转换为普通段落，每个单元格一段。"]
     );
     let doc = imported.document;
     let texts: Vec<String> = doc.paragraphs().map(|(_, p)| p.text()).collect();

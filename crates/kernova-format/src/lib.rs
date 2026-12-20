@@ -169,7 +169,7 @@ fn import_markdown(bytes: &[u8]) -> Imported {
             let mut imported = kernova_markdown::import(&String::from_utf8_lossy(bytes));
             imported.warnings.insert(
                 0,
-                "The file is not valid UTF-8 text; unreadable characters were replaced.".into(),
+                "文件不是有效的 UTF-8 文本，无法识别的字符已被替换。".into(),
             );
             imported
         }

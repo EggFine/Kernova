@@ -254,16 +254,16 @@ fn warnings_are_reported_once_each() {
     unique.dedup();
     assert_eq!(unique.len(), warnings.len(), "{warnings:#?}");
     for expected in [
-        "Tables",
-        "Images",
-        "several sections",
-        "Tracked changes",
-        "Footnotes",
-        "Comments",
-        "Equations",
-        "Hidden text",
-        "Headers and footers",
-        "Embedded objects",
+        "表格",
+        "图片",
+        "多个节",
+        "修订",
+        "脚注",
+        "批注",
+        "公式已转换",
+        "隐藏文字",
+        "页眉和页脚",
+        "嵌入的对象",
     ] {
         assert!(
             warnings.iter().any(|w| w.contains(expected)),
