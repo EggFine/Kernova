@@ -5,7 +5,7 @@ use super::text::{char_offset, excerpt};
 use super::{Args, DocumentContext, ToolError, paragraph_id};
 use kernova_document::find_in_text;
 use kernova_document::{
-    BlockId, Document, ListId, ListKind, MAX_LIST_LEVEL, PageSetup, Paragraph, Position, StyleKind,
+    BlockId, Document, ListId, ListKind, MAX_LIST_LEVEL, Paragraph, Position, StyleKind,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
             answer.insert(key.into(), json!(value));
         }
     }
-    answer.insert("page".into(), page(doc.page()));
+    answer.insert("page".into(), super::page_info(doc.page()));
     let paragraphs = doc.paragraphs().count();
     let characters: usize = doc
         .paragraphs()
@@ -74,27 +74,6 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
         .collect();
     answer.insert("paragraph_styles".into(), Value::Array(styles));
     Ok(Value::Object(answer))
-}
-
-fn page(page: &PageSetup) -> Value {
-    let close = |a: f32, b: f32| (a - b).abs() < 1.0;
-    let matches = |paper: PageSetup| {
-        (close(page.width, paper.width) && close(page.height, paper.height))
-            || (close(page.width, paper.height) && close(page.height, paper.width))
-    };
-    let size = if matches(PageSetup::a4()) {
-        "A4"
-    } else if matches(PageSetup::letter()) {
-        "Letter"
-    } else {
-        "custom"
-    };
-    json!({
-        "size": size,
-        "orientation": if page.is_landscape() { "landscape" } else { "portrait" },
-        "width_pt": page.width.round(),
-        "height_pt": page.height.round(),
-    })
 }
 
 pub(crate) fn read_paragraphs(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {

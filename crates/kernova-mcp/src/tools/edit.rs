@@ -8,8 +8,8 @@ use super::{
 };
 use kernova_document::find_in_text;
 use kernova_document::{
-    Alignment, BlockId, Color, Document, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, Paragraph,
-    Position, Range, StyleId, StyleKind, Styles,
+    Alignment, BlockId, Color, Document, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, PaperSize,
+    Paragraph, Position, Range, StyleId, StyleKind, Styles,
 };
 use serde_json::json;
 use std::ops::Range as Bytes;
@@ -407,5 +407,80 @@ pub(crate) fn format_text(
             })?;
         }
         Ok(json!({ "id": id.to_string(), "formatted": count }))
+    }))
+}
+
+/// The smallest text area a page may keep between its margins.
+const MIN_TEXT_CM: f32 = 2.0;
+
+pub(crate) fn set_page_setup(
+    args: &Args,
+    context: &DocumentContext,
+) -> Result<PreparedEdit, ToolError> {
+    args.allow(&[
+        "paper",
+        "orientation",
+        "margin_top_cm",
+        "margin_bottom_cm",
+        "margin_left_cm",
+        "margin_right_cm",
+    ])?;
+    let mut page = *context.document.page();
+    let mut changed = false;
+    if let Some(name) = args.str("paper")? {
+        let paper = PaperSize::named(name).ok_or_else(|| {
+            let names: Vec<&str> = PaperSize::ALL.iter().map(|paper| paper.name()).collect();
+            ToolError::new(format!(
+                "Unknown paper `{name}`; use one of {}.",
+                names.join(", ")
+            ))
+        })?;
+        page = page.with_paper(paper);
+        changed = true;
+    }
+    if let Some(orientation) = args.str("orientation")? {
+        let landscape = match orientation {
+            "portrait" => false,
+            "landscape" => true,
+            other => {
+                return Err(ToolError::new(format!(
+                    "Unknown orientation `{other}`; use \"portrait\" or \"landscape\"."
+                )));
+            }
+        };
+        page = page.with_landscape(landscape);
+        changed = true;
+    }
+    let margins = [
+        ("margin_top_cm", &mut page.margins.top),
+        ("margin_bottom_cm", &mut page.margins.bottom),
+        ("margin_left_cm", &mut page.margins.left),
+        ("margin_right_cm", &mut page.margins.right),
+    ];
+    for (name, margin) in margins {
+        if let Some(value) = args.number(name)? {
+            if !(0.0..=100.0).contains(&value) {
+                return Err(ToolError::new(format!(
+                    "`{name}` must be from 0 to 100 centimetres."
+                )));
+            }
+            *margin = value as f32 * super::POINTS_PER_CM;
+            changed = true;
+        }
+    }
+    if !changed {
+        return Err(ToolError::new(
+            "Nothing to change: give paper, orientation or a margin.",
+        ));
+    }
+    let min = MIN_TEXT_CM * super::POINTS_PER_CM;
+    if page.content_width() < min || page.content_height() < min {
+        return Err(ToolError::new(format!(
+            "These margins leave less than {MIN_TEXT_CM} cm for text across or down the page. Make them smaller."
+        )));
+    }
+    Ok(PreparedEdit::new(move |tx| {
+        tx.set_page(page)?;
+        Ok(super::page_info(&page))
     }))
 }

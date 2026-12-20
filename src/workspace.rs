@@ -4,6 +4,7 @@
 mod agent_dialog;
 mod find_bar;
 mod mcp;
+mod page_setup;
 mod toolbar;
 
 use find_bar::FindBar;
@@ -31,7 +32,8 @@ actions!(
         Replace,
         FindNext,
         FindPrevious,
-        CloseFind
+        CloseFind,
+        EditPageSetup
     ]
 );
 
@@ -428,6 +430,16 @@ impl Workspace {
             .when(self.busy, |row| row.child("正在处理…"))
             .when_some(self.mcp.status(), |row, status| row.child(status))
             .child(
+                Button::new("page-setup")
+                    .ghost()
+                    .xsmall()
+                    .label(self.page_label(cx))
+                    .tooltip("页面设置…")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.edit_page_setup(&EditPageSetup, window, cx)
+                    })),
+            )
+            .child(
                 Button::new("connect-agents")
                     .ghost()
                     .xsmall()
@@ -458,6 +470,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
             .on_action(cx.listener(Self::close_find))
+            .on_action(cx.listener(Self::edit_page_setup))
             .on_drop(cx.listener(Self::on_drop))
             .child(self.toolbar(cx))
             .children(self.find_bar(cx))
