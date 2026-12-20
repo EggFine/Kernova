@@ -41,7 +41,7 @@ const CELL_PADDING_PT: f32 = 5.4;
 /// Space between a table cell's top and bottom edges and its text.
 const CELL_PADDING_VERTICAL_PT: f32 = 1.0;
 /// Font size of headers and footers: 小五, as Chinese Word's Header style.
-const PAGE_TEXT_PT: f32 = 9.0;
+pub const PAGE_TEXT_PT: f32 = 9.0;
 
 /// Converts document points to screen pixels at a zoom factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,6 +230,8 @@ pub struct PageTextLine {
     pub baseline: Pixels,
     pub shaped: ShapedLine,
     pub runs: Vec<TextRun>,
+    /// Whether it is the footer rather than the header.
+    pub footer: bool,
 }
 
 /// The header and footer of page `page` (from 0) of `pages`, shaped, in
@@ -282,6 +284,7 @@ pub fn page_texts(
             baseline,
             shaped,
             runs,
+            footer: !at_top,
         });
     }
     lines

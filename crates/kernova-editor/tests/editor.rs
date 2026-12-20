@@ -6,7 +6,10 @@ use kernova_document::{Document, ListDef, ListRef, Paragraph, StyleId};
 use kernova_editor::Editor;
 
 fn open(cx: &mut TestAppContext, doc: Document) -> (Entity<Editor>, &mut VisualTestContext) {
-    cx.update(kernova_editor::init);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        kernova_editor::init(cx);
+    });
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(doc, cx));
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
     cx.run_until_parked();
@@ -550,4 +553,39 @@ fn cells_selected_together_are_merged_and_split(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(cells(&editor, cx)[2], (String::new(), Some((0, 1))));
+}
+
+#[gpui_kit::test]
+fn headers_are_edited_on_the_page_and_undone_at_once(cx: &mut TestAppContext) {
+    use kernova_editor::PageTextKind;
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "正文");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.edit_page_text(PageTextKind::Header, 0, window, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |editor, _| editor.is_editing_page_text()));
+    // Typing goes to the header, not to the body.
+    cx.simulate_input("报告");
+    cx.simulate_input("{页码}");
+    let header = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .document()
+                .header_footer()
+                .header
+                .as_ref()
+                .map(|text| text.render(3, 9))
+        })
+    };
+    assert_eq!(header(cx), Some("报告3".into()));
+    assert_eq!(text(&editor, cx), "正文");
+    // Escape goes back to the body; one undo takes the whole header back.
+    cx.simulate_keystrokes("escape");
+    assert!(!editor.read_with(cx, |editor, _| editor.is_editing_page_text()));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(header(cx), None);
+    assert_eq!(text(&editor, cx), "正文");
 }

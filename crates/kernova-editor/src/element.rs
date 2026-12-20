@@ -1,13 +1,13 @@
 //! The element that paints the editor's pages and routes mouse and text
 //! input to it.
 
-use crate::editor::{Editor, Frame, PAGE_GAP, SCROLLBAR_WIDTH, thumb};
+use crate::editor::{Editor, Frame, PAGE_GAP, PageTextKind, SCROLLBAR_WIDTH, thumb};
 use crate::layout::CellBox;
 use gpui_kit::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, Style, TextAlign, Window,
-    fill, point, px, relative, rgb, rgba, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, SharedString, Style,
+    TextAlign, TextRun, Window, fill, point, px, relative, rgb, rgba, size,
 };
 
 /// Paints an [`Editor`]'s document as pages.
@@ -258,7 +258,12 @@ fn paint_pages(
         window.paint_quad(fill(page_bounds, page_color()));
 
         if let Some((_, lines)) = state_page_texts(frame, page) {
-            for line in lines {
+            // The one being edited shows in its input instead.
+            let edited = frame
+                .page_text_edit
+                .filter(|(_, edited)| *edited == page)
+                .map(|(kind, _)| kind == PageTextKind::Footer);
+            for line in lines.iter().filter(|line| Some(line.footer) != edited) {
                 let height = line.shaped.ascent + line.shaped.descent;
                 let at = page_origin + point(line.x, line.baseline - line.shaped.ascent);
                 let _ = line
@@ -302,6 +307,10 @@ fn paint_pages(
                     paint_line(frame, index, page_origin, repeat.dy, window, cx);
                 }
             }
+        }
+
+        if frame.page_text_edit.is_some() {
+            paint_page_text_mode(frame, page_bounds, window, cx);
         }
 
         for (rect_page, rect) in &composition_rects {
@@ -395,6 +404,65 @@ fn paint_line(
                 rgb(0x999999),
             ));
         }
+    }
+}
+
+/// While a header or footer is edited, the body text fades and dashed
+/// lines with their names mark where the header and the footer are.
+fn paint_page_text_mode(frame: &Frame, page: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let geometry = frame.layout.geometry;
+    let body = Bounds::new(
+        page.origin + point(px(0.), geometry.margin_top),
+        size(page.size.width, geometry.content_height),
+    );
+    window.paint_quad(fill(body, rgba(0xFFFFFFAA)));
+    let height = frame.page_text_height;
+    let header = page.top() + geometry.header + height + px(2.);
+    let footer = page.bottom() - geometry.footer - height - px(2.);
+    for (y, label) in [(header, "页眉"), (footer, "页脚")] {
+        let mut x = page.left();
+        while x < page.right() {
+            let dash = px(4.).min(page.right() - x);
+            window.paint_quad(fill(
+                Bounds::new(point(x, y), size(dash, px(1.))),
+                guide_color(),
+            ));
+            x += px(7.);
+        }
+        let font_size = px(11.);
+        let text = SharedString::from(label);
+        let run = TextRun {
+            len: text.len(),
+            font: window.text_style().font(),
+            color: rgb(0xFFFFFF).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window
+            .text_system()
+            .shape_line(text, font_size, &[run], None);
+        let tag = Bounds::new(
+            point(page.left(), y - px(1.)),
+            size(shaped.width() + px(8.), font_size + px(6.)),
+        );
+        let tag = if label == "页脚" {
+            Bounds::new(
+                tag.origin - point(px(0.), tag.size.height - px(2.)),
+                tag.size,
+            )
+        } else {
+            tag
+        };
+        window.paint_quad(fill(tag, guide_color()));
+        let _ = shaped.paint(
+            tag.origin + point(px(4.), px(3.)),
+            font_size,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
     }
 }
 

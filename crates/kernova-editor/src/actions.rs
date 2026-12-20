@@ -62,11 +62,15 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
+        EndPageTextEdit,
     ]
 );
 
 /// The key context the editor's bindings apply in.
 pub const CONTEXT: &str = "KernovaEditor";
+
+/// The key context of a header or footer being edited on the page.
+pub const PAGE_TEXT_CONTEXT: &str = "KernovaPageText";
 
 /// Registers the editor's key bindings.
 pub fn bind_keys(cx: &mut App) {
@@ -76,6 +80,7 @@ pub fn bind_keys(cx: &mut App) {
     let key = |mac_key: &'static str, other: &'static str| if mac { mac_key } else { other };
 
     let bindings = vec![
+        KeyBinding::new("escape", EndPageTextEdit, Some(PAGE_TEXT_CONTEXT)),
         KeyBinding::new("left", MoveLeft, context),
         KeyBinding::new("right", MoveRight, context),
         KeyBinding::new("up", MoveUp, context),
