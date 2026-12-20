@@ -27,6 +27,7 @@ pub struct DocumentContext<'a> {
     selection: Range,
     file_name: Option<String>,
     modified: bool,
+    headless: bool,
 }
 
 impl<'a> DocumentContext<'a> {
@@ -37,7 +38,15 @@ impl<'a> DocumentContext<'a> {
             selection,
             file_name: None,
             modified: false,
+            headless: false,
         }
+    }
+
+    /// Whether the document is the headless one of `kernova mcp`, which no
+    /// window shows, rather than the one open in the Kernova window.
+    pub fn headless(mut self, headless: bool) -> Self {
+        self.headless = headless;
+        self
     }
 
     /// The name of the file the document was opened from or saved to.
@@ -59,6 +68,8 @@ pub enum Prepared {
     Read(Value),
     /// The change an editing tool makes.
     Edit(PreparedEdit),
+    /// Undo the last change, if an agent made it.
+    Undo,
 }
 
 type Apply = Box<dyn FnOnce(&mut Tx<'_>) -> Result<Value, EditError>>;
@@ -123,9 +134,18 @@ pub fn prepare(
         "set_paragraph_format" => change(edit::set_paragraph_format(&args, context)),
         "format_text" => change(edit::format_text(&args, context)),
         "set_page_setup" => change(edit::set_page_setup(&args, context)),
+        "undo" => {
+            args.allow(&[])?;
+            Ok(Prepared::Undo)
+        }
+        // The headless document answers these itself; in the window the
+        // person opens and saves files.
+        "open_document" | "new_document" | "save_document" => Err(ToolError::new(IN_WINDOW)),
         _ => Err(ToolError::new(format!("There is no tool named `{tool}`."))),
     }
 }
+
+const IN_WINDOW: &str = "In the Kernova window the user opens and saves files; ask them to. To work on files without the window, start `kernova mcp --headless`.";
 
 /// Whether `tool` is one of the tools in [`definitions`].
 pub fn is_tool(tool: &str) -> bool {
@@ -322,6 +342,46 @@ pub fn definitions() -> Vec<Value> {
             }),
             &[],
             Hints::IDEMPOTENT,
+        ),
+        tool(
+            "undo",
+            "Undo",
+            "Undoes the last change made through these tools. In the Kernova window it only undoes a change an agent made, never the user's own typing.",
+            json!({}),
+            &[],
+            Hints::DESTRUCTIVE,
+        ),
+        tool(
+            "open_document",
+            "Open a file",
+            "Headless only: opens a .kn, .docx or .md file as the document these tools work on. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files.",
+            json!({
+                "path": { "type": "string", "description": "The file to open. A relative path is taken from the directory kernova mcp runs in." },
+                "discard_changes": { "type": "boolean", "description": "Drop unsaved changes to the current document. Defaults to false." },
+            }),
+            &["path"],
+            Hints::EDIT,
+        ),
+        tool(
+            "new_document",
+            "New document",
+            "Headless only: starts a new, empty document. Fails if the current one has unsaved changes, unless discard_changes is true.",
+            json!({
+                "discard_changes": { "type": "boolean", "description": "Drop unsaved changes to the current document. Defaults to false." },
+            }),
+            &[],
+            Hints::EDIT,
+        ),
+        tool(
+            "save_document",
+            "Save the document",
+            "Headless only: saves the document, to its file or to `path`. The format follows the extension: .kn keeps everything, .docx and .md may drop some formatting. Refuses to replace another existing file unless overwrite is true. In the Kernova window the user saves.",
+            json!({
+                "path": { "type": "string", "description": "Where to save. Omit to save to the file the document came from." },
+                "overwrite": { "type": "boolean", "description": "Replace an existing file other than the document's own. Defaults to false." },
+            }),
+            &[],
+            Hints::DESTRUCTIVE,
         ),
     ]
 }

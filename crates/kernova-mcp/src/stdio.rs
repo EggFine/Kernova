@@ -1,12 +1,19 @@
-//! `kernova mcp`: an MCP server on standard input and output that relays
-//! tool calls to the Kernova window.
+//! `kernova mcp`: an MCP server on standard input and output, for the
+//! document in the Kernova window or, without one, a headless document.
 //!
 //! Messages are JSON-RPC 2.0, one per line. The server answers
-//! `initialize`, `ping` and `tools/list` itself, so an agent can start it
-//! before Kernova is open; `tools/call` goes to the window, and a call made
-//! while no window is open fails with a message telling the agent to ask
-//! the user to open Kernova.
+//! `initialize`, `ping` and `tools/list` itself. A session decides where its
+//! tool calls go at its first call that finds a window or changes a
+//! document, and keeps to it:
+//!
+//! - while a Kernova window is open, calls are relayed to it;
+//! - while none is, calls go to a [`HeadlessDocument`] of the session's own,
+//!   and once one of them opens, creates or edits that document, the session
+//!   stays headless, so a window opening later does not take its calls;
+//! - `kernova mcp --headless` works headless from the start and never looks
+//!   for a window.
 
+use crate::headless::HeadlessDocument;
 use crate::relay::{self, CallError, RelayClient};
 use crate::tools;
 use serde_json::{Value, json};
@@ -17,20 +24,24 @@ use std::time::Duration;
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-const INSTRUCTIONS: &str = "Kernova is a word processor. These tools read and edit the document open in the Kernova window, which the user is looking at. \
+const INSTRUCTIONS: &str = "Kernova is a word processor. These tools read and edit one document. \
+While the user has a Kernova window open, it is the document in that window: edits show there at once, the user can undo each tool call with Ctrl+Z, and the user opens and saves files. \
+Without a window, the tools work headless on a document of their own: open a .kn, .docx or .md file with open_document, or start with new_document, edit it, and write it with save_document; nothing is saved until you do. \
+get_document says which: its `mode` is \"window\" or \"headless\". \
 Paragraphs have stable ids such as \"b12\": get them from get_document, read_paragraphs, search or get_selection, and pass them to the editing tools. \
-Edits show in the window at once, and the user can undo each tool call with Ctrl+Z. \
-For changes inside a paragraph prefer replace_text, which keeps its formatting; insert_paragraphs and replace_paragraph take Markdown. \
-Nothing is saved to disk until the user saves.";
+For changes inside a paragraph prefer replace_text, which keeps its formatting; insert_paragraphs and replace_paragraph take Markdown. undo takes back the last change made through these tools.";
 
-const NOT_RUNNING: &str = "Kernova is not running, so there is no document to work on. Ask the user to open Kernova and the document, then try again.";
+const NOT_RUNNING: &str = "The Kernova window this session works with has closed. Ask the user to open Kernova and the document again, then read it before editing.";
 const LOST: &str = "The connection to Kernova broke before it answered, so the change may or may not have been made. Read the document to check before trying again.";
 const TIMED_OUT: &str = "Kernova did not answer within 60 seconds; it may be waiting for the user in a dialog. Ask the user to check the Kernova window, and read the document before trying again.";
 
 /// Runs `kernova mcp` until standard input closes and returns the process's
-/// exit code.
-pub fn serve_stdio() -> i32 {
+/// exit code. With `headless`, the session never looks for a window.
+pub fn serve_stdio(headless: bool) -> i32 {
     let mut server = Server::new(relay::default_address());
+    if headless {
+        server.mode = Mode::Headless;
+    }
     match server.run(io::stdin().lock(), io::stdout().lock()) {
         Ok(()) => 0,
         Err(error) => {
@@ -40,11 +51,22 @@ pub fn serve_stdio() -> i32 {
     }
 }
 
+/// Where a session's tool calls go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Not decided: each call looks for a window first.
+    Undecided,
+    Window,
+    Headless,
+}
+
 struct Server {
     address: String,
     /// The agent's name from `initialize`.
     client: String,
+    mode: Mode,
     relay: Option<RelayClient>,
+    headless: HeadlessDocument,
 }
 
 impl Server {
@@ -52,7 +74,32 @@ impl Server {
         Server {
             address,
             client: String::new(),
+            mode: Mode::Undecided,
             relay: None,
+            headless: HeadlessDocument::new(),
+        }
+    }
+
+    /// Answers a tool call where the session's calls go, deciding that first
+    /// if need be.
+    fn answer(&mut self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        match self.mode {
+            Mode::Window => self.relay_call(tool, arguments),
+            Mode::Headless => self.headless.call(tool, arguments).0,
+            Mode::Undecided => match RelayClient::connect(&self.address, &self.client) {
+                Ok(relay) => {
+                    self.relay = Some(relay);
+                    self.mode = Mode::Window;
+                    self.relay_call(tool, arguments)
+                }
+                Err(_) => {
+                    let (answer, changed) = self.headless.call(tool, arguments);
+                    if changed {
+                        self.mode = Mode::Headless;
+                    }
+                    answer
+                }
+            },
         }
     }
 
@@ -136,7 +183,7 @@ impl Server {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        let (text, is_error) = match self.relay_call(name, &arguments) {
+        let (text, is_error) = match self.answer(name, &arguments) {
             Ok(answer) => (
                 serde_json::to_string_pretty(&answer).unwrap_or_default(),
                 false,
@@ -200,6 +247,11 @@ mod tests {
             .collect()
     }
 
+    fn text_of(answer: &Value) -> Value {
+        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap_or(Value::Null)
+    }
+
     fn call(id: u64, name: &str, arguments: Value) -> Value {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
                 "params": { "name": name, "arguments": arguments } })
@@ -222,6 +274,7 @@ mod tests {
                                 .edit(Origin::Mcp, |tx| edit.apply(tx))
                                 .map(|(answer, _)| answer)
                                 .map_err(|error| error.to_string()),
+                            Ok(Prepared::Undo) => Err("Nothing to undo here.".into()),
                             Err(error) => Err(error.message().to_owned()),
                         };
                         call.reply(answer);
@@ -263,13 +316,12 @@ mod tests {
         );
         assert_eq!(answers[2]["result"], json!({}));
         assert_eq!(answers[3]["error"]["code"], -32601);
-        assert_eq!(answers[4]["result"]["isError"], true);
-        assert!(
-            answers[4]["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("not running")
-        );
+        // Without a window, the document is the session's own.
+        assert_eq!(answers[4]["result"]["isError"], false);
+        let overview = text_of(&answers[4]);
+        assert_eq!(overview["mode"], "headless");
+        // A read does not settle where the session works.
+        assert_eq!(server.mode, Mode::Undecided);
         assert_eq!(answers[5]["error"]["code"], -32602);
     }
 
@@ -316,5 +368,57 @@ mod tests {
         assert_eq!(answers[2]["result"]["isError"], true);
         drop(server);
         assert_eq!(window.join().unwrap().plain_text(), "标题\n第一部分。");
+    }
+
+    #[test]
+    fn a_session_that_edits_headless_stays_headless() {
+        let address = test_address("stays-headless");
+        let mut server = Server::new(address.clone());
+        exchange(
+            &mut server,
+            &[call(
+                1,
+                "insert_paragraphs",
+                json!({ "markdown": "无头写的" }),
+            )],
+        );
+        assert_eq!(server.mode, Mode::Headless);
+        // A window opening later does not take the session's calls.
+        let _events = relay::listen(&address).unwrap();
+        let answers = exchange(&mut server, &[call(2, "get_document", json!({}))]);
+        let overview = text_of(&answers[0]);
+        assert_eq!(overview["mode"], "headless");
+        assert_eq!(overview["characters"], 4);
+    }
+
+    #[test]
+    fn a_headless_session_never_looks_for_the_window() {
+        let address = test_address("forced-headless");
+        let window = window(relay::listen(&address).unwrap());
+        let mut server = Server::new(address);
+        server.mode = Mode::Headless;
+        let answers = exchange(&mut server, &[call(1, "get_document", json!({}))]);
+        assert_eq!(text_of(&answers[0])["mode"], "headless");
+        drop(server);
+        drop(window);
+    }
+
+    #[test]
+    fn file_tools_are_refused_in_the_window() {
+        let address = test_address("window-files");
+        let window = window(relay::listen(&address).unwrap());
+        let mut server = Server::new(address);
+        let answers = exchange(
+            &mut server,
+            &[
+                call(1, "get_document", json!({})),
+                call(2, "save_document", json!({ "path": "x.docx" })),
+            ],
+        );
+        assert_eq!(server.mode, Mode::Window);
+        assert_eq!(text_of(&answers[0])["mode"], "window");
+        assert_eq!(answers[1]["result"]["isError"], true);
+        drop(server);
+        window.join().unwrap();
     }
 }

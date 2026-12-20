@@ -25,6 +25,12 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
     args.allow(&[])?;
     let doc = context.document;
     let mut answer = Map::new();
+    let mode = if context.headless {
+        "headless"
+    } else {
+        "window"
+    };
+    answer.insert("mode".into(), json!(mode));
     answer.insert("file".into(), json!(context.file_name));
     answer.insert("modified".into(), json!(context.modified));
     let meta = doc.meta();
