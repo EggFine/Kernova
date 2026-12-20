@@ -608,6 +608,18 @@ impl Workspace {
                 cx,
                 |e, w, cx| e.align_justify(&editor_actions::AlignJustify, w, cx),
             ))
+            .child(separator(cx))
+            .child(
+                Button::new("find")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Search)
+                    .accessibility_label("查找")
+                    .tooltip("查找和替换 (Ctrl+F / Ctrl+H)")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.find(&super::Find, window, cx)),
+                    ),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("zoom-out")

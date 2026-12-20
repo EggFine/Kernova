@@ -1,8 +1,9 @@
 //! Tools that read the document.
 
 use super::markdown::to_markdown;
-use super::text::{char_offset, excerpt, find_all};
+use super::text::{char_offset, excerpt};
 use super::{Args, DocumentContext, ToolError, paragraph_id};
+use kernova_document::find_in_text;
 use kernova_document::{
     BlockId, Document, ListId, ListKind, MAX_LIST_LEVEL, PageSetup, Paragraph, Position, StyleKind,
 };
@@ -187,7 +188,7 @@ pub(crate) fn search(args: &Args, context: &DocumentContext) -> Result<Value, To
     let mut total = 0;
     for (id, paragraph) in context.document.paragraphs() {
         let text = paragraph.text();
-        for range in find_all(&text, query, case_sensitive) {
+        for range in find_in_text(&text, query, case_sensitive) {
             total += 1;
             if matches.len() < limit {
                 matches.push(json!({
