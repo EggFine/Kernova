@@ -15,6 +15,11 @@ kernova-mcp.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 
+[features]
+# Lets a person or an agent drive the running app from standard input to
+# check the interface (debug builds only); see gpui_kit::driver.
+driver = ["gpui-kit/driver"]
+
 [workspace]
 members = ["crates/*"]
 resolver = "3"

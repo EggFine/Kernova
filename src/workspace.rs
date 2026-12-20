@@ -1,6 +1,7 @@
 //! The main window: toolbar, the paginated editor and a status bar, with
 //! opening and saving files, and answering MCP agents.
 
+mod agent_dialog;
 mod mcp;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -20,7 +21,13 @@ use std::path::{Path, PathBuf};
 
 actions!(
     kernova,
-    [NewDocument, OpenDocument, SaveDocument, SaveDocumentAs]
+    [
+        NewDocument,
+        OpenDocument,
+        SaveDocument,
+        SaveDocumentAs,
+        ConnectAgents
+    ]
 );
 
 const CONTEXT: &str = "Workspace";
@@ -660,6 +667,15 @@ impl Workspace {
             .child(div().flex_1())
             .when(self.busy, |row| row.child("正在处理…"))
             .when_some(self.mcp.status(), |row, status| row.child(status))
+            .child(
+                Button::new("connect-agents")
+                    .ghost()
+                    .xsmall()
+                    .label("连接 AI 智能体…")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.connect_agents(&ConnectAgents, window, cx)
+                    })),
+            )
             .child(format)
     }
 }
@@ -676,6 +692,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_document))
             .on_action(cx.listener(Self::save_document))
             .on_action(cx.listener(Self::save_document_as))
+            .on_action(cx.listener(Self::connect_agents))
             .on_drop(cx.listener(Self::on_drop))
             .child(self.toolbar(cx))
             .child(div().flex_1().min_h_0().child(self.editor.clone()))

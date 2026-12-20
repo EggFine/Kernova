@@ -39,23 +39,30 @@ impl McpLink {
         self.generation += 1;
     }
 
-    /// What the status bar says about MCP, if anything.
-    pub(super) fn status(&self) -> Option<String> {
-        if !self.listening {
-            return Some("MCP 不可用".into());
-        }
-        if self.clients.is_empty() {
-            return None;
-        }
-        let names: Vec<&str> = self
-            .clients
+    /// Whether agents can connect to this window. Only one Kernova window
+    /// listens at a time.
+    pub(super) fn is_listening(&self) -> bool {
+        self.listening
+    }
+
+    /// The names the connected agents gave, in the order they connected.
+    pub(super) fn client_names(&self) -> Vec<&str> {
+        self.clients
             .values()
             .map(|client| match client.name.as_str() {
                 "" => "MCP 客户端",
                 name => name,
             })
-            .collect();
-        Some(format!("MCP 已连接：{}", names.join("、")))
+            .collect()
+    }
+
+    /// What the status bar says about MCP, if anything.
+    pub(super) fn status(&self) -> Option<String> {
+        if !self.listening {
+            return Some("MCP 不可用".into());
+        }
+        let names = self.client_names();
+        (!names.is_empty()).then(|| format!("MCP 已连接：{}", names.join("、")))
     }
 }
 

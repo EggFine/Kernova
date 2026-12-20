@@ -15,6 +15,7 @@
 //! [`Origin::Mcp`]: kernova_document::Origin::Mcp
 
 pub mod relay;
+pub mod setup;
 mod stdio;
 pub mod tools;
 
