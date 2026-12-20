@@ -900,6 +900,45 @@ impl Editor {
         true
     }
 
+    /// Makes an edit on behalf of `origin`, such as an MCP client, and
+    /// records it for undo, leaving the person's selection on the same text.
+    ///
+    /// Unlike typing, the edit does not scroll the view or merge with other
+    /// edits in the undo history. Text being composed with an input method
+    /// is committed first. If `f` fails, nothing changes.
+    pub fn edit_document<T>(
+        &mut self,
+        origin: Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
+        self.commit_composition();
+        let before = self.selection;
+        let (value, mut transaction) = self.doc.edit(origin, f)?;
+        if transaction.is_empty() {
+            return Ok(value);
+        }
+        let after = Selection {
+            anchor: transaction.map_position(&self.doc, before.anchor),
+            head: transaction.map_position(&self.doc, before.head),
+            upstream: false,
+        };
+        transaction.selection_before = Some(before.range());
+        transaction.selection_after = Some(after.range());
+        self.history.record(transaction);
+        self.changed(window, cx);
+        self.last_typing = None;
+        if after != before {
+            self.selection = after;
+            self.goal_x = None;
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.emit(EditorEvent::SelectionChanged);
+        }
+        cx.notify();
+        Ok(value)
+    }
+
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modified = true;
         self.revision += 1;
@@ -1608,6 +1647,15 @@ impl Editor {
     pub fn redo_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.redo(&Redo, window, cx);
     }
+    /// Who made the change that undo would revert next.
+    pub fn undo_origin(&self) -> Option<Origin> {
+        if self.composition.is_some() {
+            // Undo commits the composed text first, then undoes it.
+            return Some(Origin::User);
+        }
+        self.history.undo_origin()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.history.can_undo() || self.composition.is_some()
     }

@@ -127,6 +127,105 @@ impl Transaction {
         }
         ids
     }
+
+    /// Where `at`, a position from before this transaction, ends up in
+    /// `doc`, the document this transaction left.
+    ///
+    /// Each step is followed in turn. Text kept around the position keeps it
+    /// in place: an edit earlier in the paragraph shifts it, one later leaves
+    /// it. A position inside text a step replaced moves to the end of the
+    /// replacement, and one in a removed paragraph moves to the end of what
+    /// replaced that paragraph, or to the start of the paragraph that
+    /// followed it.
+    pub fn map_position(&self, doc: &Document, at: Position) -> Position {
+        let mut mapped = Some(at);
+        let mut gone_at = None;
+        for step in &self.steps {
+            let Step::ReplaceBlocks {
+                index,
+                removed,
+                inserted,
+            } = step
+            else {
+                continue;
+            };
+            let Some(pos) = mapped else {
+                break;
+            };
+            let Some(old) = removed.iter().find(|block| block.id == pos.block) else {
+                continue;
+            };
+            mapped = match inserted.iter().find(|block| block.id == pos.block) {
+                Some(new) => Some(Position::new(
+                    pos.block,
+                    map_offset(&block_text(old), &block_text(new), pos.offset),
+                )),
+                None => match inserted.last() {
+                    Some(last) => Some(Position::new(last.id, block_text(last).len())),
+                    None => {
+                        gone_at = Some(*index);
+                        None
+                    }
+                },
+            };
+        }
+        match mapped {
+            Some(pos) if doc.paragraph(pos.block).is_some() => clamp_to_paragraph(doc, pos),
+            _ => match gone_at {
+                Some(index) if index < doc.blocks().len() => {
+                    Position::new(doc.blocks()[index].id, 0)
+                }
+                Some(_) => doc.end(),
+                None => doc.start(),
+            },
+        }
+    }
+}
+
+fn block_text(block: &Block) -> String {
+    block
+        .as_paragraph()
+        .map(Paragraph::text)
+        .unwrap_or_default()
+}
+
+/// Moves a byte offset in `old` to the same place in `new`, taking the text
+/// the two share at their start and end as unchanged.
+fn map_offset(old: &str, new: &str, offset: usize) -> usize {
+    let offset = offset.min(old.len());
+    let prefix: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let suffix: usize = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    if offset <= prefix {
+        offset
+    } else if offset >= old.len() - suffix {
+        new.len() - (old.len() - offset)
+    } else {
+        new.len() - suffix
+    }
+}
+
+/// The position itself if it is valid, or the nearest character boundary
+/// before it in the same paragraph.
+fn clamp_to_paragraph(doc: &Document, pos: Position) -> Position {
+    let Some(paragraph) = doc.paragraph(pos.block) else {
+        return doc.start();
+    };
+    let mut offset = pos.offset.min(paragraph.len());
+    while !paragraph.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    Position::new(pos.block, offset)
 }
 
 impl Document {
@@ -878,5 +977,70 @@ mod tests {
             .unwrap();
         assert_eq!(tx.origin, Origin::Ai);
         assert_eq!(tx.written_blocks(), vec![start.block, next.block]);
+    }
+
+    #[test]
+    fn mapped_position_follows_its_text() {
+        let mut doc = doc_with(&["你好世界", "second"]);
+        let first = doc.blocks()[0].id;
+        let cursor = Position::new(first, "你好".len());
+
+        // Text inserted before the cursor shifts it; text after leaves it.
+        let (_, tx) = doc
+            .edit(Origin::Mcp, |tx| {
+                tx.insert_text(Position::new(first, 0), "说：")?;
+                tx.insert_text(Position::new(first, "说：你好世界".len()), "！")
+            })
+            .unwrap();
+        assert_eq!(
+            tx.map_position(&doc, cursor),
+            Position::new(first, "说：你好".len())
+        );
+
+        // Paragraphs inserted above leave the cursor in its paragraph.
+        let cursor = Position::new(first, 3);
+        let (_, tx) = doc
+            .edit(Origin::Mcp, |tx| {
+                tx.insert_paragraphs(None, vec![Paragraph::with_text("above")])
+            })
+            .unwrap();
+        assert_eq!(tx.map_position(&doc, cursor), cursor);
+    }
+
+    #[test]
+    fn mapped_position_inside_replaced_text_moves_to_its_end() {
+        let mut doc = doc_with(&["one two three"]);
+        let id = doc.blocks()[0].id;
+        let (_, tx) = doc
+            .edit(Origin::Ai, |tx| {
+                tx.update_paragraph(id, |paragraph| {
+                    paragraph.delete(4..7);
+                    paragraph.insert(4, "2", RunProps::default());
+                })
+            })
+            .unwrap();
+        assert_eq!(doc.plain_text(), "one 2 three");
+        assert_eq!(
+            tx.map_position(&doc, Position::new(id, 5)),
+            Position::new(id, 5)
+        );
+        assert_eq!(
+            tx.map_position(&doc, Position::new(id, 9)),
+            Position::new(id, 7)
+        );
+    }
+
+    #[test]
+    fn mapped_position_in_a_removed_paragraph_moves_to_the_next() {
+        let mut doc = doc_with(&["a", "b", "c"]);
+        let ids = ids(&doc);
+        let (_, tx) = doc.edit(Origin::Mcp, |tx| tx.remove_block(ids[1])).unwrap();
+        assert_eq!(
+            tx.map_position(&doc, Position::new(ids[1], 1)),
+            Position::new(ids[2], 0)
+        );
+
+        let (_, tx) = doc.edit(Origin::Mcp, |tx| tx.remove_block(ids[2])).unwrap();
+        assert_eq!(tx.map_position(&doc, Position::new(ids[2], 0)), doc.end());
     }
 }
