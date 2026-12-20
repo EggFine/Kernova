@@ -69,6 +69,9 @@ pub fn bind_keys(cx: &mut App) {
 struct FileInfo {
     path: PathBuf,
     format: Format,
+    /// What could not be imported from the file, which saving over it
+    /// would lose; empty once the person agreed to that or saved elsewhere.
+    dropped: Vec<String>,
 }
 
 /// What to do once unsaved changes are dealt with.
@@ -258,7 +261,11 @@ impl Workspace {
                 this.busy = false;
                 match result {
                     Ok((format, imported)) => {
-                        this.file = Some(FileInfo { path, format });
+                        this.file = Some(FileInfo {
+                            path,
+                            format,
+                            dropped: imported.warnings.clone(),
+                        });
                         this.mcp.document_replaced();
                         this.editor
                             .update(cx, |editor, cx| editor.set_document(imported.document, cx));
@@ -337,12 +344,19 @@ impl Workspace {
                 Format::Native
             });
             let _ = this.update_in(cx, |this, window, cx| {
-                this.write(FileInfo { path, format }, next, window, cx)
+                let file = FileInfo {
+                    path,
+                    format,
+                    dropped: Vec::new(),
+                };
+                this.write(file, next, window, cx)
             });
         })
         .detach();
     }
 
+    /// Saves to `file`, first asking whether to, if it is the file the
+    /// document came from and saving would lose what could not be imported.
     fn write(
         &mut self,
         file: FileInfo,
@@ -350,6 +364,56 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let lost = self
+            .file
+            .as_ref()
+            .filter(|current| !current.dropped.is_empty() && same_file(&current.path, &file.path))
+            .map(|current| current.dropped.clone());
+        let Some(lost) = lost else {
+            self.write_now(file, next, window, cx);
+            return;
+        };
+        let name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let detail = format!(
+            "打开这个文件时，以下内容没有导入 Kernova：\n{}\n\n保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。",
+            lost.iter()
+                .map(|line| format!("· {line}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("覆盖“{name}”会丢失其中未能导入的内容"),
+            Some(&detail),
+            &["另存为…", "仍然覆盖", "取消"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(answer) = answer.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| match answer {
+                0 => this.choose_save_path(next, window, cx),
+                1 => this.write_now(file, next, window, cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    fn write_now(
+        &mut self,
+        mut file: FileInfo,
+        next: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Once written, the file holds what Kernova wrote.
+        file.dropped.clear();
         let doc = self.editor.read(cx).document().clone();
         self.busy = true;
         cx.notify();
@@ -476,6 +540,14 @@ impl Render for Workspace {
             .children(self.find_bar(cx))
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
             .child(self.status_bar(cx))
+    }
+}
+
+/// Whether two paths name the same file, which need not exist yet.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }
 

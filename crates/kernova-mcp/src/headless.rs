@@ -17,6 +17,9 @@ pub(crate) struct HeadlessDocument {
     history: History,
     file: Option<(PathBuf, Format)>,
     modified: bool,
+    /// What could not be imported from the file, which saving over it
+    /// would lose.
+    dropped: Vec<String>,
 }
 
 impl HeadlessDocument {
@@ -26,6 +29,7 @@ impl HeadlessDocument {
             history: History::default(),
             file: None,
             modified: false,
+            dropped: Vec::new(),
         }
     }
 
@@ -125,6 +129,7 @@ impl HeadlessDocument {
                 self.doc = imported.document;
                 self.history.clear();
                 self.modified = false;
+                self.dropped = imported.warnings.clone();
                 let answer = json!({
                     "opened": path.display().to_string(),
                     "format": format_name(format),
@@ -150,10 +155,7 @@ impl HeadlessDocument {
                         false,
                     );
                 };
-                let own = self
-                    .file
-                    .as_ref()
-                    .is_some_and(|(current, _)| same_file(current, &path));
+                let own = self.is_own_file(&path);
                 if !own && path.exists() && !overwrite {
                     return (
                         Err(format!(
@@ -177,6 +179,16 @@ impl HeadlessDocument {
                 }
             }
         };
+        if self.is_own_file(&path) && !self.dropped.is_empty() && !overwrite {
+            return (
+                Err(format!(
+                    "Saving over {} would lose what Kernova could not import when it opened it: {} Save to another path, or pass overwrite: true to replace it anyway.",
+                    path.display(),
+                    self.dropped.join(" ")
+                )),
+                false,
+            );
+        }
         if let Err(error) = kernova_format::save(&path, format, &self.doc) {
             return (
                 Err(format!("Could not save {}: {error}", path.display())),
@@ -194,7 +206,14 @@ impl HeadlessDocument {
         }
         self.file = Some((path, format));
         self.modified = false;
+        self.dropped.clear();
         (Ok(answer), true)
+    }
+
+    fn is_own_file(&self, path: &Path) -> bool {
+        self.file
+            .as_ref()
+            .is_some_and(|(current, _)| same_file(current, path))
     }
 }
 
@@ -282,6 +301,23 @@ mod tests {
         ok(reader.call("open_document", &json!({ "path": target.to_str() })));
         let text = ok(reader.call("read_paragraphs", &json!({})));
         assert_eq!(text["paragraphs"][1]["text"], "**第一部分**。");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_over_a_file_that_lost_content_must_be_asked_for() {
+        let dir = dir("lossy");
+        let source = dir.join("有脚注.md");
+        std::fs::write(&source, "正文[^1]\n\n[^1]: 脚注内容\n").unwrap();
+        let mut session = HeadlessDocument::new();
+        let opened = ok(session.call("open_document", &json!({ "path": source.to_str() })));
+        assert!(!opened["warnings"].as_array().unwrap().is_empty());
+
+        let refusal = refused(session.call("save_document", &json!({})));
+        assert!(refusal.contains("would lose"), "{refusal}");
+        ok(session.call("save_document", &json!({ "overwrite": true })));
+        // Once written, the file holds what Kernova wrote.
+        ok(session.call("save_document", &json!({})));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
