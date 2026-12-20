@@ -3,21 +3,19 @@
 
 mod agent_dialog;
 mod mcp;
+mod toolbar;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kernova_document::{Alignment, Document, ListKind, Origin, StyleId};
-use kernova_editor::actions as editor_actions;
+use kernova_document::{Document, Origin};
 use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
 use mcp::McpLink;
 use std::path::{Path, PathBuf};
+use toolbar::FormatControls;
 
 actions!(
     kernova,
@@ -73,6 +71,7 @@ pub struct Workspace {
     closing: bool,
     busy: bool,
     mcp: McpLink,
+    format: FormatControls,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,8 +82,11 @@ impl Workspace {
             if *event == EditorEvent::Edited {
                 this.update_title(window, cx);
             }
+            this.sync_format_controls(window, cx);
             cx.notify();
         });
+        let doc = editor.read(cx).document().clone();
+        let format = FormatControls::new(&doc, window, cx);
         let workspace = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
@@ -98,9 +100,11 @@ impl Workspace {
             closing: false,
             busy: false,
             mcp: McpLink::new(),
+            format,
             _subscriptions: vec![subscription],
         };
         this.update_title(window, cx);
+        this.sync_format_controls(window, cx);
         this.start_mcp(window, cx);
         this
     }
@@ -380,265 +384,6 @@ impl Workspace {
     }
 
     // ----- Rendering -------------------------------------------------------
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let editor = self.editor.read(cx);
-        let formatting = editor.formatting();
-        let can_undo = editor.can_undo();
-        let can_redo = editor.can_redo();
-        let undo_tooltip = if editor.undo_origin() == Some(Origin::Mcp) {
-            "撤销 MCP 所做的修改 (Ctrl+Z)"
-        } else {
-            "撤销 (Ctrl+Z)"
-        };
-        let zoom = editor.zoom();
-        let style = formatting.style.clone();
-
-        let separator = |cx: &App| div().w(px(1.)).h(px(18.)).mx_1().bg(cx.theme().border);
-
-        h_flex()
-            .px_2()
-            .py_1()
-            .gap_0p5()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .child(
-                Button::new("new")
-                    .ghost()
-                    .small()
-                    .label("新建")
-                    .tooltip("新建 (Ctrl+N)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.new_document(&NewDocument, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("open")
-                    .ghost()
-                    .small()
-                    .label("打开")
-                    .tooltip("打开 (Ctrl+O)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_document(&OpenDocument, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("save")
-                    .ghost()
-                    .small()
-                    .label("保存")
-                    .tooltip("保存 (Ctrl+S)")
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.save_document(&SaveDocument, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("save-as")
-                    .ghost()
-                    .small()
-                    .label("另存为")
-                    .tooltip("另存为 (Ctrl+Shift+S)")
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.save_document_as(&SaveDocumentAs, window, cx)
-                    })),
-            )
-            .child(separator(cx))
-            .child(
-                Button::new("undo")
-                    .ghost()
-                    .small()
-                    .label("撤销")
-                    .tooltip(undo_tooltip)
-                    .disabled(!can_undo)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.editor
-                            .update(cx, |editor, cx| editor.undo_action(window, cx));
-                        this.focus_editor(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("redo")
-                    .ghost()
-                    .small()
-                    .label("重做")
-                    .tooltip("重做 (Ctrl+Y)")
-                    .disabled(!can_redo)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.editor
-                            .update(cx, |editor, cx| editor.redo_action(window, cx));
-                        this.focus_editor(window, cx);
-                    })),
-            )
-            .child(separator(cx))
-            .children(
-                [
-                    (StyleId::NORMAL, "正文", "正文 (Ctrl+Shift+N)"),
-                    (StyleId::heading(1), "标题 1", "标题 1 (Ctrl+Alt+1)"),
-                    (StyleId::heading(2), "标题 2", "标题 2 (Ctrl+Alt+2)"),
-                    (StyleId::heading(3), "标题 3", "标题 3 (Ctrl+Alt+3)"),
-                ]
-                .into_iter()
-                .map(|(id, label, tooltip)| {
-                    let selected = style == id;
-                    Button::new(SharedString::from(format!("style-{id}")))
-                        .ghost()
-                        .small()
-                        .label(label)
-                        .tooltip(tooltip)
-                        .selected(selected)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let id = id.clone();
-                            this.editor
-                                .update(cx, |editor, cx| editor.apply_style(id, window, cx));
-                            this.focus_editor(window, cx);
-                        }))
-                }),
-            )
-            .child(separator(cx))
-            .child(self.format_button(
-                "bold",
-                "B",
-                "加粗 (Ctrl+B)",
-                formatting.bold,
-                cx,
-                |editor, window, cx| editor.toggle_bold(&editor_actions::ToggleBold, window, cx),
-            ))
-            .child(self.format_button(
-                "italic",
-                "I",
-                "倾斜 (Ctrl+I)",
-                formatting.italic,
-                cx,
-                |editor, window, cx| {
-                    editor.toggle_italic(&editor_actions::ToggleItalic, window, cx)
-                },
-            ))
-            .child(self.format_button(
-                "underline",
-                "U",
-                "下划线 (Ctrl+U)",
-                formatting.underline,
-                cx,
-                |editor, window, cx| {
-                    editor.toggle_underline(&editor_actions::ToggleUnderline, window, cx)
-                },
-            ))
-            .child(self.format_button(
-                "strike",
-                "S",
-                "删除线 (Ctrl+Shift+X)",
-                formatting.strikethrough,
-                cx,
-                |editor, window, cx| {
-                    editor.toggle_strikethrough(&editor_actions::ToggleStrikethrough, window, cx)
-                },
-            ))
-            .child(separator(cx))
-            .child(self.format_button(
-                "bullets",
-                "• 列表",
-                "项目符号 (Ctrl+Shift+L)",
-                formatting.list == Some(ListKind::Bullet),
-                cx,
-                |editor, window, cx| {
-                    editor.toggle_bullet_list(&editor_actions::ToggleBulletList, window, cx)
-                },
-            ))
-            .child(self.format_button(
-                "numbers",
-                "1. 列表",
-                "编号",
-                formatting.list == Some(ListKind::Ordered),
-                cx,
-                |editor, window, cx| {
-                    editor.toggle_numbered_list(&editor_actions::ToggleNumberedList, window, cx)
-                },
-            ))
-            .child(separator(cx))
-            .child(self.format_button(
-                "align-left",
-                "左",
-                "左对齐 (Ctrl+L)",
-                formatting.alignment == Alignment::Left,
-                cx,
-                |editor, window, cx| editor.align_left(&editor_actions::AlignLeft, window, cx),
-            ))
-            .child(self.format_button(
-                "align-center",
-                "中",
-                "居中 (Ctrl+E)",
-                formatting.alignment == Alignment::Center,
-                cx,
-                |editor, window, cx| editor.align_center(&editor_actions::AlignCenter, window, cx),
-            ))
-            .child(self.format_button(
-                "align-right",
-                "右",
-                "右对齐 (Ctrl+R)",
-                formatting.alignment == Alignment::Right,
-                cx,
-                |editor, window, cx| editor.align_right(&editor_actions::AlignRight, window, cx),
-            ))
-            .child(self.format_button(
-                "align-justify",
-                "两端",
-                "两端对齐 (Ctrl+J)",
-                formatting.alignment == Alignment::Justify,
-                cx,
-                |editor, window, cx| {
-                    editor.align_justify(&editor_actions::AlignJustify, window, cx)
-                },
-            ))
-            .child(div().flex_1())
-            .child(self.format_button(
-                "zoom-out",
-                "−",
-                "缩小 (Ctrl+-)",
-                false,
-                cx,
-                |editor, window, cx| editor.zoom_out(&editor_actions::ZoomOut, window, cx),
-            ))
-            .child(
-                div()
-                    .w(px(44.))
-                    .text_center()
-                    .text_sm()
-                    .child(format!("{}%", (zoom * 100.0).round())),
-            )
-            .child(self.format_button(
-                "zoom-in",
-                "+",
-                "放大 (Ctrl+=)",
-                false,
-                cx,
-                |editor, window, cx| editor.zoom_in(&editor_actions::ZoomIn, window, cx),
-            ))
-    }
-
-    fn format_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        tooltip: &'static str,
-        selected: bool,
-        cx: &mut Context<Self>,
-        command: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
-    ) -> Button {
-        Button::new(id)
-            .ghost()
-            .small()
-            .label(label)
-            .tooltip(tooltip)
-            .selected(selected)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.editor
-                    .update(cx, |editor, cx| command(editor, window, cx));
-                this.focus_editor(window, cx);
-            }))
-    }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.editor.read(cx);

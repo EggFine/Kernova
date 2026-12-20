@@ -12,8 +12,8 @@ use gpui_kit::{
     px,
 };
 use kernova_document::{
-    Alignment, BlockId, Document, EditError, History, ListKind, ListRef, MAX_LIST_LEVEL, Origin,
-    Paragraph, Position, Range, Run, RunProps, StyleId, Transaction, Tx,
+    Alignment, BlockId, Color, Document, EditError, History, ListKind, ListRef, MAX_LIST_LEVEL,
+    Origin, Paragraph, Position, Range, Run, RunProps, StyleId, Transaction, Tx,
 };
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
@@ -76,6 +76,17 @@ pub struct Formatting {
     pub style: StyleId,
     pub list: Option<ListKind>,
     pub alignment: Alignment,
+    /// The font requested for Latin text, `None` for the default.
+    pub font_family: Option<String>,
+    /// The font requested for Chinese, Japanese and Korean text.
+    pub font_family_east_asia: Option<String>,
+    /// Whether the text at the cursor is Chinese, Japanese or Korean, so it
+    /// shows in [`Formatting::font_family_east_asia`].
+    pub east_asian: bool,
+    /// Font size in points.
+    pub font_size: f32,
+    pub color: Option<Color>,
+    pub highlight: Option<Color>,
 }
 
 /// What the editor tells its owner.
@@ -107,6 +118,10 @@ enum Drag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EditKind {
     Typing,
+    /// Character formatting from [`Editor::format_selection`]. Changes to the
+    /// same selection in quick succession, such as while a color slider is
+    /// dragged, are undone together.
+    Formatting,
     Other,
 }
 
@@ -140,6 +155,8 @@ pub struct Editor {
     autoscroll: bool,
     drag: Option<Drag>,
     last_typing: Option<(Position, Instant)>,
+    /// The selection and time of the last [`Editor::format_selection`].
+    last_formatting: Option<(Range, Instant)>,
     modified: bool,
     revision: u64,
     fonts: Option<FontBook>,
@@ -176,6 +193,7 @@ impl Editor {
             autoscroll: true,
             drag: None,
             last_typing: None,
+            last_formatting: None,
             modified: false,
             revision: 0,
             fonts: None,
@@ -292,14 +310,22 @@ impl Editor {
     pub fn formatting(&self) -> Formatting {
         let (start, _) = self.ordered_selection();
         let paragraph = self.doc.paragraph(start.block).cloned().unwrap_or_default();
-        let props = self.pending.clone().unwrap_or_else(|| {
-            let offset = if self.selection.is_collapsed() {
-                start.offset
-            } else {
-                next_grapheme(&paragraph.text(), start.offset)
-            };
-            paragraph.props_at(offset)
-        });
+        let text = paragraph.text();
+        // The character whose formatting shows: the one typed text would
+        // continue at a cursor, the first selected one otherwise.
+        let offset = if self.selection.is_collapsed() {
+            start.offset
+        } else {
+            next_grapheme(&text, start.offset)
+        };
+        let props = self
+            .pending
+            .clone()
+            .unwrap_or_else(|| paragraph.props_at(offset));
+        let shown = text[..offset]
+            .chars()
+            .next_back()
+            .or_else(|| text[offset..].chars().next());
         let run = self.doc.effective_run_props(&paragraph, &props);
         Formatting {
             bold: run.bold == Some(true),
@@ -316,6 +342,12 @@ impl Editor {
                 .effective_paragraph_props(&paragraph)
                 .alignment
                 .unwrap_or_default(),
+            font_family: run.font_family.clone(),
+            font_family_east_asia: run.font_family_east_asia.clone(),
+            east_asian: shown.is_none_or(crate::breaking::is_east_asian),
+            font_size: run.font_size.unwrap_or(layout::DEFAULT_FONT_SIZE_PT),
+            color: run.color,
+            highlight: run.highlight,
         }
     }
 
@@ -347,6 +379,7 @@ impl Editor {
         self.selection = selection;
         self.pending = None;
         self.last_typing = None;
+        self.last_formatting = None;
         self.autoscroll = true;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(EditorEvent::SelectionChanged);
@@ -883,7 +916,11 @@ impl Editor {
                 && self
                     .last_typing
                     .is_some_and(|(end, time)| end == before.head && time.elapsed() < TYPING_GROUP);
-            if continues_typing {
+            let continues_formatting = kind == EditKind::Formatting
+                && self.last_formatting.is_some_and(|(range, time)| {
+                    range == before.range() && time.elapsed() < TYPING_GROUP
+                });
+            if continues_typing || continues_formatting {
                 self.history.record_merged(transaction);
             } else {
                 self.history.record(transaction);
@@ -892,6 +929,8 @@ impl Editor {
         }
         self.selection = after;
         self.last_typing = (kind == EditKind::Typing).then(|| (after.head, Instant::now()));
+        self.last_formatting =
+            (kind == EditKind::Formatting).then(|| (after.range(), Instant::now()));
         self.goal_x = None;
         self.autoscroll = true;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -929,6 +968,7 @@ impl Editor {
         self.history.record(transaction);
         self.changed(window, cx);
         self.last_typing = None;
+        self.last_formatting = None;
         if after != before {
             self.selection = after;
             self.goal_x = None;
@@ -1146,6 +1186,36 @@ impl Editor {
         });
     }
 
+    /// Changes the character formatting of the selected text, or, at a
+    /// cursor, of the text typed next. Changes to the same selection made in
+    /// quick succession are undone together.
+    pub fn format_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut RunProps),
+    ) {
+        self.commit_composition();
+        if self.selection.is_collapsed() {
+            let head = self.selection.head;
+            let mut props = self.pending.clone().unwrap_or_else(|| {
+                self.doc
+                    .paragraph(head.block)
+                    .map(|paragraph| paragraph.props_at(head.offset))
+                    .unwrap_or_default()
+            });
+            f(&mut props);
+            self.pending = Some(props);
+            cx.emit(EditorEvent::SelectionChanged);
+            cx.notify();
+            return;
+        }
+        self.edit(EditKind::Formatting, window, cx, |tx, selection| {
+            tx.format_text(selection.range(), &f)?;
+            Ok(selection)
+        });
+    }
+
     fn set_style(&mut self, style: StyleId, window: &mut Window, cx: &mut Context<Self>) {
         let blocks = self.selected_blocks();
         let all_have = blocks
@@ -1156,9 +1226,19 @@ impl Editor {
         } else {
             style
         };
+        self.restyle(blocks, target, window, cx);
+    }
+
+    fn restyle(
+        &mut self,
+        blocks: Vec<BlockId>,
+        style: StyleId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.edit(EditKind::Other, window, cx, |tx, selection| {
             for id in blocks {
-                tx.set_paragraph_style(id, target.clone())?;
+                tx.set_paragraph_style(id, style.clone())?;
             }
             Ok(selection)
         });
@@ -1534,6 +1614,7 @@ impl Editor {
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition();
         self.last_typing = None;
+        self.last_formatting = None;
         match self.history.undo(&mut self.doc) {
             Ok(Some(inverse)) => self.restore_selection(inverse.selection_after, window, cx),
             Ok(None) => {}
@@ -1543,6 +1624,7 @@ impl Editor {
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition();
         self.last_typing = None;
+        self.last_formatting = None;
         match self.history.redo(&mut self.doc) {
             Ok(Some(transaction)) => {
                 self.restore_selection(transaction.selection_after, window, cx)
@@ -1601,8 +1683,11 @@ impl Editor {
         self.set_style(StyleId::heading(3), window, cx);
     }
     /// Gives the selected paragraphs a style, or Normal if they all have it.
+    /// Gives the selected paragraphs a paragraph style. Unlike the heading
+    /// shortcuts, applying the style they already have keeps it.
     pub fn apply_style(&mut self, style: StyleId, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_style(style, window, cx);
+        let blocks = self.selected_blocks();
+        self.restyle(blocks, style, window, cx);
     }
     pub fn toggle_bullet_list(
         &mut self,
