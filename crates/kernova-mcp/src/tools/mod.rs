@@ -375,7 +375,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "save_document",
             "Save the document",
-            "Headless only: saves the document, to its file or to `path`. The format follows the extension: .kn keeps everything, .docx and .md may drop some formatting. Refuses to replace another existing file unless overwrite is true. In the Kernova window the user saves.",
+            "Headless only: saves the document, to its file or to `path`. The format follows the extension: .kn keeps everything, .docx and .md may drop some formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import. In the Kernova window the user saves.",
             json!({
                 "path": { "type": "string", "description": "Where to save. Omit to save to the file the document came from." },
                 "overwrite": { "type": "boolean", "description": "Replace an existing file other than the document's own. Defaults to false." },
