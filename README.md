@@ -15,6 +15,15 @@ Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 开发的跨平台类 W
 - **编辑**：键盘和鼠标选择、中文输入法、复制粘贴（Kernova 内部粘贴保留格式）、撤销和重做、缩放。
 - **文件格式**：Kernova 文档 `.kn`（完整保留所有内容）、Word 文档 `.docx`、Markdown `.md`。打开时自动识别格式；保存时先写临时文件再替换，中途出错不会损坏原文件。
 
+## 下载
+
+Windows 版由 GitHub Actions 自动构建（`.github/workflows/windows.yml`）：
+
+- 每次推送到 `main`，都可以在 Actions 页面对应运行的 Artifacts 里下载 `Kernova-<版本>-<提交>-windows-x64`，解压后运行 `Kernova.exe`。
+- 推送 `v` 开头的标签（如 `v0.1.0`）会自动发布 Release，并附上 zip 包。
+
+程序目前没有代码签名，首次运行时 Windows 可能弹出 SmartScreen 提示，选择"更多信息 → 仍要运行"即可。
+
 ## 运行
 
 ```sh
