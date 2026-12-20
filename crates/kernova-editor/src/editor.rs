@@ -157,6 +157,9 @@ pub(crate) struct Frame {
     pub content_size: gpui_kit::Size<Pixels>,
     /// The search matches to highlight, and which one is selected.
     pub matches: Option<(Rc<Vec<Range>>, Option<usize>)>,
+    /// The ascent and descent of the text typed next, when the person chose
+    /// its formatting before typing; the caret takes its height.
+    pub caret_metrics: Option<(Pixels, Pixels)>,
 }
 
 /// A paginated document editor.
@@ -674,6 +677,21 @@ impl Editor {
             self.layout_key = Some(key);
         }
         let layout = self.layout.clone().expect("laid out above");
+        let caret_metrics = self
+            .pending
+            .as_ref()
+            .filter(|_| self.selection.is_collapsed())
+            .and_then(|props| {
+                let paragraph = self.doc.paragraph(self.selection.head.block)?;
+                Some(layout::text_metrics(
+                    &self.doc,
+                    &fonts,
+                    window.text_system(),
+                    Scale(self.zoom),
+                    paragraph,
+                    props,
+                ))
+            });
         if self.selection.head != self.clamp(self.selection.head)
             || self.selection.anchor != self.clamp(self.selection.anchor)
         {
@@ -725,6 +743,7 @@ impl Editor {
                 let current = self.current_match(&search.matches);
                 (search.matches.clone(), current)
             }),
+            caret_metrics,
         }
     }
 
