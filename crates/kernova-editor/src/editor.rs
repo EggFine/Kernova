@@ -106,6 +106,11 @@ pub struct TablePlace {
     /// Whether the cursor's row is a heading row.
     pub header: bool,
     pub borders: bool,
+    /// Whether the selection reaches over more than one cell of the table,
+    /// which can then be merged.
+    pub spans_cells: bool,
+    /// Whether the cursor is in a merged cell, which can be split.
+    pub merged: bool,
 }
 
 /// A change to the table the selection is in, for its rows and columns: the
@@ -122,6 +127,10 @@ pub enum TableCommand {
     /// Makes the rows heading rows, or ordinary ones if they all are.
     ToggleHeaderRows,
     ToggleBorders,
+    /// Merges the cells the selection reaches over into one.
+    MergeCells,
+    /// Splits the merged cell at the cursor back into its cells.
+    SplitCell,
 }
 
 /// Where the selection is among the matches of the search a find bar set.
@@ -165,9 +174,36 @@ struct Composition {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drag {
     Text,
-    VerticalScrollbar { grab: Pixels },
-    HorizontalScrollbar { grab: Pixels },
+    VerticalScrollbar {
+        grab: Pixels,
+    },
+    HorizontalScrollbar {
+        grab: Pixels,
+    },
+    /// A table column's right edge, now at `x` from its page's left edge.
+    Column {
+        border: ColumnBorder,
+        x: Pixels,
+    },
 }
+
+/// The right edge of a table column, which can be dragged to make the
+/// column wider or narrower.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ColumnBorder {
+    table: TableId,
+    /// The column, by index, whose right edge it is.
+    column: usize,
+    page: usize,
+    /// The edge's place from its page's left edge, and the top and bottom of
+    /// the table on the page, in pixels.
+    x: Pixels,
+    top: Pixels,
+    bottom: Pixels,
+}
+
+/// The narrowest a column can be dragged, in points: half a centimetre.
+const MIN_COLUMN_PT: f32 = 72.0 / 2.54 * 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EditKind {
@@ -213,6 +249,12 @@ pub(crate) struct Frame {
     pub images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
     /// The header and footer of each page in view.
     pub page_texts: Vec<(usize, Vec<layout::PageTextLine>)>,
+    /// Whether the pointer is on a table column's edge, to show a resize
+    /// cursor.
+    pub column_cursor: bool,
+    /// Where a dragged column edge is: its page, its x from the page's left
+    /// edge, and the table's top and bottom on the page.
+    pub column_guide: Option<(usize, Pixels, Pixels, Pixels)>,
 }
 
 /// A paginated document editor.
@@ -229,6 +271,8 @@ pub struct Editor {
     viewport: Bounds<Pixels>,
     autoscroll: bool,
     drag: Option<Drag>,
+    /// The column edge under the pointer, which a press would drag.
+    column_hover: Option<ColumnBorder>,
     last_typing: Option<(Position, Instant)>,
     /// The selection and time of the last [`Editor::format_selection`].
     last_formatting: Option<(Range, Instant)>,
@@ -271,6 +315,7 @@ impl Editor {
             viewport: Bounds::default(),
             autoscroll: true,
             drag: None,
+            column_hover: None,
             last_typing: None,
             last_formatting: None,
             modified: false,
@@ -440,6 +485,9 @@ impl Editor {
             table: paragraph.cell.and_then(|cell| {
                 let table = self.doc.table(cell.table)?;
                 let (row, column) = table.cell_index(cell)?;
+                let (_, end) = self.ordered_selection();
+                let end_cell = self.doc.paragraph(end.block).and_then(|p| p.cell);
+                let (rows, columns) = table.area_at(row, column);
                 Some(TablePlace {
                     table: cell.table,
                     row,
@@ -448,6 +496,8 @@ impl Editor {
                     columns: table.columns.len(),
                     header: table.rows[row].header,
                     borders: table.borders,
+                    spans_cells: end_cell.is_some_and(|end| end.table == cell.table && end != cell),
+                    merged: rows.len() * columns.len() > 1,
                 })
             }),
         }
@@ -842,7 +892,99 @@ impl Editor {
             caret_metrics,
             images: self.gpui_images(),
             page_texts,
+            column_cursor: self.column_hover.is_some()
+                || matches!(self.drag, Some(Drag::Column { .. })),
+            column_guide: match self.drag {
+                Some(Drag::Column { border, x }) => {
+                    Some((border.page, x, border.top, border.bottom))
+                }
+                _ => None,
+            },
         }
+    }
+
+    /// The table column edge at a point in window coordinates: the right
+    /// edge of a cell within three pixels of it.
+    fn column_border_at(&self, at: Point<Pixels>) -> Option<ColumnBorder> {
+        let layout = self.layout.as_ref()?;
+        let geometry = layout.geometry;
+        let content = at - self.viewport.origin + self.scroll;
+        let stride = geometry.height + PAGE_GAP;
+        let page = ((content.y - PAGE_GAP) / stride).floor();
+        if page < 0.0 {
+            return None;
+        }
+        let page = page as usize;
+        let x = content.x - self.page_left(layout) - geometry.margin_left;
+        let y = content.y - self.page_top(layout, page) - geometry.margin_top;
+        let cell = layout.cells.iter().find(|cell| {
+            cell.page == page
+                && y >= cell.bounds.top()
+                && y <= cell.bounds.bottom()
+                && (x - cell.bounds.right()).abs() <= px(3.)
+        })?;
+        let (top, bottom) = layout
+            .cells
+            .iter()
+            .filter(|other| other.table == cell.table && other.page == page)
+            .fold(
+                (cell.bounds.top(), cell.bounds.bottom()),
+                |(top, bottom), other| {
+                    (
+                        top.min(other.bounds.top()),
+                        bottom.max(other.bounds.bottom()),
+                    )
+                },
+            );
+        Some(ColumnBorder {
+            table: cell.table,
+            column: cell.column + cell.column_span - 1,
+            page,
+            x: geometry.margin_left + cell.bounds.right(),
+            top: geometry.margin_top + top,
+            bottom: geometry.margin_top + bottom,
+        })
+    }
+
+    /// Moves a column edge by `delta` pixels: the column and the one after
+    /// it share the change, or the last column takes it alone.
+    fn resize_column(
+        &mut self,
+        border: ColumnBorder,
+        delta: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(table) = self.doc.table(border.table) else {
+            return;
+        };
+        // Tables wider than the text between the margins are drawn smaller.
+        let content = self.doc.page().content_width();
+        let fit = (content / table.width()).min(1.0);
+        let points = f32::from(delta) / (layout::PX_PER_PT * self.zoom * fit);
+        let mut widths: Vec<f32> = table.columns.iter().map(|column| column.width).collect();
+        let column = border.column;
+        if column >= widths.len() || points.abs() < 0.1 {
+            return;
+        }
+        if column + 1 < widths.len() {
+            let points = points
+                .max(MIN_COLUMN_PT - widths[column])
+                .min(widths[column + 1] - MIN_COLUMN_PT);
+            widths[column] += points;
+            widths[column + 1] -= points;
+        } else {
+            widths[column] = (widths[column] + points).max(MIN_COLUMN_PT);
+        }
+        let id = border.table;
+        self.edit(EditKind::Other, window, cx, move |tx, selection| {
+            tx.update_table(id, |grid| {
+                for (column, width) in grid.columns.iter_mut().zip(&widths) {
+                    column.width = *width;
+                }
+            })?;
+            Ok(selection)
+        });
     }
 
     /// Whether a point in window coordinates is in the top or bottom margin
@@ -927,7 +1069,7 @@ impl Editor {
             let grab_inside = match drag {
                 Drag::VerticalScrollbar { grab } => grab >= px(0.) && grab <= vertical,
                 Drag::HorizontalScrollbar { grab } => grab >= px(0.) && grab <= horizontal,
-                Drag::Text => true,
+                Drag::Text | Drag::Column { .. } => true,
             };
             let drag = if grab_inside {
                 drag
@@ -940,11 +1082,19 @@ impl Editor {
                     Drag::HorizontalScrollbar { .. } => Drag::HorizontalScrollbar {
                         grab: horizontal / 2.,
                     },
-                    Drag::Text => Drag::Text,
+                    other => other,
                 }
             };
             self.drag = Some(drag);
             self.drag_scrollbar(drag, event.position, cx);
+            return;
+        }
+        if let Some(border) = self.column_border_at(event.position) {
+            self.drag = Some(Drag::Column {
+                border,
+                x: border.x,
+            });
+            cx.notify();
             return;
         }
         if event.click_count == 2 && self.in_page_margin(event.position) {
@@ -992,6 +1142,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let Some(drag) = self.drag else {
+            let hover = self.column_border_at(event.position);
+            if hover != self.column_hover {
+                self.column_hover = hover;
+                cx.notify();
+            }
             return;
         };
         if event.pressed_button != Some(MouseButton::Left) {
@@ -999,6 +1154,15 @@ impl Editor {
             return;
         }
         match drag {
+            Drag::Column { border, .. } => {
+                let Some(layout) = self.layout.as_ref() else {
+                    return;
+                };
+                let content = event.position - self.viewport.origin + self.scroll;
+                let x = (content.x - self.page_left(layout)).clamp(px(0.), layout.geometry.width);
+                self.drag = Some(Drag::Column { border, x });
+                cx.notify();
+            }
             Drag::Text => {
                 if let Some((pos, upstream)) = self.window_hit(event.position)
                     && pos != self.selection.head
@@ -1010,8 +1174,16 @@ impl Editor {
         }
     }
 
-    pub(crate) fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.drag = None;
+    pub(crate) fn mouse_up(
+        &mut self,
+        _: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Drag::Column { border, x }) = self.drag.take() {
+            self.resize_column(border, x - border.x, window, cx);
+            cx.notify();
+        }
     }
 
     pub(crate) fn scroll_wheel(
@@ -1072,7 +1244,7 @@ impl Editor {
                 let ratio = f32::from(left) / f32::from((track - length).max(px(1.)));
                 self.scroll.x = (content.width - track).max(px(0.)) * ratio;
             }
-            Drag::Text => {}
+            Drag::Text | Drag::Column { .. } => {}
         }
         self.clamp_scroll(&layout);
         cx.notify();
@@ -1987,12 +2159,11 @@ impl Editor {
         let Some(table) = self.doc.table(cell.table).cloned() else {
             return false;
         };
-        let Some((row, column)) = table.cell_index(cell) else {
+        let cells: Vec<CellRef> = table.cells(cell.table).collect();
+        let Some(index) = cells.iter().position(|other| *other == cell) else {
             return false;
         };
-        let columns = table.columns.len();
-        let index = row * columns + column;
-        if forward && index + 1 == table.rows.len() * columns {
+        if forward && index + 1 == cells.len() {
             self.edit(EditKind::Other, window, cx, |tx, _| {
                 let rows = tx.insert_rows(cell.table, table.rows.len(), 1)?;
                 let first = CellRef {
@@ -2012,7 +2183,7 @@ impl Editor {
         }) else {
             return true;
         };
-        let Some(target) = table.cell_at(cell.table, target / columns, target % columns) else {
+        let Some(&target) = cells.get(target) else {
             return true;
         };
         let blocks = self.doc.cell_blocks(target);
@@ -2191,8 +2362,12 @@ impl Editor {
         else {
             return;
         };
-        let rows = row0.min(row1)..row0.max(row1) + 1;
-        let columns = column0.min(column1)..column0.max(column1) + 1;
+        // The rows and columns the selected cells take, merged ones whole.
+        let (first_rows, first_columns) = table.area_at(row0, column0);
+        let (last_rows, last_columns) = table.area_at(row1, column1);
+        let rows = first_rows.start.min(last_rows.start)..first_rows.end.max(last_rows.end);
+        let columns =
+            first_columns.start.min(last_columns.start)..first_columns.end.max(last_columns.end);
         let row_ids: Vec<u32> = table.rows[rows.clone()].iter().map(|r| r.id).collect();
         let column_ids: Vec<u32> = table.columns[columns.clone()]
             .iter()
@@ -2204,7 +2379,7 @@ impl Editor {
             let cell = grid.and_then(|grid| {
                 let row = row.min(grid.rows.len().checked_sub(1)?);
                 let column = column.min(grid.columns.len().checked_sub(1)?);
-                grid.cell_at(id, row, column)
+                grid.anchor(grid.cell_at(id, row, column)?)
             });
             match cell.and_then(|cell| tx.doc().cell_blocks(cell).first().copied()) {
                 Some(block) => Position::new(block, 0),
@@ -2256,6 +2431,14 @@ impl Editor {
                 TableCommand::ToggleBorders => {
                     tx.update_table(id, |grid| grid.borders = !grid.borders)?;
                     selection
+                }
+                TableCommand::MergeCells => {
+                    tx.merge_cells(id, rows.clone(), columns.clone())?;
+                    Selection::collapsed(start_of(tx, rows.start, columns.start))
+                }
+                TableCommand::SplitCell => {
+                    tx.split_cell(id, row0, column0)?;
+                    Selection::collapsed(start_of(tx, row0, column0))
                 }
             })
         });

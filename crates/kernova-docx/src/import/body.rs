@@ -234,18 +234,59 @@ impl<'a> BodyReader<'a> {
                 })
                 .collect(),
             borders,
+            merges: Vec::new(),
         };
+        // Cells merged across with w:gridSpan, and down with w:vMerge: a cell
+        // that continues the merge above it adds a row to it.
+        let mut areas: Vec<kernova_document::Area> = Vec::new();
+        let mut open: HashMap<usize, usize> = HashMap::new();
+        let mut continuing = std::collections::HashSet::new();
+        for (row_index, row) in rows.iter().enumerate() {
+            let mut still_open = HashMap::new();
+            for &GridCell { cell, start, span } in &row.cells {
+                if start >= columns {
+                    continue;
+                }
+                let end = (start + span).min(columns);
+                let merge = cell.child("w:tcPr").and_then(|pr| pr.child("w:vMerge"));
+                let restart = merge
+                    .and_then(|merge| merge.attr("w:val"))
+                    .is_some_and(|value| value.trim() == "restart");
+                if merge.is_some() && !restart {
+                    let above = open.get(&start).copied().filter(|&ix| {
+                        let (rows, spanned): &kernova_document::Area = &areas[ix];
+                        *spanned == (start..end) && rows.end == row_index
+                    });
+                    if let Some(ix) = above {
+                        areas[ix].0.end = row_index + 1;
+                        still_open.insert(start, ix);
+                        continuing.insert((row_index, start));
+                        continue;
+                    }
+                }
+                if restart || end - start > 1 {
+                    areas.push((row_index..row_index + 1, start..end));
+                    if restart {
+                        still_open.insert(start, areas.len() - 1);
+                    }
+                }
+            }
+            open = still_open;
+        }
+        let mut table = table;
+        table.set_areas(areas);
+        if !table.is_valid() {
+            table.merges.clear();
+            self.warnings.add(Warning::MergedCells);
+        }
         let id = self.builder.add_table(table);
         self.table_style = style;
-        let mut merged = false;
         for (row_index, row) in rows.iter().enumerate() {
-            for &GridCell { cell, start, span } in &row.cells {
-                let continues = cell
-                    .child("w:tcPr")
-                    .and_then(|pr| pr.child("w:vMerge"))
-                    .is_some();
-                merged |= span > 1 || continues;
-                if start >= columns {
+            for &GridCell { cell, start, .. } in &row.cells {
+                // A cell under a merged cell shows nothing unless it has
+                // text, which goes into the merged cell.
+                if start >= columns || (continuing.contains(&(row_index, start)) && !has_text(cell))
+                {
                     continue;
                 }
                 self.cell = Some(CellRef {
@@ -258,9 +299,6 @@ impl<'a> BodyReader<'a> {
         }
         self.cell = None;
         self.table_style = None;
-        if merged {
-            self.warnings.add(Warning::MergedCells);
-        }
     }
 
     fn paragraph(&mut self, p: &Element) {
@@ -659,6 +697,17 @@ fn row_cells(row: &Element) -> impl Iterator<Item = &Element> {
     }
     walk(row, &mut cells);
     cells.into_iter()
+}
+
+/// Whether an element holds any text that shows.
+fn has_text(element: &Element) -> bool {
+    element.elements().any(|child| {
+        if child.is("w:t") {
+            !child.text().trim().is_empty()
+        } else {
+            has_text(child)
+        }
+    })
 }
 
 /// A count such as `w:gridBefore` of a row's properties.

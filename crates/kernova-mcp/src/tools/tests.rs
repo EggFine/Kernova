@@ -679,3 +679,35 @@ fn headers_and_footers_are_set_and_reported() {
     assert!(doc.header_footer().is_empty());
     assert!(refusal(&doc, "set_header_footer", json!({})).contains("Nothing to change"));
 }
+
+#[test]
+fn cells_are_merged_and_split_by_agents() {
+    let mut doc = doc("| a | b | c |\n| - | - | - |\n| d | e | f |\n\n后文");
+    let (answer, _) = edit(
+        &mut doc,
+        "edit_table",
+        json!({ "table": "t1", "action": "merge_cells", "rows": [0, 1], "columns": [0, 1] }),
+    );
+    assert_eq!(answer["merged_cell"].as_array().unwrap().len(), 4);
+    let grid = read(&doc, "read_table", json!({ "table": "t1" }));
+    assert_eq!(grid["cells"][0]["cells"][0]["text"], "a\nb\nd\ne");
+    assert_eq!(grid["cells"][0]["cells"][0]["row_span"], 2);
+    assert_eq!(
+        grid["cells"][1]["cells"][1]["merged_into"],
+        json!({ "row": 0, "column": 0 })
+    );
+    assert!(
+        refusal(
+            &doc,
+            "edit_table",
+            json!({ "table": "t1", "action": "split_cell", "row": 0, "column": 2 })
+        )
+        .contains("not a merged cell")
+    );
+    edit(
+        &mut doc,
+        "edit_table",
+        json!({ "table": "t1", "action": "split_cell", "row": 1, "column": 1 }),
+    );
+    assert!(doc.tables().values().next().unwrap().merges.is_empty());
+}

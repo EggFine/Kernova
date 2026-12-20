@@ -46,7 +46,9 @@ pub use style::{
     Alignment, Color, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style,
     StyleKind, Styles, VerticalAlign,
 };
-pub use table::{CellRef, MAX_TABLE_SIZE, TableColumn, TableDef, TableId, TableRow};
+pub use table::{
+    Area, CellMerge, CellRef, MAX_TABLE_SIZE, TableColumn, TableDef, TableId, TableRow,
+};
 pub use transaction::{Origin, Step, Transaction, Tx};
 
 /// The line-break character in run text.

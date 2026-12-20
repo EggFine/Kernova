@@ -2,10 +2,10 @@ use crate::{
     Block, BlockContent, BlockId, CellRef, Document, EditError, HeaderFooter, IMAGE_CHAR,
     ImageData, ImageId, InlineImage, LineSpacing, ListDef, ListId, ListRef, MAX_TABLE_SIZE,
     Metadata, PageSetup, Paragraph, ParagraphProps, Position, Range, RunProps, Style, StyleId,
-    TableColumn, TableDef, TableId, TableRow,
+    TableDef, TableId,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// Who made a change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -829,18 +829,14 @@ impl Tx<'_> {
     /// Inserts `count` empty rows into a table before the row at `index`, or
     /// after the last row when `index` is the number of rows, and returns
     /// their ids. Their cells take the paragraph formatting of the row
-    /// above, or of the first row.
+    /// above, or of the first row. A merged cell they go through grows.
     pub fn insert_rows(
         &mut self,
         id: TableId,
         index: usize,
         count: usize,
     ) -> Result<Vec<u32>, EditError> {
-        let old = self
-            .doc
-            .table(id)
-            .cloned()
-            .ok_or(EditError::UnknownTable(id))?;
+        let old = self.grid(id)?;
         if index > old.rows.len() || old.rows.len() + count > MAX_TABLE_SIZE {
             return Err(EditError::BrokenTable(id));
         }
@@ -850,54 +846,29 @@ impl Tx<'_> {
         let template = old.rows[index.saturating_sub(1).min(old.rows.len() - 1)].id;
         let first_id = old.next_row_id();
         let ids: Vec<u32> = (first_id..first_id + count as u32).collect();
-        let at = match old.rows.get(index) {
-            Some(row) => self.first_block_of(CellRef {
-                table: id,
-                row: row.id,
-                column: old.columns[0].id,
-            })?,
-            None => self.table_range(id)?.end,
-        };
-        let mut blocks = Vec::new();
-        for &row in &ids {
-            for column in &old.columns {
-                let like = self.first_paragraph_of(CellRef {
-                    table: id,
-                    row: template,
-                    column: column.id,
-                });
-                let cell = CellRef {
-                    table: id,
-                    row,
-                    column: column.id,
-                };
-                blocks.push(self.new_block(cell_paragraph(cell, like.as_ref())));
-            }
-        }
-        let mut table = old;
-        let rows = ids.iter().map(|&id| TableRow { id, header: false });
-        table.rows.splice(index..index, rows);
-        self.update_table(id, |grid| *grid = table)?;
-        self.replace(at, 0, blocks)?;
+        let grid = old.with_rows_inserted(index, &ids);
+        self.rebuild_table(id, grid, |doc, cell| {
+            let like = CellRef {
+                row: template,
+                ..cell
+            };
+            cell_paragraph(cell, like_paragraph(doc, &old, like).as_ref())
+        })?;
         Ok(ids)
     }
 
     /// Removes rows of a table with their text. Removing every row removes
     /// the table.
     pub fn remove_rows(&mut self, id: TableId, rows: &[u32]) -> Result<(), EditError> {
-        let old = self
-            .doc
-            .table(id)
-            .cloned()
-            .ok_or(EditError::UnknownTable(id))?;
+        let old = self.grid(id)?;
         if rows.iter().any(|row| old.row_index(*row).is_none()) {
             return Err(EditError::BrokenTable(id));
         }
         if old.rows.iter().all(|row| rows.contains(&row.id)) {
             return self.remove_table(id).map(|_| ());
         }
-        self.remove_cells(id, |cell| rows.contains(&cell.row))?;
-        self.update_table(id, |table| table.rows.retain(|row| !rows.contains(&row.id)))
+        let grid = old.with_rows_removed(rows);
+        self.rebuild_table(id, grid, |_, cell| cell_paragraph(cell, None))
     }
 
     /// Inserts `count` empty columns into a table before the column at
@@ -909,11 +880,7 @@ impl Tx<'_> {
         index: usize,
         count: usize,
     ) -> Result<Vec<u32>, EditError> {
-        let old = self
-            .doc
-            .table(id)
-            .cloned()
-            .ok_or(EditError::UnknownTable(id))?;
+        let old = self.grid(id)?;
         if index > old.columns.len() || old.columns.len() + count > MAX_TABLE_SIZE {
             return Err(EditError::BrokenTable(id));
         }
@@ -923,63 +890,27 @@ impl Tx<'_> {
         let template = old.columns[index.saturating_sub(1).min(old.columns.len() - 1)].id;
         let first_id = old.next_column_id();
         let ids: Vec<u32> = (first_id..first_id + count as u32).collect();
-        let mut table = old.clone();
         let width = old.width();
         let added = width / old.columns.len() as f32;
-        let columns = ids.iter().map(|&id| TableColumn { id, width: added });
-        table.columns.splice(index..index, columns);
-        let shrink = width / table.width();
-        for column in &mut table.columns {
+        let mut grid = old.with_columns_inserted(index, &ids, added);
+        let shrink = width / grid.width();
+        for column in &mut grid.columns {
             column.width *= shrink;
         }
-        // Row by row, from the last, so the indices of the rows still to do
-        // stay as they are.
-        for row in old.rows.iter().rev() {
-            let at = match old.columns.get(index) {
-                Some(column) => self.first_block_of(CellRef {
-                    table: id,
-                    row: row.id,
-                    column: column.id,
-                })?,
-                None => {
-                    let last = CellRef {
-                        table: id,
-                        row: row.id,
-                        column: old.columns[old.columns.len() - 1].id,
-                    };
-                    self.last_block_of(last)? + 1
-                }
-            };
-            let like = self.first_paragraph_of(CellRef {
-                table: id,
-                row: row.id,
+        self.rebuild_table(id, grid, |doc, cell| {
+            let like = CellRef {
                 column: template,
-            });
-            let blocks: Vec<Block> = ids
-                .iter()
-                .map(|&column| {
-                    let cell = CellRef {
-                        table: id,
-                        row: row.id,
-                        column,
-                    };
-                    self.new_block(cell_paragraph(cell, like.as_ref()))
-                })
-                .collect();
-            self.replace(at, 0, blocks)?;
-        }
-        self.update_table(id, |grid| *grid = table)?;
+                ..cell
+            };
+            cell_paragraph(cell, like_paragraph(doc, &old, like).as_ref())
+        })?;
         Ok(ids)
     }
 
     /// Removes columns of a table with their text. The other columns keep
     /// their widths. Removing every column removes the table.
     pub fn remove_columns(&mut self, id: TableId, columns: &[u32]) -> Result<(), EditError> {
-        let old = self
-            .doc
-            .table(id)
-            .cloned()
-            .ok_or(EditError::UnknownTable(id))?;
+        let old = self.grid(id)?;
         if columns
             .iter()
             .any(|column| old.column_index(*column).is_none())
@@ -993,10 +924,125 @@ impl Tx<'_> {
         {
             return self.remove_table(id).map(|_| ());
         }
-        self.remove_cells(id, |cell| columns.contains(&cell.column))?;
-        self.update_table(id, |table| {
-            table.columns.retain(|column| !columns.contains(&column.id))
+        let grid = old.with_columns_removed(columns);
+        self.rebuild_table(id, grid, |_, cell| cell_paragraph(cell, None))
+    }
+
+    /// Merges the cells of an area of a table, given as ranges of row and
+    /// column indices, into one, and returns it. The area grows to take in
+    /// whole the merged cells it touches. The text of the cells goes into
+    /// the merged cell, one after the other.
+    pub fn merge_cells(
+        &mut self,
+        id: TableId,
+        rows: std::ops::Range<usize>,
+        columns: std::ops::Range<usize>,
+    ) -> Result<CellRef, EditError> {
+        let old = self.grid(id)?;
+        let fits = rows.start < rows.end
+            && columns.start < columns.end
+            && rows.end <= old.rows.len()
+            && columns.end <= old.columns.len();
+        if !fits || rows.len() * columns.len() < 2 {
+            return Err(EditError::BrokenTable(id));
+        }
+        let grid = old.with_merged(rows.clone(), columns.clone());
+        let (rows, columns) = old.whole_area(rows, columns);
+        let anchor = grid
+            .cell_at(id, rows.start, columns.start)
+            .ok_or(EditError::BrokenTable(id))?;
+        self.rebuild_table(id, grid, |_, cell| cell_paragraph(cell, None))?;
+        Ok(anchor)
+    }
+
+    /// Splits the merged cell at a row and column index back into its cells,
+    /// which start empty, with the merged cell's paragraph formatting.
+    pub fn split_cell(&mut self, id: TableId, row: usize, column: usize) -> Result<(), EditError> {
+        let old = self.grid(id)?;
+        let (rows, columns) = old.area_at(row, column);
+        if rows.len() * columns.len() < 2 {
+            return Ok(());
+        }
+        let anchor = old
+            .cell_at(id, rows.start, columns.start)
+            .ok_or(EditError::BrokenTable(id))?;
+        let grid = old.with_split(row, column);
+        self.rebuild_table(id, grid, |doc, cell| {
+            cell_paragraph(cell, like_paragraph(doc, &old, anchor).as_ref())
         })
+    }
+
+    /// A table's grid.
+    fn grid(&self, id: TableId) -> Result<TableDef, EditError> {
+        self.doc
+            .table(id)
+            .cloned()
+            .ok_or(EditError::UnknownTable(id))
+    }
+
+    /// Gives a table a new grid and lays its paragraphs out on it: each cell
+    /// keeps its paragraphs, a cell the grid covers gives its text to the
+    /// merged cell over it, the paragraphs of rows and columns no longer
+    /// there go, and a cell left without paragraphs gets the one `fill`
+    /// makes. One step replaces the table's paragraphs, keeping their ids.
+    fn rebuild_table(
+        &mut self,
+        id: TableId,
+        grid: TableDef,
+        fill: impl Fn(&Document, CellRef) -> Paragraph,
+    ) -> Result<(), EditError> {
+        if !grid.is_valid() {
+            return Err(EditError::BrokenTable(id));
+        }
+        let range = self.table_range(id)?;
+        let mut order: Vec<CellRef> = Vec::new();
+        let mut by_cell: HashMap<CellRef, Vec<Block>> = HashMap::new();
+        for block in &self.doc.blocks()[range.clone()] {
+            let Some(cell) = cell_of(block) else { continue };
+            by_cell
+                .entry(cell)
+                .or_insert_with(|| {
+                    order.push(cell);
+                    Vec::new()
+                })
+                .push(block.clone());
+        }
+        // Text of covered cells goes to their merged cell, in reading order.
+        let mut moved: HashMap<CellRef, Vec<Block>> = HashMap::new();
+        for cell in &order {
+            let Some(anchor) = grid.anchor(*cell).filter(|anchor| anchor != cell) else {
+                continue;
+            };
+            let blocks = by_cell.remove(cell).unwrap_or_default();
+            let kept = blocks
+                .into_iter()
+                .filter(|block| block.as_paragraph().is_some_and(|p| !p.is_empty()));
+            moved
+                .entry(anchor)
+                .or_default()
+                .extend(kept.map(|mut block| {
+                    if let Some(paragraph) = block.as_paragraph_mut() {
+                        paragraph.cell = Some(anchor);
+                    }
+                    block
+                }));
+        }
+        let mut inserted = Vec::with_capacity(range.len());
+        for cell in grid.cells(id).collect::<Vec<_>>() {
+            let mut blocks = by_cell.remove(&cell).unwrap_or_default();
+            let extra = moved.remove(&cell).unwrap_or_default();
+            if !extra.is_empty() {
+                blocks.retain(|block| block.as_paragraph().is_some_and(|p| !p.is_empty()));
+                blocks.extend(extra);
+            }
+            if blocks.is_empty() {
+                let paragraph = fill(&*self.doc, cell);
+                blocks.push(self.new_block(paragraph));
+            }
+            inserted.extend(blocks);
+        }
+        self.replace(range.start, range.len(), inserted)?;
+        self.update_table(id, |old| *old = grid)
     }
 
     /// Removes a table with its text, and returns the position where it
@@ -1131,48 +1177,9 @@ impl Tx<'_> {
         self.replace(len, 0, vec![block])
     }
 
-    /// Removes the paragraphs of a table's cells that `remove` picks.
-    fn remove_cells(
-        &mut self,
-        id: TableId,
-        remove: impl Fn(CellRef) -> bool,
-    ) -> Result<(), EditError> {
-        let range = self.table_range(id)?;
-        let blocks = &self.doc.blocks()[range.clone()];
-        let kept: Vec<Block> = blocks
-            .iter()
-            .filter(|block| cell_of(block).is_none_or(|cell| !remove(cell)))
-            .cloned()
-            .collect();
-        self.replace(range.start, range.len(), kept)
-    }
-
     /// The blocks of a table's paragraphs.
     fn table_range(&self, id: TableId) -> Result<std::ops::Range<usize>, EditError> {
         self.doc.table_blocks(id).ok_or(EditError::BrokenTable(id))
-    }
-
-    fn first_block_of(&self, cell: CellRef) -> Result<usize, EditError> {
-        let id = *self
-            .doc
-            .cell_blocks(cell)
-            .first()
-            .ok_or(EditError::BrokenTable(cell.table))?;
-        Ok(self.doc.index_of(id).expect("listed"))
-    }
-
-    fn last_block_of(&self, cell: CellRef) -> Result<usize, EditError> {
-        let id = *self
-            .doc
-            .cell_blocks(cell)
-            .last()
-            .ok_or(EditError::BrokenTable(cell.table))?;
-        Ok(self.doc.index_of(id).expect("listed"))
-    }
-
-    fn first_paragraph_of(&self, cell: CellRef) -> Option<Paragraph> {
-        let id = *self.doc.cell_blocks(cell).first()?;
-        self.doc.paragraph(id).cloned()
     }
 
     fn push(&mut self, step: Step) -> Result<(), EditError> {
@@ -1222,6 +1229,14 @@ impl Tx<'_> {
     fn new_block(&mut self, paragraph: Paragraph) -> Block {
         paragraph_block(self.doc.alloc_block_id(), paragraph)
     }
+}
+
+/// The first paragraph of the cell over `cell` in `grid`, the table's grid
+/// as `doc` has it, to format new cells like it.
+fn like_paragraph(doc: &Document, grid: &TableDef, cell: CellRef) -> Option<Paragraph> {
+    let anchor = grid.anchor(cell)?;
+    let block = *doc.cell_blocks(anchor).first()?;
+    doc.paragraph(block).cloned()
 }
 
 fn cell_of(block: &Block) -> Option<CellRef> {
@@ -1834,6 +1849,84 @@ mod tests {
             cells(&doc),
             [("before".into(), None), ("after".into(), None)]
         );
+    }
+
+    #[test]
+    fn cells_are_merged_with_their_text_and_split_again() {
+        let mut doc = doc_with(&["before", "after"]);
+        let at = Position::new(ids(&doc)[0], 6);
+        let ((table, _), _) = doc
+            .edit(Origin::User, |tx| {
+                tx.insert_table(at, TableDef::new(2, 3, 300.0))
+            })
+            .unwrap();
+        let blocks = ids(&doc);
+        doc.edit(Origin::User, |tx| {
+            for (block, text) in blocks[1..7].iter().zip(["a", "b", "", "d", "e", "f"]) {
+                tx.insert_text(Position::new(*block, 0), text)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let filled = doc.clone();
+
+        // Merging the top left two by two: their text joins the first cell.
+        let (anchor, tx) = doc
+            .edit(Origin::User, |tx| tx.merge_cells(table, 0..2, 0..2))
+            .unwrap();
+        assert_eq!((anchor.row, anchor.column), (0, 0));
+        assert_eq!(
+            cells(&doc),
+            [
+                ("before".into(), None),
+                ("a".into(), Some((0, 0))),
+                ("b".into(), Some((0, 0))),
+                ("d".into(), Some((0, 0))),
+                ("e".into(), Some((0, 0))),
+                (String::new(), Some((0, 2))),
+                ("f".into(), Some((1, 2))),
+                ("after".into(), None),
+            ]
+        );
+        // The merged paragraphs keep their ids.
+        assert_eq!(
+            ids(&doc)[1..5],
+            [blocks[1], blocks[2], blocks[4], blocks[5]]
+        );
+        doc.apply(&tx.inverted()).unwrap();
+        assert_eq!(doc, filled);
+        doc.apply(&tx).unwrap();
+
+        // A row inserted through the merged cell makes it taller; deleting
+        // a column narrows it.
+        doc.edit(Origin::User, |tx| tx.insert_rows(table, 1, 1))
+            .unwrap();
+        assert_eq!(doc.table(table).unwrap().areas(), [(0..3, 0..2)]);
+        doc.edit(Origin::User, |tx| tx.remove_columns(table, &[1]))
+            .unwrap();
+        assert_eq!(doc.table(table).unwrap().areas(), [(0..3, 0..1)]);
+
+        // Splitting gives the covered cells empty paragraphs.
+        doc.edit(Origin::User, |tx| tx.split_cell(table, 1, 0))
+            .unwrap();
+        let grid: Vec<Option<(u32, u32)>> = cells(&doc).into_iter().map(|(_, c)| c).collect();
+        assert_eq!(
+            grid,
+            [
+                None,
+                Some((0, 0)),
+                Some((0, 0)),
+                Some((0, 0)),
+                Some((0, 0)),
+                Some((0, 2)),
+                Some((2, 0)),
+                Some((2, 2)),
+                Some((1, 0)),
+                Some((1, 2)),
+                None
+            ]
+        );
+        assert!(doc.table(table).unwrap().merges.is_empty());
     }
 
     #[test]

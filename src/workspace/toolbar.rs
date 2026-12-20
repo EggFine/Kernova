@@ -736,7 +736,7 @@ impl Workspace {
             .icon(IconName::TableProperties)
             .accessibility_label("表格")
             .tooltip(if place.is_some() {
-                "插入或删除行和列…"
+                "插入、删除行和列，合并单元格…"
             } else {
                 "把光标放在表格里，再插入或删除行和列"
             })
@@ -753,10 +753,15 @@ impl Workspace {
                 };
                 let header = place.is_some_and(|place| place.header);
                 let borders = place.is_none_or(|place| place.borders);
+                let spans = place.is_some_and(|place| place.spans_cells);
+                let merged = place.is_some_and(|place| place.merged);
                 menu.item(item("在上方插入行", TableCommand::InsertRowAbove))
                     .item(item("在下方插入行", TableCommand::InsertRowBelow))
                     .item(item("在左侧插入列", TableCommand::InsertColumnLeft))
                     .item(item("在右侧插入列", TableCommand::InsertColumnRight))
+                    .separator()
+                    .item(item("合并单元格", TableCommand::MergeCells).disabled(!spans))
+                    .item(item("拆分单元格", TableCommand::SplitCell).disabled(!merged))
                     .separator()
                     .item(item("删除行", TableCommand::DeleteRows))
                     .item(item("删除列", TableCommand::DeleteColumns))

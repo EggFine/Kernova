@@ -230,7 +230,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "read_table",
             "Read a table",
-            "Reads a table as a grid: for each row whether it is a heading row, and for each cell its text and the ids of its paragraphs, which the paragraph tools change. Also gives the table's size, borders and column widths in centimetres.",
+            "Reads a table as a grid: for each row whether it is a heading row, and for each cell its text and the ids of its paragraphs, which the paragraph tools change. A merged cell gives its row_span and column_span, and the cells it covers name it as merged_into. Also gives the table's size, borders and column widths in centimetres.",
             json!({
                 "table": id("Id of the table, such as \"t1\", from get_document or a paragraph's `cell`."),
                 "from_row": { "type": "integer", "minimum": 0, "description": "The first row to read, from 0. Defaults to 0." },
@@ -393,7 +393,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "edit_table",
             "Change a table",
-            "Changes a table's rows and columns, heading rows, borders or column widths, or deletes it. New rows and columns are empty, and the answer gives the paragraph id of each new cell, row by row, to fill with replace_paragraph. To make a new table, insert Markdown with insert_paragraphs.",
+            "Changes a table's rows and columns, merges cells or splits a merged cell, sets heading rows, borders or column widths, or deletes it. Merging puts the cells' text in the merged cell. New rows and columns are empty, and the answer gives the paragraph id of each new cell, row by row, to fill with replace_paragraph. To make a new table, insert Markdown with insert_paragraphs.",
             json!({
                 "table": id("Id of the table, such as \"t1\"."),
                 "action": {
@@ -403,6 +403,8 @@ pub fn definitions() -> Vec<Value> {
                         "insert_columns",
                         "delete_rows",
                         "delete_columns",
+                        "merge_cells",
+                        "split_cell",
                         "set_header_rows",
                         "set_borders",
                         "set_column_widths",
@@ -421,6 +423,18 @@ pub fn definitions() -> Vec<Value> {
                     "minItems": 1,
                     "description": "delete_rows and delete_columns: the indices of the rows or columns to delete, from 0. Deleting all of them deletes the table.",
                 },
+                "rows": {
+                    "type": "array",
+                    "items": { "type": "integer", "minimum": 0 },
+                    "description": "merge_cells: the first and last row of the cells to merge, from 0, such as [0, 1].",
+                },
+                "columns": {
+                    "type": "array",
+                    "items": { "type": "integer", "minimum": 0 },
+                    "description": "merge_cells: the first and last column of the cells to merge, from 0.",
+                },
+                "row": { "type": "integer", "minimum": 0, "description": "split_cell: the row of a cell of the merged cell to split, from 0." },
+                "column": { "type": "integer", "minimum": 0, "description": "split_cell: its column, from 0." },
                 "header_rows": { "type": "integer", "minimum": 0, "description": "set_header_rows: how many rows at the top are heading rows, which repeat on each page in Word." },
                 "borders": { "type": "boolean", "description": "set_borders: whether lines are drawn around the cells." },
                 "widths_cm": {
