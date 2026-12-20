@@ -35,6 +35,12 @@ cargo run -- mcp          # 运行 MCP 服务器（智能体会自己启动它�
 
 也可以把文件拖进窗口打开。
 
+检查界面时，可以用 GPUI Kit 的 driver 从标准输入操作正在运行的窗口（只在调试版有效），例如：
+
+```sh
+echo "click id:connect-agents" | GPUI_KIT_DRIVER=stdin cargo run --features driver
+```
+
 ### Linux 依赖
 
 在 Debian / Ubuntu 上编译前需要安装：
@@ -58,7 +64,9 @@ Kernova 打开后，会在本机开一个只有当前用户能连接的通道（
 
 ### 配置智能体
 
-下面的 `C:\Apps\Kernova\Kernova.exe` 换成你电脑上 `Kernova.exe` 的实际路径；自己编译时可以用 `target\release\kernova.exe`。
+最简单的办法是点状态栏右侧的“连接 AI 智能体…”：对话框里的配置已经填好了这台电脑上 Kernova 的路径，点“复制”后粘贴到智能体里即可，对话框里也能看到当前已连接的智能体。
+
+也可以手动配置。下面的 `C:\Apps\Kernova\Kernova.exe` 换成你电脑上 `Kernova.exe` 的实际路径；自己编译时可以用 `target\release\kernova.exe`。
 
 Claude Code：
 
