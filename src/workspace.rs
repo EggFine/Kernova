@@ -2,6 +2,7 @@
 //! opening and saving files, and answering MCP agents.
 
 mod agent_dialog;
+mod autosave;
 mod find_bar;
 mod mcp;
 mod page_setup;
@@ -18,6 +19,7 @@ use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
 use mcp::McpLink;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use toolbar::FormatControls;
 
 actions!(
@@ -38,6 +40,23 @@ actions!(
 );
 
 const CONTEXT: &str = "Workspace";
+
+/// Opens a Kernova window with an empty document.
+pub fn open_window(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(820.)), cx)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Kernova".into()),
+            ..Default::default()
+        }),
+        window_min_size: Some(size(px(480.), px(320.))),
+        app_id: Some("kernova".into()),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| Workspace::new(window, cx))
+    })
+}
 
 pub fn bind_keys(cx: &mut App) {
     let key = |mac: &'static str, other: &'static str| {
@@ -90,6 +109,10 @@ pub struct Workspace {
     mcp: McpLink,
     format: FormatControls,
     find_bar: FindBar,
+    /// Where the unsaved document is copied for after a crash.
+    recovery: Option<Arc<crate::recovery::RecoverySession>>,
+    /// Whether the document changed since the last copy.
+    unsaved_edits: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -98,6 +121,7 @@ impl Workspace {
         let editor = cx.new(|cx| Editor::new(Document::new(), cx));
         let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
             if *event == EditorEvent::Edited {
+                this.unsaved_edits = true;
                 this.update_title(window, cx);
             }
             this.sync_format_controls(window, cx);
@@ -121,8 +145,22 @@ impl Workspace {
             mcp: McpLink::new(),
             format,
             find_bar,
+            recovery: crate::recovery::RecoveryDir::for_user()
+                .and_then(|dir| dir.start_session().ok())
+                .map(Arc::new),
+            unsaved_edits: false,
             _subscriptions: vec![subscription],
         };
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(autosave::INTERVAL).await;
+                if this.update(cx, |this, cx| this.autosave(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.defer_in(window, Self::offer_recovery);
         this.update_title(window, cx);
         this.sync_format_controls(window, cx);
         this.start_mcp(window, cx);
@@ -162,6 +200,7 @@ impl Workspace {
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing || !self.editor.read(cx).is_modified() {
+            self.end_autosave();
             return true;
         }
         self.confirm_discard(AfterSave::Close, window, cx);
@@ -208,6 +247,7 @@ impl Workspace {
             AfterSave::Open(Some(path)) => self.load(path, window, cx),
             AfterSave::Open(None) => self.choose_file_to_open(window, cx),
             AfterSave::Close => {
+                self.end_autosave();
                 self.closing = true;
                 window.remove_window();
             }

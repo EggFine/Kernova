@@ -255,6 +255,14 @@ impl Editor {
         self.modified
     }
 
+    /// Marks the document as changed since it was saved, as when it was
+    /// recovered after a crash.
+    pub fn mark_modified(&mut self, cx: &mut Context<Self>) {
+        self.modified = true;
+        cx.emit(EditorEvent::Edited);
+        cx.notify();
+    }
+
     pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
         self.modified = false;
         cx.emit(EditorEvent::Edited);

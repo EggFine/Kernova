@@ -4026,6 +4026,8 @@ dependencies = [
  "kernova-editor",
  "kernova-format",
  "kernova-mcp",
+ "log",
+ "serde",
  "serde_json",
 ]
 
