@@ -5,17 +5,23 @@ use crate::actions::*;
 use crate::element::DocumentElement;
 use crate::fonts::FontBook;
 use crate::layout::{self, DocumentLayout, LayoutCache, Scale};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollEvent, Styled, UTF16Selection, Window, div, point,
-    px,
+    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription,
+    UTF16Selection, Window, div, point, px,
 };
+use gpui_kit::{AppContext as _, prelude::FluentBuilder as _};
 use kernova_document::{
     Alignment, BlockId, CellRef, Color, Document, EditError, History, IMAGE_CHAR, ImageData,
     ImageFormat, ImageId, InlineImage, ListKind, ListRef, MAX_LIST_LEVEL, Origin, PageSetup,
     Paragraph, Position, Range, Run, RunProps, StyleId, TableDef, TableId, Transaction, Tx,
 };
+use kernova_document::{FieldNames, HeaderFooter, PageText};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -159,8 +165,23 @@ pub enum EditorEvent {
     SelectionChanged,
     /// The page count or the cursor's page changed.
     PagesChanged,
-    /// The person double-clicked a page's header or footer, to change it.
-    EditHeaderFooter,
+}
+
+/// A page's header or its footer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageTextKind {
+    Header,
+    Footer,
+}
+
+/// A header or footer being edited on its page.
+struct PageTextEdit {
+    kind: PageTextKind,
+    /// The page, from 0, on which it is edited.
+    page: usize,
+    input: Entity<InputState>,
+    alignment: Alignment,
+    _subscription: Subscription,
 }
 
 /// Text being composed with an input method: inserted into the document so
@@ -212,6 +233,9 @@ enum EditKind {
     /// same selection in quick succession, such as while a color slider is
     /// dragged, are undone together.
     Formatting,
+    /// A change to the header or footer being edited on the page. Those of
+    /// one editing are undone together, and leave the view where it is.
+    PageText,
     Other,
 }
 
@@ -247,6 +271,11 @@ pub(crate) struct Frame {
     pub caret_metrics: Option<(Pixels, Pixels)>,
     /// The pictures images show, ready for GPUI to decode and draw.
     pub images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
+    /// The header or footer being edited, and the page it is edited on,
+    /// which shows it in an input instead of drawing it.
+    pub page_text_edit: Option<(PageTextKind, usize)>,
+    /// The height of a header or footer line, in pixels.
+    pub page_text_height: Pixels,
     /// The header and footer of each page in view.
     pub page_texts: Vec<(usize, Vec<layout::PageTextLine>)>,
     /// Whether the pointer is on a table column's edge, to show a resize
@@ -273,6 +302,11 @@ pub struct Editor {
     drag: Option<Drag>,
     /// The column edge under the pointer, which a press would drag.
     column_hover: Option<ColumnBorder>,
+    /// The header or footer being edited on the page.
+    page_text: Option<PageTextEdit>,
+    /// Whether the header or footer being edited has been changed yet, so
+    /// that later changes join the same step to undo.
+    page_text_changed: bool,
     last_typing: Option<(Position, Instant)>,
     /// The selection and time of the last [`Editor::format_selection`].
     last_formatting: Option<(Range, Instant)>,
@@ -316,6 +350,8 @@ impl Editor {
             autoscroll: true,
             drag: None,
             column_hover: None,
+            page_text: None,
+            page_text_changed: false,
             last_typing: None,
             last_formatting: None,
             modified: false,
@@ -858,7 +894,7 @@ impl Editor {
                 Position::new(composition.block, composition.range.end),
             )
         });
-        let page_texts = if self.doc.header_footer().is_empty() {
+        let page_texts = if self.doc.header_footer().is_empty() && self.page_text.is_none() {
             Vec::new()
         } else {
             let stride = layout.geometry.height + PAGE_GAP;
@@ -891,6 +927,8 @@ impl Editor {
             }),
             caret_metrics,
             images: self.gpui_images(),
+            page_text_edit: self.page_text.as_ref().map(|edit| (edit.kind, edit.page)),
+            page_text_height: page_text_height(Scale(self.zoom)),
             page_texts,
             column_cursor: self.column_hover.is_some()
                 || matches!(self.drag, Some(Drag::Column { .. })),
@@ -987,25 +1025,351 @@ impl Editor {
         });
     }
 
-    /// Whether a point in window coordinates is in the top or bottom margin
-    /// of a page, where its header and footer are.
-    fn in_page_margin(&self, at: Point<Pixels>) -> bool {
-        let Some(layout) = self.layout.as_ref() else {
-            return false;
-        };
+    /// The header or footer whose margin, at the top or the bottom of a
+    /// page, holds a point in window coordinates, and its page.
+    fn page_margin_at(&self, at: Point<Pixels>) -> Option<(PageTextKind, usize)> {
+        let layout = self.layout.as_ref()?;
         let geometry = layout.geometry;
         let content = at - self.viewport.origin + self.scroll;
         let stride = geometry.height + PAGE_GAP;
         let page = ((content.y - PAGE_GAP) / stride).floor();
         if page < 0.0 || page as usize >= layout.page_count {
-            return false;
+            return None;
         }
+        let page = page as usize;
         let x = content.x - self.page_left(layout);
-        let y = content.y - self.page_top(layout, page as usize);
-        let across = x >= px(0.) && x <= geometry.width;
-        let top = y >= px(0.) && y < geometry.margin_top;
-        let bottom = y > geometry.margin_top + geometry.content_height && y <= geometry.height;
-        across && (top || bottom)
+        let y = content.y - self.page_top(layout, page);
+        if x < px(0.) || x > geometry.width {
+            return None;
+        }
+        if y >= px(0.) && y < geometry.margin_top {
+            Some((PageTextKind::Header, page))
+        } else if y > geometry.margin_top + geometry.content_height && y <= geometry.height {
+            Some((PageTextKind::Footer, page))
+        } else {
+            None
+        }
+    }
+
+    /// Whether a header or footer is being edited on the page.
+    pub fn is_editing_page_text(&self) -> bool {
+        self.page_text.is_some()
+    }
+
+    /// Starts editing a header or footer on page `page`, as double-clicking
+    /// it does: an input takes its place on the page, with its tools.
+    pub fn edit_page_text(
+        &mut self,
+        kind: PageTextKind,
+        page: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .page_text
+            .as_ref()
+            .is_some_and(|edit| edit.kind == kind && edit.page == page)
+        {
+            return;
+        }
+        self.commit_composition();
+        let header_footer = self.doc.header_footer();
+        let text = match kind {
+            PageTextKind::Header => header_footer.header.as_ref(),
+            PageTextKind::Footer => header_footer.footer.as_ref(),
+        };
+        let template = text
+            .map(|text| text.template(FieldNames::Chinese))
+            .unwrap_or_default();
+        let alignment = text.map_or(Alignment::Center, |text| text.alignment);
+        let placeholder = match kind {
+            PageTextKind::Header => "页眉",
+            PageTextKind::Footer => "页脚",
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(template)
+        });
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.apply_page_text(window, cx),
+                InputEvent::PressEnter { .. } => this.end_page_text_edit(window, cx),
+                _ => {}
+            });
+        // The click that started this focuses the editor once it is handled,
+        // so the input takes the focus after it, with the cursor at the end.
+        let focus = input.clone();
+        cx.defer_in(window, move |_, window, cx| {
+            focus.update(cx, |input, cx| {
+                let end = input.value().encode_utf16().count() as u32;
+                input.set_cursor_position(
+                    gpui_kit::component::input::Position::new(0, end),
+                    window,
+                    cx,
+                );
+            });
+        });
+        self.page_text = Some(PageTextEdit {
+            kind,
+            page,
+            input,
+            alignment,
+            _subscription: subscription,
+        });
+        self.page_text_changed = false;
+        cx.notify();
+    }
+
+    /// Stops editing the header or footer, and goes back to the body text.
+    pub fn end_page_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_text.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn end_page_text_action(
+        &mut self,
+        _: &EndPageTextEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.end_page_text_edit(window, cx);
+    }
+
+    /// Puts what the header or footer input holds into the document. The
+    /// changes of one editing join one step to undo.
+    fn apply_page_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.page_text.as_ref() else {
+            return;
+        };
+        let template = edit.input.read(cx).value();
+        let text = PageText::from_template(&template, edit.alignment);
+        let mut header_footer = self.doc.header_footer().clone();
+        match edit.kind {
+            PageTextKind::Header => header_footer.header = Some(text),
+            PageTextKind::Footer => header_footer.footer = Some(text),
+        }
+        self.set_page_text(header_footer, window, cx);
+    }
+
+    fn set_page_text(
+        &mut self,
+        header_footer: HeaderFooter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.edit(EditKind::PageText, window, cx, move |tx, selection| {
+            tx.set_header_footer(header_footer)?;
+            Ok(selection)
+        }) {
+            self.page_text_changed = true;
+        }
+    }
+
+    fn set_page_text_alignment(
+        &mut self,
+        alignment: Alignment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.page_text.as_mut() else {
+            return;
+        };
+        edit.alignment = alignment;
+        let input = edit.input.clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.apply_page_text(window, cx);
+        cx.notify();
+    }
+
+    fn insert_page_field(
+        &mut self,
+        field: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.page_text.as_ref() else {
+            return;
+        };
+        let input = edit.input.clone();
+        input.update(cx, |input, cx| {
+            input.insert(field, window, cx);
+            input.focus(window, cx);
+        });
+    }
+
+    fn toggle_different_first_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut header_footer = self.doc.header_footer().clone();
+        header_footer.different_first_page = !header_footer.different_first_page;
+        if let Some(edit) = self.page_text.as_ref() {
+            // A header or footer still empty would be dropped with nothing
+            // for the first page to leave out; keep the one being edited.
+            let template = edit.input.read(cx).value();
+            let text = PageText::from_template(&template, edit.alignment);
+            match edit.kind {
+                PageTextKind::Header => header_footer.header = Some(text),
+                PageTextKind::Footer => header_footer.footer = Some(text),
+            }
+            let input = edit.input.clone();
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        self.set_page_text(header_footer, window, cx);
+        cx.notify();
+    }
+
+    /// Where the header or footer being edited is, from the editor's
+    /// top-left corner: its line on its page.
+    fn page_text_bounds(&self) -> Option<(PageTextKind, Bounds<Pixels>)> {
+        let edit = self.page_text.as_ref()?;
+        let layout = self.layout.as_ref()?;
+        let geometry = layout.geometry;
+        let height = page_text_height(Scale(self.zoom));
+        let page_top = self.page_top(layout, edit.page.min(layout.page_count - 1));
+        let top = match edit.kind {
+            PageTextKind::Header => page_top + geometry.header,
+            PageTextKind::Footer => page_top + geometry.height - geometry.footer - height,
+        };
+        let left = self.page_left(layout) + geometry.margin_left;
+        let origin = point(left, top) - self.scroll;
+        Some((
+            edit.kind,
+            Bounds::new(origin, gpui_kit::size(geometry.content_width, height)),
+        ))
+    }
+
+    /// The input of the header or footer being edited, on its page, and its
+    /// tools beside it.
+    fn page_text_overlay(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let edit = self.page_text.as_ref()?;
+        let (kind, bounds) = self.page_text_bounds()?;
+        let font_size = Scale(self.zoom).pt(layout::PAGE_TEXT_PT);
+        let fonts = self.fonts.as_ref();
+        let family = fonts.map(|fonts| fonts.east_asian(None));
+        let different_first_page = self.doc.header_footer().different_first_page;
+        let align_button = |id: &'static str, icon, label: &'static str, alignment: Alignment| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .accessibility_label(label)
+                .tooltip(label)
+                .selected(edit.alignment == alignment)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_page_text_alignment(alignment, window, cx)
+                }))
+        };
+        let field_button = |id: &'static str, label: &'static str, field: &'static str| {
+            Button::new(id).ghost().xsmall().label(label).on_click(
+                cx.listener(move |this, _, window, cx| this.insert_page_field(field, window, cx)),
+            )
+        };
+        let tools = h_flex()
+            .id("page-text-tools")
+            .occlude()
+            .gap_1()
+            .p_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .shadow_md()
+            .child(field_button("page-text-page", "页码", "{页码}"))
+            .child(field_button("page-text-pages", "总页数", "{总页数}"))
+            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+            .child(align_button(
+                "page-text-left",
+                gpui_kit::assets::IconName::TextAlignStart,
+                "左对齐",
+                Alignment::Left,
+            ))
+            .child(align_button(
+                "page-text-center",
+                gpui_kit::assets::IconName::TextAlignCenter,
+                "居中",
+                Alignment::Center,
+            ))
+            .child(align_button(
+                "page-text-right",
+                gpui_kit::assets::IconName::TextAlignEnd,
+                "右对齐",
+                Alignment::Right,
+            ))
+            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+            .child(
+                Checkbox::new("page-text-first-page")
+                    .small()
+                    .label("首页不同")
+                    .checked(different_first_page)
+                    .on_click(cx.listener(|this, _: &bool, window, cx| {
+                        this.toggle_different_first_page(window, cx)
+                    })),
+            )
+            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
+            .child(
+                Button::new("page-text-close")
+                    .ghost()
+                    .xsmall()
+                    .label(match kind {
+                        PageTextKind::Header => "关闭页眉",
+                        PageTextKind::Footer => "关闭页脚",
+                    })
+                    .tooltip("回到正文 (Esc)")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.end_page_text_edit(window, cx)),
+                    ),
+            );
+        let tools_gap = px(6.);
+        let tools = match kind {
+            PageTextKind::Header => div()
+                .absolute()
+                .left(bounds.left())
+                .top(bounds.bottom() + tools_gap)
+                .child(tools),
+            // Above the footer: hung from a point just over it.
+            PageTextKind::Footer => div()
+                .absolute()
+                .left(bounds.left())
+                .top(bounds.top() - tools_gap)
+                .h(px(0.))
+                .child(div().absolute().bottom_0().left_0().child(tools)),
+        };
+        let input = div()
+            .id("page-text-input")
+            .occlude()
+            .absolute()
+            .left(bounds.left())
+            .top(bounds.top())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .child(
+                Input::new(&edit.input)
+                    .appearance(false)
+                    .h(bounds.size.height)
+                    .px_0()
+                    .py_0()
+                    .text_size(font_size)
+                    .line_height(bounds.size.height)
+                    .map(|input| match edit.alignment {
+                        Alignment::Center => input.text_center(),
+                        Alignment::Right => input.text_right(),
+                        _ => input.text_left(),
+                    })
+                    .when_some(family, |input, family| input.font_family(family)),
+            );
+        Some(
+            div()
+                .key_context(PAGE_TEXT_CONTEXT)
+                .on_action(cx.listener(Self::end_page_text_action))
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .child(input)
+                .child(tools)
+                .into_any_element(),
+        )
     }
 
     /// The document's pictures as GPUI images, made again only for pictures
@@ -1097,9 +1461,17 @@ impl Editor {
             cx.notify();
             return;
         }
-        if event.click_count == 2 && self.in_page_margin(event.position) {
-            cx.emit(EditorEvent::EditHeaderFooter);
-            return;
+        let margin = self.page_margin_at(event.position);
+        if let Some((kind, page)) = margin {
+            // Double-clicking a header or footer edits it, as in Word; while
+            // one is edited, a click goes to whichever is clicked.
+            if event.click_count == 2 || self.page_text.is_some() {
+                self.edit_page_text(kind, page, window, cx);
+                return;
+            }
+        } else if self.page_text.is_some() {
+            // A click in the body ends the editing and goes to the text.
+            self.end_page_text_edit(window, cx);
         }
         let Some((pos, upstream)) = self.window_hit(event.position) else {
             return;
@@ -1132,6 +1504,10 @@ impl Editor {
                 );
             }
         }
+        // A click keeps the view where it is, as in Word, even when the
+        // cursor lands on text out of sight, such as the end of the text
+        // above blank paper. Typing brings the cursor into view.
+        self.autoscroll = false;
         self.drag = Some(Drag::Text);
     }
 
@@ -1168,6 +1544,8 @@ impl Editor {
                     && pos != self.selection.head
                 {
                     self.move_head(pos, upstream, true, window, cx);
+                    // Dragging past the edge of the view scrolls it.
+                    self.autoscroll = !self.viewport.contains(&event.position);
                 }
             }
             _ => self.drag_scrollbar(drag, event.position, cx),
@@ -1283,7 +1661,8 @@ impl Editor {
                 && self.last_formatting.is_some_and(|(range, time)| {
                     range == before.range() && time.elapsed() < TYPING_GROUP
                 });
-            if continues_typing || continues_formatting {
+            let continues_page_text = kind == EditKind::PageText && self.page_text_changed;
+            if continues_typing || continues_formatting || continues_page_text {
                 self.history.record_merged(transaction);
             } else {
                 self.history.record(transaction);
@@ -1295,7 +1674,7 @@ impl Editor {
         self.last_formatting =
             (kind == EditKind::Formatting).then(|| (after.range(), Instant::now()));
         self.goal_x = None;
-        self.autoscroll = true;
+        self.autoscroll = kind != EditKind::PageText;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
@@ -2547,7 +2926,10 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        // The header or footer input sits outside the editor's key context,
+        // so typing in it does not reach the body's commands.
+        let overlay = self.page_text_overlay(cx);
+        let editor = div()
             .id("kernova-editor")
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
@@ -2608,8 +2990,18 @@ impl Render for Editor {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
-            .child(DocumentElement::new(cx.entity()))
+            .child(DocumentElement::new(cx.entity()));
+        div()
+            .relative()
+            .size_full()
+            .child(editor)
+            .when_some(overlay, |this, overlay| this.child(overlay))
     }
+}
+
+/// The height of a header or footer line on the page.
+fn page_text_height(scale: Scale) -> Pixels {
+    scale.pt(layout::PAGE_TEXT_PT * 1.6)
 }
 
 /// Input method support. The text the platform sees is the paragraph the

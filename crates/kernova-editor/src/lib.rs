@@ -18,7 +18,8 @@ pub mod numbering;
 pub mod pdf;
 
 pub use editor::{
-    Editor, EditorEvent, Formatting, SearchStatus, Selection, TableCommand, TablePlace,
+    Editor, EditorEvent, Formatting, PageTextKind, SearchStatus, Selection, TableCommand,
+    TablePlace,
 };
 
 /// Registers the editor's key bindings. Call once at startup.
