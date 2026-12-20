@@ -21,6 +21,7 @@ mod id;
 mod list;
 mod page;
 mod paragraph;
+mod search;
 mod style;
 mod transaction;
 
@@ -33,6 +34,7 @@ pub use id::{BlockId, ListId, StyleId};
 pub use list::{ListDef, ListKind, ListRef, MAX_LIST_LEVEL};
 pub use page::{Margins, PageSetup};
 pub use paragraph::{Paragraph, Run};
+pub use search::find_in_text;
 pub use style::{
     Alignment, Color, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style,
     StyleKind, Styles, VerticalAlign,

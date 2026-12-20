@@ -360,3 +360,72 @@ fn format_selection_sets_fonts_colors_and_sizes(cx: &mut TestAppContext) {
         assert_eq!(editor.document().plain_text(), "大字");
     });
 }
+
+#[gpui_kit::test]
+fn search_steps_through_matches_and_replaces_them(cx: &mut TestAppContext) {
+    let doc = doc_of(
+        vec![
+            Paragraph::with_text("苹果和香蕉"),
+            Paragraph::with_text("Apple 苹果 apple"),
+        ],
+        &[],
+    );
+    let (editor, cx) = open(cx, doc);
+    let status = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .search_status()
+                .map(|status| (status.current, status.count))
+        })
+    };
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_search("苹果", false, cx)));
+    assert_eq!(status(&editor, cx), Some((None, 2)));
+
+    let next = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.select_next_match(window, cx)))
+    };
+    let previous = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.select_previous_match(window, cx))
+        })
+    };
+    assert!(next(&editor, cx));
+    assert_eq!(status(&editor, cx), Some((Some(0), 2)));
+    assert!(next(&editor, cx));
+    assert_eq!(status(&editor, cx), Some((Some(1), 2)));
+    // Past the last match, the search goes round to the first.
+    assert!(next(&editor, cx));
+    assert_eq!(status(&editor, cx), Some((Some(0), 2)));
+    assert!(previous(&editor, cx));
+    assert_eq!(status(&editor, cx), Some((Some(1), 2)));
+
+    // Matches follow edits; typing a new match adds one.
+    cx.simulate_keystrokes("ctrl-end");
+    type_text(&editor, cx, "苹果");
+    assert_eq!(status(&editor, cx), Some((None, 3)));
+
+    // Replacing the selected match moves on to the next one.
+    assert!(next(&editor, cx));
+    let replaced = cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.replace_match("梨", window, cx))
+    });
+    assert!(replaced);
+    assert_eq!(text(&editor, cx), "梨和香蕉\nApple 苹果 apple苹果");
+    assert_eq!(status(&editor, cx), Some((Some(0), 2)));
+
+    // Replacing all is one step to undo; case is ignored unless asked.
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_search("APPLE", false, cx)));
+    let count = cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_all_matches("桃", window, cx)
+        })
+    });
+    assert_eq!(count, 2);
+    assert_eq!(text(&editor, cx), "梨和香蕉\n桃 苹果 桃苹果");
+    assert_eq!(status(&editor, cx), Some((None, 0)));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "梨和香蕉\nApple 苹果 apple苹果");
+
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_search("", false, cx)));
+    assert_eq!(status(&editor, cx), None);
+}

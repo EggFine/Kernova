@@ -2,9 +2,11 @@
 //! opening and saving files, and answering MCP agents.
 
 mod agent_dialog;
+mod find_bar;
 mod mcp;
 mod toolbar;
 
+use find_bar::FindBar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -24,7 +26,12 @@ actions!(
         OpenDocument,
         SaveDocument,
         SaveDocumentAs,
-        ConnectAgents
+        ConnectAgents,
+        Find,
+        Replace,
+        FindNext,
+        FindPrevious,
+        CloseFind
     ]
 );
 
@@ -47,6 +54,11 @@ pub fn bind_keys(cx: &mut App) {
             SaveDocumentAs,
             Some(CONTEXT),
         ),
+        KeyBinding::new(key("cmd-f", "ctrl-f"), Find, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-alt-f", "ctrl-h"), Replace, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-g", "f3"), FindNext, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-shift-g", "shift-f3"), FindPrevious, Some(CONTEXT)),
+        KeyBinding::new("escape", CloseFind, Some(find_bar::CONTEXT)),
     ]);
 }
 
@@ -72,6 +84,7 @@ pub struct Workspace {
     busy: bool,
     mcp: McpLink,
     format: FormatControls,
+    find_bar: FindBar,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -87,6 +100,7 @@ impl Workspace {
         });
         let doc = editor.read(cx).document().clone();
         let format = FormatControls::new(&doc, window, cx);
+        let find_bar = FindBar::new(window, cx);
         let workspace = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
@@ -101,6 +115,7 @@ impl Workspace {
             busy: false,
             mcp: McpLink::new(),
             format,
+            find_bar,
             _subscriptions: vec![subscription],
         };
         this.update_title(window, cx);
@@ -438,8 +453,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::save_document))
             .on_action(cx.listener(Self::save_document_as))
             .on_action(cx.listener(Self::connect_agents))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::replace))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::close_find))
             .on_drop(cx.listener(Self::on_drop))
             .child(self.toolbar(cx))
+            .children(self.find_bar(cx))
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
             .child(self.status_bar(cx))
     }

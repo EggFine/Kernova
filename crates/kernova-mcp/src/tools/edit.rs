@@ -3,10 +3,10 @@
 //! between.
 
 use super::markdown::{adopt, parse};
-use super::text::find_all;
 use super::{
     Args, DocumentContext, PreparedEdit, ToolError, id_strings, paragraph_id, paragraph_ids,
 };
+use kernova_document::find_in_text;
 use kernova_document::{
     Alignment, BlockId, Color, Document, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, Paragraph,
     Position, Range, StyleId, StyleKind, Styles,
@@ -128,7 +128,7 @@ fn find_exact(
         .paragraphs()
         .filter(|(id, _)| scope.is_none_or(|scope| scope == *id))
         .filter_map(|(id, paragraph)| {
-            let ranges = find_all(&paragraph.text(), find, true);
+            let ranges = find_in_text(&paragraph.text(), find, true);
             (!ranges.is_empty()).then_some((id, ranges))
         })
         .collect();

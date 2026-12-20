@@ -41,6 +41,12 @@ fn selection_color() -> Hsla {
     rgba(0x3B82F655).into()
 }
 
+/// Search matches, like a highlighter on the page. The selected match
+/// shows as the selection instead.
+fn match_color() -> Hsla {
+    rgba(0xFFD54F80).into()
+}
+
 fn caret_color() -> Hsla {
     rgb(0x111111).into()
 }
@@ -168,6 +174,18 @@ fn paint_pages(
         .composition
         .map(|(start, end)| layout.range_rects(start, end))
         .unwrap_or_default();
+    let match_rects: Vec<(usize, Bounds<Pixels>)> = frame
+        .matches
+        .as_ref()
+        .map(|(matches, current)| {
+            matches
+                .iter()
+                .enumerate()
+                .filter(|(ix, _)| *current != Some(*ix))
+                .flat_map(|(_, found)| layout.range_rects(found.start, found.end))
+                .collect()
+        })
+        .unwrap_or_default();
     let caret = (focused && frame.selection.is_collapsed())
         .then(|| layout.caret(frame.selection.head, frame.selection.upstream))
         .flatten();
@@ -183,6 +201,15 @@ fn paint_pages(
             shadow_color(),
         ));
         window.paint_quad(fill(page_bounds, page_color()));
+
+        for (rect_page, rect) in &match_rects {
+            if *rect_page == page {
+                window.paint_quad(fill(
+                    Bounds::new(page_origin + rect.origin, rect.size),
+                    match_color(),
+                ));
+            }
+        }
 
         for (rect_page, rect) in &selection_rects {
             if *rect_page == page {
