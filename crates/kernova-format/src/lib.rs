@@ -111,17 +111,52 @@ impl fmt::Display for Format {
     }
 }
 
-/// Why a document could not be read or written.
+/// Why a document could not be read or written. The messages are written
+/// for the person using Kernova.
 #[derive(Debug, thiserror::Error)]
 pub enum FormatError {
     #[error(transparent)]
     Native(#[from] NativeError),
     #[error(transparent)]
     Docx(#[from] DocxError),
-    #[error("{} is not in a format Kernova can open", .0.display())]
+    #[error(
+        "Kernova 无法识别“{}”的格式。可以打开的有 Kernova 文档（.kn）、Word 文档（.docx）和 Markdown（.md）。",
+        file_name(.0)
+    )]
     UnknownFormat(PathBuf),
-    #[error(transparent)]
+    #[error("{}", describe_io(.0))]
     Io(#[from] io::Error),
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// What went wrong reading or writing a file, in Chinese whatever the
+/// system's language.
+fn describe_io(error: &io::Error) -> String {
+    use io::ErrorKind;
+    // Windows reports a file another program holds open as a sharing or
+    // lock violation.
+    if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) {
+        return "文件正被其他程序使用，请关闭那个程序后再试。".into();
+    }
+    match error.kind() {
+        ErrorKind::NotFound => "找不到这个文件，它可能已被移动或删除。".into(),
+        ErrorKind::PermissionDenied => {
+            "没有权限读写这个文件。它可能是只读的，或正被其他程序使用。".into()
+        }
+        ErrorKind::ResourceBusy => "文件正被其他程序使用，请关闭那个程序后再试。".into(),
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "磁盘空间不足。".into(),
+        ErrorKind::ReadOnlyFilesystem => "文件所在的位置是只读的，请换一个位置保存。".into(),
+        ErrorKind::IsADirectory => "这是一个文件夹，不是文件。".into(),
+        ErrorKind::InvalidFilename => "文件名无效，请换一个文件名。".into(),
+        ErrorKind::FileTooLarge => "文件太大。".into(),
+        _ => format!("读写文件时出错：{error}"),
+    }
 }
 
 /// Reads a document from bytes in the given format.
@@ -179,7 +214,7 @@ fn import_markdown(bytes: &[u8]) -> Imported {
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path
         .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "路径中没有文件名"))?;
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -278,7 +313,24 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("binary.bin");
         fs::write(&path, b"\xFF\xFE\x00\x01").unwrap();
-        assert!(matches!(open(&path), Err(FormatError::UnknownFormat(_))));
+        let error = open(&path).unwrap_err();
+        assert!(matches!(error, FormatError::UnknownFormat(_)));
+        assert!(error.to_string().contains("“binary.bin”"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_errors_are_explained_in_chinese() {
+        let missing = std::env::temp_dir().join("kernova-format-no-such-file.kn");
+        let error = open(&missing).unwrap_err();
+        assert_eq!(error.to_string(), "找不到这个文件，它可能已被移动或删除。");
+
+        let damaged = import(Format::Native, b"not a zip").unwrap_err();
+        let message = damaged.to_string();
+        assert!(
+            message.starts_with("这个文件不是有效的 Kernova 文档"),
+            "{message}"
+        );
+        assert!(message.contains("\n详细信息："), "{message}");
     }
 }

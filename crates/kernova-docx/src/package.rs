@@ -61,8 +61,8 @@ impl<'a> Package<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self, DocxError> {
         if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
             return Err(DocxError::Invalid(
-                "this is a Word 97-2003 (.doc) or password-protected file, which cannot be \
-                 opened as DOCX"
+                "这是 Word 97-2003 格式（.doc）或设置了打开密码的文件，Kernova 无法打开。\
+                 请先在 Word 或 WPS 中去掉密码，或另存为 .docx 格式。"
                     .into(),
             ));
         }
