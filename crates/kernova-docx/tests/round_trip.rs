@@ -123,6 +123,7 @@ fn full_document() -> Document {
                     color: Some(Color::rgb(0x12, 0x34, 0x56)),
                     highlight: Some(Color::rgb(0xF2, 0xF2, 0xF2)),
                     link: None,
+                    image: None,
                 },
             ))
             .with_run(Run::styled(
@@ -445,4 +446,52 @@ fn invalid_characters_and_odd_values_still_make_valid_xml() {
 fn writes_sample_for_external_validation() {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("kernova-docx-full.docx");
     std::fs::write(&path, kernova_docx::export(&full_document()).unwrap()).unwrap();
+}
+
+#[test]
+fn pictures_round_trip() {
+    use kernova_document::{IMAGE_CHAR, ImageData, InlineImage, Origin};
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&[0, 0, 0, 64, 0, 0, 0, 32, 8, 6, 0, 0, 0]);
+    let mut doc = Document::new();
+    let start = doc.start();
+    doc.edit(Origin::User, |tx| {
+        let image = tx.add_image(ImageData::from_bytes(png.clone()).unwrap())?;
+        let at = tx.insert_text(start, "图前")?;
+        let shown = InlineImage {
+            image,
+            width: 120.0,
+            height: 60.0,
+        };
+        let at = tx.insert_image(at, shown)?;
+        let at = tx.insert_text(at, "图后")?;
+        // The same picture shown twice is stored once.
+        tx.insert_image(
+            at,
+            InlineImage {
+                width: 30.0,
+                height: 15.0,
+                ..shown
+            },
+        )
+    })
+    .unwrap();
+
+    let bytes = kernova_docx::export(&doc).unwrap();
+    let imported = kernova_docx::import(&bytes).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let back = imported.document;
+    assert_eq!(back.images().len(), 1);
+    let (_, picture) = back.images().iter().next().unwrap();
+    assert_eq!(&picture.bytes[..], &png[..]);
+    let paragraph = back.paragraphs().next().unwrap().1;
+    assert_eq!(
+        paragraph.text(),
+        format!("图前{IMAGE_CHAR}图后{IMAGE_CHAR}")
+    );
+    let sizes: Vec<(f32, f32)> = paragraph
+        .images()
+        .map(|(_, image)| (image.width, image.height))
+        .collect();
+    assert_eq!(sizes, [(120.0, 60.0), (30.0, 15.0)]);
 }

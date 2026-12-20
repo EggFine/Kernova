@@ -1,5 +1,6 @@
 //! The toolbar: file commands, undo, the paragraph style, the font, size and
-//! colors of the text, character formatting, lists, alignment and zoom.
+//! colors of the text, character formatting, lists, alignment, pictures and
+//! search.
 
 use super::{NewDocument, OpenDocument, SaveDocument, SaveDocumentAs, Workspace};
 use gpui_kit::assets::IconName;
@@ -408,7 +409,6 @@ impl Workspace {
         let formatting = editor.formatting();
         let can_undo = editor.can_undo();
         let can_redo = editor.can_redo();
-        let zoom = editor.zoom();
         let undo_tooltip = if editor.undo_origin() == Some(Origin::Mcp) {
             "撤销 MCP 所做的修改 (Ctrl+Z)"
         } else {
@@ -610,6 +610,17 @@ impl Workspace {
             ))
             .child(separator(cx))
             .child(
+                Button::new("insert-picture")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ImagePlus)
+                    .accessibility_label("插入图片")
+                    .tooltip("插入图片…")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.choose_picture(&super::InsertPicture, window, cx)
+                    })),
+            )
+            .child(
                 Button::new("find")
                     .ghost()
                     .small()
@@ -619,40 +630,6 @@ impl Workspace {
                     .on_click(
                         cx.listener(|this, _, window, cx| this.find(&super::Find, window, cx)),
                     ),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("zoom-out")
-                    .ghost()
-                    .small()
-                    .label("−")
-                    .tooltip("缩小 (Ctrl+-)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.editor.update(cx, |editor, cx| {
-                            editor.zoom_out(&editor_actions::ZoomOut, window, cx)
-                        });
-                        this.focus_editor(window, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .w(px(44.))
-                    .text_center()
-                    .text_sm()
-                    .child(format!("{}%", (zoom * 100.0).round())),
-            )
-            .child(
-                Button::new("zoom-in")
-                    .ghost()
-                    .small()
-                    .label("+")
-                    .tooltip("放大 (Ctrl+=)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.editor.update(cx, |editor, cx| {
-                            editor.zoom_in(&editor_actions::ZoomIn, window, cx)
-                        });
-                        this.focus_editor(window, cx);
-                    })),
             )
     }
 

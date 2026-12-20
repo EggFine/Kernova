@@ -1,7 +1,8 @@
 //! Paragraphs written and read as Markdown, through `kernova-markdown`.
 
 use kernova_document::{
-    Document, EditError, ListDef, ListId, ListRef, Paragraph, StyleId, StyleKind, Styles, Tx,
+    Document, EditError, ImageData, ImageId, ListDef, ListId, ListRef, Paragraph, StyleId,
+    StyleKind, Styles, Tx,
 };
 use std::collections::BTreeMap;
 
@@ -10,6 +11,7 @@ use std::collections::BTreeMap;
 pub(crate) struct Parsed {
     paragraphs: Vec<Paragraph>,
     lists: BTreeMap<ListId, ListDef>,
+    images: BTreeMap<ImageId, ImageData>,
     pub(crate) warnings: Vec<String>,
 }
 
@@ -19,12 +21,25 @@ impl Parsed {
     }
 }
 
-pub(crate) fn parse(markdown: &str) -> Parsed {
-    let imported = kernova_markdown::import(markdown);
+/// The link an image of the document is written with, and read back from:
+/// `kernova:img3`.
+fn image_link(image: ImageId) -> String {
+    format!("kernova:{image}")
+}
+
+/// Parses Markdown written for `doc`, whose images it may name by their
+/// `kernova:` links; `data:` URLs bring new pictures.
+pub(crate) fn parse(markdown: &str, doc: &Document) -> Parsed {
+    let load = |destination: &str| {
+        let id: ImageId = destination.strip_prefix("kernova:")?.parse().ok()?;
+        Some(doc.image(id)?.bytes.to_vec())
+    };
+    let imported = kernova_markdown::import_with(markdown, &load);
     let doc = imported.document;
     Parsed {
         paragraphs: doc.paragraphs().map(|(_, p)| p.clone()).collect(),
         lists: doc.lists().clone(),
+        images: doc.images().clone(),
         warnings: imported.warnings,
     }
 }
@@ -38,8 +53,10 @@ pub(crate) fn to_markdown(doc: &Document, paragraph: &Paragraph) -> String {
     {
         builder.lists.insert(list.list, def.clone());
     }
+    builder.images = doc.images().clone();
     builder.push(paragraph.clone());
-    let markdown = kernova_markdown::export(&builder.build());
+    let markdown =
+        kernova_markdown::export_with(&builder.build(), &|image| image_link(image.image));
     markdown.trim_end().to_owned()
 }
 
@@ -60,8 +77,30 @@ pub(crate) fn adopt(
     {
         lists.insert(first.list, join.list);
     }
+    // A picture the document has already is shown again, not copied.
+    let mut images: BTreeMap<ImageId, ImageId> = BTreeMap::new();
+    for (id, data) in parsed.images {
+        let known = tx
+            .doc()
+            .images()
+            .iter()
+            .find(|(_, existing)| existing.bytes[..] == data.bytes[..])
+            .map(|(known, _)| *known);
+        let target = match known {
+            Some(known) => known,
+            None => tx.add_image(data)?,
+        };
+        images.insert(id, target);
+    }
     let mut adopted = Vec::with_capacity(parsed.paragraphs.len());
     for mut paragraph in parsed.paragraphs {
+        for run in &mut paragraph.runs {
+            if let Some(image) = &mut run.props.image
+                && let Some(target) = images.get(&image.image)
+            {
+                image.image = *target;
+            }
+        }
         paragraph.style = adopt_style(tx, &builtin, &paragraph.style, StyleKind::Paragraph)?
             .unwrap_or(StyleId::NORMAL);
         for run in &mut paragraph.runs {
@@ -135,7 +174,7 @@ mod tests {
         let mut doc = builder.build();
         let join = doc.paragraphs().next().and_then(|(_, p)| p.list);
 
-        let parsed = parse("- joined\n\n## Heading\n\n1. new list\n");
+        let parsed = parse("- joined\n\n## Heading\n\n1. new list\n", &doc);
         let (paragraphs, _) = doc.edit(Origin::Mcp, |tx| adopt(tx, parsed, join)).unwrap();
         assert_eq!(paragraphs[0].list, Some(ListRef { list, level: 0 }));
         assert_eq!(paragraphs[1].style, StyleId::heading(2));

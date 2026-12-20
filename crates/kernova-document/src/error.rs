@@ -1,4 +1,4 @@
-use crate::{BlockId, ListId, StyleId, StyleKind};
+use crate::{BlockId, ImageId, ListId, StyleId, StyleKind};
 
 /// Why an edit could not be made. A failed [`Document::edit`](crate::Document::edit)
 /// leaves the document as it was.
@@ -16,6 +16,8 @@ pub enum EditError {
     WrongStyleKind { id: StyleId, expected: StyleKind },
     #[error("list {0} does not exist")]
     UnknownList(ListId),
+    #[error("image {0} does not exist")]
+    UnknownImage(ImageId),
     #[error("list level {0} is deeper than the deepest level")]
     InvalidListLevel(u8),
     #[error("the document must keep at least one block")]

@@ -6,7 +6,10 @@ use super::styles::StyleSheet;
 use super::{Warning, Warnings};
 use crate::package::Relationships;
 use crate::xml::{Element, Node};
-use kernova_document::{DocumentBuilder, ListId, ListRef, Paragraph, Run, RunProps, StyleId};
+use kernova_document::{
+    DocumentBuilder, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListId, ListRef, Paragraph, Run,
+    RunProps, StyleId,
+};
 use std::collections::HashMap;
 
 /// Where a complex field (`w:fldChar`) is: in its instruction, whose text is
@@ -30,6 +33,10 @@ pub(crate) struct BodyReader<'a> {
     pub styles: &'a StyleSheet,
     pub numbering: Option<&'a Numbering>,
     pub rels: &'a Relationships,
+    /// The pictures the main part relates to, by relationship id.
+    pub pictures: &'a HashMap<String, ImageData>,
+    /// The pictures added to the document so far, by relationship id.
+    picture_ids: HashMap<String, ImageId>,
     pub warnings: &'a mut Warnings,
     /// Height of a line, for spacing given in lines.
     pub line_pitch: f32,
@@ -47,6 +54,7 @@ impl<'a> BodyReader<'a> {
         styles: &'a StyleSheet,
         numbering: Option<&'a Numbering>,
         rels: &'a Relationships,
+        pictures: &'a HashMap<String, ImageData>,
         warnings: &'a mut Warnings,
         line_pitch: f32,
     ) -> Self {
@@ -55,6 +63,8 @@ impl<'a> BodyReader<'a> {
             styles,
             numbering,
             rels,
+            pictures,
+            picture_ids: HashMap::new(),
             warnings,
             line_pitch,
             lists: HashMap::new(),
@@ -222,6 +232,86 @@ impl<'a> BodyReader<'a> {
         out.push(Run::styled(text, props));
     }
 
+    /// A DrawingML drawing: a picture becomes an image; charts, shapes and
+    /// text boxes are left out.
+    fn drawing(
+        &mut self,
+        drawing: &Element,
+        out: &mut Paragraph,
+        props: &RunProps,
+        link: Option<&str>,
+    ) {
+        for frame in drawing.elements() {
+            let floating = frame.is("wp:anchor");
+            if !floating && !frame.is("wp:inline") {
+                continue;
+            }
+            let size = frame.child("wp:extent").and_then(|extent| {
+                let emu = |name: &str| extent.attr(name)?.trim().parse::<f64>().ok();
+                Some((emu("cx")? / EMU_PER_POINT, emu("cy")? / EMU_PER_POINT))
+            });
+            let picture = descendant(frame, "a:blip")
+                .and_then(|blip| blip.attr("r:embed").or_else(|| blip.attr("r:link")));
+            match picture.and_then(|id| self.show_picture(id, size, out, props, link)) {
+                Some(()) if floating => self.warnings.add(Warning::FloatingImages),
+                Some(()) => {}
+                None => self.warnings.add(Warning::Images),
+            }
+        }
+    }
+
+    /// A VML picture, as older Word versions write: `v:imagedata` in a
+    /// `v:shape` whose style gives its size.
+    fn vml_picture(
+        &mut self,
+        pict: &Element,
+        out: &mut Paragraph,
+        props: &RunProps,
+        link: Option<&str>,
+    ) {
+        let shape = descendant(pict, "v:shape");
+        let data = shape.and_then(|shape| descendant(shape, "v:imagedata"));
+        let size = shape.and_then(|shape| vml_size(shape.attr("style")?));
+        let shown = data
+            .and_then(|data| data.attr("r:id"))
+            .and_then(|id| self.show_picture(id, size, out, props, link));
+        if shown.is_none() {
+            self.warnings.add(Warning::Images);
+        }
+    }
+
+    /// Adds an image of the picture related as `id` at `size` in points, or
+    /// its natural size. `None` if there is no such picture.
+    fn show_picture(
+        &mut self,
+        id: &str,
+        size: Option<(f64, f64)>,
+        out: &mut Paragraph,
+        props: &RunProps,
+        link: Option<&str>,
+    ) -> Option<()> {
+        let data = self.pictures.get(id)?;
+        let image = match self.picture_ids.get(id) {
+            Some(image) => *image,
+            None => {
+                let image = self.builder.add_image(data.clone());
+                self.picture_ids.insert(id.to_owned(), image);
+                image
+            }
+        };
+        let (width, height) = size
+            .filter(|(width, height)| *width > 0.0 && *height > 0.0)
+            .map_or_else(|| data.natural_size(), |(w, h)| (w as f32, h as f32));
+        let mut props = props.clone();
+        props.image = Some(InlineImage {
+            image,
+            width,
+            height,
+        });
+        self.emit(out, &IMAGE_CHAR.to_string(), &props, link);
+        Some(())
+    }
+
     /// Run-level content of a paragraph or of a wrapper inside one.
     fn inline(
         &mut self,
@@ -377,7 +467,8 @@ impl<'a> BodyReader<'a> {
                         field.instruction.push_str(&child.text());
                     }
                 }
-                "w:drawing" | "w:pict" => self.warnings.add(Warning::Images),
+                "w:drawing" => self.drawing(child, out, props, link),
+                "w:pict" => self.vml_picture(child, out, props, link),
                 "w:object" | "w:contentPart" => self.warnings.add(Warning::Objects),
                 "w:footnoteReference" | "w:endnoteReference" => self.warnings.add(Warning::Notes),
                 "w:commentReference" => self.warnings.add(Warning::Comments),
@@ -395,6 +486,39 @@ impl<'a> BodyReader<'a> {
             }
         }
     }
+}
+
+/// English Metric Units, DrawingML's length, per point.
+const EMU_PER_POINT: f64 = 12_700.0;
+
+/// The first element named `name` in `element`'s subtree, in document
+/// order.
+fn descendant<'e>(element: &'e Element, name: &str) -> Option<&'e Element> {
+    element.elements().find_map(|child| {
+        if child.is(name) {
+            Some(child)
+        } else {
+            descendant(child, name)
+        }
+    })
+}
+
+/// The width and height in points a VML `style` gives, such as
+/// `width:120pt;height:80pt`.
+fn vml_size(style: &str) -> Option<(f64, f64)> {
+    let length = |name: &str| {
+        let value = style.split(';').find_map(|part| {
+            let (key, value) = part.split_once(':')?;
+            (key.trim() == name).then(|| value.trim())
+        })?;
+        let number = |unit: &str| value.strip_suffix(unit)?.trim().parse::<f64>().ok();
+        number("pt")
+            .or_else(|| number("in").map(|v| v * 72.0))
+            .or_else(|| number("cm").map(|v| v * 72.0 / 2.54))
+            .or_else(|| number("mm").map(|v| v * 72.0 / 25.4))
+            .or_else(|| number("px").map(|v| v * 0.75))
+    };
+    Some((length("width")?, length("height")?))
 }
 
 /// The branch of `mc:AlternateContent` to read: the fallback, meant for

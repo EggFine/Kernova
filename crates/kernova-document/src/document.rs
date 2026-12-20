@@ -1,10 +1,11 @@
 use crate::{
-    BlockId, EditError, ListDef, ListId, MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps,
-    RunProps, Style, StyleId, StyleKind, Styles,
+    BlockId, EditError, ImageData, ImageId, ListDef, ListId, MAX_LIST_LEVEL, PageSetup, Paragraph,
+    ParagraphProps, RunProps, Style, StyleId, StyleKind, Styles,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// Descriptive information about a document.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +107,8 @@ pub struct Document {
     page: PageSetup,
     styles: Styles,
     lists: BTreeMap<ListId, ListDef>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    images: BTreeMap<ImageId, ImageData>,
     blocks: Vec<Block>,
     #[serde(skip)]
     next_block_id: u64,
@@ -141,6 +144,41 @@ impl Document {
 
     pub fn list(&self, id: ListId) -> Option<&ListDef> {
         self.lists.get(&id)
+    }
+
+    /// The pictures the document holds, which its text shows as
+    /// [`InlineImage`](crate::InlineImage)s.
+    pub fn images(&self) -> &BTreeMap<ImageId, ImageData> {
+        &self.images
+    }
+
+    pub fn image(&self, id: ImageId) -> Option<&ImageData> {
+        self.images.get(&id)
+    }
+
+    /// The pictures some paragraph shows, which are the ones worth saving.
+    pub fn referenced_images(&self) -> BTreeSet<ImageId> {
+        self.paragraphs()
+            .flat_map(|(_, paragraph)| paragraph.images().map(|(_, image)| image.image))
+            .collect()
+    }
+
+    /// The document without the pictures no paragraph shows, which an undo
+    /// may have left behind: what a file should hold.
+    pub fn without_unused_images(&self) -> Document {
+        let used = self.referenced_images();
+        let mut doc = self.clone();
+        doc.images.retain(|id, _| used.contains(id));
+        doc
+    }
+
+    /// Gives a picture the bytes a file format stored apart from the
+    /// document's JSON, which describes it without them. For file readers;
+    /// edits add pictures with [`Tx::add_image`](crate::Tx::add_image).
+    pub fn set_image_bytes(&mut self, id: ImageId, bytes: impl Into<std::sync::Arc<[u8]>>) {
+        if let Some(image) = self.images.get_mut(&id) {
+            image.bytes = bytes.into();
+        }
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -300,6 +338,12 @@ impl Document {
                 return Err(EditError::InvalidListLevel(list.level));
             }
         }
+        if let Some((_, image)) = paragraph
+            .images()
+            .find(|(_, image)| !self.images.contains_key(&image.image))
+        {
+            return Err(EditError::UnknownImage(image.image));
+        }
         Ok(())
     }
 
@@ -322,6 +366,21 @@ impl Document {
 
     pub(crate) fn next_list_id(&self) -> ListId {
         ListId(self.lists.keys().next_back().map_or(1, |id| id.0 + 1))
+    }
+
+    pub(crate) fn next_image_id(&self) -> ImageId {
+        ImageId(self.images.keys().next_back().map_or(1, |id| id.0 + 1))
+    }
+
+    pub(crate) fn set_image_raw(&mut self, id: ImageId, image: Option<ImageData>) {
+        match image {
+            Some(image) => {
+                self.images.insert(id, image);
+            }
+            None => {
+                self.images.remove(&id);
+            }
+        }
     }
 
     pub(crate) fn blocks_mut(&mut self) -> &mut Vec<Block> {
@@ -371,6 +430,7 @@ impl PartialEq for Document {
             && self.page == other.page
             && self.styles == other.styles
             && self.lists == other.lists
+            && self.images == other.images
             && self.blocks == other.blocks
     }
 }
@@ -393,6 +453,7 @@ pub struct DocumentBuilder {
     pub page: PageSetup,
     pub styles: Styles,
     pub lists: BTreeMap<ListId, ListDef>,
+    pub images: BTreeMap<ImageId, ImageData>,
     pub paragraphs: Vec<Paragraph>,
 }
 
@@ -401,6 +462,13 @@ impl DocumentBuilder {
     pub fn add_list(&mut self, list: ListDef) -> ListId {
         let id = ListId(self.lists.keys().next_back().map_or(1, |id| id.0 + 1));
         self.lists.insert(id, list);
+        id
+    }
+
+    /// Adds a picture and returns its id.
+    pub fn add_image(&mut self, image: ImageData) -> ImageId {
+        let id = ImageId(self.images.keys().next_back().map_or(1, |id| id.0 + 1));
+        self.images.insert(id, image);
         id
     }
 
@@ -421,7 +489,14 @@ impl DocumentBuilder {
         {
             styles.insert(normal.clone());
         }
+        let images = self.images;
         for paragraph in &mut paragraphs {
+            // An image of a picture the builder lacks has nothing to show.
+            paragraph.runs.retain(|run| {
+                run.props
+                    .image
+                    .is_none_or(|image| images.contains_key(&image.image))
+            });
             paragraph.normalize();
             if !styles.contains(&paragraph.style) {
                 let id = paragraph.style.clone();
@@ -452,6 +527,7 @@ impl DocumentBuilder {
             page: self.page,
             styles,
             lists,
+            images,
             next_block_id: blocks.len() as u64 + 1,
             blocks,
         }
@@ -470,6 +546,8 @@ struct DocumentData {
     styles: Styles,
     #[serde(default)]
     lists: BTreeMap<ListId, ListDef>,
+    #[serde(default)]
+    images: BTreeMap<ImageId, ImageData>,
     blocks: Vec<Block>,
 }
 
@@ -492,6 +570,7 @@ impl TryFrom<DocumentData> for Document {
             page: data.page,
             styles: data.styles,
             lists: data.lists,
+            images: data.images,
             blocks: data.blocks,
             next_block_id,
         };

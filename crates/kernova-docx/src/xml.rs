@@ -17,6 +17,22 @@ const MAX_DEPTH: usize = 256;
 
 const NAMESPACES: &[(&str, &str)] = &[
     (
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+        "wp",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing",
+        "wp",
+    ),
+    ("http://schemas.openxmlformats.org/drawingml/2006/main", "a"),
+    ("http://purl.oclc.org/ooxml/drawingml/main", "a"),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/picture",
+        "pic",
+    ),
+    ("http://purl.oclc.org/ooxml/drawingml/picture", "pic"),
+    ("urn:schemas-microsoft-com:vml", "v"),
+    (
         "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
         "w",
     ),

@@ -13,8 +13,8 @@ use gpui_kit::{
     SharedString, StrikethroughStyle, TextRun, UnderlineStyle, WindowTextSystem, point, px, size,
 };
 use kernova_document::{
-    Alignment, BlockId, Color, Document, LineSpacing, PageSetup, Paragraph, Position, RunProps,
-    StyleId, Styles, VerticalAlign,
+    Alignment, BlockId, Color, Document, ImageId, LineSpacing, PageSetup, Paragraph, Position,
+    RunProps, StyleId, Styles, VerticalAlign,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -61,6 +61,16 @@ impl Fragment {
     }
 }
 
+/// An inline image laid out on a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedImage {
+    pub image: ImageId,
+    /// Distance from the line's start to the image's left edge.
+    pub x: Pixels,
+    pub width: Pixels,
+    pub height: Pixels,
+}
+
 /// One visual line of a paragraph.
 #[derive(Clone, Debug)]
 pub struct LineLayout {
@@ -73,6 +83,8 @@ pub struct LineLayout {
     /// ending with `range.end`.
     pub positions: Vec<(usize, Pixels)>,
     pub fragments: Vec<Fragment>,
+    /// The inline images on the line, standing on its baseline.
+    pub images: Vec<PlacedImage>,
     pub ascent: Pixels,
     pub descent: Pixels,
     /// Height including line spacing.
@@ -406,6 +418,7 @@ pub fn text_metrics(
         text_system,
         scale,
         content_width: px(0.),
+        content_height: px(0.),
     };
     context.font_metrics(&context.text_style(paragraph, props))
 }
@@ -434,6 +447,7 @@ pub fn layout_document(
         text_system,
         scale,
         content_width: geometry.content_width,
+        content_height: geometry.content_height,
     };
 
     let mut paragraphs = Vec::with_capacity(doc.blocks().len());
@@ -605,6 +619,7 @@ struct Context<'a> {
     text_system: &'a WindowTextSystem,
     scale: Scale,
     content_width: Pixels,
+    content_height: Pixels,
 }
 
 impl Context<'_> {
@@ -687,6 +702,33 @@ impl Context<'_> {
         let alignment = props.alignment.unwrap_or_default();
 
         let text = paragraph.text();
+        // Images too large for the page shrink to fit, keeping their shape.
+        let images: Vec<(usize, PlacedImage)> = paragraph
+            .images()
+            .map(|(offset, image)| {
+                let (mut width, mut height) = (scale.pt(image.width), scale.pt(image.height));
+                let fit = (available / width.max(px(0.01)))
+                    .min(self.content_height.max(px(1.)) / height.max(px(0.01)))
+                    .min(1.0);
+                width *= fit;
+                height *= fit;
+                (
+                    offset,
+                    PlacedImage {
+                        image: image.image,
+                        x: px(0.),
+                        width,
+                        height,
+                    },
+                )
+            })
+            .collect();
+        let image_at = |offset: usize| {
+            images
+                .binary_search_by_key(&offset, |(at, _)| *at)
+                .ok()
+                .map(|ix| images[ix].1)
+        };
         let shaped: Vec<ShapedLine> = segments
             .iter()
             .map(|segment| {
@@ -724,7 +766,7 @@ impl Context<'_> {
                 segment_char += 1;
                 advance
             } else {
-                0.0
+                image_at(offset).map_or(0.0, |image| f32::from(image.width))
             };
             items.push(Item { ch, advance });
         }
@@ -830,6 +872,14 @@ impl Context<'_> {
                 }
             }
 
+            let line_images: Vec<PlacedImage> = images
+                .iter()
+                .filter(|(offset, _)| byte_range.contains(offset))
+                .map(|(offset, image)| PlacedImage {
+                    x: x_at(*offset),
+                    ..*image
+                })
+                .collect();
             let (ascent, descent) = if fragments.is_empty() {
                 let style = &styles[style_index_at(&styles, byte_range.start)].1;
                 self.font_metrics(style)
@@ -843,6 +893,9 @@ impl Context<'_> {
                         )
                     })
             };
+            let ascent = line_images
+                .iter()
+                .fold(ascent, |ascent, image| ascent.max(image.height));
             let natural = ascent + descent;
             let height = match line_spacing {
                 LineSpacing::Multiple(multiple) => natural * multiple.max(0.1),
@@ -854,6 +907,7 @@ impl Context<'_> {
                 left: line_left,
                 positions,
                 fragments,
+                images: line_images,
                 ascent,
                 descent,
                 height,
@@ -883,6 +937,11 @@ impl Context<'_> {
         for run in &paragraph.runs {
             let style = self.text_style(paragraph, &run.props);
             styles.push((offset, style.clone()));
+            // Images are drawn, not shaped.
+            if run.props.image.is_some() {
+                offset += run.text.len();
+                continue;
+            }
             for (index, ch) in run.text.char_indices() {
                 let at = offset + index;
                 let len = ch.len_utf8();

@@ -35,7 +35,8 @@ actions!(
         FindNext,
         FindPrevious,
         CloseFind,
-        EditPageSetup
+        EditPageSetup,
+        InsertPicture
     ]
 );
 
@@ -498,10 +499,94 @@ impl Workspace {
         .detach();
     }
 
+    /// Opens a dropped document, or inserts dropped pictures at the cursor.
     fn on_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = paths.paths().first() {
+        let is_picture = |path: &Path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .and_then(kernova_document::ImageFormat::from_extension)
+                .is_some()
+        };
+        let pictures: Vec<PathBuf> = paths
+            .paths()
+            .iter()
+            .filter(|path| is_picture(path))
+            .cloned()
+            .collect();
+        if !pictures.is_empty() {
+            self.insert_pictures(pictures, window, cx);
+        } else if let Some(path) = paths.paths().first() {
             self.open_path(path.clone(), window, cx);
         }
+    }
+
+    fn choose_picture(&mut self, _: &InsertPicture, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("插入".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.insert_pictures(paths, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Reads pictures from files and inserts them at the cursor, in order.
+    fn insert_pictures(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.background_spawn(async move {
+            paths
+                .into_iter()
+                .map(|path| {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let picture = std::fs::read(&path)
+                        .ok()
+                        .and_then(kernova_document::ImageData::from_bytes);
+                    (name, picture)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let pictures = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let mut unreadable = Vec::new();
+                for (name, picture) in pictures {
+                    match picture {
+                        Some(picture) => this
+                            .editor
+                            .update(cx, |editor, cx| editor.insert_picture(picture, window, cx)),
+                        None => unreadable.push(name),
+                    }
+                }
+                if !unreadable.is_empty() {
+                    this.notify(
+                        Notification::error(format!(
+                            "“{}”不是 Kernova 能识别的图片。可以插入 PNG、JPEG、GIF、BMP、WebP 图片。",
+                            unreadable.join("”“")
+                        ))
+                        .title("无法插入图片"),
+                        window,
+                        cx,
+                    );
+                }
+                this.focus_editor(window, cx);
+            });
+        })
+        .detach();
     }
 
     // ----- Rendering -------------------------------------------------------
@@ -533,6 +618,7 @@ impl Workspace {
             .child(div().flex_1())
             .when(self.busy, |row| row.child("正在处理…"))
             .when_some(self.mcp.status(), |row, status| row.child(status))
+            .child(self.zoom_controls(cx))
             .child(
                 Button::new("page-setup")
                     .ghost()
@@ -575,6 +661,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::find_previous))
             .on_action(cx.listener(Self::close_find))
             .on_action(cx.listener(Self::edit_page_setup))
+            .on_action(cx.listener(Self::choose_picture))
             .on_drop(cx.listener(Self::on_drop))
             .child(self.toolbar(cx))
             .children(self.find_bar(cx))
@@ -588,6 +675,54 @@ fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
+    }
+}
+
+impl Workspace {
+    /// Zoom out, the zoom level and zoom in, at the right of the status bar
+    /// as in Word.
+    fn zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let zoom = self.editor.read(cx).zoom();
+        h_flex()
+            .child(
+                Button::new("zoom-out")
+                    .ghost()
+                    .xsmall()
+                    .label("−")
+                    .tooltip("缩小 (Ctrl+-)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.editor.update(cx, |editor, cx| {
+                            editor.zoom_out(&kernova_editor::actions::ZoomOut, window, cx)
+                        });
+                        this.focus_editor(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("zoom-reset")
+                    .ghost()
+                    .xsmall()
+                    .label(format!("{}%", (zoom * 100.0).round()))
+                    .tooltip("还原为 100% (Ctrl+0)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.editor.update(cx, |editor, cx| {
+                            editor.zoom_reset(&kernova_editor::actions::ZoomReset, window, cx)
+                        });
+                        this.focus_editor(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("zoom-in")
+                    .ghost()
+                    .xsmall()
+                    .label("+")
+                    .tooltip("放大 (Ctrl+=)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.editor.update(cx, |editor, cx| {
+                            editor.zoom_in(&kernova_editor::actions::ZoomIn, window, cx)
+                        });
+                        this.focus_editor(window, cx);
+                    })),
+            )
     }
 }
 

@@ -134,6 +134,7 @@ pub fn prepare(
         "set_paragraph_format" => change(edit::set_paragraph_format(&args, context)),
         "format_text" => change(edit::format_text(&args, context)),
         "set_page_setup" => change(edit::set_page_setup(&args, context)),
+        "insert_image" => change(edit::insert_image(&args, context)),
         "undo" => {
             args.allow(&[])?;
             Ok(Prepared::Undo)
@@ -167,7 +168,7 @@ pub fn definitions() -> Vec<Value> {
     };
     let markdown_input = json!({
         "type": "string",
-        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code` and [links](url). Each block becomes one paragraph.",
+        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code`, [links](url), and images: ![](kernova:img3) shows a picture the document has, ![](data:image/png;base64,...) a new one. Each block becomes one paragraph.",
     });
     let all = json!({
         "type": "boolean",
@@ -185,7 +186,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "read_paragraphs",
             "Read paragraphs",
-            "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
+            "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. A picture in text is the character U+FFFC, and the paragraph lists its pictures under `images`. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
             json!({
                 "from": id("Id of the first paragraph to read, such as \"b12\". Omit to start at the beginning."),
                 "count": {
@@ -342,6 +343,18 @@ pub fn definitions() -> Vec<Value> {
             }),
             &[],
             Hints::IDEMPOTENT,
+        ),
+        tool(
+            "insert_image",
+            "Insert a picture",
+            "Inserts a picture from a file as a paragraph of its own. It is shown at its natural size, made smaller to fit between the margins, or at `width_cm` wide. Returns the new paragraph's id and the picture's id, such as img3, which Markdown can show again as ![](kernova:img3).",
+            json!({
+                "path": { "type": "string", "description": "The picture file: PNG, JPEG, GIF, BMP or WebP. A relative path is taken from the directory kernova mcp runs in." },
+                "after": id("Id of the paragraph to insert after, or \"start\". Omit to add at the end."),
+                "width_cm": { "type": "number", "description": "Width to show it at, in centimetres; the height follows." },
+            }),
+            &["path"],
+            Hints::EDIT,
         ),
         tool(
             "undo",

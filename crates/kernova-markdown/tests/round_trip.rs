@@ -797,3 +797,41 @@ fn random_documents_of_whole_words_round_trip() {
         assert_eq!(export(&back), out);
     }
 }
+
+#[test]
+fn images_round_trip_as_data_urls() {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&[0, 0, 0, 40, 0, 0, 0, 20, 8, 6, 0, 0, 0]);
+    let url = format!(
+        "data:image/png;base64,{}",
+        kernova_document::base64::encode(&png)
+    );
+    let markdown = format!("前面 **加粗![]({url})图片** 后面\n\n![说明](images/missing.png)\n");
+    let imported = kernova_markdown::import(&markdown);
+    let doc = imported.document;
+    assert_eq!(doc.images().len(), 1);
+    let (_, picture) = doc.images().iter().next().unwrap();
+    assert_eq!(&picture.bytes[..], &png[..]);
+    let paragraphs: Vec<_> = doc.paragraphs().map(|(_, p)| p.clone()).collect();
+    let (_, shown) = paragraphs[0].images().next().unwrap();
+    // 40 × 20 pixels at 96 per inch.
+    assert_eq!((shown.width, shown.height), (30.0, 15.0));
+    // An image the importer cannot find keeps its alt text, with a warning.
+    assert_eq!(paragraphs[1].text(), "说明");
+    assert_eq!(imported.warnings.len(), 1);
+
+    let exported = kernova_markdown::export(&doc);
+    assert_eq!(
+        exported,
+        format!("前面 **加粗![]({url})图片** 后面\n\n说明\n")
+    );
+    let again = kernova_markdown::import(&exported).document;
+    assert_eq!(kernova_markdown::export(&again), exported);
+
+    // A loader finds images by their destination.
+    let loaded = kernova_markdown::import_with("![](images/a.png)", &|path| {
+        (path == "images/a.png").then(|| png.clone())
+    });
+    assert!(loaded.warnings.is_empty());
+    assert_eq!(loaded.document.images().len(), 1);
+}

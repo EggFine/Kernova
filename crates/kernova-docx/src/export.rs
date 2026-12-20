@@ -6,27 +6,36 @@ use crate::units::{MAX_TWIPS, half_points, line_240ths, twips, unsigned_twips};
 use crate::vocab::*;
 use crate::xml::Writer;
 use kernova_document::{
-    Alignment, Document, LineSpacing, ListId, ListKind, Paragraph, ParagraphProps, Run, RunProps,
-    Style, StyleId, StyleKind, VerticalAlign,
+    Alignment, Document, ImageId, InlineImage, LineSpacing, ListId, ListKind, Paragraph,
+    ParagraphProps, Run, RunProps, Style, StyleId, StyleKind, VerticalAlign,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let numbering = NumberingIds::new(doc);
     let mut links = Links::default();
-    let document_xml = document_part(doc, &numbering, &mut links);
+    let mut pictures = Pictures::new(doc);
+    let document_xml = document_part(doc, &numbering, &mut links, &mut pictures);
     let has_numbering = !numbering.ids.is_empty();
 
     let mut package = PackageWriter::new();
-    package.add("[Content_Types].xml", &content_types(has_numbering))?;
+    package.add(
+        "[Content_Types].xml",
+        &content_types(has_numbering, &pictures.formats(doc)),
+    )?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(doc))?;
     package.add("docProps/app.xml", &app_properties())?;
     package.add("word/document.xml", &document_xml)?;
     package.add(
         "word/_rels/document.xml.rels",
-        &document_rels(has_numbering, &links),
+        &document_rels(has_numbering, &links, &pictures),
     )?;
+    for (id, (_, part)) in &pictures.parts {
+        if let Some(image) = doc.image(*id) {
+            package.add_stored(&format!("word/{part}"), &image.bytes)?;
+        }
+    }
     package.add("word/styles.xml", &styles_part(doc))?;
     package.add("word/settings.xml", &settings_part())?;
     if has_numbering {
@@ -59,6 +68,42 @@ impl Links {
     }
 }
 
+/// The pictures the document shows, each a part of the package.
+struct Pictures {
+    /// The relationship id and the part name, from `word/`, of each picture.
+    parts: BTreeMap<ImageId, (String, String)>,
+    /// The last `wp:docPr` id given; each drawing needs its own.
+    last_drawing: u32,
+}
+
+impl Pictures {
+    fn new(doc: &Document) -> Self {
+        let parts = doc
+            .referenced_images()
+            .into_iter()
+            .filter_map(|id| Some((id, doc.image(id)?)))
+            .zip(1..)
+            .map(|((id, image), n)| {
+                let part = format!("media/image{n}.{}", image.format.extension());
+                (id, (format!("rIdImage{n}"), part))
+            })
+            .collect();
+        Pictures {
+            parts,
+            last_drawing: 0,
+        }
+    }
+
+    /// The extension and content type of each picture format in use.
+    fn formats(&self, doc: &Document) -> BTreeMap<&'static str, &'static str> {
+        self.parts
+            .keys()
+            .filter_map(|id| doc.image(*id))
+            .map(|image| (image.format.extension(), image.format.mime_type()))
+            .collect()
+    }
+}
+
 /// `w:numId` for each list; `0` means "no list" in DOCX, so they start at 1.
 struct NumberingIds {
     ids: BTreeMap<ListId, usize>,
@@ -76,10 +121,16 @@ impl NumberingIds {
     }
 }
 
-fn content_types(has_numbering: bool) -> String {
+fn content_types(has_numbering: bool, pictures: &BTreeMap<&str, &str>) -> String {
     const MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
     let mut w = Writer::new();
     w.open("Types", &[("xmlns", NS_CONTENT_TYPES)]);
+    for (extension, content_type) in pictures {
+        w.empty(
+            "Default",
+            &[("Extension", extension), ("ContentType", content_type)],
+        );
+    }
     w.empty(
         "Default",
         &[
@@ -142,7 +193,7 @@ fn package_rels() -> String {
     ])
 }
 
-fn document_rels(has_numbering: bool, links: &Links) -> String {
+fn document_rels(has_numbering: bool, links: &Links, pictures: &Pictures) -> String {
     let mut rels = vec![
         (RID_STYLES, REL_STYLES, "styles.xml", false),
         (RID_SETTINGS, REL_SETTINGS, "settings.xml", false),
@@ -157,6 +208,9 @@ fn document_rels(has_numbering: bool, links: &Links) -> String {
         .collect();
     for (id, target) in &targets {
         rels.push((id, REL_HYPERLINK, target, true));
+    }
+    for (id, part) in pictures.parts.values() {
+        rels.push((id, REL_IMAGE, part, false));
     }
     relationships(&rels)
 }
@@ -241,12 +295,26 @@ fn settings_part() -> String {
     w.finish()
 }
 
-fn document_part(doc: &Document, numbering: &NumberingIds, links: &mut Links) -> String {
+fn document_part(
+    doc: &Document,
+    numbering: &NumberingIds,
+    links: &mut Links,
+    pictures: &mut Pictures,
+) -> String {
     let mut w = Writer::new();
-    w.open("w:document", &[("xmlns:w", NS_W), ("xmlns:r", NS_R)]);
+    w.open(
+        "w:document",
+        &[
+            ("xmlns:w", NS_W),
+            ("xmlns:r", NS_R),
+            ("xmlns:wp", NS_WP),
+            ("xmlns:a", NS_A),
+            ("xmlns:pic", NS_PIC),
+        ],
+    );
     w.open("w:body", &[]);
     for (_, paragraph) in doc.paragraphs() {
-        write_paragraph(&mut w, paragraph, numbering, links);
+        write_paragraph(&mut w, paragraph, numbering, links, pictures);
     }
     write_section(&mut w, doc);
     w.close("w:body");
@@ -287,6 +355,7 @@ fn write_paragraph(
     paragraph: &Paragraph,
     numbering: &NumberingIds,
     links: &mut Links,
+    pictures: &mut Pictures,
 ) {
     w.open("w:p", &[]);
     let style = (paragraph.style != StyleId::NORMAL).then_some(&paragraph.style);
@@ -307,7 +376,7 @@ fn write_paragraph(
     while i < runs.len() {
         let link = runs[i].props.link.as_deref().map(str::trim);
         let Some(link) = link.filter(|link| !link.is_empty() && *link != "#") else {
-            write_run(w, &runs[i]);
+            write_run(w, &runs[i], pictures);
             i += 1;
             continue;
         };
@@ -323,7 +392,7 @@ fn write_paragraph(
             }
         }
         for run in &runs[i..end] {
-            write_run(w, run);
+            write_run(w, run, pictures);
         }
         w.close("w:hyperlink");
         i = end;
@@ -331,9 +400,16 @@ fn write_paragraph(
     w.close("w:p");
 }
 
-fn write_run(w: &mut Writer, run: &Run) {
+fn write_run(w: &mut Writer, run: &Run, pictures: &mut Pictures) {
     w.open("w:r", &[]);
     write_run_props(w, &run.props, true);
+    if let Some(image) = &run.props.image {
+        for _ in run.text.chars() {
+            write_drawing(w, image, pictures);
+        }
+        w.close("w:r");
+        return;
+    }
     let mut text = String::new();
     let flush = |w: &mut Writer, text: &mut String| {
         if !text.is_empty() {
@@ -485,6 +561,62 @@ fn highlight_name(color: kernova_document::Color) -> Option<&'static str> {
 
 /// Writes `w:rPr`, in the child order the schema demands, or nothing if
 /// there is nothing to say.
+/// An inline image as DrawingML, in the form Word writes a picture placed
+/// in line with text.
+fn write_drawing(w: &mut Writer, image: &InlineImage, pictures: &mut Pictures) {
+    let Some((rel, part)) = pictures.parts.get(&image.image).cloned() else {
+        return;
+    };
+    pictures.last_drawing += 1;
+    let id = pictures.last_drawing.to_string();
+    let emu = |points: f32| ((points.max(0.0) as f64) * 12_700.0).round().to_string();
+    let (cx, cy) = (emu(image.width), emu(image.height));
+    let name = format!("图片 {id}");
+    let file = part.rsplit('/').next().unwrap_or_default().to_owned();
+    w.open("w:drawing", &[]);
+    w.open(
+        "wp:inline",
+        &[
+            ("distT", "0"),
+            ("distB", "0"),
+            ("distL", "0"),
+            ("distR", "0"),
+        ],
+    );
+    w.empty("wp:extent", &[("cx", &cx), ("cy", &cy)]);
+    w.empty("wp:docPr", &[("id", &id), ("name", &name)]);
+    w.open("wp:cNvGraphicFramePr", &[]);
+    w.empty("a:graphicFrameLocks", &[("noChangeAspect", "1")]);
+    w.close("wp:cNvGraphicFramePr");
+    w.open("a:graphic", &[]);
+    w.open("a:graphicData", &[("uri", NS_PIC)]);
+    w.open("pic:pic", &[]);
+    w.open("pic:nvPicPr", &[]);
+    w.empty("pic:cNvPr", &[("id", "0"), ("name", &file)]);
+    w.empty("pic:cNvPicPr", &[]);
+    w.close("pic:nvPicPr");
+    w.open("pic:blipFill", &[]);
+    w.empty("a:blip", &[("r:embed", &rel)]);
+    w.open("a:stretch", &[]);
+    w.empty("a:fillRect", &[]);
+    w.close("a:stretch");
+    w.close("pic:blipFill");
+    w.open("pic:spPr", &[]);
+    w.open("a:xfrm", &[]);
+    w.empty("a:off", &[("x", "0"), ("y", "0")]);
+    w.empty("a:ext", &[("cx", &cx), ("cy", &cy)]);
+    w.close("a:xfrm");
+    w.open("a:prstGeom", &[("prst", "rect")]);
+    w.empty("a:avLst", &[]);
+    w.close("a:prstGeom");
+    w.close("pic:spPr");
+    w.close("pic:pic");
+    w.close("a:graphicData");
+    w.close("a:graphic");
+    w.close("wp:inline");
+    w.close("w:drawing");
+}
+
 fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool) {
     let mut r = Writer::fragment();
     if with_style && let Some(style) = &props.style {
@@ -768,6 +900,7 @@ mod tests {
             color: Some(kernova_document::Color::rgb(0xFF, 0, 0)),
             highlight: Some(kernova_document::Color::rgb(1, 2, 3)),
             link: None,
+            image: None,
         };
         write_run_props(&mut w, &props, true);
         assert_eq!(

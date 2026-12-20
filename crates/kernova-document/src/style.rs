@@ -115,6 +115,10 @@ pub struct RunProps {
     /// Hyperlink target.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// The picture this run shows. Such a run's text is
+    /// [`IMAGE_CHAR`](crate::IMAGE_CHAR)s only, one per image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<crate::InlineImage>,
 }
 
 impl RunProps {
@@ -136,6 +140,7 @@ impl RunProps {
         merge_field(&mut self.color, &over.color);
         merge_field(&mut self.highlight, &over.highlight);
         merge_field(&mut self.link, &over.link);
+        merge_field(&mut self.image, &over.image);
     }
 }
 

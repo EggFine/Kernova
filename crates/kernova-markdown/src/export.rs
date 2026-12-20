@@ -3,12 +3,15 @@
 use crate::front_matter;
 use crate::import::LIST_INDENT;
 use crate::inline::{Context, Inline};
-use kernova_document::{Document, ListId, ListKind, PAGE_BREAK, Paragraph, StyleId};
+use kernova_document::{
+    Document, IMAGE_CHAR, InlineImage, ListId, ListKind, PAGE_BREAK, Paragraph, StyleId,
+};
 use std::collections::BTreeMap;
 
-pub(crate) fn export(doc: &Document) -> String {
+pub(crate) fn export(doc: &Document, link: &dyn Fn(&InlineImage) -> String) -> String {
     let mut writer = Writer {
         doc,
+        link,
         lines: Vec::new(),
         started: false,
         previous_quoted: false,
@@ -62,6 +65,8 @@ struct Item {
 
 struct Writer<'a> {
     doc: &'a Document,
+    /// The destination to write for an image.
+    link: &'a dyn Fn(&InlineImage) -> String,
     lines: Vec<String>,
     /// Whether anything, front matter included, has been written.
     started: bool,
@@ -80,9 +85,37 @@ struct Writer<'a> {
 
 impl Writer<'_> {
     fn paragraph(&mut self, paragraph: &Paragraph) {
-        let Some(block) = self.block(paragraph) else {
+        let Some(mut block) = self.block(paragraph) else {
             return;
         };
+        // Images were written as image characters, which Markdown reads like
+        // the `!` that starts an image, so the formatting around them was
+        // checked the same; each becomes its image now.
+        let mut images = paragraph.images().map(|(_, image)| {
+            let link = (self.link)(&image);
+            if link.is_empty() {
+                String::new()
+            } else if link.contains(|c: char| c.is_whitespace() || "()<>".contains(c)) {
+                format!("![](<{link}>)")
+            } else {
+                format!("![]({link})")
+            }
+        });
+        for line in &mut block.lines {
+            if line.contains(IMAGE_CHAR) {
+                *line = line
+                    .split(IMAGE_CHAR)
+                    .enumerate()
+                    .map(|(ix, piece)| {
+                        if ix == 0 {
+                            piece.to_owned()
+                        } else {
+                            format!("{}{piece}", images.next().unwrap_or_default())
+                        }
+                    })
+                    .collect();
+            }
+        }
         let indent = paragraph.props.indent_left.unwrap_or(0.0);
         if let Some(list) = paragraph.list {
             self.item(list.list, list.level, block);
@@ -150,7 +183,11 @@ impl Writer<'_> {
             let text: String = paragraph
                 .text()
                 .chars()
-                .filter(|&c| c != PAGE_BREAK && (!c.is_control() || c == '\n' || c == '\t'))
+                .filter(|&c| {
+                    c != PAGE_BREAK
+                        && c != IMAGE_CHAR
+                        && (!c.is_control() || c == '\n' || c == '\t')
+                })
                 .collect();
             if text.is_empty() && !is_item {
                 return None;
@@ -391,6 +428,7 @@ fn code_block(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export;
     use kernova_document::{ListDef, ListRef, Metadata, ParagraphProps, Run, RunProps};
 
     fn build(f: impl FnOnce(&mut kernova_document::DocumentBuilder)) -> Document {

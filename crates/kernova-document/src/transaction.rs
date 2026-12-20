@@ -1,6 +1,7 @@
 use crate::{
-    Block, BlockContent, BlockId, Document, EditError, ListDef, ListId, ListRef, Metadata,
-    PageSetup, Paragraph, Position, Range, RunProps, Style, StyleId,
+    Block, BlockContent, BlockId, Document, EditError, IMAGE_CHAR, ImageData, ImageId, InlineImage,
+    ListDef, ListId, ListRef, Metadata, PageSetup, Paragraph, Position, Range, RunProps, Style,
+    StyleId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,12 @@ pub enum Step {
         old: Option<ListDef>,
         new: Option<ListDef>,
     },
+    /// Adds or removes a picture.
+    SetImage {
+        id: ImageId,
+        old: Option<Box<ImageData>>,
+        new: Option<Box<ImageData>>,
+    },
 }
 
 impl Step {
@@ -77,6 +84,11 @@ impl Step {
                 new: old.clone(),
             },
             Step::SetList { id, old, new } => Step::SetList {
+                id: *id,
+                old: new.clone(),
+                new: old.clone(),
+            },
+            Step::SetImage { id, old, new } => Step::SetImage {
                 id: *id,
                 old: new.clone(),
                 new: old.clone(),
@@ -333,6 +345,12 @@ impl Document {
                     return Err(EditError::Mismatch);
                 }
                 self.set_list_raw(*id, new.clone());
+            }
+            Step::SetImage { id, old, new } => {
+                if self.image(*id) != old.as_deref() {
+                    return Err(EditError::Mismatch);
+                }
+                self.set_image_raw(*id, new.as_deref().cloned());
             }
         }
         Ok(())
@@ -625,6 +643,31 @@ impl Tx<'_> {
             new: Some(list),
         })?;
         Ok(id)
+    }
+
+    /// Adds a picture for images to show, and returns its id.
+    pub fn add_image(&mut self, image: ImageData) -> Result<ImageId, EditError> {
+        let id = self.doc.next_image_id();
+        self.push(Step::SetImage {
+            id,
+            old: None,
+            new: Some(Box::new(image)),
+        })?;
+        Ok(id)
+    }
+
+    /// Inserts an image at `at`, in the formatting of the text before it,
+    /// and returns the position after it. Its picture must be in the
+    /// document.
+    pub fn insert_image(
+        &mut self,
+        at: Position,
+        image: InlineImage,
+    ) -> Result<Position, EditError> {
+        let (_, paragraph) = self.doc.checked(at)?;
+        let mut props = paragraph.props_at(at.offset);
+        props.image = Some(image);
+        self.insert_text_with(at, &IMAGE_CHAR.to_string(), props)
     }
 
     /// Changes an existing list definition.
@@ -1042,5 +1085,115 @@ mod tests {
 
         let (_, tx) = doc.edit(Origin::Mcp, |tx| tx.remove_block(ids[2])).unwrap();
         assert_eq!(tx.map_position(&doc, Position::new(ids[2], 0)), doc.end());
+    }
+
+    #[test]
+    fn images_are_inserted_typed_around_and_undone() {
+        let mut doc = doc_with(&["前后"]);
+        let id = doc.blocks()[0].id;
+        let data = ImageData::from_bytes(crate::image::tests::tiny_png()).unwrap();
+        let before = doc.clone();
+        let mut history = History::default();
+        let (image, tx) = doc
+            .edit(Origin::Mcp, |tx| {
+                let image = tx.add_image(data.clone())?;
+                let shown = InlineImage {
+                    image,
+                    width: 30.0,
+                    height: 20.0,
+                };
+                tx.insert_image(Position::new(id, "前".len()), shown)?;
+                Ok(image)
+            })
+            .unwrap();
+        history.record(tx);
+        let paragraph = doc.paragraph(id).unwrap();
+        assert_eq!(paragraph.text(), format!("前{IMAGE_CHAR}后"));
+        assert_eq!(
+            paragraph.images().collect::<Vec<_>>(),
+            vec![(
+                "前".len(),
+                InlineImage {
+                    image,
+                    width: 30.0,
+                    height: 20.0
+                }
+            )]
+        );
+        assert_eq!(
+            doc.referenced_images().into_iter().collect::<Vec<_>>(),
+            [image]
+        );
+
+        // Text typed after an image does not become one.
+        let after = Position::new(id, "前".len() + IMAGE_CHAR.len_utf8());
+        doc.edit(Origin::User, |tx| tx.insert_text(after, "中"))
+            .unwrap();
+        let paragraph = doc.paragraph(id).unwrap();
+        assert_eq!(paragraph.images().count(), 1);
+        assert_eq!(paragraph.text(), format!("前{IMAGE_CHAR}中后"));
+
+        // A paragraph showing a picture the document lacks is refused.
+        let missing = Paragraph::new().with_run(Run::styled(
+            IMAGE_CHAR.to_string(),
+            RunProps {
+                image: Some(InlineImage {
+                    image: ImageId(99),
+                    width: 1.0,
+                    height: 1.0,
+                }),
+                ..Default::default()
+            },
+        ));
+        let error = doc
+            .edit(Origin::Mcp, |tx| tx.insert_paragraphs(None, vec![missing]))
+            .unwrap_err();
+        assert_eq!(error, EditError::UnknownImage(ImageId(99)));
+
+        let mut doc = before.clone();
+        let (_, tx) = doc
+            .edit(Origin::Mcp, |tx| tx.add_image(data.clone()))
+            .unwrap();
+        let mut history = History::default();
+        history.record(tx);
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn text_given_an_image_keeps_it_only_on_image_characters() {
+        let image = InlineImage {
+            image: ImageId(1),
+            width: 1.0,
+            height: 1.0,
+        };
+        let mut paragraph = Paragraph::new();
+        paragraph.push(Run::styled(
+            format!("a{IMAGE_CHAR}b"),
+            RunProps {
+                image: Some(image),
+                bold: Some(true),
+                ..Default::default()
+            },
+        ));
+        let shown: Vec<(String, bool)> = paragraph
+            .runs
+            .iter()
+            .map(|run| (run.text.clone(), run.props.image.is_some()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a".to_owned(), false),
+                (IMAGE_CHAR.to_string(), true),
+                ("b".to_owned(), false)
+            ]
+        );
+        assert!(
+            paragraph
+                .runs
+                .iter()
+                .all(|run| run.props.bold == Some(true))
+        );
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use kernova_document::{Alignment, History, ListKind, Origin, Position, StyleId};
+use kernova_document::{Alignment, History, ImageId, ListKind, Origin, Position, StyleId};
 
 fn doc(markdown: &str) -> Document {
     kernova_markdown::import(markdown).document
@@ -466,4 +466,51 @@ fn undo_is_prepared_and_file_tools_belong_to_headless_work() {
         assert!(is_tool(tool));
         assert!(refusal(&doc, tool, json!({})).contains("--headless"));
     }
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&width.to_be_bytes());
+    png.extend_from_slice(&height.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png
+}
+
+#[test]
+fn pictures_are_inserted_read_and_shown_again_by_markdown() {
+    let mut doc = doc("正文\n");
+    let data = kernova_document::base64::encode(&png(400, 200));
+    let (answer, _) = edit(
+        &mut doc,
+        "insert_image",
+        json!({ "data": data, "after": "start", "width_cm": 5 }),
+    );
+    assert_eq!(answer["image"], "img1");
+    assert_eq!(answer["width_cm"], 5.0);
+    assert_eq!(answer["height_cm"], 2.5);
+
+    let read_back = read(&doc, "read_paragraphs", json!({ "format": "markdown" }));
+    assert_eq!(read_back["paragraphs"][0]["markdown"], "![](kernova:img1)");
+    assert_eq!(read_back["paragraphs"][0]["images"][0]["id"], "img1");
+    assert_eq!(read(&doc, "get_document", json!({}))["images"], 1);
+
+    // Markdown naming the picture shows it again rather than copying it.
+    edit(
+        &mut doc,
+        "insert_paragraphs",
+        json!({ "markdown": "再看一次 ![](kernova:img1)" }),
+    );
+    assert_eq!(doc.images().len(), 1);
+    let last = doc.blocks().last().unwrap().as_paragraph().unwrap();
+    assert_eq!(last.images().next().unwrap().1.image, ImageId(1));
+
+    assert!(
+        refusal(
+            &doc,
+            "insert_image",
+            json!({ "data": "bm90IGEgcGljdHVyZQ==" })
+        )
+        .contains("not a picture")
+    );
+    assert!(refusal(&doc, "insert_image", json!({})).contains("`path` is required"));
 }
