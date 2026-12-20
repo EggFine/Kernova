@@ -6,8 +6,8 @@ use crate::units::{MAX_TWIPS, half_points, line_240ths, twips, unsigned_twips};
 use crate::vocab::*;
 use crate::xml::Writer;
 use kernova_document::{
-    Alignment, Document, ImageId, InlineImage, LineSpacing, ListId, ListKind, Paragraph,
-    ParagraphProps, Run, RunProps, Style, StyleId, StyleKind, TableDef, VerticalAlign,
+    Alignment, Document, ImageId, InlineImage, LineSpacing, ListId, ListKind, PagePart, PageText,
+    Paragraph, ParagraphProps, Run, RunProps, Style, StyleId, StyleKind, TableDef, VerticalAlign,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -15,13 +15,14 @@ pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let numbering = NumberingIds::new(doc);
     let mut links = Links::default();
     let mut pictures = Pictures::new(doc);
-    let document_xml = document_part(doc, &numbering, &mut links, &mut pictures);
+    let pages = page_parts(doc);
+    let document_xml = document_part(doc, &numbering, &mut links, &mut pictures, &pages);
     let has_numbering = !numbering.ids.is_empty();
 
     let mut package = PackageWriter::new();
     package.add(
         "[Content_Types].xml",
-        &content_types(has_numbering, &pictures.formats(doc)),
+        &content_types(has_numbering, &pictures.formats(doc), &pages),
     )?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(doc))?;
@@ -29,8 +30,11 @@ pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
     package.add("word/document.xml", &document_xml)?;
     package.add(
         "word/_rels/document.xml.rels",
-        &document_rels(has_numbering, &links, &pictures),
+        &document_rels(has_numbering, &links, &pictures, &pages),
     )?;
+    for part in &pages {
+        package.add(&format!("word/{}", part.name), &part.xml)?;
+    }
     for (id, (_, part)) in &pictures.parts {
         if let Some(image) = doc.image(*id) {
             package.add_stored(&format!("word/{part}"), &image.bytes)?;
@@ -66,6 +70,93 @@ impl Links {
         self.ordered.push((id.clone(), target.to_owned()));
         id
     }
+}
+
+/// A header or footer part.
+struct PageTextPart {
+    id: String,
+    name: String,
+    footer: bool,
+    /// `default`, or `first` for the first page's.
+    which: &'static str,
+    xml: String,
+}
+
+/// The header and footer parts: the pages' own and, when the first page
+/// shows neither, an empty pair for it.
+fn page_parts(doc: &Document) -> Vec<PageTextPart> {
+    let header_footer = doc.header_footer();
+    let mut parts = Vec::new();
+    let mut add = |footer: bool, which: &'static str, text: Option<&PageText>| {
+        let kind = if footer { "footer" } else { "header" };
+        let n = parts.len() + 1;
+        parts.push(PageTextPart {
+            id: format!("rIdPage{n}"),
+            name: format!("{kind}{n}.xml"),
+            footer,
+            which,
+            xml: page_text_part(footer, text),
+        });
+    };
+    if let Some(header) = &header_footer.header {
+        add(false, "default", Some(header));
+    }
+    if let Some(footer) = &header_footer.footer {
+        add(true, "default", Some(footer));
+    }
+    if header_footer.different_first_page && !header_footer.is_empty() {
+        add(false, "first", None);
+        add(true, "first", None);
+    }
+    parts
+}
+
+/// A header or footer part: one paragraph, small text as Word's Header
+/// style has, with the page number and count as fields.
+fn page_text_part(footer: bool, text: Option<&PageText>) -> String {
+    let mut w = Writer::new();
+    let root = if footer { "w:ftr" } else { "w:hdr" };
+    w.open(root, &[("xmlns:w", NS_W), ("xmlns:r", NS_R)]);
+    w.open("w:p", &[]);
+    if let Some(text) = text {
+        let alignment = match text.alignment {
+            Alignment::Center => Some("center"),
+            Alignment::Right => Some("right"),
+            _ => None,
+        };
+        if let Some(alignment) = alignment {
+            w.open("w:pPr", &[]);
+            w.empty("w:jc", &[("w:val", alignment)]);
+            w.close("w:pPr");
+        }
+        let run = |w: &mut Writer, shown: &str| {
+            w.open("w:r", &[]);
+            w.open("w:rPr", &[]);
+            w.empty("w:sz", &[("w:val", "18")]);
+            w.empty("w:szCs", &[("w:val", "18")]);
+            w.close("w:rPr");
+            w.text_element("w:t", &[("xml:space", "preserve")], shown);
+            w.close("w:r");
+        };
+        for part in &text.parts {
+            match part {
+                PagePart::Text(shown) => run(&mut w, shown),
+                PagePart::PageNumber | PagePart::PageCount => {
+                    let instruction = if *part == PagePart::PageNumber {
+                        " PAGE "
+                    } else {
+                        " NUMPAGES "
+                    };
+                    w.open("w:fldSimple", &[("w:instr", instruction)]);
+                    run(&mut w, "1");
+                    w.close("w:fldSimple");
+                }
+            }
+        }
+    }
+    w.close("w:p");
+    w.close(root);
+    w.finish()
 }
 
 /// The pictures the document shows, each a part of the package.
@@ -121,7 +212,11 @@ impl NumberingIds {
     }
 }
 
-fn content_types(has_numbering: bool, pictures: &BTreeMap<&str, &str>) -> String {
+fn content_types(
+    has_numbering: bool,
+    pictures: &BTreeMap<&str, &str>,
+    pages: &[PageTextPart],
+) -> String {
     const MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
     let mut w = Writer::new();
     w.open("Types", &[("xmlns", NS_CONTENT_TYPES)]);
@@ -152,6 +247,11 @@ fn content_types(has_numbering: bool, pictures: &BTreeMap<&str, &str>) -> String
     ];
     if has_numbering {
         parts.push(("/word/numbering.xml", format!("{MAIN}.numbering+xml")));
+    }
+    let page_names: Vec<String> = pages.iter().map(|p| format!("/word/{}", p.name)).collect();
+    for (part, name) in pages.iter().zip(&page_names) {
+        let kind = if part.footer { "footer" } else { "header" };
+        parts.push((name.as_str(), format!("{MAIN}.{kind}+xml")));
     }
     parts.push((
         "/docProps/core.xml",
@@ -193,7 +293,12 @@ fn package_rels() -> String {
     ])
 }
 
-fn document_rels(has_numbering: bool, links: &Links, pictures: &Pictures) -> String {
+fn document_rels(
+    has_numbering: bool,
+    links: &Links,
+    pictures: &Pictures,
+    pages: &[PageTextPart],
+) -> String {
     let mut rels = vec![
         (RID_STYLES, REL_STYLES, "styles.xml", false),
         (RID_SETTINGS, REL_SETTINGS, "settings.xml", false),
@@ -211,6 +316,10 @@ fn document_rels(has_numbering: bool, links: &Links, pictures: &Pictures) -> Str
     }
     for (id, part) in pictures.parts.values() {
         rels.push((id, REL_IMAGE, part, false));
+    }
+    for part in pages {
+        let kind = if part.footer { REL_FOOTER } else { REL_HEADER };
+        rels.push((&part.id, kind, &part.name, false));
     }
     relationships(&rels)
 }
@@ -300,6 +409,7 @@ fn document_part(
     numbering: &NumberingIds,
     links: &mut Links,
     pictures: &mut Pictures,
+    pages: &[PageTextPart],
 ) -> String {
     let mut w = Writer::new();
     w.open(
@@ -340,7 +450,7 @@ fn document_part(
     if paragraphs.last().is_some_and(|p| p.cell.is_some()) {
         w.empty("w:p", &[]);
     }
-    write_section(&mut w, doc);
+    write_section(&mut w, doc, pages);
     w.close("w:body");
     w.close("w:document");
     w.finish()
@@ -435,7 +545,7 @@ fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], cont
     w.close("w:tbl");
 }
 
-fn write_section(w: &mut Writer, doc: &Document) {
+fn write_section(w: &mut Writer, doc: &Document, pages: &[PageTextPart]) {
     let page = doc.page();
     let width = unsigned_twips(page.width).max(1);
     let height = unsigned_twips(page.height).max(1);
@@ -453,6 +563,17 @@ fn write_section(w: &mut Writer, doc: &Document) {
     .map(|(name, value)| (name, value.to_string()));
 
     w.open("w:sectPr", &[]);
+    // Header references come first, then footer references.
+    for footer in [false, true] {
+        for part in pages.iter().filter(|part| part.footer == footer) {
+            let name = if footer {
+                "w:footerReference"
+            } else {
+                "w:headerReference"
+            };
+            w.empty(name, &[("w:type", part.which), ("r:id", &part.id)]);
+        }
+    }
     let mut size = vec![("w:w", width.as_str()), ("w:h", height.as_str())];
     if page.is_landscape() {
         size.push(("w:orient", "landscape"));
@@ -460,6 +581,9 @@ fn write_section(w: &mut Writer, doc: &Document) {
     w.empty("w:pgSz", &size);
     let margins: Vec<(&str, &str)> = margins.iter().map(|(k, v)| (*k, v.as_str())).collect();
     w.empty("w:pgMar", &margins);
+    if doc.header_footer().different_first_page {
+        w.empty("w:titlePg", &[]);
+    }
     w.close("w:sectPr");
 }
 

@@ -247,6 +247,16 @@ fn paint_pages(
         ));
         window.paint_quad(fill(page_bounds, page_color()));
 
+        if let Some((_, lines)) = state_page_texts(frame, page) {
+            for line in lines {
+                let height = line.shaped.ascent + line.shaped.descent;
+                let at = page_origin + point(line.x, line.baseline - line.shaped.ascent);
+                let _ = line
+                    .shaped
+                    .paint(at, height, TextAlign::Left, None, window, cx);
+            }
+        }
+
         let content_origin = page_origin + point(geometry.margin_left, geometry.margin_top);
         for cell in layout.cells.iter().filter(|cell| cell.page == page) {
             paint_cell_edges(cell, content_origin, window);
@@ -345,6 +355,14 @@ fn paint_pages(
             ));
         }
     }
+}
+
+/// The header and footer of a page in view.
+fn state_page_texts(
+    frame: &Frame,
+    page: usize,
+) -> Option<&(usize, Vec<crate::layout::PageTextLine>)> {
+    frame.page_texts.iter().find(|(shown, _)| *shown == page)
 }
 
 /// Draws a table cell's top and left edges, and its right and bottom ones

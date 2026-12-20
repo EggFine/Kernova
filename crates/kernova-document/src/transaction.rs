@@ -1,8 +1,8 @@
 use crate::{
-    Block, BlockContent, BlockId, CellRef, Document, EditError, IMAGE_CHAR, ImageData, ImageId,
-    InlineImage, LineSpacing, ListDef, ListId, ListRef, MAX_TABLE_SIZE, Metadata, PageSetup,
-    Paragraph, ParagraphProps, Position, Range, RunProps, Style, StyleId, TableColumn, TableDef,
-    TableId, TableRow,
+    Block, BlockContent, BlockId, CellRef, Document, EditError, HeaderFooter, IMAGE_CHAR,
+    ImageData, ImageId, InlineImage, LineSpacing, ListDef, ListId, ListRef, MAX_TABLE_SIZE,
+    Metadata, PageSetup, Paragraph, ParagraphProps, Position, Range, RunProps, Style, StyleId,
+    TableColumn, TableDef, TableId, TableRow,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -39,6 +39,10 @@ pub enum Step {
     SetMeta {
         old: Box<Metadata>,
         new: Box<Metadata>,
+    },
+    SetHeaderFooter {
+        old: Box<HeaderFooter>,
+        new: Box<HeaderFooter>,
     },
     /// Adds (`old` is `None`), changes or removes (`new` is `None`) a style.
     SetStyle {
@@ -83,6 +87,10 @@ impl Step {
                 new: *old,
             },
             Step::SetMeta { old, new } => Step::SetMeta {
+                old: new.clone(),
+                new: old.clone(),
+            },
+            Step::SetHeaderFooter { old, new } => Step::SetHeaderFooter {
                 old: new.clone(),
                 new: old.clone(),
             },
@@ -355,6 +363,12 @@ impl Document {
                     return Err(EditError::Mismatch);
                 }
                 self.set_meta_raw((**new).clone());
+            }
+            Step::SetHeaderFooter { old, new } => {
+                if self.header_footer() != &**old {
+                    return Err(EditError::Mismatch);
+                }
+                self.set_header_footer_raw((**new).clone());
             }
             Step::SetStyle { id, old, new } => {
                 if self.styles().get(id) != old.as_deref() {
@@ -639,6 +653,20 @@ impl Tx<'_> {
             return Ok(());
         }
         self.push(Step::SetPage { old, new: page })
+    }
+
+    /// Sets the header and footer of every page. One that shows nothing is
+    /// dropped.
+    pub fn set_header_footer(&mut self, header_footer: HeaderFooter) -> Result<(), EditError> {
+        let new = header_footer.normalized();
+        let old = self.doc.header_footer().clone();
+        if old == new {
+            return Ok(());
+        }
+        self.push(Step::SetHeaderFooter {
+            old: Box::new(old),
+            new: Box::new(new),
+        })
     }
 
     pub fn set_meta(&mut self, meta: Metadata) -> Result<(), EditError> {

@@ -40,6 +40,8 @@ const PARAGRAPH_MARK_PT: f32 = 4.0;
 const CELL_PADDING_PT: f32 = 5.4;
 /// Space between a table cell's top and bottom edges and its text.
 const CELL_PADDING_VERTICAL_PT: f32 = 1.0;
+/// Font size of headers and footers: 小五, as Chinese Word's Header style.
+const PAGE_TEXT_PT: f32 = 9.0;
 
 /// Converts document points to screen pixels at a zoom factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,6 +157,10 @@ pub struct PageGeometry {
     pub margin_left: Pixels,
     pub content_width: Pixels,
     pub content_height: Pixels,
+    /// From the page's top edge to the header's top.
+    pub header: Pixels,
+    /// From the page's bottom edge to the footer's bottom.
+    pub footer: Pixels,
 }
 
 impl PageGeometry {
@@ -166,6 +172,8 @@ impl PageGeometry {
             margin_left: scale.pt(page.margins.left),
             content_width: scale.pt(page.content_width()).max(px(1.)),
             content_height: scale.pt(page.content_height()).max(px(1.)),
+            header: scale.pt(page.margins.header),
+            footer: scale.pt(page.margins.footer),
         }
     }
 }
@@ -204,6 +212,70 @@ pub struct CellBox {
     pub borders: bool,
     /// The cell's lines, as indices into [`DocumentLayout::placed`].
     pub lines: Range<usize>,
+}
+
+/// A page's header or footer, shaped.
+#[derive(Clone, Debug)]
+pub struct PageTextLine {
+    /// Where the text starts, from the page's left edge.
+    pub x: Pixels,
+    /// Its baseline, from the page's top edge.
+    pub baseline: Pixels,
+    pub shaped: ShapedLine,
+}
+
+/// The header and footer of page `page` (from 0) of `pages`, shaped, in
+/// the text of the Normal style at the size of Chinese Word's Header style.
+pub fn page_texts(
+    doc: &Document,
+    fonts: &FontBook,
+    text_system: &WindowTextSystem,
+    scale: Scale,
+    page: usize,
+    pages: usize,
+) -> Vec<PageTextLine> {
+    let geometry = PageGeometry::new(doc.page(), scale);
+    let context = Context {
+        doc,
+        fonts,
+        text_system,
+        scale,
+        content_width: geometry.content_width,
+        content_height: geometry.content_height,
+    };
+    let props = RunProps {
+        font_size: Some(PAGE_TEXT_PT),
+        ..RunProps::default()
+    };
+    let style = context.text_style(&Paragraph::new(), &props);
+    let (header, footer) = doc.header_footer().on_page(page);
+    let mut lines = Vec::new();
+    for (text, at_top) in [(header, true), (footer, false)] {
+        let Some(text) = text else { continue };
+        let shown = text.render(page + 1, pages);
+        if shown.trim().is_empty() {
+            continue;
+        }
+        let shaped = context.shape_plain(&shown, &style);
+        let width = shaped.width();
+        let x = geometry.margin_left
+            + match text.alignment {
+                Alignment::Center => (geometry.content_width - width) / 2.,
+                Alignment::Right => geometry.content_width - width,
+                _ => px(0.),
+            };
+        let baseline = if at_top {
+            geometry.header + shaped.ascent
+        } else {
+            geometry.height - geometry.footer - shaped.descent
+        };
+        lines.push(PageTextLine {
+            x,
+            baseline,
+            shaped,
+        });
+    }
+    lines
 }
 
 /// Where the cursor is drawn, relative to its page's top-left corner.
@@ -1358,6 +1430,28 @@ impl Context<'_> {
             styles.push((0, self.text_style(paragraph, &RunProps::default())));
         }
         (segments, styles)
+    }
+
+    /// Text in one style, each character in the font for its script.
+    fn shape_plain(&self, text: &str, style: &TextStyle) -> ShapedLine {
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut last_font: Option<&Font> = None;
+        for ch in text.chars() {
+            let font = if is_east_asian(ch) {
+                &style.east_asian
+            } else {
+                &style.latin
+            };
+            match runs.last_mut() {
+                Some(run) if last_font == Some(font) => run.len += ch.len_utf8(),
+                _ => {
+                    runs.push(style.run(font, ch.len_utf8()));
+                    last_font = Some(font);
+                }
+            }
+        }
+        self.text_system
+            .shape_line(SharedString::from(text.to_owned()), style.size, &runs, None)
     }
 
     fn shape_marker(&self, marker: &str, style: &TextStyle) -> ShapedLine {

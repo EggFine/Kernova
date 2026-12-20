@@ -1,6 +1,7 @@
 use crate::{
-    BlockId, CellRef, EditError, ImageData, ImageId, ListDef, ListId, MAX_LIST_LEVEL, PageSetup,
-    Paragraph, ParagraphProps, RunProps, Style, StyleId, StyleKind, Styles, TableDef, TableId,
+    BlockId, CellRef, EditError, HeaderFooter, ImageData, ImageId, ListDef, ListId, MAX_LIST_LEVEL,
+    PageSetup, Paragraph, ParagraphProps, RunProps, Style, StyleId, StyleKind, Styles, TableDef,
+    TableId,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -105,6 +106,8 @@ impl Range {
 pub struct Document {
     meta: Metadata,
     page: PageSetup,
+    #[serde(skip_serializing_if = "HeaderFooter::is_empty")]
+    header_footer: HeaderFooter,
     styles: Styles,
     lists: BTreeMap<ListId, ListDef>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -134,6 +137,11 @@ impl Document {
 
     pub fn page(&self) -> &PageSetup {
         &self.page
+    }
+
+    /// The header and footer of every page.
+    pub fn header_footer(&self) -> &HeaderFooter {
+        &self.header_footer
     }
 
     pub fn styles(&self) -> &Styles {
@@ -507,6 +515,10 @@ impl Document {
         self.page = page;
     }
 
+    pub(crate) fn set_header_footer_raw(&mut self, header_footer: HeaderFooter) {
+        self.header_footer = header_footer;
+    }
+
     pub(crate) fn set_meta_raw(&mut self, meta: Metadata) {
         self.meta = meta;
     }
@@ -540,6 +552,7 @@ impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         self.meta == other.meta
             && self.page == other.page
+            && self.header_footer == other.header_footer
             && self.styles == other.styles
             && self.lists == other.lists
             && self.images == other.images
@@ -566,6 +579,7 @@ impl Default for Document {
 pub struct DocumentBuilder {
     pub meta: Metadata,
     pub page: PageSetup,
+    pub header_footer: HeaderFooter,
     pub styles: Styles,
     pub lists: BTreeMap<ListId, ListDef>,
     pub images: BTreeMap<ImageId, ImageData>,
@@ -654,6 +668,7 @@ impl DocumentBuilder {
         Document {
             meta: self.meta,
             page: self.page,
+            header_footer: self.header_footer.normalized(),
             styles,
             lists,
             images,
@@ -735,6 +750,8 @@ struct DocumentData {
     #[serde(default)]
     page: PageSetup,
     #[serde(default)]
+    header_footer: HeaderFooter,
+    #[serde(default)]
     styles: Styles,
     #[serde(default)]
     lists: BTreeMap<ListId, ListDef>,
@@ -762,6 +779,7 @@ impl TryFrom<DocumentData> for Document {
         let document = Document {
             meta: data.meta,
             page: data.page,
+            header_footer: data.header_footer,
             styles: data.styles,
             lists: data.lists,
             images: data.images,

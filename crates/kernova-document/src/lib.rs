@@ -18,6 +18,7 @@
 pub mod base64;
 mod document;
 mod error;
+mod header_footer;
 mod history;
 mod id;
 mod image;
@@ -33,6 +34,7 @@ pub use document::{
     Block, BlockContent, Document, DocumentBuilder, Imported, Metadata, Position, Range,
 };
 pub use error::EditError;
+pub use header_footer::{FieldNames, HeaderFooter, PagePart, PageText};
 pub use history::History;
 pub use id::{BlockId, ListId, StyleId};
 pub use image::{IMAGE_CHAR, ImageData, ImageFormat, ImageId, InlineImage};

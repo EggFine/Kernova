@@ -262,7 +262,6 @@ fn warnings_are_reported_once_each() {
         "批注",
         "公式已转换",
         "隐藏文字",
-        "页眉和页脚",
         "嵌入的对象",
     ] {
         assert!(
@@ -270,7 +269,7 @@ fn warnings_are_reported_once_each() {
             "no warning about {expected}: {warnings:#?}"
         );
     }
-    assert_eq!(warnings.len(), 10, "{warnings:#?}");
+    assert_eq!(warnings.len(), 9, "{warnings:#?}");
 }
 
 #[test]
