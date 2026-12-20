@@ -3,6 +3,7 @@
 
 mod agent_dialog;
 mod autosave;
+mod confirm;
 mod find_bar;
 mod mcp;
 mod page_setup;
@@ -95,6 +96,7 @@ struct FileInfo {
 }
 
 /// What to do once unsaved changes are dealt with.
+#[derive(Clone)]
 enum AfterSave {
     NewDocument,
     Open(Option<PathBuf>),
@@ -214,25 +216,26 @@ impl Workspace {
             self.carry_on(next, window, cx);
             return;
         }
-        let message = format!("是否保存对“{}”的更改？", self.display_name());
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &message,
-            Some("如果不保存，所做的更改将会丢失。"),
-            &["保存", "不保存", "取消"],
+        let question = confirm::Question {
+            title: format!("是否保存对“{}”的更改？", self.display_name()),
+            detail: vec!["如果不保存，所做的更改将会丢失。".into()],
+            choices: vec![
+                confirm::Choice::primary("保存"),
+                confirm::Choice::normal("不保存"),
+                confirm::Choice::normal("取消"),
+            ],
+            escape: Some(2),
+        };
+        self.ask(
+            question,
+            window,
             cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(answer) = answer.await else {
-                return;
-            };
-            let _ = this.update_in(cx, |this, window, cx| match answer {
-                0 => this.save(Some(next), window, cx),
-                1 => this.carry_on(next, window, cx),
+            move |this, answer, window, cx| match answer {
+                0 => this.save(Some(next.clone()), window, cx),
+                1 => this.carry_on(next.clone(), window, cx),
                 _ => {}
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn carry_on(&mut self, next: AfterSave, window: &mut Window, cx: &mut Context<Self>) {
@@ -419,31 +422,29 @@ impl Workspace {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let detail = format!(
-            "打开这个文件时，以下内容没有导入 Kernova：\n{}\n\n保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。",
-            lost.iter()
-                .map(|line| format!("· {line}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("覆盖“{name}”会丢失其中未能导入的内容"),
-            Some(&detail),
-            &["另存为…", "仍然覆盖", "取消"],
+        let mut detail = vec!["打开这个文件时，以下内容没有导入 Kernova：".to_owned()];
+        detail.extend(lost.iter().map(|line| format!("· {line}")));
+        detail.push("保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。".into());
+        let question = confirm::Question {
+            title: format!("覆盖“{name}”会丢失其中未能导入的内容"),
+            detail,
+            choices: vec![
+                confirm::Choice::primary("另存为…"),
+                confirm::Choice::danger("仍然覆盖"),
+                confirm::Choice::normal("取消"),
+            ],
+            escape: Some(2),
+        };
+        self.ask(
+            question,
+            window,
             cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(answer) = answer.await else {
-                return;
-            };
-            let _ = this.update_in(cx, |this, window, cx| match answer {
-                0 => this.choose_save_path(next, window, cx),
-                1 => this.write_now(file, next, window, cx),
+            move |this, answer, window, cx| match answer {
+                0 => this.choose_save_path(next.clone(), window, cx),
+                1 => this.write_now(file.clone(), next.clone(), window, cx),
                 _ => {}
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn write_now(
