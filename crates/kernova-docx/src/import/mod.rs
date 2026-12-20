@@ -14,6 +14,8 @@ use kernova_document::{Document, Imported, Metadata, PageSetup};
 use numbering::Numbering;
 use styles::StyleSheet;
 
+const NO_MAIN_PART: &str = "文件中找不到 Word 文档的正文，它可能不是 .docx 文件，或者已经损坏。";
+
 /// A kind of content that was dropped or approximated. Each is reported
 /// once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,22 +90,20 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
         // Files from careless generators may lack `_rels/.rels`.
         _ if package.has_part("word/document.xml") => "word/document.xml".to_owned(),
         _ => {
-            return Err(DocxError::Invalid(
-                "the package has no main document part".into(),
-            ));
+            return Err(DocxError::Invalid(NO_MAIN_PART.into()));
         }
     };
     let root = package
         .read_xml(&main)?
-        .ok_or_else(|| DocxError::Invalid("the package has no main document part".into()))?;
+        .ok_or_else(|| DocxError::Invalid(NO_MAIN_PART.into()))?;
     if !root.is("w:document") {
         return Err(DocxError::Invalid(
-            "the main part is not a WordprocessingML document".into(),
+            "这个文件的正文部分不是 Word 文档，它可能是别的程序生成的文件。".into(),
         ));
     }
     let body = root
         .child("w:body")
-        .ok_or_else(|| DocxError::Invalid("the document has no body".into()))?;
+        .ok_or_else(|| DocxError::Invalid("Word 文档缺少正文，文件可能已经损坏。".into()))?;
     let rels = package.relationships(&main).unwrap_or_default();
 
     let final_section = body.elements().filter(|e| e.is("w:sectPr")).last();

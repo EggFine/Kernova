@@ -17,17 +17,22 @@ mod xml;
 use kernova_document::{Document, Imported};
 
 /// Why a DOCX file could not be read or written.
+///
+/// The messages are written for the person using Kernova, in Chinese like
+/// the rest of the interface. Details from the ZIP and XML readers follow on
+/// a second line.
 #[derive(Debug, thiserror::Error)]
 pub enum DocxError {
-    #[error("the file is not a valid ZIP package: {0}")]
+    #[error("这个文件不是有效的 Word 文档（.docx），可能已经损坏。\n详细信息：{0}")]
     Zip(#[from] zip::result::ZipError),
-    #[error("the file is not a valid DOCX document: {0}")]
+    /// The package is not a DOCX document. The message is a whole sentence.
+    #[error("{0}")]
     Invalid(String),
-    #[error("part {part} of the DOCX package is not well-formed XML: {message}")]
+    #[error("Word 文档中的 {part} 部分格式有误，文件可能已经损坏。\n详细信息：{message}")]
     Xml { part: String, message: String },
-    #[error("part {0} of the DOCX package is too large")]
+    #[error("Word 文档中的 {0} 部分太大，Kernova 无法打开。")]
     TooLarge(String),
-    #[error("could not read or write the DOCX package: {0}")]
+    #[error("读写 Word 文档时出错：{0}")]
     Io(#[from] std::io::Error),
 }
 

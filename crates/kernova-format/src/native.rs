@@ -40,21 +40,22 @@ struct Manifest {
     generator: Option<String>,
 }
 
-/// Why a `.kn` file could not be read or written.
+/// Why a `.kn` file could not be read or written. The messages are written
+/// for the person using Kernova; details follow on a second line.
 #[derive(Debug, thiserror::Error)]
 pub enum NativeError {
-    #[error("the file is not a valid Kernova package: {0}")]
+    #[error("这个文件不是有效的 Kernova 文档（.kn），可能已经损坏。\n详细信息：{0}")]
     Zip(#[from] ZipError),
-    #[error("the file is not a Kernova document: {0}")]
+    #[error("这个文件不是 Kernova 文档（.kn）。\n详细信息：{0}")]
     NotKernova(String),
     #[error(
-        "the file was saved by a newer version of Kernova \
-         (format version {found}; this version reads up to {supported})"
+        "这个文件是用更新版本的 Kernova 保存的（格式版本 {found}，当前版本最高能读取 {supported}），\
+         请升级 Kernova 后再打开。"
     )]
     TooNew { found: u32, supported: u32 },
-    #[error("the document data is damaged: {0}")]
+    #[error("Kernova 文档的数据已经损坏。\n详细信息：{0}")]
     Damaged(String),
-    #[error(transparent)]
+    #[error("读写 Kernova 文档时出错：{0}")]
     Io(#[from] std::io::Error),
 }
 
@@ -84,21 +85,21 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
 
     let mimetype = read_entry(&mut archive, "mimetype")?
-        .ok_or_else(|| NativeError::NotKernova("it has no mimetype entry".into()))?;
+        .ok_or_else(|| NativeError::NotKernova("文件中没有 mimetype 条目".into()))?;
     let mimetype = String::from_utf8_lossy(&mimetype);
     if mimetype.trim() != MIME_TYPE {
         return Err(NativeError::NotKernova(format!(
-            "its type is {:?}",
+            "文件类型是 {:?}",
             mimetype.trim()
         )));
     }
 
     let manifest = read_entry(&mut archive, "manifest.json")?
-        .ok_or_else(|| NativeError::Damaged("manifest.json is missing".into()))?;
+        .ok_or_else(|| NativeError::Damaged("缺少 manifest.json".into()))?;
     let manifest: Manifest = serde_json::from_slice(&manifest).map_err(damaged)?;
     if manifest.format != FORMAT_NAME {
         return Err(NativeError::NotKernova(format!(
-            "its manifest names the format {:?}",
+            "清单中的格式是 {:?}",
             manifest.format
         )));
     }
@@ -110,7 +111,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
     }
 
     let document = read_entry(&mut archive, "document.json")?
-        .ok_or_else(|| NativeError::Damaged("document.json is missing".into()))?;
+        .ok_or_else(|| NativeError::Damaged("缺少 document.json".into()))?;
     let document: Document = serde_json::from_slice(&document).map_err(damaged)?;
     Ok(Imported {
         document,
@@ -136,12 +137,12 @@ fn read_entry<R: Read + std::io::Seek>(
         Err(error) => return Err(error.into()),
     };
     if entry.size() > MAX_ENTRY_SIZE {
-        return Err(NativeError::Damaged(format!("{name} is too large")));
+        return Err(NativeError::Damaged(format!("{name} 太大")));
     }
     let mut bytes = Vec::new();
     entry.take(MAX_ENTRY_SIZE + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_ENTRY_SIZE {
-        return Err(NativeError::Damaged(format!("{name} is too large")));
+        return Err(NativeError::Damaged(format!("{name} 太大")));
     }
     Ok(Some(bytes))
 }
