@@ -399,7 +399,8 @@ impl Document {
                 .tables
                 .get(&cell.table)
                 .ok_or(EditError::UnknownTable(cell.table))?;
-            if table.cell_index(cell).is_none() {
+            // A cell a merged cell covers holds nothing.
+            if table.anchor(cell) != Some(cell) {
                 return Err(EditError::BrokenTable(cell.table));
             }
         }
@@ -695,13 +696,10 @@ fn repair_tables(paragraphs: &mut Vec<Paragraph>, tables: &mut BTreeMap<TableId,
     let mut seen = HashSet::new();
     let mut current = None;
     for paragraph in paragraphs.iter_mut() {
-        if let Some(cell) = paragraph.cell
-            && tables
-                .get(&cell.table)
-                .and_then(|t| t.cell_index(cell))
-                .is_none()
-        {
-            paragraph.cell = None;
+        // A paragraph of a cell a merged cell covers goes into the merged
+        // cell; one of a cell the grid lacks leaves the table.
+        if let Some(cell) = paragraph.cell {
+            paragraph.cell = tables.get(&cell.table).and_then(|t| t.anchor(cell));
         }
         let table = paragraph.cell.map(|cell| cell.table);
         if table != current {

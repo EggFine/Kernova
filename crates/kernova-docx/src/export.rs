@@ -515,11 +515,36 @@ fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], cont
             w.empty("w:tblHeader", &[]);
             w.close("w:trPr");
         }
-        for (column, width) in table.columns.iter().zip(&widths) {
+        let row_index = table.row_index(row.id).unwrap_or(0);
+        for (column_index, column) in table.columns.iter().enumerate() {
+            let (rows, columns) = table.area_at(row_index, column_index);
+            // Columns a merged cell takes after its first are part of it.
+            if column_index != columns.start {
+                continue;
+            }
+            let width: f32 = table.columns[columns.clone()].iter().map(|c| c.width).sum();
+            let width = unsigned_twips(width).max(1).to_string();
+            let span = columns.len().to_string();
             w.open("w:tc", &[]);
             w.open("w:tcPr", &[]);
-            w.empty("w:tcW", &[("w:w", width), ("w:type", "dxa")]);
+            w.empty("w:tcW", &[("w:w", &width), ("w:type", "dxa")]);
+            if columns.len() > 1 {
+                w.empty("w:gridSpan", &[("w:val", &span)]);
+            }
+            if rows.len() > 1 {
+                if row_index == rows.start {
+                    w.empty("w:vMerge", &[("w:val", "restart")]);
+                } else {
+                    w.empty("w:vMerge", &[]);
+                }
+            }
             w.close("w:tcPr");
+            // Below its first row a merged cell holds only an empty paragraph.
+            if row_index != rows.start {
+                w.empty("w:p", &[]);
+                w.close("w:tc");
+                continue;
+            }
             let count = rest
                 .iter()
                 .take_while(|p| in_cell(p, row.id, column.id))

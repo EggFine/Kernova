@@ -589,3 +589,41 @@ fn headers_and_footers_round_trip() {
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     assert_eq!(imported.document.header_footer(), &header_footer);
 }
+
+#[test]
+fn merged_cells_round_trip() {
+    use kernova_document::{Origin, Position, TableDef};
+    let mut doc = Document::new();
+    let start = doc.start();
+    let table = doc
+        .edit(Origin::User, |tx| {
+            let (table, first) = tx.insert_table(start, TableDef::new(3, 3, 300.0))?;
+            tx.insert_text(first, "合并")?;
+            tx.merge_cells(table, 0..2, 0..2)?;
+            tx.merge_cells(table, 2..3, 1..3)?;
+            Ok(table)
+        })
+        .unwrap()
+        .0;
+    let last = doc.cell_blocks(doc.table(table).unwrap().cell_at(table, 2, 1).unwrap())[0];
+    doc.edit(Origin::User, |tx| {
+        tx.insert_text(Position::new(last, 0), "底行")
+    })
+    .unwrap();
+
+    let bytes = kernova_docx::export(&doc).unwrap();
+    let xml = part(&bytes, "word/document.xml").unwrap();
+    assert_well_formed("word/document.xml", &xml);
+    assert!(xml.contains(r#"<w:vMerge w:val="restart"/>"#), "{xml}");
+    let imported = kernova_docx::import(&bytes).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let back = imported.document;
+    let grid = back.tables().values().next().unwrap();
+    assert_eq!(grid.areas(), [(0..2, 0..2), (2..3, 1..3)]);
+    let texts: Vec<String> = back
+        .paragraphs()
+        .filter(|(_, p)| p.cell.is_some())
+        .map(|(_, p)| p.text())
+        .collect();
+    assert_eq!(texts, ["合并", "", "", "", "底行"]);
+}

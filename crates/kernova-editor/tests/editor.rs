@@ -511,3 +511,43 @@ fn tab_moves_through_a_table_and_adds_a_row_at_its_end(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(cells(&editor, cx).len(), 9);
 }
+
+#[gpui_kit::test]
+fn cells_selected_together_are_merged_and_split(cx: &mut TestAppContext) {
+    use kernova_editor::TableCommand;
+    let (editor, cx) = open(cx, Document::new());
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.insert_table(2, 2, window, cx)));
+    type_text(&editor, cx, "甲");
+    cx.simulate_keystrokes("tab");
+    type_text(&editor, cx, "乙");
+    // From the end of the first cell into the second.
+    cx.simulate_keystrokes("shift-tab end shift-right shift-right");
+    assert!(editor.read_with(cx, |editor, _| {
+        editor.formatting().table.unwrap().spans_cells
+    }));
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.table_command(TableCommand::MergeCells, window, cx)
+        })
+    });
+    assert_eq!(
+        cells(&editor, cx)[..3],
+        [
+            ("甲".into(), Some((0, 0))),
+            ("乙".into(), Some((0, 0))),
+            (String::new(), Some((1, 0))),
+        ]
+    );
+    assert!(editor.read_with(cx, |editor, _| editor.formatting().table.unwrap().merged));
+    // Tab skips the covered cell.
+    cx.simulate_keystrokes("tab");
+    type_text(&editor, cx, "丙");
+    assert_eq!(cells(&editor, cx)[2], ("丙".into(), Some((1, 0))));
+    cx.simulate_keystrokes("up");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.table_command(TableCommand::SplitCell, window, cx)
+        })
+    });
+    assert_eq!(cells(&editor, cx)[2], (String::new(), Some((0, 1))));
+}

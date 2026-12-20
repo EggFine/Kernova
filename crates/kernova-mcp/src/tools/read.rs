@@ -222,7 +222,14 @@ pub(crate) fn read_table(args: &Args, context: &DocumentContext) -> Result<Value
             let cells: Vec<Value> = table
                 .columns
                 .iter()
-                .map(|column| {
+                .enumerate()
+                .map(|(column_index, column)| {
+                    let (rows, columns) = table.area_at(index, column_index);
+                    if (rows.start, columns.start) != (index, column_index) {
+                        return json!({
+                            "merged_into": { "row": rows.start, "column": columns.start },
+                        });
+                    }
                     let blocks = doc.cell_blocks(CellRef {
                         table: id,
                         row: row.id,
@@ -232,10 +239,17 @@ pub(crate) fn read_table(args: &Args, context: &DocumentContext) -> Result<Value
                         .iter()
                         .filter_map(|block| Some(doc.paragraph(*block)?.text()))
                         .collect();
-                    json!({
+                    let mut cell = json!({
                         "paragraphs": blocks.iter().map(BlockId::to_string).collect::<Vec<_>>(),
                         "text": text.join("\n"),
-                    })
+                    });
+                    if rows.len() > 1 {
+                        cell["row_span"] = json!(rows.len());
+                    }
+                    if columns.len() > 1 {
+                        cell["column_span"] = json!(columns.len());
+                    }
+                    cell
                 })
                 .collect();
             json!({ "row": index, "header": row.header, "cells": cells })

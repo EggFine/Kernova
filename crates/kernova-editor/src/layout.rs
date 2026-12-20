@@ -200,6 +200,10 @@ pub struct CellBox {
     pub table: TableId,
     pub row: usize,
     pub column: usize,
+    /// How many rows and columns the cell takes: more than one for a merged
+    /// cell.
+    pub row_span: usize,
+    pub column_span: usize,
     /// Whether the cell's right edge is drawn: it is in the last column.
     /// Others draw their top and left edges only, which are their
     /// neighbours' bottom and right edges.
@@ -278,6 +282,17 @@ pub fn page_texts(
     lines
 }
 
+/// Cells drawn again on a later page: a table's heading rows, repeated at
+/// the top of each page it runs onto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepeatedCells {
+    pub page: usize,
+    /// The cells, as indices into [`DocumentLayout::cells`].
+    pub cells: Range<usize>,
+    /// How far down the page they move from where they first are.
+    pub dy: Pixels,
+}
+
 /// Where the cursor is drawn, relative to its page's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caret {
@@ -306,6 +321,8 @@ pub struct DocumentLayout {
     paragraph_mark: Pixels,
     /// Every table cell, in reading order.
     pub cells: Vec<CellBox>,
+    /// Heading rows repeated on the pages their tables run onto.
+    pub repeats: Vec<RepeatedCells>,
     /// For each paragraph, the index in `cells` of the cell it is in.
     paragraph_cell: Vec<Option<usize>>,
 }
@@ -441,7 +458,7 @@ impl DocumentLayout {
                     return Some(if down { current + 1 } else { current - 1 });
                 }
                 let row = if down {
-                    cell.row + 1
+                    cell.row + cell.row_span
                 } else {
                     match cell.row.checked_sub(1) {
                         Some(row) => row,
@@ -449,7 +466,9 @@ impl DocumentLayout {
                     }
                 };
                 let beside = self.cells.iter().find(|other| {
-                    other.table == cell.table && other.row == row && other.column == cell.column
+                    other.table == cell.table
+                        && (other.row..other.row + other.row_span).contains(&row)
+                        && (other.column..other.column + other.column_span).contains(&cell.column)
                 });
                 if let Some(beside) = beside {
                     return Some(if down {
@@ -667,14 +686,21 @@ pub fn layout_document(
             let edges = columns
                 .entry(cell.table)
                 .or_insert_with(|| column_edges(table, scale, geometry.content_width));
-            let (x, width) = edges[column];
+            let (rows, spanned) = table.area_at(row, column);
+            let spanned = spanned.start..spanned.end.min(edges.len());
+            let (x, _) = edges[column];
+            let width = edges[spanned.clone()]
+                .iter()
+                .fold(px(0.), |sum, (_, width)| sum + *width);
             Some(Slot {
                 table: cell.table,
                 row,
                 column,
+                row_span: rows.len(),
+                column_span: spanned.len(),
                 x,
                 width,
-                last_column: column + 1 == edges.len(),
+                last_column: spanned.end == edges.len(),
                 borders: table.borders,
             })
         });
@@ -724,6 +750,7 @@ pub fn layout_document(
     paginate(
         paragraphs,
         &slots,
+        doc,
         geometry,
         scale.pt(PARAGRAPH_MARK_PT),
         scale.pt(CELL_PADDING_VERTICAL_PT),
@@ -736,6 +763,8 @@ struct Slot {
     table: TableId,
     row: usize,
     column: usize,
+    row_span: usize,
+    column_span: usize,
     /// The cell's left edge and width, from the content area's left edge.
     x: Pixels,
     width: Pixels,
@@ -795,6 +824,7 @@ struct Paginator<'a> {
     placed: Vec<PlacedLine>,
     first_placed: Vec<usize>,
     cells: Vec<CellBox>,
+    repeats: Vec<RepeatedCells>,
     paragraph_cell: Vec<Option<usize>>,
     page: usize,
     y: Pixels,
@@ -846,87 +876,153 @@ impl Paginator<'_> {
         self.y += paragraph.space_after;
     }
 
-    /// Places the rows of the table whose paragraphs are `range`, with
-    /// `slots` saying where each goes. A row that does not fit on the page
-    /// starts the next one; one taller than a page runs off its bottom.
-    fn table(&mut self, range: Range<usize>, slots: &[Option<Slot>], padding: Pixels) {
+    /// Places the rows of the table `grid` whose paragraphs are `range`,
+    /// with `slots` saying where each goes.
+    ///
+    /// Each row is as tall as its tallest cell; a merged cell taller than
+    /// the rows it covers makes the last of them taller. Rows that a merged
+    /// cell joins stay together: those that do not fit on the page start
+    /// the next one, after the table's heading rows again, and those taller
+    /// than a page run off its bottom.
+    fn table(
+        &mut self,
+        range: Range<usize>,
+        slots: &[Option<Slot>],
+        padding: Pixels,
+        grid: &TableDef,
+    ) {
         let slot = |index: usize| slots[index].expect("a table's paragraphs have slots");
-        let mut row_start = range.start;
-        let mut last_row: Range<usize> = 0..0;
-        while row_start < range.end {
-            let row = slot(row_start).row;
-            let row_end = (row_start..range.end)
-                .find(|&index| slot(index).row != row)
-                .unwrap_or(range.end);
-            let mut cells: Vec<(Slot, Range<usize>)> = Vec::new();
-            let mut start = row_start;
-            while start < row_end {
-                let column = slot(start).column;
-                let end = (start..row_end)
-                    .find(|&index| slot(index).column != column)
-                    .unwrap_or(row_end);
-                cells.push((slot(start), start..end));
-                start = end;
-            }
-            let content = cells
-                .iter()
-                .map(|(_, paragraphs)| {
-                    paragraphs
-                        .clone()
-                        .map(|index| {
-                            let paragraph = &self.paragraphs[index].1;
-                            paragraph.space_before
-                                + paragraph.lines_height()
-                                + paragraph.space_after
-                        })
-                        .fold(px(0.), |sum, height| sum + height)
+        // Each cell holding paragraphs, in reading order.
+        let mut cells: Vec<(Slot, Range<usize>)> = Vec::new();
+        let mut start = range.start;
+        while start < range.end {
+            let first = slot(start);
+            let end = (start..range.end)
+                .find(|&index| {
+                    let other = slot(index);
+                    (other.row, other.column) != (first.row, first.column)
                 })
-                .fold(px(0.), Pixels::max);
-            let height = content + padding * 2.;
-            if self.y > px(0.) && self.y + height > self.page_height {
-                for cell in &mut self.cells[last_row.clone()] {
-                    cell.bottom_edge = true;
-                }
-                self.new_page();
-            }
-            let row_cells = self.cells.len()..self.cells.len() + cells.len();
-            for (slot, paragraphs) in cells {
-                let first_line = self.placed.len();
-                let mut y = self.y + padding;
-                for index in paragraphs {
-                    self.first_placed.push(self.placed.len());
-                    self.paragraph_cell[index] = Some(self.cells.len());
-                    let paragraph = &self.paragraphs[index].1;
-                    y += paragraph.space_before;
-                    for (line_index, line) in paragraph.lines.iter().enumerate() {
-                        self.placed.push(PlacedLine {
-                            paragraph: index,
-                            line: line_index,
-                            page: self.page,
-                            y,
-                        });
-                        y += line.height;
-                    }
-                    y += paragraph.space_after;
-                }
-                self.cells.push(CellBox {
-                    page: self.page,
-                    bounds: Bounds::new(point(slot.x, self.y), size(slot.width, height)),
-                    table: slot.table,
-                    row: slot.row,
-                    column: slot.column,
-                    right_edge: slot.last_column,
-                    bottom_edge: false,
-                    borders: slot.borders,
-                    lines: first_line..self.placed.len(),
-                });
-            }
-            self.y += height;
-            last_row = row_cells;
-            row_start = row_end;
+                .unwrap_or(range.end);
+            cells.push((first, start..end));
+            start = end;
         }
-        for cell in &mut self.cells[last_row] {
-            cell.bottom_edge = true;
+        let rows = grid.rows.len();
+        let content = |paragraphs: &Range<usize>| {
+            paragraphs
+                .clone()
+                .map(|index| {
+                    let paragraph = &self.paragraphs[index].1;
+                    paragraph.space_before + paragraph.lines_height() + paragraph.space_after
+                })
+                .fold(px(0.), |sum, height| sum + height)
+                + padding * 2.
+        };
+        let mut heights = vec![padding * 2.; rows];
+        let mut by_span: Vec<&(Slot, Range<usize>)> = cells.iter().collect();
+        by_span.sort_by_key(|(slot, _)| slot.row_span);
+        for (slot, paragraphs) in by_span {
+            let rows = slot.row..(slot.row + slot.row_span).min(heights.len());
+            let have = heights[rows.clone()]
+                .iter()
+                .fold(px(0.), |sum, height| sum + *height);
+            let need = content(paragraphs);
+            if need > have
+                && let Some(last) = heights.get_mut(rows.end.saturating_sub(1))
+            {
+                *last += need - have;
+            }
+        }
+        // A row whose cells a merged cell joins to the next.
+        let mut joined = vec![false; rows];
+        for (slot, _) in &cells {
+            let end = (slot.row + slot.row_span).saturating_sub(1).min(rows);
+            for joins in joined.iter_mut().take(end).skip(slot.row) {
+                *joins = true;
+            }
+        }
+        // Heading rows repeat on later pages if they stand apart from the
+        // rest of the table and take less than half a page.
+        let header_rows = grid.rows.iter().take_while(|row| row.header).count();
+        let header_height = heights[..header_rows]
+            .iter()
+            .fold(px(0.), |sum, height| sum + *height);
+        let repeat = header_rows > 0
+            && header_rows < rows
+            && !joined[header_rows - 1]
+            && header_height < self.page_height / 2.;
+        let mut row_top = vec![px(0.); rows];
+        let mut row_page = vec![0; rows];
+        let mut repeats_at: Vec<(usize, Pixels)> = Vec::new();
+        let mut row = 0;
+        while row < rows {
+            let band_end = (row..rows).find(|&r| !joined[r]).unwrap_or(rows - 1) + 1;
+            let height = heights[row..band_end]
+                .iter()
+                .fold(px(0.), |sum, height| sum + *height);
+            if self.y > px(0.) && self.y + height > self.page_height {
+                self.new_page();
+                if repeat && row >= header_rows {
+                    repeats_at.push((self.page, self.y));
+                    self.y += header_height;
+                }
+            }
+            for r in row..band_end {
+                row_top[r] = self.y;
+                row_page[r] = self.page;
+                self.y += heights[r];
+            }
+            row = band_end;
+        }
+        let first_cell = self.cells.len();
+        for (slot, paragraphs) in cells {
+            let top = row_top[slot.row];
+            let page = row_page[slot.row];
+            let end = (slot.row + slot.row_span).min(rows);
+            let height = heights[slot.row..end]
+                .iter()
+                .fold(px(0.), |sum, height| sum + *height);
+            let first_line = self.placed.len();
+            let mut y = top + padding;
+            for index in paragraphs {
+                self.first_placed.push(self.placed.len());
+                self.paragraph_cell[index] = Some(self.cells.len());
+                let paragraph = &self.paragraphs[index].1;
+                y += paragraph.space_before;
+                for (line_index, line) in paragraph.lines.iter().enumerate() {
+                    self.placed.push(PlacedLine {
+                        paragraph: index,
+                        line: line_index,
+                        page,
+                        y,
+                    });
+                    y += line.height;
+                }
+                y += paragraph.space_after;
+            }
+            self.cells.push(CellBox {
+                page,
+                bounds: Bounds::new(point(slot.x, top), size(slot.width, height)),
+                table: slot.table,
+                row: slot.row,
+                column: slot.column,
+                row_span: slot.row_span,
+                column_span: slot.column_span,
+                right_edge: slot.last_column,
+                bottom_edge: end == rows || row_page[end] != page,
+                borders: slot.borders,
+                lines: first_line..self.placed.len(),
+            });
+        }
+        let header_cells = self.cells[first_cell..]
+            .iter()
+            .take_while(|cell| cell.row < header_rows)
+            .count();
+        for (page, y) in repeats_at {
+            self.repeats.push(RepeatedCells {
+                page,
+                cells: first_cell..first_cell + header_cells,
+                dy: y - row_top[0],
+            });
         }
     }
 }
@@ -934,6 +1030,7 @@ impl Paginator<'_> {
 fn paginate(
     paragraphs: Vec<(BlockId, Rc<ParagraphLayout>)>,
     slots: &[Option<Slot>],
+    doc: &Document,
     geometry: PageGeometry,
     paragraph_mark: Pixels,
     cell_padding: Pixels,
@@ -944,6 +1041,7 @@ fn paginate(
         placed: Vec::new(),
         first_placed: Vec::with_capacity(paragraphs.len()),
         cells: Vec::new(),
+        repeats: Vec::new(),
         paragraph_cell: vec![None; paragraphs.len()],
         page: 0,
         y: px(0.),
@@ -955,7 +1053,10 @@ fn paginate(
                 let end = (index..paragraphs.len())
                     .find(|&i| slots[i].is_none_or(|other| other.table != slot.table))
                     .unwrap_or(paragraphs.len());
-                paginator.table(index..end, slots, cell_padding);
+                match doc.table(slot.table) {
+                    Some(grid) => paginator.table(index..end, slots, cell_padding, grid),
+                    None => (index..end).for_each(|i| paginator.paragraph(i)),
+                }
                 index = end;
             }
             None => {
@@ -968,6 +1069,7 @@ fn paginate(
         placed,
         first_placed,
         cells,
+        repeats,
         paragraph_cell,
         page,
         ..
@@ -998,6 +1100,7 @@ fn paginate(
         page_starts,
         paragraph_mark,
         cells,
+        repeats,
         paragraph_cell,
     }
 }

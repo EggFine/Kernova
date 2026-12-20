@@ -633,6 +633,10 @@ pub(crate) fn edit_table(
         "header_rows",
         "borders",
         "widths_cm",
+        "rows",
+        "columns",
+        "row",
+        "column",
     ])?;
     let doc = context.document;
     let id = table_id(doc, args.required_str("table")?)?;
@@ -768,13 +772,53 @@ pub(crate) fn edit_table(
                 Ok(table_size(tx.doc(), id))
             })
         }
+        "merge_cells" => {
+            let span = |name: &str, len: usize| -> Result<std::ops::Range<usize>, ToolError> {
+                let pair = args
+                    .integer_list(name, 0, len as u64 - 1)?
+                    .filter(|pair| pair.len() == 2 && pair[0] <= pair[1])
+                    .ok_or_else(|| {
+                        ToolError::new(format!(
+                            "`{name}` is required: the first and last index, from 0, such as [0, 1]."
+                        ))
+                    })?;
+                Ok(pair[0] as usize..pair[1] as usize + 1)
+            };
+            let (merge_rows, merge_columns) = (span("rows", rows)?, span("columns", columns)?);
+            if merge_rows.len() * merge_columns.len() < 2 {
+                return Err(ToolError::new("Give at least two cells to merge."));
+            }
+            PreparedEdit::new(move |tx| {
+                let cell = tx.merge_cells(id, merge_rows, merge_columns)?;
+                let mut answer = table_size(tx.doc(), id);
+                answer["merged_cell"] = json!(id_strings(&tx.doc().cell_blocks(cell)));
+                Ok(answer)
+            })
+        }
+        "split_cell" => {
+            let row = args.integer("row", 0, rows as u64 - 1)?;
+            let column = args.integer("column", 0, columns as u64 - 1)?;
+            let (Some(row), Some(column)) = (row, column) else {
+                return Err(ToolError::new(
+                    "`row` and `column` are required: a cell of the merged cell, from 0.",
+                ));
+            };
+            let (area_rows, area_columns) = table.area_at(row as usize, column as usize);
+            if area_rows.len() * area_columns.len() < 2 {
+                return Err(ToolError::new("That cell is not a merged cell."));
+            }
+            PreparedEdit::new(move |tx| {
+                tx.split_cell(id, row as usize, column as usize)?;
+                Ok(table_size(tx.doc(), id))
+            })
+        }
         "delete" => PreparedEdit::new(move |tx| {
             tx.remove_table(id)?;
             Ok(json!({ "deleted_table": id.to_string() }))
         }),
         other => {
             return Err(ToolError::new(format!(
-                "Unknown action `{other}`; use insert_rows, insert_columns, delete_rows, delete_columns, set_header_rows, set_borders, set_column_widths or delete."
+                "Unknown action `{other}`; use insert_rows, insert_columns, delete_rows, delete_columns, merge_cells, split_cell, set_header_rows, set_borders, set_column_widths or delete."
             )));
         }
     };

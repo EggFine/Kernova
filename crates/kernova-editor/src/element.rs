@@ -58,6 +58,11 @@ fn gridline_color() -> Hsla {
     rgba(0x0000002E).into()
 }
 
+/// Where a dragged column edge will go.
+fn guide_color() -> Hsla {
+    rgb(0x3B82F6).into()
+}
+
 fn caret_color() -> Hsla {
     rgb(0x111111).into()
 }
@@ -123,7 +128,12 @@ impl Element for DocumentElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        window.set_cursor_style(CursorStyle::IBeam, &state.hitbox);
+        let cursor = if state.frame.column_cursor {
+            CursorStyle::ResizeLeftRight
+        } else {
+            CursorStyle::IBeam
+        };
+        window.set_cursor_style(cursor, &state.hitbox);
         let focused = focus_handle.is_focused(window);
 
         window.paint_quad(fill(bounds, desk_color()));
@@ -281,55 +291,15 @@ fn paint_pages(
         }
 
         for index in layout.lines_on_page(page) {
-            let (placed, line) = layout.line(index);
-            let paragraph = &layout.paragraphs[placed.paragraph].1;
-            let line_top = page_origin.y + geometry.margin_top + placed.y;
-            let line_left = page_origin.x + geometry.margin_left + line.left;
-            let baseline = line_top + line.baseline;
-            for fragment in &line.fragments {
-                let height = fragment.ascent() + fragment.descent();
-                let top = baseline - fragment.baseline_shift - fragment.ascent();
-                let at = point(line_left + fragment.x, top);
-                let _ =
-                    fragment
-                        .shaped
-                        .paint_background(at, height, TextAlign::Left, None, window, cx);
-            }
-            for fragment in &line.fragments {
-                let height = fragment.ascent() + fragment.descent();
-                let top = baseline - fragment.baseline_shift - fragment.ascent();
-                let at = point(line_left + fragment.x, top);
-                let _ = fragment
-                    .shaped
-                    .paint(at, height, TextAlign::Left, None, window, cx);
-            }
-            for placed in &line.images {
-                let image_bounds = Bounds::new(
-                    point(line_left + placed.x, baseline - placed.height),
-                    size(placed.width, placed.height),
-                );
-                paint_image(frame, placed.image, image_bounds, window, cx);
-            }
-            if placed.line == 0 {
-                if let Some(marker) = &paragraph.marker {
-                    let height = marker.ascent() + marker.descent();
-                    let at = point(
-                        page_origin.x + geometry.margin_left + marker.x,
-                        baseline - marker.ascent(),
-                    );
-                    let _ = marker
-                        .shaped
-                        .paint(at, height, TextAlign::Left, None, window, cx);
-                }
-                if paragraph.rule {
-                    let y = line_top + line.height / 2.;
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(page_origin.x + geometry.margin_left, y),
-                            size(geometry.content_width, px(1.)),
-                        ),
-                        rgb(0x999999),
-                    ));
+            paint_line(frame, index, page_origin, px(0.), window, cx);
+        }
+        for repeat in layout.repeats.iter().filter(|repeat| repeat.page == page) {
+            for cell in &layout.cells[repeat.cells.clone()] {
+                let mut moved = cell.clone();
+                moved.bounds.origin.y += repeat.dy;
+                paint_cell_edges(&moved, content_origin, window);
+                for index in cell.lines.clone() {
+                    paint_line(frame, index, page_origin, repeat.dy, window, cx);
                 }
             }
         }
@@ -342,6 +312,13 @@ fn paint_pages(
                 );
                 window.paint_quad(fill(underline, caret_color()));
             }
+        }
+
+        if let Some((_, x, top, bottom)) = frame.column_guide.filter(|guide| guide.0 == page) {
+            window.paint_quad(fill(
+                Bounds::new(page_origin + point(x, top), size(px(1.), bottom - top)),
+                guide_color(),
+            ));
         }
 
         if let Some(caret) = caret.filter(|caret| caret.page == page) {
@@ -357,6 +334,70 @@ fn paint_pages(
     }
 }
 
+/// Draws the line at `index` in `placed` on the page at `page_origin`,
+/// moved down by `dy`, as a repeated heading row is.
+fn paint_line(
+    frame: &Frame,
+    index: usize,
+    page_origin: gpui_kit::Point<Pixels>,
+    dy: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let layout = &frame.layout;
+    let geometry = layout.geometry;
+    let (placed, line) = layout.line(index);
+    let paragraph = &layout.paragraphs[placed.paragraph].1;
+    let line_top = page_origin.y + geometry.margin_top + placed.y + dy;
+    let line_left = page_origin.x + geometry.margin_left + line.left;
+    let baseline = line_top + line.baseline;
+    for fragment in &line.fragments {
+        let height = fragment.ascent() + fragment.descent();
+        let top = baseline - fragment.baseline_shift - fragment.ascent();
+        let at = point(line_left + fragment.x, top);
+        let _ = fragment
+            .shaped
+            .paint_background(at, height, TextAlign::Left, None, window, cx);
+    }
+    for fragment in &line.fragments {
+        let height = fragment.ascent() + fragment.descent();
+        let top = baseline - fragment.baseline_shift - fragment.ascent();
+        let at = point(line_left + fragment.x, top);
+        let _ = fragment
+            .shaped
+            .paint(at, height, TextAlign::Left, None, window, cx);
+    }
+    for placed in &line.images {
+        let image_bounds = Bounds::new(
+            point(line_left + placed.x, baseline - placed.height),
+            size(placed.width, placed.height),
+        );
+        paint_image(frame, placed.image, image_bounds, window, cx);
+    }
+    if placed.line == 0 {
+        if let Some(marker) = &paragraph.marker {
+            let height = marker.ascent() + marker.descent();
+            let at = point(
+                page_origin.x + geometry.margin_left + marker.x,
+                baseline - marker.ascent(),
+            );
+            let _ = marker
+                .shaped
+                .paint(at, height, TextAlign::Left, None, window, cx);
+        }
+        if paragraph.rule {
+            let y = line_top + line.height / 2.;
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(page_origin.x + geometry.margin_left, y),
+                    size(geometry.content_width, px(1.)),
+                ),
+                rgb(0x999999),
+            ));
+        }
+    }
+}
+
 /// The header and footer of a page in view.
 fn state_page_texts(
     frame: &Frame,
@@ -366,33 +407,38 @@ fn state_page_texts(
 }
 
 /// Draws a table cell's top and left edges, and its right and bottom ones
-/// where no neighbour draws them.
+/// where no neighbour draws them, each one screen pixel wide and on whole
+/// screen pixels, so that every line looks the same.
 fn paint_cell_edges(cell: &CellBox, content_origin: gpui_kit::Point<Pixels>, window: &mut Window) {
     let color = if cell.borders {
         border_color()
     } else {
         gridline_color()
     };
+    let scale = window.scale_factor();
+    let snap = |value: Pixels| px((f32::from(value) * scale).round() / scale);
+    let line = px(1. / scale);
     let bounds = Bounds::new(content_origin + cell.bounds.origin, cell.bounds.size);
-    let line = px(1.);
-    let width = bounds.size.width + if cell.right_edge { line } else { px(0.) };
-    window.paint_quad(fill(Bounds::new(bounds.origin, size(width, line)), color));
+    let (left, top) = (snap(bounds.left()), snap(bounds.top()));
+    let (right, bottom) = (snap(bounds.right()), snap(bounds.bottom()));
+    let across = right - left + if cell.right_edge { line } else { px(0.) };
     window.paint_quad(fill(
-        Bounds::new(bounds.origin, size(line, bounds.size.height)),
+        Bounds::new(point(left, top), size(across, line)),
+        color,
+    ));
+    window.paint_quad(fill(
+        Bounds::new(point(left, top), size(line, bottom - top)),
         color,
     ));
     if cell.right_edge {
         window.paint_quad(fill(
-            Bounds::new(
-                point(bounds.right(), bounds.top()),
-                size(line, bounds.size.height),
-            ),
+            Bounds::new(point(right, top), size(line, bottom - top)),
             color,
         ));
     }
     if cell.bottom_edge {
         window.paint_quad(fill(
-            Bounds::new(point(bounds.left(), bounds.bottom()), size(width, line)),
+            Bounds::new(point(left, bottom), size(across, line)),
             color,
         ));
     }
