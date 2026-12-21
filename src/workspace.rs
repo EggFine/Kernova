@@ -4,6 +4,9 @@
 
 mod agent_dialog;
 mod autosave;
+mod backstage;
+#[cfg(test)]
+mod backstage_tests;
 mod confirm;
 mod context_menu;
 mod export;
@@ -38,6 +41,7 @@ actions!(
     [
         NewDocument,
         OpenDocument,
+        BrowseDocument,
         SaveDocument,
         SaveDocumentAs,
         ConnectAgents,
@@ -64,8 +68,19 @@ const CONTEXT: &str = "Workspace";
 
 /// Opens a Kernova window with an empty document.
 pub fn open_window(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
+    // Where it was last time, if that is still on a screen.
+    let displays: Vec<Bounds<Pixels>> = cx
+        .displays()
+        .iter()
+        .map(|display| display.bounds())
+        .collect();
+    let restored = crate::state::current(cx)
+        .window
+        .and_then(|saved| saved.restore(&displays));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(820.)), cx)),
+        window_bounds: Some(
+            restored.unwrap_or_else(|| WindowBounds::centered(None, size(px(1100.), px(820.)), cx)),
+        ),
         // The window draws its own title bar, neo-ui's.
         titlebar: Some(title_bar::titlebar_options()),
         app_owns_titlebar_drag: true,
@@ -96,7 +111,14 @@ pub fn bind_keys(cx: &mut App) {
     };
     cx.bind_keys([
         KeyBinding::new(key("cmd-n", "ctrl-n"), NewDocument, Some(CONTEXT)),
+        // As in Word: Ctrl+O opens the backstage at 打开, Ctrl+F12 a
+        // document from a folder at once, Ctrl+P the backstage at 打印.
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenDocument, Some(CONTEXT)),
+        KeyBinding::new(
+            key("cmd-shift-o", "ctrl-f12"),
+            BrowseDocument,
+            Some(CONTEXT),
+        ),
         KeyBinding::new(key("cmd-s", "ctrl-s"), SaveDocument, Some(CONTEXT)),
         // Word's: F12 saves as, Shift+F12 saves. Ctrl+Shift+S is Word's
         // 应用样式, which Kernova does not have.
@@ -161,6 +183,15 @@ pub struct Workspace {
     mcp: McpLink,
     /// The document's right-click menu, while it is open.
     context_menu: Option<context_menu::OpenMenu>,
+    /// 文件's backstage view and its page, while it is open.
+    backstage: Option<backstage::BackstagePage>,
+    backstage_focus: FocusHandle,
+    /// The 打开 page's list of the documents used lately.
+    recent: Vec<backstage::RecentShown>,
+    /// Remembers where the window is, a moment after it last moved.
+    window_save: Option<Task<()>>,
+    /// Where the window was last seen, for when the app quits.
+    last_bounds: Option<WindowBounds>,
     format: FormatControls,
     ribbon: RibbonState,
     /// The zoom slider in the status bar, its value the zoom in per cent.
@@ -230,6 +261,21 @@ impl Workspace {
                 cx.refresh_windows();
             }
         });
+        // Where the window is, for the next start.
+        let bounds = cx.observe_window_bounds(window, |this, window, cx| {
+            this.remember_window_soon(window, cx)
+        });
+        // Quitting skips closing the window, so a move still waiting is
+        // written now.
+        let quitting = cx.on_app_quit(|this, cx| {
+            if this.window_save.take().is_some()
+                && let Some(bounds) = this.last_bounds
+            {
+                let saved = crate::state::SavedWindow::of(bounds);
+                crate::state::update(cx, |state| state.window = Some(saved));
+            }
+            async {}
+        });
         let workspace = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
@@ -244,6 +290,11 @@ impl Workspace {
             busy: false,
             mcp: McpLink::new(),
             context_menu: None,
+            backstage: None,
+            backstage_focus: cx.focus_handle(),
+            recent: Vec::new(),
+            window_save: None,
+            last_bounds: None,
             format,
             ribbon: RibbonState::new(),
             zoom_slider,
@@ -254,7 +305,13 @@ impl Workspace {
                 .and_then(|dir| dir.start_session().ok())
                 .map(Arc::new),
             unsaved_edits: false,
-            _subscriptions: vec![subscription, zoom_subscription, appearance],
+            _subscriptions: vec![
+                subscription,
+                zoom_subscription,
+                appearance,
+                bounds,
+                quitting,
+            ],
         };
         if live {
             cx.spawn_in(window, async move |this, cx| {
@@ -307,6 +364,24 @@ impl Workspace {
 
     // ----- Closing and unsaved changes -------------------------------------
 
+    /// Remembers where the window is, for the next start.
+    fn remember_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.window_save = None;
+        let saved = crate::state::SavedWindow::of(window.window_bounds());
+        crate::state::update(cx, |state| state.window = Some(saved));
+    }
+
+    /// The same, once the window has stopped moving for a moment.
+    fn remember_window_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_bounds = Some(window.window_bounds());
+        self.window_save = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| this.remember_window(window, cx));
+        }));
+    }
+
     /// Ctrl+W: closes the window, asking about unsaved changes first.
     fn close_document(&mut self, _: &CloseDocument, window: &mut Window, cx: &mut Context<Self>) {
         if self.should_close(window, cx) {
@@ -317,6 +392,7 @@ impl Workspace {
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing || !self.editor.read(cx).is_modified() {
             self.end_autosave();
+            self.remember_window(window, cx);
             return true;
         }
         self.confirm_discard(AfterSave::Close, window, cx);
@@ -365,6 +441,7 @@ impl Workspace {
             AfterSave::Open(None) => self.choose_file_to_open(window, cx),
             AfterSave::Close => {
                 self.end_autosave();
+                self.remember_window(window, cx);
                 self.closing = true;
                 window.remove_window();
             }
@@ -375,10 +452,6 @@ impl Workspace {
 
     fn new_document(&mut self, _: &NewDocument, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_discard(AfterSave::NewDocument, window, cx);
-    }
-
-    fn open_document(&mut self, _: &OpenDocument, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_discard(AfterSave::Open(None), window, cx);
     }
 
     /// Opens a file, asking first about unsaved changes.
@@ -418,6 +491,7 @@ impl Workspace {
                 this.busy = false;
                 match result {
                     Ok((format, imported)) => {
+                        this.remember_recent(&path, cx);
                         this.file = Some(FileInfo {
                             path,
                             format,
@@ -582,6 +656,7 @@ impl Workspace {
                 this.busy = false;
                 match result {
                     Ok(()) => {
+                        this.remember_recent(&file.path, cx);
                         let lossy = !file.format.is_lossless();
                         let format = file.format;
                         this.file = Some(file);
@@ -796,25 +871,40 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::insert_link))
             .on_action(cx.listener(Self::choose_picture))
             .on_action(cx.listener(Self::export_pdf))
-            .on_action(cx.listener(Self::print))
+            .on_action(cx.listener(Self::show_print))
+            .on_action(cx.listener(Self::browse_document))
             .on_action(cx.listener(Self::toggle_ribbon))
             .on_action(cx.listener(Self::close_document))
             .on_action(cx.listener(Self::show_context_menu))
             .on_drop(cx.listener(Self::on_drop))
             .child(title_bar)
-            .child(self.ribbon(window, cx))
-            .children(self.find_bar(cx))
-            .child(
-                div()
-                    .id("document-area")
-                    .flex_1()
-                    .min_h_0()
-                    .on_mouse_down(MouseButton::Right, cx.listener(Self::document_right_click))
-                    .child(self.editor.clone())
-                    .test_support(),
-            )
-            .child(self.status_bar(window, cx))
-            .children(self.context_menu_layer())
+            .map(|this| match self.backstage {
+                // 文件's backstage covers the ribbon, the document and the
+                // status bar, as Word's does.
+                Some(page) => this.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.backstage_view(page, window, cx)),
+                ),
+                None => this
+                    .child(self.ribbon(window, cx))
+                    .children(self.find_bar(cx))
+                    .child(
+                        div()
+                            .id("document-area")
+                            .flex_1()
+                            .min_h_0()
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(Self::document_right_click),
+                            )
+                            .child(self.editor.clone())
+                            .test_support(),
+                    )
+                    .child(self.status_bar(window, cx))
+                    .children(self.context_menu_layer()),
+            })
     }
 }
 

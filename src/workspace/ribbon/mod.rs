@@ -10,15 +10,14 @@ mod table;
 mod view;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) use home::{
     FontChoice, FormatControls, SizeChoice, TEXT_COLORS, font_choices, size_choices, size_label,
 };
 
-use super::{NewDocument, OpenDocument, SaveDocument, SaveDocumentAs, Workspace};
+use super::Workspace;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 use kernova_editor::Editor;
 use neo_ui::Button;
@@ -121,7 +120,6 @@ impl Workspace {
             RibbonTabId::TableLayout => self.table_groups(&formatting, cx),
         };
         let workspace = cx.entity().downgrade();
-        let busy = self.busy;
         Ribbon::new("ribbon")
             .tab(RibbonTab::app("file", "文件"))
             .tabs(
@@ -141,7 +139,12 @@ impl Workspace {
             .selected(self.ribbon.tab.id())
             .collapsed(self.ribbon.collapsed)
             .collapse_shortcut("Ctrl+F1")
-            .app_menu(move |menu, _, _| file_menu(menu, workspace.clone(), busy))
+            // 文件 opens the backstage, at 打开.
+            .on_app(move |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.open_backstage(super::backstage::BackstagePage::Open, window, cx)
+                });
+            })
             // Folded, a tab shows its panel for the moment and keeps the
             // focus; the panel closes once the document has it back.
             .content_focus(&self.editor.focus_handle(cx))
@@ -161,43 +164,6 @@ impl Workspace {
             }))
             .groups(groups)
     }
-}
-
-/// The 文件 menu: new, open, save and save as, then print and export as PDF.
-/// M5 turns it into Word's backstage view.
-fn file_menu(menu: PopupMenu, workspace: WeakEntity<Workspace>, busy: bool) -> PopupMenu {
-    let item = |label: &'static str,
-                command: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
-        let workspace = workspace.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            let _ = workspace.update(cx, |this, cx| command(this, window, cx));
-        })
-    };
-    menu.item(item("新建 (Ctrl+N)", |this, window, cx| {
-        this.new_document(&NewDocument, window, cx)
-    }))
-    .item(item("打开… (Ctrl+O)", |this, window, cx| {
-        this.open_document(&OpenDocument, window, cx)
-    }))
-    .item(
-        item("保存 (Ctrl+S)", |this, window, cx| {
-            this.save_document(&SaveDocument, window, cx)
-        })
-        .disabled(busy),
-    )
-    .item(
-        item("另存为… (F12)", |this, window, cx| {
-            this.save_document_as(&SaveDocumentAs, window, cx)
-        })
-        .disabled(busy),
-    )
-    .separator()
-    .item(item("打印… (Ctrl+P)", |this, window, cx| {
-        this.print(&super::Print, window, cx)
-    }))
-    .item(item("导出为 PDF…", |this, window, cx| {
-        this.export_pdf(&super::ExportPdf, window, cx)
-    }))
 }
 
 /// What a ribbon command does to the editor.

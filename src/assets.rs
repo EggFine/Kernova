@@ -88,6 +88,12 @@ gpui_kit::assets::icon_assets!(
         // neo-ui's title bar: close, and restore from maximized.
         X,
         Copy,
+        // 文件's backstage: back, and its commands.
+        ArrowLeft,
+        FolderOpen,
+        SaveAll,
+        FileOutput,
+        FileX,
     ]
 );
 

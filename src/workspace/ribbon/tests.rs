@@ -93,7 +93,10 @@ fn the_zoom_slider_has_100_per_cent_in_the_middle() {
 
 // ----- In a window ----------------------------------------------------------
 
-async fn open(width: f32, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+pub(in crate::workspace) async fn open(
+    width: f32,
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         neo_i18n::set_locale("zh-CN");
@@ -122,7 +125,7 @@ async fn open(width: f32, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<W
 }
 
 /// Draws until the ribbon has measured its groups and folded what it must.
-fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
+pub(in crate::workspace) fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
     for _ in 0..6 {
         cx.update_window(window, |_, window, cx| window.render_frame(cx))
             .expect("window is open");
@@ -433,7 +436,12 @@ async fn the_margins_menu_applies_words_presets(cx: &mut TestAppContext) {
     });
 }
 
-fn type_in(workspace: &Entity<Workspace>, text: &str, window: &mut Window, cx: &mut gpui_kit::App) {
+pub(in crate::workspace) fn type_in(
+    workspace: &Entity<Workspace>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
     workspace.update(cx, |this, cx| {
         this.editor
             .update(cx, |editor, cx| editor.insert(text, window, cx))
@@ -823,7 +831,7 @@ fn cursor_page(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> (usize
 }
 
 /// Presses keys one after another, letting the window draw after each.
-fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
+pub(in crate::workspace) fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| window.press(keys, cx))
         .expect("window is open");
     settle(window, cx);

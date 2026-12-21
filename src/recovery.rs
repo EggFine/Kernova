@@ -38,18 +38,7 @@ impl RecoveryDir {
     /// The directory for the current user, if the system says where that
     /// user's application data goes.
     pub fn for_user() -> Option<Self> {
-        let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        let base = if cfg!(windows) {
-            PathBuf::from(var("LOCALAPPDATA")?).join("Kernova")
-        } else if cfg!(target_os = "macos") {
-            PathBuf::from(var("HOME")?).join("Library/Application Support/Kernova")
-        } else {
-            var("XDG_STATE_HOME")
-                .map(PathBuf::from)
-                .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/state")))?
-                .join("kernova")
-        };
-        Some(RecoveryDir(base.join("recovery")))
+        Some(RecoveryDir(crate::state::data_dir()?.join("recovery")))
     }
 
     #[cfg(test)]

@@ -7,6 +7,8 @@ rust-version.workspace = true
 [dependencies]
 anyhow = "1"
 gpui-kit.workspace = true
+# The local time, for when the documents in 文件's list were changed.
+jiff = "1"
 kernova-document.workspace = true
 kernova-editor.workspace = true
 kernova-format.workspace = true
