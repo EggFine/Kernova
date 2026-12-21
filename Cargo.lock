@@ -2704,7 +2704,6 @@ dependencies = [
  "futures",
  "parking_lot",
  "rand 0.9.5",
- "wasm_thread",
  "web-time",
 ]
 
@@ -2734,7 +2733,6 @@ dependencies = [
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm_thread",
  "web-sys",
  "web-time",
 ]
@@ -2772,8 +2770,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-windows"
 version = "0.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "990758fb623aff96f8d097d103cd41e6ad1c6538ae9399c8d3346b0b99a703ab"
+source = "git+https://github.com/EggFine/neo-ui?rev=24ab663#24ab66314a7eb4244e9bc44ef033bc28ef99b908"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.3",
@@ -2816,7 +2813,6 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre-macros",
  "gpui_platform",
- "gpui_platform_web",
  "image",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2831,7 +2827,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7bf6f23ad9a0092be888e41ae8d9b7f4eba4d269353c0e26490ed9e4aba0a874"
 dependencies = [
  "anyhow",
- "gpui",
+ "gpui-fast",
  "log",
  "reqwest",
  "rust-embed",
@@ -3095,7 +3091,6 @@ dependencies = [
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm_thread",
  "web-sys",
  "web-time",
 ]
@@ -3197,7 +3192,6 @@ dependencies = [
  "futures",
  "parking_lot",
  "rand 0.9.5",
- "wasm_thread",
  "web-time",
 ]
 
@@ -4036,6 +4030,9 @@ dependencies = [
  "kernova-format",
  "kernova-mcp",
  "log",
+ "neo-i18n",
+ "neo-look",
+ "neo-ui",
  "serde",
  "serde_json",
 ]
@@ -4069,6 +4066,8 @@ dependencies = [
  "kernova-document",
  "krilla",
  "log",
+ "neo-look",
+ "neo-ui",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4601,6 +4600,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "neo-i18n"
+version = "0.1.1"
+source = "git+https://github.com/EggFine/neo-ui?rev=24ab663#24ab66314a7eb4244e9bc44ef033bc28ef99b908"
+dependencies = [
+ "gpui-kit",
+ "rust-i18n",
+]
+
+[[package]]
+name = "neo-look"
+version = "0.1.1"
+source = "git+https://github.com/EggFine/neo-ui?rev=24ab663#24ab66314a7eb4244e9bc44ef033bc28ef99b908"
+dependencies = [
+ "gpui-kit",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "neo-ui"
+version = "0.1.1"
+source = "git+https://github.com/EggFine/neo-ui?rev=24ab663#24ab66314a7eb4244e9bc44ef033bc28ef99b908"
+dependencies = [
+ "gpui-kit",
+ "neo-i18n",
+ "neo-look",
+ "rust-i18n",
 ]
 
 [[package]]
@@ -7993,18 +8023,6 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "wasm_thread"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7516db7f32decdadb1c3b8deb1b7d78b9df7606c5cc2f6241737c2ab3a0258e"
-dependencies = [
- "futures",
- "js-sys",
- "wasm-bindgen",
  "web-sys",
 ]
 

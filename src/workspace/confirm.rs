@@ -2,10 +2,10 @@
 //! whose titles Kernova cannot put into Chinese.
 
 use super::Workspace;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::*;
+use neo_ui::Button;
 
 /// How a choice's button looks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,7 +95,7 @@ impl Workspace {
                 let button = match choice.emphasis {
                     Emphasis::Primary => button.primary(),
                     Emphasis::Danger => button.danger(),
-                    Emphasis::Normal => button,
+                    Emphasis::Normal => button.outline(),
                 };
                 let answer = answer(index, true);
                 button.on_click(move |_, window, cx| answer(window, cx))

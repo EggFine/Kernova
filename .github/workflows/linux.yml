@@ -25,8 +25,11 @@ jobs:
       - name: Install system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev
+          # What GPUI Fast and neo-ui build against on Linux.
+          sudo apt-get install -y --no-install-recommends pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev \
+            libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"

@@ -11,15 +11,15 @@ mod page_setup;
 mod toolbar;
 
 use find_bar::FindBar;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{Document, Origin};
 use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
 use mcp::McpLink;
+use neo_ui::Button;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use toolbar::FormatControls;
@@ -61,6 +61,14 @@ pub fn open_window(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| Workspace::new(window, cx))
     })
+}
+
+/// The look's mode for the system's appearance.
+pub fn system_mode(appearance: WindowAppearance) -> neo_look::Mode {
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => neo_look::Mode::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => neo_look::Mode::Light,
+    }
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -137,6 +145,14 @@ impl Workspace {
         let doc = editor.read(cx).document().clone();
         let format = FormatControls::new(&doc, window, cx);
         let find_bar = FindBar::new(window, cx);
+        // The look follows the system from light to dark and back.
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            let mode = system_mode(window.appearance());
+            if neo_look::chosen(cx).mode() != mode {
+                neo_look::choose(neo_look::chosen(cx).with_mode(mode), cx);
+                cx.refresh_windows();
+            }
+        });
         let workspace = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             workspace
@@ -156,7 +172,7 @@ impl Workspace {
                 .and_then(|dir| dir.start_session().ok())
                 .map(Arc::new),
             unsaved_edits: false,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, appearance],
         };
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -696,6 +712,7 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .label("−")
+                    .accessibility_label("缩小")
                     .tooltip("缩小 (Ctrl+-)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editor.update(cx, |editor, cx| {
@@ -722,6 +739,7 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .label("+")
+                    .accessibility_label("放大")
                     .tooltip("放大 (Ctrl+=)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editor.update(cx, |editor, cx| {

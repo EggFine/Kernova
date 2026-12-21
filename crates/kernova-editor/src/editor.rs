@@ -2,18 +2,17 @@
 //! commands that change them.
 
 use crate::actions::*;
-use crate::element::DocumentElement;
+use crate::element::{self, DocumentElement};
 use crate::fonts::FontBook;
 use crate::layout::{self, DocumentLayout, LayoutCache, Scale};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::base::input::InputEditorStyle;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription,
-    UTF16Selection, Window, div, point, px,
+    TextAlign, UTF16Selection, Window, div, point, px,
 };
 use gpui_kit::{AppContext as _, prelude::FluentBuilder as _};
 use kernova_document::{
@@ -22,6 +21,7 @@ use kernova_document::{
     Paragraph, Position, Range, Run, RunProps, StyleId, TableDef, TableId, Transaction, Tx,
 };
 use kernova_document::{FieldNames, HeaderFooter, PageText};
+use neo_ui::{Button, Checkbox};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1253,7 +1253,6 @@ impl Editor {
                 .ghost()
                 .xsmall()
                 .icon(icon)
-                .accessibility_label(label)
                 .tooltip(label)
                 .selected(edit.alignment == alignment)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1265,16 +1264,14 @@ impl Editor {
                 cx.listener(move |this, _, window, cx| this.insert_page_field(field, window, cx)),
             )
         };
-        let tools = h_flex()
+        let tools = neo_ui::floating(cx)
             .id("page-text-tools")
             .occlude()
+            .flex()
+            .flex_row()
+            .items_center()
             .gap_1()
             .p_1()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().popover)
-            .shadow_md()
             .child(field_button("page-text-page", "页码", "{页码}"))
             .child(field_button("page-text-pages", "总页数", "{总页数}"))
             .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
@@ -1299,7 +1296,6 @@ impl Editor {
             .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
             .child(
                 Checkbox::new("page-text-first-page")
-                    .small()
                     .label("首页不同")
                     .checked(different_first_page)
                     .on_click(cx.listener(|this, _: &bool, window, cx| {
@@ -1335,6 +1331,21 @@ impl Editor {
                 .h(px(0.))
                 .child(div().absolute().bottom_0().left_0().child(tools)),
         };
+        let align = match edit.alignment {
+            Alignment::Center => TextAlign::Center,
+            Alignment::Right => TextAlign::Right,
+            _ => TextAlign::Left,
+        };
+        edit.input.update(cx, |input, cx| {
+            input.set_editor_style(InputEditorStyle {
+                foreground: element::ink_color(),
+                muted_foreground: element::quiet_ink_color(),
+                selection: element::selection_color(),
+                caret: element::caret_color(),
+                ..InputEditorStyle::default()
+            });
+            input.set_text_align(align, cx);
+        });
         let input = div()
             .id("page-text-input")
             .occlude()
@@ -1344,19 +1355,18 @@ impl Editor {
             .w(bounds.size.width)
             .h(bounds.size.height)
             .child(
-                Input::new(&edit.input)
-                    .appearance(false)
-                    .h(bounds.size.height)
-                    .px_0()
-                    .py_0()
+                // The kit's unstyled input, in the ink of the page rather
+                // than of the window's theme: the page stays white in dark
+                // mode too.
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
                     .text_size(font_size)
                     .line_height(bounds.size.height)
-                    .map(|input| match edit.alignment {
-                        Alignment::Center => input.text_center(),
-                        Alignment::Right => input.text_right(),
-                        _ => input.text_left(),
-                    })
-                    .when_some(family, |input, family| input.font_family(family)),
+                    .text_color(element::ink_color())
+                    .when_some(family, |input, family| input.font_family(family))
+                    .child(gpui_kit::base::Input::new(&edit.input)),
             );
         Some(
             div()

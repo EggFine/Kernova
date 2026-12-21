@@ -1,22 +1,21 @@
-//! The toolbar: file commands, undo, the paragraph style, the font, size and
+//! The toolbar: the File menu, undo, the paragraph style, the font, size and
 //! colors of the text, character formatting, lists, alignment, tables,
-//! pictures and search.
+//! pictures and search, in neo-ui's controls.
 
 use super::{NewDocument, OpenDocument, SaveDocument, SaveDocumentAs, Workspace};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button as KitButton, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use kernova_document::{Color, Document, ListKind, Origin, RunProps, Style, StyleId, StyleKind};
 use kernova_editor::actions as editor_actions;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_editor::layout::to_hsla;
 use kernova_editor::{Editor, Formatting, TableCommand};
+use neo_ui::Button;
 
 /// Chinese font sizes, as Chinese Word lists them first, in points.
 const NAMED_SIZES: &[(&str, f32)] = &[
@@ -433,40 +432,7 @@ impl Workspace {
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
-            .child(self.file_button(
-                "new",
-                "新建",
-                "新建 (Ctrl+N)",
-                cx,
-                |this, window, cx| this.new_document(&NewDocument, window, cx),
-            ))
-            .child(self.file_button(
-                "open",
-                "打开",
-                "打开 (Ctrl+O)",
-                cx,
-                |this, window, cx| this.open_document(&OpenDocument, window, cx),
-            ))
-            .child(
-                self.file_button(
-                    "save",
-                    "保存",
-                    "保存 (Ctrl+S)",
-                    cx,
-                    |this, window, cx| this.save_document(&SaveDocument, window, cx),
-                )
-                .disabled(self.busy),
-            )
-            .child(
-                self.file_button(
-                    "save-as",
-                    "另存为",
-                    "另存为 (Ctrl+Shift+S)",
-                    cx,
-                    |this, window, cx| this.save_document_as(&SaveDocumentAs, window, cx),
-                )
-                .disabled(self.busy),
-            )
+            .child(self.file_menu(cx))
             .child(separator(cx))
             .child(
                 self.editor_button(
@@ -496,18 +462,16 @@ impl Workspace {
             // A Select fills its parent, so each sits in a box of its width.
             .child(
                 div().flex_none().w(px(100.)).child(
-                    Select::new(&self.format.style)
+                    neo_ui::select_small(&self.format.style, cx)
                         .id("paragraph-style")
-                        .small()
                         .menu_width(px(160.))
                         .accessibility_label("段落样式"),
                 ),
             )
             .child(
                 div().flex_none().w(px(136.)).child(
-                    Select::new(&self.format.font)
+                    neo_ui::select_small(&self.format.font, cx)
                         .id("font-family")
-                        .small()
                         .menu_width(px(240.))
                         .placeholder(fonts::display_name(&self.format.family_shown).to_owned())
                         .search_placeholder("搜索字体")
@@ -515,10 +479,9 @@ impl Workspace {
                 ),
             )
             .child(
-                div().flex_none().w(px(72.)).child(
-                    Select::new(&self.format.size)
+                div().flex_none().w(px(96.)).child(
+                    neo_ui::select_small(&self.format.size, cx)
                         .id("font-size")
-                        .small()
                         .placeholder(size_label(self.format.size_shown))
                         .accessibility_label("字号"),
                 ),
@@ -624,7 +587,7 @@ impl Workspace {
             .child(
                 Button::new("insert-picture")
                     .ghost()
-                    .small()
+                    .xsmall()
                     .icon(IconName::ImagePlus)
                     .accessibility_label("插入图片")
                     .tooltip("插入图片…")
@@ -632,11 +595,10 @@ impl Workspace {
                         this.choose_picture(&super::InsertPicture, window, cx)
                     })),
             )
-            .child(self.print_menu(cx))
             .child(
                 Button::new("find")
                     .ghost()
-                    .small()
+                    .xsmall()
                     .icon(IconName::Search)
                     .accessibility_label("查找")
                     .tooltip("查找和替换 (Ctrl+F / Ctrl+H)")
@@ -658,14 +620,13 @@ impl Workspace {
                 .children((0..TABLE_GRID.1).map(|column| {
                     let size = (row + 1, column + 1);
                     let picked = row < rows && column < columns;
-                    Button::new(ElementId::NamedInteger(
+                    KitButton::new(ElementId::NamedInteger(
                         "table-size".into(),
                         (row * TABLE_GRID.1 + column) as u64,
                     ))
                     .ghost()
                     .p_0()
                     .size(px(16.))
-                    .accessibility_label(format!("插入 {} 行 {} 列的表格", size.0, size.1))
                     .child(
                         div()
                             .size(px(14.))
@@ -708,7 +669,7 @@ impl Workspace {
             .trigger(
                 Button::new("insert-table-button")
                     .ghost()
-                    .small()
+                    .xsmall()
                     .icon(IconName::Table)
                     .accessibility_label("插入表格")
                     .tooltip(if formatting.table.is_some() {
@@ -727,28 +688,48 @@ impl Workspace {
             )
     }
 
-    /// Printing and exporting as PDF.
-    fn print_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The File menu: new, open, save and save as, then print and export
+    /// as PDF.
+    fn file_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
-        Button::new("print-menu")
+        let busy = self.busy;
+        Button::new("file-menu")
             .ghost()
-            .small()
-            .icon(IconName::Printer)
-            .accessibility_label("打印和导出 PDF")
-            .tooltip("打印 (Ctrl+P) 或导出为 PDF…")
+            .xsmall()
+            .label("文件")
             .dropdown_menu(move |menu, _, _| {
-                let print = workspace.clone();
-                let export = workspace.clone();
-                menu.item(PopupMenuItem::new("打印…").on_click(move |_, window, cx| {
-                    let _ = print.update(cx, |this, cx| this.print(&super::Print, window, cx));
+                let item = |label: &'static str,
+                            command: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+                    let workspace = workspace.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| command(this, window, cx));
+                    })
+                };
+                menu.item(item("新建 (Ctrl+N)", |this, window, cx| {
+                    this.new_document(&NewDocument, window, cx)
+                }))
+                .item(item("打开… (Ctrl+O)", |this, window, cx| {
+                    this.open_document(&OpenDocument, window, cx)
                 }))
                 .item(
-                    PopupMenuItem::new("导出为 PDF…").on_click(move |_, window, cx| {
-                        let _ = export.update(cx, |this, cx| {
-                            this.export_pdf(&super::ExportPdf, window, cx)
-                        });
-                    }),
+                    item("保存 (Ctrl+S)", |this, window, cx| {
+                        this.save_document(&SaveDocument, window, cx)
+                    })
+                    .disabled(busy),
                 )
+                .item(
+                    item("另存为… (Ctrl+Shift+S)", |this, window, cx| {
+                        this.save_document_as(&SaveDocumentAs, window, cx)
+                    })
+                    .disabled(busy),
+                )
+                .separator()
+                .item(item("打印… (Ctrl+P)", |this, window, cx| {
+                    this.print(&super::Print, window, cx)
+                }))
+                .item(item("导出为 PDF…", |this, window, cx| {
+                    this.export_pdf(&super::ExportPdf, window, cx)
+                }))
             })
     }
 
@@ -758,7 +739,7 @@ impl Workspace {
         let place = formatting.table;
         Button::new("table-menu")
             .ghost()
-            .small()
+            .xsmall()
             .icon(IconName::TableProperties)
             .accessibility_label("表格")
             .tooltip(if place.is_some() {
@@ -798,22 +779,6 @@ impl Workspace {
             })
     }
 
-    fn file_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        tooltip: &'static str,
-        cx: &mut Context<Self>,
-        command: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Button {
-        Button::new(id)
-            .ghost()
-            .small()
-            .label(label)
-            .tooltip(tooltip)
-            .on_click(cx.listener(move |this, _, window, cx| command(this, window, cx)))
-    }
-
     /// An icon button for an editor command. `label` names it for assistive
     /// technology; the tooltip adds its shortcut.
     #[allow(clippy::too_many_arguments)]
@@ -829,7 +794,7 @@ impl Workspace {
     ) -> Button {
         Button::new(id)
             .ghost()
-            .small()
+            .xsmall()
             .icon(icon)
             .accessibility_label(label)
             .tooltip(tooltip)
@@ -866,7 +831,6 @@ impl Workspace {
             Button::new(ElementId::NamedInteger(id.into(), ix as u64))
                 .ghost()
                 .xsmall()
-                .accessibility_label(*name)
                 .tooltip(*name)
                 .child(
                     div()
@@ -889,7 +853,7 @@ impl Workspace {
             .trigger(
                 Button::new(SharedString::from(format!("{id}-button")))
                     .ghost()
-                    .small()
+                    .xsmall()
                     .icon(icon)
                     .accessibility_label(label)
                     .tooltip(format!("{label}…"))

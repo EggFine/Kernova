@@ -3,6 +3,7 @@
 
 use crate::editor::{Editor, Frame, PAGE_GAP, PageTextKind, SCROLLBAR_WIDTH, thumb};
 use crate::layout::CellBox;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
@@ -26,8 +27,16 @@ pub struct PrepaintState {
     hitbox: Hitbox,
 }
 
-fn desk_color() -> Hsla {
-    rgb(0xE6E6E6).into()
+/// What the pages lie on: a shade darker than the theme's muted surface in
+/// light mode, so white paper stands out, and the muted surface itself in
+/// dark mode. The paper stays white, as in Word.
+fn desk_color(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        theme.muted
+    } else {
+        neo_look::mix(theme.foreground, 0.07, theme.muted)
+    }
 }
 
 fn page_color() -> Hsla {
@@ -38,7 +47,7 @@ fn shadow_color() -> Hsla {
     rgba(0x0000001F).into()
 }
 
-fn selection_color() -> Hsla {
+pub(crate) fn selection_color() -> Hsla {
     rgba(0x3B82F655).into()
 }
 
@@ -63,12 +72,23 @@ fn guide_color() -> Hsla {
     rgb(0x3B82F6).into()
 }
 
-fn caret_color() -> Hsla {
+pub(crate) fn caret_color() -> Hsla {
     rgb(0x111111).into()
 }
 
-fn scrollbar_color() -> Hsla {
-    rgba(0x00000040).into()
+/// Text typed on the page outside the document's runs: the header or footer
+/// being edited.
+pub(crate) fn ink_color() -> Hsla {
+    gpui_kit::black()
+}
+
+/// A placeholder on the page.
+pub(crate) fn quiet_ink_color() -> Hsla {
+    rgb(0x999999).into()
+}
+
+fn scrollbar_color(cx: &App) -> Hsla {
+    cx.theme().scrollbar_thumb
 }
 
 impl Element for DocumentElement {
@@ -136,10 +156,10 @@ impl Element for DocumentElement {
         window.set_cursor_style(cursor, &state.hitbox);
         let focused = focus_handle.is_focused(window);
 
-        window.paint_quad(fill(bounds, desk_color()));
+        window.paint_quad(fill(bounds, desk_color(cx)));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             paint_pages(&state.frame, bounds, focused, window, cx);
-            paint_scrollbars(&state.frame, bounds, window);
+            paint_scrollbars(&state.frame, bounds, window, cx);
         });
 
         let editor = self.editor.clone();
@@ -533,7 +553,7 @@ fn ordered(
     if key(a) <= key(b) { (a, b) } else { (b, a) }
 }
 
-fn paint_scrollbars(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_scrollbars(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
     let content = frame.content_size;
     if content.height > bounds.size.height {
         let (start, length) = thumb(bounds.size.height, content.height, frame.scroll.y);
@@ -544,7 +564,7 @@ fn paint_scrollbars(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window) 
             ),
             size(SCROLLBAR_WIDTH - px(4.), length),
         );
-        window.paint_quad(fill(thumb_bounds, scrollbar_color()).corner_radii(px(3.)));
+        window.paint_quad(fill(thumb_bounds, scrollbar_color(cx)).corner_radii(px(3.)));
     }
     if content.width > bounds.size.width {
         let (start, length) = thumb(bounds.size.width, content.width, frame.scroll.x);
@@ -555,6 +575,6 @@ fn paint_scrollbars(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window) 
             ),
             size(length, SCROLLBAR_WIDTH - px(4.)),
         );
-        window.paint_quad(fill(thumb_bounds, scrollbar_color()).corner_radii(px(3.)));
+        window.paint_quad(fill(thumb_bounds, scrollbar_color(cx)).corner_radii(px(3.)));
     }
 }
