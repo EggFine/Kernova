@@ -1,5 +1,5 @@
-//! The main window: toolbar, the paginated editor and a status bar, with
-//! opening and saving files, and answering MCP agents.
+//! The main window: its title bar, the toolbar, the paginated editor and a
+//! status bar, with opening and saving files, and answering MCP agents.
 
 mod agent_dialog;
 mod autosave;
@@ -8,6 +8,7 @@ mod export;
 mod find_bar;
 mod mcp;
 mod page_setup;
+mod title_bar;
 mod toolbar;
 
 use find_bar::FindBar;
@@ -50,10 +51,9 @@ const CONTEXT: &str = "Workspace";
 pub fn open_window(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Workspace>)>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(820.)), cx)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Kernova".into()),
-            ..Default::default()
-        }),
+        // The window draws its own title bar, neo-ui's.
+        titlebar: Some(title_bar::titlebar_options()),
+        app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(480.), px(320.))),
         app_id: Some("kernova".into()),
         ..Default::default()
@@ -665,7 +665,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = window;
+        let title_bar = self.title_bar(window, cx);
         v_flex()
             .key_context(CONTEXT)
             .size_full()
@@ -686,6 +686,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::export_pdf))
             .on_action(cx.listener(Self::print))
             .on_drop(cx.listener(Self::on_drop))
+            .child(title_bar)
             .child(self.toolbar(cx))
             .children(self.find_bar(cx))
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
