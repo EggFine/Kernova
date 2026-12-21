@@ -1,7 +1,7 @@
 //! Exporting the document as PDF, and printing it by way of a PDF opened in
 //! the system's PDF viewer.
 
-use super::{ExportPdf, Print, Workspace, default_directory};
+use super::{ExportPdf, Workspace, default_directory};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ impl Workspace {
 
     /// Prints by writing a PDF to the temporary directory and opening it in
     /// the system's PDF viewer, whose print dialog chooses the printer.
-    pub(super) fn print(&mut self, _: &Print, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn print(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = std::env::temp_dir()
             .join("Kernova")
             .join(format!("{}（打印）.pdf", self.pdf_stem()));

@@ -5,6 +5,7 @@
 
 mod assets;
 mod recovery;
+mod state;
 mod workspace;
 
 use gpui_kit::*;
@@ -40,6 +41,8 @@ fn main() {
             );
             kernova_editor::init(cx);
             workspace::bind_keys(cx);
+            // The documents used lately and where the window was.
+            cx.set_global(state::StateStore::for_user());
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
