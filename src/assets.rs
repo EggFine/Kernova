@@ -1,5 +1,5 @@
 //! The window's assets: GPUI Kit's default icons, plus the Lucide icons the
-//! toolbar, the find bar and the title bar use.
+//! ribbon, the find bar, the title bar and the status bar use.
 
 use gpui_kit::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
@@ -35,6 +35,48 @@ gpui_kit::assets::icon_assets!(
         ListIndentDecrease,
         ListChevronsUpDown,
         Link,
+        // The title bar's quick commands.
+        Save,
+        // The ribbon: its tabs' commands, the icons its groups fold into,
+        // and its own fold, pin, launcher and arrows.
+        Clipboard,
+        ClipboardPaste,
+        Scissors,
+        Type,
+        Pilcrow,
+        Palette,
+        Search,
+        SquareDashedMousePointer,
+        ChevronDown,
+        ChevronUp,
+        Pin,
+        SquareArrowOutDownRight,
+        LayoutGrid,
+        FilePlus,
+        SeparatorHorizontal,
+        Image,
+        PanelTop,
+        PanelBottom,
+        Hash,
+        Proportions,
+        RectangleVertical,
+        File,
+        FileText,
+        ZoomIn,
+        Ratio,
+        MoveHorizontal,
+        Rows3,
+        Grid2x2X,
+        BetweenHorizontalStart,
+        BetweenHorizontalEnd,
+        BetweenVerticalStart,
+        BetweenVerticalEnd,
+        TableCellsMerge,
+        TableCellsSplit,
+        Grid3x3,
+        // The status bar's zoom.
+        Minus,
+        Plus,
         // neo-ui's title bar: close, and restore from maximized.
         X,
         Copy,

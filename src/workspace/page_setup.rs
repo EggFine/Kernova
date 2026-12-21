@@ -443,16 +443,4 @@ impl Workspace {
                 )
         });
     }
-
-    /// The paper and orientation, for the status bar.
-    pub(super) fn page_label(&self, cx: &App) -> String {
-        let page = self.editor.read(cx).document().page();
-        let paper = page.paper_size().map_or("自定义纸张", |paper| paper.name());
-        let orientation = if page.is_landscape() {
-            "横向"
-        } else {
-            "纵向"
-        };
-        format!("{paper} · {orientation}")
-    }
 }

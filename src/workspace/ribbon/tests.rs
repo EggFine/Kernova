@@ -1,0 +1,434 @@
+//! The ribbon, the title bar's quick commands and the status bar, driven as
+//! a person drives them, and the rules behind their menus.
+
+use super::insert::{PageNumberAt, with_page_number, without_page_numbers};
+use super::layout::MARGIN_PRESETS;
+use crate::workspace::{Workspace, fraction_to_zoom, zoom_to_fraction};
+use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, Entity, MouseButton, Role, TestAppContext, Window,
+    WindowBounds, WindowOptions, px, size,
+};
+use kernova_document::{Alignment, HeaderFooter, PagePart, PageSetup, PageText};
+use neo_look::{Look, Motion};
+
+// ----- The rules ------------------------------------------------------------
+
+#[::core::prelude::v1::test]
+fn margin_presets_are_words_and_keep_the_header_distances() {
+    let names: Vec<&str> = MARGIN_PRESETS.iter().map(|preset| preset.name).collect();
+    assert_eq!(names, ["常规", "窄", "中等", "宽"]);
+    let page = PageSetup::a4();
+    let narrow = MARGIN_PRESETS[1].apply(page);
+    assert!(
+        (narrow.margins.left - 36.0).abs() < 0.01,
+        "1.27 cm is half an inch"
+    );
+    assert_eq!(narrow.margins.header, page.margins.header);
+    assert_eq!(narrow.margins.footer, page.margins.footer);
+    assert_eq!((narrow.width, narrow.height), (page.width, page.height));
+    assert!(MARGIN_PRESETS[1].matches(&narrow));
+    assert!(!MARGIN_PRESETS[0].matches(&narrow));
+    // Kernova's own A4 default, 3.17 cm at the sides, is not Word's 常规.
+    assert!(MARGIN_PRESETS.iter().all(|preset| !preset.matches(&page)));
+    assert!(MARGIN_PRESETS[0].matches(&MARGIN_PRESETS[0].apply(page)));
+}
+
+#[::core::prelude::v1::test]
+fn page_numbers_go_in_the_header_or_footer_and_come_out_again() {
+    let titled = HeaderFooter {
+        header: Some(PageText::from_template("年度报告", Alignment::Left)),
+        footer: Some(PageText::from_template(
+            "第 {page} 页，共 {pages} 页",
+            Alignment::Center,
+        )),
+        different_first_page: false,
+    };
+    let top = with_page_number(titled.clone(), PageNumberAt::Top);
+    assert_eq!(
+        top.header.as_ref().map(|text| text.parts.clone()),
+        Some(vec![PagePart::PageNumber])
+    );
+    assert_eq!(
+        top.header.as_ref().map(|text| text.alignment),
+        Some(Alignment::Center)
+    );
+    assert_eq!(top.footer, titled.footer, "the footer is left alone");
+
+    let bottom = with_page_number(HeaderFooter::default(), PageNumberAt::Bottom);
+    assert!(bottom.header.is_none());
+    assert_eq!(
+        bottom.footer.as_ref().map(|text| text.render(3, 9)),
+        Some("3".into())
+    );
+
+    // 删除页码 takes the numbers out and keeps the rest of the text.
+    let removed = without_page_numbers(titled);
+    assert_eq!(
+        removed.header.as_ref().map(|text| text.render(1, 1)),
+        Some("年度报告".into())
+    );
+    assert_eq!(
+        removed.footer.as_ref().map(|text| text.render(2, 5)),
+        Some("第  页，共 5 页".into())
+    );
+    // A header that showed only the number goes.
+    assert!(without_page_numbers(bottom).is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn the_zoom_slider_has_100_per_cent_in_the_middle() {
+    assert_eq!(zoom_to_fraction(100.), 0.5);
+    assert_eq!(zoom_to_fraction(kernova_editor::MIN_ZOOM * 100.), 0.);
+    assert_eq!(zoom_to_fraction(kernova_editor::MAX_ZOOM * 100.), 1.);
+    for percent in [25., 50., 75., 100., 150., 300., 500.] {
+        let back = fraction_to_zoom(zoom_to_fraction(percent));
+        assert!(
+            (back - percent).abs() < 0.01,
+            "{percent} came back as {back}"
+        );
+    }
+    assert!(zoom_to_fraction(60.) < zoom_to_fraction(90.));
+}
+
+// ----- In a window ----------------------------------------------------------
+
+async fn open(width: f32, cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        neo_i18n::set_locale("zh-CN");
+        neo_look::choose(Look::default().with_motion(Motion::Off), cx);
+        kernova_editor::init(cx);
+        crate::workspace::bind_keys(cx);
+    });
+    let (window, workspace) = cx
+        .update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(width), px(820.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Workspace::detached(window, cx)),
+            )
+        })
+        .await
+        .expect("open test window");
+    settle(window, cx);
+    (window, workspace)
+}
+
+/// Draws until the ribbon has measured its groups and folded what it must.
+fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    for _ in 0..6 {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .expect("window is open");
+        cx.run_until_parked();
+    }
+}
+
+fn resize(window: AnyWindowHandle, width: f32, cx: &mut TestAppContext) {
+    cx.simulate_window_resize(window, size(px(width), px(820.)));
+    settle(window, cx);
+}
+
+const HOME_GROUPS: [&str; 5] = ["clipboard", "font", "paragraph", "styles", "editing"];
+
+/// Each of 开始's groups, open or folded, and that it sits wholly inside
+/// the window.
+fn home_layout(window: &Window) -> Vec<(&'static str, bool)> {
+    let width = window.viewport_size().width;
+    HOME_GROUPS
+        .into_iter()
+        .map(|id| {
+            let open = window.try_find(format!("ribbon-group-{id}"));
+            let folded = window.try_find(format!("ribbon-group-{id}-fold"));
+            let (shown, is_folded) = match (open, folded) {
+                (Some(open), None) => (open, false),
+                (None, Some(folded)) => (folded, true),
+                other => panic!("{id} is neither open nor folded: {other:?}"),
+            };
+            let bounds = shown.bounds();
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= width,
+                "{id} is cut off: {bounds:?}"
+            );
+            assert!(bounds.size.width > px(0.));
+            (id, is_folded)
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+async fn home_shows_every_group_at_the_default_width(cx: &mut TestAppContext) {
+    let (window, _) = open(1100., cx).await;
+    cx.update_window(window, |_, window, _| {
+        let layout = home_layout(window);
+        assert!(layout.iter().all(|(_, folded)| !folded), "{layout:?}");
+        // One row of tabs, in Word's order, with 开始 selected.
+        let tabs = ["file", "home", "insert", "layout", "view"]
+            .map(|id| window.find(format!("ribbon-tab-{id}")).bounds());
+        assert!(
+            tabs.windows(2)
+                .all(|pair| pair[0].right() <= pair[1].left())
+        );
+        let middle = tabs[1].center().y;
+        assert!(
+            tabs.iter()
+                .all(|tab| (tab.center().y - middle).abs() <= px(1.)),
+            "{tabs:?}"
+        );
+        assert_eq!(window.find("ribbon-tab-home").selected(), Some(true));
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn groups_fold_from_the_right_as_the_window_narrows_and_still_work(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    for width in [800., 480.] {
+        resize(window, width, cx);
+        cx.update_window(window, |_, window, _| {
+            let layout = home_layout(window);
+            assert!(
+                layout.iter().any(|(_, folded)| *folded),
+                "at {width}: {layout:?}"
+            );
+            // 编辑 folds first, 剪贴板 last.
+            assert!(layout[4].1, "at {width}: {layout:?}");
+        })
+        .expect("window is open");
+    }
+    // At the narrowest the folded 段落 still opens and its commands work.
+    cx.update_window(window, |_, window, cx| {
+        window.click("ribbon-group-paragraph-fold", cx)
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| window.click("align-center", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let alignment = workspace.read(cx).editor.read(cx).formatting().alignment;
+        assert_eq!(alignment, Alignment::Center);
+    });
+    // And the window's other commands are all there to click.
+    cx.update_window(window, |_, window, _| {
+        let width = window.viewport_size().width;
+        for id in [
+            "quick-save",
+            "undo",
+            "redo",
+            "find",
+            "zoom-out",
+            "zoom-in",
+            "zoom-reset",
+            "connect-agents",
+        ] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.right() <= width && bounds.size.width > px(0.),
+                "{id} at {bounds:?}"
+            );
+        }
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn the_table_tab_comes_with_the_cursor_and_does_not_take_the_selection(
+    cx: &mut TestAppContext,
+) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find("ribbon-tab-table-layout").is_none());
+        workspace.update(cx, |this, cx| {
+            this.editor
+                .update(cx, |editor, cx| editor.insert_table(2, 3, window, cx))
+        });
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let tab = window.find("ribbon-tab-table-layout");
+        assert_eq!(tab.label(), Some("表布局"));
+        assert_eq!(tab.selected(), Some(false));
+        assert_eq!(window.find("ribbon-tab-home").selected(), Some(true));
+        window.click("ribbon-tab-table-layout", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.click("insert-row-below", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let place = workspace
+            .read(cx)
+            .editor
+            .read(cx)
+            .formatting()
+            .table
+            .expect("in the table");
+        assert_eq!(place.rows, 3);
+    });
+    // Out of the table, the tab goes, and 开始 shows again.
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.editor
+                .update(cx, |editor, cx| editor.select_all_action(window, cx));
+        });
+        window.press("ctrl-end", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("ribbon-tab-table-layout").is_none());
+        assert_eq!(window.find("ribbon-tab-home").selected(), Some(true));
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn ctrl_f1_and_a_double_click_fold_the_ribbon(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| window.press("ctrl-f1", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find("ribbon-panel").is_none());
+        assert!(window.try_find("ribbon-tab-insert").is_some());
+        window.press("ctrl-f1", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find("ribbon-panel").is_some());
+        window.double_click("ribbon-tab-home", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| assert!(workspace.read(cx).ribbon.collapsed));
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("ribbon-panel").is_none());
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn every_button_on_every_tab_is_named(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    // In a table, so that 表布局 shows too.
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.editor
+                .update(cx, |editor, cx| editor.insert_table(2, 2, window, cx))
+        });
+    })
+    .expect("window is open");
+    settle(window, cx);
+    for tab in ["home", "insert", "layout", "view", "table-layout"] {
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("ribbon-tab-{tab}"), cx)
+        })
+        .expect("window is open");
+        settle(window, cx);
+        cx.update_window(window, |_, window, _| {
+            assert_eq!(
+                window.find(format!("ribbon-tab-{tab}")).selected(),
+                Some(true)
+            );
+            for button in window.find_all_by_role(Role::Button) {
+                let label = button.label().unwrap_or_default();
+                assert!(
+                    !label.trim().is_empty(),
+                    "a button on {tab} has no name: {button:?}"
+                );
+            }
+            for group in window.find_all_by_role(Role::Group) {
+                assert!(
+                    group.label().is_some_and(|label| !label.is_empty()),
+                    "{group:?}"
+                );
+            }
+        })
+        .expect("window is open");
+    }
+}
+
+#[gpui_kit::test]
+async fn the_quick_commands_and_the_status_bar_zoom(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(window.find("undo").disabled(), Some(true));
+        window.input("你好", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| window.click("undo", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        assert_eq!(workspace.read(cx).editor.read(cx).word_count(), 0);
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(window.find("zoom-reset").label(), Some("缩放级别"));
+        window.click("zoom-in", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let zoom = workspace.read(cx).editor.read(cx).zoom();
+        assert!((zoom - 1.1).abs() < 0.001, "{zoom}");
+        let slider = workspace.read(cx).zoom_slider.read(cx).value().start();
+        assert_eq!(slider, 110.);
+    });
+    // 视图's 页宽 fits the page to the window, 100% goes back.
+    cx.update_window(window, |_, window, cx| window.click("ribbon-tab-view", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| window.click("zoom-page-width", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let zoom = workspace.read(cx).editor.read(cx).zoom();
+        assert!(zoom > 1.0 && zoom < 1.5, "page width at 1100 px: {zoom}");
+    });
+    cx.update_window(window, |_, window, cx| window.click("zoom-100", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| assert_eq!(workspace.read(cx).editor.read(cx).zoom(), 1.0));
+}
+
+#[gpui_kit::test]
+async fn the_margins_menu_applies_words_presets(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        window.click("ribbon-tab-layout", cx)
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| window.click("margins", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let narrow = window
+            .find_all_by_label("窄　上: 1.27 厘米 下: 1.27 厘米 左: 1.27 厘米 右: 1.27 厘米")
+            .into_iter()
+            .next()
+            .expect("the menu shows 窄");
+        let at = narrow.bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let page = *workspace.read(cx).editor.read(cx).document().page();
+        assert!(MARGIN_PRESETS[1].matches(&page), "{page:?}");
+    });
+}

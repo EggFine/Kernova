@@ -18,6 +18,9 @@ neo-ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [features]
 # Lets a person or an agent drive the running app from standard input to
 # check the interface (debug builds only); see gpui_kit::driver.
@@ -56,13 +59,13 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # checkout instead, such as `{ path = "../../NeoMC/neo-ui/crates/ui" }`, and
 # pin them again once its commits are pushed. Do not run `cargo fmt --all`
 # while they point at a checkout: it formats path dependencies too.
-neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "60f8d27" }
-neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "60f8d27" }
-neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "60f8d27" }
+neo-i18n = { path = "../../NeoMC/neo-ui/crates/i18n" }
+neo-look = { path = "../../NeoMC/neo-ui/crates/look" }
+neo-ui = { path = "../../NeoMC/neo-ui/crates/ui" }
 
 # gpui-fast 0.1.23 stops redrawing a Windows window on its own after three
 # frames (fixed upstream in longbridge/gpui-fast#268, not yet released);
 # neo-ui carries the fix, which only the app's own manifest can apply.
 # Remove once a gpui-fast release has it.
 [patch.crates-io]
-gpui-fast-windows = { git = "https://github.com/EggFine/neo-ui", rev = "60f8d27" }
+gpui-fast-windows = { path = "../../NeoMC/neo-ui/vendor/gpui-fast-windows" }

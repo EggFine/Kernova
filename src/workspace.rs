@@ -1,5 +1,6 @@
-//! The main window: its title bar, the toolbar, the paginated editor and a
-//! status bar, with opening and saving files, and answering MCP agents.
+//! The main window: its title bar, the ribbon, the paginated editor and a
+//! status bar, as Word lays them out, with opening and saving files, and
+//! answering MCP agents.
 
 mod agent_dialog;
 mod autosave;
@@ -10,11 +11,14 @@ mod link_dialog;
 mod mcp;
 mod page_setup;
 mod paragraph;
+mod ribbon;
 mod title_bar;
-mod toolbar;
 
 use find_bar::FindBar;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::ValueMapping;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,9 +27,9 @@ use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
 use mcp::McpLink;
 use neo_ui::Button;
+use ribbon::{FormatControls, RibbonState, ToggleRibbon};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use toolbar::FormatControls;
 
 actions!(
     kernova,
@@ -99,6 +103,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-g", "f3"), FindNext, Some(CONTEXT)),
         KeyBinding::new(key("cmd-shift-g", "shift-f3"), FindPrevious, Some(CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(find_bar::CONTEXT)),
+        KeyBinding::new(key("cmd-f1", "ctrl-f1"), ToggleRibbon, Some(CONTEXT)),
     ]);
 }
 
@@ -128,6 +133,9 @@ pub struct Workspace {
     busy: bool,
     mcp: McpLink,
     format: FormatControls,
+    ribbon: RibbonState,
+    /// The zoom slider in the status bar, its value the zoom in per cent.
+    zoom_slider: Entity<SliderState>,
     find_bar: FindBar,
     /// Where the unsaved document is copied for after a crash.
     recovery: Option<Arc<crate::recovery::RecoverySession>>,
@@ -138,6 +146,18 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(true, window, cx)
+    }
+
+    /// A window that keeps no recovery copies and does not listen for
+    /// agents, for tests.
+    #[cfg(test)]
+    pub(crate) fn detached(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(false, window, cx)
+    }
+
+    /// `live` keeps recovery copies, offers to recover, and listens for agents.
+    fn build(live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| Editor::new(Document::new(), cx));
         let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
             if *event == EditorEvent::Edited {
@@ -145,10 +165,33 @@ impl Workspace {
                 this.update_title(window, cx);
             }
             this.sync_format_controls(window, cx);
+            this.sync_ribbon(cx);
+            this.sync_zoom_slider(window, cx);
             cx.notify();
         });
-        let doc = editor.read(cx).document().clone();
-        let format = FormatControls::new(&doc, window, cx);
+        let format = FormatControls::new(window, cx);
+        let zoom_slider = cx.new(|_| {
+            SliderState::new()
+                .min(kernova_editor::MIN_ZOOM * 100.)
+                .max(kernova_editor::MAX_ZOOM * 100.)
+                .step(1.)
+                .mapping(ValueMapping::custom(zoom_to_fraction, fraction_to_zoom))
+                .default_value(100.)
+        });
+        let zoom_subscription = cx.subscribe_in(
+            &zoom_slider,
+            window,
+            |this, _, event: &SliderEvent, _, cx| {
+                let (SliderEvent::Change(SliderValue::Single(percent))
+                | SliderEvent::Release(SliderValue::Single(percent))) = event
+                else {
+                    return;
+                };
+                let zoom = percent / 100.;
+                this.editor
+                    .update(cx, |editor, cx| editor.set_zoom(zoom, cx));
+            },
+        );
         let find_bar = FindBar::new(window, cx);
         // The look follows the system from light to dark and back.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
@@ -172,26 +215,34 @@ impl Workspace {
             busy: false,
             mcp: McpLink::new(),
             format,
+            ribbon: RibbonState::new(),
+            zoom_slider,
             find_bar,
-            recovery: crate::recovery::RecoveryDir::for_user()
+            recovery: live
+                .then(crate::recovery::RecoveryDir::for_user)
+                .flatten()
                 .and_then(|dir| dir.start_session().ok())
                 .map(Arc::new),
             unsaved_edits: false,
-            _subscriptions: vec![subscription, appearance],
+            _subscriptions: vec![subscription, zoom_subscription, appearance],
         };
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(autosave::INTERVAL).await;
-                if this.update(cx, |this, cx| this.autosave(cx)).is_err() {
-                    break;
+        if live {
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(autosave::INTERVAL).await;
+                    if this.update(cx, |this, cx| this.autosave(cx)).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
-        cx.defer_in(window, Self::offer_recovery);
+            })
+            .detach();
+            cx.defer_in(window, Self::offer_recovery);
+        }
         this.update_title(window, cx);
         this.sync_format_controls(window, cx);
-        this.start_mcp(window, cx);
+        if live {
+            this.start_mcp(window, cx);
+        }
         this
     }
 
@@ -617,44 +668,58 @@ impl Workspace {
 
     // ----- Rendering -------------------------------------------------------
 
-    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The status bar, as Word's: the page and the word count at the left,
+    /// zoom at the right, then connecting agents and the file's format.
+    /// What only informs gives way first when the window narrows.
+    fn status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.editor.read(cx);
         let format = self
             .file
             .as_ref()
             .map_or("Kernova 文档", |file| format_label(file.format));
+        let width = window.viewport_size().width;
+        let rem = window.rem_size();
+        let roomy = width >= rem * 40.;
+        let wide = width >= rem * 56.;
         h_flex()
+            .id("status-bar")
+            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
             .px_3()
-            .py_1()
-            .gap_4()
+            .py_0p5()
+            .gap_3()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .border_t_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
-            .child(format!(
+            .child(div().flex_shrink_0().child(format!(
                 "第 {} 页，共 {} 页",
                 editor.current_page(),
                 editor.page_count()
-            ))
-            .child(format!("{} 字", editor.word_count()))
-            .when(editor.undo_origin() == Some(Origin::Mcp), |row| {
-                row.child("上一次修改来自 MCP，按 Ctrl+Z 可撤销")
+            )))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(format!("{} 个字", editor.word_count())),
+            )
+            .when(roomy && editor.undo_origin() == Some(Origin::Mcp), |row| {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child("上一次修改来自 MCP，按 Ctrl+Z 可撤销"),
+                )
             })
             .child(div().flex_1())
-            .when(self.busy, |row| row.child("正在处理…"))
-            .when_some(self.mcp.status(), |row, status| row.child(status))
-            .child(self.zoom_controls(cx))
-            .child(
-                Button::new("page-setup")
-                    .ghost()
-                    .xsmall()
-                    .label(self.page_label(cx))
-                    .tooltip("页面设置…")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.edit_page_setup(&EditPageSetup, window, cx)
-                    })),
-            )
+            .when(self.busy, |row| {
+                row.child(div().flex_shrink_0().child("正在处理…"))
+            })
+            .when_some(self.mcp.status().filter(|_| roomy), |row, status| {
+                row.child(div().min_w_0().truncate().child(status))
+            })
+            .child(self.zoom_controls(roomy, cx))
             .child(
                 Button::new("connect-agents")
                     .ghost()
@@ -664,7 +729,7 @@ impl Workspace {
                         this.connect_agents(&ConnectAgents, window, cx)
                     })),
             )
-            .child(format)
+            .when(wide, |row| row.child(div().flex_shrink_0().child(format)))
     }
 }
 
@@ -692,12 +757,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::choose_picture))
             .on_action(cx.listener(Self::export_pdf))
             .on_action(cx.listener(Self::print))
+            .on_action(cx.listener(Self::toggle_ribbon))
             .on_drop(cx.listener(Self::on_drop))
             .child(title_bar)
-            .child(self.toolbar(cx))
+            .child(self.ribbon(window, cx))
             .children(self.find_bar(cx))
             .child(div().flex_1().min_h_0().child(self.editor.clone()))
-            .child(self.status_bar(cx))
+            .child(self.status_bar(window, cx))
     }
 }
 
@@ -710,21 +776,55 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 impl Workspace {
-    /// Zoom out, the zoom level and zoom in, at the right of the status bar
-    /// as in Word.
-    fn zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Keeps the zoom slider where the editor's zoom is.
+    fn sync_zoom_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let percent = (self.editor.read(cx).zoom() * 100.).round();
+        self.zoom_slider.update(cx, |slider, cx| {
+            if slider.value() != SliderValue::Single(percent) {
+                slider.set_value(percent, window, cx);
+            }
+        });
+    }
+
+    /// Zoom out, the slider, zoom in and the zoom level, at the right of the
+    /// status bar as in Word. The slider gives way when the window is narrow.
+    fn zoom_controls(&self, roomy: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.editor.read(cx).zoom();
         h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
             .child(
                 Button::new("zoom-out")
                     .ghost()
                     .xsmall()
-                    .label("−")
+                    .icon(IconName::Minus)
                     .accessibility_label("缩小")
-                    .tooltip("缩小 (Ctrl+-)")
+                    .tooltip("缩小")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editor.update(cx, |editor, cx| {
                             editor.zoom_out(&kernova_editor::actions::ZoomOut, window, cx)
+                        });
+                        this.focus_editor(window, cx);
+                    })),
+            )
+            .when(roomy, |row| {
+                row.child(
+                    div()
+                        .w(rems(6.))
+                        .child(neo_ui::slider(&self.zoom_slider).accessibility_label("缩放")),
+                )
+            })
+            .child(
+                Button::new("zoom-in")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .accessibility_label("放大")
+                    .tooltip("放大")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.editor.update(cx, |editor, cx| {
+                            editor.zoom_in(&kernova_editor::actions::ZoomIn, window, cx)
                         });
                         this.focus_editor(window, cx);
                     })),
@@ -734,7 +834,8 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .label(format!("{}%", (zoom * 100.0).round()))
-                    .tooltip("还原为 100% (Ctrl+0)")
+                    .accessibility_label("缩放级别")
+                    .tooltip("缩放到 100%")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editor.update(cx, |editor, cx| {
                             editor.zoom_reset(&kernova_editor::actions::ZoomReset, window, cx)
@@ -742,20 +843,37 @@ impl Workspace {
                         this.focus_editor(window, cx);
                     })),
             )
-            .child(
-                Button::new("zoom-in")
-                    .ghost()
-                    .xsmall()
-                    .label("+")
-                    .accessibility_label("放大")
-                    .tooltip("放大 (Ctrl+=)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.editor.update(cx, |editor, cx| {
-                            editor.zoom_in(&kernova_editor::actions::ZoomIn, window, cx)
-                        });
-                        this.focus_editor(window, cx);
-                    })),
-            )
+    }
+}
+
+/// Where a zoom, in per cent, sits along the status bar's slider: as in
+/// Word, 100% in the middle, the least zoom at the left end and the most at
+/// the right, evenly on either side of the middle.
+pub(crate) fn zoom_to_fraction(percent: f32) -> f32 {
+    let (least, most) = (
+        kernova_editor::MIN_ZOOM * 100.,
+        kernova_editor::MAX_ZOOM * 100.,
+    );
+    if percent <= 100. {
+        0.5 * (percent - least) / (100. - least)
+    } else {
+        0.5 + 0.5 * (percent - 100.) / (most - 100.)
+    }
+    .clamp(0., 1.)
+}
+
+/// The zoom, in per cent, at a point along the slider: the inverse of
+/// [`zoom_to_fraction`].
+pub(crate) fn fraction_to_zoom(fraction: f32) -> f32 {
+    let (least, most) = (
+        kernova_editor::MIN_ZOOM * 100.,
+        kernova_editor::MAX_ZOOM * 100.,
+    );
+    let fraction = fraction.clamp(0., 1.);
+    if fraction <= 0.5 {
+        least + (100. - least) * fraction / 0.5
+    } else {
+        100. + (most - 100.) * (fraction - 0.5) / 0.5
     }
 }
 
