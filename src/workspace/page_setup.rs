@@ -1,18 +1,15 @@
 //! The 页面设置 dialog: the paper, its orientation and the margins.
 
 use super::{EditPageSetup, Workspace};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::form::{field, v_form};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{Alignment, FieldNames, HeaderFooter, PageSetup, PageText, PaperSize};
 use kernova_editor::Editor;
+use neo_ui::{Button, Checkbox, Input, Segmented, field, fields};
 
 const POINTS_PER_CM: f32 = 72.0 / 2.54;
 /// The smallest text area the margins may leave, across and down the page.
@@ -241,9 +238,6 @@ impl PageSetupForm {
                 }))
         };
         let footer = id == "footer";
-        let radio = |which: &str, label: &'static str| {
-            Radio::new(SharedString::from(format!("{id}-{which}"))).label(label)
-        };
         gpui_kit::component::v_flex()
             .gap_1()
             .child(Input::new(input).small())
@@ -251,11 +245,14 @@ impl PageSetupForm {
                 h_flex()
                     .justify_between()
                     .child(
-                        RadioGroup::horizontal(SharedString::from(format!("{id}-alignment")))
-                            .child(radio("left", "左"))
-                            .child(radio("center", "居中"))
-                            .child(radio("right", "右"))
-                            .selected_index(ALIGNMENTS.iter().position(|a| *a == alignment))
+                        Segmented::new(SharedString::from(format!("{id}-alignment")))
+                            .small()
+                            .child("左")
+                            .child("居中")
+                            .child("右")
+                            .selected_index(
+                                ALIGNMENTS.iter().position(|a| *a == alignment).unwrap_or(1),
+                            )
                             .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                                 let alignment = ALIGNMENTS[*ix];
                                 if footer {
@@ -303,18 +300,19 @@ impl Render for PageSetupForm {
             )
         };
         let [top, bottom, left, right] = &self.margins;
-        v_form()
+        fields()
             .child(
                 field()
                     .label("纸张")
-                    .child(Select::new(&self.paper).small().accessibility_label("纸张")),
+                    .child(neo_ui::select_small(&self.paper, cx).accessibility_label("纸张")),
             )
             .child(
                 field().label("方向").child(
-                    RadioGroup::horizontal("orientation")
-                        .child(Radio::new("portrait").label("纵向"))
-                        .child(Radio::new("landscape").label("横向"))
-                        .selected_index(Some(usize::from(landscape)))
+                    Segmented::new("orientation")
+                        .small()
+                        .child("纵向")
+                        .child("横向")
+                        .selected_index(usize::from(landscape))
                         .on_click(cx.listener(|this, ix: &usize, window, cx| {
                             this.set_landscape(*ix == 1, window, cx)
                         })),
@@ -432,6 +430,7 @@ impl Workspace {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel-page-setup")
+                                .outline()
                                 .label("取消")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )

@@ -12,6 +12,9 @@ kernova-editor.workspace = true
 kernova-format.workspace = true
 kernova-mcp.workspace = true
 log = "0.4"
+neo-i18n.workspace = true
+neo-look.workspace = true
+neo-ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
@@ -31,7 +34,9 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 async-channel = "2"
-gpui-kit = "1.0.0"
+# GPUI Fast, the engine neo-ui is built on, rather than the default
+# upstream GPUI: one engine only, for the whole app.
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 interprocess = "2.4"
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
@@ -45,3 +50,19 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# neo-ui, the UI layer of the Neo apps: its controls, its look and its
+# shared text. Pinned to a pushed commit, so that a clone of Kernova alone
+# builds. To work on neo-ui alongside, point these and the patch below at a
+# checkout instead, such as `{ path = "../../NeoMC/neo-ui/crates/ui" }`, and
+# pin them again once its commits are pushed. Do not run `cargo fmt --all`
+# while they point at a checkout: it formats path dependencies too.
+neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "24ab663" }
+neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "24ab663" }
+neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "24ab663" }
+
+# gpui-fast 0.1.23 stops redrawing a Windows window on its own after three
+# frames (fixed upstream in longbridge/gpui-fast#268, not yet released);
+# neo-ui carries the fix, which only the app's own manifest can apply.
+# Remove once a gpui-fast release has it.
+[patch.crates-io]
+gpui-fast-windows = { git = "https://github.com/EggFine/neo-ui", rev = "24ab663" }

@@ -1,10 +1,11 @@
 # Kernova
 
-Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 开发的跨平台类 Word 软件。从开发初期起就原生支持 AI、MCP 等先进技术，并将它们深度融合进编辑体验中。
+Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 和 [neo-ui](https://github.com/EggFine/neo-ui) 开发的跨平台类 Word 软件。从开发初期起就原生支持 AI、MCP 等先进技术，并将它们深度融合进编辑体验中。
 
 ## 技术栈
 
-- [GPUI Kit](https://gpui-kit.com) 1.0.0（GPUI 0.3.0 + GPUI Component）
+- [GPUI Kit](https://gpui-kit.com) 1.0.0，用 GPUI Fast 引擎
+- [neo-ui](https://github.com/EggFine/neo-ui)：界面控件（neo-ui）、外观（neo-look，跟随系统的浅色和深色）和界面语言（neo-i18n）
 - Rust 1.100（由 `rust-toolchain.toml` 固定）
 
 ## 当前功能
@@ -19,7 +20,7 @@ Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 开发的跨平台类 W
 - **表格**：工具栏的表格按钮里拖出行列数插入表格；Tab / Shift+Tab 在格子间移动，最后一格按 Tab 自动加一行；“表格”菜单可以插入或删除行和列、合并和拆分单元格、设置标题行、开关边框；拖动格子的竖线可以调整列宽。格子里的文字自动换行，整行一起变高；跨页时整行移到下一页，标题行在每一页顶部重复。DOCX 的表格（含列宽、边框、标题行、合并单元格）和 Markdown 的表格都能导入导出。
 - **查找和替换**：在文档上方的查找栏里查找文字，所有匹配处高亮显示，可以逐个跳转、区分大小写、逐处替换或全部替换（全部替换只算一步撤销）。
 - **文件格式**：Kernova 文档 `.kn`（完整保留所有内容）、Word 文档 `.docx`、Markdown `.md`。打开时自动识别格式；保存时先写临时文件再替换，中途出错不会损坏原文件。
-- **导出 PDF 和打印**：工具栏的打印按钮可以导出 PDF，或者打印（Ctrl+P，先生成 PDF，再用系统的 PDF 阅读器打开，在那里选择打印机）。PDF 和屏幕上的分页、字体、表格、图片、页眉页脚完全一致，字体会嵌入文件。命令行也能导出：`kernova export-pdf 报告.docx 报告.pdf`。
+- **导出 PDF 和打印**：工具栏的“文件”菜单可以导出 PDF，或者打印（Ctrl+P，先生成 PDF，再用系统的 PDF 阅读器打开，在那里选择打印机）。PDF 和屏幕上的分页、字体、表格、图片、页眉页脚完全一致，字体会嵌入文件。命令行也能导出：`kernova export-pdf 报告.docx 报告.pdf`。
 - **防丢失**：打开 DOCX 或 Markdown 时有内容没能导入的，保存回原文件前会先提醒，默认建议另存为。没有保存的文档每 15 秒自动备份一次；Kernova 意外退出后，下次打开会提示恢复。
 - **MCP 接入**：Claude Code、Codex 等 AI 智能体可以通过 MCP 读写正在打开的文档，每次修改都能用 Ctrl+Z 撤销；没有窗口时也能无头使用，直接打开、编辑和保存文件，见下文 [MCP 接入](#mcp-接入)。
 
@@ -55,8 +56,9 @@ echo "click id:connect-agents" | GPUI_KIT_DRIVER=stdin cargo run --features driv
 在 Debian / Ubuntu 上编译前需要安装：
 
 ```sh
-sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-  libx11-xcb-dev libvulkan-dev libfontconfig-dev libfreetype-dev
+sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libxcb-render0-dev libvulkan-dev libfontconfig-dev libfreetype-dev
 ```
 
 其他平台的要求见 [GPUI Kit 文档](https://gpui-kit.com)。

@@ -3,14 +3,12 @@
 
 use super::{CloseFind, Find, FindNext, FindPrevious, Replace, Workspace};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use neo_ui::{Button, Input};
 
 /// The key context of the find bar, for closing it with Escape.
 pub(super) const CONTEXT: &str = "FindBar";

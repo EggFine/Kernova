@@ -14,6 +14,8 @@ image = { version = "0.25", default-features = false, features = ["bmp", "tiff"]
 kernova-document.workspace = true
 krilla = "0.8"
 log = "0.4"
+neo-look.workspace = true
+neo-ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

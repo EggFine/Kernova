@@ -32,6 +32,12 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // neo-ui's look and text: Chinese, light or dark as the system is.
+            neo_i18n::set_locale("zh-CN");
+            neo_look::choose(
+                neo_look::Look::default().with_mode(workspace::system_mode(cx.window_appearance())),
+                cx,
+            );
             kernova_editor::init(cx);
             workspace::bind_keys(cx);
             cx.on_window_closed(|cx, _| {
