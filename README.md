@@ -2,6 +2,8 @@
 
 Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 和 [neo-ui](https://github.com/EggFine/neo-ui) 开发的跨平台类 Word 软件。从开发初期起就原生支持 AI、MCP 等先进技术，并将它们深度融合进编辑体验中。
 
+表格（Excel）、演示文稿（PowerPoint）和 PDF 的功能已经有了核心部分：读写文件、公式计算、导出 PDF，可以从命令行和代码里用，界面还没有做，见下文 [表格、演示文稿和 PDF](#表格演示文稿和-pdf)。
+
 ## 技术栈
 
 - [GPUI Kit](https://gpui-kit.com) 1.1.0，用 GPUI Fast 引擎
@@ -33,10 +35,10 @@ Kernova 的界面照中文版 Word 排布，用过 Word 就能直接上手；外
 - **超链接**：选中文字后按 Ctrl+K（或点“插入”选项卡的“链接”）插入链接，地址可以只写 `www.example.com` 或邮箱；光标在链接里时按 Ctrl+K 可以修改或删除链接，右键菜单里可以编辑、打开、复制和取消超链接。鼠标停在链接上会显示地址，按住 Ctrl 单击打开。为了安全，只会打开网页和邮件链接。紧接着链接输入的文字不会变成链接的一部分。
 - **右键菜单**：内容和顺序照 Word：剪切、复制、粘贴选项（保留源格式、只保留文本）、字体…、段落…、链接…；在表格里换成插入、删除行和列、合并和拆分单元格。右键点在选区外时光标先移过去，点在选区里则保留选区；Shift+F10 或菜单键在光标处打开。
 - **编辑**：键盘和鼠标选择、中文输入法、复制粘贴（Kernova 内部粘贴保留格式；粘贴的下拉菜单或 Ctrl+Shift+V 只保留文本）、撤销和重做、缩放（状态栏的滑块、Ctrl+滚轮，或“视图”里的 100%、单页、页宽）。“全部显示”（Ctrl+*）显示段落标记、空格、制表符、换行符和分页符，只影响显示，不存进文档，也不进 PDF。
-- **图片**：插入 PNG、JPEG、GIF、BMP、WebP 图片（“插入”选项卡的“图片”、拖进窗口或粘贴截图），图片随文字排列，太宽时自动缩小到页面宽度。DOCX 和 Markdown 里的图片都能导入导出，`.kn` 文件把图片一起保存。
+- **图片**：插入 PNG、JPEG、GIF、BMP、WebP 图片（“插入”选项卡的“图片”、拖进窗口或粘贴截图），图片随文字排列，太宽时自动缩小到页面宽度。DOCX 和 Markdown 里的图片都能导入导出，`.knd` 文件把图片一起保存。
 - **表格**：“插入”选项卡的“表格”里拖出行列数插入表格；Tab / Shift+Tab 在格子间移动，最后一格按 Tab 自动加一行；光标在表格里时出现的“表布局”选项卡可以插入或删除行和列、合并和拆分单元格、设置重复标题行、开关边框；拖动格子的竖线可以调整列宽。格子里的文字自动换行，整行一起变高；跨页时整行移到下一页，标题行在每一页顶部重复。DOCX 的表格（含列宽、边框、标题行、合并单元格）和 Markdown 的表格都能导入导出。
 - **查找和替换**：点标题栏的搜索按钮或按 Ctrl+F，在文档上方的查找栏里查找文字，所有匹配处高亮显示，可以逐个跳转（查找栏开着时 Ctrl+PageDown / Ctrl+PageUp，或 Shift+F4）、区分大小写、逐处替换或全部替换（全部替换只算一步撤销）。
-- **文件格式**：Kernova 文档 `.kn`（完整保留所有内容）、Word 文档 `.docx`、Markdown `.md`。打开时自动识别格式；保存时先写临时文件再替换，中途出错不会损坏原文件。
+- **文件格式**：Kernova 文档 `.knd`（完整保留所有内容）、Word 文档 `.docx`、Markdown `.md`。打开时自动识别格式；保存时先写临时文件再替换，中途出错不会损坏原文件；保存时保留文件的权限，经过符号链接保存时改的是链接指向的文件，只读文件不会被覆盖。
 - **“文件”后台视图**：和 Word 一样，点“文件”打开后台视图，盖住功能区、文档和状态栏，左侧是新建、打开、保存、另存为、打印、导出、关闭，按 Esc 或左上角的返回箭头回到文档。“打开”页列出最近使用的文档（文件名、所在文件夹、修改时间，最多 50 个），点一下就打开；文件已被移动或删除时会说明，并可以从列表中删除；“浏览”从文件夹里打开。最近使用的文档和窗口的大小、位置保存在 `%LOCALAPPDATA%\Kernova\state.json`，下次启动时恢复。
 - **导出 PDF 和打印**：后台视图的“导出”页创建 PDF，“打印”页（Ctrl+P）打印：先生成 PDF，再用系统的 PDF 阅读器打开，在那里选择打印机。PDF 和屏幕上的分页、字体、表格、图片、页眉页脚完全一致，字体会嵌入文件。命令行也能导出：`kernova export-pdf 报告.docx 报告.pdf`。
 - **防丢失**：打开 DOCX 或 Markdown 时有内容没能导入的，保存回原文件前会先提醒，默认建议另存为。没有保存的文档每 15 秒自动备份一次；Kernova 意外退出后，下次打开会提示恢复。
@@ -58,7 +60,8 @@ cargo run                 # 新建文档
 cargo run -- 报告.docx     # 打开文件
 cargo run -- mcp          # 运行 MCP 服务器（智能体会自己启动它）
 cargo run -- mcp --headless   # 无头模式的 MCP 服务器，不连接窗口
-cargo run -- export-pdf 报告.kn 报告.pdf   # 导出 PDF，不打开窗口
+cargo run -- export-pdf 报告.knd 报告.pdf   # 导出 PDF，不打开窗口；也能导出表格和演示文稿
+cargo run -- convert 报表.xlsx 报表.kns     # 转换格式，不打开窗口
 ```
 
 也可以把文件拖进窗口打开。
@@ -78,6 +81,8 @@ sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayl
   libx11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev \
   libxcb-render0-dev libvulkan-dev libfontconfig-dev libfreetype-dev
 ```
+
+导出 PDF 时中文要用系统里的中文字体；没有的话可以装 `fonts-noto-cjk` 或 `fonts-wqy-zenhei`（测试用的是后者）。
 
 其他平台的要求见 [GPUI Kit 文档](https://gpui-kit.com)。
 
@@ -122,7 +127,7 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 
 ### 无头模式
 
-没有打开 Kernova 窗口时，智能体也能用 Kernova：`Kernova mcp` 会在自己的进程里管理一份文档，智能体用 `open_document` 打开 `.kn`、`.docx`、`.md` 文件（或用 `new_document` 新建），用其他工具编辑，再用 `save_document` 保存。适合在服务器、CI 或后台任务里批量处理文档。
+没有打开 Kernova 窗口时，智能体也能用 Kernova：`Kernova mcp` 会在自己的进程里管理一份文档，智能体用 `open_document` 打开 `.knd`、`.docx`、`.md` 文件（或用 `new_document` 新建；打开 `.pdf` 会把它的文字读成一份新文档，另存为上面三种格式之一），用其他工具编辑，再用 `save_document` 保存。适合在服务器、CI 或后台任务里批量处理文档。
 
 - 一个会话在第一次找到窗口、或第一次打开/新建/修改无头文档时就定下来：之后一直用窗口，或一直用无头文档，不会中途换成另一份文档。只读不改的调用不算。`get_document` 返回的 `mode` 会说明是 `window` 还是 `headless`。
 - 命令最后加上 `--headless` 就始终用无头模式、不连接窗口，例如：`claude mcp add kernova-headless -s user -- "C:\Apps\Kernova\Kernova.exe" mcp --headless`。
@@ -153,6 +158,18 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 | `export_pdf` | 把文档导出为 PDF（不会覆盖已有文件，除非指定 `overwrite`） |
 | `undo` | 撤销智能体的上一次修改 |
 | `open_document` / `new_document` / `save_document` | 打开、新建、保存文件（仅无头模式；窗口里由你操作） |
+
+## 表格、演示文稿和 PDF
+
+这三部分先做了功能，界面等 neo-ui 更新后再做。现在可以用命令行和代码使用：
+
+- **表格**（`kernova-sheet`、`kernova-xlsx`）：工作簿、工作表、单元格和样式（数字格式、字体、填充、对齐、换行、边框）、合并单元格、列宽行高、冻结窗格、隐藏工作表。公式支持常用的运算、引用（`A1`、`$A$1`、`A1:B3`、整行整列、`'工作表'!A1`）和 68 个函数（SUM、AVERAGE、IF、SUMIF、COUNTIFS、VLOOKUP、INDEX、MATCH、TEXT、DATE 等），每次修改后重新计算，循环引用显示为 `#CIRC!`。插入删除行列、重命名工作表时公式里的引用会跟着改，和 Excel 一样；每次修改都可以撤销。读写 Excel 工作簿 `.xlsx`（`.xlsm` 不读宏）和 CSV；Kernova 算不了的公式保留原公式和文件里的结果。
+- **演示文稿**（`kernova-slides`、`kernova-pptx`）：幻灯片、版式、形状（预设图形、填充、轮廓、旋转、翻转）、文本框和占位符、图片（含裁剪）、表格（含合并单元格）、备注、背景、隐藏幻灯片；每次修改都可以撤销。读写 PowerPoint 演示文稿 `.pptx`：组合会拆成单独的形状，占位符的位置和文字格式从版式和母版继承；图表、SmartArt、动画、渐变等不导入，导入时逐条提示。
+- **PDF**（`kernova-pdf`，以及 `kernova-editor` 里的导出）：文档、表格和演示文稿都能导出 PDF，字体嵌入，文字可以选择和搜索。也能读入 PDF 的文字，按文字的位置推断段落，变成一份 Kernova 文档；版面、图片和字体不保留，扫描件没有文字。
+- **自有格式**：文档 `.knd`、表格 `.kns`、演示文稿 `.knp`，完整保留所有内容。三种是同一种 zip 包，第一个条目写明类型，按内容就能识别，不只看扩展名。
+- **命令行**：`kernova export-pdf <文件> <PDF>` 可以导出上面任何一种文件；`kernova convert <输入> <输出>` 在同一类格式之间转换，按输出文件的扩展名决定格式（文档：`.knd`、`.docx`、`.md`，也可以从 `.pdf` 读入；表格：`.kns`、`.xlsx`、`.csv`；演示文稿：`.knp`、`.pptx`）。
+
+还没有：表格和演示文稿的界面、MCP 里的表格和演示文稿工具、动态数组和数组公式、图表、PDF 的 OCR。
 
 ## 快捷键
 
@@ -197,10 +214,16 @@ macOS 上用 Cmd 代替 Ctrl。
 | crate | 作用 |
 | --- | --- |
 | `kernova-document` | 文档模型：段落、样式、列表、页面设置；所有修改都通过可撤销的事务完成，并记录来源（用户、AI、MCP） |
-| `kernova-format` | 原生 `.kn` 格式，以及按扩展名或内容打开、保存文件 |
+| `kernova-format` | 自有格式 `.knd`、`.kns`、`.knp`，以及按扩展名或内容打开、保存文档、表格和演示文稿 |
+| `kernova-ooxml` | DOCX、XLSX、PPTX 共用的 Office Open XML 读写：zip 包、关系、XML |
 | `kernova-docx` | DOCX 导入导出，兼容中文版 Word 和 WPS |
+| `kernova-sheet` | 表格模型：工作簿、工作表、单元格、样式、公式计算，可撤销的修改，CSV |
+| `kernova-xlsx` | XLSX 导入导出 |
+| `kernova-slides` | 演示文稿模型：幻灯片、形状、文字、图片、表格，可撤销的修改 |
+| `kernova-pptx` | PPTX 导入导出 |
+| `kernova-pdf` | 读入 PDF 的文字，变成 Kernova 文档 |
 | `kernova-markdown` | Markdown 导入导出 |
-| `kernova-editor` | 编辑器：断行、排版分页、绘制、光标选区、输入法 |
+| `kernova-editor` | 编辑器：断行、排版分页、绘制、光标选区、输入法；文档、表格和演示文稿的 PDF 导出 |
 | `kernova-mcp` | MCP 服务器：文档工具、`Kernova mcp` 命令，以及它和 Kernova 窗口之间的本地通道 |
 | `kernova`（根目录） | 应用窗口：工具栏、状态栏、文件操作、回答 MCP 智能体的调用 |
 
