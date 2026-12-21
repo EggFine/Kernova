@@ -4,11 +4,10 @@
 use super::group;
 use crate::workspace::Workspace;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::*;
 use kernova_editor::{Formatting, TableCommand};
-use neo_ui::Button;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
+use neo_ui::{Button, DropdownMenu as _, MenuItem};
 
 impl Workspace {
     fn table_listener(
@@ -70,7 +69,7 @@ impl Workspace {
             .dropdown_menu(move |menu, _, _| {
                 let item = |label: &'static str, command: TableCommand| {
                     let editor = editor.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    MenuItem::new(label).on_click(move |_, window, cx| {
                         editor.update(cx, |editor, cx| {
                             editor.table_command(command, window, cx);
                             window.focus(&editor.focus_handle(cx), cx);

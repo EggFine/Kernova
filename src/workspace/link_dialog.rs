@@ -2,14 +2,13 @@
 //! a link, it edits that link and can take it away.
 
 use super::{InsertLink, Workspace};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_editor::Editor;
 use kernova_editor::links::normalize_address;
-use neo_ui::{Button, Input, field, fields};
+use neo_ui::{Button, Dialog, DialogFooter, Input, field, fields};
 
 /// The dialog's state while it is open.
 struct LinkForm {
@@ -102,7 +101,7 @@ impl Workspace {
             address.update(cx, |input, cx| input.focus(window, cx));
         });
         let editor = self.editor.downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        Dialog::open(window, cx, move |dialog, _, _| {
             let ok = {
                 let form = form.clone();
                 let editor = editor.clone();
@@ -135,19 +134,14 @@ impl Workspace {
                 .footer(
                     DialogFooter::new()
                         .when(editing, |footer| {
-                            footer.child(
+                            footer.start(
                                 Button::new("remove-link")
                                     .danger()
                                     .label("删除链接")
                                     .on_click(remove),
                             )
                         })
-                        .child(
-                            Button::new("cancel-link")
-                                .outline()
-                                .label("取消")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
+                        .cancel("cancel-link")
                         .child(
                             Button::new("apply-link")
                                 .primary()

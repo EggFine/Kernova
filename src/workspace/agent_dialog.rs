@@ -3,9 +3,7 @@
 
 use super::{ConnectAgents, Workspace};
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use kernova_mcp::setup::Agent;
 use std::path::PathBuf;
@@ -35,7 +33,7 @@ impl Workspace {
             .map(|agent| (agent, agent.config(&program).into()))
             .collect();
         let workspace = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        neo_ui::Dialog::open(window, cx, move |dialog, _, cx| {
             // Built on every render, so the status follows agents as they
             // connect and leave.
             let status = workspace

@@ -2,8 +2,8 @@
 //! the system's PDF viewer.
 
 use super::{ExportPdf, Workspace, default_directory};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
+use neo_ui::Toast;
 use std::path::{Path, PathBuf};
 
 impl Workspace {
@@ -71,7 +71,7 @@ impl Workspace {
         let bytes = match bytes {
             Ok(pdf) => pdf.bytes,
             Err(error) => {
-                self.notify(Notification::error(error.to_string()), window, cx);
+                self.notify(Toast::error(error.to_string()), window, cx);
                 return;
             }
         };
@@ -91,15 +91,15 @@ impl Workspace {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let notification = match result {
+                let toast = match result {
                     Ok(()) if open => {
                         cx.open_with_system(&path);
-                        Notification::info("已在 PDF 阅读器中打开，请在那里选择打印机并打印。")
+                        Toast::info("已在 PDF 阅读器中打开，请在那里选择打印机并打印。")
                     }
-                    Ok(()) => Notification::success(format!("已导出“{name}”。")),
-                    Err(error) => Notification::error(format!("无法写入“{name}”：{error}")),
+                    Ok(()) => Toast::success(format!("已导出“{name}”。")),
+                    Err(error) => Toast::error(format!("无法写入“{name}”：{error}")),
                 };
-                this.notify(notification, window, cx);
+                this.notify(toast, window, cx);
             });
         })
         .detach();

@@ -6,11 +6,10 @@ use super::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use neo_ui::{Button, Input};
+use neo_ui::{Button, Input, Toast};
 
 /// The key context of the find bar, for closing it with Escape.
 pub(super) const CONTEXT: &str = "FindBar";
@@ -231,7 +230,7 @@ impl Workspace {
             editor.replace_all_matches(&replacement, window, cx)
         });
         if count > 0 {
-            window.push_notification(Notification::info(format!("已替换 {count} 处。")), cx);
+            window.push_notification(Toast::info(format!("已替换 {count} 处。")), cx);
         }
         cx.notify();
     }

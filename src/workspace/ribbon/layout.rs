@@ -5,10 +5,10 @@ use super::group;
 use crate::workspace::page_setup::cm_text;
 use crate::workspace::{EditPageSetup, Workspace};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::*;
 use kernova_document::{Margins, PageSetup, PaperSize};
 use neo_ui::ribbon::{RibbonButton, RibbonGroup};
+use neo_ui::{DropdownMenu as _, MenuItem};
 
 /// One of Word's margin presets: top, bottom, left and right in points,
 /// whole inches and their halves and quarters as Word defines them, and
@@ -143,13 +143,13 @@ impl Workspace {
                     let menu = MARGIN_PRESETS.iter().fold(menu, |menu, preset| {
                         let preset = *preset;
                         menu.item(
-                            PopupMenuItem::new(preset.label())
+                            MenuItem::new(preset.label())
                                 .checked(preset.matches(&page))
                                 .on_click(set_page(Box::new(move |page| preset.apply(page)))),
                         )
                     });
                     menu.separator()
-                        .item(PopupMenuItem::new("自定义页边距…").on_click(open_dialog.clone()))
+                        .item(MenuItem::new("自定义页边距…").on_click(open_dialog.clone()))
                 })
         };
         let orientation = {
@@ -159,12 +159,12 @@ impl Workspace {
                 .tooltip("更改页面方向")
                 .dropdown_menu(move |menu, _, _| {
                     menu.item(
-                        PopupMenuItem::new("纵向")
+                        MenuItem::new("纵向")
                             .checked(!page.is_landscape())
                             .on_click(set_page(Box::new(|page| page.with_landscape(false)))),
                     )
                     .item(
-                        PopupMenuItem::new("横向")
+                        MenuItem::new("横向")
                             .checked(page.is_landscape())
                             .on_click(set_page(Box::new(|page| page.with_landscape(true)))),
                     )
@@ -181,13 +181,13 @@ impl Workspace {
                     let menu = PaperSize::ALL.iter().fold(menu, |menu, paper| {
                         let paper = *paper;
                         menu.item(
-                            PopupMenuItem::new(paper_label(&paper))
+                            MenuItem::new(paper_label(&paper))
                                 .checked(current == Some(paper))
                                 .on_click(set_page(Box::new(move |page| page.with_paper(paper)))),
                         )
                     });
                     menu.separator()
-                        .item(PopupMenuItem::new("其他纸张大小…").on_click(open_dialog.clone()))
+                        .item(MenuItem::new("其他纸张大小…").on_click(open_dialog.clone()))
                 })
         };
         let breaks = {
@@ -198,7 +198,7 @@ impl Workspace {
                 .dropdown_menu(move |menu, _, _| {
                     let editor = editor.clone();
                     menu.label("分页符")
-                        .item(PopupMenuItem::new("分页符 (Ctrl+Enter)").on_click(
+                        .item(MenuItem::new("分页符 (Ctrl+Enter)").on_click(
                             move |_, window, cx| {
                                 editor.update(cx, |editor, cx| {
                                     editor.insert_page_break_action(window, cx);

@@ -126,8 +126,7 @@ impl Workspace {
             Ok(doc) => doc,
             Err(error) => {
                 self.notify(
-                    gpui_kit::component::notification::Notification::error(error.to_string())
-                        .title("无法恢复文档"),
+                    neo_ui::Toast::error(error.to_string()).title("无法恢复文档"),
                     window,
                     cx,
                 );

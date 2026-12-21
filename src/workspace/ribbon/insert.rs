@@ -5,13 +5,12 @@ use super::{EditorCommand, Small, group};
 use crate::workspace::{InsertLink, InsertPicture, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button as KitButton, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use kernova_document::{Alignment, HeaderFooter, PagePart, PageText};
 use kernova_editor::{Formatting, PageTextKind};
 use neo_ui::ribbon::{RibbonButton, RibbonGroup};
+use neo_ui::{DropdownMenu as _, MenuItem, Popover};
 
 /// The rows and columns the insert-table grid offers, as Word's does.
 const TABLE_GRID: (usize, usize) = (8, 10);
@@ -131,7 +130,7 @@ impl Workspace {
                         let item =
                             |label: &'static str, change: fn(HeaderFooter) -> HeaderFooter| {
                                 let workspace = workspace.clone();
-                                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                MenuItem::new(label).on_click(move |_, window, cx| {
                                     let _ = workspace.update(cx, |this, cx| {
                                         this.change_header_footer(change, window, cx)
                                     });

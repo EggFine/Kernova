@@ -4,8 +4,7 @@
 use super::{EditorCommand, Small, group};
 use crate::workspace::{Find, Replace, Workspace};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::popover::Popover;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,11 +16,11 @@ use kernova_editor::actions as editor_actions;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_editor::layout::to_hsla;
 use kernova_editor::{CaseChange, Formatting};
-use neo_ui::Button;
 use neo_ui::ribbon::{
     RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup, RibbonSplitButton, ribbon_row,
     ribbon_rows,
 };
+use neo_ui::{Button, DropdownMenu as _, MenuItem, Popover};
 
 /// Chinese font sizes, as Chinese Word lists them first, in points.
 pub(in crate::workspace) const NAMED_SIZES: &[(&str, f32)] = &[
@@ -402,6 +401,7 @@ impl Workspace {
             .tooltip("粘贴 (Ctrl+V)")
             .arrow_label("粘贴选项")
             .on_click(self.editor_listener(|e, w, cx| e.paste_action(w, cx), cx))
+            // neo-ui's split button still takes the kit's popup menu.
             .menu(move |menu, _, _| {
                 let item = |label: &'static str, command: EditorCommand| {
                     let editor = editor.clone();
@@ -629,7 +629,7 @@ impl Workspace {
                     let editor = editor.clone();
                     let change = *change;
                     menu.item(
-                        PopupMenuItem::new(change.label()).on_click(move |_, window, cx| {
+                        MenuItem::new(change.label()).on_click(move |_, window, cx| {
                             editor.update(cx, |editor, cx| {
                                 editor.change_case(change, window, cx);
                                 window.focus(&editor.focus_handle(cx), cx);
@@ -842,7 +842,7 @@ impl Workspace {
             .dropdown_menu(move |menu, _, _| {
                 let editor = editor.clone();
                 menu.item(
-                    PopupMenuItem::new("全选 (Ctrl+A)").on_click(move |_, window, cx| {
+                    MenuItem::new("全选 (Ctrl+A)").on_click(move |_, window, cx| {
                         editor.update(cx, |editor, cx| {
                             editor.select_all_action(window, cx);
                             window.focus(&editor.focus_handle(cx), cx);
@@ -905,26 +905,22 @@ impl Workspace {
                 let menu = CHOICES.iter().fold(menu, |menu, (label, multiple)| {
                     let editor = editor.clone();
                     let spacing = LineSpacing::Multiple(*multiple);
-                    menu.item(
-                        PopupMenuItem::new(*label)
-                            .checked(current == spacing)
-                            .on_click(move |_, window, cx| {
-                                editor.update(cx, |editor, cx| {
-                                    editor.set_line_spacing(spacing, window, cx);
-                                    window.focus(&editor.focus_handle(cx), cx);
-                                });
-                            }),
-                    )
+                    menu.item(MenuItem::new(*label).checked(current == spacing).on_click(
+                        move |_, window, cx| {
+                            editor.update(cx, |editor, cx| {
+                                editor.set_line_spacing(spacing, window, cx);
+                                window.focus(&editor.focus_handle(cx), cx);
+                            });
+                        },
+                    ))
                 });
                 let workspace = workspace.clone();
                 menu.separator()
-                    .item(
-                        PopupMenuItem::new("行距选项…").on_click(move |_, window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.edit_paragraph(&super::super::EditParagraph, window, cx)
-                            });
-                        }),
-                    )
+                    .item(MenuItem::new("行距选项…").on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.edit_paragraph(&super::super::EditParagraph, window, cx)
+                        });
+                    }))
             })
     }
 
