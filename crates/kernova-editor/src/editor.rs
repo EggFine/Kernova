@@ -6,6 +6,7 @@ use crate::element::{self, DocumentElement};
 use crate::fonts::FontBook;
 use crate::layout::{self, DocumentLayout, LayoutCache, Scale};
 use crate::links::{self, LinkDraft};
+use gpui_kit::Hsla;
 use gpui_kit::base::input::InputEditorStyle;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -300,8 +301,65 @@ pub(crate) struct Frame {
     /// Where a dragged column edge is: its page, its x from the page's left
     /// edge, and the table's top and bottom on the page.
     pub column_guide: Option<(usize, Pixels, Pixels, Pixels)>,
-    /// The paragraphs' text, while formatting marks show.
-    pub marks: Option<Rc<HashMap<BlockId, String>>>,
+    /// The paragraphs' formatting marks, while they show.
+    pub marks: Option<DocumentMarks>,
+}
+
+/// How to draw one formatting mark: at the size and in the colour of the
+/// character it stands for, as Word draws them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkLook {
+    pub size: Pixels,
+    pub color: Hsla,
+}
+
+/// A paragraph's formatting marks, while they show.
+#[derive(Clone, Debug)]
+pub struct ParagraphMarks {
+    pub text: String,
+    /// The look of each space, tab and break, by byte offset.
+    pub chars: HashMap<usize, MarkLook>,
+    /// The paragraph mark's: the formatting the paragraph ends with, which
+    /// for a paragraph of only a picture is the text's, not the picture's
+    /// height.
+    pub end: MarkLook,
+}
+
+/// Every paragraph's formatting marks, by its block.
+pub type DocumentMarks = Rc<HashMap<BlockId, ParagraphMarks>>;
+
+/// The characters that have a formatting mark.
+fn has_mark(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\u{3000}' | '\t' | kernova_document::LINE_BREAK | kernova_document::PAGE_BREAK
+    )
+}
+
+/// What a paragraph's formatting marks look like at a zoom.
+pub(crate) fn paragraph_marks(
+    doc: &Document,
+    paragraph: &Paragraph,
+    scale: Scale,
+) -> ParagraphMarks {
+    let look = |props: &RunProps| MarkLook {
+        size: scale.pt(props.font_size.unwrap_or(layout::DEFAULT_FONT_SIZE_PT)),
+        color: element::mark_color(props.color),
+    };
+    let mut chars = HashMap::new();
+    let mut start = 0;
+    for run in &paragraph.runs {
+        let props = doc.effective_run_props(paragraph, &run.props);
+        for (index, c) in run.text.char_indices() {
+            if has_mark(c) {
+                chars.insert(start + index, look(&props));
+            }
+        }
+        start += run.text.len();
+    }
+    let text = paragraph.text();
+    let end = look(&doc.effective_run_props(paragraph, &paragraph.props_at(text.len())));
+    ParagraphMarks { text, chars, end }
 }
 
 /// A paginated document editor.
@@ -345,9 +403,9 @@ pub struct Editor {
     images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
     /// Whether paragraph marks, spaces, tabs and breaks show.
     show_marks: bool,
-    /// The paragraphs' text, for drawing their marks, and the revision it
-    /// is of.
-    marks_text: Option<(u64, Rc<HashMap<BlockId, String>>)>,
+    /// The paragraphs' formatting marks, and the revision and zoom they are
+    /// of.
+    marks_text: Option<(u64, f32, DocumentMarks)>,
     /// The format painter in use, and what it and Ctrl+Alt+C copied.
     painter: Option<word_formatting::Painter>,
     copied_format: Option<CopiedFormat>,
@@ -989,27 +1047,32 @@ impl Editor {
         }
     }
 
-    /// The paragraphs' text while formatting marks show, kept while the
-    /// document stays the same.
-    fn marks_text(&mut self) -> Option<Rc<HashMap<BlockId, String>>> {
+    /// The paragraphs' formatting marks while they show, kept while the
+    /// document and the zoom stay the same.
+    fn marks_text(&mut self) -> Option<DocumentMarks> {
         if !self.show_marks {
             self.marks_text = None;
             return None;
         }
-        if let Some((revision, texts)) = &self.marks_text
+        if let Some((revision, zoom, marks)) = &self.marks_text
             && *revision == self.revision
+            && *zoom == self.zoom
         {
-            return Some(texts.clone());
+            return Some(marks.clone());
         }
-        let texts: HashMap<BlockId, String> = self
+        let scale = Scale(self.zoom);
+        let marks: HashMap<BlockId, ParagraphMarks> = self
             .doc
             .blocks()
             .iter()
-            .filter_map(|block| Some((block.id, block.as_paragraph()?.text())))
+            .filter_map(|block| {
+                let paragraph = block.as_paragraph()?;
+                Some((block.id, paragraph_marks(&self.doc, paragraph, scale)))
+            })
             .collect();
-        let texts = Rc::new(texts);
-        self.marks_text = Some((self.revision, texts.clone()));
-        Some(texts)
+        let marks = Rc::new(marks);
+        self.marks_text = Some((self.revision, self.zoom, marks.clone()));
+        Some(marks)
     }
 
     /// The table column edge at a point in window coordinates: the right
@@ -3849,6 +3912,53 @@ fn character_width(doc: &Document, paragraph: &Paragraph) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formatting_marks_take_their_characters_size_and_colour() {
+        let red = Color::rgb(0xFF, 0, 0);
+        let big_red = RunProps {
+            font_size: Some(20.0),
+            color: Some(red),
+            ..RunProps::default()
+        };
+        let picture = RunProps {
+            image: Some(InlineImage {
+                image: ImageId(1),
+                width: 300.0,
+                height: 200.0,
+            }),
+            ..RunProps::default()
+        };
+        let mut builder = Document::builder();
+        builder.push(
+            Paragraph::new()
+                .with_run(Run::new("黑字 "))
+                .with_run(Run::styled("红 字", big_red)),
+        );
+        builder.push(Paragraph::new().with_run(Run::styled(IMAGE_CHAR.to_string(), picture)));
+        let doc = builder.build();
+        let scale = Scale(1.0);
+        let paragraphs: Vec<&Paragraph> = doc
+            .blocks()
+            .iter()
+            .filter_map(|block| block.as_paragraph())
+            .collect();
+
+        let text = paragraph_marks(&doc, paragraphs[0], scale);
+        let black_space = text.chars[&"黑字".len()];
+        assert_eq!(black_space.size, scale.pt(10.5));
+        assert_eq!(black_space.color, element::mark_color(None));
+        let red_space = text.chars[&"黑字 红".len()];
+        assert_eq!(red_space.size, scale.pt(20.0));
+        assert_eq!(red_space.color, element::mark_color(Some(red)));
+        assert_eq!(text.end, red_space, "¶ as the paragraph ends");
+
+        // A paragraph of only a picture: ¶ is the text's size, as in Word,
+        // not the picture's height.
+        let image = paragraph_marks(&doc, paragraphs[1], Scale(2.0));
+        assert_eq!(image.end.size, Scale(2.0).pt(10.5));
+        assert!(image.chars.is_empty());
+    }
 
     #[test]
     fn utf16_offsets() {

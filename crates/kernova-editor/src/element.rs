@@ -1,7 +1,9 @@
 //! The element that paints the editor's pages and routes mouse and text
 //! input to it.
 
-use crate::editor::{Editor, Frame, PAGE_GAP, PageTextKind, SCROLLBAR_WIDTH, thumb};
+use crate::editor::{
+    Editor, Frame, MarkLook, PAGE_GAP, PageTextKind, ParagraphMarks, SCROLLBAR_WIDTH, thumb,
+};
 use crate::layout::{CellBox, LineLayout};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -72,10 +74,11 @@ fn guide_color() -> Hsla {
     rgb(0x3B82F6).into()
 }
 
-/// Formatting marks: the muted blue Word draws them in. A document color,
-/// on the white paper in every theme.
-fn mark_color() -> Hsla {
-    rgb(0x5B7BA6).into()
+/// A formatting mark's colour: that of the character it stands for, as
+/// Word draws it, black for the automatic colour. A document colour, on the
+/// white paper in every theme.
+pub(crate) fn mark_color(color: Option<kernova_document::Color>) -> Hsla {
+    color.map_or_else(gpui_kit::black, crate::layout::to_hsla)
 }
 
 pub(crate) fn caret_color() -> Hsla {
@@ -411,13 +414,13 @@ fn paint_line(
         );
         paint_image(frame, placed.image, image_bounds, window, cx);
     }
-    if let Some(text) = frame
+    if let Some(marks) = frame
         .marks
         .as_ref()
-        .and_then(|texts| texts.get(&layout.paragraphs[placed.paragraph].0))
+        .and_then(|marks| marks.get(&layout.paragraphs[placed.paragraph].0))
     {
         let last = placed.line + 1 == paragraph.lines.len();
-        paint_marks(text, line, last, line_left, baseline, window, cx);
+        paint_marks(marks, line, last, line_left, baseline, window, cx);
     }
     if placed.line == 0 {
         if let Some(marker) = &paragraph.marker {
@@ -448,7 +451,7 @@ fn paint_line(
 /// bent arrow for a line break, 分页符 for a page break, and ¶ at the end
 /// of the paragraph.
 fn paint_marks(
-    text: &str,
+    marks: &ParagraphMarks,
     line: &LineLayout,
     paragraph_end: bool,
     line_left: Pixels,
@@ -456,20 +459,25 @@ fn paint_marks(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let font_size = ((line.ascent + line.descent) * 0.75).max(px(6.));
-    let paint = |mark: &str, x: Pixels, centred: bool, window: &mut Window, cx: &mut App| {
+    let text = marks.text.as_str();
+    let paint = |mark: &str,
+                 look: MarkLook,
+                 x: Pixels,
+                 centred: bool,
+                 window: &mut Window,
+                 cx: &mut App| {
         let mark = SharedString::from(mark.to_owned());
         let run = TextRun {
             len: mark.len(),
             font: window.text_style().font(),
-            color: mark_color(),
+            color: look.color,
             background_color: None,
             underline: None,
             strikethrough: None,
         };
         let shaped = window
             .text_system()
-            .shape_line(mark, font_size, &[run], None);
+            .shape_line(mark, look.size.max(px(1.)), &[run], None);
         let left = if centred { x - shaped.width() / 2. } else { x };
         let at = point(line_left + left, baseline - shaped.ascent);
         let height = shaped.ascent + shaped.descent;
@@ -479,17 +487,20 @@ fn paint_marks(
     for (index, c) in text[range.clone()].char_indices() {
         let at = range.start + index;
         let (start, end) = (line.x_of(at), line.x_of(at + c.len_utf8()));
+        let look = marks.chars.get(&at).copied().unwrap_or(marks.end);
         match c {
-            ' ' => paint("·", (start + end) / 2., true, window, cx),
-            '\u{3000}' => paint("□", (start + end) / 2., true, window, cx),
-            '\t' => paint("→", start, false, window, cx),
-            kernova_document::LINE_BREAK => paint("↵", start, false, window, cx),
-            kernova_document::PAGE_BREAK => paint("······分页符······", start, false, window, cx),
+            ' ' => paint("·", look, (start + end) / 2., true, window, cx),
+            '\u{3000}' => paint("□", look, (start + end) / 2., true, window, cx),
+            '\t' => paint("→", look, start, false, window, cx),
+            kernova_document::LINE_BREAK => paint("↵", look, start, false, window, cx),
+            kernova_document::PAGE_BREAK => {
+                paint("······分页符······", look, start, false, window, cx)
+            }
             _ => {}
         }
     }
     if paragraph_end {
-        paint("¶", line.end_x(), false, window, cx);
+        paint("¶", marks.end, line.end_x(), false, window, cx);
     }
 }
 
