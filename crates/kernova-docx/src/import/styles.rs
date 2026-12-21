@@ -7,6 +7,7 @@
 //! that map. Other styles keep their ids.
 
 use super::props::{NumPr, RawParagraph, RawRun};
+use super::theme::ThemeFonts;
 use crate::vocab::builtin_for_name;
 use crate::xml::Element;
 use kernova_document::{LineSpacing, ParagraphProps, RunProps, Style, StyleId, StyleKind, Styles};
@@ -29,7 +30,7 @@ struct RawStyle {
 }
 
 impl RawStyle {
-    fn parse(element: &Element) -> Option<Self> {
+    fn parse(element: &Element, theme: &ThemeFonts) -> Option<Self> {
         let kind = match element.attr("w:type").map(str::trim) {
             None | Some("paragraph") => StyleKind::Paragraph,
             Some("character") => StyleKind::Character,
@@ -61,7 +62,7 @@ impl RawStyle {
                 .unwrap_or_default(),
             run: element
                 .child("w:rPr")
-                .map(RawRun::parse)
+                .map(|rpr| RawRun::parse(rpr, theme))
                 .unwrap_or_default(),
             id,
         })
@@ -82,6 +83,8 @@ pub(crate) struct StyleSheet {
     tables: HashMap<String, TableStyle>,
     /// The table style of tables that name none.
     default_table: Option<String>,
+    /// The fonts of the document's theme.
+    pub theme: ThemeFonts,
 }
 
 /// Which of a paragraph's spacing a style sets.
@@ -115,16 +118,17 @@ pub(crate) fn borders_drawn(borders: &Element) -> Option<bool> {
 
 impl StyleSheet {
     /// The style sheet of a document without `styles.xml`.
-    pub fn fallback() -> Self {
+    pub fn fallback(theme: ThemeFonts) -> Self {
         StyleSheet::build(
             Vec::new(),
             RawParagraph::default(),
             RunProps::default(),
             12.0,
+            theme,
         )
     }
 
-    pub fn parse(root: &Element, line_pitch: f32) -> Self {
+    pub fn parse(root: &Element, line_pitch: f32, theme: ThemeFonts) -> Self {
         let mut defaults_paragraph = RawParagraph::default();
         let mut defaults_run = RunProps::default();
         if let Some(defaults) = root.child("w:docDefaults") {
@@ -138,16 +142,16 @@ impl StyleSheet {
                 .child("w:rPrDefault")
                 .and_then(|d| d.child("w:rPr"))
             {
-                defaults_run = RawRun::parse(rpr).props;
+                defaults_run = RawRun::parse(rpr, &theme).props;
             }
         }
         let mut seen = HashSet::new();
         let raw: Vec<RawStyle> = root
             .children_named("w:style")
-            .filter_map(RawStyle::parse)
+            .filter_map(|style| RawStyle::parse(style, &theme))
             .filter(|style| seen.insert(style.id.clone()))
             .collect();
-        let mut sheet = StyleSheet::build(raw, defaults_paragraph, defaults_run, line_pitch);
+        let mut sheet = StyleSheet::build(raw, defaults_paragraph, defaults_run, line_pitch, theme);
         for style in root.children_named("w:style") {
             if style.attr("w:type").map(str::trim) != Some("table") {
                 continue;
@@ -199,6 +203,7 @@ impl StyleSheet {
         defaults_paragraph: RawParagraph,
         defaults_run: RunProps,
         line_pitch: f32,
+        theme: ThemeFonts,
     ) -> Self {
         // Word's "Default Paragraph Font" means "no character style".
         let default_character = raw
@@ -297,10 +302,17 @@ impl StyleSheet {
         run.font_size.get_or_insert(WORD_FONT_SIZE);
         normal.paragraph = paragraph;
         normal.run = run;
-        if defaults_paragraph.has_relative_lengths()
-            && !relative.iter().any(|(id, _)| *id == StyleId::NORMAL)
-        {
-            relative.push((StyleId::NORMAL, defaults_paragraph));
+        // Normal's lengths in characters and lines, with those of the
+        // defaults where Normal gives no length of its own.
+        let mut normal_raw = raw
+            .iter()
+            .find(|style| style.kind == StyleKind::Paragraph && ids[&style.id] == StyleId::NORMAL)
+            .map(|style| style.paragraph.clone())
+            .unwrap_or_default();
+        normal_raw.inherit_relative(&defaults_paragraph);
+        relative.retain(|(id, _)| *id != StyleId::NORMAL);
+        if normal_raw.has_relative_lengths() {
+            relative.push((StyleId::NORMAL, normal_raw));
         }
         imported.insert(normal);
 
@@ -324,10 +336,10 @@ impl StyleSheet {
                 if raw.first_line_chars.is_some() {
                     style.paragraph.first_line_indent = resolved.first_line_indent;
                 }
-                if style.paragraph.space_before.is_none() {
+                if raw.before_lines.is_some() {
                     style.paragraph.space_before = resolved.space_before;
                 }
-                if style.paragraph.space_after.is_none() {
+                if raw.after_lines.is_some() {
                     style.paragraph.space_after = resolved.space_after;
                 }
                 imported.insert(style);
@@ -355,6 +367,7 @@ impl StyleSheet {
             own_spacing,
             tables: HashMap::new(),
             default_table: None,
+            theme,
         }
     }
 
@@ -539,7 +552,7 @@ mod tests {
         let xml = format!(
             "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{styles}</w:styles>"
         );
-        StyleSheet::parse(&parse(xml.as_bytes()).unwrap(), 15.6)
+        StyleSheet::parse(&parse(xml.as_bytes()).unwrap(), 15.6, ThemeFonts::default())
     }
 
     #[test]

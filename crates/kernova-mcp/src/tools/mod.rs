@@ -199,6 +199,14 @@ pub fn is_tool(tool: &str) -> bool {
         .any(|definition| definition["name"] == tool)
 }
 
+/// Whether `tool` only reads the document, so that its answer shows what
+/// the document holds.
+pub fn is_read(tool: &str) -> bool {
+    definitions().iter().any(|definition| {
+        definition["name"] == tool && definition["annotations"]["readOnlyHint"] == true
+    })
+}
+
 /// The tools in the form of MCP's `tools/list` answer.
 pub fn definitions() -> Vec<Value> {
     let id = |description: &str| json!({ "type": "string", "description": description });
@@ -548,7 +556,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "open_document",
             "Open a file",
-            "Headless only: opens a .kn, .docx or .md file as the document these tools work on. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files.",
+            "Headless only: opens a .knd, .docx or .md file as the document these tools work on. A .pdf is read as text into a new, unsaved document, to save under a new name. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files.",
             json!({
                 "path": { "type": "string", "description": "The file to open. A relative path is taken from the directory kernova mcp runs in." },
                 "discard_changes": { "type": "boolean", "description": "Drop unsaved changes to the current document. Defaults to false." },
@@ -569,7 +577,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "save_document",
             "Save the document",
-            "Headless only: saves the document, to its file or to `path`. The format follows the extension: .kn keeps everything, .docx and .md may drop some formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import. In the Kernova window the user saves.",
+            "Headless only: saves the document, to its file or to `path`. The format follows the extension: .knd keeps everything, .docx and .md may drop some formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import. In the Kernova window the user saves.",
             json!({
                 "path": { "type": "string", "description": "Where to save. Omit to save to the file the document came from." },
                 "overwrite": { "type": "boolean", "description": "Replace an existing file other than the document's own. Defaults to false." },
@@ -645,7 +653,7 @@ pub(crate) struct Args<'a> {
 }
 
 impl<'a> Args<'a> {
-    fn new(arguments: &'a Value) -> Result<Self, ToolError> {
+    pub(crate) fn new(arguments: &'a Value) -> Result<Self, ToolError> {
         match arguments {
             Value::Null => Ok(Args { map: None }),
             Value::Object(map) => Ok(Args { map: Some(map) }),

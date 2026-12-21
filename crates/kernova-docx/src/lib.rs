@@ -9,12 +9,11 @@
 
 mod export;
 mod import;
-mod package;
 mod units;
 mod vocab;
-mod xml;
 
 use kernova_document::{Document, Imported};
+use kernova_ooxml::{OpcError, package, xml};
 
 /// Why a DOCX file could not be read or written.
 ///
@@ -34,6 +33,17 @@ pub enum DocxError {
     TooLarge(String),
     #[error("读写 Word 文档时出错：{0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<OpcError> for DocxError {
+    fn from(error: OpcError) -> Self {
+        match error {
+            OpcError::Zip(error) => DocxError::Zip(error),
+            OpcError::Xml { part, message } => DocxError::Xml { part, message },
+            OpcError::TooLarge(part) => DocxError::TooLarge(part),
+            OpcError::Io(error) => DocxError::Io(error),
+        }
+    }
 }
 
 /// Reads a DOCX file into a document.

@@ -3,18 +3,21 @@
 mod body;
 mod header_footer;
 mod numbering;
+mod pictures;
 mod props;
 mod styles;
+mod theme;
 
 use crate::DocxError;
 use crate::package::{Package, rel_type};
 use crate::units::parse_length;
 use crate::xml::Element;
 use body::BodyReader;
-use kernova_document::{Document, ImageData, Imported, Metadata, PageSetup};
+use kernova_document::{Document, Imported, Metadata, PageSetup};
 use numbering::Numbering;
-use std::collections::HashMap;
+use pictures::Pictures;
 use styles::StyleSheet;
+use theme::ThemeFonts;
 
 const NO_MAIN_PART: &str = "文件中找不到 Word 文档的正文，它可能不是 .docx 文件，或者已经损坏。";
 
@@ -37,6 +40,9 @@ pub(crate) enum Warning {
     UnreadableStyles,
     UnreadableNumbering,
     UnreadableProperties,
+    PictureLimit,
+    LargeTables,
+    CroppedPictures,
 }
 
 impl Warning {
@@ -47,7 +53,7 @@ impl Warning {
             Warning::Images => "形状、图表、文本框和无法识别格式的图片没有导入。",
             Warning::FloatingImages => "浮动的图片已改为随文字排列。",
             Warning::Objects => "嵌入的对象（如 MathType 公式、嵌入的文档）没有导入。",
-            Warning::Sections => "文档分成了多个节，只保留了最后一节的页面设置和页眉页脚。",
+            Warning::Sections => "文档分成了多个节，现在全文都使用最后一节的页面设置和页眉页脚。",
             Warning::HeadersFooters => {
                 "页眉和页脚只导入了一行文字和页码；其中的图片、表格，首页和偶数页单独的页眉页脚没有导入。"
             }
@@ -59,6 +65,9 @@ impl Warning {
             Warning::UnreadableStyles => "无法读取样式定义，已改用默认样式。",
             Warning::UnreadableNumbering => "无法读取列表定义，列表格式已去掉。",
             Warning::UnreadableProperties => "无法读取文档属性（标题、作者等）。",
+            Warning::PictureLimit => "图片太多太大，超过 512 MB 之后的图片没有导入。",
+            Warning::LargeTables => "超过 1000 行或 1000 列的表格只导入了前 1000 行和前 1000 列。",
+            Warning::CroppedPictures => "裁剪过的图片已显示为完整的原图。",
         }
     }
 }
@@ -89,6 +98,13 @@ impl Warnings {
 const DEFAULT_LINE_PITCH: f32 = 15.6;
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
+    if kernova_ooxml::is_legacy_office(bytes) {
+        return Err(DocxError::Invalid(
+            "这是 Word 97-2003 格式（.doc）或设置了打开密码的文件，Kernova 无法打开。\
+             请先在 Word 或 WPS 中去掉密码，或另存为 .docx 格式。"
+                .into(),
+        ));
+    }
     let mut package = Package::open(bytes)?;
     let mut warnings = Warnings::default();
 
@@ -122,16 +138,23 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
         .filter(|pitch| *pitch > 0.0)
         .unwrap_or(DEFAULT_LINE_PITCH);
 
+    // An unreadable theme only loses the fonts it names; the typefaces
+    // written beside them stand in.
+    let theme = rels
+        .part_of_type(rel_type::THEME)
+        .and_then(|part| package.read_xml(part).ok().flatten())
+        .map(|root| ThemeFonts::parse(&root))
+        .unwrap_or_default();
     let styles = match rels.part_of_type(rel_type::STYLES) {
         Some(part) => match package.read_xml(part) {
-            Ok(Some(root)) => StyleSheet::parse(&root, line_pitch),
-            Ok(None) => StyleSheet::fallback(),
+            Ok(Some(root)) => StyleSheet::parse(&root, line_pitch, theme),
+            Ok(None) => StyleSheet::fallback(theme),
             Err(_) => {
                 warnings.add(Warning::UnreadableStyles);
-                StyleSheet::fallback()
+                StyleSheet::fallback(theme)
             }
         },
-        None => StyleSheet::fallback(),
+        None => StyleSheet::fallback(theme),
     };
     let numbering = match rels.part_of_type(rel_type::NUMBERING) {
         Some(part) => match package.read_xml(part) {
@@ -160,36 +183,44 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
     let mut builder = Document::builder();
     builder.meta = meta;
     builder.page = final_section.map(page_setup).unwrap_or_default();
-    // The pictures the body can show, by relationship id.
-    let pictures: HashMap<String, ImageData> = rels
-        .list
-        .iter()
-        .filter(|rel| !rel.external && rel.kind.ends_with(rel_type::IMAGE))
-        .filter_map(|rel| {
-            let bytes = package.read(&rel.target).ok()??;
-            Some((rel.id.clone(), ImageData::from_bytes(bytes)?))
-        })
-        .collect();
     BodyReader::new(
         &mut builder,
         &styles,
         numbering.as_ref(),
         &rels,
-        &pictures,
+        Pictures::new(&mut package, &rels),
         &mut warnings,
         line_pitch,
     )
     .read(body, final_section);
-    if let Some(section) = final_section {
-        builder.header_footer =
-            header_footer::read(&mut package, &rels, section, &styles, &mut warnings);
-    }
+    let mut sections = Vec::new();
+    section_properties(body, &mut sections);
+    builder.header_footer =
+        header_footer::read(&mut package, &rels, &sections, &styles, &mut warnings);
     builder.styles = styles.styles;
 
     Ok(Imported {
         document: builder.build(),
         warnings: warnings.into_messages(),
     })
+}
+
+/// The `w:sectPr`s of the body in order: those that end a section in a
+/// paragraph's properties, then the body's own, for the last section.
+fn section_properties<'e>(parent: &'e Element, sections: &mut Vec<&'e Element>) {
+    for child in parent.elements() {
+        match child.name.as_str() {
+            "w:p" => {
+                if let Some(section) = child.child("w:pPr").and_then(|ppr| ppr.child("w:sectPr")) {
+                    sections.push(section);
+                }
+            }
+            "w:sectPr" => sections.push(child),
+            // Sections end only in paragraphs of the body, not of tables.
+            "w:tbl" => {}
+            _ => section_properties(child, sections),
+        }
+    }
 }
 
 fn metadata(root: &Element) -> Metadata {

@@ -5,11 +5,27 @@
 //! them, `open_document`, `new_document` and `save_document` handle files,
 //! which in the window the person does.
 
-use crate::tools::{self, DocumentContext, Prepared};
+use crate::tools::{self, Args, DocumentContext, Prepared, ToolError};
 use kernova_document::{Document, History, Origin, Range};
 use kernova_format::Format;
 use serde_json::{Value, json};
+use std::fs;
 use std::path::{Path, PathBuf};
+
+/// A call of one of the file tools, with its arguments checked.
+enum FileCall<'a> {
+    Open {
+        path: &'a str,
+        discard: bool,
+    },
+    New {
+        discard: bool,
+    },
+    Save {
+        path: Option<&'a str>,
+        overwrite: bool,
+    },
+}
 
 /// The document a headless session works on, and the file it belongs to.
 pub(crate) struct HeadlessDocument {
@@ -37,29 +53,47 @@ impl HeadlessDocument {
     /// session's document or file, so a session that did not choose between
     /// the window and headless work knows it now works headless.
     pub(crate) fn call(&mut self, tool: &str, arguments: &Value) -> (Result<Value, String>, bool) {
-        let args = arguments.as_object();
-        let str_arg = |name: &str| args.and_then(|args| args.get(name)).and_then(Value::as_str);
-        let flag = |name: &str| {
-            args.and_then(|args| args.get(name))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        };
-        match tool {
-            "open_document" => {
-                let Some(path) = str_arg("path") else {
-                    return (Err("`path` is required.".into()), false);
-                };
-                self.open(path, flag("discard_changes"))
-            }
-            "new_document" => match self.check_discard(flag("discard_changes")) {
+        if !matches!(tool, "open_document" | "new_document" | "save_document") {
+            return self.document_tool(tool, arguments);
+        }
+        // Checked as the other tools check theirs: unknown arguments and
+        // ones of the wrong type are refused, not ignored.
+        let file_call = (|| {
+            let args = Args::new(arguments)?;
+            Ok::<_, ToolError>(match tool {
+                "open_document" => {
+                    args.allow(&["path", "discard_changes"])?;
+                    FileCall::Open {
+                        path: args.required_str("path")?,
+                        discard: args.bool("discard_changes")?.unwrap_or(false),
+                    }
+                }
+                "new_document" => {
+                    args.allow(&["discard_changes"])?;
+                    FileCall::New {
+                        discard: args.bool("discard_changes")?.unwrap_or(false),
+                    }
+                }
+                _ => {
+                    args.allow(&["path", "overwrite"])?;
+                    FileCall::Save {
+                        path: args.str("path")?,
+                        overwrite: args.bool("overwrite")?.unwrap_or(false),
+                    }
+                }
+            })
+        })();
+        match file_call {
+            Err(error) => (Err(error.message().to_owned()), false),
+            Ok(FileCall::Open { path, discard }) => self.open(path, discard),
+            Ok(FileCall::New { discard }) => match self.check_discard(discard) {
                 Err(error) => (Err(error), false),
                 Ok(()) => {
                     *self = HeadlessDocument::new();
                     (Ok(json!({ "created": true })), true)
                 }
             },
-            "save_document" => self.save(str_arg("path"), flag("overwrite")),
-            _ => self.document_tool(tool, arguments),
+            Ok(FileCall::Save { path, overwrite }) => self.save(path, overwrite),
         }
     }
 
@@ -112,7 +146,7 @@ impl HeadlessDocument {
         let program = std::env::current_exe()
             .map_err(|error| format!("Could not find Kernova to write the PDF: {error}"))?;
         let scratch = std::env::temp_dir().join(format!(
-            "kernova-export-{}-{}.kn",
+            "kernova-export-{}-{}.knd",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -153,6 +187,9 @@ impl HeadlessDocument {
             Ok(path) => path,
             Err(error) => return (Err(error), false),
         };
+        if is_pdf(&path) {
+            return self.open_pdf(&path);
+        }
         match kernova_format::open(&path) {
             Err(error) => (
                 Err(format!("Could not open {}: {error}", path.display())),
@@ -175,6 +212,37 @@ impl HeadlessDocument {
         }
     }
 
+    /// Reads a PDF's text as a new document. Kernova does not write PDFs
+    /// back, so the document has no file until it is saved under a new
+    /// name, and counts as changed so it is not dropped unasked.
+    fn open_pdf(&mut self, path: &Path) -> (Result<Value, String>, bool) {
+        let imported = match fs::read(path)
+            .map_err(kernova_format::FormatError::from)
+            .and_then(|bytes| kernova_format::import_pdf(&bytes))
+        {
+            Ok(imported) => imported,
+            Err(error) => {
+                return (
+                    Err(format!("Could not open {}: {error}", path.display())),
+                    false,
+                );
+            }
+        };
+        self.doc = imported.document;
+        self.history.clear();
+        self.modified = true;
+        self.dropped = imported.warnings.clone();
+        self.file = None;
+        let answer = json!({
+            "opened": path.display().to_string(),
+            "format": "pdf",
+            "paragraphs": self.doc.blocks().len(),
+            "warnings": imported.warnings,
+            "note": "The PDF's text was read into a new, unsaved document. Save it with save_document and a .knd, .docx or .md path.",
+        });
+        (Ok(answer), true)
+    }
+
     fn save(&mut self, path: Option<&str>, overwrite: bool) -> (Result<Value, String>, bool) {
         let (path, format) = match path {
             Some(path) => {
@@ -184,7 +252,7 @@ impl HeadlessDocument {
                 };
                 let Some(format) = Format::from_path(&path) else {
                     return (
-                        Err("Name the file with .kn, .docx or .md, so Kernova knows which format to save in.".into()),
+                        Err("Name the file with .knd, .docx or .md, so Kernova knows which format to save in.".into()),
                         false,
                     );
                 };
@@ -234,7 +302,7 @@ impl HeadlessDocument {
         });
         if !format.is_lossless() {
             answer["note"] = json!(
-                "This format cannot hold all of Kernova's formatting; save as .kn to keep everything."
+                "This format cannot hold all of Kernova's formatting; save as .knd to keep everything."
             );
         }
         self.file = Some((path, format));
@@ -252,6 +320,22 @@ impl HeadlessDocument {
 
 /// An absolute path for one an agent gave, taking a relative one from the
 /// directory `kernova mcp` runs in.
+/// Whether a file is a PDF, by its extension or its first bytes.
+fn is_pdf(path: &Path) -> bool {
+    use std::io::Read;
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+    {
+        return true;
+    }
+    let mut start = [0; 5];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok()
+        && &start == b"%PDF-"
+}
+
 fn resolve(path: &str) -> Result<PathBuf, String> {
     let path = path.trim();
     if path.is_empty() {
@@ -269,7 +353,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn format_name(format: Format) -> &'static str {
     match format {
-        Format::Native => "kn",
+        Format::Native => "knd",
         Format::Docx => "docx",
         Format::Markdown => "md",
     }
@@ -338,6 +422,33 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_opens_as_a_new_document_to_save_elsewhere() {
+        let dir = dir("pdf");
+        let pdf = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kernova-pdf/tests/fixtures/libreoffice-mixed.pdf");
+        let mut session = HeadlessDocument::new();
+        let opened = ok(session.call("open_document", &json!({ "path": pdf.to_str() })));
+        assert_eq!(opened["format"], "pdf");
+        assert!(opened["paragraphs"].as_u64().unwrap() > 1);
+        // It has no file of its own, and isn't dropped without asking.
+        assert!(refused(session.call("save_document", &json!({}))).contains("no file yet"));
+        assert!(refused(session.call("new_document", &json!({}))).contains("unsaved"));
+        let target = dir.join("从 PDF.knd");
+        ok(session.call("save_document", &json!({ "path": target.to_str() })));
+        let (_, reopened) = kernova_format::open(&target).unwrap();
+        assert_eq!(reopened.document, session.doc);
+        // A damaged PDF is refused and leaves the document as it was.
+        let broken = dir.join("坏的.pdf");
+        std::fs::write(&broken, b"%PDF-1.7 not really").unwrap();
+        assert!(
+            refused(session.call("open_document", &json!({ "path": broken.to_str() })))
+                .contains("Could not open")
+        );
+        assert_eq!(reopened.document, session.doc);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn saving_over_a_file_that_lost_content_must_be_asked_for() {
         let dir = dir("lossy");
         let source = dir.join("有脚注.md");
@@ -367,7 +478,7 @@ mod tests {
         assert!(refused(session.call("save_document", &json!({}))).contains("no file yet"));
         assert!(
             refused(session.call("save_document", &json!({ "path": "报告.txt" })))
-                .contains(".kn, .docx or .md")
+                .contains(".knd, .docx or .md")
         );
         ok(session.call("new_document", &json!({ "discard_changes": true })));
         let overview = ok(session.call("get_document", &json!({})));
@@ -376,12 +487,63 @@ mod tests {
     }
 
     #[test]
+    fn a_file_whose_format_was_guessed_is_not_saved_over_unasked() {
+        let dir = dir("guessed");
+        let source = dir.join("notes.txt");
+        std::fs::write(&source, "# 标题\n").unwrap();
+        let mut session = HeadlessDocument::new();
+        let opened = ok(session.call("open_document", &json!({ "path": source.to_str() })));
+        assert_eq!(opened["format"], "md");
+        assert_eq!(opened["warnings"].as_array().unwrap().len(), 1);
+        let refusal = refused(session.call("save_document", &json!({})));
+        assert!(refusal.contains("would lose"), "{refusal}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_tools_check_their_arguments() {
+        let mut session = HeadlessDocument::new();
+        for (tool, arguments, expected) in [
+            ("open_document", json!({ "path": 5 }), "`path` must be"),
+            ("open_document", json!({}), "`path`"),
+            (
+                "open_document",
+                json!({ "path": "x.md", "discard": true }),
+                "Unknown argument `discard`",
+            ),
+            (
+                "new_document",
+                json!({ "discard_changes": "yes" }),
+                "`discard_changes` must be true or false",
+            ),
+            ("new_document", json!([]), "must be a JSON object"),
+            (
+                "save_document",
+                json!({ "path": "x.md", "overwite": true }),
+                "Unknown argument `overwite`",
+            ),
+            (
+                "save_document",
+                json!({ "overwrite": 1 }),
+                "`overwrite` must be true or false",
+            ),
+        ] {
+            let (answer, changed) = session.call(tool, &arguments);
+            let error = answer.expect_err(tool);
+            assert!(error.contains(expected), "{tool} {arguments}: {error}");
+            assert!(!changed);
+        }
+        // Well-formed calls still work.
+        ok(session.call("new_document", &json!({ "discard_changes": false })));
+    }
+
+    #[test]
     fn reads_do_not_count_as_changes() {
         let mut session = HeadlessDocument::new();
         let (_, changed) = session.call("get_document", &json!({}));
         assert!(!changed);
         let (answer, changed) =
-            session.call("open_document", &json!({ "path": "no-such-file.kn" }));
+            session.call("open_document", &json!({ "path": "no-such-file.knd" }));
         assert!(answer.is_err() && !changed);
     }
 }

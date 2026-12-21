@@ -19,7 +19,7 @@ fn texts(doc: &Document) -> Vec<String> {
 }
 
 fn read_with(doc: &Document, selection: Range, tool: &str, args: Value) -> Value {
-    let context = DocumentContext::new(doc, selection).file_name(Some("报告.kn".into()));
+    let context = DocumentContext::new(doc, selection).file_name(Some("报告.knd".into()));
     match prepare(tool, &args, &context) {
         Ok(Prepared::Read(answer)) => answer,
         Ok(Prepared::Edit(_)) => panic!("{tool} should only read"),
@@ -83,7 +83,7 @@ fn every_definition_is_a_tool_with_a_schema() {
 fn get_document_gives_the_outline_and_styles() {
     let doc = doc("# 第一章\n\n正文\n\n## 第一节\n\n更多正文\n");
     let answer = read(&doc, "get_document", json!({}));
-    assert_eq!(answer["file"], "报告.kn");
+    assert_eq!(answer["file"], "报告.knd");
     assert_eq!(answer["paragraphs"], 4);
     assert_eq!(answer["characters"], 12);
     assert_eq!(answer["page"]["paper"], "A4");

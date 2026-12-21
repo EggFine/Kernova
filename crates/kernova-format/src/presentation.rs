@@ -1,0 +1,192 @@
+//! Reading and writing presentations: Kernova's own `.knp` and
+//! PowerPoint's PPTX.
+
+use crate::{FormatError, ImportedPresentation, PackageKind, native, save_with};
+use kernova_ooxml::OfficeKind;
+use kernova_slides::Presentation;
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+/// A presentation file format Kernova reads and writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PresentationFormat {
+    /// Kernova's own format, `.knp`; keeps everything.
+    Native,
+    /// PowerPoint's Office Open XML format.
+    Pptx,
+}
+
+impl PresentationFormat {
+    pub const ALL: [PresentationFormat; 2] = [PresentationFormat::Native, PresentationFormat::Pptx];
+
+    /// The extension new files get, without a dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            PresentationFormat::Native => PackageKind::Presentation.extension(),
+            PresentationFormat::Pptx => "pptx",
+        }
+    }
+
+    /// The format with this extension, ignoring case and a leading dot.
+    pub fn from_extension(extension: &str) -> Option<PresentationFormat> {
+        let extension = extension.strip_prefix('.').unwrap_or(extension);
+        PresentationFormat::ALL
+            .into_iter()
+            .find(|format| format.extension().eq_ignore_ascii_case(extension))
+    }
+
+    /// The format of a file, judged by its extension.
+    pub fn from_path(path: &Path) -> Option<PresentationFormat> {
+        PresentationFormat::from_extension(path.extension()?.to_str()?)
+    }
+
+    /// The format of a file, judged by its content.
+    pub fn sniff(bytes: &[u8]) -> Option<PresentationFormat> {
+        if native::sniff(bytes) == Some(PackageKind::Presentation) {
+            Some(PresentationFormat::Native)
+        } else if kernova_ooxml::office_kind(bytes) == Some(OfficeKind::PowerPoint) {
+            Some(PresentationFormat::Pptx)
+        } else {
+            None
+        }
+    }
+
+    /// The name shown to the user.
+    pub fn name(self) -> &'static str {
+        match self {
+            PresentationFormat::Native => PackageKind::Presentation.name(),
+            PresentationFormat::Pptx => "PowerPoint 演示文稿",
+        }
+    }
+
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            PresentationFormat::Native => PackageKind::Presentation.mime_type(),
+            PresentationFormat::Pptx => {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            }
+        }
+    }
+
+    /// Whether saving in this format keeps everything in the presentation.
+    pub fn is_lossless(self) -> bool {
+        self == PresentationFormat::Native
+    }
+}
+
+impl fmt::Display for PresentationFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Reads a presentation from bytes in the given format.
+pub fn import(
+    format: PresentationFormat,
+    bytes: &[u8],
+) -> Result<ImportedPresentation, FormatError> {
+    match format {
+        PresentationFormat::Native => {
+            let (presentation, warnings) = native::import_presentation(bytes)?;
+            Ok(ImportedPresentation {
+                presentation,
+                warnings,
+            })
+        }
+        PresentationFormat::Pptx => Ok(kernova_pptx::import(bytes)?),
+    }
+}
+
+/// Writes a presentation as bytes in the given format.
+pub fn export(
+    format: PresentationFormat,
+    presentation: &Presentation,
+) -> Result<Vec<u8>, FormatError> {
+    match format {
+        PresentationFormat::Native => Ok(native::export_presentation(presentation)?),
+        PresentationFormat::Pptx => Ok(kernova_pptx::export(presentation)?),
+    }
+}
+
+/// Opens a presentation, choosing the format by extension, or by content
+/// when the extension is not one Kernova knows.
+pub fn open(path: &Path) -> Result<(PresentationFormat, ImportedPresentation), FormatError> {
+    let bytes = fs::read(path)?;
+    let (format, guessed) = match PresentationFormat::from_path(path) {
+        Some(format) => (format, false),
+        None => match PresentationFormat::sniff(&bytes) {
+            Some(format) => (format, true),
+            None => return Err(FormatError::NotAPresentation(path.to_owned())),
+        },
+    };
+    let mut imported = import(format, &bytes)?;
+    if guessed {
+        imported.warnings.insert(
+            0,
+            format!(
+                "Kernova 不认识这个文件的扩展名，已按内容作为“{0}”格式打开；保存时会写成“{0}”格式。",
+                format.name()
+            ),
+        );
+    }
+    Ok((format, imported))
+}
+
+/// Saves a presentation in the given format, the way [`crate::save`]
+/// saves a document.
+pub fn save(
+    path: &Path,
+    format: PresentationFormat,
+    presentation: &Presentation,
+) -> Result<(), FormatError> {
+    save_with(path, || export(format, presentation))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernova_slides::{Layout, Origin};
+
+    fn sample() -> Presentation {
+        let mut presentation = Presentation::new();
+        presentation
+            .edit(Origin::User, |tx| {
+                let slide = tx.add_slide(0, Layout::Title)?;
+                tx.set_notes(slide, "讲稿")?;
+                let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+                png.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 3, 8, 6, 0, 0, 0]);
+                tx.insert_picture(slide, png, None)?;
+                Ok(())
+            })
+            .unwrap();
+        presentation
+    }
+
+    #[test]
+    fn both_formats_save_and_open() {
+        let dir = std::env::temp_dir().join(format!("kernova-format-deck-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let presentation = sample();
+        for format in PresentationFormat::ALL {
+            let path = dir.join(format!("演示.{}", format.extension()));
+            save(&path, format, &presentation).unwrap();
+            let (opened_as, imported) = open(&path).unwrap();
+            assert_eq!(opened_as, format);
+            assert_eq!(imported.presentation.slides().len(), 1);
+            assert_eq!(imported.presentation.slides()[0].notes, "讲稿");
+            assert_eq!(imported.presentation.images().len(), 1, "{format}");
+            if format == PresentationFormat::Native {
+                assert!(imported.warnings.is_empty());
+                assert_eq!(imported.presentation, presentation.without_unused());
+                let (_, image) = imported.presentation.images().iter().next().unwrap();
+                assert_eq!(image.bytes.len(), 29);
+            }
+            assert_eq!(
+                PresentationFormat::sniff(&fs::read(&path).unwrap()),
+                Some(format)
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

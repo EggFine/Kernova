@@ -1,6 +1,7 @@
 //! Reading the paragraphs of `w:body`.
 
 use super::numbering::{ListKey, Numbering};
+use super::pictures::Pictures;
 use super::props::{RawParagraph, RawRun};
 use super::styles::StyleSheet;
 use super::{Warning, Warnings};
@@ -8,8 +9,8 @@ use crate::package::Relationships;
 use crate::units::parse_length;
 use crate::xml::{Element, Node};
 use kernova_document::{
-    CellRef, DocumentBuilder, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListId, ListRef,
-    Paragraph, Run, RunProps, StyleId, TableColumn, TableDef, TableRow,
+    CellRef, DocumentBuilder, IMAGE_CHAR, ImageId, InlineImage, ListId, ListRef, Paragraph, Run,
+    RunProps, StyleId, TableColumn, TableDef, TableRow,
 };
 use std::collections::HashMap;
 
@@ -29,14 +30,14 @@ struct Field {
 }
 
 /// Walks the body, adding paragraphs and lists to the builder.
-pub(crate) struct BodyReader<'a> {
+pub(crate) struct BodyReader<'a, 'b> {
     pub builder: &'a mut DocumentBuilder,
     pub styles: &'a StyleSheet,
     pub numbering: Option<&'a Numbering>,
     pub rels: &'a Relationships,
-    /// The pictures the main part relates to, by relationship id.
-    pub pictures: &'a HashMap<String, ImageData>,
-    /// The pictures added to the document so far, by relationship id.
+    /// The pictures the main part relates to, read as they are shown.
+    pictures: Pictures<'a, 'b>,
+    /// The pictures added to the document so far, by part name.
     picture_ids: HashMap<String, ImageId>,
     pub warnings: &'a mut Warnings,
     /// Height of a line, for spacing given in lines.
@@ -52,13 +53,13 @@ pub(crate) struct BodyReader<'a> {
     table_style: Option<String>,
 }
 
-impl<'a> BodyReader<'a> {
+impl<'a, 'b> BodyReader<'a, 'b> {
     pub fn new(
         builder: &'a mut DocumentBuilder,
         styles: &'a StyleSheet,
         numbering: Option<&'a Numbering>,
         rels: &'a Relationships,
-        pictures: &'a HashMap<String, ImageData>,
+        pictures: Pictures<'a, 'b>,
         warnings: &'a mut Warnings,
         line_pitch: f32,
     ) -> Self {
@@ -170,7 +171,7 @@ impl<'a> BodyReader<'a> {
             .unwrap_or_default();
 
         // Each row's cells with the grid columns they start at and span.
-        let rows: Vec<GridRow> = table_rows(element)
+        let mut rows: Vec<GridRow> = table_rows(element)
             .map(|row| {
                 let properties = row.child("w:trPr");
                 let header = properties
@@ -195,15 +196,21 @@ impl<'a> BodyReader<'a> {
                 GridRow { header, cells }
             })
             .filter(|row| !row.cells.is_empty())
-            .take(kernova_document::MAX_TABLE_SIZE)
+            .take(kernova_document::MAX_TABLE_SIZE + 1)
             .collect();
         let columns = rows
             .iter()
             .filter_map(|row| row.cells.last().map(|cell| cell.start + cell.span))
             .max()
             .unwrap_or(0)
-            .max(grid.len())
-            .min(kernova_document::MAX_TABLE_SIZE);
+            .max(grid.len());
+        if rows.len() > kernova_document::MAX_TABLE_SIZE
+            || columns > kernova_document::MAX_TABLE_SIZE
+        {
+            self.warnings.add(Warning::LargeTables);
+            rows.truncate(kernova_document::MAX_TABLE_SIZE);
+        }
+        let columns = columns.min(kernova_document::MAX_TABLE_SIZE);
         if rows.is_empty() || columns == 0 {
             return;
         }
@@ -407,9 +414,14 @@ impl<'a> BodyReader<'a> {
             });
             let picture = descendant(frame, "a:blip")
                 .and_then(|blip| blip.attr("r:embed").or_else(|| blip.attr("r:link")));
-            match picture.and_then(|id| self.show_picture(id, size, out, props, link)) {
+            let shown = picture.and_then(|id| self.show_picture(id, size, out, props, link));
+            if shown.is_some() && descendant(frame, "a:srcRect").is_some_and(cropped) {
+                self.warnings.add(Warning::CroppedPictures);
+            }
+            match shown {
                 Some(()) if floating => self.warnings.add(Warning::FloatingImages),
                 Some(()) => {}
+                None if self.pictures.over_limit() => {}
                 None => self.warnings.add(Warning::Images),
             }
         }
@@ -431,7 +443,11 @@ impl<'a> BodyReader<'a> {
             .and_then(|data| data.attr("r:id"))
             .and_then(|id| self.show_picture(id, size, out, props, link));
         if shown.is_none() {
-            self.warnings.add(Warning::Images);
+            if !self.pictures.over_limit() {
+                self.warnings.add(Warning::Images);
+            }
+        } else if data.is_some_and(vml_cropped) {
+            self.warnings.add(Warning::CroppedPictures);
         }
     }
 
@@ -445,18 +461,24 @@ impl<'a> BodyReader<'a> {
         props: &RunProps,
         link: Option<&str>,
     ) -> Option<()> {
-        let data = self.pictures.get(id)?;
-        let image = match self.picture_ids.get(id) {
+        let part = self.pictures.part(id)?;
+        let data = self.pictures.get(id, self.warnings)?;
+        let image = match self.picture_ids.get(part) {
             Some(image) => *image,
             None => {
                 let image = self.builder.add_image(data.clone());
-                self.picture_ids.insert(id.to_owned(), image);
+                self.picture_ids.insert(part.to_owned(), image);
                 image
             }
         };
         let (width, height) = size
-            .filter(|(width, height)| *width > 0.0 && *height > 0.0)
-            .map_or_else(|| data.natural_size(), |(w, h)| (w as f32, h as f32));
+            .filter(|(width, height)| {
+                width.is_finite() && height.is_finite() && *width > 0.0 && *height > 0.0
+            })
+            .map_or_else(
+                || data.natural_size(),
+                |(w, h)| (w.min(MAX_EXTENT) as f32, h.min(MAX_EXTENT) as f32),
+            );
         let mut props = props.clone();
         props.image = Some(InlineImage {
             image,
@@ -541,7 +563,10 @@ impl<'a> BodyReader<'a> {
     }
 
     fn run(&mut self, r: &Element, out: &mut Paragraph, link: Option<&str>) {
-        let raw = r.child("w:rPr").map(RawRun::parse).unwrap_or_default();
+        let raw = r
+            .child("w:rPr")
+            .map(|rpr| RawRun::parse(rpr, &self.styles.theme))
+            .unwrap_or_default();
         let mut props = raw.props;
         props.style = raw
             .style
@@ -727,6 +752,31 @@ fn parse_twips(value: &str) -> Option<f32> {
 
 /// English Metric Units, DrawingML's length, per point.
 const EMU_PER_POINT: f64 = 12_700.0;
+
+/// The largest extent DrawingML allows, 27 273 042 316 900 EMU, in points.
+const MAX_EXTENT: f64 = 27_273_042_316_900.0 / EMU_PER_POINT;
+
+/// Whether an `a:srcRect` cuts anything off its picture.
+fn cropped(rect: &Element) -> bool {
+    ["l", "t", "r", "b"].into_iter().any(|side| {
+        rect.attr(side)
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .is_some_and(|value| value != 0.0)
+    })
+}
+
+/// Whether a VML `v:imagedata` cuts anything off its picture. Its crops
+/// are fractions such as `0.25`, or 65536ths written as `16384f`.
+fn vml_cropped(data: &Element) -> bool {
+    ["croptop", "cropbottom", "cropleft", "cropright"]
+        .into_iter()
+        .any(|side| {
+            data.attr(side)
+                .map(|value| value.trim().trim_end_matches('f'))
+                .and_then(|value| value.parse::<f64>().ok())
+                .is_some_and(|value| value != 0.0)
+        })
+}
 
 /// The first element named `name` in `element`'s subtree, in document
 /// order.

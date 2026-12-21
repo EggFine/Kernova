@@ -1,5 +1,5 @@
-//! Reading the header and footer of the last section: their text, with the
-//! page number and page count fields.
+//! Reading the header and footer of the last section, which may come from
+//! an earlier one: their text, with the page number and page count fields.
 
 use super::props::{RawParagraph, on_off};
 use super::styles::StyleSheet;
@@ -8,21 +8,28 @@ use crate::package::{Package, Relationships};
 use crate::xml::{Element, Node};
 use kernova_document::{Alignment, HeaderFooter, PagePart, PageText};
 
-/// The header and footer the section `section` shows on its pages. What
-/// does not fit one line of text, such as pictures, tables, a first page's
-/// own header or the headers of even pages, is reported as lost.
+/// The header and footer the last of `sections` shows on its pages.
+/// `sections` are the document's `w:sectPr`s in order; a section that names
+/// no header or footer of a type shows the one of the section before it.
+/// What does not fit one line of text, such as pictures, tables, a first
+/// page's own header or the headers of even pages, is reported as lost.
 pub(crate) fn read(
     package: &mut Package,
     rels: &Relationships,
-    section: &Element,
+    sections: &[&Element],
     styles: &StyleSheet,
     warnings: &mut Warnings,
 ) -> HeaderFooter {
-    let first_page = section.child("w:titlePg").and_then(on_off).unwrap_or(false);
+    let Some(last) = sections.last() else {
+        return HeaderFooter::default();
+    };
+    let first_page = last.child("w:titlePg").and_then(on_off).unwrap_or(false);
     let mut lossy = false;
     let mut read_part = |kind: &str, which: &str| -> Option<Read> {
-        let reference = section.elements().find(|reference| {
-            reference.is(kind) && reference.attr("w:type").map_or("default", str::trim) == which
+        let reference = sections.iter().rev().find_map(|section| {
+            section.elements().find(|reference| {
+                reference.is(kind) && reference.attr("w:type").map_or("default", str::trim) == which
+            })
         })?;
         let target = rels.by_id(reference.attr("r:id")?.trim())?.target.clone();
         let root = package.read_xml(&target).ok()??;
@@ -271,7 +278,7 @@ mod tests {
 
     fn read(xml: &str) -> Read {
         let root = crate::xml::parse(xml.as_bytes()).unwrap();
-        read_text(&root, &StyleSheet::fallback())
+        read_text(&root, &StyleSheet::fallback(Default::default()))
     }
 
     const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;

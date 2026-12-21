@@ -2,7 +2,7 @@ use crate::{
     Block, BlockContent, BlockId, CellRef, Document, EditError, HeaderFooter, IMAGE_CHAR,
     ImageData, ImageId, InlineImage, LineSpacing, ListDef, ListId, ListRef, MAX_TABLE_SIZE,
     Metadata, PageSetup, Paragraph, ParagraphProps, Position, Range, RunProps, Style, StyleId,
-    TableDef, TableId,
+    StyleKind, TableDef, TableId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -482,9 +482,17 @@ impl Tx<'_> {
         let mut head = paragraph.clone();
         let at_end = at.offset == head.len();
         let tail_runs = head.split_off(at.offset);
+        // A `next` naming a style the document lacks keeps the paragraph's
+        // own style.
+        let styles = self.doc.styles();
         let style = at_end
-            .then(|| self.doc.styles().get(&head.style)?.next.clone())
+            .then(|| styles.get(&head.style)?.next.clone())
             .flatten()
+            .filter(|next| {
+                styles
+                    .get(next)
+                    .is_some_and(|s| s.kind == StyleKind::Paragraph)
+            })
             .unwrap_or_else(|| head.style.clone());
         let mut props = head.props.clone();
         props.page_break_before = None;
@@ -696,6 +704,22 @@ impl Tx<'_> {
             && !self.doc.styles().contains(base)
         {
             return Err(EditError::UnknownStyle(base.clone()));
+        }
+        // The style for the paragraph after this one must be a paragraph
+        // style; this one may name itself.
+        if let Some(next) = &style.next
+            && *next != style.id
+        {
+            match self.doc.styles().get(next) {
+                None => return Err(EditError::UnknownStyle(next.clone())),
+                Some(found) if found.kind != StyleKind::Paragraph => {
+                    return Err(EditError::WrongStyleKind {
+                        id: next.clone(),
+                        expected: StyleKind::Paragraph,
+                    });
+                }
+                Some(_) => {}
+            }
         }
         if old.as_ref() == Some(&style) {
             return Ok(());

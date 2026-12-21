@@ -164,7 +164,7 @@ async fn the_pages_show_what_they_are_for(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_document_opened_is_listed_first_and_opens_again_from_the_list(cx: &mut TestAppContext) {
     let dir = store_with("open", &[], cx);
-    let first = dir.join("第一份.kn");
+    let first = dir.join("第一份.knd");
     let second = dir.join("第二份.md");
     std::fs::write(&second, "# 第二份\n").expect("write");
     let doc = kernova_document::Document::new();
@@ -178,22 +178,26 @@ async fn a_document_opened_is_listed_first_and_opens_again_from_the_list(cx: &mu
         .expect("window is open");
         settle(window, cx);
     }
-    assert_eq!(names(&state(cx)), ["第二份.md", "第一份.kn"]);
+    assert_eq!(names(&state(cx)), ["第二份.md", "第一份.knd"]);
     press(window, "ctrl-o", cx);
     cx.update_window(window, |_, window, _| {
         // Each with its folder and when it was changed.
-        let row = window.find_by_label(&format!("第一份.kn，{}", dir.display()));
+        let row = window.find_by_label(&format!("第一份.knd，{}", dir.display()));
         assert!(row.bounds().size.width > gpui_kit::px(200.));
         assert!(window.try_find("recent-empty").is_none());
     })
     .expect("window is open");
-    click_label(window, &format!("第一份.kn，{}", dir.display()), cx);
+    click_label(window, &format!("第一份.knd，{}", dir.display()), cx);
     cx.update(|cx| {
         let this = workspace.read(cx);
-        assert_eq!(this.file_name().as_deref(), Some("第一份.kn"));
+        assert_eq!(this.file_name().as_deref(), Some("第一份.knd"));
         assert!(this.backstage.is_none(), "back at the document");
     });
-    assert_eq!(names(&state(cx)), ["第一份.kn", "第二份.md"], "first again");
+    assert_eq!(
+        names(&state(cx)),
+        ["第一份.knd", "第二份.md"],
+        "first again"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -251,8 +255,8 @@ async fn a_document_no_longer_there_says_so_and_can_leave_the_list(cx: &mut Test
 #[gpui_kit::test]
 async fn a_rows_own_button_takes_it_out_of_the_list(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("kernova-backstage-{}-remove", std::process::id()));
-    let one = dir.join("一.kn");
-    let two = dir.join("二.kn");
+    let one = dir.join("一.knd");
+    let two = dir.join("二.knd");
     let dir = store_with("remove", &[&one, &two], cx);
     let (window, _) = open(1100., cx).await;
     press(window, "ctrl-o", cx);
@@ -268,7 +272,7 @@ async fn a_rows_own_button_takes_it_out_of_the_list(cx: &mut TestAppContext) {
     })
     .expect("window is open");
     settle(window, cx);
-    assert_eq!(names(&state(cx)), ["二.kn"]);
+    assert_eq!(names(&state(cx)), ["二.knd"]);
     // With nothing left, the page says how to open one.
     cx.update_window(window, |_, window, cx| {
         let at = window

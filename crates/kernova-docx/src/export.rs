@@ -45,7 +45,7 @@ pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
     if has_numbering {
         package.add("word/numbering.xml", &numbering_part(doc, &numbering))?;
     }
-    package.finish()
+    Ok(package.finish()?)
 }
 
 /// Relationship ids of the parts the main document always refers to.
@@ -508,16 +508,16 @@ fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], cont
             .is_some_and(|cell| cell.row == row && cell.column == column)
     };
     let mut rest = paragraphs;
-    for row in &table.rows {
+    let grid = table.area_grid();
+    for (row_index, row) in table.rows.iter().enumerate() {
         w.open("w:tr", &[]);
         if row.header {
             w.open("w:trPr", &[]);
             w.empty("w:tblHeader", &[]);
             w.close("w:trPr");
         }
-        let row_index = table.row_index(row.id).unwrap_or(0);
         for (column_index, column) in table.columns.iter().enumerate() {
-            let (rows, columns) = table.area_at(row_index, column_index);
+            let (rows, columns) = grid.area_at(row_index, column_index);
             // Columns a merged cell takes after its first are part of it.
             if column_index != columns.start {
                 continue;
@@ -823,6 +823,9 @@ fn highlight_name(color: kernova_document::Color) -> Option<&'static str> {
 
 /// Writes `w:rPr`, in the child order the schema demands, or nothing if
 /// there is nothing to say.
+/// The largest extent DrawingML allows, in EMU.
+const MAX_EXTENT_EMU: u64 = 27_273_042_316_900;
+
 /// An inline image as DrawingML, in the form Word writes a picture placed
 /// in line with text.
 fn write_drawing(w: &mut Writer, image: &InlineImage, pictures: &mut Pictures) {
@@ -831,7 +834,13 @@ fn write_drawing(w: &mut Writer, image: &InlineImage, pictures: &mut Pictures) {
     };
     pictures.last_drawing += 1;
     let id = pictures.last_drawing.to_string();
-    let emu = |points: f32| ((points.max(0.0) as f64) * 12_700.0).round().to_string();
+    // DrawingML extents run from 0 to 27 273 042 316 900; Word refuses the
+    // file over anything else, NaN and infinity included.
+    let emu = |points: f32| {
+        let emu = (points as f64 * 12_700.0).round();
+        let emu = if emu.is_nan() { 0.0 } else { emu };
+        (emu.clamp(0.0, MAX_EXTENT_EMU as f64) as u64).to_string()
+    };
     let (cx, cy) = (emu(image.width), emu(image.height));
     let name = format!("图片 {id}");
     let file = part.rsplit('/').next().unwrap_or_default().to_owned();

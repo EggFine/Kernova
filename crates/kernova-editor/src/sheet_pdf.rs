@@ -1,0 +1,477 @@
+//! Writing a workbook as PDF, as Excel prints it: each visible sheet's used
+//! range on A4 portrait pages with 1.8 cm margins, split across columns
+//! and rows and numbered down, then over.
+//!
+//! Columns and rows keep their sizes (Excel's character widths become
+//! points as at 100%), rows without a set height grow to fit wrapped or
+//! large text, and gridlines are left out, as in Excel's default print.
+//! Cells show their fills, borders, merges and values in their number
+//! formats, aligned as Excel aligns them (numbers right, text left,
+//! logical values and errors centred, unless the style says otherwise),
+//! with text that does not wrap running on over empty neighbours and
+//! numbers too wide for their column shown as `#`. Text stays real text.
+
+use crate::fonts::FontBook;
+use crate::layout::to_hsla;
+use crate::pdf::{GlyphWriter, PdfError, PdfFile, fill};
+use crate::text_box::{BoxParagraph, BoxRun, BoxStyle, TextBox, draw_text_box, layout_text_box};
+use gpui_kit::WindowTextSystem;
+use kernova_document::{Alignment, Color};
+use kernova_sheet::{
+    BorderKind, BorderLine, CellRange, CellRef, CellStyle, DEFAULT_FONT_SIZE, HAlign, Sheet,
+    VAlign, Value, Workbook,
+};
+use krilla::geom::{Path, PathBuilder, Rect};
+use krilla::page::PageSettings;
+use krilla::paint::{FillRule, LineCap, LineJoin, Stroke, StrokeDash};
+use krilla::surface::Surface;
+use std::collections::HashMap;
+
+/// A4 portrait, in points.
+const PAGE_WIDTH: f32 = 595.28;
+const PAGE_HEIGHT: f32 = 841.89;
+/// 1.8 cm on every side.
+const MARGIN: f32 = 51.02;
+/// The space between a cell's edge and its text, in points.
+const PAD: f32 = 2.0;
+
+/// A column width in Excel's characters, in points: Calibri 11's digits
+/// are 7 pixels wide, with 5 pixels of padding, at 96 pixels to the inch.
+pub fn column_points(width: f64) -> f32 {
+    if width <= 0.0 {
+        return 0.0;
+    }
+    ((width * 7.0 + 5.0).round() * 0.75) as f32
+}
+
+/// Lays out a workbook's visible sheets and writes them as a PDF.
+pub fn export_workbook_pdf(
+    workbook: &Workbook,
+    fonts: &FontBook,
+    text_system: &WindowTextSystem,
+) -> Result<PdfFile, PdfError> {
+    let mut glyphs = GlyphWriter::new(text_system);
+    let mut pdf = krilla::Document::new();
+    let mut pages = 0;
+    for sheet in workbook.sheets() {
+        if sheet.hidden() {
+            continue;
+        }
+        let Some(used) = sheet.used_range() else {
+            continue;
+        };
+        let layout = SheetLayout::new(workbook, sheet, used, fonts, text_system);
+        let width = PAGE_WIDTH - 2.0 * MARGIN;
+        let height = PAGE_HEIGHT - 2.0 * MARGIN;
+        let strips = split(&layout.cols, width);
+        let bands = split(&layout.rows, height);
+        for strip in &strips {
+            for band in &bands {
+                let Some(settings) = PageSettings::from_wh(PAGE_WIDTH, PAGE_HEIGHT) else {
+                    return Err(PdfError::Write("页面大小不对".into()));
+                };
+                let mut page = pdf.start_page_with(settings);
+                let mut surface = page.surface();
+                layout.page(&mut surface, &mut glyphs, strip, band);
+                surface.finish();
+                page.finish();
+                pages += 1;
+            }
+        }
+    }
+    if pages == 0 {
+        return Err(PdfError::Write(
+            "工作簿中没有可打印的内容：工作表都是空的，或者都已隐藏。".into(),
+        ));
+    }
+    let meta = workbook.meta();
+    let mut metadata = krilla::metadata::Metadata::new()
+        .creator("Kernova".into())
+        .language("zh-CN".into());
+    if let Some(title) = &meta.title {
+        metadata = metadata.title(title.clone());
+    }
+    if let Some(author) = &meta.author {
+        metadata = metadata.authors(vec![author.clone()]);
+    }
+    if let Some(subject) = &meta.subject {
+        metadata = metadata.description(subject.clone());
+    }
+    pdf.set_metadata(metadata);
+    let bytes = pdf
+        .finish()
+        .map_err(|error| PdfError::Write(format!("{error:?}")))?;
+    Ok(PdfFile { bytes, pages })
+}
+
+/// Splits columns or rows, `(index, size)`, into runs that fit `limit`;
+/// one wider than the limit gets a run of its own.
+fn split(items: &[(u32, f32)], limit: f32) -> Vec<Vec<(u32, f32)>> {
+    let mut runs: Vec<Vec<(u32, f32)>> = Vec::new();
+    let mut current: Vec<(u32, f32)> = Vec::new();
+    let mut total = 0.0;
+    for &(index, size) in items {
+        if !current.is_empty() && total + size > limit + 0.01 {
+            runs.push(std::mem::take(&mut current));
+            total = 0.0;
+        }
+        current.push((index, size));
+        total += size;
+    }
+    if !current.is_empty() {
+        runs.push(current);
+    }
+    runs
+}
+
+/// A cell's text, laid out once.
+struct CellText {
+    text: TextBox,
+    v_align: VAlign,
+    /// Text that may run on over empty cells to its right.
+    overflow: bool,
+}
+
+struct SheetLayout<'a> {
+    workbook: &'a Workbook,
+    sheet: &'a Sheet,
+    cols: Vec<(u32, f32)>,
+    rows: Vec<(u32, f32)>,
+    widths: HashMap<u32, f32>,
+    heights: HashMap<u32, f32>,
+    texts: HashMap<CellRef, CellText>,
+}
+
+fn box_style(style: &CellStyle) -> BoxStyle {
+    BoxStyle {
+        size: style.font_size.unwrap_or(DEFAULT_FONT_SIZE),
+        font: Some(
+            style
+                .font
+                .clone()
+                .unwrap_or_else(|| kernova_sheet::DEFAULT_FONT.into()),
+        ),
+        font_east_asian: style.font.clone(),
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        strike: style.strike,
+        color: style.color.unwrap_or(Color::BLACK),
+        ..BoxStyle::default()
+    }
+}
+
+fn paragraph(text: &str, style: &BoxStyle, align: Alignment) -> BoxParagraph {
+    BoxParagraph {
+        runs: vec![BoxRun {
+            text: text.to_owned(),
+            style: style.clone(),
+        }],
+        alignment: align,
+        end_style: style.clone(),
+        ..BoxParagraph::default()
+    }
+}
+
+impl<'a> SheetLayout<'a> {
+    fn new(
+        workbook: &'a Workbook,
+        sheet: &'a Sheet,
+        used: CellRange,
+        fonts: &FontBook,
+        text_system: &WindowTextSystem,
+    ) -> Self {
+        let widths: HashMap<u32, f32> = (used.start.col..=used.end.col)
+            .map(|c| (c, column_points(sheet.column_width(c))))
+            .collect();
+        let mut texts = HashMap::new();
+        let mut grown: HashMap<u32, f32> = HashMap::new();
+        for (at, cell) in sheet.cells() {
+            let value = cell.computed();
+            if value.is_empty() {
+                continue;
+            }
+            let merge = sheet.merge_at(at);
+            if merge.is_some_and(|m| m.start != at) {
+                continue;
+            }
+            let style = workbook.style(cell.style);
+            let shown = workbook.display(sheet.id(), at);
+            if shown.is_empty() {
+                continue;
+            }
+            let number = matches!(value, Value::Number(_));
+            let align = match style.h_align {
+                HAlign::Left | HAlign::Fill => Alignment::Left,
+                HAlign::Center | HAlign::CenterAcross => Alignment::Center,
+                HAlign::Right => Alignment::Right,
+                HAlign::Justify => Alignment::Justify,
+                HAlign::General => match value {
+                    Value::Number(_) => Alignment::Right,
+                    Value::Bool(_) | Value::Error(_) => Alignment::Center,
+                    _ => Alignment::Left,
+                },
+            };
+            let width: f32 = match merge {
+                Some(m) => (m.start.col..=m.end.col)
+                    .map(|c| column_points(sheet.column_width(c)))
+                    .sum(),
+                None => widths.get(&at.col).copied().unwrap_or(0.0),
+            };
+            let inner = (width - 2.0 * PAD).max(1.0);
+            let boxed = box_style(style);
+            let mut text = layout_text_box(
+                &[paragraph(&shown, &boxed, align)],
+                inner,
+                style.wrap,
+                fonts,
+                text_system,
+            );
+            if number && !style.wrap && text.width > inner + 0.5 {
+                // Excel shows a number too wide for its column as #s.
+                let hash = layout_text_box(
+                    &[paragraph("#", &boxed, align)],
+                    inner,
+                    false,
+                    fonts,
+                    text_system,
+                );
+                let count = (inner / hash.width.max(1.0)).floor().max(1.0) as usize;
+                text = layout_text_box(
+                    &[paragraph(&"#".repeat(count), &boxed, align)],
+                    inner,
+                    false,
+                    fonts,
+                    text_system,
+                );
+            }
+            if merge.is_none() && !sheet.props().rows.contains_key(&at.row) {
+                let entry = grown.entry(at.row).or_insert(0.0);
+                *entry = entry.max(text.height + 2.0 * 1.5);
+            }
+            let overflow = !style.wrap
+                && !number
+                && merge.is_none()
+                && align == Alignment::Left
+                && matches!(value, Value::Text(_));
+            texts.insert(
+                at,
+                CellText {
+                    text,
+                    v_align: style.v_align,
+                    overflow,
+                },
+            );
+        }
+        let heights: HashMap<u32, f32> = (used.start.row..=used.end.row)
+            .map(|r| {
+                let set = sheet.props().rows.get(&r).map(|h| *h as f32);
+                let height = set.unwrap_or_else(|| {
+                    (kernova_sheet::DEFAULT_ROW_HEIGHT as f32)
+                        .max(grown.get(&r).copied().unwrap_or(0.0))
+                });
+                (r, height)
+            })
+            .collect();
+        let cols = (used.start.col..=used.end.col)
+            .map(|c| (c, widths[&c]))
+            .collect();
+        let rows = (used.start.row..=used.end.row)
+            .map(|r| (r, heights[&r]))
+            .collect();
+        SheetLayout {
+            workbook,
+            sheet,
+            cols,
+            rows,
+            widths,
+            heights,
+            texts,
+        }
+    }
+
+    fn page(
+        &self,
+        surface: &mut Surface<'_>,
+        glyphs: &mut GlyphWriter<'_>,
+        strip: &[(u32, f32)],
+        band: &[(u32, f32)],
+    ) {
+        let mut xs = HashMap::new();
+        let mut x = MARGIN;
+        for &(c, w) in strip {
+            xs.insert(c, x);
+            x += w;
+        }
+        let mut ys = HashMap::new();
+        let mut y = MARGIN;
+        for &(r, h) in band {
+            ys.insert(r, y);
+            y += h;
+        }
+        let (right, bottom) = (x, y);
+        let (c0, c1) = (strip[0].0, strip[strip.len() - 1].0);
+        let (r0, r1) = (band[0].0, band[band.len() - 1].0);
+        let Some(page_clip) = rect_path(MARGIN, MARGIN, right - MARGIN, bottom - MARGIN) else {
+            return;
+        };
+        surface.push_clip_path(&page_clip, &FillRule::NonZero);
+        // The rectangle of a cell, or of the merge it starts; `None` for
+        // cells a merge covers.
+        let bounds = |at: CellRef| -> Option<(f32, f32, f32, f32)> {
+            let (x, y) = (*xs.get(&at.col)?, *ys.get(&at.row)?);
+            match self.sheet.merge_at(at) {
+                Some(m) if m.start != at => None,
+                Some(m) => {
+                    let w: f32 = (m.start.col..=m.end.col).map(|c| self.width(c)).sum();
+                    let h: f32 = (m.start.row..=m.end.row).map(|r| self.height(r)).sum();
+                    Some((x, y, w, h))
+                }
+                None => Some((x, y, self.width(at.col), self.height(at.row))),
+            }
+        };
+        let in_page = |at: &CellRef| (r0..=r1).contains(&at.row) && (c0..=c1).contains(&at.col);
+        let cells: Vec<(CellRef, &kernova_sheet::Cell)> =
+            self.sheet.cells().filter(|(at, _)| in_page(at)).collect();
+        // Fills, then borders, then text.
+        for (at, cell) in &cells {
+            let style = self.workbook.style(cell.style);
+            if let (Some(color), Some((x, y, w, h))) = (style.fill, bounds(*at))
+                && let Some(path) = rect_path(x, y, w, h)
+            {
+                surface.set_fill(Some(fill(to_hsla(color))));
+                surface.draw_path(&path);
+            }
+        }
+        surface.set_fill(None);
+        for (at, cell) in &cells {
+            let style = self.workbook.style(cell.style);
+            if style.borders.is_none() {
+                continue;
+            }
+            let Some((x, y, w, h)) = bounds(*at) else {
+                continue;
+            };
+            let sides = [
+                (style.borders.top, (x, y, x + w, y)),
+                (style.borders.bottom, (x, y + h, x + w, y + h)),
+                (style.borders.left, (x, y, x, y + h)),
+                (style.borders.right, (x + w, y, x + w, y + h)),
+            ];
+            for (line, (x1, y1, x2, y2)) in sides {
+                let Some(line) = line else {
+                    continue;
+                };
+                let mut builder = PathBuilder::new();
+                builder.move_to(x1, y1);
+                builder.line_to(x2, y2);
+                if let Some(path) = builder.finish() {
+                    surface.set_stroke(Some(border_stroke(line)));
+                    surface.draw_path(&path);
+                }
+            }
+        }
+        surface.set_stroke(None);
+        for (at, _) in &cells {
+            let Some(text) = self.texts.get(at) else {
+                continue;
+            };
+            let Some((x, y, w, h)) = bounds(*at) else {
+                continue;
+            };
+            // Text that does not wrap runs on over empty cells to its right.
+            let mut clip_w = w;
+            if text.overflow && text.text.width > w - 2.0 * PAD {
+                let mut c = at.col + 1;
+                while c <= c1
+                    && clip_w - 2.0 * PAD < text.text.width
+                    && self
+                        .sheet
+                        .cell(CellRef::new(at.row, c))
+                        .is_none_or(|cell| cell.computed().is_empty())
+                    && self.sheet.merge_at(CellRef::new(at.row, c)).is_none()
+                {
+                    clip_w += self.width(c);
+                    c += 1;
+                }
+            }
+            let top = match text.v_align {
+                VAlign::Top => y + 1.0,
+                VAlign::Center => y + (h - text.text.height) / 2.0,
+                VAlign::Bottom => y + h - text.text.height - 1.0,
+            };
+            let Some(clip) = rect_path(x, y, clip_w, h) else {
+                continue;
+            };
+            surface.push_clip_path(&clip, &FillRule::NonZero);
+            draw_text_box(glyphs, surface, &text.text, x + PAD, top);
+            surface.pop();
+        }
+        surface.pop();
+    }
+
+    fn width(&self, col: u32) -> f32 {
+        self.widths
+            .get(&col)
+            .copied()
+            .unwrap_or_else(|| column_points(self.sheet.column_width(col)))
+    }
+
+    fn height(&self, row: u32) -> f32 {
+        self.heights
+            .get(&row)
+            .copied()
+            .unwrap_or(self.sheet.row_height(row) as f32)
+    }
+}
+
+fn rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<Path> {
+    let rect = Rect::from_xywh(x, y, w.max(0.01), h.max(0.01))?;
+    let mut builder = PathBuilder::new();
+    builder.push_rect(rect);
+    builder.finish()
+}
+
+fn border_stroke(line: BorderLine) -> Stroke {
+    let (width, dash): (f32, &[f32]) = match line.kind {
+        BorderKind::Thin => (0.5, &[]),
+        BorderKind::Medium => (1.0, &[]),
+        BorderKind::Thick => (1.5, &[]),
+        BorderKind::Dashed => (0.5, &[3.0, 1.5]),
+        BorderKind::Dotted => (0.5, &[0.75, 0.75]),
+        BorderKind::Double => (1.5, &[]),
+    };
+    Stroke {
+        paint: fill(to_hsla(line.color.unwrap_or(Color::BLACK))).paint,
+        width,
+        line_cap: LineCap::Butt,
+        line_join: LineJoin::Miter,
+        dash: (!dash.is_empty()).then(|| StrokeDash {
+            array: dash.to_vec(),
+            offset: 0.0,
+        }),
+        ..Stroke::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_widths_in_points() {
+        assert_eq!(column_points(8.43), 48.0);
+        assert_eq!(column_points(0.0), 0.0);
+        assert_eq!(column_points(10.0), 56.25);
+    }
+
+    #[test]
+    fn splits_into_runs_that_fit() {
+        let items: Vec<(u32, f32)> = (0..10).map(|i| (i, 100.0)).collect();
+        let runs = split(&items, 250.0);
+        assert_eq!(runs.len(), 5);
+        assert_eq!(runs[0].len(), 2);
+        let runs = split(&[(0, 900.0), (1, 10.0)], 250.0);
+        assert_eq!(runs.len(), 2);
+    }
+}

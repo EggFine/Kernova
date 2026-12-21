@@ -47,7 +47,7 @@ pub use style::{
     StyleKind, Styles, VerticalAlign,
 };
 pub use table::{
-    Area, CellMerge, CellRef, MAX_TABLE_SIZE, TableColumn, TableDef, TableId, TableRow,
+    Area, AreaGrid, CellMerge, CellRef, MAX_TABLE_SIZE, TableColumn, TableDef, TableId, TableRow,
 };
 pub use transaction::{Origin, Step, Transaction, Tx};
 

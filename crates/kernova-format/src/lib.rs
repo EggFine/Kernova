@@ -1,19 +1,31 @@
-//! Reading and writing Kernova documents: the native `.kn` format,
-//! DOCX and Markdown.
+//! Reading and writing Kernova's files: documents in its own `.knd`
+//! format, DOCX and Markdown; spreadsheets ([`workbook`]) in `.kns`, XLSX
+//! and CSV; presentations ([`presentation`]) in `.knp` and PPTX; and the
+//! text of PDFs ([`import_pdf`]).
 //!
-//! [`open`] and [`save`] pick the format from the file name; [`import`] and
-//! [`export`] work on bytes in a given [`Format`].
+//! [`open`] and [`save`] pick a document's format from the file name;
+//! [`import`] and [`export`] work on bytes in a given [`Format`].
+//! [`FileKind::detect`] tells which of the three kinds a file holds.
 
 pub mod native;
+pub mod presentation;
+pub mod workbook;
 
 pub use kernova_document::Imported;
 pub use kernova_docx::DocxError;
-pub use native::NativeError;
+pub use kernova_pdf::PdfError;
+pub use kernova_pptx::{ImportedPresentation, PptxError};
+pub use kernova_sheet::csv::CsvError;
+pub use kernova_xlsx::{ImportedWorkbook, XlsxError};
+pub use native::{NativeError, PackageKind};
+pub use presentation::PresentationFormat;
+pub use workbook::WorkbookFormat;
 
 use kernova_document::Document;
+use kernova_ooxml::OfficeKind;
 use std::fmt;
 use std::fs;
-use std::io::{self, Cursor, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// A file format Kernova reads and writes.
@@ -39,7 +51,7 @@ impl Format {
     /// Every extension recognized as this format, without dots.
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
-            Format::Native => &["kn"],
+            Format::Native => &["knd"],
             Format::Docx => &["docx"],
             Format::Markdown => &["md", "markdown"],
         }
@@ -61,19 +73,18 @@ impl Format {
         Format::from_extension(path.extension()?.to_str()?)
     }
 
-    /// The format of a file, judged by its content: a Kernova package, some
-    /// other ZIP package with Office content types (DOCX), or UTF-8 text
-    /// (Markdown).
+    /// The format of a file, judged by its content: a Kernova package, a
+    /// Word package (DOCX), or UTF-8 text (Markdown). Excel workbooks and
+    /// PowerPoint presentations are none of these.
     pub fn sniff(bytes: &[u8]) -> Option<Format> {
         if !bytes.starts_with(b"PK\x03\x04") {
             return std::str::from_utf8(bytes)
                 .is_ok()
                 .then_some(Format::Markdown);
         }
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-        if native::is_package(&mut archive) {
+        if native::sniff(bytes) == Some(PackageKind::Document) {
             Some(Format::Native)
-        } else if archive.index_for_name("[Content_Types].xml").is_some() {
+        } else if kernova_ooxml::office_kind(bytes) == Some(OfficeKind::Word) {
             Some(Format::Docx)
         } else {
             None
@@ -119,13 +130,104 @@ pub enum FormatError {
     Native(#[from] NativeError),
     #[error(transparent)]
     Docx(#[from] DocxError),
+    #[error(transparent)]
+    Xlsx(#[from] XlsxError),
+    #[error(transparent)]
+    Csv(#[from] CsvError),
+    #[error(transparent)]
+    Pptx(#[from] PptxError),
+    #[error(transparent)]
+    Pdf(#[from] PdfError),
     #[error(
-        "Kernova 无法识别“{}”的格式。可以打开的有 Kernova 文档（.kn）、Word 文档（.docx）和 Markdown（.md）。",
+        "Kernova 无法识别“{}”的格式。可以打开的有 Kernova 文档（.knd）、Word 文档（.docx）和 Markdown（.md）。",
         file_name(.0)
     )]
     UnknownFormat(PathBuf),
+    /// A spreadsheet or a presentation, opened as a document.
+    #[error(
+        "“{}”是 {}，不是文档。可以作为文档打开的有 Kernova 文档（.knd）、Word 文档（.docx）和 Markdown（.md）。",
+        file_name(.0),
+        .1
+    )]
+    NotADocument(PathBuf, &'static str),
+    /// A file that is not a spreadsheet, opened as one.
+    #[error(
+        "Kernova 无法把“{}”作为表格打开。可以打开的有 Kernova 表格（.kns）、Excel 工作簿（.xlsx）和 CSV（.csv）。",
+        file_name(.0)
+    )]
+    NotAWorkbook(PathBuf),
+    /// A file that is not a presentation, opened as one.
+    #[error(
+        "Kernova 无法把“{}”作为演示文稿打开。可以打开的有 Kernova 演示文稿（.knp）和 PowerPoint 演示文稿（.pptx）。",
+        file_name(.0)
+    )]
+    NotAPresentation(PathBuf),
+    /// The file to save over is read-only.
+    #[error("“{}”是只读文件，Kernova 没有覆盖它。请另存为其他文件，或先取消它的只读属性。", file_name(.0))]
+    ReadOnly(PathBuf),
     #[error("{}", describe_io(.0))]
     Io(#[from] io::Error),
+}
+
+/// Which of Kernova's three kinds of file a file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FileKind {
+    /// A document: `.knd`, `.docx`, `.md`, or the text of a PDF.
+    Document,
+    /// A spreadsheet: `.kns`, `.xlsx`, `.xlsm` or `.csv`.
+    Workbook,
+    /// A presentation: `.knp` or `.pptx`.
+    Presentation,
+}
+
+impl FileKind {
+    /// The kind of a file, judged by its extension, or by its content when
+    /// the extension is not one Kernova knows. PDFs count as documents,
+    /// since Kernova reads their text.
+    pub fn detect(path: &Path, bytes: &[u8]) -> Option<FileKind> {
+        FileKind::from_path(path).or_else(|| FileKind::sniff(bytes))
+    }
+
+    /// The kind of a file, judged by its extension.
+    pub fn from_path(path: &Path) -> Option<FileKind> {
+        let extension = path.extension()?.to_str()?;
+        if Format::from_extension(extension).is_some() || extension.eq_ignore_ascii_case("pdf") {
+            Some(FileKind::Document)
+        } else if WorkbookFormat::from_extension(extension).is_some() {
+            Some(FileKind::Workbook)
+        } else if PresentationFormat::from_extension(extension).is_some() {
+            Some(FileKind::Presentation)
+        } else {
+            None
+        }
+    }
+
+    /// The kind of a file, judged by its content.
+    pub fn sniff(bytes: &[u8]) -> Option<FileKind> {
+        if let Some(kind) = native::sniff(bytes) {
+            return Some(match kind {
+                PackageKind::Document => FileKind::Document,
+                PackageKind::Spreadsheet => FileKind::Workbook,
+                PackageKind::Presentation => FileKind::Presentation,
+            });
+        }
+        match kernova_ooxml::office_kind(bytes) {
+            Some(OfficeKind::Word) => Some(FileKind::Document),
+            Some(OfficeKind::Excel) => Some(FileKind::Workbook),
+            Some(OfficeKind::PowerPoint) => Some(FileKind::Presentation),
+            None if bytes.starts_with(b"%PDF-") => Some(FileKind::Document),
+            None => Format::sniff(bytes).map(|_| FileKind::Document),
+        }
+    }
+
+    /// The name shown to the user.
+    pub fn name(self) -> &'static str {
+        match self {
+            FileKind::Document => "文档",
+            FileKind::Workbook => "表格",
+            FileKind::Presentation => "演示文稿",
+        }
+    }
 }
 
 fn file_name(path: &Path) -> String {
@@ -159,6 +261,13 @@ fn describe_io(error: &io::Error) -> String {
     }
 }
 
+/// Reads the text of a PDF as a new document. Kernova does not write PDFs
+/// back this way (the editor exports them), so the result has no format to
+/// save in: callers treat it as a new, unsaved document.
+pub fn import_pdf(bytes: &[u8]) -> Result<Imported, FormatError> {
+    Ok(kernova_pdf::import(bytes)?)
+}
+
 /// Reads a document from bytes in the given format.
 pub fn import(format: Format, bytes: &[u8]) -> Result<Imported, FormatError> {
     match format {
@@ -179,25 +288,95 @@ pub fn export(format: Format, doc: &Document) -> Result<Vec<u8>, FormatError> {
 
 /// Opens a file, choosing the format by extension, or by content when the
 /// extension is not one Kernova knows.
+///
+/// A format judged by content comes with a warning that saving writes the
+/// file in that format, which may not be what it was.
 pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
     let bytes = fs::read(path)?;
-    let format = Format::from_path(path)
-        .or_else(|| Format::sniff(&bytes))
-        .ok_or_else(|| FormatError::UnknownFormat(path.to_owned()))?;
+    let (format, guessed) = match Format::from_path(path) {
+        Some(format) => (format, false),
+        None => match Format::sniff(&bytes) {
+            Some(format) => (format, true),
+            None => {
+                return Err(match not_a_document(&bytes) {
+                    Some(name) => FormatError::NotADocument(path.to_owned(), name),
+                    None => FormatError::UnknownFormat(path.to_owned()),
+                });
+            }
+        },
+    };
     // Markdown names its pictures by paths from its own folder.
-    if format == Format::Markdown {
-        return Ok((format, import_markdown(&bytes, path.parent())));
+    let mut imported = if format == Format::Markdown {
+        import_markdown(&bytes, path.parent())
+    } else {
+        import(format, &bytes)?
+    };
+    if guessed {
+        imported.warnings.insert(
+            0,
+            format!(
+                "Kernova 不认识这个文件的扩展名，已按内容作为“{0}”格式打开；保存时会写成“{0}”格式，文件原来的格式不会保留。",
+                format_label(format)
+            ),
+        );
     }
-    Ok((format, import(format, &bytes)?))
+    Ok((format, imported))
+}
+
+/// What a spreadsheet or presentation file is called, if the bytes are one.
+fn not_a_document(bytes: &[u8]) -> Option<&'static str> {
+    match native::sniff(bytes) {
+        Some(PackageKind::Document) => None,
+        Some(kind) => Some(kind.name()),
+        None => match kernova_ooxml::office_kind(bytes)? {
+            OfficeKind::Word => None,
+            OfficeKind::Excel => Some("Excel 工作簿"),
+            OfficeKind::PowerPoint => Some("PowerPoint 演示文稿"),
+        },
+    }
+}
+
+/// The format's name in the interface's words.
+fn format_label(format: Format) -> &'static str {
+    match format {
+        Format::Native => "Kernova 文档",
+        Format::Docx => "Word 文档",
+        Format::Markdown => "Markdown",
+    }
 }
 
 /// Saves a document in the given format. The file is written in full
 /// beside the target and then moved over it, so a crash or full disk never
-/// leaves a half-written document behind.
+/// leaves a half-written document behind. Saving through a symbolic link
+/// replaces the file it points to, the file keeps its permissions, and a
+/// read-only file is not replaced.
 pub fn save(path: &Path, format: Format, doc: &Document) -> Result<(), FormatError> {
-    let bytes = export(format, doc)?;
-    write_atomically(path, &bytes)?;
+    save_with(path, || export(format, doc))
+}
+
+/// Saves the bytes `export` makes to `path` the way [`save`] does; shared
+/// by documents, workbooks and presentations.
+pub(crate) fn save_with(
+    path: &Path,
+    export: impl FnOnce() -> Result<Vec<u8>, FormatError>,
+) -> Result<(), FormatError> {
+    let target = save_target(path);
+    if fs::metadata(&target).is_ok_and(|meta| meta.is_file() && meta.permissions().readonly()) {
+        return Err(FormatError::ReadOnly(path.to_owned()));
+    }
+    let bytes = export()?;
+    write_atomically(&target, &bytes)?;
     Ok(())
+}
+
+/// The file saving to `path` writes: the one a symbolic link points to,
+/// so that the link stays a link.
+fn save_target(path: &Path) -> PathBuf {
+    let is_link = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    if is_link && let Ok(target) = fs::canonicalize(path) {
+        return target;
+    }
+    path.to_owned()
 }
 
 /// Reads Markdown, finding the pictures it names by relative paths in
@@ -258,22 +437,36 @@ fn percent_decode(text: &str) -> String {
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "路径中没有文件名"))?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    /// Tells apart the temporary files of saves running at once.
+    static SAVES: AtomicU64 = AtomicU64::new(0);
+    if path.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "路径中没有文件名",
+        ));
+    }
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    // Short whatever the document's name, which may already be as long as
+    // a file name can be.
     let temp = dir.join(format!(
-        ".{}.{}.tmp",
-        name.to_string_lossy(),
-        std::process::id()
+        ".kn-{}-{}.tmp",
+        std::process::id(),
+        SAVES.fetch_add(1, Ordering::Relaxed)
     ));
+    #[cfg(unix)]
+    let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
     let written = (|| {
         let mut file = fs::File::create(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        #[cfg(unix)]
+        if let Some(permissions) = permissions {
+            fs::set_permissions(&temp, permissions)?;
+        }
         fs::rename(&temp, path)
     })();
     if written.is_err() {
@@ -291,7 +484,8 @@ mod tests {
     fn extensions() {
         assert_eq!(Format::from_extension("DOCX"), Some(Format::Docx));
         assert_eq!(Format::from_extension(".markdown"), Some(Format::Markdown));
-        assert_eq!(Format::from_extension("KN"), Some(Format::Native));
+        assert_eq!(Format::from_extension("KND"), Some(Format::Native));
+        assert_eq!(Format::from_extension("kn"), None);
         assert_eq!(Format::from_extension("kernova"), None);
         assert_eq!(Format::from_extension("doc"), None);
         assert_eq!(
@@ -305,13 +499,49 @@ mod tests {
     }
 
     #[test]
+    fn file_kinds() {
+        for (name, kind) in [
+            ("a.knd", FileKind::Document),
+            ("a.DOCX", FileKind::Document),
+            ("a.md", FileKind::Document),
+            ("a.pdf", FileKind::Document),
+            ("a.kns", FileKind::Workbook),
+            ("a.xlsx", FileKind::Workbook),
+            ("a.csv", FileKind::Workbook),
+            ("a.knp", FileKind::Presentation),
+            ("a.pptx", FileKind::Presentation),
+        ] {
+            assert_eq!(FileKind::from_path(Path::new(name)), Some(kind), "{name}");
+        }
+        assert_eq!(FileKind::from_path(Path::new("a.kn")), None);
+        let workbook =
+            workbook::export(WorkbookFormat::Native, &kernova_sheet::Workbook::new()).unwrap();
+        assert_eq!(FileKind::sniff(&workbook), Some(FileKind::Workbook));
+        let deck = presentation::export(
+            PresentationFormat::Pptx,
+            &kernova_slides::Presentation::new(),
+        )
+        .unwrap();
+        assert_eq!(FileKind::sniff(&deck), Some(FileKind::Presentation));
+        assert_eq!(FileKind::sniff(b"%PDF-1.7\n"), Some(FileKind::Document));
+        assert_eq!(
+            FileKind::sniff("# 标题".as_bytes()),
+            Some(FileKind::Document)
+        );
+        assert_eq!(
+            FileKind::detect(Path::new("无扩展名"), &workbook),
+            Some(FileKind::Workbook)
+        );
+    }
+
+    #[test]
     fn sniffing() {
         let native = native::export(&Document::new()).unwrap();
         assert_eq!(Format::sniff(&native), Some(Format::Native));
         assert_eq!(Format::sniff("# 标题".as_bytes()), Some(Format::Markdown));
         assert_eq!(Format::sniff(b"\xFF\xFE\x00"), None);
 
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file(
             "[Content_Types].xml",
             zip::write::SimpleFileOptions::default(),
@@ -319,14 +549,130 @@ mod tests {
         .unwrap();
         zip.write_all(b"<Types/>").unwrap();
         let docx_like = zip.finish().unwrap().into_inner();
-        assert_eq!(Format::sniff(&docx_like), Some(Format::Docx));
+        assert_eq!(Format::sniff(&docx_like), None);
+        assert_eq!(
+            Format::sniff(&office("word/document.xml")),
+            Some(Format::Docx)
+        );
+        // Excel and PowerPoint packages are not documents.
+        assert_eq!(Format::sniff(&office("xl/workbook.xml")), None);
+        assert_eq!(Format::sniff(&office("ppt/presentation.xml")), None);
+    }
+
+    /// An Office package whose main part is `main`.
+    fn office(main: &str) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("[Content_Types].xml", options).unwrap();
+        zip.write_all(b"<Types/>").unwrap();
+        zip.start_file(main, options).unwrap();
+        zip.write_all(b"<x/>").unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kernova-format-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn workbooks_and_presentations_are_not_opened_as_documents() {
+        let dir = scratch("office");
+        for (name, main, kind) in [
+            ("表格.xlsx", "xl/workbook.xml", "Excel 工作簿"),
+            ("演示.pptx", "ppt/presentation.xml", "PowerPoint 演示文稿"),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, office(main)).unwrap();
+            let error = open(&path).unwrap_err();
+            assert!(matches!(error, FormatError::NotADocument(..)), "{error}");
+            assert!(
+                error.to_string().starts_with(&format!("“{name}”是 {kind}")),
+                "{error}"
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_format_judged_by_content_is_reported() {
+        let dir = scratch("guessed");
+        let path = dir.join("notes.txt");
+        fs::write(&path, "# 标题\n").unwrap();
+        let (format, imported) = open(&path).unwrap();
+        assert_eq!(format, Format::Markdown);
+        assert_eq!(imported.warnings.len(), 1);
+        assert!(
+            imported.warnings[0].contains("“Markdown”格式"),
+            "{:?}",
+            imported.warnings
+        );
+        // A known extension needs no warning.
+        let path = dir.join("notes.md");
+        fs::write(&path, "# 标题\n").unwrap();
+        assert!(open(&path).unwrap().1.warnings.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_keeps_long_names_links_and_permissions() {
+        let dir = scratch("save");
+        let doc = Document::new();
+        // As long as a name can be on most file systems: 255 bytes.
+        let long = format!("{}.md", "长".repeat(84));
+        assert_eq!(long.len(), 255);
+        save(&dir.join(&long), Format::Markdown, &doc).unwrap();
+        assert!(dir.join(&long).is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let real = dir.join("real.md");
+            fs::write(&real, "旧").unwrap();
+            fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+            let link = dir.join("link.md");
+            symlink(&real, &link).unwrap();
+            save(&link, Format::Markdown, &Document::new()).unwrap();
+            assert!(
+                fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_ne!(fs::read_to_string(&real).unwrap(), "旧");
+            let mode = fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o640);
+        }
+
+        let locked = dir.join("只读.md");
+        fs::write(&locked, "旧").unwrap();
+        let mut permissions = fs::metadata(&locked).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&locked, permissions.clone()).unwrap();
+        let error = save(&locked, Format::Markdown, &doc).unwrap_err();
+        assert!(matches!(error, FormatError::ReadOnly(_)), "{error}");
+        assert!(error.to_string().contains("只读文件"), "{error}");
+        assert_eq!(fs::read_to_string(&locked).unwrap(), "旧");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&locked, permissions).unwrap();
+
+        let leftovers = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn save_and_open_native() {
         let dir = std::env::temp_dir().join(format!("kernova-format-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("测试.kn");
+        let path = dir.join("测试.knd");
 
         let mut doc = Document::new();
         let start = doc.start();
@@ -387,7 +733,7 @@ mod tests {
 
     #[test]
     fn file_errors_are_explained_in_chinese() {
-        let missing = std::env::temp_dir().join("kernova-format-no-such-file.kn");
+        let missing = std::env::temp_dir().join("kernova-format-no-such-file.knd");
         let error = open(&missing).unwrap_err();
         assert_eq!(error.to_string(), "找不到这个文件，它可能已被移动或删除。");
 

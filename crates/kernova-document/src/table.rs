@@ -9,6 +9,7 @@
 //! refuses an edit that would break this.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 use std::str::FromStr;
@@ -155,13 +156,13 @@ impl TableDef {
     /// Every cell of the table in reading order, without those covered by a
     /// merged cell: the cells that hold paragraphs.
     pub fn cells(&self, table: TableId) -> impl Iterator<Item = CellRef> + '_ {
-        let areas = self.areas();
+        let grid = std::rc::Rc::new(self.area_grid());
         self.rows.iter().enumerate().flat_map(move |(r, row)| {
-            let areas = areas.clone();
+            let grid = grid.clone();
             self.columns
                 .iter()
                 .enumerate()
-                .filter(move |(c, _)| !covered_in(&areas, r, *c))
+                .filter(move |(c, _)| !grid.is_covered(r, *c))
                 .map(move |(_, column)| CellRef {
                     table,
                     row: row.id,
@@ -173,11 +174,15 @@ impl TableDef {
     /// The merged cells as areas of the grid, skipping any whose cell is
     /// gone.
     pub fn areas(&self) -> Vec<Area> {
+        if self.merges.is_empty() {
+            return Vec::new();
+        }
+        let (rows, columns) = self.index_maps();
         self.merges
             .iter()
             .filter_map(|merge| {
-                let row = self.row_index(merge.row)?;
-                let column = self.column_index(merge.column)?;
+                let row = *rows.get(&merge.row)?;
+                let column = *columns.get(&merge.column)?;
                 Some((
                     row..row + merge.rows as usize,
                     column..column + merge.columns as usize,
@@ -206,8 +211,25 @@ impl TableDef {
         self.merges = merges;
     }
 
+    /// The index of each row id and of each column id.
+    fn index_maps(&self) -> (HashMap<u32, usize>, HashMap<u32, usize>) {
+        let rows = self.rows.iter().enumerate().map(|(i, row)| (row.id, i));
+        let columns = self.columns.iter().enumerate();
+        (
+            rows.rev().collect(),
+            columns.map(|(i, column)| (column.id, i)).rev().collect(),
+        )
+    }
+
+    /// Where the merged cells are, worked out once for the whole grid. Use
+    /// it rather than [`TableDef::area_at`] to look up many cells: each
+    /// lookup is then quick however many cells are merged.
+    pub fn area_grid(&self) -> AreaGrid {
+        AreaGrid::new(self)
+    }
+
     /// The area the cell at a row and column index takes: its merged cell's,
-    /// or its own.
+    /// or its own. To look up many cells, use [`TableDef::area_grid`].
     pub fn area_at(&self, row: usize, column: usize) -> Area {
         self.areas()
             .into_iter()
@@ -226,6 +248,14 @@ impl TableDef {
     pub fn anchor(&self, cell: CellRef) -> Option<CellRef> {
         let (row, column) = self.cell_index(cell)?;
         let (rows, columns) = self.area_at(row, column);
+        self.cell_at(cell.table, rows.start, columns.start)
+    }
+
+    /// Like [`TableDef::anchor`], with the grid's merged cells worked out
+    /// already, for looking up many cells.
+    pub fn anchor_in(&self, grid: &AreaGrid, cell: CellRef) -> Option<CellRef> {
+        let (row, column) = grid.cell_index(cell)?;
+        let (rows, columns) = grid.area_at(row, column);
         self.cell_at(cell.table, rows.start, columns.start)
     }
 
@@ -403,12 +433,92 @@ impl TableDef {
                 && rows.end <= self.rows.len()
                 && columns.end <= self.columns.len()
         };
-        areas.iter().all(fits)
-            && areas.iter().enumerate().all(|(i, (r, c))| {
-                areas[i + 1..].iter().all(|(r2, c2)| {
-                    r.end <= r2.start || r2.end <= r.start || c.end <= c2.start || c2.end <= c.start
-                })
-            })
+        areas.iter().all(fits) && !self.area_grid().overlapping
+    }
+}
+
+/// Where a table's merged cells are, from [`TableDef::area_grid`]: for each
+/// cell of the grid, the merged cell that covers it, so that looking up
+/// every cell of a table takes time in proportion to its size.
+#[derive(Clone, Debug)]
+pub struct AreaGrid {
+    columns: usize,
+    areas: Vec<Area>,
+    /// For each cell, row by row, the index in `areas` of the merged cell
+    /// covering it, or `u32::MAX` for none.
+    cells: Vec<u32>,
+    rows_by_id: HashMap<u32, usize>,
+    columns_by_id: HashMap<u32, usize>,
+    /// Whether some merged cells overlap; the first one listed then wins,
+    /// as in [`TableDef::area_at`].
+    overlapping: bool,
+}
+
+impl AreaGrid {
+    fn new(table: &TableDef) -> Self {
+        let (rows_by_id, columns_by_id) = table.index_maps();
+        let areas = table.areas();
+        let (row_count, columns) = (table.rows.len(), table.columns.len());
+        let mut cells = vec![
+            u32::MAX;
+            if areas.is_empty() {
+                0
+            } else {
+                row_count * columns
+            }
+        ];
+        let mut overlapping = false;
+        for (index, (rows, spanned)) in areas.iter().enumerate() {
+            for row in rows.start..rows.end.min(row_count) {
+                for column in spanned.start..spanned.end.min(columns) {
+                    let cell = &mut cells[row * columns + column];
+                    if *cell == u32::MAX {
+                        *cell = index as u32;
+                    } else {
+                        overlapping = true;
+                    }
+                }
+            }
+        }
+        AreaGrid {
+            columns,
+            areas,
+            cells,
+            rows_by_id,
+            columns_by_id,
+            overlapping,
+        }
+    }
+
+    /// The area the cell at a row and column index takes: its merged cell's,
+    /// or its own.
+    pub fn area_at(&self, row: usize, column: usize) -> Area {
+        self.merged(row, column)
+            .cloned()
+            .unwrap_or((row..row + 1, column..column + 1))
+    }
+
+    /// Whether the cell at a row and column index is covered by a merged
+    /// cell, and so has no paragraphs.
+    pub fn is_covered(&self, row: usize, column: usize) -> bool {
+        self.merged(row, column)
+            .is_some_and(|(rows, columns)| (row, column) != (rows.start, columns.start))
+    }
+
+    /// The row and column index of a cell of this table.
+    pub fn cell_index(&self, cell: CellRef) -> Option<(usize, usize)> {
+        Some((
+            *self.rows_by_id.get(&cell.row)?,
+            *self.columns_by_id.get(&cell.column)?,
+        ))
+    }
+
+    fn merged(&self, row: usize, column: usize) -> Option<&Area> {
+        if column >= self.columns {
+            return None;
+        }
+        let index = *self.cells.get(row * self.columns + column)?;
+        self.areas.get(index as usize)
     }
 }
 
@@ -512,6 +622,41 @@ mod tests {
             columns: 1,
         });
         assert!(!overlapping.is_valid());
+    }
+
+    #[test]
+    fn the_area_grid_agrees_with_area_at() {
+        let mut table = TableDef::new(6, 5, 300.0);
+        // Ids out of order, as after rows and columns are moved.
+        table.rows.swap(0, 5);
+        table.columns.swap(1, 3);
+        table.set_areas([(0..2, 0..2), (2..3, 1..5), (4..6, 4..5)]);
+        let grid = table.area_grid();
+        for row in 0..6 {
+            for column in 0..5 {
+                assert_eq!(grid.area_at(row, column), table.area_at(row, column));
+                assert_eq!(grid.is_covered(row, column), table.is_covered(row, column));
+                let cell = table.cell_at(TableId(1), row, column).unwrap();
+                assert_eq!(grid.cell_index(cell), table.cell_index(cell));
+                assert_eq!(table.anchor_in(&grid, cell), table.anchor(cell));
+            }
+        }
+        assert_eq!(grid.area_at(9, 9), (9..10, 9..10));
+        assert!(table.is_valid());
+    }
+
+    #[test]
+    fn many_merged_cells_stay_quick() {
+        // A row of two-cell merges in each of 1000 rows: checking it, and
+        // listing its cells, would take hours cell by cell.
+        let mut table = TableDef::new(MAX_TABLE_SIZE, 40, 400.0);
+        table.set_areas(
+            (0..MAX_TABLE_SIZE)
+                .flat_map(|row| (0..20).map(move |pair| (row..row + 1, pair * 2..pair * 2 + 2))),
+        );
+        assert_eq!(table.merges.len(), 20_000);
+        assert!(table.is_valid());
+        assert_eq!(table.cells(TableId(1)).count(), 20_000);
     }
 
     #[test]

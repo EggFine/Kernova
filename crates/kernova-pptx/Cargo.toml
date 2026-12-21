@@ -1,0 +1,12 @@
+[package]
+name = "kernova-pptx"
+description = "PPTX (Office Open XML PresentationML) import and export for Kernova presentations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kernova-ooxml.workspace = true
+kernova-slides.workspace = true
+thiserror.workspace = true
+zip.workspace = true
