@@ -1,5 +1,5 @@
 //! The window's assets: GPUI Kit's default icons, plus the Lucide icons the
-//! toolbar and the find bar use.
+//! toolbar, the find bar and the title bar use.
 
 use gpui_kit::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
@@ -31,6 +31,9 @@ gpui_kit::assets::icon_assets!(
         Table,
         TableProperties,
         Printer,
+        // neo-ui's title bar: close, and restore from maximized.
+        X,
+        Copy,
     ]
 );
 
