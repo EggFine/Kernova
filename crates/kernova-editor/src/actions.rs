@@ -79,6 +79,11 @@ actions!(
         CancelFormatPainter,
         PasteTextOnly,
         ToggleFormattingMarks,
+        SpaceSingle,
+        SpaceDouble,
+        SpaceOneAndHalf,
+        HangingIndent,
+        UnhangIndent,
     ]
 );
 
@@ -216,6 +221,11 @@ pub fn bind_keys(cx: &mut App) {
             context,
         ),
         KeyBinding::new(key("cmd-shift-8", "ctrl-*"), ToggleFormattingMarks, context),
+        KeyBinding::new(key("cmd-1", "ctrl-1"), SpaceSingle, context),
+        KeyBinding::new(key("cmd-2", "ctrl-2"), SpaceDouble, context),
+        KeyBinding::new(key("cmd-5", "ctrl-5"), SpaceOneAndHalf, context),
+        KeyBinding::new(key("cmd-t", "ctrl-t"), HangingIndent, context),
+        KeyBinding::new(key("cmd-shift-t", "ctrl-shift-t"), UnhangIndent, context),
     ];
     let mut bindings = bindings;
     if mac {

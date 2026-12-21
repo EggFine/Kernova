@@ -607,3 +607,367 @@ async fn a_folded_ribbons_panel_closes_after_a_command(cx: &mut TestAppContext) 
         assert!(this.ribbon.collapsed);
     });
 }
+
+/// The labels of the menu items showing.
+fn menu_labels(window: &Window) -> Vec<String> {
+    window
+        .find_all_by_role(Role::MenuItem)
+        .into_iter()
+        .filter_map(|item| item.label().map(str::to_owned))
+        .collect()
+}
+
+/// A right-click on the document's first line, as a person makes it.
+fn right_click_text(window: &mut Window, cx: &mut gpui_kit::App) {
+    let area = window.find("document-area").bounds();
+    let page = px(210.0 * 96.0 / 25.4);
+    let left = area.left() + ((area.size.width - page) / 2.).max(px(24.)) + px(89.85 * 96.0 / 72.0);
+    let at = gpui_kit::point(left + px(4.), area.top() + px(24.) + px(96.) + px(8.));
+    window.pointer_down(at, MouseButton::Right, cx);
+    window.pointer_up(at, MouseButton::Right, cx);
+}
+
+#[gpui_kit::test]
+async fn the_right_click_menu_has_words_items_in_words_order(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "一段文字", window, cx);
+        right_click_text(window, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let labels = menu_labels(window);
+        let expected = [
+            "剪切 (Ctrl+X)",
+            "复制 (Ctrl+C)",
+            "保留源格式 (Ctrl+V)",
+            "只保留文本 (Ctrl+Shift+V)",
+            "字体… (Ctrl+D)",
+            "段落…",
+            "链接… (Ctrl+K)",
+        ];
+        let shown: Vec<&str> = labels
+            .iter()
+            .map(String::as_str)
+            .filter(|l| expected.contains(l))
+            .collect();
+        assert_eq!(shown, expected, "{labels:?}");
+        window.press("escape", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    // Shift+F10 opens it from the keyboard, at the cursor.
+    cx.update_window(window, |_, window, cx| {
+        assert!(menu_labels(window).is_empty());
+        window.press("shift-f10", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        assert!(
+            menu_labels(window)
+                .iter()
+                .any(|label| label.starts_with("段落"))
+        );
+        window.press("escape", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    // So does the menu key.
+    cx.update_window(window, |_, window, cx| {
+        assert!(menu_labels(window).is_empty());
+        window.press("menu", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            menu_labels(window)
+                .iter()
+                .any(|label| label.starts_with("字体"))
+        );
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn in_a_table_the_menu_inserts_deletes_merges_and_splits(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.editor
+                .update(cx, |editor, cx| editor.insert_table(2, 2, window, cx))
+        });
+        window.press("shift-f10", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        let labels = menu_labels(window);
+        for label in ["插入", "删除", "合并单元格", "拆分单元格"] {
+            assert!(
+                labels.iter().any(|shown| shown == label),
+                "no {label} in {labels:?}"
+            );
+        }
+        // As in Word, 字体… and 段落… are not in a table's menu.
+        assert!(
+            !labels.iter().any(|shown| shown.starts_with("字体")),
+            "{labels:?}"
+        );
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn on_a_link_the_menu_edits_opens_and_removes_it(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.editor.update(cx, |editor, cx| {
+                editor.set_link(
+                    Some("链接".into()),
+                    Some("https://example.com".into()),
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.press("left", cx);
+        window.press("shift-f10", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let labels = menu_labels(window);
+        let items: Vec<&str> = labels
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains("超链接"))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "编辑超链接… (Ctrl+K)",
+                "打开超链接",
+                "复制超链接",
+                "取消超链接"
+            ],
+            "Word's order: {labels:?}"
+        );
+        let remove = window
+            .find_all_by_label("取消超链接")
+            .into_iter()
+            .next()
+            .expect("the item");
+        let at = remove.bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        let paragraph = editor.document().blocks()[0]
+            .as_paragraph()
+            .expect("a paragraph");
+        assert!(paragraph.runs.iter().all(|run| run.props.link.is_none()));
+    });
+}
+
+#[gpui_kit::test]
+async fn the_link_menu_copies_the_address(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.editor.update(cx, |editor, cx| {
+                editor.set_link(
+                    Some("链接".into()),
+                    Some("https://example.com/路径".into()),
+                    window,
+                    cx,
+                );
+            })
+        });
+        window.press("left", cx);
+        window.press("shift-f10", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let copy = window
+            .find_all_by_label("复制超链接")
+            .into_iter()
+            .next()
+            .expect("the item");
+        let at = copy.bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("text on the clipboard");
+    assert_eq!(copied, "https://example.com/路径");
+}
+
+/// The page the cursor is on, and whether it is a cursor, not a selection.
+fn cursor_page(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> (usize, bool) {
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        (editor.current_page(), editor.selection().is_collapsed())
+    })
+}
+
+/// Presses keys one after another, letting the window draw after each.
+fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| window.press(keys, cx))
+        .expect("window is open");
+    settle(window, cx);
+}
+
+#[gpui_kit::test]
+async fn ctrl_pagedown_and_pageup_go_from_page_to_page_with_no_search(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "第一页", window, cx);
+        window.press("ctrl-enter", cx);
+        type_in(&workspace, "第二页", window, cx);
+        window.press("ctrl-enter", cx);
+        type_in(&workspace, "第三页的文字", window, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    assert_eq!(cursor_page(&workspace, cx), (3, true));
+    // As the local Word does: to the start of the page before, not of the
+    // page the cursor is on, and no further back than the document's start.
+    press(window, "ctrl-pageup", cx);
+    assert_eq!(cursor_page(&workspace, cx), (2, true));
+    press(window, "ctrl-pageup", cx);
+    press(window, "ctrl-pageup", cx);
+    assert_eq!(cursor_page(&workspace, cx), (1, true));
+    // Forward, a selection goes too, and the last page's start is as far
+    // as it goes.
+    press(window, "shift-right", cx);
+    press(window, "ctrl-pagedown", cx);
+    assert_eq!(cursor_page(&workspace, cx), (2, true));
+    press(window, "ctrl-pagedown", cx);
+    press(window, "ctrl-pagedown", cx);
+    assert_eq!(cursor_page(&workspace, cx), (3, true));
+    press(window, "ctrl-pageup", cx);
+    cx.update_window(window, |_, window, cx| type_in(&workspace, "▲", window, cx))
+        .expect("window is open");
+    let text = cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        editor.document().blocks()[0]
+            .as_paragraph()
+            .expect("a paragraph")
+            .text()
+    });
+    assert!(
+        text.contains("\u{c}▲第二页"),
+        "at the page's start: {text:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn ctrl_pagedown_and_pageup_step_through_a_search(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "第一页", window, cx);
+        window.press("ctrl-enter", cx);
+        type_in(&workspace, "第二页", window, cx);
+        // Searching for the selected 页 opens the bar with it.
+        window.press("ctrl-home", cx);
+        window.press("right", cx);
+        window.press("right", cx);
+        window.press("shift-right", cx);
+        window.press("ctrl-f", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    press(window, "ctrl-pagedown", cx);
+    assert_eq!(
+        cursor_page(&workspace, cx),
+        (2, false),
+        "the 页 on page 2, selected"
+    );
+    press(window, "ctrl-pageup", cx);
+    assert_eq!(cursor_page(&workspace, cx), (1, false));
+    // With the bar closed there is no search going, and the keys page.
+    press(window, "escape", cx);
+    press(window, "ctrl-pagedown", cx);
+    assert_eq!(cursor_page(&workspace, cx), (2, true));
+    // F3 is Word's AutoText, not find next: nothing happens.
+    press(window, "f3", cx);
+    assert_eq!(cursor_page(&workspace, cx), (2, true));
+    // Shift+F4 repeats the search, from the cursor on.
+    press(window, "shift-f4", cx);
+    assert_eq!(cursor_page(&workspace, cx), (2, false));
+}
+
+#[gpui_kit::test]
+async fn f12_saves_as_and_ctrl_shift_s_no_longer_does(cx: &mut TestAppContext) {
+    let (window, _) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| window.press("ctrl-shift-s", cx))
+        .expect("window is open");
+    cx.run_until_parked();
+    assert!(
+        !cx.did_prompt_for_new_path(),
+        "Ctrl+Shift+S is Word's 应用样式, not save as"
+    );
+    cx.update_window(window, |_, window, cx| window.press("f12", cx))
+        .expect("window is open");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "F12 asks where to save");
+}
+
+#[gpui_kit::test]
+async fn shift_f12_saves(cx: &mut TestAppContext) {
+    let (window, _) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| window.press("shift-f12", cx))
+        .expect("window is open");
+    cx.run_until_parked();
+    assert!(
+        cx.did_prompt_for_new_path(),
+        "saving a new document asks where"
+    );
+}
+
+#[gpui_kit::test]
+async fn ctrl_w_closes_the_window_and_asks_first_about_changes(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "未保存", window, cx);
+        window.press("ctrl-w", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    // Unsaved: it asks, and stays open.
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find_by_label("不保存").is_some(),
+            "the question shows"
+        );
+    })
+    .expect("window is still open");
+    let (fresh, _) = open(1100., cx).await;
+    cx.update_window(fresh, |_, window, cx| window.press("ctrl-w", cx))
+        .expect("window is open");
+    cx.run_until_parked();
+    assert!(
+        cx.update_window(fresh, |_, _, _| ()).is_err(),
+        "an unchanged window closes"
+    );
+    let (other, _) = open(1100., cx).await;
+    cx.update_window(other, |_, window, cx| window.press("ctrl-f4", cx))
+        .expect("window is open");
+    cx.run_until_parked();
+    assert!(
+        cx.update_window(other, |_, _, _| ()).is_err(),
+        "Ctrl+F4 closes it too"
+    );
+}

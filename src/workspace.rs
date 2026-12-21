@@ -5,6 +5,7 @@
 mod agent_dialog;
 mod autosave;
 mod confirm;
+mod context_menu;
 mod export;
 mod find_bar;
 mod font_dialog;
@@ -17,7 +18,7 @@ mod title_bar;
 
 use find_bar::FindBar;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ValueMapping;
+use gpui_kit::base::{TestSupportExt as _, ValueMapping};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
@@ -44,6 +45,8 @@ actions!(
         Replace,
         FindNext,
         FindPrevious,
+        BrowseNext,
+        BrowsePrevious,
         CloseFind,
         EditPageSetup,
         EditParagraph,
@@ -51,7 +54,9 @@ actions!(
         InsertLink,
         InsertPicture,
         ExportPdf,
-        Print
+        Print,
+        CloseDocument,
+        ShowContextMenu
     ]
 );
 
@@ -93,29 +98,40 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-n", "ctrl-n"), NewDocument, Some(CONTEXT)),
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenDocument, Some(CONTEXT)),
         KeyBinding::new(key("cmd-s", "ctrl-s"), SaveDocument, Some(CONTEXT)),
-        KeyBinding::new(
-            key("cmd-shift-s", "ctrl-shift-s"),
-            SaveDocumentAs,
-            Some(CONTEXT),
-        ),
+        // Word's: F12 saves as, Shift+F12 saves. Ctrl+Shift+S is Word's
+        // 应用样式, which Kernova does not have.
+        // On macOS, Cmd+Shift+S is Save As, as every Mac app has it.
+        KeyBinding::new(key("cmd-shift-s", "f12"), SaveDocumentAs, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-s", "shift-f12"), SaveDocument, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-w", "ctrl-w"), CloseDocument, Some(CONTEXT)),
+        KeyBinding::new("ctrl-f4", CloseDocument, Some(CONTEXT)),
+        KeyBinding::new("shift-f10", ShowContextMenu, Some(CONTEXT)),
+        KeyBinding::new("menu", ShowContextMenu, Some(CONTEXT)),
         KeyBinding::new(key("cmd-p", "ctrl-p"), Print, Some(CONTEXT)),
         KeyBinding::new(key("cmd-k", "ctrl-k"), InsertLink, Some(CONTEXT)),
         KeyBinding::new(key("cmd-d", "ctrl-d"), EditFont, Some(CONTEXT)),
         KeyBinding::new(key("cmd-f", "ctrl-f"), Find, Some(CONTEXT)),
         KeyBinding::new(key("cmd-alt-f", "ctrl-h"), Replace, Some(CONTEXT)),
-        // Word's: Ctrl+PageDown and Ctrl+PageUp go to the next and the
-        // previous match, Shift+F4 repeats the search. F3 and Shift+F3 are
+        // Shift+F4 repeats the search, as in Word. F3 and Shift+F3 are
         // Word's AutoText and change of case.
-        KeyBinding::new(key("cmd-g", "ctrl-pagedown"), FindNext, Some(CONTEXT)),
-        KeyBinding::new(
-            key("cmd-shift-g", "ctrl-pageup"),
-            FindPrevious,
-            Some(CONTEXT),
-        ),
         KeyBinding::new("shift-f4", FindNext, Some(CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(find_bar::CONTEXT)),
         KeyBinding::new(key("cmd-f1", "ctrl-f1"), ToggleRibbon, Some(CONTEXT)),
     ]);
+    if cfg!(target_os = "macos") {
+        // Cmd+G and Cmd+Shift+G find, as every Mac app does.
+        cx.bind_keys([
+            KeyBinding::new("cmd-g", FindNext, Some(CONTEXT)),
+            KeyBinding::new("cmd-shift-g", FindPrevious, Some(CONTEXT)),
+        ]);
+    } else {
+        // Word's: the next and the previous match while a search is going,
+        // else the next and the previous page.
+        cx.bind_keys([
+            KeyBinding::new("ctrl-pagedown", BrowseNext, Some(CONTEXT)),
+            KeyBinding::new("ctrl-pageup", BrowsePrevious, Some(CONTEXT)),
+        ]);
+    }
 }
 
 /// The file a document came from or was saved to.
@@ -143,6 +159,8 @@ pub struct Workspace {
     closing: bool,
     busy: bool,
     mcp: McpLink,
+    /// The document's right-click menu, while it is open.
+    context_menu: Option<context_menu::OpenMenu>,
     format: FormatControls,
     ribbon: RibbonState,
     /// The zoom slider in the status bar, its value the zoom in per cent.
@@ -225,6 +243,7 @@ impl Workspace {
             closing: false,
             busy: false,
             mcp: McpLink::new(),
+            context_menu: None,
             format,
             ribbon: RibbonState::new(),
             zoom_slider,
@@ -287,6 +306,13 @@ impl Workspace {
     }
 
     // ----- Closing and unsaved changes -------------------------------------
+
+    /// Ctrl+W: closes the window, asking about unsaved changes first.
+    fn close_document(&mut self, _: &CloseDocument, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            window.remove_window();
+        }
+    }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing || !self.editor.read(cx).is_modified() {
@@ -761,6 +787,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::replace))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::browse_next))
+            .on_action(cx.listener(Self::browse_previous))
             .on_action(cx.listener(Self::close_find))
             .on_action(cx.listener(Self::edit_page_setup))
             .on_action(cx.listener(Self::edit_paragraph))
@@ -770,12 +798,23 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::export_pdf))
             .on_action(cx.listener(Self::print))
             .on_action(cx.listener(Self::toggle_ribbon))
+            .on_action(cx.listener(Self::close_document))
+            .on_action(cx.listener(Self::show_context_menu))
             .on_drop(cx.listener(Self::on_drop))
             .child(title_bar)
             .child(self.ribbon(window, cx))
             .children(self.find_bar(cx))
-            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .child(
+                div()
+                    .id("document-area")
+                    .flex_1()
+                    .min_h_0()
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::document_right_click))
+                    .child(self.editor.clone())
+                    .test_support(),
+            )
             .child(self.status_bar(window, cx))
+            .children(self.context_menu_layer())
     }
 }
 
@@ -812,7 +851,7 @@ impl Workspace {
                     .xsmall()
                     .icon(IconName::Minus)
                     .accessibility_label("缩小")
-                    .tooltip("缩小")
+                    .tooltip("缩小 (Ctrl+-)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editor.update(cx, |editor, cx| {
                             editor.zoom_out(&kernova_editor::actions::ZoomOut, window, cx)
@@ -833,7 +872,7 @@ impl Workspace {
                     .xsmall()
                     .icon(IconName::Plus)
                     .accessibility_label("放大")
-                    .tooltip("放大")
+                    .tooltip("放大 (Ctrl+=)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editor.update(cx, |editor, cx| {
                             editor.zoom_in(&kernova_editor::actions::ZoomIn, window, cx)
@@ -847,7 +886,7 @@ impl Workspace {
                     .xsmall()
                     .label(format!("{}%", (zoom * 100.0).round()))
                     .accessibility_label("缩放级别")
-                    .tooltip("缩放到 100%")
+                    .tooltip("缩放到 100% (Ctrl+0)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editor.update(cx, |editor, cx| {
                             editor.zoom_reset(&kernova_editor::actions::ZoomReset, window, cx)

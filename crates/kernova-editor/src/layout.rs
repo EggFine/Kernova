@@ -361,6 +361,16 @@ impl DocumentLayout {
         start..end
     }
 
+    /// Where the first line on a page starts, if the page has one.
+    pub fn page_start(&self, page: usize) -> Option<Position> {
+        let first = self.lines_on_page(page).next()?;
+        let (placed, line) = self.line(first);
+        Some(Position {
+            block: self.paragraphs[placed.paragraph].0,
+            offset: line.range.start,
+        })
+    }
+
     /// The line holding a position. `upstream` picks the end of a wrapped
     /// line over the start of the next one when both are the same offset.
     pub fn placed_line(&self, pos: Position, upstream: bool) -> Option<usize> {
