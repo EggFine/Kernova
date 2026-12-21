@@ -306,7 +306,7 @@ fn the_format_painter_paints_the_next_selection_once_or_until_escape(cx: &mut Te
     let target = cx.update(|window, _| {
         let width = window.viewport_size().width;
         let page = px(210.0 * 96.0 / 25.4);
-        let left = ((width - page) / 2.).max(px(24.)) + px(89.85 * 96.0 / 72.0);
+        let left = ((width - page) / 2.).max(px(24.)) + px(90.0 * 96.0 / 72.0);
         point(left + px(12.), px(24.) + px(96.) + px(30.))
     });
     cx.simulate_event(gpui_kit::MouseDownEvent {

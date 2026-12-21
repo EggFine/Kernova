@@ -11,7 +11,9 @@ use kernova_document::{Alignment, FieldNames, HeaderFooter, PageSetup, PageText,
 use kernova_editor::Editor;
 use neo_ui::{Button, Checkbox, Input, Segmented, field, fields};
 
-const POINTS_PER_CM: f32 = 72.0 / 2.54;
+/// Word's centimetre: 567 twips, so 28.35 points, which is why Word shows
+/// 90 points (1.25 inches) as 3.17 cm rather than 3.18.
+const POINTS_PER_CM: f64 = 28.35;
 /// The smallest text area the margins may leave, across and down the page.
 const MIN_TEXT_CM: f32 = 2.0;
 /// The value of the paper list's entry for a size that is not standard.
@@ -35,10 +37,16 @@ impl SelectItem for PaperChoice {
     }
 }
 
-/// A length in points as centimetres, without trailing zeros.
-fn cm_text(points: f32) -> String {
-    let text = format!("{:.2}", points / POINTS_PER_CM);
+/// A length in points as Word's page setup shows it in centimetres: to two
+/// places, without trailing zeros, as `2.54`, `3.17`, `1.9` or `21`.
+pub(super) fn cm_text(points: f32) -> String {
+    let text = format!("{:.2}", f64::from(points) / POINTS_PER_CM);
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Centimetres typed, in points, as Word takes them: to the nearest twip.
+pub(super) fn points_from_cm(cm: f32) -> f32 {
+    ((f64::from(cm) * POINTS_PER_CM * 20.0).round() / 20.0) as f32
 }
 
 /// The dialog's state while it is open.
@@ -188,7 +196,7 @@ impl PageSetupForm {
                         NAMES[ix]
                     ))
                 })?;
-            values[ix] = value * POINTS_PER_CM;
+            values[ix] = points_from_cm(value);
         }
         Ok(values)
     }
@@ -276,7 +284,7 @@ impl PageSetupForm {
     fn validated(&mut self, cx: &mut Context<Self>) -> Option<PageSetup> {
         let result = self.typed_margins(cx).and_then(|margins| {
             self.set_margins(margins);
-            let min = MIN_TEXT_CM * POINTS_PER_CM;
+            let min = points_from_cm(MIN_TEXT_CM);
             if self.draft.content_width() < min || self.draft.content_height() < min {
                 Err("页边距太大，页面上留给正文的地方不到 2 厘米。".into())
             } else {

@@ -78,19 +78,21 @@ pub struct PageSetup {
 }
 
 impl PageSetup {
-    /// A4 portrait with Word's default margins for Chinese documents:
-    /// 2.54 cm top and bottom, 3.17 cm left and right.
+    /// A4 portrait as the local Chinese Word starts a blank document (read
+    /// over COM): 1 inch top and bottom, 1.25 inches left and right, which
+    /// Word's page setup shows as 2.54 and 3.17 cm, and the header and
+    /// footer 1.5 and 1.75 cm from the edge, to the twip Word keeps.
     pub fn a4() -> Self {
         PageSetup {
             width: mm(210.0),
             height: mm(297.0),
             margins: Margins {
                 top: 72.0,
-                right: 89.85,
+                right: 90.0,
                 bottom: 72.0,
-                left: 89.85,
-                header: mm(15.0),
-                footer: mm(17.5),
+                left: 90.0,
+                header: 42.55,
+                footer: 49.6,
             },
         }
     }
@@ -200,6 +202,13 @@ mod tests {
         let page = PageSetup::a4();
         assert_eq!((page.width * 20.0).round(), 11906.0);
         assert_eq!((page.height * 20.0).round(), 16838.0);
+        // The twips the local Word writes for a new blank document.
+        let twips = |points: f32| (points * 20.0).round();
+        let m = page.margins;
+        assert_eq!(
+            [m.top, m.bottom, m.left, m.right, m.header, m.footer].map(twips),
+            [1440.0, 1440.0, 1800.0, 1800.0, 851.0, 992.0]
+        );
         assert!(!page.is_landscape());
         assert!(page.rotated().is_landscape());
     }
