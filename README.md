@@ -4,7 +4,7 @@ Kernova 是一个使用 [GPUI Kit](https://gpui-kit.com) 和 [neo-ui](https://gi
 
 ## 技术栈
 
-- [GPUI Kit](https://gpui-kit.com) 1.0.0，用 GPUI Fast 引擎
+- [GPUI Kit](https://gpui-kit.com) 1.1.0，用 GPUI Fast 引擎
 - [neo-ui](https://github.com/EggFine/neo-ui)：界面控件（neo-ui）、外观（neo-look，跟随系统的浅色和深色）和界面语言（neo-i18n）
 - Rust 1.100（由 `rust-toolchain.toml` 固定）
 
