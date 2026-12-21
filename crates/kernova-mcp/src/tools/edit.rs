@@ -11,7 +11,7 @@ use kernova_document::find_in_text;
 use kernova_document::{
     Alignment, BlockId, CellRef, Color, Document, IMAGE_CHAR, ImageData, ImageId, InlineImage,
     LineSpacing, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, MAX_TABLE_SIZE, PageText, PaperSize,
-    Paragraph, Position, Range, Run, RunProps, StyleId, StyleKind, Styles, TableId,
+    Paragraph, Position, Range, Run, RunProps, StyleId, StyleKind, Styles, TableId, VerticalAlign,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -524,6 +524,7 @@ pub(crate) fn format_text(
         "italic",
         "underline",
         "strikethrough",
+        "vertical_align",
         "color",
         "font_size",
         "link",
@@ -547,6 +548,17 @@ pub(crate) fn format_text(
     let italic = args.bool("italic")?;
     let underline = args.bool("underline")?;
     let strikethrough = args.bool("strikethrough")?;
+    let vertical_align = match args.str("vertical_align")? {
+        None => None,
+        Some("superscript") => Some(Some(VerticalAlign::Superscript)),
+        Some("subscript") => Some(Some(VerticalAlign::Subscript)),
+        Some("baseline") => Some(None),
+        Some(other) => {
+            return Err(ToolError::new(format!(
+                "`vertical_align` is \"superscript\", \"subscript\" or \"baseline\", not `{other}`."
+            )));
+        }
+    };
     let color = match args.str("color")? {
         None => None,
         Some("") => Some(None),
@@ -577,12 +589,13 @@ pub(crate) fn format_text(
     if [bold, italic, underline, strikethrough]
         .iter()
         .all(Option::is_none)
+        && vertical_align.is_none()
         && color.is_none()
         && font_size.is_none()
         && link.is_none()
     {
         return Err(ToolError::new(
-            "Nothing to change: give bold, italic, underline, strikethrough, color, font_size or link.",
+            "Nothing to change: give bold, italic, underline, strikethrough, vertical_align, color, font_size or link.",
         ));
     }
     let count = ranges.len();
@@ -601,6 +614,9 @@ pub(crate) fn format_text(
                 }
                 if let Some(strikethrough) = strikethrough {
                     props.strikethrough = Some(strikethrough);
+                }
+                if let Some(vertical_align) = vertical_align {
+                    props.vertical_align = vertical_align;
                 }
                 if let Some(color) = color {
                     props.color = color;

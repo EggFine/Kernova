@@ -1,6 +1,6 @@
 use super::*;
 use kernova_document::{
-    Alignment, History, ImageId, LineSpacing, ListKind, Origin, Position, StyleId,
+    Alignment, History, ImageId, LineSpacing, ListKind, Origin, Position, StyleId, VerticalAlign,
 };
 
 fn doc(markdown: &str) -> Document {
@@ -410,6 +410,48 @@ fn format_text_formats_a_match_or_the_paragraph() {
     );
     assert!(refusal(&doc, "format_text", json!({ "id": id, "color": "red" })).contains("#RRGGBB"));
     assert!(refusal(&doc, "format_text", json!({ "id": id })).contains("Nothing to change"));
+}
+
+#[test]
+fn format_text_sets_superscript_and_subscript() {
+    let mut doc = doc("H2O 和 x2\n");
+    let id = doc.blocks()[0].id.to_string();
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "text": "2O", "vertical_align": "subscript" }),
+    );
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "text": "x2", "vertical_align": "superscript" }),
+    );
+    let aligned = |doc: &Document, align: VerticalAlign| -> Vec<String> {
+        doc.blocks()[0]
+            .as_paragraph()
+            .unwrap()
+            .runs
+            .iter()
+            .filter(|run| run.props.vertical_align == Some(align))
+            .map(|run| run.text.clone())
+            .collect()
+    };
+    assert_eq!(aligned(&doc, VerticalAlign::Subscript), ["2O"]);
+    assert_eq!(aligned(&doc, VerticalAlign::Superscript), ["x2"]);
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "text": "x2", "vertical_align": "baseline" }),
+    );
+    assert!(aligned(&doc, VerticalAlign::Superscript).is_empty());
+    assert!(
+        refusal(
+            &doc,
+            "format_text",
+            json!({ "id": id, "vertical_align": "up" })
+        )
+        .contains("superscript")
+    );
 }
 
 #[test]

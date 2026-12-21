@@ -8,22 +8,23 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{
     Alignment, Color, Document, LineSpacing, ListKind, RunProps, Style, StyleId, StyleKind,
 };
-use kernova_editor::Formatting;
 use kernova_editor::actions as editor_actions;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_editor::layout::to_hsla;
-use neo_look::CONTROL_XS;
+use kernova_editor::{CaseChange, Formatting};
 use neo_ui::Button;
 use neo_ui::ribbon::{
-    RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup, ribbon_row, ribbon_rows,
+    RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup, RibbonSplitButton, ribbon_row,
+    ribbon_rows,
 };
 
 /// Chinese font sizes, as Chinese Word lists them first, in points.
-const NAMED_SIZES: &[(&str, f32)] = &[
+pub(in crate::workspace) const NAMED_SIZES: &[(&str, f32)] = &[
     ("初号", 42.0),
     ("小初", 36.0),
     ("一号", 26.0),
@@ -41,14 +42,14 @@ const NAMED_SIZES: &[(&str, f32)] = &[
     ("七号", 5.5),
     ("八号", 5.0),
 ];
-const POINT_SIZES: &[f32] = &[
+pub(in crate::workspace) const POINT_SIZES: &[f32] = &[
     5.0, 5.5, 6.5, 7.5, 8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0,
     28.0, 36.0, 48.0, 72.0,
 ];
 
 /// Word's standard text colors. They are document colors, not interface
 /// colors, so they stay the same in every theme.
-const TEXT_COLORS: &[(&str, Color)] = &[
+pub(in crate::workspace) const TEXT_COLORS: &[(&str, Color)] = &[
     ("深红", Color::rgb(0xC0, 0x00, 0x00)),
     ("红色", Color::rgb(0xFF, 0x00, 0x00)),
     ("橙色", Color::rgb(0xFF, 0xC0, 0x00)),
@@ -100,12 +101,40 @@ const STYLE_ORDER: &[&str] = &[
 ];
 
 /// How many styles the gallery's row shows; the rest are under 其他.
-const STYLES_SHOWN: usize = 4;
+const STYLES_SHOWN: usize = 3;
 
 #[derive(Clone)]
 pub(in crate::workspace) struct FontChoice {
     title: SharedString,
     family: SharedString,
+}
+
+/// The fonts the font lists offer: all of them, or only the Chinese ones.
+pub(in crate::workspace) fn font_choices(fonts: &FontBook, chinese: bool) -> Vec<FontChoice> {
+    fonts
+        .families()
+        .into_iter()
+        .filter(|family| !chinese || fonts::is_chinese_family(family))
+        .map(|family| FontChoice {
+            title: fonts::display_name(&family).to_owned().into(),
+            family,
+        })
+        .collect()
+}
+
+/// The sizes the size lists offer: Chinese Word's named ones, then points.
+pub(in crate::workspace) fn size_choices() -> Vec<SizeChoice> {
+    NAMED_SIZES
+        .iter()
+        .map(|(name, points)| SizeChoice {
+            title: (*name).into(),
+            points: *points,
+        })
+        .chain(POINT_SIZES.iter().map(|points| SizeChoice {
+            title: size_label(*points).into(),
+            points: *points,
+        }))
+        .collect()
 }
 
 impl SelectItem for FontChoice {
@@ -155,8 +184,12 @@ pub(in crate::workspace) enum Palette {
 pub(in crate::workspace) struct FormatControls {
     font: Entity<SelectState<SearchableVec<FontChoice>>>,
     size: Entity<SelectState<Vec<SizeChoice>>>,
-    fonts: FontBook,
+    pub(in crate::workspace) fonts: FontBook,
     open_palette: Option<Palette>,
+    /// The colours the highlight's and the font colour's buttons apply:
+    /// those used last, Word's yellow and red to begin with.
+    last_highlight: Option<Color>,
+    last_text_color: Option<Color>,
     /// Whether the insert-table grid is open, and the rows and columns of
     /// the table it would insert.
     pub(super) table_picker_open: bool,
@@ -170,25 +203,8 @@ pub(in crate::workspace) struct FormatControls {
 impl FormatControls {
     pub(in crate::workspace) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let fonts = FontBook::new(window.text_system().all_font_names());
-        let font_choices: Vec<FontChoice> = fonts
-            .families()
-            .into_iter()
-            .map(|family| FontChoice {
-                title: fonts::display_name(&family).to_owned().into(),
-                family,
-            })
-            .collect();
-        let size_choices: Vec<SizeChoice> = NAMED_SIZES
-            .iter()
-            .map(|(name, points)| SizeChoice {
-                title: (*name).into(),
-                points: *points,
-            })
-            .chain(POINT_SIZES.iter().map(|points| SizeChoice {
-                title: size_label(*points).into(),
-                points: *points,
-            }))
-            .collect();
+        let font_choices = font_choices(&fonts, false);
+        let size_choices = size_choices();
         let font = cx.new(|cx| {
             SelectState::new(SearchableVec::new(font_choices), None, window, cx).searchable(true)
         });
@@ -202,6 +218,8 @@ impl FormatControls {
             size,
             fonts,
             open_palette: None,
+            last_highlight: Some(Color::rgb(0xFF, 0xFF, 0x00)),
+            last_text_color: Some(Color::rgb(0xFF, 0x00, 0x00)),
             table_picker_open: false,
             table_size: (0, 0),
             family_shown: SharedString::default(),
@@ -249,7 +267,7 @@ fn style_title(style: &Style) -> SharedString {
     }
 }
 
-fn size_label(points: f32) -> String {
+pub(in crate::workspace) fn size_label(points: f32) -> String {
     if points.fract() == 0.0 {
         format!("{points:.0}")
     } else {
@@ -345,6 +363,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.format.open_palette = None;
+        // The button's body applies the colour used last, as in Word.
+        match palette {
+            Palette::TextColor => self.format.last_text_color = color,
+            Palette::Highlight => self.format.last_highlight = color,
+        }
         self.format_text(window, cx, move |props| match palette {
             Palette::TextColor => props.color = color,
             Palette::Highlight => props.highlight = color,
@@ -370,45 +393,76 @@ impl Workspace {
     }
 
     fn clipboard_group(&self, cx: &mut Context<Self>) -> RibbonGroup {
-        let paste: EditorCommand = |e, w, cx| e.paste_action(w, cx);
         let cut: EditorCommand = |e, w, cx| e.cut_action(w, cx);
         let copy: EditorCommand = |e, w, cx| e.copy_action(w, cx);
+        let editor = self.editor.clone();
+        let painting = self.editor.read(cx).format_painter().is_some();
+        let paste = RibbonSplitButton::new("paste", IconName::ClipboardPaste, "粘贴")
+            .large()
+            .tooltip("粘贴 (Ctrl+V)")
+            .arrow_label("粘贴选项")
+            .on_click(self.editor_listener(|e, w, cx| e.paste_action(w, cx), cx))
+            .menu(move |menu, _, _| {
+                let item = |label: &'static str, command: EditorCommand| {
+                    let editor = editor.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            command(editor, window, cx);
+                            window.focus(&editor.focus_handle(cx), cx);
+                        })
+                    })
+                };
+                menu.item(item("保留源格式 (Ctrl+V)", |e, w, cx| {
+                    e.paste_action(w, cx)
+                }))
+                .item(item("只保留文本 (Ctrl+Shift+V)", |e, w, cx| {
+                    e.paste_text_only(&editor_actions::PasteTextOnly, w, cx)
+                }))
+            });
+        let painter = Button::new("format-painter")
+            .ghost()
+            .compact()
+            .icon(IconName::Paintbrush)
+            .label("格式刷")
+            .tooltip("格式刷：单击用一次，双击一直用到按 Esc")
+            .selected(painting)
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                let sticky = event.click_count() >= 2;
+                this.editor.update(cx, |editor, cx| {
+                    if !sticky && editor.format_painter().is_some() {
+                        editor.stop_format_painter(cx);
+                    } else {
+                        editor.start_format_painter(sticky, cx);
+                    }
+                });
+                this.focus_editor(window, cx);
+            }));
         group("clipboard", "剪贴板", IconName::Clipboard)
             .fold_order(4)
-            .child(self.large_button(
-                Small {
-                    id: "paste",
-                    icon: IconName::ClipboardPaste,
-                    label: "粘贴",
-                    tooltip: "粘贴 (Ctrl+V)",
-                },
-                paste,
-                cx,
-            ))
+            .child(paste)
             .child(
                 ribbon_rows()
-                    .child(ribbon_row().child(self.small_button(
+                    .child(ribbon_row().child(self.labelled_editor_button(
                         Small {
                             id: "cut",
                             icon: IconName::Scissors,
                             label: "剪切",
                             tooltip: "剪切 (Ctrl+X)",
                         },
-                        false,
                         cut,
                         cx,
                     )))
-                    .child(ribbon_row().child(self.small_button(
+                    .child(ribbon_row().child(self.labelled_editor_button(
                         Small {
                             id: "copy",
                             icon: IconName::Copy,
                             label: "复制",
                             tooltip: "复制 (Ctrl+C)",
                         },
-                        false,
                         copy,
                         cx,
-                    ))),
+                    )))
+                    .child(ribbon_row().child(painter)),
             )
     }
 
@@ -420,84 +474,170 @@ impl Workspace {
             |e, w, cx| e.toggle_underline(&editor_actions::ToggleUnderline, w, cx);
         let strike: EditorCommand =
             |e, w, cx| e.toggle_strikethrough(&editor_actions::ToggleStrikethrough, w, cx);
-        group("font", "字体", IconName::Type).fold_order(2).child(
-            ribbon_rows()
-                .child(
-                    ribbon_row()
-                        // A select fills its parent, so each sits in a box of its width.
-                        .child(
-                            div().flex_none().w(rems(8.)).child(
-                                neo_ui::select_small(&self.format.font, cx)
-                                    .id("font-family")
-                                    .h(CONTROL_XS)
-                                    .menu_width(rems(15.))
-                                    .placeholder(
-                                        fonts::display_name(&self.format.family_shown).to_owned(),
-                                    )
-                                    .search_placeholder("搜索字体")
-                                    .accessibility_label("字体"),
-                            ),
-                        )
-                        .child(
-                            div().flex_none().w(rems(4.75)).child(
-                                neo_ui::select_small(&self.format.size, cx)
-                                    .id("font-size")
-                                    .h(CONTROL_XS)
-                                    .placeholder(size_label(self.format.size_shown))
-                                    .accessibility_label("字号"),
-                            ),
-                        ),
-                )
-                .child(
-                    ribbon_row()
-                        .child(self.small_button(
-                            Small {
-                                id: "bold",
-                                icon: IconName::Bold,
-                                label: "加粗",
-                                tooltip: "加粗 (Ctrl+B)",
-                            },
-                            formatting.bold,
-                            bold,
-                            cx,
-                        ))
-                        .child(self.small_button(
-                            Small {
-                                id: "italic",
-                                icon: IconName::Italic,
-                                label: "倾斜",
-                                tooltip: "倾斜 (Ctrl+I)",
-                            },
-                            formatting.italic,
-                            italic,
-                            cx,
-                        ))
-                        .child(self.small_button(
-                            Small {
-                                id: "underline",
-                                icon: IconName::Underline,
-                                label: "下划线",
-                                tooltip: "下划线 (Ctrl+U)",
-                            },
-                            formatting.underline,
-                            underline,
-                            cx,
-                        ))
-                        .child(self.small_button(
-                            Small {
-                                id: "strike",
-                                icon: IconName::Strikethrough,
-                                label: "删除线",
-                                tooltip: "删除线 (Ctrl+Shift+X)",
-                            },
-                            formatting.strikethrough,
-                            strike,
-                            cx,
-                        ))
-                        .child(self.palette(Palette::Highlight, cx))
-                        .child(self.palette(Palette::TextColor, cx)),
+        let subscript: EditorCommand =
+            |e, w, cx| e.toggle_subscript(&editor_actions::ToggleSubscript, w, cx);
+        let superscript: EditorCommand =
+            |e, w, cx| e.toggle_superscript(&editor_actions::ToggleSuperscript, w, cx);
+        let grow: EditorCommand = |e, w, cx| e.grow_font(&editor_actions::GrowFont, w, cx);
+        let shrink: EditorCommand = |e, w, cx| e.shrink_font(&editor_actions::ShrinkFont, w, cx);
+        let clear: EditorCommand = |e, w, cx| e.clear_all_formatting(w, cx);
+        let first_row = ribbon_row()
+            // A select fills its parent, so each sits in a box of its width.
+            .child(
+                div().flex_none().w(rems(7.5)).child(
+                    neo_ui::select_compact(&self.format.font, cx)
+                        .id("font-family")
+                        .menu_width(rems(15.))
+                        .placeholder(fonts::display_name(&self.format.family_shown).to_owned())
+                        .search_placeholder("搜索字体")
+                        .accessibility_label("字体"),
                 ),
-        )
+            )
+            .child(
+                div().flex_none().w(rems(4.5)).child(
+                    neo_ui::select_compact(&self.format.size, cx)
+                        .id("font-size")
+                        .placeholder(size_label(self.format.size_shown))
+                        .accessibility_label("字号"),
+                ),
+            )
+            .child(self.small_button(
+                Small {
+                    id: "grow-font",
+                    icon: IconName::AArrowUp,
+                    label: "增大字号",
+                    tooltip: "增大字号 (Ctrl+Shift+>)",
+                },
+                false,
+                grow,
+                cx,
+            ))
+            .child(self.small_button(
+                Small {
+                    id: "shrink-font",
+                    icon: IconName::AArrowDown,
+                    label: "减小字号",
+                    tooltip: "减小字号 (Ctrl+Shift+<)",
+                },
+                false,
+                shrink,
+                cx,
+            ))
+            .child(self.change_case_menu())
+            .child(self.small_button(
+                Small {
+                    id: "clear-formatting",
+                    icon: IconName::RemoveFormatting,
+                    label: "清除所有格式",
+                    tooltip: "清除所有格式：只留下文字，突出显示和链接保留",
+                },
+                false,
+                clear,
+                cx,
+            ));
+        let toggles: [(Small, bool, EditorCommand); 6] = [
+            (
+                Small {
+                    id: "bold",
+                    icon: IconName::Bold,
+                    label: "加粗",
+                    tooltip: "加粗 (Ctrl+B)",
+                },
+                formatting.bold,
+                bold,
+            ),
+            (
+                Small {
+                    id: "italic",
+                    icon: IconName::Italic,
+                    label: "倾斜",
+                    tooltip: "倾斜 (Ctrl+I)",
+                },
+                formatting.italic,
+                italic,
+            ),
+            (
+                Small {
+                    id: "underline",
+                    icon: IconName::Underline,
+                    label: "下划线",
+                    tooltip: "下划线 (Ctrl+U)",
+                },
+                formatting.underline,
+                underline,
+            ),
+            (
+                Small {
+                    id: "strike",
+                    icon: IconName::Strikethrough,
+                    label: "删除线",
+                    tooltip: "删除线 (Ctrl+Shift+X)",
+                },
+                formatting.strikethrough,
+                strike,
+            ),
+            (
+                Small {
+                    id: "subscript",
+                    icon: IconName::Subscript,
+                    label: "下标",
+                    tooltip: "下标 (Ctrl+Shift+-)",
+                },
+                formatting.subscript,
+                subscript,
+            ),
+            (
+                Small {
+                    id: "superscript",
+                    icon: IconName::Superscript,
+                    label: "上标",
+                    tooltip: "上标 (Ctrl+Shift+=)",
+                },
+                formatting.superscript,
+                superscript,
+            ),
+        ];
+        let mut second_row = ribbon_row();
+        for (small, on, command) in toggles {
+            second_row = second_row.child(self.small_button(small, on, command, cx));
+        }
+        let second_row = second_row
+            .child(self.palette(Palette::Highlight, cx))
+            .child(self.palette(Palette::TextColor, cx));
+        group("font", "字体", IconName::Type)
+            .fold_order(2)
+            .launcher(
+                "字体 (Ctrl+D)",
+                cx.listener(|this, _, window, cx| {
+                    this.edit_font(&super::super::EditFont, window, cx)
+                }),
+            )
+            .child(ribbon_rows().child(first_row).child(second_row))
+    }
+
+    /// 更改大小写, with Word's choices.
+    fn change_case_menu(&self) -> impl IntoElement {
+        let editor = self.editor.clone();
+        Button::new("change-case")
+            .ghost()
+            .compact()
+            .icon(IconName::CaseSensitive)
+            .accessibility_label("更改大小写")
+            .tooltip("更改大小写 (Shift+F3)")
+            .dropdown_menu(move |menu, _, _| {
+                CaseChange::ALL.iter().fold(menu, |menu, change| {
+                    let editor = editor.clone();
+                    let change = *change;
+                    menu.item(
+                        PopupMenuItem::new(change.label()).on_click(move |_, window, cx| {
+                            editor.update(cx, |editor, cx| {
+                                editor.change_case(change, window, cx);
+                                window.focus(&editor.focus_handle(cx), cx);
+                            })
+                        }),
+                    )
+                })
+            })
     }
 
     fn paragraph_group(&self, formatting: &Formatting, cx: &mut Context<Self>) -> RibbonGroup {
@@ -509,12 +649,118 @@ impl Workspace {
             |e, w, cx| e.decrease_indent(&editor_actions::DecreaseIndent, w, cx);
         let increase: EditorCommand =
             |e, w, cx| e.increase_indent(&editor_actions::IncreaseIndent, w, cx);
+        let marks: EditorCommand =
+            |e, w, cx| e.toggle_formatting_marks(&editor_actions::ToggleFormattingMarks, w, cx);
         let left: EditorCommand = |e, w, cx| e.align_left(&editor_actions::AlignLeft, w, cx);
         let center: EditorCommand = |e, w, cx| e.align_center(&editor_actions::AlignCenter, w, cx);
         let right: EditorCommand = |e, w, cx| e.align_right(&editor_actions::AlignRight, w, cx);
         let justify: EditorCommand =
             |e, w, cx| e.align_justify(&editor_actions::AlignJustify, w, cx);
         let aligned = |alignment: Alignment| formatting.alignment == alignment;
+        let showing_marks = self.editor.read(cx).shows_formatting_marks();
+        let first: [(Small, bool, EditorCommand); 5] = [
+            (
+                Small {
+                    id: "bullets",
+                    icon: IconName::List,
+                    label: "项目符号",
+                    tooltip: "项目符号 (Ctrl+Shift+L)",
+                },
+                formatting.list == Some(ListKind::Bullet),
+                bullets,
+            ),
+            (
+                Small {
+                    id: "numbers",
+                    icon: IconName::ListOrdered,
+                    label: "编号",
+                    tooltip: "编号",
+                },
+                formatting.list == Some(ListKind::Ordered),
+                numbers,
+            ),
+            (
+                Small {
+                    id: "decrease-indent",
+                    icon: IconName::ListIndentDecrease,
+                    label: "减少缩进量",
+                    tooltip: "减少缩进量 (Ctrl+Shift+M)",
+                },
+                false,
+                decrease,
+            ),
+            (
+                Small {
+                    id: "increase-indent",
+                    icon: IconName::ListIndentIncrease,
+                    label: "增加缩进量",
+                    tooltip: "增加缩进量 (Ctrl+M)",
+                },
+                false,
+                increase,
+            ),
+            (
+                Small {
+                    id: "formatting-marks",
+                    icon: IconName::Pilcrow,
+                    label: "全部显示",
+                    tooltip: "全部显示 (Ctrl+*)：显示段落标记和其他编辑标记",
+                },
+                showing_marks,
+                marks,
+            ),
+        ];
+        let second: [(Small, bool, EditorCommand); 4] = [
+            (
+                Small {
+                    id: "align-left",
+                    icon: IconName::TextAlignStart,
+                    label: "左对齐",
+                    tooltip: "左对齐 (Ctrl+L)",
+                },
+                aligned(Alignment::Left),
+                left,
+            ),
+            (
+                Small {
+                    id: "align-center",
+                    icon: IconName::TextAlignCenter,
+                    label: "居中",
+                    tooltip: "居中 (Ctrl+E)",
+                },
+                aligned(Alignment::Center),
+                center,
+            ),
+            (
+                Small {
+                    id: "align-right",
+                    icon: IconName::TextAlignEnd,
+                    label: "右对齐",
+                    tooltip: "右对齐 (Ctrl+R)",
+                },
+                aligned(Alignment::Right),
+                right,
+            ),
+            (
+                Small {
+                    id: "align-justify",
+                    icon: IconName::TextAlignJustify,
+                    label: "两端对齐",
+                    tooltip: "两端对齐 (Ctrl+J)",
+                },
+                aligned(Alignment::Justify),
+                justify,
+            ),
+        ];
+        let mut first_row = ribbon_row();
+        for (small, on, command) in first {
+            first_row = first_row.child(self.small_button(small, on, command, cx));
+        }
+        let mut second_row = ribbon_row();
+        for (small, on, command) in second {
+            second_row = second_row.child(self.small_button(small, on, command, cx));
+        }
+        let second_row = second_row.child(self.line_spacing_menu(formatting, cx));
         group("paragraph", "段落", IconName::Pilcrow)
             .fold_order(3)
             .launcher(
@@ -523,104 +769,7 @@ impl Workspace {
                     this.edit_paragraph(&super::super::EditParagraph, window, cx)
                 }),
             )
-            .child(
-                ribbon_rows()
-                    .child(
-                        ribbon_row()
-                            .child(self.small_button(
-                                Small {
-                                    id: "bullets",
-                                    icon: IconName::List,
-                                    label: "项目符号",
-                                    tooltip: "项目符号 (Ctrl+Shift+L)",
-                                },
-                                formatting.list == Some(ListKind::Bullet),
-                                bullets,
-                                cx,
-                            ))
-                            .child(self.small_button(
-                                Small {
-                                    id: "numbers",
-                                    icon: IconName::ListOrdered,
-                                    label: "编号",
-                                    tooltip: "编号",
-                                },
-                                formatting.list == Some(ListKind::Ordered),
-                                numbers,
-                                cx,
-                            ))
-                            .child(self.small_button(
-                                Small {
-                                    id: "decrease-indent",
-                                    icon: IconName::ListIndentDecrease,
-                                    label: "减少缩进量",
-                                    tooltip: "减少缩进量 (Ctrl+Shift+M)",
-                                },
-                                false,
-                                decrease,
-                                cx,
-                            ))
-                            .child(self.small_button(
-                                Small {
-                                    id: "increase-indent",
-                                    icon: IconName::ListIndentIncrease,
-                                    label: "增加缩进量",
-                                    tooltip: "增加缩进量 (Ctrl+M)",
-                                },
-                                false,
-                                increase,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        ribbon_row()
-                            .child(self.small_button(
-                                Small {
-                                    id: "align-left",
-                                    icon: IconName::TextAlignStart,
-                                    label: "左对齐",
-                                    tooltip: "左对齐 (Ctrl+L)",
-                                },
-                                aligned(Alignment::Left),
-                                left,
-                                cx,
-                            ))
-                            .child(self.small_button(
-                                Small {
-                                    id: "align-center",
-                                    icon: IconName::TextAlignCenter,
-                                    label: "居中",
-                                    tooltip: "居中 (Ctrl+E)",
-                                },
-                                aligned(Alignment::Center),
-                                center,
-                                cx,
-                            ))
-                            .child(self.small_button(
-                                Small {
-                                    id: "align-right",
-                                    icon: IconName::TextAlignEnd,
-                                    label: "右对齐",
-                                    tooltip: "右对齐 (Ctrl+R)",
-                                },
-                                aligned(Alignment::Right),
-                                right,
-                                cx,
-                            ))
-                            .child(self.small_button(
-                                Small {
-                                    id: "align-justify",
-                                    icon: IconName::TextAlignJustify,
-                                    label: "两端对齐",
-                                    tooltip: "两端对齐 (Ctrl+J)",
-                                },
-                                aligned(Alignment::Justify),
-                                justify,
-                                cx,
-                            ))
-                            .child(self.line_spacing_menu(formatting, cx)),
-                    ),
-            )
+            .child(ribbon_rows().child(first_row).child(second_row))
     }
 
     fn styles_group(
@@ -630,19 +779,48 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> RibbonGroup {
         let editor = self.editor.read(cx);
-        let choices = style_choices(editor.document());
+        let doc = editor.document();
+        let foreground = cx.theme().foreground;
+        let items: Vec<RibbonGalleryItem> = style_choices(doc)
+            .into_iter()
+            .map(|(id, title)| {
+                // Each style shows in its own font, size and colour, as
+                // Word's gallery shows them. Black shows in the theme's text
+                // colour, so that it reads on a dark ribbon too.
+                let run = doc.styles().resolve_paragraph(&id).run;
+                let family = self.format.fonts.latin(run.font_family.as_deref());
+                let size = run
+                    .font_size
+                    .unwrap_or(kernova_editor::layout::DEFAULT_FONT_SIZE_PT);
+                let pixels = (size * 96.0 / 72.0).min(20.0);
+                let color = run
+                    .color
+                    .filter(|color| *color != Color::BLACK)
+                    .map_or(foreground, to_hsla);
+                let (bold, italic) = (run.bold == Some(true), run.italic == Some(true));
+                RibbonGalleryItem::new(SharedString::from(id.as_str().to_owned()), title).preview(
+                    move |_, _| {
+                        div()
+                            .font_family(family.clone())
+                            .text_size(px(pixels))
+                            .line_height(relative(1.2))
+                            .text_color(color)
+                            .when(bold, |text| text.font_weight(FontWeight::BOLD))
+                            .when(italic, |text| text.italic())
+                            .whitespace_nowrap()
+                            .child("AaBbCcDd")
+                            .into_any_element()
+                    },
+                )
+            })
+            .collect();
         let current = formatting.style.clone();
         group("styles", "样式", IconName::Palette)
             .fold_order(1)
             .child(
                 RibbonGallery::new("styles", "样式")
                     .visible(STYLES_SHOWN)
-                    .items(choices.iter().map(|(id, title)| {
-                        RibbonGalleryItem::new(
-                            SharedString::from(id.as_str().to_owned()),
-                            title.clone(),
-                        )
-                    }))
+                    .items(items)
                     .selected(Some(SharedString::from(current.as_str().to_owned())))
                     .on_select(cx.listener(|this, id: &SharedString, window, cx| {
                         let style = StyleId::new(id.as_ref());
@@ -655,57 +833,48 @@ impl Workspace {
 
     fn editing_group(&self, cx: &mut Context<Self>) -> RibbonGroup {
         let editor = self.editor.clone();
+        let select = Button::new("select-menu")
+            .ghost()
+            .compact()
+            .icon(IconName::SquareDashedMousePointer)
+            .label("选择")
+            .child(gpui_kit::component::Icon::new(IconName::ChevronDown).size(rems(0.75)))
+            .dropdown_menu(move |menu, _, _| {
+                let editor = editor.clone();
+                menu.item(
+                    PopupMenuItem::new("全选 (Ctrl+A)").on_click(move |_, window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            editor.select_all_action(window, cx);
+                            window.focus(&editor.focus_handle(cx), cx);
+                        });
+                    }),
+                )
+            });
         group("editing", "编辑", IconName::Search)
             .fold_order(0)
             .child(
                 ribbon_rows()
-                    .child(
-                        ribbon_row()
-                            .child(self.labelled_button(
-                                Small {
-                                    id: "find-command",
-                                    icon: IconName::Search,
-                                    label: "查找",
-                                    tooltip: "查找 (Ctrl+F)",
-                                },
-                                cx,
-                                |this, window, cx| this.find(&Find, window, cx),
-                            ))
-                            .child(self.labelled_button(
-                                Small {
-                                    id: "replace-command",
-                                    icon: IconName::Replace,
-                                    label: "替换",
-                                    tooltip: "替换 (Ctrl+H)",
-                                },
-                                cx,
-                                |this, window, cx| this.replace(&Replace, window, cx),
-                            )),
-                    )
-                    .child(
-                        ribbon_row().child(
-                            Button::new("select-menu")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::SquareDashedMousePointer)
-                                .label("选择")
-                                .child(
-                                    gpui_kit::component::Icon::new(IconName::ChevronDown)
-                                        .size(rems(0.75)),
-                                )
-                                .dropdown_menu(move |menu, _, _| {
-                                    let editor = editor.clone();
-                                    menu.item(PopupMenuItem::new("全选 (Ctrl+A)").on_click(
-                                        move |_, window, cx| {
-                                            editor.update(cx, |editor, cx| {
-                                                editor.select_all_action(window, cx);
-                                                window.focus(&editor.focus_handle(cx), cx);
-                                            });
-                                        },
-                                    ))
-                                }),
-                        ),
-                    ),
+                    .child(ribbon_row().child(self.labelled_button(
+                        Small {
+                            id: "find-command",
+                            icon: IconName::Search,
+                            label: "查找",
+                            tooltip: "查找 (Ctrl+F)",
+                        },
+                        cx,
+                        |this, window, cx| this.find(&Find, window, cx),
+                    )))
+                    .child(ribbon_row().child(self.labelled_button(
+                        Small {
+                            id: "replace-command",
+                            icon: IconName::Replace,
+                            label: "替换",
+                            tooltip: "替换 (Ctrl+H)",
+                        },
+                        cx,
+                        |this, window, cx| this.replace(&Replace, window, cx),
+                    )))
+                    .child(ribbon_row().child(select)),
             )
     }
 
@@ -728,7 +897,7 @@ impl Workspace {
         let current = formatting.line_spacing;
         Button::new("line-spacing")
             .ghost()
-            .xsmall()
+            .compact()
             .icon(IconName::ListChevronsUpDown)
             .accessibility_label("行距")
             .tooltip("行距")
@@ -759,15 +928,17 @@ impl Workspace {
             })
     }
 
-    /// The text color or highlight button and its palette.
+    /// The highlight or font colour split button: its body applies the
+    /// colour used last, its arrow opens the palette.
     fn palette(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (id, icon, label, clear, colors) = match palette {
+        let (id, icon, label, clear, colors, last) = match palette {
             Palette::TextColor => (
                 "text-color",
                 IconName::Baseline,
                 "字体颜色",
                 "自动",
                 TEXT_COLORS,
+                self.format.last_text_color,
             ),
             Palette::Highlight => (
                 "highlight",
@@ -775,59 +946,70 @@ impl Workspace {
                 "文本突出显示颜色",
                 "无颜色",
                 HIGHLIGHT_COLORS,
+                self.format.last_highlight,
             ),
         };
         let open = self.format.open_palette == Some(palette);
         let theme = cx.theme();
-        let swatches = colors.iter().enumerate().map(|(ix, (name, color))| {
-            let color = *color;
-            Button::new(ElementId::NamedInteger(id.into(), ix as u64))
-                .ghost()
-                .xsmall()
-                .tooltip(*name)
-                .accessibility_label(*name)
-                .child(
-                    div()
-                        .size_4()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(to_hsla(color)),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.apply_color(palette, Some(color), window, cx)
-                }))
-        });
-        Popover::new(id)
-            .open(open)
-            .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
-                this.format.open_palette = open.then_some(palette);
-                cx.notify();
-            }))
-            .trigger(
-                Button::new(SharedString::from(format!("{id}-button")))
+        let swatches: Vec<Button> = colors
+            .iter()
+            .enumerate()
+            .map(|(ix, (name, color))| {
+                let color = *color;
+                Button::new(ElementId::NamedInteger(id.into(), ix as u64))
                     .ghost()
                     .xsmall()
-                    .icon(icon)
-                    .accessibility_label(label)
-                    .tooltip(format!("{label}…"))
-                    .selected(open),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
+                    .tooltip(*name)
+                    .accessibility_label(*name)
                     .child(
-                        Button::new(SharedString::from(format!("{id}-clear")))
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .label(clear)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.apply_color(palette, None, window, cx)
-                            })),
+                        div()
+                            .size_4()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(to_hsla(color)),
                     )
-                    .child(h_flex().flex_wrap().w(rems(9.5)).children(swatches)),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_color(palette, Some(color), window, cx)
+                    }))
+            })
+            .collect();
+        let content = v_flex()
+            .gap_1()
+            .child(
+                Button::new(SharedString::from(format!("{id}-clear")))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .label(clear)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_color(palette, None, window, cx)
+                    })),
             )
+            .child(h_flex().flex_wrap().w(rems(9.5)).children(swatches))
+            .into_any_element();
+        let on_open_change = cx.listener(move |this, open: &bool, _, cx| {
+            this.format.open_palette = open.then_some(palette);
+            cx.notify();
+        });
+        let last_name = colors
+            .iter()
+            .find(|(_, color)| Some(*color) == last)
+            .map_or(clear, |(name, _)| *name);
+        RibbonSplitButton::new(id, icon, label)
+            .tooltip(format!("{label}：{last_name}"))
+            .arrow_label(format!("{label}选项…"))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.apply_color(palette, last, window, cx)),
+            )
+            .with_arrow(move |arrow| {
+                Popover::new(SharedString::from(format!("{id}-palette")))
+                    .open(open)
+                    .on_open_change(on_open_change)
+                    .trigger(arrow.selected(open))
+                    .child(content)
+                    .into_any_element()
+            })
     }
 }
 

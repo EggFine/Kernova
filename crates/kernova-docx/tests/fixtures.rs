@@ -196,3 +196,42 @@ fn libreoffice_resaved_export() {
     assert_eq!(doc.page().width, 792.0);
     assert_eq!(doc.meta().author.as_deref(), Some("张三"));
 }
+
+/// `word-superscript.docx` was saved by Chinese Microsoft 365 Word, driven
+/// over COM: "E = mc2 和 H2O" with the first 2 set as superscript and the
+/// second as subscript.
+#[test]
+fn word_superscript_and_subscript() {
+    use kernova_document::VerticalAlign;
+    let imported = fixture("word-superscript.docx");
+    let doc = imported.document;
+    let paragraph = paragraph(&doc, "E = mc2 和 H2O");
+    let aligned: Vec<(&str, Option<VerticalAlign>)> = paragraph
+        .runs
+        .iter()
+        .map(|run| (run.text.as_str(), run.props.vertical_align))
+        .filter(|(_, align)| align.is_some())
+        .collect();
+    assert_eq!(
+        aligned,
+        [
+            ("2", Some(VerticalAlign::Superscript)),
+            ("2", Some(VerticalAlign::Subscript)),
+        ]
+    );
+    // And back out to DOCX and in again, as Kernova saves it.
+    let bytes = kernova_docx::export(&doc).expect("export");
+    let again = kernova_docx::import(&bytes).expect("import").document;
+    assert_eq!(
+        paragraph_of(&again).runs,
+        paragraph.runs,
+        "the superscript and subscript survive saving"
+    );
+}
+
+fn paragraph_of(doc: &Document) -> &Paragraph {
+    doc.paragraphs()
+        .map(|(_, p)| p)
+        .find(|p| !p.text().is_empty())
+        .expect("a paragraph with text")
+}

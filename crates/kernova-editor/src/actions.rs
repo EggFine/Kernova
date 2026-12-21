@@ -65,6 +65,20 @@ actions!(
         ZoomOut,
         ZoomReset,
         EndPageTextEdit,
+        ToggleSuperscript,
+        ToggleSubscript,
+        ResetCharacterFormatting,
+        ResetParagraphFormatting,
+        GrowFont,
+        ShrinkFont,
+        GrowFontOnePoint,
+        ShrinkFontOnePoint,
+        ChangeCase,
+        CopyFormat,
+        PasteFormat,
+        CancelFormatPainter,
+        PasteTextOnly,
+        ToggleFormattingMarks,
     ]
 );
 
@@ -147,7 +161,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-v", "ctrl-v"), Paste, context),
         KeyBinding::new(key("cmd-z", "ctrl-z"), Undo, context),
         KeyBinding::new(key("cmd-y", "ctrl-y"), Redo, context),
-        KeyBinding::new(key("cmd-shift-z", "ctrl-shift-z"), Redo, context),
         KeyBinding::new(key("cmd-b", "ctrl-b"), ToggleBold, context),
         KeyBinding::new(key("cmd-i", "ctrl-i"), ToggleItalic, context),
         KeyBinding::new(key("cmd-u", "ctrl-u"), ToggleUnderline, context),
@@ -171,10 +184,50 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-j", "ctrl-j"), AlignJustify, context),
         KeyBinding::new(key("cmd-m", "ctrl-m"), IncreaseIndent, context),
         KeyBinding::new(key("cmd-shift-m", "ctrl-shift-m"), DecreaseIndent, context),
+        // As the local Word has them: Ctrl+=, Ctrl+- and Ctrl+0 zoom.
         KeyBinding::new(key("cmd-=", "ctrl-="), ZoomIn, context),
-        KeyBinding::new(key("cmd-+", "ctrl-+"), ZoomIn, context),
         KeyBinding::new(key("cmd--", "ctrl--"), ZoomOut, context),
         KeyBinding::new(key("cmd-0", "ctrl-0"), ZoomReset, context),
+        // Windows reports Shift with = as +, with - as _, with . and , as
+        // > and <, and with 8 as *.
+        KeyBinding::new(key("cmd-shift-=", "ctrl-+"), ToggleSuperscript, context),
+        KeyBinding::new(key("cmd-shift--", "ctrl-_"), ToggleSubscript, context),
+        KeyBinding::new(key("cmd-shift-.", "ctrl->"), GrowFont, context),
+        KeyBinding::new(key("cmd-shift-,", "ctrl-<"), ShrinkFont, context),
+        KeyBinding::new(key("cmd-]", "ctrl-]"), GrowFontOnePoint, context),
+        KeyBinding::new(key("cmd-[", "ctrl-["), ShrinkFontOnePoint, context),
+        KeyBinding::new(
+            key("ctrl-space", "ctrl-space"),
+            ResetCharacterFormatting,
+            context,
+        ),
+        KeyBinding::new(
+            key("cmd-alt-q", "ctrl-q"),
+            ResetParagraphFormatting,
+            context,
+        ),
+        KeyBinding::new("shift-f3", ChangeCase, context),
+        KeyBinding::new(key("cmd-alt-c", "ctrl-alt-c"), CopyFormat, context),
+        KeyBinding::new(key("cmd-alt-v", "ctrl-alt-v"), PasteFormat, context),
+        KeyBinding::new("escape", CancelFormatPainter, context),
+        KeyBinding::new(
+            key("cmd-alt-shift-v", "ctrl-shift-v"),
+            PasteTextOnly,
+            context,
+        ),
+        KeyBinding::new(key("cmd-shift-8", "ctrl-*"), ToggleFormattingMarks, context),
     ];
+    let mut bindings = bindings;
+    if mac {
+        // Redo is Cmd+Shift+Z on macOS; on Windows Word has Ctrl+Shift+Z
+        // clear the character formatting, as Ctrl+Space does.
+        bindings.push(KeyBinding::new("cmd-shift-z", Redo, context));
+    } else {
+        bindings.push(KeyBinding::new(
+            "ctrl-shift-z",
+            ResetCharacterFormatting,
+            context,
+        ));
+    }
     cx.bind_keys(bindings);
 }

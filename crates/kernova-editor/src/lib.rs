@@ -19,8 +19,9 @@ pub mod numbering;
 pub mod pdf;
 
 pub use editor::{
-    Editor, EditorEvent, Formatting, MAX_ZOOM, MIN_ZOOM, PageTextKind, SearchStatus, Selection,
-    TableCommand, TablePlace,
+    CaseChange, CopiedFormat, Editor, EditorEvent, Formatting, MAX_FONT_SIZE, MAX_ZOOM,
+    MIN_FONT_SIZE, MIN_ZOOM, PageTextKind, SearchStatus, Selection, TableCommand, TablePlace,
+    change_case, next_case, next_font_size,
 };
 
 /// Registers the editor's key bindings. Call once at startup.
