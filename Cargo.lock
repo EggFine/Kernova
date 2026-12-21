@@ -2770,6 +2770,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-windows"
 version = "0.1.23"
+source = "git+https://github.com/EggFine/neo-ui?rev=62dfe80#62dfe80ac4596d6a4c8a1e17c576b40b21c89337"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.3",
@@ -4605,6 +4606,7 @@ dependencies = [
 [[package]]
 name = "neo-i18n"
 version = "0.1.1"
+source = "git+https://github.com/EggFine/neo-ui?rev=62dfe80#62dfe80ac4596d6a4c8a1e17c576b40b21c89337"
 dependencies = [
  "gpui-kit",
  "rust-i18n",
@@ -4613,6 +4615,7 @@ dependencies = [
 [[package]]
 name = "neo-look"
 version = "0.1.1"
+source = "git+https://github.com/EggFine/neo-ui?rev=62dfe80#62dfe80ac4596d6a4c8a1e17c576b40b21c89337"
 dependencies = [
  "gpui-kit",
  "image",
@@ -4623,6 +4626,7 @@ dependencies = [
 [[package]]
 name = "neo-ui"
 version = "0.1.1"
+source = "git+https://github.com/EggFine/neo-ui?rev=62dfe80#62dfe80ac4596d6a4c8a1e17c576b40b21c89337"
 dependencies = [
  "gpui-kit",
  "neo-i18n",
