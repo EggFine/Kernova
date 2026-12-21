@@ -2,9 +2,7 @@
 //! whose titles Kernova cannot put into Chinese.
 
 use super::Workspace;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::*;
-use neo_ui::{Button, DialogFooter};
 
 /// How a choice's button looks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,57 +66,30 @@ impl Workspace {
         answered: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let workspace = cx.entity().downgrade();
-        let answered = std::rc::Rc::new(answered);
         let Question {
             title,
             detail,
             choices,
             escape,
         } = question;
-        window.open_alert_dialog(cx, move |alert, _, cx| {
-            // Closes the dialog, unless it closes itself, and gives the answer.
-            let answer = |index: usize, close: bool| {
-                let workspace = workspace.clone();
-                let answered = answered.clone();
-                move |window: &mut Window, cx: &mut App| {
-                    if close {
-                        window.close_dialog(cx);
-                    }
-                    let _ = workspace.update(cx, |this, cx| answered(this, index, window, cx));
-                }
-            };
-            let buttons = choices.iter().enumerate().map(|(index, choice)| {
-                let button = Button::new(ElementId::NamedInteger("answer".into(), index as u64))
-                    .label(choice.label)
-                    .min_w(px(88.));
-                let button = match choice.emphasis {
-                    Emphasis::Primary => button.primary(),
-                    Emphasis::Danger => button.danger(),
-                    Emphasis::Normal => button.outline(),
-                };
-                let answer = answer(index, true);
-                button.on_click(move |_, window, cx| answer(window, cx))
+        let asked = detail
+            .into_iter()
+            .fold(neo_ui::Question::new(title), |asked, line| {
+                asked.detail(line)
             });
-            let muted = cx.theme().muted_foreground;
-            let description = v_flex()
-                .gap_1()
-                .text_color(muted)
-                .children(detail.iter().map(|line| div().child(line.clone())));
-            let alert = alert
-                .title(title.clone())
-                .description(description)
-                .width(px(440.))
-                .footer(DialogFooter::new().children(buttons));
-            match escape {
-                Some(index) => {
-                    let answer = answer(index, false);
-                    alert.on_cancel(move |_, window, cx| {
-                        answer(window, cx);
-                        true
-                    })
-                }
-                None => alert.keyboard(false),
-            }
+        let asked = choices
+            .iter()
+            .fold(asked, |asked, choice| match choice.emphasis {
+                Emphasis::Primary => asked.primary(choice.label),
+                Emphasis::Danger => asked.danger(choice.label),
+                Emphasis::Normal => asked.answer(choice.label),
+            });
+        let asked = match escape {
+            Some(index) => asked.escape(index),
+            None => asked,
+        };
+        asked.w(px(440.)).ask(window, cx, move |index, window, cx| {
+            let _ = workspace.update(cx, |this, cx| answered(this, index, window, cx));
         });
     }
 }

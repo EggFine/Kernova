@@ -44,7 +44,7 @@ fn names(state: &AppState) -> Vec<String> {
 
 /// A button of the question the window asks.
 fn answer(index: u64) -> gpui_kit::ElementId {
-    gpui_kit::ElementId::NamedInteger("answer".into(), index)
+    gpui_kit::ElementId::NamedInteger("question-answer".into(), index)
 }
 
 fn click_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) {

@@ -181,7 +181,7 @@ pub struct Workspace {
     busy: bool,
     mcp: McpLink,
     /// The document's right-click menu, while it is open.
-    context_menu: Option<context_menu::OpenMenu>,
+    context_menu: Option<neo_ui::PointMenu>,
     /// 文件's backstage view and its page, while it is open.
     backstage: Option<backstage::BackstagePage>,
     backstage_focus: FocusHandle,
