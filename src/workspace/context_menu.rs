@@ -9,17 +9,10 @@
 //! cursor.
 
 use super::{EditFont, EditParagraph, InsertLink, ShowContextMenu, Workspace};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 use kernova_editor::actions as editor_actions;
 use kernova_editor::{Editor, TableCommand};
-
-/// The open menu: where it stands, and the menu itself.
-pub(super) struct OpenMenu {
-    at: Point<Pixels>,
-    menu: Entity<PopupMenu>,
-    _dismissed: Subscription,
-}
+use neo_ui::{MenuItem, PointMenu};
 
 /// What a menu item does to the editor.
 type EditorCommand = fn(&mut Editor, &mut Window, &mut Context<Editor>);
@@ -64,10 +57,10 @@ impl Workspace {
         let link = editor.link_here();
         let editor = self.editor.downgrade();
         let workspace = cx.entity().downgrade();
-        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+        let builder = move |menu: neo_ui::Menu, _: &mut Window, _: &mut App| {
             let on_editor = |label: &'static str, command: EditorCommand| {
                 let editor = editor.clone();
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                MenuItem::new(label).on_click(move |_, window, cx| {
                     let _ = editor.update(cx, |editor, cx| {
                         command(editor, window, cx);
                         window.focus(&editor.focus_handle(cx), cx);
@@ -81,14 +74,14 @@ impl Workspace {
                 &mut Context<Workspace>,
             )| {
                 let workspace = workspace.clone();
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                MenuItem::new(label).on_click(move |_, window, cx| {
                     let _ = workspace.update(cx, |this, cx| command(this, window, cx));
                 })
             };
             let table_editor = editor.clone();
             let table = move |label: &'static str, command: TableCommand| {
                 let editor = table_editor.clone();
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                MenuItem::new(label).on_click(move |_, window, cx| {
                     let _ = editor.update(cx, |editor, cx| {
                         editor.table_command(command, window, cx);
                         window.focus(&editor.focus_handle(cx), cx);
@@ -114,13 +107,13 @@ impl Workspace {
                 Some(place) => {
                     let insert = table.clone();
                     let delete = table.clone();
-                    menu.submenu("插入", window, cx, move |menu, _, _| {
+                    menu.submenu("插入", move |menu, _, _| {
                         menu.item(insert("在左侧插入列", TableCommand::InsertColumnLeft))
                             .item(insert("在右侧插入列", TableCommand::InsertColumnRight))
                             .item(insert("在上方插入行", TableCommand::InsertRowAbove))
                             .item(insert("在下方插入行", TableCommand::InsertRowBelow))
                     })
-                    .submenu("删除", window, cx, move |menu, _, _| {
+                    .submenu("删除", move |menu, _, _| {
                         menu.item(delete("删除行", TableCommand::DeleteRows))
                             .item(delete("删除列", TableCommand::DeleteColumns))
                     })
@@ -157,31 +150,25 @@ impl Workspace {
                     this.insert_link(&InsertLink, window, cx)
                 })),
             }
-        });
-        let dismissed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
-            this.context_menu = None;
-            this.focus_editor(window, cx);
-            cx.notify();
-        });
-        menu.focus_handle(cx).focus(window, cx);
-        self.context_menu = Some(OpenMenu {
+        };
+        // Where the cursor is, not under the document's corner: neo-ui's
+        // menu at a point, which the workspace keeps while it is open.
+        self.context_menu = Some(PointMenu::open(
             at,
-            menu,
-            _dismissed: dismissed,
-        });
+            window,
+            cx,
+            builder,
+            |this, window, cx| {
+                this.context_menu = None;
+                this.focus_editor(window, cx);
+                cx.notify();
+            },
+        ));
         cx.notify();
     }
 
     /// The open menu, over everything else, where it was opened.
-    pub(super) fn context_menu_layer(&self) -> Option<impl IntoElement> {
-        self.context_menu.as_ref().map(|open| {
-            deferred(
-                anchored()
-                    .position(open.at)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(div().occlude().child(open.menu.clone())),
-            )
-            .with_priority(2)
-        })
+    pub(super) fn context_menu_layer(&self) -> Option<impl IntoElement + use<>> {
+        self.context_menu.as_ref().map(PointMenu::render)
     }
 }

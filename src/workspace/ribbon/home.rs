@@ -4,7 +4,6 @@
 use super::{EditorCommand, Small, group};
 use crate::workspace::{Find, Replace, Workspace};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -401,11 +400,10 @@ impl Workspace {
             .tooltip("粘贴 (Ctrl+V)")
             .arrow_label("粘贴选项")
             .on_click(self.editor_listener(|e, w, cx| e.paste_action(w, cx), cx))
-            // neo-ui's split button still takes the kit's popup menu.
             .menu(move |menu, _, _| {
                 let item = |label: &'static str, command: EditorCommand| {
                     let editor = editor.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    MenuItem::new(label).on_click(move |_, window, cx| {
                         editor.update(cx, |editor, cx| {
                             command(editor, window, cx);
                             window.focus(&editor.focus_handle(cx), cx);
