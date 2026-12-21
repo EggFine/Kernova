@@ -47,7 +47,7 @@ impl Workspace {
     ) -> Button {
         Button::new(id)
             .ghost()
-            .xsmall()
+            .compact()
             .icon(icon)
             .label(label)
             .on_click(self.table_listener(command, cx))
@@ -92,16 +92,16 @@ impl Workspace {
                     TableCommand::InsertRowAbove,
                     cx,
                 ))
-                .child(self.table_button(
-                    "insert-row-below",
-                    IconName::BetweenHorizontalEnd,
-                    "在下方插入",
-                    "在下方插入行",
-                    TableCommand::InsertRowBelow,
-                    cx,
-                ))
                 .child(
+                    // As Word stacks them: below, left and right, three high.
                     ribbon_rows()
+                        .child(ribbon_row().child(self.small_table_button(
+                            "insert-row-below",
+                            IconName::BetweenHorizontalEnd,
+                            "在下方插入",
+                            TableCommand::InsertRowBelow,
+                            cx,
+                        )))
                         .child(ribbon_row().child(self.small_table_button(
                             "insert-column-left",
                             IconName::BetweenVerticalStart,

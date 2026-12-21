@@ -12,7 +12,9 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-pub(super) use home::FormatControls;
+pub(super) use home::{
+    FontChoice, FormatControls, SizeChoice, TEXT_COLORS, font_choices, size_choices, size_label,
+};
 
 use super::{NewDocument, OpenDocument, SaveDocument, SaveDocumentAs, Workspace};
 use gpui_kit::assets::IconName;
@@ -140,11 +142,16 @@ impl Workspace {
             .collapsed(self.ribbon.collapsed)
             .collapse_shortcut("Ctrl+F1")
             .app_menu(move |menu, _, _| file_menu(menu, workspace.clone(), busy))
+            // Folded, a tab shows its panel for the moment and keeps the
+            // focus; the panel closes once the document has it back.
+            .content_focus(&self.editor.focus_handle(cx))
             .on_select(cx.listener(|this, id: &SharedString, window, cx| {
                 if let Some(tab) = RibbonTabId::from_id(id) {
                     this.ribbon.tab = tab;
                 }
-                this.focus_editor(window, cx);
+                if !this.ribbon.collapsed {
+                    this.focus_editor(window, cx);
+                }
                 cx.notify();
             }))
             .on_collapse(cx.listener(|this, collapsed: &bool, window, cx| {
@@ -216,11 +223,27 @@ impl Workspace {
     ) -> Button {
         Button::new(small.id)
             .ghost()
-            .xsmall()
+            .compact()
             .icon(small.icon)
             .accessibility_label(small.label)
             .tooltip(small.tooltip)
             .selected(selected)
+            .on_click(self.editor_listener(command, cx))
+    }
+
+    /// A small button with its label beside its icon, for an editor command.
+    fn labelled_editor_button(
+        &self,
+        small: Small,
+        command: EditorCommand,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        Button::new(small.id)
+            .ghost()
+            .compact()
+            .icon(small.icon)
+            .label(small.label)
+            .tooltip(small.tooltip)
             .on_click(self.editor_listener(command, cx))
     }
 
@@ -245,7 +268,7 @@ impl Workspace {
     ) -> Button {
         Button::new(small.id)
             .ghost()
-            .xsmall()
+            .compact()
             .icon(small.icon)
             .label(small.label)
             .tooltip(small.tooltip)

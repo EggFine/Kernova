@@ -7,6 +7,7 @@ mod autosave;
 mod confirm;
 mod export;
 mod find_bar;
+mod font_dialog;
 mod link_dialog;
 mod mcp;
 mod page_setup;
@@ -46,6 +47,7 @@ actions!(
         CloseFind,
         EditPageSetup,
         EditParagraph,
+        EditFont,
         InsertLink,
         InsertPicture,
         ExportPdf,
@@ -98,10 +100,19 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new(key("cmd-p", "ctrl-p"), Print, Some(CONTEXT)),
         KeyBinding::new(key("cmd-k", "ctrl-k"), InsertLink, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-d", "ctrl-d"), EditFont, Some(CONTEXT)),
         KeyBinding::new(key("cmd-f", "ctrl-f"), Find, Some(CONTEXT)),
         KeyBinding::new(key("cmd-alt-f", "ctrl-h"), Replace, Some(CONTEXT)),
-        KeyBinding::new(key("cmd-g", "f3"), FindNext, Some(CONTEXT)),
-        KeyBinding::new(key("cmd-shift-g", "shift-f3"), FindPrevious, Some(CONTEXT)),
+        // Word's: Ctrl+PageDown and Ctrl+PageUp go to the next and the
+        // previous match, Shift+F4 repeats the search. F3 and Shift+F3 are
+        // Word's AutoText and change of case.
+        KeyBinding::new(key("cmd-g", "ctrl-pagedown"), FindNext, Some(CONTEXT)),
+        KeyBinding::new(
+            key("cmd-shift-g", "ctrl-pageup"),
+            FindPrevious,
+            Some(CONTEXT),
+        ),
+        KeyBinding::new("shift-f4", FindNext, Some(CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(find_bar::CONTEXT)),
         KeyBinding::new(key("cmd-f1", "ctrl-f1"), ToggleRibbon, Some(CONTEXT)),
     ]);
@@ -753,6 +764,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_find))
             .on_action(cx.listener(Self::edit_page_setup))
             .on_action(cx.listener(Self::edit_paragraph))
+            .on_action(cx.listener(Self::edit_font))
             .on_action(cx.listener(Self::insert_link))
             .on_action(cx.listener(Self::choose_picture))
             .on_action(cx.listener(Self::export_pdf))

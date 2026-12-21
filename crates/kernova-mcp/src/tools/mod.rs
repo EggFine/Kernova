@@ -404,6 +404,11 @@ pub fn definitions() -> Vec<Value> {
                 "italic": { "type": "boolean" },
                 "underline": { "type": "boolean" },
                 "strikethrough": { "type": "boolean" },
+                "vertical_align": {
+                    "type": "string",
+                    "enum": ["superscript", "subscript", "baseline"],
+                    "description": "Superscript or subscript, or \"baseline\" for neither.",
+                },
                 "color": {
                     "type": "string",
                     "description": "Text color as \"#RRGGBB\", or \"\" to use the style's color.",

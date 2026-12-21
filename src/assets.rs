@@ -74,6 +74,14 @@ gpui_kit::assets::icon_assets!(
         TableCellsMerge,
         TableCellsSplit,
         Grid3x3,
+        // 开始's own: the format painter, font size, case, clearing,
+        // superscript and subscript.
+        Paintbrush,
+        AArrowUp,
+        AArrowDown,
+        RemoveFormatting,
+        Subscript,
+        Superscript,
         // The status bar's zoom.
         Minus,
         Plus,

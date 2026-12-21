@@ -31,6 +31,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod word_formatting;
+
+pub use word_formatting::{
+    CaseChange, CopiedFormat, MAX_FONT_SIZE, MIN_FONT_SIZE, change_case, next_case, next_font_size,
+};
+
 /// Space around and between pages, in pixels.
 pub const PAGE_GAP: Pixels = px(24.);
 /// Width of the scroll bars.
@@ -85,6 +91,8 @@ pub struct Formatting {
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
+    pub superscript: bool,
+    pub subscript: bool,
     pub style: StyleId,
     pub list: Option<ListKind>,
     pub alignment: Alignment,
@@ -291,6 +299,8 @@ pub(crate) struct Frame {
     /// Where a dragged column edge is: its page, its x from the page's left
     /// edge, and the table's top and bottom on the page.
     pub column_guide: Option<(usize, Pixels, Pixels, Pixels)>,
+    /// The paragraphs' text, while formatting marks show.
+    pub marks: Option<Rc<HashMap<BlockId, String>>>,
 }
 
 /// A paginated document editor.
@@ -332,6 +342,14 @@ pub struct Editor {
     /// The document's pictures as GPUI images, kept while their bytes stay
     /// the same so each is decoded once.
     images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
+    /// Whether paragraph marks, spaces, tabs and breaks show.
+    show_marks: bool,
+    /// The paragraphs' text, for drawing their marks, and the revision it
+    /// is of.
+    marks_text: Option<(u64, Rc<HashMap<BlockId, String>>)>,
+    /// The format painter in use, and what it and Ctrl+Alt+C copied.
+    painter: Option<word_formatting::Painter>,
+    copied_format: Option<CopiedFormat>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -374,6 +392,10 @@ impl Editor {
             word_count: std::cell::Cell::new(None),
             search: None,
             images: Rc::new(HashMap::new()),
+            show_marks: false,
+            marks_text: None,
+            painter: None,
+            copied_format: None,
         }
     }
 
@@ -512,6 +534,8 @@ impl Editor {
             italic: run.italic == Some(true),
             underline: run.underline == Some(true),
             strikethrough: run.strikethrough == Some(true),
+            superscript: run.vertical_align == Some(kernova_document::VerticalAlign::Superscript),
+            subscript: run.vertical_align == Some(kernova_document::VerticalAlign::Subscript),
             style: paragraph.style.clone(),
             list: paragraph
                 .list
@@ -960,7 +984,31 @@ impl Editor {
                 }
                 _ => None,
             },
+            marks: self.marks_text(),
         }
+    }
+
+    /// The paragraphs' text while formatting marks show, kept while the
+    /// document stays the same.
+    fn marks_text(&mut self) -> Option<Rc<HashMap<BlockId, String>>> {
+        if !self.show_marks {
+            self.marks_text = None;
+            return None;
+        }
+        if let Some((revision, texts)) = &self.marks_text
+            && *revision == self.revision
+        {
+            return Some(texts.clone());
+        }
+        let texts: HashMap<BlockId, String> = self
+            .doc
+            .blocks()
+            .iter()
+            .filter_map(|block| Some((block.id, block.as_paragraph()?.text())))
+            .collect();
+        let texts = Rc::new(texts);
+        self.marks_text = Some((self.revision, texts.clone()));
+        Some(texts)
     }
 
     /// The table column edge at a point in window coordinates: the right
@@ -1666,9 +1714,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Drag::Column { border, x }) = self.drag.take() {
-            self.resize_column(border, x - border.x, window, cx);
-            cx.notify();
+        match self.drag.take() {
+            Some(Drag::Column { border, x }) => {
+                self.resize_column(border, x - border.x, window, cx);
+                cx.notify();
+            }
+            // Text selected with the format painter in hand takes its format.
+            Some(Drag::Text) => self.paint_selected(window, cx),
+            other => self.drag = other,
         }
     }
 
@@ -3399,6 +3452,20 @@ impl Render for Editor {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
+            .on_action(cx.listener(Self::toggle_superscript))
+            .on_action(cx.listener(Self::toggle_subscript))
+            .on_action(cx.listener(Self::reset_character_formatting))
+            .on_action(cx.listener(Self::reset_paragraph_formatting))
+            .on_action(cx.listener(Self::grow_font))
+            .on_action(cx.listener(Self::shrink_font))
+            .on_action(cx.listener(Self::grow_font_one_point))
+            .on_action(cx.listener(Self::shrink_font_one_point))
+            .on_action(cx.listener(Self::cycle_case))
+            .on_action(cx.listener(Self::copy_format))
+            .on_action(cx.listener(Self::paste_format))
+            .on_action(cx.listener(Self::cancel_format_painter))
+            .on_action(cx.listener(Self::paste_text_only))
+            .on_action(cx.listener(Self::toggle_formatting_marks))
             .child(DocumentElement::new(cx.entity()));
         let link_tip = self.link_tip(cx);
         div()

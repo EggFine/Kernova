@@ -432,3 +432,178 @@ async fn the_margins_menu_applies_words_presets(cx: &mut TestAppContext) {
         assert!(MARGIN_PRESETS[1].matches(&page), "{page:?}");
     });
 }
+
+fn type_in(workspace: &Entity<Workspace>, text: &str, window: &mut Window, cx: &mut gpui_kit::App) {
+    workspace.update(cx, |this, cx| {
+        this.editor
+            .update(cx, |editor, cx| editor.insert(text, window, cx))
+    });
+}
+
+#[gpui_kit::test]
+async fn the_font_dialog_applies_only_what_changed(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "H2O", window, cx);
+        window.press("shift-left", cx);
+        window.press("shift-left", cx);
+        window.press("ctrl-d", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        assert!(
+            window.try_find("apply-font").is_some(),
+            "the dialog is open"
+        );
+        window.click("font-subscript", cx);
+        window.click("apply-font", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        let runs = &editor.document().blocks()[0]
+            .as_paragraph()
+            .expect("a paragraph")
+            .runs;
+        let lowered: Vec<(&str, bool)> = runs
+            .iter()
+            .map(|run| {
+                (
+                    run.text.as_str(),
+                    run.props.vertical_align == Some(kernova_document::VerticalAlign::Subscript),
+                )
+            })
+            .collect();
+        assert_eq!(lowered, [("H", false), ("2O", true)]);
+        // Nothing else was touched.
+        assert!(
+            runs.iter()
+                .all(|run| run.props.bold.is_none() && run.props.font_size.is_none())
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn the_colour_buttons_apply_the_colour_used_last(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "红字", window, cx);
+        window.press("ctrl-a", cx);
+        // The body: Word's red, to begin with.
+        window.click("text-color", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let color = workspace.read(cx).editor.read(cx).formatting().color;
+        assert_eq!(color, Some(kernova_document::Color::rgb(0xFF, 0, 0)));
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert!(
+            window
+                .find("text-color-arrow")
+                .label()
+                .is_some_and(|name| name.contains("字体颜色"))
+        );
+        // The arrow opens the palette, and does not apply anything.
+        window.click("text-color-arrow", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("text-color-clear").is_some());
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn the_format_painter_and_the_marks_button_show_their_state(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "文字", window, cx);
+        window.click("format-painter", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        assert_eq!(
+            workspace.read(cx).editor.read(cx).format_painter(),
+            Some(false)
+        );
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(window.find("format-painter").label(), Some("格式刷"));
+        // A second click puts it down again.
+        window.click("format-painter", cx);
+        window.click("formatting-marks", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        assert_eq!(editor.format_painter(), None);
+        assert!(editor.shows_formatting_marks());
+    });
+}
+
+#[gpui_kit::test]
+async fn home_stacks_three_rows_and_the_ribbon_grows_little(cx: &mut TestAppContext) {
+    let (window, _) = open(1100., cx).await;
+    cx.update_window(window, |_, window, _| {
+        let rem = window.rem_size();
+        let rows = ["cut", "copy", "format-painter"].map(|id| window.find(id).bounds());
+        assert!(rows[0].bottom() <= rows[1].top() + px(0.5));
+        assert!(rows[1].bottom() <= rows[2].top() + px(0.5));
+        let editing =
+            ["find-command", "replace-command", "select-menu"].map(|id| window.find(id).bounds());
+        assert!(editing[0].bottom() <= editing[1].top() + px(0.5));
+        assert!(editing[1].bottom() <= editing[2].top() + px(0.5));
+        // The panel is three rows of compact controls over the group names:
+        // 0.75rem more than two rows of `xsmall` ones were.
+        let panel = window.find("ribbon-panel").bounds();
+        let before = rem * (0.5 + 3.75 + 1.25);
+        assert!(
+            panel.size.height - before <= rem * 0.75 + px(1.),
+            "{panel:?}"
+        );
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn a_folded_ribbons_panel_closes_after_a_command(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "文字", window, cx);
+        window.press("ctrl-a", cx);
+        window.press("ctrl-f1", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| window.click("ribbon-tab-home", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        assert!(
+            window.try_find("ribbon-panel").is_some(),
+            "shown for the moment"
+        );
+        window.click("bold", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("ribbon-panel").is_none(),
+            "closed after the command"
+        );
+    })
+    .expect("window is open");
+    cx.update(|cx| {
+        let this = workspace.read(cx);
+        assert!(this.editor.read(cx).formatting().bold);
+        assert!(this.ribbon.collapsed);
+    });
+}
