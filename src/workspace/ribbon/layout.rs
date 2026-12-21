@@ -2,6 +2,7 @@
 //! and its launcher for the 页面设置 dialog.
 
 use super::group;
+use crate::workspace::page_setup::cm_text;
 use crate::workspace::{EditPageSetup, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -9,10 +10,9 @@ use gpui_kit::*;
 use kernova_document::{Margins, PageSetup, PaperSize};
 use neo_ui::ribbon::{RibbonButton, RibbonGroup};
 
-const POINTS_PER_CM: f32 = 72.0 / 2.54;
-
-/// One of Word's margin presets: top, bottom, left and right in
-/// centimetres.
+/// One of Word's margin presets: top, bottom, left and right in points,
+/// whole inches and their halves and quarters as Word defines them, and
+/// the centimetres its gallery shows for them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::workspace) struct MarginPreset {
     pub(in crate::workspace) name: &'static str,
@@ -20,37 +20,45 @@ pub(in crate::workspace) struct MarginPreset {
     pub(in crate::workspace) bottom: f32,
     pub(in crate::workspace) left: f32,
     pub(in crate::workspace) right: f32,
+    /// The gallery's line: Word's own, which rounds 1.25 inches to 3.18
+    /// cm though its page setup shows 3.17.
+    shown: [&'static str; 4],
 }
 
-/// Word's 常规, 窄, 中等 and 宽, as Chinese Word lists them.
+/// Word's 常规, 窄, 中等 and 宽, as Chinese Word lists them. 常规 is what a
+/// new document has.
 pub(in crate::workspace) const MARGIN_PRESETS: [MarginPreset; 4] = [
     MarginPreset {
         name: "常规",
-        top: 2.54,
-        bottom: 2.54,
-        left: 3.18,
-        right: 3.18,
+        top: 72.0,
+        bottom: 72.0,
+        left: 90.0,
+        right: 90.0,
+        shown: ["2.54", "2.54", "3.18", "3.18"],
     },
     MarginPreset {
         name: "窄",
-        top: 1.27,
-        bottom: 1.27,
-        left: 1.27,
-        right: 1.27,
+        top: 36.0,
+        bottom: 36.0,
+        left: 36.0,
+        right: 36.0,
+        shown: ["1.27", "1.27", "1.27", "1.27"],
     },
     MarginPreset {
         name: "中等",
-        top: 2.54,
-        bottom: 2.54,
-        left: 1.91,
-        right: 1.91,
+        top: 72.0,
+        bottom: 72.0,
+        left: 54.0,
+        right: 54.0,
+        shown: ["2.54", "2.54", "1.91", "1.91"],
     },
     MarginPreset {
         name: "宽",
-        top: 2.54,
-        bottom: 2.54,
-        left: 5.08,
-        right: 5.08,
+        top: 72.0,
+        bottom: 72.0,
+        left: 144.0,
+        right: 144.0,
+        shown: ["2.54", "2.54", "5.08", "5.08"],
     },
 ];
 
@@ -60,20 +68,19 @@ impl MarginPreset {
     pub(in crate::workspace) fn apply(&self, page: PageSetup) -> PageSetup {
         PageSetup {
             margins: Margins {
-                top: self.top * POINTS_PER_CM,
-                bottom: self.bottom * POINTS_PER_CM,
-                left: self.left * POINTS_PER_CM,
-                right: self.right * POINTS_PER_CM,
+                top: self.top,
+                bottom: self.bottom,
+                left: self.left,
+                right: self.right,
                 ..page.margins
             },
             ..page
         }
     }
 
-    /// Whether the page's margins are these, to the hundredth of a
-    /// centimetre Word shows them in.
+    /// Whether the page's margins are these, to the twip Word keeps them in.
     pub(in crate::workspace) fn matches(&self, page: &PageSetup) -> bool {
-        let close = |points: f32, cm: f32| (points / POINTS_PER_CM - cm).abs() < 0.006;
+        let close = |points: f32, preset: f32| (points - preset).abs() < 0.05;
         let m = page.margins;
         close(m.top, self.top)
             && close(m.bottom, self.bottom)
@@ -81,26 +88,24 @@ impl MarginPreset {
             && close(m.right, self.right)
     }
 
-    /// The menu's line: its name and its margins, as Word shows them.
+    /// The menu's line: its name and its margins, as Word's gallery shows
+    /// them.
     fn label(&self) -> String {
+        let [top, bottom, left, right] = self.shown;
         format!(
-            "{}　上: {} 厘米 下: {} 厘米 左: {} 厘米 右: {} 厘米",
-            self.name, self.top, self.bottom, self.left, self.right
+            "{}　上: {top} 厘米 下: {bottom} 厘米 左: {left} 厘米 右: {right} 厘米",
+            self.name
         )
     }
 }
 
 /// A paper's line in the 纸张大小 menu: its name and its size.
 fn paper_label(paper: &PaperSize) -> String {
-    let cm = |points: f32| {
-        let text = format!("{:.2}", points / POINTS_PER_CM);
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
-    };
     format!(
         "{}　{} 厘米 × {} 厘米",
         paper.name(),
-        cm(paper.width()),
-        cm(paper.height())
+        cm_text(paper.width()),
+        cm_text(paper.height())
     )
 }
 

@@ -135,7 +135,7 @@ fn a_right_click_off_the_selection_moves_the_cursor_and_on_it_keeps_it(cx: &mut 
     let at = cx.update(|window, _| {
         let width = window.viewport_size().width;
         let page = px(210.0 * 96.0 / 25.4);
-        let left = ((width - page) / 2.).max(px(24.)) + px(89.85 * 96.0 / 72.0);
+        let left = ((width - page) / 2.).max(px(24.)) + px(90.0 * 96.0 / 72.0);
         point(left + px(4.), px(24.) + px(96.) + px(30.))
     });
     cx.simulate_keystrokes("ctrl-home shift-end");

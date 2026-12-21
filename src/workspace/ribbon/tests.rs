@@ -29,9 +29,55 @@ fn margin_presets_are_words_and_keep_the_header_distances() {
     assert_eq!((narrow.width, narrow.height), (page.width, page.height));
     assert!(MARGIN_PRESETS[1].matches(&narrow));
     assert!(!MARGIN_PRESETS[0].matches(&narrow));
-    // Kernova's own A4 default, 3.17 cm at the sides, is not Word's 常规.
-    assert!(MARGIN_PRESETS.iter().all(|preset| !preset.matches(&page)));
-    assert!(MARGIN_PRESETS[0].matches(&MARGIN_PRESETS[0].apply(page)));
+    // A new document has Word's 常规, as a new Word document does.
+    assert!(MARGIN_PRESETS[0].matches(&page));
+    assert!(
+        MARGIN_PRESETS[1..]
+            .iter()
+            .all(|preset| !preset.matches(&page))
+    );
+    // Stored in points, whole inches and their halves and quarters.
+    let points: Vec<[f32; 4]> = MARGIN_PRESETS
+        .iter()
+        .map(|preset| [preset.top, preset.bottom, preset.left, preset.right])
+        .collect();
+    assert_eq!(
+        points,
+        [
+            [72.0, 72.0, 90.0, 90.0],
+            [36.0, 36.0, 36.0, 36.0],
+            [72.0, 72.0, 54.0, 54.0],
+            [72.0, 72.0, 144.0, 144.0],
+        ]
+    );
+}
+
+#[::core::prelude::v1::test]
+fn centimetres_show_and_read_as_words_page_setup_has_them() {
+    use crate::workspace::page_setup::{cm_text, points_from_cm};
+    // What the local Word's page setup showed for these, read over COM.
+    for (points, shown) in [
+        (72.0, "2.54"),
+        (90.0, "3.17"),
+        (89.85, "3.17"),
+        (36.0, "1.27"),
+        (54.0, "1.9"),
+        (144.0, "5.08"),
+        (70.9, "2.5"),
+        (85.05, "3"),
+        (42.55, "1.5"),
+        (49.6, "1.75"),
+        (595.3, "21"),
+        (841.9, "29.7"),
+    ] {
+        assert_eq!(cm_text(points), shown, "{points} points");
+    }
+    // Typed, centimetres go to the nearest twip, as in Word: 3.17 cm is
+    // the 89.85 points Word stores, 1.5 cm its 42.55.
+    assert_eq!(points_from_cm(3.17), 89.85);
+    assert_eq!(points_from_cm(2.54), 72.0);
+    assert_eq!(points_from_cm(1.5), 42.55);
+    assert_eq!(points_from_cm(1.75), 49.6);
 }
 
 #[::core::prelude::v1::test]
@@ -629,7 +675,7 @@ fn menu_labels(window: &Window) -> Vec<String> {
 fn right_click_text(window: &mut Window, cx: &mut gpui_kit::App) {
     let area = window.find("document-area").bounds();
     let page = px(210.0 * 96.0 / 25.4);
-    let left = area.left() + ((area.size.width - page) / 2.).max(px(24.)) + px(89.85 * 96.0 / 72.0);
+    let left = area.left() + ((area.size.width - page) / 2.).max(px(24.)) + px(90.0 * 96.0 / 72.0);
     let at = gpui_kit::point(left + px(4.), area.top() + px(24.) + px(96.) + px(8.));
     window.pointer_down(at, MouseButton::Right, cx);
     window.pointer_up(at, MouseButton::Right, cx);
