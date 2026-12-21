@@ -1,13 +1,14 @@
 //! The window's own title bar, drawn by neo-ui as the other Neo apps draw
-//! theirs: Kernova's mark, the document's name in the middle, and the
-//! window buttons. A document window has no sidebar or history, and its look
-//! follows the system, so those controls are left out.
+//! theirs: Kernova's mark, the document's name in the middle, search, as in
+//! Word, and the window buttons. A document window has no sidebar or
+//! history, and its look follows the system, so those controls are left out.
 
-use super::Workspace;
+use super::{Find, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use neo_ui::Button;
 use neo_ui::neo_chrome::{NeoTitlebarCallbacks, NeoTitlebarProps, render_neo_titlebar};
 
 /// The window options for a window that draws its own title bar.
@@ -44,11 +45,18 @@ impl Workspace {
                 row.child(div().flex_shrink_0().text_color(muted).child("· 已修改"))
             });
         let mark = Icon::new(IconName::FileText).size_5().text_color(primary);
+        let find = Button::new("find")
+            .ghost()
+            .icon(IconName::Search)
+            .accessibility_label("查找")
+            .tooltip("查找和替换 (Ctrl+F / Ctrl+H)")
+            .on_click(cx.listener(|this, _, window, cx| this.find(&Find, window, cx)));
         let props = NeoTitlebarProps::new("Kernova", mark)
             .navigation(false)
             .mode_toggle(false)
             .is_dark(dark)
-            .center(name);
+            .center(name)
+            .push_right(find);
         render_neo_titlebar(props, window_buttons(cx), window, cx)
     }
 }

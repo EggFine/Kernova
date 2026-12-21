@@ -5,6 +5,7 @@ use crate::actions::*;
 use crate::element::{self, DocumentElement};
 use crate::fonts::FontBook;
 use crate::layout::{self, DocumentLayout, LayoutCache, Scale};
+use crate::links::{self, LinkDraft};
 use gpui_kit::base::input::InputEditorStyle;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -17,8 +18,9 @@ use gpui_kit::{
 use gpui_kit::{AppContext as _, prelude::FluentBuilder as _};
 use kernova_document::{
     Alignment, BlockId, CellRef, Color, Document, EditError, History, IMAGE_CHAR, ImageData,
-    ImageFormat, ImageId, InlineImage, ListKind, ListRef, MAX_LIST_LEVEL, Origin, PageSetup,
-    Paragraph, Position, Range, Run, RunProps, StyleId, TableDef, TableId, Transaction, Tx,
+    ImageFormat, ImageId, InlineImage, LineSpacing, ListKind, ListRef, MAX_LIST_LEVEL, Origin,
+    PageSetup, Paragraph, ParagraphProps, Position, Range, Run, RunProps, StyleId, TableDef,
+    TableId, Transaction, Tx,
 };
 use kernova_document::{FieldNames, HeaderFooter, PageText};
 use neo_ui::{Button, Checkbox};
@@ -96,6 +98,8 @@ pub struct Formatting {
     pub font_size: f32,
     pub color: Option<Color>,
     pub highlight: Option<Color>,
+    /// The line spacing of the paragraph at the cursor.
+    pub line_spacing: LineSpacing,
     /// The table the cursor is in.
     pub table: Option<TablePlace>,
 }
@@ -281,6 +285,8 @@ pub(crate) struct Frame {
     /// Whether the pointer is on a table column's edge, to show a resize
     /// cursor.
     pub column_cursor: bool,
+    /// Whether the pointer is on a link with Ctrl held, which a click opens.
+    pub link_cursor: bool,
     /// Where a dragged column edge is: its page, its x from the page's left
     /// edge, and the table's top and bottom on the page.
     pub column_guide: Option<(usize, Pixels, Pixels, Pixels)>,
@@ -302,6 +308,8 @@ pub struct Editor {
     drag: Option<Drag>,
     /// The column edge under the pointer, which a press would drag.
     column_hover: Option<ColumnBorder>,
+    /// The link under the pointer, whose address shows beside it.
+    hovered_link: Option<HoveredLink>,
     /// The header or footer being edited on the page.
     page_text: Option<PageTextEdit>,
     /// Whether the header or footer being edited has been changed yet, so
@@ -350,6 +358,7 @@ impl Editor {
             autoscroll: true,
             drag: None,
             column_hover: None,
+            hovered_link: None,
             page_text: None,
             page_text_changed: false,
             last_typing: None,
@@ -518,6 +527,11 @@ impl Editor {
             font_size: run.font_size.unwrap_or(layout::DEFAULT_FONT_SIZE_PT),
             color: run.color,
             highlight: run.highlight,
+            line_spacing: self
+                .doc
+                .effective_paragraph_props(&paragraph)
+                .line_spacing
+                .unwrap_or(LineSpacing::Multiple(1.0)),
             table: paragraph.cell.and_then(|cell| {
                 let table = self.doc.table(cell.table)?;
                 let (row, column) = table.cell_index(cell)?;
@@ -795,8 +809,14 @@ impl Editor {
 
     /// The cursor rectangle for a position, in window coordinates.
     fn window_caret(&self, pos: Position) -> Option<Bounds<Pixels>> {
+        self.window_caret_at(pos, false)
+    }
+
+    /// The cursor rectangle for a position, at the end of the line above
+    /// when `upstream` and the position is where a line wraps.
+    fn window_caret_at(&self, pos: Position, upstream: bool) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
-        let caret = layout.caret(pos, false)?;
+        let caret = layout.caret(pos, upstream)?;
         let origin = self.viewport.origin - self.scroll
             + point(
                 self.page_left(layout) + caret.x,
@@ -932,6 +952,7 @@ impl Editor {
             page_texts,
             column_cursor: self.column_hover.is_some()
                 || matches!(self.drag, Some(Drag::Column { .. })),
+            link_cursor: self.hovered_link.as_ref().is_some_and(|link| link.ready),
             column_guide: match self.drag {
                 Some(Drag::Column { border, x }) => {
                     Some((border.page, x, border.top, border.bottom))
@@ -1239,6 +1260,54 @@ impl Editor {
         ))
     }
 
+    /// The address of the link under the pointer, and how to open it, below
+    /// the pointer as Word shows it.
+    fn link_tip(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let link = self.hovered_link.as_ref()?;
+        let hint = if !links::opens(&link.address) {
+            "Kernova 只打开网页和邮件链接"
+        } else if cfg!(target_os = "macos") {
+            "按住 ⌘ 并单击可打开链接"
+        } else {
+            "按住 Ctrl 并单击可打开链接"
+        };
+        let theme = cx.theme();
+        let (foreground, muted) = (theme.foreground, theme.muted_foreground);
+        // Above the pointer near the bottom of the view.
+        let below = link.at.y + px(72.) < self.viewport.size.height;
+        let tip = neo_ui::floating(cx)
+            .id("link-tip")
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .px_2()
+            .py_1()
+            .max_w(px(420.))
+            .text_xs()
+            .child(
+                div()
+                    .text_color(foreground)
+                    .truncate()
+                    .child(link.address.clone()),
+            )
+            .child(div().text_color(muted).child(hint));
+        let x = (link.at.x + px(12.)).min((self.viewport.size.width - px(240.)).max(px(0.)));
+        Some(
+            div()
+                .absolute()
+                .left(x)
+                .map(|this| {
+                    if below {
+                        this.top(link.at.y + px(20.))
+                    } else {
+                        this.bottom(self.viewport.size.height - link.at.y + px(8.))
+                    }
+                })
+                .child(tip)
+                .into_any_element(),
+        )
+    }
+
     /// The input of the header or footer being edited, on its page, and its
     /// tools beside it.
     fn page_text_overlay(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
@@ -1463,6 +1532,15 @@ impl Editor {
             self.drag_scrollbar(drag, event.position, cx);
             return;
         }
+        if event.modifiers.secondary(cx)
+            && event.click_count == 1
+            && let Some(address) = self.link_at(event.position)
+        {
+            if links::opens(&address) {
+                cx.open_url(&address);
+            }
+            return;
+        }
         if let Some(border) = self.column_border_at(event.position) {
             self.drag = Some(Drag::Column {
                 border,
@@ -1533,8 +1611,27 @@ impl Editor {
                 self.column_hover = hover;
                 cx.notify();
             }
+            let ready = event.modifiers.secondary(cx);
+            let link = self.link_at(event.position);
+            let same = match (&self.hovered_link, &link) {
+                (Some(shown), Some(address)) => shown.address == *address && shown.ready == ready,
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                // The address shows where the pointer met the link.
+                let at = match &self.hovered_link {
+                    Some(shown) if link.as_ref() == Some(&shown.address) => shown.at,
+                    _ => event.position - self.viewport.origin,
+                };
+                self.hovered_link = link.map(|address| HoveredLink { address, at, ready });
+                cx.notify();
+            }
             return;
         };
+        if self.hovered_link.take().is_some() {
+            cx.notify();
+        }
         if event.pressed_button != Some(MouseButton::Left) {
             self.drag = None;
             return;
@@ -2191,6 +2288,254 @@ impl Editor {
             }
             Ok(selection)
         });
+    }
+
+    /// The address of the link under `at`, in window coordinates: of the
+    /// character the pointer is on, not merely the nearest one.
+    fn link_at(&self, at: Point<Pixels>) -> Option<String> {
+        if !self.viewport.contains(&at) || self.page_text.is_some() {
+            return None;
+        }
+        let (pos, _) = self.window_hit(at)?;
+        let paragraph = self.doc.paragraph(pos.block)?;
+        let text = paragraph.text();
+        let around = [
+            (pos.offset, next_grapheme(&text, pos.offset)),
+            (previous_grapheme(&text, pos.offset), pos.offset),
+        ];
+        for (start, end) in around {
+            if start >= end {
+                continue;
+            }
+            let Some(address) = paragraph.props_at(end).link else {
+                continue;
+            };
+            let (Some(from), Some(to)) = (
+                self.window_caret_at(Position::new(pos.block, start), false),
+                self.window_caret_at(Position::new(pos.block, end), true),
+            ) else {
+                continue;
+            };
+            let (left, right) = (from.left().min(to.left()), from.left().max(to.left()));
+            if at.x >= left && at.x <= right && at.y >= from.top() && at.y <= from.bottom() {
+                return Some(address);
+            }
+        }
+        None
+    }
+
+    /// What the 插入链接 dialog starts with. A cursor in a link selects the
+    /// whole link, which the dialog then edits.
+    pub fn link_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> LinkDraft {
+        let head = self.selection.head;
+        if self.selection.is_collapsed()
+            && let Some((range, _)) = self
+                .doc
+                .paragraph(head.block)
+                .and_then(|paragraph| links::link_range(paragraph, head.offset))
+        {
+            self.select(
+                Selection {
+                    anchor: Position::new(head.block, range.start),
+                    head: Position::new(head.block, range.end),
+                    upstream: false,
+                },
+                window,
+                cx,
+            );
+        }
+        let (start, end) = self.ordered_selection();
+        if start.block != end.block {
+            return LinkDraft::default();
+        }
+        let Some(paragraph) = self.doc.paragraph(start.block) else {
+            return LinkDraft::default();
+        };
+        let text = paragraph.text()[start.offset..end.offset].to_owned();
+        // The address every selected character links to.
+        let mut addresses = Vec::new();
+        let mut at = 0;
+        for run in &paragraph.runs {
+            let run_end = at + run.text.len();
+            if at < end.offset && run_end > start.offset {
+                addresses.push(run.props.link.clone());
+            }
+            at = run_end;
+        }
+        let address = match addresses.split_first() {
+            Some((first, rest)) if rest.iter().all(|other| other == first) => first.clone(),
+            _ => None,
+        };
+        LinkDraft {
+            text: (!text.contains(IMAGE_CHAR)).then_some(text),
+            address,
+        }
+    }
+
+    /// Links the selection to `address`, or takes its links away when
+    /// `address` is `None`. With `text`, the selection is replaced by it, or
+    /// it is put in at the cursor; without, the selection is linked as it
+    /// is. A link put in at the cursor without text shows its address.
+    pub fn set_link(
+        &mut self,
+        text: Option<String>,
+        address: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (start, end) = self.ordered_selection();
+        let Some(address) = address else {
+            if start != end {
+                self.edit(EditKind::Other, window, cx, |tx, selection| {
+                    tx.format_text(Range::new(start, end), links::unlink)?;
+                    Ok(selection)
+                });
+            }
+            return;
+        };
+        let current = (start.block == end.block)
+            .then(|| self.paragraph_text(start.block)[start.offset..end.offset].to_owned());
+        let text = text.filter(|text| !text.is_empty());
+        let shown = match (&text, start == end) {
+            (Some(text), _) if current.as_deref() != Some(text.as_str()) => Some(text.clone()),
+            (None, true) => Some(address.clone()),
+            _ => None,
+        };
+        match shown {
+            Some(shown) => {
+                self.edit(EditKind::Other, window, cx, |tx, selection| {
+                    // The formatting of the first character replaced, or of
+                    // the text before the cursor.
+                    let props_from = if start == end {
+                        start
+                    } else {
+                        let text = tx.doc().paragraph(start.block).map(Paragraph::text);
+                        let next =
+                            text.map_or(start.offset, |text| next_grapheme(&text, start.offset));
+                        Position::new(start.block, next)
+                    };
+                    let mut props = tx
+                        .doc()
+                        .paragraph(props_from.block)
+                        .map(|paragraph| paragraph.props_at(props_from.offset))
+                        .unwrap_or_default();
+                    links::link(&mut props, &address);
+                    let at = delete_selection(tx, selection)?;
+                    let end = tx.insert_text_with(at, &shown, props)?;
+                    Ok(Selection::collapsed(end))
+                });
+            }
+            None => {
+                self.edit(EditKind::Other, window, cx, |tx, selection| {
+                    tx.format_text(Range::new(start, end), |props| links::link(props, &address))?;
+                    Ok(selection)
+                });
+            }
+        }
+    }
+
+    /// The paragraph formatting at the cursor, as its style and its own
+    /// formatting make it together.
+    pub fn paragraph_format(&self) -> ParagraphProps {
+        let (start, _) = self.ordered_selection();
+        self.doc
+            .paragraph(start.block)
+            .map(|paragraph| self.doc.effective_paragraph_props(paragraph))
+            .unwrap_or_default()
+    }
+
+    /// One character of the paragraph at the cursor, in points: the unit
+    /// Chinese Word counts indents in, the font size of the paragraph's
+    /// style.
+    pub fn character_width(&self) -> f32 {
+        let (start, _) = self.ordered_selection();
+        self.doc
+            .paragraph(start.block)
+            .map_or(layout::DEFAULT_FONT_SIZE_PT, |paragraph| {
+                character_width(&self.doc, paragraph)
+            })
+    }
+
+    /// Changes the formatting of every selected paragraph, as one step to
+    /// undo. `change` is given each paragraph's own formatting, the part
+    /// that is not its style's.
+    pub fn change_paragraphs(
+        &mut self,
+        change: impl Fn(&mut ParagraphProps),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let blocks = self.selected_blocks();
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            for id in blocks {
+                tx.update_paragraph(id, |p| change(&mut p.props))?;
+            }
+            Ok(selection)
+        });
+    }
+
+    /// Sets the line spacing of the selected paragraphs.
+    pub fn set_line_spacing(
+        &mut self,
+        spacing: LineSpacing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_paragraphs(|props| props.line_spacing = Some(spacing), window, cx);
+    }
+
+    /// Indents the selected paragraphs by two characters more or less, as
+    /// Word's 增加缩进 and 减少缩进 do; list items move a level instead.
+    fn change_indent(&mut self, deeper: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.change_list_level(deeper, window, cx) {
+            return;
+        }
+        let changes: Vec<(BlockId, f32)> = self
+            .selected_blocks()
+            .into_iter()
+            .filter_map(|id| {
+                let paragraph = self.doc.paragraph(id)?;
+                let left = self
+                    .doc
+                    .effective_paragraph_props(paragraph)
+                    .indent_left
+                    .unwrap_or(0.0);
+                let step = INDENT_CHARACTERS * character_width(&self.doc, paragraph);
+                let next = if deeper {
+                    left + step
+                } else {
+                    (left - step).max(0.0)
+                };
+                (next != left).then_some((id, next))
+            })
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            for (id, left) in changes {
+                tx.update_paragraph(id, |p| p.props.indent_left = Some(left))?;
+            }
+            Ok(selection)
+        });
+    }
+
+    pub fn increase_indent(
+        &mut self,
+        _: &IncreaseIndent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_indent(true, window, cx);
+    }
+
+    pub fn decrease_indent(
+        &mut self,
+        _: &DecreaseIndent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_indent(false, window, cx);
     }
 
     fn set_alignment(&mut self, alignment: Alignment, window: &mut Window, cx: &mut Context<Self>) {
@@ -2995,17 +3340,21 @@ impl Render for Editor {
             .on_action(cx.listener(Self::toggle_numbered_list))
             .on_action(cx.listener(Self::align_left))
             .on_action(cx.listener(Self::align_center))
+            .on_action(cx.listener(Self::increase_indent))
+            .on_action(cx.listener(Self::decrease_indent))
             .on_action(cx.listener(Self::align_right))
             .on_action(cx.listener(Self::align_justify))
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
             .child(DocumentElement::new(cx.entity()));
+        let link_tip = self.link_tip(cx);
         div()
             .relative()
             .size_full()
             .child(editor)
             .when_some(overlay, |this, overlay| this.child(overlay))
+            .when_some(link_tip, |this, tip| this.child(tip))
     }
 }
 
@@ -3259,10 +3608,27 @@ fn delete_selection(tx: &mut Tx<'_>, selection: Selection) -> Result<Position, E
     }
 }
 
+/// The formatting text typed at `at` takes. Text typed at either end of a
+/// link is not part of it, as in Word.
 fn props_at(doc: &Document, at: Position) -> RunProps {
     doc.paragraph(at.block)
-        .map(|paragraph| paragraph.props_at(at.offset))
+        .map(|paragraph| {
+            let mut props = paragraph.props_at(at.offset);
+            if props.link.is_some() && !links::is_inside_link(paragraph, at.offset) {
+                links::unlink(&mut props);
+            }
+            props
+        })
         .unwrap_or_default()
+}
+
+/// The link under the pointer.
+struct HoveredLink {
+    address: String,
+    /// Where the pointer met it, relative to the view.
+    at: Point<Pixels>,
+    /// Whether Ctrl is held, so that a click opens it.
+    ready: bool,
 }
 
 /// Start and length of a scroll bar thumb along a track.
@@ -3343,6 +3709,16 @@ fn byte_to_utf16(text: &str, byte: usize) -> usize {
         .chars()
         .map(char::len_utf16)
         .sum()
+}
+
+/// How far 增加缩进 and 减少缩进 move a paragraph, in characters.
+const INDENT_CHARACTERS: f32 = 2.0;
+
+/// One character of `paragraph` in points: the font size of its style.
+fn character_width(doc: &Document, paragraph: &Paragraph) -> f32 {
+    doc.effective_run_props(paragraph, &RunProps::default())
+        .font_size
+        .unwrap_or(layout::DEFAULT_FONT_SIZE_PT)
 }
 
 #[cfg(test)]

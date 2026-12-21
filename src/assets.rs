@@ -31,6 +31,10 @@ gpui_kit::assets::icon_assets!(
         Table,
         TableProperties,
         Printer,
+        ListIndentIncrease,
+        ListIndentDecrease,
+        ListChevronsUpDown,
+        Link,
         // neo-ui's title bar: close, and restore from maximized.
         X,
         Copy,

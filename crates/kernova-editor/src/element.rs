@@ -150,6 +150,8 @@ impl Element for DocumentElement {
         );
         let cursor = if state.frame.column_cursor {
             CursorStyle::ResizeLeftRight
+        } else if state.frame.link_cursor {
+            CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
         };

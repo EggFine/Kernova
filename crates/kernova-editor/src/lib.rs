@@ -14,6 +14,7 @@ mod editor;
 mod element;
 pub mod fonts;
 pub mod layout;
+pub mod links;
 pub mod numbering;
 pub mod pdf;
 

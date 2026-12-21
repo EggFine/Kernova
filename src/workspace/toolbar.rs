@@ -1,6 +1,7 @@
 //! The toolbar: the File menu, undo, the paragraph style, the font, size and
-//! colors of the text, character formatting, lists, alignment, tables,
-//! pictures and search, in neo-ui's controls.
+//! colors of the text, character formatting, lists, indents, alignment, line
+//! spacing, tables, links and pictures, in neo-ui's controls. Search is in the
+//! title bar, as in Word.
 
 use super::{NewDocument, OpenDocument, SaveDocument, SaveDocumentAs, Workspace};
 use gpui_kit::assets::IconName;
@@ -10,7 +11,9 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
-use kernova_document::{Color, Document, ListKind, Origin, RunProps, Style, StyleId, StyleKind};
+use kernova_document::{
+    Color, Document, LineSpacing, ListKind, Origin, RunProps, Style, StyleId, StyleKind,
+};
 use kernova_editor::actions as editor_actions;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_editor::layout::to_hsla;
@@ -461,7 +464,7 @@ impl Workspace {
             .child(separator(cx))
             // A Select fills its parent, so each sits in a box of its width.
             .child(
-                div().flex_none().w(px(100.)).child(
+                div().flex_none().w(px(92.)).child(
                     neo_ui::select_small(&self.format.style, cx)
                         .id("paragraph-style")
                         .menu_width(px(160.))
@@ -469,7 +472,7 @@ impl Workspace {
                 ),
             )
             .child(
-                div().flex_none().w(px(136.)).child(
+                div().flex_none().w(px(112.)).child(
                     neo_ui::select_small(&self.format.font, cx)
                         .id("font-family")
                         .menu_width(px(240.))
@@ -479,7 +482,7 @@ impl Workspace {
                 ),
             )
             .child(
-                div().flex_none().w(px(96.)).child(
+                div().flex_none().w(px(80.)).child(
                     neo_ui::select_small(&self.format.size, cx)
                         .id("font-size")
                         .placeholder(size_label(self.format.size_shown))
@@ -544,6 +547,24 @@ impl Workspace {
                 cx,
                 |e, w, cx| e.toggle_numbered_list(&editor_actions::ToggleNumberedList, w, cx),
             ))
+            .child(self.editor_button(
+                IconName::ListIndentDecrease,
+                "decrease-indent",
+                "减少缩进",
+                "减少缩进 (Ctrl+Shift+M)",
+                false,
+                cx,
+                |e, w, cx| e.decrease_indent(&editor_actions::DecreaseIndent, w, cx),
+            ))
+            .child(self.editor_button(
+                IconName::ListIndentIncrease,
+                "increase-indent",
+                "增加缩进",
+                "增加缩进 (Ctrl+M)",
+                false,
+                cx,
+                |e, w, cx| e.increase_indent(&editor_actions::IncreaseIndent, w, cx),
+            ))
             .child(separator(cx))
             .child(self.editor_button(
                 IconName::TextAlignStart,
@@ -581,9 +602,21 @@ impl Workspace {
                 cx,
                 |e, w, cx| e.align_justify(&editor_actions::AlignJustify, w, cx),
             ))
+            .child(self.line_spacing_menu(&formatting, cx))
             .child(separator(cx))
             .child(self.table_picker(&formatting, cx))
             .child(self.table_menu(&formatting))
+            .child(
+                Button::new("insert-link")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Link)
+                    .accessibility_label("插入链接")
+                    .tooltip("插入链接 (Ctrl+K)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.insert_link(&super::InsertLink, window, cx)
+                    })),
+            )
             .child(
                 Button::new("insert-picture")
                     .ghost()
@@ -594,17 +627,6 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.choose_picture(&super::InsertPicture, window, cx)
                     })),
-            )
-            .child(
-                Button::new("find")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Search)
-                    .accessibility_label("查找")
-                    .tooltip("查找和替换 (Ctrl+F / Ctrl+H)")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.find(&super::Find, window, cx)),
-                    ),
             )
     }
 
@@ -734,6 +756,56 @@ impl Workspace {
     }
 
     /// The menu of changes to the table the cursor is in, usable only there.
+    /// Line spacing, with Word's usual choices, and the 段落 dialog.
+    fn line_spacing_menu(
+        &self,
+        formatting: &Formatting,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const CHOICES: [(&str, f32); 6] = [
+            ("1.0", 1.0),
+            ("1.15", 1.15),
+            ("1.5", 1.5),
+            ("2.0", 2.0),
+            ("2.5", 2.5),
+            ("3.0", 3.0),
+        ];
+        let editor = self.editor.clone();
+        let workspace = cx.entity().downgrade();
+        let current = formatting.line_spacing;
+        Button::new("line-spacing")
+            .ghost()
+            .xsmall()
+            .icon(IconName::ListChevronsUpDown)
+            .accessibility_label("行距")
+            .tooltip("行和段落间距")
+            .dropdown_menu(move |menu, _, _| {
+                let menu = CHOICES.iter().fold(menu, |menu, (label, multiple)| {
+                    let editor = editor.clone();
+                    let spacing = LineSpacing::Multiple(*multiple);
+                    menu.item(
+                        PopupMenuItem::new(*label)
+                            .checked(current == spacing)
+                            .on_click(move |_, window, cx| {
+                                editor.update(cx, |editor, cx| {
+                                    editor.set_line_spacing(spacing, window, cx);
+                                    window.focus(&editor.focus_handle(cx), cx);
+                                });
+                            }),
+                    )
+                });
+                let workspace = workspace.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new("段落设置…").on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.edit_paragraph(&super::EditParagraph, window, cx)
+                            });
+                        }),
+                    )
+            })
+    }
+
     fn table_menu(&self, formatting: &Formatting) -> impl IntoElement {
         let editor = self.editor.clone();
         let place = formatting.table;
