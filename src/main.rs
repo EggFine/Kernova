@@ -26,6 +26,12 @@ fn main() {
         let paths: Vec<PathBuf> = std::env::args_os().skip(2).map(PathBuf::from).collect();
         export_pdf(paths);
     }
+    // `kernova convert <in> <out>` saves a file in another format of the
+    // same kind, without opening a window.
+    if argument.as_deref() == Some(std::ffi::OsStr::new("convert")) {
+        let paths: Vec<PathBuf> = std::env::args_os().skip(2).map(PathBuf::from).collect();
+        convert(paths);
+    }
     // A file passed on the command line, as when opened from Explorer.
     let path = argument.map(PathBuf::from);
 
@@ -64,15 +70,137 @@ fn main() {
         });
 }
 
-/// `kernova export-pdf <document> <pdf>`: exits 0 once the PDF is written,
-/// or 1 after saying on stderr what went wrong.
-fn export_pdf(paths: Vec<PathBuf>) -> ! {
+/// What `kernova export-pdf` writes as PDF.
+enum Printable {
+    Document(kernova_document::Document),
+    Presentation(kernova_slides::Presentation),
+    Workbook(kernova_sheet::Workbook),
+}
+
+/// Reads a document, a workbook or a presentation in any format Kernova
+/// opens, telling them apart by the file's extension or content. Import
+/// warnings go to stderr.
+fn open_printable(path: &std::path::Path) -> Result<Printable, String> {
+    use kernova_format::FileKind;
+    let bytes = std::fs::read(path)
+        .map_err(|error| kernova_format::FormatError::from(error).to_string())?;
+    let warn = |warnings: &[String]| {
+        for warning in warnings {
+            eprintln!("{warning}");
+        }
+    };
+    match FileKind::detect(path, &bytes) {
+        Some(FileKind::Workbook) => {
+            let (_, imported) =
+                kernova_format::workbook::open(path).map_err(|error| error.to_string())?;
+            warn(&imported.warnings);
+            Ok(Printable::Workbook(imported.workbook))
+        }
+        Some(FileKind::Presentation) => {
+            let (_, imported) =
+                kernova_format::presentation::open(path).map_err(|error| error.to_string())?;
+            warn(&imported.warnings);
+            Ok(Printable::Presentation(imported.presentation))
+        }
+        _ => {
+            let (_, imported) = kernova_format::open(path).map_err(|error| error.to_string())?;
+            warn(&imported.warnings);
+            Ok(Printable::Document(imported.document))
+        }
+    }
+}
+
+/// `kernova convert <in> <out>`: saves a file in another format of the same
+/// kind, chosen by the output's extension: a document as `.knd`, `.docx` or
+/// `.md` (from those or from a PDF's text), a workbook as `.kns`, `.xlsx` or
+/// `.csv`, a presentation as `.knp` or `.pptx`. Exits 0 once written, 1
+/// after saying on stderr what went wrong, 2 for wrong arguments.
+fn convert(paths: Vec<PathBuf>) -> ! {
+    use kernova_format::{FileKind, Format, PresentationFormat, WorkbookFormat};
     let [input, output] = paths.as_slice() else {
-        eprintln!("用法：kernova export-pdf <文档> <输出的 PDF>");
+        eprintln!("用法：kernova convert <输入文件> <输出文件>");
         std::process::exit(2);
     };
-    let doc = match kernova_format::open(input) {
-        Ok((_, imported)) => imported.document,
+    let fail = |message: String| -> ! {
+        eprintln!("{message}");
+        std::process::exit(1)
+    };
+    let warn = |warnings: &[String]| {
+        for warning in warnings {
+            eprintln!("{warning}");
+        }
+    };
+    let bytes = std::fs::read(input).unwrap_or_else(|error| {
+        fail(format!(
+            "无法打开 {}：{}",
+            input.display(),
+            kernova_format::FormatError::from(error)
+        ))
+    });
+    let is_pdf = input
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        || bytes.starts_with(b"%PDF-");
+    let result = match FileKind::detect(input, &bytes) {
+        Some(FileKind::Workbook) => {
+            let Some(format) = WorkbookFormat::from_path(output) else {
+                fail(format!(
+                    "表格可以存为 .kns、.xlsx 或 .csv，不能存为 {}。",
+                    output.display()
+                ))
+            };
+            kernova_format::workbook::open(input).and_then(|(_, imported)| {
+                warn(&imported.warnings);
+                kernova_format::workbook::save(output, format, &imported.workbook)
+            })
+        }
+        Some(FileKind::Presentation) => {
+            let Some(format) = PresentationFormat::from_path(output) else {
+                fail(format!(
+                    "演示文稿可以存为 .knp 或 .pptx，不能存为 {}。",
+                    output.display()
+                ))
+            };
+            kernova_format::presentation::open(input).and_then(|(_, imported)| {
+                warn(&imported.warnings);
+                kernova_format::presentation::save(output, format, &imported.presentation)
+            })
+        }
+        _ => {
+            let Some(format) = Format::from_path(output) else {
+                fail(format!(
+                    "文档可以存为 .knd、.docx 或 .md，不能存为 {}；PDF 请用 export-pdf。",
+                    output.display()
+                ))
+            };
+            let imported = if is_pdf {
+                kernova_format::import_pdf(&bytes)
+            } else {
+                kernova_format::open(input).map(|(_, imported)| imported)
+            };
+            imported.and_then(|imported| {
+                warn(&imported.warnings);
+                kernova_format::save(output, format, &imported.document)
+            })
+        }
+    };
+    match result {
+        Ok(()) => std::process::exit(0),
+        Err(error) => fail(error.to_string()),
+    }
+}
+
+/// `kernova export-pdf <file> <pdf>`: exits 0 once the PDF is written, or 1
+/// after saying on stderr what went wrong. The file may be a document, a
+/// presentation (one slide to a page) or a workbook (printed as Excel
+/// prints it), in any format Kernova opens.
+fn export_pdf(paths: Vec<PathBuf>) -> ! {
+    let [input, output] = paths.as_slice() else {
+        eprintln!("用法：kernova export-pdf <文档、演示文稿或工作簿> <输出的 PDF>");
+        std::process::exit(2);
+    };
+    let printable = match open_printable(input) {
+        Ok(printable) => printable,
         Err(error) => {
             eprintln!("无法打开 {}：{error}", input.display());
             std::process::exit(1);
@@ -82,7 +210,20 @@ fn export_pdf(paths: Vec<PathBuf>) -> ! {
     gpui_kit::application().run(move |cx| {
         let text_system = WindowTextSystem::new(cx.text_system().clone());
         let fonts = kernova_editor::fonts::FontBook::new(text_system.all_font_names());
-        let code = match kernova_editor::pdf::export_pdf(&doc, &fonts, &text_system) {
+        let written = match &printable {
+            Printable::Document(doc) => kernova_editor::pdf::export_pdf(doc, &fonts, &text_system),
+            Printable::Presentation(presentation) => {
+                kernova_editor::slides_pdf::export_presentation_pdf(
+                    presentation,
+                    &fonts,
+                    &text_system,
+                )
+            }
+            Printable::Workbook(workbook) => {
+                kernova_editor::sheet_pdf::export_workbook_pdf(workbook, &fonts, &text_system)
+            }
+        };
+        let code = match written {
             Ok(pdf) => match std::fs::write(&output, pdf.bytes) {
                 Ok(()) => {
                     // `kernova mcp --headless` reads the page count.

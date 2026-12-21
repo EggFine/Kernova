@@ -30,6 +30,8 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev \
             libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev \
             libvulkan-dev libfontconfig-dev libfreetype-dev
+          # A Chinese font, which the PDF export tests print with.
+          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"

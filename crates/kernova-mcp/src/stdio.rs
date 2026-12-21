@@ -26,10 +26,12 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 const INSTRUCTIONS: &str = "Kernova is a word processor. These tools read and edit one document. \
 While the user has a Kernova window open, it is the document in that window: edits show there at once, the user can undo each tool call with Ctrl+Z, and the user opens and saves files. \
-Without a window, the tools work headless on a document of their own: open a .kn, .docx or .md file with open_document, or start with new_document, edit it, and write it with save_document; nothing is saved until you do. \
+Without a window, the tools work headless on a document of their own: open a .knd, .docx or .md file with open_document, or start with new_document, edit it, and write it with save_document; nothing is saved until you do. \
 get_document says which: its `mode` is \"window\" or \"headless\". \
 Paragraphs have stable ids such as \"b12\": get them from get_document, read_paragraphs, search or get_selection, and pass them to the editing tools. \
 For changes inside a paragraph prefer replace_text, which keeps its formatting; insert_paragraphs and replace_paragraph take Markdown. undo takes back the last change made through these tools.";
+
+const READ_FIRST: &str = "This session's calls now go to a Kernova window it has not read yet: the window opened after you worked on the headless document, or the connection to Kernova was made again. So that a change does not land in a document you have not seen, read it first with get_document or read_paragraphs, then make the change.";
 
 const NOT_RUNNING: &str = "The Kernova window this session works with has closed. Ask the user to open Kernova and the document again, then read it before editing.";
 const LOST: &str = "The connection to Kernova broke before it answered, so the change may or may not have been made. Read the document to check before trying again.";
@@ -67,6 +69,13 @@ struct Server {
     mode: Mode,
     relay: Option<RelayClient>,
     headless: HeadlessDocument,
+    /// Whether a tool call has been answered, by the headless document or
+    /// over a connection to the window.
+    answered: bool,
+    /// Whether the calls went to a document the agent has not read since:
+    /// a window that opened after headless calls, or one reached over a new
+    /// connection. Calls that change the document wait for a read.
+    unread: bool,
 }
 
 impl Server {
@@ -77,22 +86,23 @@ impl Server {
             mode: Mode::Undecided,
             relay: None,
             headless: HeadlessDocument::new(),
+            answered: false,
+            unread: false,
         }
     }
 
     /// Answers a tool call where the session's calls go, deciding that first
     /// if need be.
     fn answer(&mut self, tool: &str, arguments: &Value) -> Result<Value, String> {
-        match self.mode {
+        let answer = match self.mode {
             Mode::Window => self.relay_call(tool, arguments),
             Mode::Headless => self.headless.call(tool, arguments).0,
-            Mode::Undecided => match RelayClient::connect(&self.address, &self.client) {
-                Ok(relay) => {
-                    self.relay = Some(relay);
+            Mode::Undecided => match self.connect() {
+                Ok(()) => {
                     self.mode = Mode::Window;
                     self.relay_call(tool, arguments)
                 }
-                Err(_) => {
+                Err(()) => {
                     let (answer, changed) = self.headless.call(tool, arguments);
                     if changed {
                         self.mode = Mode::Headless;
@@ -100,7 +110,20 @@ impl Server {
                     answer
                 }
             },
+        };
+        self.answered = true;
+        answer
+    }
+
+    /// Connects to the window. After calls answered elsewhere, the window's
+    /// document is one the agent has not read.
+    fn connect(&mut self) -> Result<(), ()> {
+        let relay = RelayClient::connect(&self.address, &self.client).map_err(|_| ())?;
+        self.relay = Some(relay);
+        if self.answered {
+            self.unread = true;
         }
+        Ok(())
     }
 
     fn run(&mut self, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
@@ -110,6 +133,7 @@ impl Server {
                 continue;
             }
             let reply = match serde_json::from_str::<Value>(&line) {
+                Ok(Value::Array(batch)) => self.handle_batch(&batch),
                 Ok(message) => self.handle(&message),
                 Err(error) => Some(error_response(
                     Value::Null,
@@ -127,14 +151,40 @@ impl Server {
         Ok(())
     }
 
+    /// The answers to a JSON-RPC batch, which MCP 2025-03-26 allows: one
+    /// for each message that is not a notification, in an array, or `None`
+    /// if all are.
+    fn handle_batch(&mut self, batch: &[Value]) -> Option<Value> {
+        if batch.is_empty() {
+            return Some(error_response(Value::Null, -32600, "Invalid request"));
+        }
+        let replies: Vec<Value> = batch
+            .iter()
+            .filter_map(|message| self.handle(message))
+            .collect();
+        (!replies.is_empty()).then_some(Value::Array(replies))
+    }
+
     /// The answer to one message, or `None` for a notification.
     fn handle(&mut self, message: &Value) -> Option<Value> {
         let Some(message) = message.as_object() else {
             return Some(error_response(Value::Null, -32600, "Invalid request"));
         };
-        // Without a method it is a response, and this server asks nothing.
-        let method = message.get("method")?.as_str()?;
         let id = message.get("id").cloned();
+        let method = match message.get("method") {
+            Some(Value::String(method)) => method.as_str(),
+            // A response to a request; this server asks nothing.
+            None if message.contains_key("result") || message.contains_key("error") => {
+                return None;
+            }
+            _ => {
+                return Some(error_response(
+                    id.unwrap_or(Value::Null),
+                    -32600,
+                    "Invalid request: `method` must be a string.",
+                ));
+            }
+        };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let result = match method {
             "initialize" => Ok(self.initialize(&params)),
@@ -219,15 +269,20 @@ impl Server {
     /// more on a new connection; any other failure is reported.
     fn relay_call(&mut self, tool: &str, arguments: &Value) -> Result<Value, String> {
         for attempt in 0..2 {
-            if self.relay.is_none() {
-                match RelayClient::connect(&self.address, &self.client) {
-                    Ok(relay) => self.relay = Some(relay),
-                    Err(_) => return Err(NOT_RUNNING.into()),
-                }
+            if self.relay.is_none() && self.connect().is_err() {
+                return Err(NOT_RUNNING.into());
+            }
+            if self.unread && changes_document(tool) {
+                return Err(READ_FIRST.into());
             }
             let relay = self.relay.as_mut().expect("connected above");
             let failure = match relay.call(tool, arguments, CALL_TIMEOUT) {
-                Ok(answer) => return answer,
+                Ok(answer) => {
+                    if answer.is_ok() && tools::is_read(tool) {
+                        self.unread = false;
+                    }
+                    return answer;
+                }
                 Err(failure) => failure,
             };
             self.relay = None;
@@ -240,6 +295,17 @@ impl Server {
         }
         Err(NOT_RUNNING.into())
     }
+}
+
+/// Whether a call of `tool` in the window may change its document: every
+/// tool but those that read, write a PDF, or handle files, which the window
+/// refuses.
+fn changes_document(tool: &str) -> bool {
+    !tools::is_read(tool)
+        && !matches!(
+            tool,
+            "export_pdf" | "open_document" | "new_document" | "save_document"
+        )
 }
 
 /// Replaces an `insert_image` call's `path` with the file's bytes.
@@ -373,6 +439,144 @@ mod tests {
         // A read does not settle where the session works.
         assert_eq!(server.mode, Mode::Undecided);
         assert_eq!(answers[5]["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn invalid_requests_and_batches_are_answered() {
+        let mut server = Server::new(test_address("invalid"));
+        let input = [
+            r#"{"jsonrpc":"2.0","id":1,"method":5}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            r#"[{"jsonrpc":"2.0","id":3,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":"x","method":"tools/list"}]"#,
+            r#"{"jsonrpc":"2.0","id":4}"#,
+            r#"[]"#,
+            r#"[{"jsonrpc":"2.0","method":"notifications/initialized"}]"#,
+            r#"{"jsonrpc":"2.0","id":9,"result":{}}"#,
+        ]
+        .join("\n");
+        let mut output = Vec::new();
+        server.run(input.as_bytes(), &mut output).unwrap();
+        let answers: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(answers.len(), 5, "{answers:?}");
+        assert_eq!(answers[0]["id"], 1);
+        assert_eq!(answers[0]["error"]["code"], -32600);
+        assert_eq!(answers[1]["id"], 2);
+        // A batch gets an array of answers, without the notification's.
+        let batch = answers[2].as_array().unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0]["id"], 3);
+        assert_eq!(batch[1]["id"], "x");
+        assert!(batch[1]["result"]["tools"].is_array());
+        assert_eq!(answers[3]["id"], 4);
+        assert_eq!(answers[3]["error"]["code"], -32600);
+        // An empty batch is invalid; one of notifications only, and a
+        // response, get no answer.
+        assert_eq!(answers[4]["id"], Value::Null);
+        assert_eq!(answers[4]["error"]["code"], -32600);
+    }
+
+    #[test]
+    fn a_window_reached_after_headless_reads_must_be_read_before_editing() {
+        let address = test_address("read-first");
+        let mut server = Server::new(address.clone());
+        // No window yet: the agent reads its own, empty, document.
+        let answers = exchange(&mut server, &[call(1, "read_paragraphs", json!({}))]);
+        assert_eq!(answers[0]["result"]["isError"], false);
+        assert_eq!(server.mode, Mode::Undecided);
+        // The user opens Kernova with a document of their own.
+        let window = window(relay::listen(&address).unwrap());
+        let answers = exchange(
+            &mut server,
+            &[
+                call(
+                    2,
+                    "replace_paragraph",
+                    json!({ "id": "b1", "markdown": "代理写的" }),
+                ),
+                call(3, "undo", json!({})),
+                call(4, "read_paragraphs", json!({})),
+                call(
+                    5,
+                    "replace_paragraph",
+                    json!({ "id": "b1", "markdown": "代理写的" }),
+                ),
+            ],
+        );
+        for refused in &answers[..2] {
+            assert_eq!(refused["result"]["isError"], true);
+            assert_eq!(refused["result"]["content"][0]["text"], READ_FIRST);
+        }
+        assert_eq!(text_of(&answers[2])["paragraphs"][0]["text"], "标题");
+        assert_eq!(answers[3]["result"]["isError"], false);
+        drop(server);
+        assert_eq!(window.join().unwrap().plain_text(), "代理写的\n第一段。");
+    }
+
+    #[test]
+    fn a_new_connection_to_the_window_must_be_read_before_editing() {
+        let address = test_address("reconnect");
+        // A window that answers four calls, over however many connections.
+        let events = relay::listen(&address).unwrap();
+        let window = std::thread::spawn(move || {
+            let mut doc = kernova_markdown::import("# 标题\n\n第一段。\n").document;
+            let mut calls = 0;
+            while calls < 4
+                && let Ok(event) = events.recv_blocking()
+            {
+                let RelayEvent::Call(call) = event else {
+                    continue;
+                };
+                calls += 1;
+                let prepared = {
+                    let context = DocumentContext::new(&doc, Range::collapsed(doc.start()));
+                    prepare(call.tool(), call.arguments(), &context)
+                };
+                let answer = match prepared {
+                    Ok(Prepared::Read(answer)) => Ok(answer),
+                    Ok(Prepared::Edit(edit)) => doc
+                        .edit(Origin::Mcp, |tx| edit.apply(tx))
+                        .map(|(answer, _)| answer)
+                        .map_err(|error| error.to_string()),
+                    _ => Err("Not here.".into()),
+                };
+                call.reply(answer);
+            }
+            doc
+        });
+        let mut server = Server::new(address.clone());
+        let answers = exchange(
+            &mut server,
+            &[
+                call(1, "read_paragraphs", json!({})),
+                call(
+                    2,
+                    "replace_text",
+                    json!({ "find": "第一段", "replace": "一" }),
+                ),
+            ],
+        );
+        assert_eq!(answers[1]["result"]["isError"], false);
+        assert!(!server.unread);
+        // The connection breaks; the next call makes a new one, which may
+        // reach a window that opened another document meanwhile.
+        server.relay = None;
+        let answers = exchange(
+            &mut server,
+            &[
+                call(3, "replace_text", json!({ "find": "一", "replace": "二" })),
+                call(4, "get_document", json!({})),
+                call(5, "replace_text", json!({ "find": "一", "replace": "二" })),
+            ],
+        );
+        assert_eq!(answers[0]["result"]["content"][0]["text"], READ_FIRST);
+        assert_eq!(answers[1]["result"]["isError"], false);
+        assert_eq!(answers[2]["result"]["isError"], false);
+        drop(server);
+        assert_eq!(window.join().unwrap().plain_text(), "标题\n二。");
     }
 
     #[test]

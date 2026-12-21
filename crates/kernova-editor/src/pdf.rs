@@ -11,7 +11,7 @@ use crate::layout::{
     self, CellBox, DocumentLayout, Fragment, LayoutCache, PX_PER_PT, PageTextLine, Scale,
 };
 use gpui_kit::{FontId, FontStyle, Hsla, Pixels, ShapedLine, TextRun, WindowTextSystem, px};
-use kernova_document::{Document, ImageFormat, ImageId};
+use kernova_document::{Document, ImageData, ImageFormat, ImageId};
 use krilla::color::rgb;
 use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
 use krilla::image::Image;
@@ -85,12 +85,12 @@ pub fn export_pdf(
 }
 
 /// A length in the layout's pixels, at 100%, in points.
-fn pt(value: Pixels) -> f32 {
+pub(crate) fn pt(value: Pixels) -> f32 {
     f32::from(value) / PX_PER_PT
 }
 
 /// A color as PDF fill.
-fn fill(color: Hsla) -> Fill {
+pub(crate) fn fill(color: Hsla) -> Fill {
     let rgba = color.to_rgb();
     let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     Fill {
@@ -117,10 +117,7 @@ const SLANT: f32 = 0.21;
 
 struct Writer<'a> {
     doc: &'a Document,
-    text_system: &'a WindowTextSystem,
-    /// The system's fonts, read on first use.
-    database: Option<fontdb::Database>,
-    fonts: HashMap<FontId, Option<EmbeddedFont>>,
+    glyphs: GlyphWriter<'a>,
     images: HashMap<ImageId, Option<Image>>,
 }
 
@@ -128,9 +125,7 @@ impl<'a> Writer<'a> {
     fn new(doc: &'a Document, text_system: &'a WindowTextSystem) -> Self {
         Writer {
             doc,
-            text_system,
-            database: None,
-            fonts: HashMap::new(),
+            glyphs: GlyphWriter::new(text_system),
             images: HashMap::new(),
         }
     }
@@ -206,10 +201,99 @@ impl<'a> Writer<'a> {
     }
 
     fn page_text(&mut self, surface: &mut Surface<'_>, line: &PageTextLine) {
-        self.shaped(surface, &line.shaped, &line.runs, line.x, line.baseline);
+        self.glyphs
+            .shaped(surface, &line.shaped, &line.runs, line.x, line.baseline);
     }
 
     fn fragment(
+        &mut self,
+        surface: &mut Surface<'_>,
+        fragment: &Fragment,
+        left: Pixels,
+        baseline: Pixels,
+    ) {
+        self.glyphs.fragment(surface, fragment, left, baseline);
+    }
+
+    /// A table cell's top and left edges, and its right and bottom ones
+    /// where no neighbour draws them. Tables without borders print none.
+    fn cell_edges(
+        &mut self,
+        surface: &mut Surface<'_>,
+        cell: &CellBox,
+        (left, top): (Pixels, Pixels),
+        dy: Pixels,
+    ) {
+        if !cell.borders {
+            return;
+        }
+        let line = 0.5;
+        let black = fill(gpui_kit::black());
+        let x = pt(left + cell.bounds.left());
+        let y = pt(top + cell.bounds.top() + dy);
+        let (w, h) = (pt(cell.bounds.size.width), pt(cell.bounds.size.height));
+        let across = w + if cell.right_edge { line } else { 0.0 };
+        rect(surface, x, y, across, line, black.clone());
+        rect(surface, x, y, line, h, black.clone());
+        if cell.right_edge {
+            rect(surface, x + w, y, line, h, black.clone());
+        }
+        if cell.bottom_edge {
+            rect(surface, x, y + h, across, line, black);
+        }
+    }
+
+    /// A picture of the document, as the PDF can hold it.
+    fn image(&mut self, id: ImageId) -> Option<Image> {
+        if let Some(image) = self.images.get(&id) {
+            return image.clone();
+        }
+        let image = self.doc.image(id).and_then(pdf_image);
+        self.images.insert(id, image.clone());
+        image
+    }
+}
+
+/// Picture data as the PDF can hold it: PNG, JPEG, GIF and WebP as they
+/// are, BMP and TIFF as pixels. SVG pictures are left out.
+pub(crate) fn pdf_image(data: &ImageData) -> Option<Image> {
+    let bytes = data.bytes.to_vec();
+    match data.format {
+        ImageFormat::Png => Image::from_png(bytes.into(), true).ok(),
+        ImageFormat::Jpeg => Image::from_jpeg(bytes.into(), true).ok(),
+        ImageFormat::Gif => Image::from_gif(bytes.into(), true).ok(),
+        ImageFormat::Webp => Image::from_webp(bytes.into(), true).ok(),
+        ImageFormat::Bmp | ImageFormat::Tiff => {
+            let pixels = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            let (width, height) = pixels.dimensions();
+            Some(Image::from_rgba8(pixels.into_raw(), width, height))
+        }
+        ImageFormat::Svg => None,
+    }
+}
+
+/// Writes shaped text into PDFs as real text, in the font files the text
+/// system shaped it with, embedding each font once per document. Keep one
+/// for all the pages of a document.
+pub struct GlyphWriter<'a> {
+    text_system: &'a WindowTextSystem,
+    /// The system's fonts, read on first use.
+    database: Option<fontdb::Database>,
+    fonts: HashMap<FontId, Option<EmbeddedFont>>,
+}
+
+impl<'a> GlyphWriter<'a> {
+    pub fn new(text_system: &'a WindowTextSystem) -> Self {
+        GlyphWriter {
+            text_system,
+            database: None,
+            fonts: HashMap::new(),
+        }
+    }
+
+    /// Draws a fragment of a line whose start is at `left` and baseline at
+    /// `baseline`, in the layout's pixels at 100%.
+    pub fn fragment(
         &mut self,
         surface: &mut Surface<'_>,
         fragment: &Fragment,
@@ -225,9 +309,10 @@ impl<'a> Writer<'a> {
         );
     }
 
-    /// Draws shaped text whose start is at `x` and baseline at `baseline`:
-    /// highlights first, then glyphs, then underlines and strikethroughs.
-    fn shaped(
+    /// Draws shaped text whose start is at `x` and baseline at `baseline`,
+    /// in the layout's pixels at 100%: highlights first, then glyphs, then
+    /// underlines and strikethroughs.
+    pub fn shaped(
         &mut self,
         surface: &mut Surface<'_>,
         shaped: &ShapedLine,
@@ -390,34 +475,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A table cell's top and left edges, and its right and bottom ones
-    /// where no neighbour draws them. Tables without borders print none.
-    fn cell_edges(
-        &mut self,
-        surface: &mut Surface<'_>,
-        cell: &CellBox,
-        (left, top): (Pixels, Pixels),
-        dy: Pixels,
-    ) {
-        if !cell.borders {
-            return;
-        }
-        let line = 0.5;
-        let black = fill(gpui_kit::black());
-        let x = pt(left + cell.bounds.left());
-        let y = pt(top + cell.bounds.top() + dy);
-        let (w, h) = (pt(cell.bounds.size.width), pt(cell.bounds.size.height));
-        let across = w + if cell.right_edge { line } else { 0.0 };
-        rect(surface, x, y, across, line, black.clone());
-        rect(surface, x, y, line, h, black.clone());
-        if cell.right_edge {
-            rect(surface, x + w, y, line, h, black.clone());
-        }
-        if cell.bottom_edge {
-            rect(surface, x, y + h, across, line, black);
-        }
-    }
-
     /// The font file of a font the layout used.
     fn font(&mut self, id: FontId) -> Option<EmbeddedFont> {
         if let Some(found) = self.fonts.get(&id) {
@@ -465,6 +522,10 @@ impl<'a> Writer<'a> {
             fontdb::Family::Name("SimSun"),
             fontdb::Family::Name("Noto Sans CJK SC"),
             fontdb::Family::Name("PingFang SC"),
+            fontdb::Family::Name("Source Han Sans SC"),
+            fontdb::Family::Name("WenQuanYi Micro Hei"),
+            fontdb::Family::Name("WenQuanYi Zen Hei"),
+            fontdb::Family::Name("Droid Sans Fallback"),
             fontdb::Family::SansSerif,
         ];
         let face = database.query(&fontdb::Query {
@@ -481,34 +542,17 @@ impl<'a> Writer<'a> {
             database
         })
     }
-
-    /// A picture of the document, as the PDF can hold it.
-    fn image(&mut self, id: ImageId) -> Option<Image> {
-        if let Some(image) = self.images.get(&id) {
-            return image.clone();
-        }
-        let image = self.doc.image(id).and_then(|data| {
-            let bytes = data.bytes.to_vec();
-            match data.format {
-                ImageFormat::Png => Image::from_png(bytes.into(), true).ok(),
-                ImageFormat::Jpeg => Image::from_jpeg(bytes.into(), true).ok(),
-                ImageFormat::Gif => Image::from_gif(bytes.into(), true).ok(),
-                ImageFormat::Webp => Image::from_webp(bytes.into(), true).ok(),
-                ImageFormat::Bmp | ImageFormat::Tiff => {
-                    let pixels = image::load_from_memory(&bytes).ok()?.to_rgba8();
-                    let (width, height) = pixels.dimensions();
-                    Some(Image::from_rgba8(pixels.into_raw(), width, height))
-                }
-                ImageFormat::Svg => None,
-            }
-        });
-        self.images.insert(id, image.clone());
-        image
-    }
 }
 
 /// Fills a rectangle, in points.
-fn rect(surface: &mut Surface<'_>, x: f32, y: f32, width: f32, height: f32, paint: Fill) {
+pub(crate) fn rect(
+    surface: &mut Surface<'_>,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    paint: Fill,
+) {
     let Some(rect) = Rect::from_xywh(x, y, width.max(0.01), height.max(0.01)) else {
         return;
     };

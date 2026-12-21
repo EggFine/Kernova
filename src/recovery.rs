@@ -2,7 +2,7 @@
 //!
 //! Each window holds a session in the recovery directory: a lock file it
 //! keeps locked while it runs, and, while its document has unsaved changes,
-//! a `.kn` copy of the document and a `.json` note of where it came from.
+//! a `.knd` copy of the document and a `.json` note of where it came from.
 //! A window that closes normally removes them. Copies whose lock nobody
 //! holds belong to a Kernova that ended without closing its window; the
 //! next Kernova offers them back.
@@ -84,7 +84,7 @@ impl RecoveryDir {
                 // Its window is still open.
                 continue;
             }
-            let copy = self.path(&id, "kn");
+            let copy = self.path(&id, "knd");
             let info = fs::read(self.path(&id, "json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<RecoveryInfo>(&bytes).ok());
@@ -122,7 +122,7 @@ pub struct RecoverySession {
 impl RecoverySession {
     /// Writes a copy of the document, replacing the last one.
     pub fn save(&self, doc: &Document, info: &RecoveryInfo) -> io::Result<()> {
-        kernova_format::save(&self.dir.path(&self.id, "kn"), Format::Native, doc)
+        kernova_format::save(&self.dir.path(&self.id, "knd"), Format::Native, doc)
             .map_err(io::Error::other)?;
         let note = serde_json::to_vec_pretty(info).map_err(io::Error::other)?;
         let path = self.dir.path(&self.id, "json");
@@ -133,14 +133,14 @@ impl RecoverySession {
 
     /// Removes the copy, as when the document is saved.
     pub fn clear(&self) {
-        let _ = fs::remove_file(self.dir.path(&self.id, "kn"));
+        let _ = fs::remove_file(self.dir.path(&self.id, "knd"));
         let _ = fs::remove_file(self.dir.path(&self.id, "json"));
     }
 
     /// Takes over an orphan's copy, as when its document is recovered into
     /// this session's window, so it stays safe until the next copy.
     pub fn adopt(&self, orphan: Orphan) -> io::Result<()> {
-        for extension in ["kn", "json"] {
+        for extension in ["knd", "json"] {
             fs::rename(
                 orphan.dir.path(&orphan.id, extension),
                 self.dir.path(&self.id, extension),
@@ -182,7 +182,7 @@ impl Orphan {
 
     /// The document as it was last copied.
     pub fn load(&self) -> Result<Document, kernova_format::FormatError> {
-        let bytes = fs::read(self.dir.path(&self.id, "kn"))?;
+        let bytes = fs::read(self.dir.path(&self.id, "knd"))?;
         Ok(kernova_format::import(Format::Native, &bytes)?.document)
     }
 
@@ -194,7 +194,7 @@ impl Orphan {
 }
 
 fn remove_files(dir: &RecoveryDir, id: &str) {
-    for extension in ["kn", "json", "lock"] {
+    for extension in ["knd", "json", "lock"] {
         let _ = fs::remove_file(dir.path(id, extension));
     }
 }
@@ -301,7 +301,7 @@ mod tests {
     fn closing_or_saving_removes_the_copy() {
         let dir = temp_dir("close");
         let session = dir.start_session().unwrap();
-        session.save(&doc("内容"), &info("a.kn")).unwrap();
+        session.save(&doc("内容"), &info("a.knd")).unwrap();
         session.clear();
         session.abandon();
         // Only a lock was left, and the scan removes it.
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 
         let session = dir.start_session().unwrap();
-        session.save(&doc("内容"), &info("b.kn")).unwrap();
+        session.save(&doc("内容"), &info("b.knd")).unwrap();
         drop(session);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
     }

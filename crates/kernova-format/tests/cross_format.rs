@@ -96,7 +96,7 @@ fn real_docx_saves_and_reopens_as_native() {
 
     let dir = std::env::temp_dir().join(format!("kernova-cross-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sample.kn");
+    let path = dir.join("sample.knd");
     save(&path, Format::Native, &imported.document).unwrap();
     let (format, reopened) = open(&path).unwrap();
     assert_eq!(format, Format::Native);

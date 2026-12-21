@@ -1,5 +1,6 @@
 //! Reading `w:pPr` and `w:rPr`.
 
+use super::theme::ThemeFonts;
 use crate::units::{parse_length, parse_number};
 use crate::vocab::HIGHLIGHT_COLORS;
 use crate::xml::Element;
@@ -57,7 +58,7 @@ pub(crate) struct RawParagraph {
     pub left_chars: Option<f32>,
     pub right_chars: Option<f32>,
     pub first_line_chars: Option<f32>,
-    /// Spacing in lines, used where no length in points is given.
+    /// Spacing in lines, which supersedes a length in points.
     pub before_lines: Option<f32>,
     pub after_lines: Option<f32>,
 }
@@ -100,8 +101,28 @@ impl RawParagraph {
         } else {
             twips("w:after").map(|v| v.max(0.0))
         };
-        self.before_lines = lines("w:beforeLines");
-        self.after_lines = lines("w:afterLines");
+        // Spacing in lines supersedes the length in points, and automatic
+        // spacing both. Word writes 0 lines beside a length to say "not in
+        // lines", as with indents in characters.
+        let in_lines = |lines: Option<f32>, auto: bool, points: Option<f32>| {
+            lines.filter(|lines| !auto && (*lines != 0.0 || points.is_none()))
+        };
+        self.before_lines = in_lines(
+            lines("w:beforeLines"),
+            auto("w:beforeAutospacing"),
+            self.props.space_before,
+        );
+        self.after_lines = in_lines(
+            lines("w:afterLines"),
+            auto("w:afterAutospacing"),
+            self.props.space_after,
+        );
+        if self.before_lines.is_some() {
+            self.props.space_before = None;
+        }
+        if self.after_lines.is_some() {
+            self.props.space_after = None;
+        }
         if let Some(line) = spacing.attr("w:line") {
             let rule = spacing.attr("w:lineRule").unwrap_or("auto");
             self.props.line_spacing = match rule.trim() {
@@ -166,11 +187,11 @@ impl RawParagraph {
         if let Some(chars) = self.first_line_chars {
             props.first_line_indent = Some(chars * font_size);
         }
-        if props.space_before.is_none() {
-            props.space_before = self.before_lines.map(|lines| lines / 100.0 * line_pitch);
+        if let Some(lines) = self.before_lines {
+            props.space_before = Some(lines.max(0.0) / 100.0 * line_pitch);
         }
-        if props.space_after.is_none() {
-            props.space_after = self.after_lines.map(|lines| lines / 100.0 * line_pitch);
+        if let Some(lines) = self.after_lines {
+            props.space_after = Some(lines.max(0.0) / 100.0 * line_pitch);
         }
         props
     }
@@ -180,8 +201,30 @@ impl RawParagraph {
         self.left_chars.is_some()
             || self.right_chars.is_some()
             || self.first_line_chars.is_some()
-            || (self.props.space_before.is_none() && self.before_lines.is_some())
-            || (self.props.space_after.is_none() && self.after_lines.is_some())
+            || self.before_lines.is_some()
+            || self.after_lines.is_some()
+    }
+
+    /// Takes from `base` the lengths in characters and lines that it gives
+    /// where this one gives no length at all, as a style takes them from
+    /// the document defaults.
+    pub fn inherit_relative(&mut self, base: &RawParagraph) {
+        let props = &self.props;
+        if self.left_chars.is_none() && props.indent_left.is_none() {
+            self.left_chars = base.left_chars;
+        }
+        if self.right_chars.is_none() && props.indent_right.is_none() {
+            self.right_chars = base.right_chars;
+        }
+        if self.first_line_chars.is_none() && props.first_line_indent.is_none() {
+            self.first_line_chars = base.first_line_chars;
+        }
+        if self.before_lines.is_none() && props.space_before.is_none() {
+            self.before_lines = base.before_lines;
+        }
+        if self.after_lines.is_none() && props.space_after.is_none() {
+            self.after_lines = base.after_lines;
+        }
     }
 }
 
@@ -217,7 +260,8 @@ pub(crate) struct RawRun {
 }
 
 impl RawRun {
-    pub fn parse(rpr: &Element) -> Self {
+    /// Reads a `w:rPr`. `theme` gives the typefaces of theme fonts.
+    pub fn parse(rpr: &Element, theme: &ThemeFonts) -> Self {
         let mut raw = RawRun::default();
         let mut highlight = None;
         let mut shading = None;
@@ -226,15 +270,12 @@ impl RawRun {
             match child.name.as_str() {
                 "w:rStyle" => raw.style = child.attr("w:val").map(|id| id.trim().to_owned()),
                 "w:rFonts" => {
-                    // A theme font wins over the explicit one, and theme
-                    // fonts are not imported.
-                    let font = |theme: &str, name: &str| {
-                        if child.attr(theme).is_some() {
-                            return None;
-                        }
-                        child
-                            .attr(name)
-                            .map(str::trim)
+                    // A theme font supersedes the typeface written beside
+                    // it, which stands in only where the theme gives none.
+                    let font = |theme_font: &str, name: &str| {
+                        let themed = child.attr(theme_font).and_then(|font| theme.typeface(font));
+                        themed
+                            .or_else(|| child.attr(name).map(str::trim))
                             .filter(|font| !font.is_empty())
                             .map(str::to_owned)
                     };
@@ -340,13 +381,16 @@ mod tests {
 
     #[test]
     fn run_properties() {
-        let raw = RawRun::parse(&element(
-            "<w:rPr><w:rStyle w:val=\"a7\"/>\
+        let raw = RawRun::parse(
+            &element(
+                "<w:rPr><w:rStyle w:val=\"a7\"/>\
              <w:rFonts w:ascii=\"Arial\" w:eastAsia=\"黑体\" w:hAnsi=\"Arial\"/>\
              <w:b w:val=\"0\"/><w:i/><w:dstrike/><w:color w:val=\"auto\"/><w:sz w:val=\"28\"/>\
              <w:highlight w:val=\"yellow\"/><w:u w:val=\"none\"/><w:vertAlign w:val=\"subscript\"/>\
              <w:vanish/></w:rPr>",
-        ));
+            ),
+            &ThemeFonts::default(),
+        );
         assert_eq!(raw.style.as_deref(), Some("a7"));
         assert!(raw.hidden);
         let p = raw.props;
@@ -364,18 +408,34 @@ mod tests {
 
     #[test]
     fn theme_fonts_and_shading() {
-        let p = RawRun::parse(&element(
+        let rpr = element(
             "<w:rPr><w:rFonts w:asciiTheme=\"minorHAnsi\" w:ascii=\"Calibri\" \
-             w:eastAsiaTheme=\"minorEastAsia\" w:eastAsia=\"等线\"/>\
+             w:eastAsiaTheme=\"minorEastAsia\" w:eastAsia=\"等线\" w:hAnsiTheme=\"minorHAnsi\"/>\
              <w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"D9D9D9\"/></w:rPr>",
-        ))
-        .props;
-        assert_eq!(p.font_family, None);
-        assert_eq!(p.font_family_east_asia, None);
+        );
+        // The theme's typefaces supersede those written beside them...
+        let theme = ThemeFonts::parse(
+            &parse(
+                "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+                 <a:themeElements><a:fontScheme><a:minorFont><a:latin typeface=\"Aptos\"/>\
+                 <a:ea typeface=\"\"/><a:font script=\"Hans\" typeface=\"等线\"/></a:minorFont>\
+                 </a:fontScheme></a:themeElements></a:theme>"
+                    .as_bytes(),
+            )
+            .unwrap(),
+        );
+        let p = RawRun::parse(&rpr, &theme).props;
+        assert_eq!(p.font_family.as_deref(), Some("Aptos"));
+        assert_eq!(p.font_family_east_asia.as_deref(), Some("等线"));
         assert_eq!(p.highlight, Some(Color::rgb(0xD9, 0xD9, 0xD9)));
-        let auto = RawRun::parse(&element(
-            "<w:rPr><w:shd w:val=\"clear\" w:fill=\"auto\"/></w:rPr>",
-        ));
+        // ...which stand in where there is no theme.
+        let p = RawRun::parse(&rpr, &ThemeFonts::default()).props;
+        assert_eq!(p.font_family.as_deref(), Some("Calibri"));
+        assert_eq!(p.font_family_east_asia.as_deref(), Some("等线"));
+        let auto = RawRun::parse(
+            &element("<w:rPr><w:shd w:val=\"clear\" w:fill=\"auto\"/></w:rPr>"),
+            &ThemeFonts::default(),
+        );
         assert_eq!(auto.props.highlight, None);
     }
 
@@ -406,6 +466,26 @@ mod tests {
         assert_eq!(props.line_spacing, Some(LineSpacing::Multiple(1.5)));
         assert_eq!(props.alignment, Some(Alignment::Justify));
         assert_eq!(props.keep_with_next, Some(true));
+    }
+
+    #[test]
+    fn spacing_in_lines_supersedes_points() {
+        let props = RawParagraph::parse(&element(
+            "<w:pPr><w:spacing w:before=\"0\" w:beforeLines=\"100\" \
+             w:after=\"240\" w:afterLines=\"50\"/></w:pPr>",
+        ))
+        .resolve(10.5, 15.6);
+        assert_eq!(props.space_before, Some(15.6));
+        assert_eq!(props.space_after, Some(7.8));
+        // Zero lines beside a length means the length; automatic spacing
+        // wins over both.
+        let props = RawParagraph::parse(&element(
+            "<w:pPr><w:spacing w:before=\"240\" w:beforeLines=\"0\" \
+             w:afterLines=\"50\" w:afterAutospacing=\"1\"/></w:pPr>",
+        ))
+        .resolve(10.5, 15.6);
+        assert_eq!(props.space_before, Some(12.0));
+        assert_eq!(props.space_after, Some(14.0));
     }
 
     #[test]

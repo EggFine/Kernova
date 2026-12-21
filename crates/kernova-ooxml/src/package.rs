@@ -1,7 +1,7 @@
 //! The Open Packaging Conventions layer: parts in a ZIP archive and the
 //! relationships between them.
 
-use crate::DocxError;
+use crate::OpcError;
 use crate::xml::{self, Element};
 use std::io::{Cursor, Read, Write};
 use zip::ZipArchive;
@@ -11,19 +11,33 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 /// file cannot exhaust memory.
 const MAX_PART_SIZE: u64 = 128 * 1024 * 1024;
 
+/// Whether the bytes are an OLE compound file: a Word, Excel or PowerPoint
+/// 97-2003 file (.doc, .xls, .ppt), or an Office file with an open password,
+/// which Office encrypts into the same container.
+pub fn is_legacy_office(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+}
+
 /// Relationship type suffixes. Transitional and Strict OOXML use different
 /// URI prefixes but the same final segment.
-pub(crate) mod rel_type {
+pub mod rel_type {
     pub const OFFICE_DOCUMENT: &str = "/officeDocument";
     pub const STYLES: &str = "/styles";
     pub const NUMBERING: &str = "/numbering";
     pub const CORE_PROPERTIES: &str = "/core-properties";
     pub const IMAGE: &str = "/image";
+    pub const THEME: &str = "/theme";
+    pub const WORKSHEET: &str = "/worksheet";
+    pub const SHARED_STRINGS: &str = "/sharedStrings";
+    pub const SLIDE: &str = "/slide";
+    pub const SLIDE_LAYOUT: &str = "/slideLayout";
+    pub const SLIDE_MASTER: &str = "/slideMaster";
+    pub const NOTES_SLIDE: &str = "/notesSlide";
 }
 
 /// A relationship from one part to another part or to an external resource.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Relationship {
+pub struct Relationship {
     pub id: String,
     pub kind: String,
     /// For internal targets, the part name without a leading `/`; for
@@ -34,7 +48,7 @@ pub(crate) struct Relationship {
 
 /// The relationships of one part.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Relationships {
+pub struct Relationships {
     pub list: Vec<Relationship>,
 }
 
@@ -53,20 +67,15 @@ impl Relationships {
 }
 
 /// A package opened for reading.
-pub(crate) struct Package<'a> {
+pub struct Package<'a> {
     archive: ZipArchive<Cursor<&'a [u8]>>,
     names: Vec<String>,
 }
 
 impl<'a> Package<'a> {
-    pub fn open(bytes: &'a [u8]) -> Result<Self, DocxError> {
-        if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-            return Err(DocxError::Invalid(
-                "这是 Word 97-2003 格式（.doc）或设置了打开密码的文件，Kernova 无法打开。\
-                 请先在 Word 或 WPS 中去掉密码，或另存为 .docx 格式。"
-                    .into(),
-            ));
-        }
+    /// Opens a ZIP package. Callers check [`is_legacy_office`] first, to
+    /// explain an old binary Office file in their own words.
+    pub fn open(bytes: &'a [u8]) -> Result<Self, OpcError> {
         let archive = ZipArchive::new(Cursor::new(bytes))?;
         let names = archive
             .file_names()
@@ -99,7 +108,7 @@ impl<'a> Package<'a> {
     }
 
     /// The bytes of a part, or `None` if the package has no such part.
-    pub fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, DocxError> {
+    pub fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, OpcError> {
         let Some(name) = self.entry_name(part) else {
             return Ok(None);
         };
@@ -107,26 +116,26 @@ impl<'a> Package<'a> {
         let mut bytes = Vec::new();
         file.take(MAX_PART_SIZE + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_PART_SIZE {
-            return Err(DocxError::TooLarge(name));
+            return Err(OpcError::TooLarge(name));
         }
         Ok(Some(bytes))
     }
 
     /// A part parsed as XML, or `None` if the package has no such part.
-    pub fn read_xml(&mut self, part: &str) -> Result<Option<Element>, DocxError> {
+    pub fn read_xml(&mut self, part: &str) -> Result<Option<Element>, OpcError> {
         let Some(bytes) = self.read(part)? else {
             return Ok(None);
         };
         xml::parse(&bytes)
             .map(Some)
-            .map_err(|message| DocxError::Xml {
+            .map_err(|message| OpcError::Xml {
                 part: part.trim_start_matches('/').to_owned(),
                 message,
             })
     }
 
     /// The relationships of a part; `""` names the package itself.
-    pub fn relationships(&mut self, source: &str) -> Result<Relationships, DocxError> {
+    pub fn relationships(&mut self, source: &str) -> Result<Relationships, OpcError> {
         let (dir, file) = split_part(source);
         let rels_part = if source.is_empty() {
             "_rels/.rels".to_owned()
@@ -223,8 +232,14 @@ fn percent_decode(text: &str) -> String {
 }
 
 /// Writes parts into a ZIP archive.
-pub(crate) struct PackageWriter {
+pub struct PackageWriter {
     zip: ZipWriter<Cursor<Vec<u8>>>,
+}
+
+impl Default for PackageWriter {
+    fn default() -> Self {
+        PackageWriter::new()
+    }
 }
 
 impl PackageWriter {
@@ -234,7 +249,7 @@ impl PackageWriter {
         }
     }
 
-    pub fn add(&mut self, name: &str, content: &str) -> Result<(), DocxError> {
+    pub fn add(&mut self, name: &str, content: &str) -> Result<(), OpcError> {
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         self.zip.start_file(name, options)?;
@@ -243,7 +258,7 @@ impl PackageWriter {
     }
 
     /// Adds a part that is compressed already, such as a picture.
-    pub fn add_stored(&mut self, name: &str, content: &[u8]) -> Result<(), DocxError> {
+    pub fn add_stored(&mut self, name: &str, content: &[u8]) -> Result<(), OpcError> {
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         self.zip.start_file(name, options)?;
@@ -251,7 +266,7 @@ impl PackageWriter {
         Ok(())
     }
 
-    pub fn finish(self) -> Result<Vec<u8>, DocxError> {
+    pub fn finish(self) -> Result<Vec<u8>, OpcError> {
         Ok(self.zip.finish()?.into_inner())
     }
 }
@@ -292,8 +307,10 @@ mod tests {
     }
 
     #[test]
-    fn refuses_legacy_doc_files() {
+    fn recognizes_legacy_office_files() {
         let ole = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0];
-        assert!(matches!(Package::open(&ole), Err(DocxError::Invalid(_))));
+        assert!(is_legacy_office(&ole));
+        assert!(!is_legacy_office(b"PK\x03\x04"));
+        assert!(matches!(Package::open(&ole), Err(OpcError::Zip(_))));
     }
 }

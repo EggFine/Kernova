@@ -1,27 +1,38 @@
-//! Kernova's own file format, `.kn`.
+//! Kernova's own file formats: `.knd` documents, `.kns` spreadsheets and
+//! `.knp` presentations.
 //!
-//! A file is a ZIP package, like DOCX and ODF, with these entries:
+//! All three are the same kind of ZIP package, like DOCX and ODF, with these
+//! entries:
 //!
-//! - `mimetype`: the first entry, stored uncompressed, holding
-//!   [`MIME_TYPE`]. Placed first so the type shows in the file's first bytes.
-//! - `manifest.json`: `{"format": "kernova", "version": 1, "generator": ...}`.
-//! - `document.json`: the document model, as serialized by
-//!   `kernova-document`.
+//! - `mimetype`: the first entry, stored uncompressed, holding the kind's
+//!   media type ([`PackageKind::mime_type`]). Placed first so the type shows
+//!   in the file's first bytes, and a file is known by its content, not only
+//!   by its name.
+//! - `manifest.json`: `{"format": "kernova", "kind": "document", "version":
+//!   1, "generator": ...}`.
+//! - `document.json`, `workbook.json` or `presentation.json`: the model, as
+//!   serialized by `kernova-document`, `kernova-sheet` or `kernova-slides`.
+//! - `media/…`: the pictures of a document or a presentation, stored as they
+//!   are.
 //!
-//! Later versions add entries (images, comments, AI conversations and
-//! suggestions) rather than change these, and readers skip entries they do
-//! not know. The manifest's `version` goes up only when a reader of an older
-//! version would misread the file; such a file is refused, not guessed at.
+//! Later versions add entries (comments, AI conversations and suggestions)
+//! rather than change these, and readers skip entries they do not know. The
+//! manifest's `version` goes up only when a reader of an older version
+//! would misread the file; such a file is refused, not guessed at.
 
 use kernova_document::{Document, ImageData, ImageId, Imported};
+use kernova_sheet::Workbook;
+use kernova_slides::Presentation;
 use serde::{Deserialize, Serialize};
-use std::io::{Cursor, Read, Write};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::{Cursor, Read, Seek, Write};
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-/// The media type in a package's `mimetype` entry.
-pub const MIME_TYPE: &str = "application/vnd.kernova.document+zip";
+/// The media type in a document package's `mimetype` entry.
+pub const MIME_TYPE: &str = PackageKind::Document.mime_type();
 
 /// The newest package version this build reads and the one it writes.
 pub const FORMAT_VERSION: u32 = 1;
@@ -32,82 +43,268 @@ const MAX_ENTRY_SIZE: u64 = 512 * 1024 * 1024;
 
 const FORMAT_NAME: &str = "kernova";
 
+/// What a Kernova package holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PackageKind {
+    /// A document, `.knd`.
+    Document,
+    /// A spreadsheet workbook, `.kns`.
+    Spreadsheet,
+    /// A presentation, `.knp`.
+    Presentation,
+}
+
+impl PackageKind {
+    pub const ALL: [PackageKind; 3] = [
+        PackageKind::Document,
+        PackageKind::Spreadsheet,
+        PackageKind::Presentation,
+    ];
+
+    /// The extension of files of this kind, without a dot.
+    pub const fn extension(self) -> &'static str {
+        match self {
+            PackageKind::Document => "knd",
+            PackageKind::Spreadsheet => "kns",
+            PackageKind::Presentation => "knp",
+        }
+    }
+
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            PackageKind::Document => "application/vnd.kernova.document+zip",
+            PackageKind::Spreadsheet => "application/vnd.kernova.spreadsheet+zip",
+            PackageKind::Presentation => "application/vnd.kernova.presentation+zip",
+        }
+    }
+
+    /// The name shown to the user, such as “Kernova 文档”.
+    pub const fn name(self) -> &'static str {
+        match self {
+            PackageKind::Document => "Kernova 文档",
+            PackageKind::Spreadsheet => "Kernova 表格",
+            PackageKind::Presentation => "Kernova 演示文稿",
+        }
+    }
+
+    /// The entry holding the model.
+    const fn entry(self) -> &'static str {
+        match self {
+            PackageKind::Document => "document.json",
+            PackageKind::Spreadsheet => "workbook.json",
+            PackageKind::Presentation => "presentation.json",
+        }
+    }
+
+    fn from_mime_type(mime_type: &[u8]) -> Option<PackageKind> {
+        let mime_type = mime_type.trim_ascii();
+        PackageKind::ALL
+            .into_iter()
+            .find(|kind| kind.mime_type().as_bytes() == mime_type)
+    }
+}
+
+impl fmt::Display for PackageKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}（.{}）", self.name(), self.extension())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Manifest {
     format: String,
+    /// Missing in packages written before there was more than one kind,
+    /// which were all documents.
+    #[serde(default = "document_kind")]
+    kind: PackageKind,
     version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generator: Option<String>,
 }
 
-/// Why a `.kn` file could not be read or written. The messages are written
-/// for the person using Kernova; details follow on a second line.
+fn document_kind() -> PackageKind {
+    PackageKind::Document
+}
+
+/// Why a Kernova file could not be read or written. The messages are
+/// written for the person using Kernova, and name the kind of file that
+/// was expected; details follow on a second line.
 #[derive(Debug, thiserror::Error)]
 pub enum NativeError {
-    #[error("这个文件不是有效的 Kernova 文档（.kn），可能已经损坏。\n详细信息：{0}")]
-    Zip(#[from] ZipError),
-    #[error("这个文件不是 Kernova 文档（.kn）。\n详细信息：{0}")]
-    NotKernova(String),
+    #[error("这个文件不是有效的 {kind}，可能已经损坏。\n详细信息：{source}")]
+    Zip { kind: PackageKind, source: ZipError },
+    #[error("这个文件不是 {kind}。\n详细信息：{detail}")]
+    NotKernova { kind: PackageKind, detail: String },
+    /// A Kernova package of another kind, such as a spreadsheet opened as a
+    /// document.
+    #[error("这个文件是 {found}，不是 {expected}。")]
+    WrongKind {
+        expected: PackageKind,
+        found: PackageKind,
+    },
     #[error(
         "这个文件是用更新版本的 Kernova 保存的（格式版本 {found}，当前版本最高能读取 {supported}），\
          请升级 Kernova 后再打开。"
     )]
     TooNew { found: u32, supported: u32 },
-    #[error("Kernova 文档的数据已经损坏。\n详细信息：{0}")]
-    Damaged(String),
-    #[error("读写 Kernova 文档时出错：{0}")]
+    #[error("{kind} 的数据已经损坏。\n详细信息：{detail}")]
+    Damaged { kind: PackageKind, detail: String },
+    #[error("读写 Kernova 文件时出错：{0}")]
     Io(#[from] std::io::Error),
 }
 
-/// Writes a document as a `.kn` package. The output depends only on the
+/// Writes a document as a `.knd` package. The output depends only on the
 /// document, so saving an unchanged document gives the same bytes.
 pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
+    let doc = doc.without_unused();
+    write_package(PackageKind::Document, &doc, doc.images())
+}
+
+/// Reads a `.knd` package.
+pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
+    let kind = PackageKind::Document;
+    let (mut archive, json) = read_package(kind, bytes)?;
+    let mut document: Document =
+        serde_json::from_slice(&json).map_err(|error| damaged(kind, error))?;
+    let images = read_images(kind, &mut archive, document.images())?;
+    let missing = images.missing;
+    for (id, bytes) in images.found {
+        document.set_image_bytes(id, bytes);
+    }
+    Ok(Imported {
+        document,
+        warnings: missing_pictures(missing),
+    })
+}
+
+/// Writes a workbook as a `.kns` package. Formula results are saved with
+/// their formulas, so a reader shows them without recalculating.
+pub fn export_workbook(workbook: &Workbook) -> Result<Vec<u8>, NativeError> {
+    write_package(PackageKind::Spreadsheet, workbook, &BTreeMap::new())
+}
+
+/// Reads a `.kns` package. The workbook is recalculated as it is read.
+pub fn import_workbook(bytes: &[u8]) -> Result<Workbook, NativeError> {
+    let kind = PackageKind::Spreadsheet;
+    let (_, json) = read_package(kind, bytes)?;
+    serde_json::from_slice(&json).map_err(|error| damaged(kind, error))
+}
+
+/// Writes a presentation as a `.knp` package, with its pictures beside it.
+pub fn export_presentation(presentation: &Presentation) -> Result<Vec<u8>, NativeError> {
+    let presentation = presentation.without_unused();
+    write_package(
+        PackageKind::Presentation,
+        &presentation,
+        presentation.images(),
+    )
+}
+
+/// Reads a `.knp` package, with notes on pictures whose data is missing.
+pub fn import_presentation(bytes: &[u8]) -> Result<(Presentation, Vec<String>), NativeError> {
+    let kind = PackageKind::Presentation;
+    let (mut archive, json) = read_package(kind, bytes)?;
+    let mut presentation: Presentation =
+        serde_json::from_slice(&json).map_err(|error| damaged(kind, error))?;
+    let images = read_images(kind, &mut archive, presentation.images())?;
+    for (id, bytes) in images.found {
+        presentation.set_image_bytes(id, bytes);
+    }
+    Ok((presentation, missing_pictures(images.missing)))
+}
+
+/// What a ZIP archive holds, judged by its `mimetype`, if it is a Kernova
+/// package.
+pub fn package_kind<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Option<PackageKind> {
+    // Any kind works for reading the entry; it only names the file in errors.
+    match read_entry(PackageKind::Document, archive, "mimetype") {
+        Ok(Some(mimetype)) => PackageKind::from_mime_type(&mimetype),
+        _ => None,
+    }
+}
+
+/// What the bytes hold, if they are a Kernova package.
+pub fn sniff(bytes: &[u8]) -> Option<PackageKind> {
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return None;
+    }
+    package_kind(&mut ZipArchive::new(Cursor::new(bytes)).ok()?)
+}
+
+fn write_package<T: Serialize>(
+    kind: PackageKind,
+    model: &T,
+    images: &BTreeMap<ImageId, ImageData>,
+) -> Result<Vec<u8>, NativeError> {
+    let zip_error = |source| NativeError::Zip { kind, source };
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let manifest = Manifest {
         format: FORMAT_NAME.into(),
+        kind,
         version: FORMAT_VERSION,
         generator: Some(format!("Kernova {}", env!("CARGO_PKG_VERSION"))),
     };
 
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    zip.start_file("mimetype", stored)?;
-    zip.write_all(MIME_TYPE.as_bytes())?;
-    zip.start_file("manifest.json", deflated)?;
-    serde_json::to_writer_pretty(&mut zip, &manifest).map_err(damaged)?;
-    let doc = doc.without_unused();
-    zip.start_file("document.json", deflated)?;
-    serde_json::to_writer(&mut zip, &doc).map_err(damaged)?;
+    zip.start_file("mimetype", stored).map_err(zip_error)?;
+    zip.write_all(kind.mime_type().as_bytes())?;
+    zip.start_file("manifest.json", deflated)
+        .map_err(zip_error)?;
+    serde_json::to_writer_pretty(&mut zip, &manifest).map_err(|error| damaged(kind, error))?;
+    zip.start_file(kind.entry(), deflated).map_err(zip_error)?;
+    serde_json::to_writer(&mut zip, model).map_err(|error| damaged(kind, error))?;
     // Pictures are compressed already.
-    for (id, image) in doc.images() {
-        zip.start_file(media_entry(*id, image), stored)?;
+    for (id, image) in images {
+        zip.start_file(media_entry(*id, image), stored)
+            .map_err(zip_error)?;
         zip.write_all(&image.bytes)?;
     }
-    Ok(zip.finish()?.into_inner())
+    Ok(zip.finish().map_err(zip_error)?.into_inner())
 }
 
-/// Reads a `.kn` package.
-pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+/// An opened package and its model's JSON.
+type Opened<'a> = (ZipArchive<Cursor<&'a [u8]>>, Vec<u8>);
 
-    let mimetype = read_entry(&mut archive, "mimetype")?
-        .ok_or_else(|| NativeError::NotKernova("文件中没有 mimetype 条目".into()))?;
-    let mimetype = String::from_utf8_lossy(&mimetype);
-    if mimetype.trim() != MIME_TYPE {
-        return Err(NativeError::NotKernova(format!(
-            "文件类型是 {:?}",
-            mimetype.trim()
-        )));
+/// Opens a package of the given kind and reads its model's JSON.
+fn read_package(kind: PackageKind, bytes: &[u8]) -> Result<Opened<'_>, NativeError> {
+    let mut archive =
+        ZipArchive::new(Cursor::new(bytes)).map_err(|source| NativeError::Zip { kind, source })?;
+
+    let mimetype =
+        read_entry(kind, &mut archive, "mimetype")?.ok_or_else(|| NativeError::NotKernova {
+            kind,
+            detail: "文件中没有 mimetype 条目".into(),
+        })?;
+    match PackageKind::from_mime_type(&mimetype) {
+        Some(found) if found == kind => {}
+        Some(found) => {
+            return Err(NativeError::WrongKind {
+                expected: kind,
+                found,
+            });
+        }
+        None => {
+            return Err(NativeError::NotKernova {
+                kind,
+                detail: format!("文件类型是 {:?}", String::from_utf8_lossy(&mimetype).trim()),
+            });
+        }
     }
 
-    let manifest = read_entry(&mut archive, "manifest.json")?
-        .ok_or_else(|| NativeError::Damaged("缺少 manifest.json".into()))?;
-    let manifest: Manifest = serde_json::from_slice(&manifest).map_err(damaged)?;
+    let manifest =
+        read_entry(kind, &mut archive, "manifest.json")?.ok_or_else(|| NativeError::Damaged {
+            kind,
+            detail: "缺少 manifest.json".into(),
+        })?;
+    let manifest: Manifest =
+        serde_json::from_slice(&manifest).map_err(|error| damaged(kind, error))?;
     if manifest.format != FORMAT_NAME {
-        return Err(NativeError::NotKernova(format!(
-            "清单中的格式是 {:?}",
-            manifest.format
-        )));
+        return Err(NativeError::NotKernova {
+            kind,
+            detail: format!("清单中的格式是 {:?}", manifest.format),
+        });
     }
     if manifest.version > FORMAT_VERSION {
         return Err(NativeError::TooNew {
@@ -115,27 +312,51 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
             supported: FORMAT_VERSION,
         });
     }
+    if manifest.kind != kind {
+        return Err(NativeError::Damaged {
+            kind,
+            detail: format!("清单说这是 {}，文件类型却是 {kind}", manifest.kind.name()),
+        });
+    }
 
-    let document = read_entry(&mut archive, "document.json")?
-        .ok_or_else(|| NativeError::Damaged("缺少 document.json".into()))?;
-    let mut document: Document = serde_json::from_slice(&document).map_err(damaged)?;
-    let images: Vec<(ImageId, String)> = document
-        .images()
-        .iter()
-        .map(|(id, image)| (*id, media_entry(*id, image)))
-        .collect();
-    let mut missing = 0;
-    for (id, entry) in images {
-        match read_entry(&mut archive, &entry)? {
-            Some(bytes) => document.set_image_bytes(id, bytes),
-            None => missing += 1,
+    let json =
+        read_entry(kind, &mut archive, kind.entry())?.ok_or_else(|| NativeError::Damaged {
+            kind,
+            detail: format!("缺少 {}", kind.entry()),
+        })?;
+    Ok((archive, json))
+}
+
+/// The pictures' bytes, read from their entries.
+struct Pictures {
+    found: Vec<(ImageId, Vec<u8>)>,
+    missing: usize,
+}
+
+fn read_images<R: Read + Seek>(
+    kind: PackageKind,
+    archive: &mut ZipArchive<R>,
+    images: &BTreeMap<ImageId, ImageData>,
+) -> Result<Pictures, NativeError> {
+    let mut pictures = Pictures {
+        found: Vec::new(),
+        missing: 0,
+    };
+    for (id, image) in images {
+        match read_entry(kind, archive, &media_entry(*id, image))? {
+            Some(bytes) => pictures.found.push((*id, bytes)),
+            None => pictures.missing += 1,
         }
     }
-    let mut warnings = Vec::new();
-    if missing > 0 {
-        warnings.push(format!("有 {missing} 张图片的数据缺失，显示为空白。"));
+    Ok(pictures)
+}
+
+fn missing_pictures(missing: usize) -> Vec<String> {
+    if missing == 0 {
+        Vec::new()
+    } else {
+        vec![format!("有 {missing} 张图片的数据缺失，显示为空白。")]
     }
-    Ok(Imported { document, warnings })
 }
 
 /// The entry that holds a picture's bytes, such as `media/img3.png`.
@@ -143,36 +364,36 @@ fn media_entry(id: ImageId, image: &ImageData) -> String {
     format!("media/{id}.{}", image.format.extension())
 }
 
-/// Whether a ZIP archive is a Kernova package, judged by its `mimetype`.
-pub(crate) fn is_package<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> bool {
-    matches!(
-        read_entry(archive, "mimetype"),
-        Ok(Some(mimetype)) if mimetype.trim_ascii() == MIME_TYPE.as_bytes()
-    )
-}
-
-fn read_entry<R: Read + std::io::Seek>(
+fn read_entry<R: Read + Seek>(
+    kind: PackageKind,
     archive: &mut ZipArchive<R>,
     name: &str,
 ) -> Result<Option<Vec<u8>>, NativeError> {
+    let too_big = || NativeError::Damaged {
+        kind,
+        detail: format!("{name} 太大"),
+    };
     let entry = match archive.by_name(name) {
         Ok(entry) => entry,
         Err(ZipError::FileNotFound) => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(source) => return Err(NativeError::Zip { kind, source }),
     };
     if entry.size() > MAX_ENTRY_SIZE {
-        return Err(NativeError::Damaged(format!("{name} 太大")));
+        return Err(too_big());
     }
     let mut bytes = Vec::new();
     entry.take(MAX_ENTRY_SIZE + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_ENTRY_SIZE {
-        return Err(NativeError::Damaged(format!("{name} 太大")));
+        return Err(too_big());
     }
     Ok(Some(bytes))
 }
 
-fn damaged(error: serde_json::Error) -> NativeError {
-    NativeError::Damaged(error.to_string())
+fn damaged(kind: PackageKind, error: serde_json::Error) -> NativeError {
+    NativeError::Damaged {
+        kind,
+        detail: error.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -314,16 +535,16 @@ mod tests {
 
     #[test]
     fn refuses_other_files() {
-        assert!(matches!(import(b"not a zip"), Err(NativeError::Zip(_))));
+        assert!(matches!(import(b"not a zip"), Err(NativeError::Zip { .. })));
         let docx_like = package(&[("[Content_Types].xml", "<Types/>")]);
         assert!(matches!(
             import(&docx_like),
-            Err(NativeError::NotKernova(_))
+            Err(NativeError::NotKernova { .. })
         ));
         let wrong_type = package(&[("mimetype", "application/epub+zip")]);
         assert!(matches!(
             import(&wrong_type),
-            Err(NativeError::NotKernova(_))
+            Err(NativeError::NotKernova { .. })
         ));
     }
 
@@ -331,15 +552,21 @@ mod tests {
     fn reports_damaged_documents() {
         let bytes = package(&[
             ("mimetype", MIME_TYPE),
-            ("manifest.json", r#"{"format":"kernova","version":1}"#),
+            (
+                "manifest.json",
+                r#"{"format":"kernova","kind":"document","version":1}"#,
+            ),
             ("document.json", r#"{"blocks":[]}"#),
         ]);
-        assert!(matches!(import(&bytes), Err(NativeError::Damaged(_))));
+        assert!(matches!(import(&bytes), Err(NativeError::Damaged { .. })));
         let missing = package(&[
             ("mimetype", MIME_TYPE),
-            ("manifest.json", r#"{"format":"kernova","version":1}"#),
+            (
+                "manifest.json",
+                r#"{"format":"kernova","kind":"document","version":1}"#,
+            ),
         ]);
-        assert!(matches!(import(&missing), Err(NativeError::Damaged(_))));
+        assert!(matches!(import(&missing), Err(NativeError::Damaged { .. })));
     }
 
     #[test]
@@ -348,10 +575,65 @@ mod tests {
         let json = serde_json::to_string(&doc).unwrap();
         let bytes = package(&[
             ("mimetype", MIME_TYPE),
-            ("manifest.json", r#"{"format":"kernova","version":1}"#),
+            (
+                "manifest.json",
+                r#"{"format":"kernova","kind":"document","version":1}"#,
+            ),
             ("document.json", &json),
             ("ai/conversations.json", "[]"),
         ]);
         assert_eq!(import(&bytes).unwrap().document, doc);
+    }
+
+    #[test]
+    fn each_kind_has_its_own_type_and_is_known_by_it() {
+        let packages = [
+            (PackageKind::Document, export(&Document::new()).unwrap()),
+            (
+                PackageKind::Spreadsheet,
+                export_workbook(&Workbook::new()).unwrap(),
+            ),
+            (
+                PackageKind::Presentation,
+                export_presentation(&Presentation::new()).unwrap(),
+            ),
+        ];
+        for (kind, bytes) in &packages {
+            assert_eq!(&bytes[30..38], b"mimetype");
+            assert_eq!(
+                &bytes[38..38 + kind.mime_type().len()],
+                kind.mime_type().as_bytes()
+            );
+            assert_eq!(sniff(bytes), Some(*kind));
+        }
+        let (_, sheet) = &packages[1];
+        let error = import(sheet).unwrap_err();
+        assert!(matches!(
+            error,
+            NativeError::WrongKind {
+                expected: PackageKind::Document,
+                found: PackageKind::Spreadsheet
+            }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "这个文件是 Kernova 表格（.kns），不是 Kernova 文档（.knd）。"
+        );
+        assert!(import_presentation(sheet).is_err());
+        assert!(import_workbook(&packages[0].1).is_err());
+        assert_eq!(sniff(b"not a zip"), None);
+    }
+
+    #[test]
+    fn a_manifest_that_disagrees_with_the_type_is_damage() {
+        let bytes = package(&[
+            ("mimetype", MIME_TYPE),
+            (
+                "manifest.json",
+                r#"{"format":"kernova","kind":"presentation","version":1}"#,
+            ),
+            ("document.json", "{}"),
+        ]);
+        assert!(matches!(import(&bytes), Err(NativeError::Damaged { .. })));
     }
 }

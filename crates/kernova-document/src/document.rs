@@ -1,7 +1,7 @@
 use crate::{
-    BlockId, CellRef, EditError, HeaderFooter, ImageData, ImageId, ListDef, ListId, MAX_LIST_LEVEL,
-    PageSetup, Paragraph, ParagraphProps, RunProps, Style, StyleId, StyleKind, Styles, TableDef,
-    TableId,
+    AreaGrid, BlockId, CellRef, EditError, HeaderFooter, ImageData, ImageId, ListDef, ListId,
+    MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, RunProps, Style, StyleId, StyleKind,
+    Styles, TableDef, TableId,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -658,6 +658,7 @@ impl DocumentBuilder {
                 list.level = list.level.min(MAX_LIST_LEVEL);
             }
         }
+        styles.drop_dangling_next();
         let blocks: Vec<Block> = paragraphs
             .into_iter()
             .zip(1..)
@@ -693,13 +694,21 @@ fn repair_tables(paragraphs: &mut Vec<Paragraph>, tables: &mut BTreeMap<TableId,
         }
         return;
     }
+    // Worked out once per table: looking cells up one merge at a time takes
+    // hours for a big table with many merged cells.
+    let grids: BTreeMap<TableId, AreaGrid> = tables
+        .iter()
+        .map(|(id, table)| (*id, table.area_grid()))
+        .collect();
     let mut seen = HashSet::new();
     let mut current = None;
     for paragraph in paragraphs.iter_mut() {
         // A paragraph of a cell a merged cell covers goes into the merged
         // cell; one of a cell the grid lacks leaves the table.
         if let Some(cell) = paragraph.cell {
-            paragraph.cell = tables.get(&cell.table).and_then(|t| t.anchor(cell));
+            paragraph.cell = tables
+                .get(&cell.table)
+                .and_then(|t| t.anchor_in(&grids[&cell.table], cell));
         }
         let table = paragraph.cell.map(|cell| cell.table);
         if table != current {
@@ -719,11 +728,12 @@ fn repair_tables(paragraphs: &mut Vec<Paragraph>, tables: &mut BTreeMap<TableId,
             continue;
         };
         let table = &tables[&id];
+        let grid = &grids[&id];
         let mut run = vec![paragraph];
         while let Some(next) = rest.next_if(|p| p.cell.is_some_and(|cell| cell.table == id)) {
             run.push(next);
         }
-        run.sort_by_key(|p| p.cell.and_then(|cell| table.cell_index(cell)));
+        run.sort_by_key(|p| p.cell.and_then(|cell| grid.cell_index(cell)));
         let mut run = run.into_iter().peekable();
         for cell in table.cells(id) {
             let before = repaired.len();
@@ -774,11 +784,14 @@ impl TryFrom<DocumentData> for Document {
             }
         }
         let next_block_id = data.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
+        // Files from before `next` was checked may name a missing style.
+        let mut styles = data.styles;
+        styles.drop_dangling_next();
         let document = Document {
             meta: data.meta,
             page: data.page,
             header_footer: data.header_footer,
-            styles: data.styles,
+            styles,
             lists: data.lists,
             images: data.images,
             tables: data.tables,
@@ -801,7 +814,7 @@ impl TryFrom<DocumentData> for Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ListRef, Run};
+    use crate::{ListRef, Origin, Run};
 
     #[test]
     fn new_document_has_one_empty_paragraph() {
@@ -810,6 +823,57 @@ mod tests {
         assert_eq!(doc.start(), doc.end());
         assert_eq!(doc.plain_text(), "");
         assert!(doc.styles().contains(&StyleId::heading(1)));
+    }
+
+    #[test]
+    fn a_next_style_the_document_lacks_is_dropped_and_refused() {
+        // A file whose heading is followed by a style it lacks loads, and
+        // Enter at the end of the heading keeps the heading's style.
+        let json = r#"{"styles":[{"id":"Normal","name":"Normal"},{"id":"Heading1","name":"Heading 1","basedOn":"Normal","next":"BodyText","outlineLevel":0}],
+                       "blocks":[{"id":1,"type":"paragraph","style":"Heading1","runs":[{"text":"Title"}]}]}"#;
+        let mut doc: Document = serde_json::from_str(json).unwrap();
+        assert_eq!(doc.styles().get(&StyleId::heading(1)).unwrap().next, None);
+        let end = doc.end();
+        doc.edit(Origin::User, |tx| tx.split_block(end)).unwrap();
+        let saved = serde_json::to_string(&doc).unwrap();
+        let reloaded: Document = serde_json::from_str(&saved).unwrap();
+        assert_eq!(reloaded, doc);
+
+        // Even when the sheet still names it, Enter does not use it.
+        let mut builder = Document::builder();
+        builder.push(Paragraph::with_text("Title").with_style(StyleId::heading(1)));
+        let mut doc = builder.build();
+        let mut style = doc.styles().get(&StyleId::heading(1)).unwrap().clone();
+        style.next = Some(StyleId::new("Ghost"));
+        doc.styles.insert(style.clone());
+        let end = doc.end();
+        doc.edit(Origin::User, |tx| tx.split_block(end)).unwrap();
+        assert!(
+            doc.paragraphs()
+                .all(|(_, p)| p.style == StyleId::heading(1))
+        );
+
+        // A new `next` must name a paragraph style; a style may name itself.
+        let mut custom = Style::paragraph(StyleId::new("Custom"), "Custom");
+        custom.next = Some(StyleId::new("Ghost"));
+        let refused = doc.edit(Origin::User, |tx| tx.set_style(custom.clone()));
+        assert!(
+            matches!(refused, Err(EditError::UnknownStyle(_))),
+            "{refused:?}"
+        );
+        custom.next = Some(StyleId::new("Custom"));
+        doc.edit(Origin::User, |tx| tx.set_style(custom.clone()))
+            .unwrap();
+        let mut character = Style::character(StyleId::new("Mark"), "Mark");
+        character.based_on = None;
+        doc.edit(Origin::User, |tx| tx.set_style(character))
+            .unwrap();
+        custom.next = Some(StyleId::new("Mark"));
+        let refused = doc.edit(Origin::User, |tx| tx.set_style(custom));
+        assert!(
+            matches!(refused, Err(EditError::WrongStyleKind { .. })),
+            "{refused:?}"
+        );
     }
 
     #[test]

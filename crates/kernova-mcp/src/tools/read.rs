@@ -270,6 +270,7 @@ pub(crate) fn read_table(args: &Args, context: &DocumentContext) -> Result<Value
     let count = args
         .integer("rows", 1, MAX_TABLE_ROWS)?
         .unwrap_or(MAX_TABLE_ROWS) as usize;
+    let grid = table.area_grid();
     let rows: Vec<Value> = table
         .rows
         .iter()
@@ -282,7 +283,7 @@ pub(crate) fn read_table(args: &Args, context: &DocumentContext) -> Result<Value
                 .iter()
                 .enumerate()
                 .map(|(column_index, column)| {
-                    let (rows, columns) = table.area_at(index, column_index);
+                    let (rows, columns) = grid.area_at(index, column_index);
                     if (rows.start, columns.start) != (index, column_index) {
                         return json!({
                             "merged_into": { "row": rows.start, "column": columns.start },

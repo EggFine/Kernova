@@ -1621,7 +1621,7 @@ impl Context<'_> {
 }
 
 /// The runs covering `range` of the text that `runs` cover.
-fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
+pub(crate) fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
     let mut sliced = Vec::new();
     let mut at = 0;
     for run in runs {
@@ -1647,7 +1647,7 @@ fn style_index_at(styles: &[(usize, TextStyle)], offset: usize) -> usize {
 
 /// The x position of each character boundary in a shaped segment, ending
 /// with its width.
-fn char_xs(shaped: &ShapedLine, text: &str) -> Vec<f32> {
+pub(crate) fn char_xs(shaped: &ShapedLine, text: &str) -> Vec<f32> {
     let mut glyphs: Vec<(usize, f32)> = shaped
         .runs
         .iter()

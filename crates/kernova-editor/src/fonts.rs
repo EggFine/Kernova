@@ -139,6 +139,7 @@ const EAST_ASIAN_DEFAULTS: &[&str] = &[
     "Noto Sans CJK SC",
     "Source Han Sans SC",
     "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei",
     "Noto Serif CJK SC",
     "Droid Sans Fallback",
 ];
@@ -297,6 +298,13 @@ impl FontBook {
             .collect();
         families.sort_by_cached_key(|name| (rank(name), display_name(name).to_lowercase()));
         families
+    }
+
+    /// The installed family that stands for `requested`, as [`Self::latin`]
+    /// and [`Self::east_asian`] find it, or `None` where they would fall
+    /// back to the default.
+    pub fn installed(&self, requested: &str) -> Option<SharedString> {
+        self.find(requested)
     }
 
     fn find(&self, requested: &str) -> Option<SharedString> {

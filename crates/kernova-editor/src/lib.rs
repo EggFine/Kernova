@@ -7,6 +7,8 @@
 //! - [`layout`] lays paragraphs out into lines and pages.
 //! - [`Editor`] holds the document, selection and undo history and handles
 //!   commands; its element paints the pages.
+//! - [`pdf`] writes documents as PDF, and [`slides_pdf`] presentations,
+//!   with [`text_box`] laying out the text of their shapes and cells.
 
 pub mod actions;
 pub mod breaking;
@@ -17,6 +19,9 @@ pub mod layout;
 pub mod links;
 pub mod numbering;
 pub mod pdf;
+pub mod sheet_pdf;
+pub mod slides_pdf;
+pub mod text_box;
 
 pub use editor::{
     CaseChange, CopiedFormat, Editor, EditorEvent, Formatting, MAX_FONT_SIZE, MAX_ZOOM,

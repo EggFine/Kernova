@@ -84,7 +84,7 @@ fn content(status: String, configs: &[(Agent, SharedString)], cx: &App) -> impl 
                 .child(format!(
                     "智能体的每次修改都会立即显示在窗口里，可以用 {UNDO} 逐次撤销；文件仍由你来保存。"
                 ))
-                .child("没有打开 Kernova 窗口时，智能体会改用无头模式：自己打开、编辑和保存 .kn、.docx、.md 文件。在服务器等没有界面的地方，可以在命令最后加上 --headless，始终用无头模式。"),
+                .child("没有打开 Kernova 窗口时，智能体会改用无头模式：自己打开、编辑和保存 .knd、.docx、.md 文件。在服务器等没有界面的地方，可以在命令最后加上 --headless，始终用无头模式。"),
         )
 }
 

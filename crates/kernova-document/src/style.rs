@@ -297,6 +297,26 @@ impl Styles {
         self.styles.remove(id)
     }
 
+    /// Clears each `next` that names no paragraph style of the sheet, so
+    /// that pressing Enter never makes a paragraph in a missing style.
+    pub fn drop_dangling_next(&mut self) {
+        let paragraph_styles: std::collections::BTreeSet<StyleId> = self
+            .styles
+            .values()
+            .filter(|style| style.kind == StyleKind::Paragraph)
+            .map(|style| style.id.clone())
+            .collect();
+        for style in self.styles.values_mut() {
+            if style
+                .next
+                .as_ref()
+                .is_some_and(|next| !paragraph_styles.contains(next))
+            {
+                style.next = None;
+            }
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Style> {
         self.styles.values()
     }

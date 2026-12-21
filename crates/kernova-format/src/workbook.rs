@@ -1,0 +1,261 @@
+//! Reading and writing spreadsheets: Kernova's own `.kns`, Excel's XLSX and
+//! CSV.
+
+use crate::{FormatError, ImportedWorkbook, PackageKind, native, save_with};
+use kernova_ooxml::OfficeKind;
+use kernova_sheet::Workbook;
+use kernova_sheet::csv::{export_csv, import_csv};
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+/// A spreadsheet file format Kernova reads and writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WorkbookFormat {
+    /// Kernova's own format, `.kns`; keeps everything.
+    Native,
+    /// Excel's Office Open XML format. `.xlsm` files are read without
+    /// their macros.
+    Xlsx,
+    /// Comma-separated values: one sheet's displayed values.
+    Csv,
+}
+
+impl WorkbookFormat {
+    pub const ALL: [WorkbookFormat; 3] = [
+        WorkbookFormat::Native,
+        WorkbookFormat::Xlsx,
+        WorkbookFormat::Csv,
+    ];
+
+    /// The extension new files get, without a dot.
+    pub fn extension(self) -> &'static str {
+        self.extensions()[0]
+    }
+
+    /// Every extension recognized as this format, without dots.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            WorkbookFormat::Native => &["kns"],
+            WorkbookFormat::Xlsx => &["xlsx", "xlsm"],
+            WorkbookFormat::Csv => &["csv"],
+        }
+    }
+
+    /// The format with this extension, ignoring case and a leading dot.
+    pub fn from_extension(extension: &str) -> Option<WorkbookFormat> {
+        let extension = extension.strip_prefix('.').unwrap_or(extension);
+        WorkbookFormat::ALL.into_iter().find(|format| {
+            format
+                .extensions()
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
+    }
+
+    /// The format of a file, judged by its extension.
+    pub fn from_path(path: &Path) -> Option<WorkbookFormat> {
+        WorkbookFormat::from_extension(path.extension()?.to_str()?)
+    }
+
+    /// The format of a file, judged by its content: a Kernova spreadsheet
+    /// package or an Excel package. CSV is known only by its extension.
+    pub fn sniff(bytes: &[u8]) -> Option<WorkbookFormat> {
+        if native::sniff(bytes) == Some(PackageKind::Spreadsheet) {
+            Some(WorkbookFormat::Native)
+        } else if kernova_ooxml::office_kind(bytes) == Some(OfficeKind::Excel) {
+            Some(WorkbookFormat::Xlsx)
+        } else {
+            None
+        }
+    }
+
+    /// The name shown to the user.
+    pub fn name(self) -> &'static str {
+        match self {
+            WorkbookFormat::Native => PackageKind::Spreadsheet.name(),
+            WorkbookFormat::Xlsx => "Excel 工作簿",
+            WorkbookFormat::Csv => "CSV",
+        }
+    }
+
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            WorkbookFormat::Native => PackageKind::Spreadsheet.mime_type(),
+            WorkbookFormat::Xlsx => {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            }
+            WorkbookFormat::Csv => "text/csv",
+        }
+    }
+
+    /// Whether saving in this format keeps everything in the workbook.
+    pub fn is_lossless(self) -> bool {
+        self == WorkbookFormat::Native
+    }
+}
+
+impl fmt::Display for WorkbookFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Reads a workbook from bytes in the given format. `name` names the sheet
+/// of a CSV file, which has none of its own; the file's name without its
+/// extension is the usual choice.
+pub fn import(
+    format: WorkbookFormat,
+    bytes: &[u8],
+    name: &str,
+) -> Result<ImportedWorkbook, FormatError> {
+    match format {
+        WorkbookFormat::Native => Ok(ImportedWorkbook {
+            workbook: native::import_workbook(bytes)?,
+            warnings: Vec::new(),
+        }),
+        WorkbookFormat::Xlsx => Ok(kernova_xlsx::import(bytes)?),
+        WorkbookFormat::Csv => Ok(ImportedWorkbook {
+            workbook: import_csv(bytes, name)?,
+            warnings: Vec::new(),
+        }),
+    }
+}
+
+/// Writes a workbook as bytes in the given format. A CSV file holds the
+/// active sheet only.
+pub fn export(format: WorkbookFormat, workbook: &Workbook) -> Result<Vec<u8>, FormatError> {
+    match format {
+        WorkbookFormat::Native => Ok(native::export_workbook(workbook)?),
+        WorkbookFormat::Xlsx => Ok(kernova_xlsx::export(workbook)?),
+        WorkbookFormat::Csv => Ok(export_csv(workbook, workbook.active())
+            .unwrap_or_default()
+            .into_bytes()),
+    }
+}
+
+/// Opens a spreadsheet, choosing the format by extension, or by content
+/// when the extension is not one Kernova knows. A format judged by content
+/// comes with a warning, as documents' do.
+pub fn open(path: &Path) -> Result<(WorkbookFormat, ImportedWorkbook), FormatError> {
+    let bytes = fs::read(path)?;
+    let (format, guessed) = match WorkbookFormat::from_path(path) {
+        Some(format) => (format, false),
+        None => match WorkbookFormat::sniff(&bytes) {
+            Some(format) => (format, true),
+            None => return Err(FormatError::NotAWorkbook(path.to_owned())),
+        },
+    };
+    let name = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut imported = import(format, &bytes, &name)?;
+    if guessed {
+        imported.warnings.insert(
+            0,
+            format!(
+                "Kernova 不认识这个文件的扩展名，已按内容作为“{0}”格式打开；保存时会写成“{0}”格式。",
+                format.name()
+            ),
+        );
+    }
+    Ok((format, imported))
+}
+
+/// Saves a workbook in the given format, the way [`crate::save`] saves a
+/// document: written beside the target and moved over it.
+pub fn save(path: &Path, format: WorkbookFormat, workbook: &Workbook) -> Result<(), FormatError> {
+    save_with(path, || export(format, workbook))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernova_sheet::{CellRef, Origin, Value};
+
+    fn sample() -> Workbook {
+        let mut workbook = Workbook::new();
+        let sheet = workbook.sheets()[0].id();
+        workbook
+            .edit(Origin::User, |tx| {
+                tx.set_input(sheet, CellRef::new(0, 0), "数量")?;
+                tx.set_input(sheet, CellRef::new(1, 0), "3")?;
+                tx.set_input(sheet, CellRef::new(2, 0), "4")?;
+                tx.set_input(sheet, CellRef::new(3, 0), "=SUM(A2:A3)")
+            })
+            .unwrap();
+        workbook
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("kernova-format-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn extensions_and_sniffing() {
+        assert_eq!(
+            WorkbookFormat::from_extension("KNS"),
+            Some(WorkbookFormat::Native)
+        );
+        assert_eq!(
+            WorkbookFormat::from_extension("xlsm"),
+            Some(WorkbookFormat::Xlsx)
+        );
+        assert_eq!(
+            WorkbookFormat::from_extension(".csv"),
+            Some(WorkbookFormat::Csv)
+        );
+        assert_eq!(WorkbookFormat::from_extension("knd"), None);
+        let workbook = sample();
+        let native = export(WorkbookFormat::Native, &workbook).unwrap();
+        let xlsx = export(WorkbookFormat::Xlsx, &workbook).unwrap();
+        assert_eq!(WorkbookFormat::sniff(&native), Some(WorkbookFormat::Native));
+        assert_eq!(WorkbookFormat::sniff(&xlsx), Some(WorkbookFormat::Xlsx));
+        assert_eq!(crate::Format::sniff(&native), None);
+        assert_eq!(crate::Format::sniff(&xlsx), None);
+    }
+
+    #[test]
+    fn every_format_saves_and_opens() {
+        let dir = temp_dir("workbook");
+        let workbook = sample();
+        for format in WorkbookFormat::ALL {
+            let path = dir.join(format!("表格.{}", format.extension()));
+            save(&path, format, &workbook).unwrap();
+            let (opened_as, imported) = open(&path).unwrap();
+            assert_eq!(opened_as, format);
+            let sheet = &imported.workbook.sheets()[0];
+            let total = imported.workbook.value(sheet.id(), CellRef::new(3, 0));
+            assert_eq!(total, Value::Number(7.0), "{format}");
+            if format == WorkbookFormat::Native {
+                assert_eq!(imported.workbook, workbook);
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_document_is_not_a_workbook() {
+        let dir = temp_dir("not-a-workbook");
+        let path = dir.join("文档.knd");
+        crate::save(
+            &path,
+            crate::Format::Native,
+            &kernova_document::Document::new(),
+        )
+        .unwrap();
+        let renamed = dir.join("文档.bin");
+        fs::rename(&path, &renamed).unwrap();
+        assert!(matches!(open(&renamed), Err(FormatError::NotAWorkbook(_))));
+        // Named as a workbook, it is refused as the wrong kind of package.
+        let misnamed = dir.join("文档.kns");
+        fs::rename(&renamed, &misnamed).unwrap();
+        let error = open(&misnamed).unwrap_err();
+        assert!(error.to_string().contains("不是 Kernova 表格"), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

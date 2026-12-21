@@ -1,0 +1,14 @@
+[package]
+name = "kernova-pdf"
+description = "Reading the text of PDF files into Kernova documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Checks how large compressed streams become before the parser decodes
+# them; flate2 is in the build already, through zip.
+flate2 = "1"
+hayro-interpret.workspace = true
+kernova-document.workspace = true
+thiserror.workspace = true

@@ -244,13 +244,13 @@ mod tests {
     #[test]
     fn the_latest_document_comes_first_and_only_once() {
         let mut recent = RecentFiles::default();
-        recent.add(&at("一.kn"));
+        recent.add(&at("一.knd"));
         recent.add(&at("二.docx"));
         recent.add(&at("三.md"));
-        assert_eq!(paths(&recent), ["三.md", "二.docx", "一.kn"]);
+        assert_eq!(paths(&recent), ["三.md", "二.docx", "一.knd"]);
         // Opened again, it moves to the top and is not listed twice.
-        recent.add(&at("一.kn"));
-        assert_eq!(paths(&recent), ["一.kn", "三.md", "二.docx"]);
+        recent.add(&at("一.knd"));
+        assert_eq!(paths(&recent), ["一.knd", "三.md", "二.docx"]);
     }
 
     #[cfg(windows)]
@@ -268,31 +268,31 @@ mod tests {
     fn the_list_keeps_as_many_as_word_and_drops_the_oldest() {
         let mut recent = RecentFiles::default();
         for index in 0..MAX_RECENT + 5 {
-            recent.add(&at(&format!("文档{index}.kn")));
+            recent.add(&at(&format!("文档{index}.knd")));
         }
         assert_eq!(recent.paths().len(), MAX_RECENT);
         let names = paths(&recent);
-        assert_eq!(names[0], format!("文档{}.kn", MAX_RECENT + 4));
-        assert!(!names.contains(&"文档0.kn".to_owned()));
-        assert!(names.contains(&"文档5.kn".to_owned()));
+        assert_eq!(names[0], format!("文档{}.knd", MAX_RECENT + 4));
+        assert!(!names.contains(&"文档0.knd".to_owned()));
+        assert!(names.contains(&"文档5.knd".to_owned()));
     }
 
     #[test]
     fn a_document_taken_out_is_gone_and_the_rest_keep_their_order() {
         let mut recent = RecentFiles::default();
-        for name in ["一.kn", "二.kn", "三.kn"] {
+        for name in ["一.knd", "二.knd", "三.knd"] {
             recent.add(&at(name));
         }
-        recent.remove(&at("二.kn"));
-        assert_eq!(paths(&recent), ["三.kn", "一.kn"]);
-        recent.remove(&at("没有的.kn"));
-        assert_eq!(paths(&recent), ["三.kn", "一.kn"]);
+        recent.remove(&at("二.knd"));
+        assert_eq!(paths(&recent), ["三.knd", "一.knd"]);
+        recent.remove(&at("没有的.knd"));
+        assert_eq!(paths(&recent), ["三.knd", "一.knd"]);
     }
 
     #[test]
     fn a_relative_path_is_kept_whole() {
         let mut recent = RecentFiles::default();
-        recent.add(Path::new("相对.kn"));
+        recent.add(Path::new("相对.knd"));
         assert!(recent.paths()[0].is_absolute());
     }
 
@@ -329,7 +329,7 @@ mod tests {
             &AppState::default()
         );
         // An older file without the window, or with fields to come, reads.
-        fs::write(&file, br#"{"recent":["C:\\a.kn"],"later":1}"#).expect("write");
+        fs::write(&file, br#"{"recent":["C:\\a.knd"],"later":1}"#).expect("write");
         let state = StateStore::at(Some(file.clone())).state().clone();
         assert_eq!(state.recent.paths().len(), 1);
         assert_eq!(state.window, None);

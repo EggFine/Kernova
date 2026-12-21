@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! agent ──stdio──▶ kernova mcp ──local socket──▶ Kernova window ──▶ Editor
-//!                       └──▶ headless document ◀──▶ .kn / .docx / .md files
+//!                       └──▶ headless document ◀──▶ .knd / .docx / .md files
 //! ```
 //!
 //! [`Origin::Mcp`]: kernova_document::Origin::Mcp

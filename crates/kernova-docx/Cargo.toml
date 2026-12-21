@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 kernova-document.workspace = true
+kernova-ooxml.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
 zip.workspace = true

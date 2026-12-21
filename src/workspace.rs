@@ -560,9 +560,9 @@ impl Workspace {
                 file.path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "未命名文档.kn".to_owned()),
+                    .unwrap_or_else(|| "未命名文档.knd".to_owned()),
             ),
-            None => (default_directory(), "未命名文档.kn".to_owned()),
+            None => (default_directory(), "未命名文档.knd".to_owned()),
         };
         let path = cx.prompt_for_new_path(&directory, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
@@ -664,7 +664,7 @@ impl Workspace {
                         if lossy {
                             this.notify(
                                 Toast::info(format!(
-                                    "已保存为“{}”格式。该格式无法保留 Kernova 文档的全部格式，如需完整保留，请另存为 .kn 文件。",
+                                    "已保存为“{}”格式。该格式无法保留 Kernova 文档的全部格式，如需完整保留，请另存为 .knd 文件。",
                                     format_label(format)
                                 )),
                                 window,

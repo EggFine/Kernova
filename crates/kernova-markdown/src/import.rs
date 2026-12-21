@@ -6,7 +6,7 @@ use kernova_document::{
     LineSpacing, ListDef, ListId, ListRef, MAX_LIST_LEVEL, MAX_TABLE_SIZE, PageSetup, Paragraph,
     ParagraphProps, Run, RunProps, StyleId, TableDef,
 };
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 
 /// Left indent, in points, per list level. A paragraph that continues a list
@@ -78,6 +78,7 @@ enum Warning {
     Footnote,
     FrontMatter,
     DeepList,
+    CodeLanguage,
 }
 
 impl Warning {
@@ -92,6 +93,7 @@ impl Warning {
                 "文件开头的 YAML 信息中，只导入了标题、作者、主题、描述和关键词。"
             }
             Warning::DeepList => "超过九层的嵌套列表已并入第九层。",
+            Warning::CodeLanguage => "代码块标明的语言（如 ```rust 中的 rust）没有保留。",
         }
     }
 }
@@ -302,7 +304,12 @@ impl<'a> Importer<'a> {
                 self.quote_depth += 1;
             }
             // The info string (the language) has no place in the model.
-            Tag::CodeBlock(_) => {
+            Tag::CodeBlock(kind) => {
+                if let CodeBlockKind::Fenced(info) = kind
+                    && !info.trim().is_empty()
+                {
+                    self.warn(Warning::CodeLanguage);
+                }
                 self.close_paragraph();
                 self.code = Some(String::new());
             }
@@ -941,6 +948,16 @@ mod tests {
             "<div>\n<b>x</b>\n</div>\na <span>b</span> c"
         );
         assert_eq!(imported.warnings, [Warning::Html.message()]);
+    }
+
+    #[test]
+    fn code_languages_are_reported_as_lost() {
+        let imported = import("```rust\nfn main() {}\n```\n");
+        assert_eq!(imported.document.plain_text(), "fn main() {}");
+        assert_eq!(imported.warnings, [Warning::CodeLanguage.message()]);
+        // A fence without a language, or an indented block, loses nothing.
+        let imported = import("```\nplain\n```\n\n    indented\n");
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     }
 
     #[test]

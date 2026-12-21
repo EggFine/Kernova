@@ -13,6 +13,10 @@ kernova-document.workspace = true
 kernova-editor.workspace = true
 kernova-format.workspace = true
 kernova-mcp.workspace = true
+# The workbooks and presentations `kernova export-pdf` and `kernova
+# convert` work on.
+kernova-sheet.workspace = true
+kernova-slides.workspace = true
 log = "0.4"
 neo-i18n.workspace = true
 neo-look.workspace = true
@@ -42,12 +46,20 @@ async-channel = "2"
 # GPUI Fast, the engine neo-ui is built on, rather than the default
 # upstream GPUI: one engine only, for the whole app.
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+# Reads PDF files for kernova-pdf: parsing, fonts, CMaps and decryption.
+hayro-interpret = "0.10"
 interprocess = "2.4"
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-editor = { path = "crates/kernova-editor" }
 kernova-format = { path = "crates/kernova-format" }
 kernova-mcp = { path = "crates/kernova-mcp" }
+kernova-ooxml = { path = "crates/kernova-ooxml" }
+kernova-pdf = { path = "crates/kernova-pdf" }
+kernova-pptx = { path = "crates/kernova-pptx" }
+kernova-sheet = { path = "crates/kernova-sheet" }
+kernova-slides = { path = "crates/kernova-slides" }
+kernova-xlsx = { path = "crates/kernova-xlsx" }
 kernova-markdown = { path = "crates/kernova-markdown" }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.42"

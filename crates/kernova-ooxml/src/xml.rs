@@ -2,9 +2,10 @@
 //! them.
 //!
 //! Element and attribute names in the tree are canonical: the namespaces
-//! DOCX uses are given fixed prefixes (`w:` for WordprocessingML in both its
-//! Transitional and Strict flavours, `r:` for relationships, and so on),
-//! whatever prefixes the file declared. Names in other namespaces become
+//! Office files use are given fixed prefixes (`w:` for WordprocessingML,
+//! `x:` for SpreadsheetML and `p:` for PresentationML, each in both its
+//! Transitional and Strict flavours, `a:` for DrawingML, `r:` for
+//! relationships, and so on), whatever prefixes the file declared. Names in other namespaces become
 //! `{uri}local`, so they never match a name the importer looks for.
 
 use quick_xml::events::{BytesStart, Event};
@@ -38,6 +39,20 @@ const NAMESPACES: &[(&str, &str)] = &[
     ),
     ("http://purl.oclc.org/ooxml/wordprocessingml/main", "w"),
     (
+        "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "x",
+    ),
+    ("http://purl.oclc.org/ooxml/spreadsheetml/main", "x"),
+    (
+        "http://schemas.openxmlformats.org/presentationml/2006/main",
+        "p",
+    ),
+    ("http://purl.oclc.org/ooxml/presentationml/main", "p"),
+    (
+        "http://schemas.openxmlformats.org/package/2006/content-types",
+        "ct",
+    ),
+    (
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
         "r",
     ),
@@ -69,14 +84,14 @@ const NAMESPACES: &[(&str, &str)] = &[
 
 /// An element with canonical names.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Element {
+pub struct Element {
     pub name: String,
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Node>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Node {
+pub enum Node {
     Element(Element),
     Text(String),
 }
@@ -197,7 +212,7 @@ impl Scopes {
 }
 
 /// Parses a part into a tree.
-pub(crate) fn parse(bytes: &[u8]) -> Result<Element, String> {
+pub fn parse(bytes: &[u8]) -> Result<Element, String> {
     let text = decode(bytes);
     let mut reader = Reader::from_str(&text);
     let mut scopes = Scopes::default();
@@ -304,8 +319,14 @@ fn close(element: Element, stack: &mut [(Element, usize)], root: &mut Option<Ele
 
 /// Builds XML text. Names are written as given; text and attribute values
 /// are escaped, and characters XML 1.0 cannot hold are dropped.
-pub(crate) struct Writer {
+pub struct Writer {
     out: String,
+}
+
+impl Default for Writer {
+    fn default() -> Self {
+        Writer::new()
+    }
 }
 
 impl Writer {
@@ -375,7 +396,7 @@ impl Writer {
 }
 
 /// Whether XML 1.0 can hold the character at all.
-pub(crate) fn is_xml_char(ch: char) -> bool {
+pub fn is_xml_char(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
 }
 
@@ -414,6 +435,23 @@ mod tests {
         assert_eq!(p.attr("r:id"), Some("rId1"));
         assert_eq!(p.attr("plain"), Some("v"));
         assert_eq!(p.elements().next().unwrap().name, "{urn:other}thing");
+    }
+
+    #[test]
+    fn spreadsheet_and_presentation_namespaces() {
+        let xml = r#"<workbook xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main">
+              <sheets/></workbook>"#;
+        assert_eq!(
+            parse(xml.as_bytes())
+                .unwrap()
+                .child("x:sheets")
+                .unwrap()
+                .name,
+            "x:sheets"
+        );
+        let xml =
+            r#"<q:sld xmlns:q="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#;
+        assert_eq!(parse(xml.as_bytes()).unwrap().name, "p:sld");
     }
 
     #[test]

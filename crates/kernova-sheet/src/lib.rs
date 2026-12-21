@@ -1,0 +1,57 @@
+//! Kernova's spreadsheet model.
+//!
+//! A [`Workbook`] holds [`Sheet`]s, each a sparse grid of [`Cell`]s
+//! addressed by [`CellRef`] (`A1`, zero-based inside), and a list of shared
+//! [`CellStyle`]s that cells name by [`StyleId`]. A cell holds a [`Value`]
+//! (empty, a number, text, a logical value or an error) or a formula with
+//! the value it last gave. Sheets have stable ids ([`SheetId`], `ws1`).
+//!
+//! Formulas are read by [`formula::parse`] into a tree that prints back as
+//! text, and evaluated with Excel's rules for the functions in
+//! [`formula::FUNCTIONS`]. The workbook recalculates every formula after
+//! each edit; a formula that refers to itself, directly or through other
+//! cells, gives [`CellError::Circular`]. Formulas Kernova cannot evaluate
+//! (unknown functions, array constants, table references) keep the value
+//! they had, as read from a file.
+//!
+//! Every change goes through [`Workbook::edit`], which records a
+//! [`Transaction`]; [`History`] undoes and redoes them exactly, and a
+//! failed edit leaves the workbook as it was. Inserting or deleting rows
+//! and columns, and renaming or deleting sheets, rewrite the references in
+//! every sheet's formulas as Excel does.
+//!
+//! [`format`] shows values in Excel's General format and in common number
+//! formats; [`csv`] reads and writes CSV.
+
+mod cell;
+pub mod csv;
+mod error;
+pub mod format;
+pub mod formula;
+mod history;
+mod input;
+mod sheet;
+mod style;
+mod transaction;
+mod workbook;
+
+pub use cell::{
+    BadAddress, Cell, CellContent, CellError, CellRange, CellRef, MAX_COLS, MAX_ROWS, Value,
+    column_name, parse_column,
+};
+pub use error::{EditError, InvalidWorkbook};
+pub use history::History;
+pub use input::{Input, parse_input, parse_number};
+pub use sheet::{
+    DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, Sheet, SheetId,
+    SheetProps, is_valid_sheet_name, same_sheet_name,
+};
+pub use style::{
+    BorderKind, BorderLine, Borders, CellStyle, DEFAULT_FONT, DEFAULT_FONT_SIZE, HAlign, StyleId,
+    VAlign,
+};
+pub use transaction::{Step, Transaction, Tx, is_evaluable, normalize_formula};
+pub use workbook::{Workbook, WorkbookBuilder};
+
+// The types the model shares with Kernova's documents.
+pub use kernova_document::{Color, Metadata, Origin};

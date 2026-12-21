@@ -150,6 +150,37 @@ pub fn default_address() -> String {
     }
 }
 
+/// Refuses a socket file at `address` that belongs to another user. In a
+/// shared temporary directory anyone can make the file first and then
+/// listen in on the agent's calls or answer them. A missing file passes:
+/// connecting to it fails anyway.
+#[cfg(unix)]
+fn check_owner(address: &str) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    match std::fs::symlink_metadata(address) {
+        Ok(meta) if meta.uid() != current_uid() => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{address} belongs to another user, so it is not Kernova's"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Named pipes on Windows are the user's own.
+#[cfg(not(unix))]
+fn check_owner(_address: &str) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    // `uid_t` is a 32-bit unsigned integer on every Unix Kernova runs on.
+    unsafe extern "C" {
+        safe fn getuid() -> u32;
+    }
+    getuid()
+}
+
 fn socket_name(address: &str) -> io::Result<Name<'_>> {
     #[cfg(windows)]
     {
@@ -180,6 +211,8 @@ pub fn listen(address: &str) -> io::Result<async_channel::Receiver<RelayEvent>> 
         // a running Kernova.
         #[cfg(unix)]
         Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+            // Another user's file at the address is not ours to replace.
+            check_owner(address)?;
             if Stream::connect(socket_name(address)?).is_ok() {
                 return Err(error);
             }
@@ -324,6 +357,7 @@ impl RelayClient {
     /// Connects to the window listening at `address`, for the agent named
     /// `client`. Fails at once if no Kernova window is listening.
     pub fn connect(address: &str, client: &str) -> io::Result<Self> {
+        check_owner(address)?;
         let stream = Arc::new(Stream::connect(socket_name(address)?)?);
         let receive = Arc::clone(&stream);
         let (sender, answers) = mpsc::channel();
@@ -428,6 +462,32 @@ pub(crate) fn test_address(tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn another_users_socket_is_refused() {
+        use std::os::unix::fs::MetadataExt as _;
+        let address = test_address("owner");
+        let _ = std::fs::remove_file(&address);
+        let events = listen(&address).unwrap();
+        assert_eq!(
+            std::fs::symlink_metadata(&address).unwrap().uid(),
+            current_uid()
+        );
+        assert!(check_owner(&address).is_ok());
+        assert!(check_owner("/no/such/kernova.sock").is_ok());
+        // Only root can give the file to someone else.
+        if current_uid() == 0 {
+            std::os::unix::fs::lchown(&address, Some(65534), None).unwrap();
+            let error = RelayClient::connect(&address, "agent").err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            // A window does not take over the address either.
+            drop(events);
+            let error = listen(&address).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+        let _ = std::fs::remove_file(&address);
+    }
 
     /// Answers calls by echoing the tool name and arguments.
     fn echo_window(

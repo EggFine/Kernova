@@ -1,0 +1,11 @@
+[package]
+name = "kernova-ooxml"
+description = "The Office Open XML plumbing Kernova's DOCX, XLSX and PPTX crates share: ZIP packages, relationships and a small XML tree"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+quick-xml.workspace = true
+thiserror.workspace = true
+zip.workspace = true

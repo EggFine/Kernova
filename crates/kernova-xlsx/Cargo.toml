@@ -1,0 +1,13 @@
+[package]
+name = "kernova-xlsx"
+description = "XLSX (Office Open XML SpreadsheetML) import and export for Kernova workbooks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+kernova-document.workspace = true
+kernova-ooxml.workspace = true
+kernova-sheet.workspace = true
+thiserror.workspace = true
+zip.workspace = true
