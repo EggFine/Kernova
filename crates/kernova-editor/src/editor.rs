@@ -35,8 +35,9 @@ use unicode_segmentation::UnicodeSegmentation;
 pub const PAGE_GAP: Pixels = px(24.);
 /// Width of the scroll bars.
 pub const SCROLLBAR_WIDTH: Pixels = px(10.);
-const MIN_ZOOM: f32 = 0.25;
-const MAX_ZOOM: f32 = 5.0;
+/// The least and the most the pages zoom to.
+pub const MIN_ZOOM: f32 = 0.25;
+pub const MAX_ZOOM: f32 = 5.0;
 /// Typing within this long of the last keystroke is undone together.
 const TYPING_GROUP: Duration = Duration::from_millis(1500);
 
@@ -3261,6 +3262,57 @@ impl Editor {
     }
     pub fn redo_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.redo(&Redo, window, cx);
+    }
+    pub fn cut_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cut(&Cut, window, cx);
+    }
+    pub fn copy_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy(&Copy, window, cx);
+    }
+    pub fn paste_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste(&Paste, window, cx);
+    }
+    pub fn select_all_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_all(&SelectAll, window, cx);
+    }
+    pub fn insert_page_break_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert_page_break(&InsertPageBreak, window, cx);
+    }
+
+    /// Zooms so that a page is as wide as the view, as Word's 页宽 does.
+    pub fn zoom_to_page_width(&mut self, cx: &mut Context<Self>) {
+        let room = self.viewport.size.width - PAGE_GAP * 2. - SCROLLBAR_WIDTH;
+        let page = layout::Scale(1.0).pt(self.doc.page().width);
+        if room > px(0.) && page > px(0.) {
+            self.fit_zoom(room / page, cx);
+        }
+    }
+
+    /// Zooms so that a whole page shows, as Word's 单页 does.
+    pub fn zoom_to_whole_page(&mut self, cx: &mut Context<Self>) {
+        let room = self.viewport.size - gpui_kit::size(PAGE_GAP * 2., PAGE_GAP * 2.);
+        let page = self.doc.page();
+        let (width, height) = (
+            layout::Scale(1.0).pt(page.width),
+            layout::Scale(1.0).pt(page.height),
+        );
+        if room.width > px(0.) && room.height > px(0.) && width > px(0.) && height > px(0.) {
+            self.fit_zoom((room.width / width).min(room.height / height), cx);
+        }
+    }
+
+    /// Sets a zoom worked out to fit the view, a whole per cent below it so
+    /// that what is meant to fit does.
+    fn fit_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let zoom = ((zoom * 100.0).floor() / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
+        if zoom != self.zoom {
+            let ratio = zoom / self.zoom;
+            self.scroll = point(self.scroll.x * ratio, self.scroll.y * ratio);
+            self.zoom = zoom;
+            self.autoscroll = true;
+            cx.emit(EditorEvent::SelectionChanged);
+            cx.notify();
+        }
     }
     /// Who made the change that undo would revert next.
     pub fn undo_origin(&self) -> Option<Origin> {
