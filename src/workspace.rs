@@ -22,7 +22,6 @@ mod title_bar;
 use find_bar::FindBar;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{TestSupportExt as _, ValueMapping};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,7 +30,7 @@ use kernova_document::{Document, Origin};
 use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
 use mcp::McpLink;
-use neo_ui::Button;
+use neo_ui::{Button, Toast};
 use ribbon::{FormatControls, RibbonState, ToggleRibbon};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -358,8 +357,8 @@ impl Workspace {
         window.focus(&self.editor.focus_handle(cx), cx);
     }
 
-    fn notify(&self, notification: Notification, window: &mut Window, cx: &mut App) {
-        window.push_notification(notification, cx);
+    fn notify(&self, toast: Toast, window: &mut Window, cx: &mut App) {
+        window.push_notification(toast, cx);
     }
 
     // ----- Closing and unsaved changes -------------------------------------
@@ -505,14 +504,14 @@ impl Workspace {
                         if !imported.warnings.is_empty() {
                             let message = imported.warnings.join("\n");
                             this.notify(
-                                Notification::warning(message).title("部分内容未能完整导入"),
+                                Toast::warning(message).title("部分内容未能完整导入"),
                                 window,
                                 cx,
                             );
                         }
                     }
                     Err(error) => this.notify(
-                        Notification::error(error.to_string()).title("无法打开文件"),
+                        Toast::error(error.to_string()).title("无法打开文件"),
                         window,
                         cx,
                     ),
@@ -664,7 +663,7 @@ impl Workspace {
                         this.update_title(window, cx);
                         if lossy {
                             this.notify(
-                                Notification::info(format!(
+                                Toast::info(format!(
                                     "已保存为“{}”格式。该格式无法保留 Kernova 文档的全部格式，如需完整保留，请另存为 .kn 文件。",
                                     format_label(format)
                                 )),
@@ -677,7 +676,7 @@ impl Workspace {
                         }
                     }
                     Err(error) => this.notify(
-                        Notification::error(error.to_string()).title("保存失败"),
+                        Toast::error(error.to_string()).title("保存失败"),
                         window,
                         cx,
                     ),
@@ -763,7 +762,7 @@ impl Workspace {
                 }
                 if !unreadable.is_empty() {
                     this.notify(
-                        Notification::error(format!(
+                        Toast::error(format!(
                             "“{}”不是 Kernova 能识别的图片。可以插入 PNG、JPEG、GIF、BMP、WebP 图片。",
                             unreadable.join("”“")
                         ))

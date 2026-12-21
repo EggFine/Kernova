@@ -1,7 +1,6 @@
 //! The 页面设置 dialog: the paper, its orientation and the margins.
 
 use super::{EditPageSetup, Workspace};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, h_flex};
@@ -9,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{Alignment, FieldNames, HeaderFooter, PageSetup, PageText, PaperSize};
 use kernova_editor::Editor;
-use neo_ui::{Button, Checkbox, Input, Segmented, field, fields};
+use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Input, Segmented, field, fields};
 
 /// Word's centimetre: 567 twips, so 28.35 points, which is why Word shows
 /// 90 points (1.25 inches) as 3.17 cm rather than 3.18.
@@ -415,7 +414,7 @@ impl Workspace {
         let header_footer = doc.header_footer().clone();
         let form = cx.new(|cx| PageSetupForm::new(page, &header_footer, window, cx));
         let editor = self.editor.downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        Dialog::open(window, cx, move |dialog, _, _| {
             let ok = {
                 let form = form.clone();
                 let editor = editor.clone();
@@ -435,19 +434,12 @@ impl Workspace {
                     move |_, window, cx| apply(&form, &editor, window, cx)
                 })
                 .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("cancel-page-setup")
-                                .outline()
-                                .label("取消")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("apply-page-setup")
-                                .primary()
-                                .label("确定")
-                                .on_click(ok),
-                        ),
+                    DialogFooter::new().cancel("cancel-page-setup").child(
+                        Button::new("apply-page-setup")
+                            .primary()
+                            .label("确定")
+                            .on_click(ok),
+                    ),
                 )
         });
     }

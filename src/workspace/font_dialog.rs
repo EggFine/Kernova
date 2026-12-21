@@ -7,7 +7,6 @@
 
 use super::ribbon::{FontChoice, SizeChoice, TEXT_COLORS, font_choices, size_choices, size_label};
 use super::{EditFont, Workspace};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,7 +14,7 @@ use gpui_kit::*;
 use kernova_document::{Color, RunProps, VerticalAlign};
 use kernova_editor::layout::to_hsla;
 use kernova_editor::{Editor, Formatting};
-use neo_ui::{Button, Checkbox, Segmented};
+use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Segmented};
 
 /// Word's 字形: the four combinations of bold and italic.
 const FONT_STYLES: [(&str, bool, bool); 4] = [
@@ -475,7 +474,7 @@ impl Workspace {
         let font = Font::from_formatting(&formatting, east_asian, latin);
         let form = cx.new(|cx| FontForm::new(font, &fonts, window, cx));
         let editor = self.editor.downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        Dialog::open(window, cx, move |dialog, _, _| {
             let ok = {
                 let form = form.clone();
                 let editor = editor.clone();
@@ -497,19 +496,12 @@ impl Workspace {
                     }
                 })
                 .footer(
-                    DialogFooter::new()
-                        .child(
-                            Button::new("cancel-font")
-                                .outline()
-                                .label("取消")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("apply-font")
-                                .primary()
-                                .label("确定")
-                                .on_click(ok),
-                        ),
+                    DialogFooter::new().cancel("cancel-font").child(
+                        Button::new("apply-font")
+                            .primary()
+                            .label("确定")
+                            .on_click(ok),
+                    ),
                 )
         });
     }
