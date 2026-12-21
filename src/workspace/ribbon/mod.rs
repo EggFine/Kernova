@@ -186,7 +186,7 @@ fn file_menu(menu: PopupMenu, workspace: WeakEntity<Workspace>, busy: bool) -> P
         .disabled(busy),
     )
     .item(
-        item("另存为… (Ctrl+Shift+S)", |this, window, cx| {
+        item("另存为… (F12)", |this, window, cx| {
             this.save_document_as(&SaveDocumentAs, window, cx)
         })
         .disabled(busy),

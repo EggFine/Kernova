@@ -1,7 +1,9 @@
 //! The find bar above the document: finds text, steps through the matches
 //! and replaces them.
 
-use super::{CloseFind, Find, FindNext, FindPrevious, Replace, Workspace};
+use super::{
+    BrowseNext, BrowsePrevious, CloseFind, Find, FindNext, FindPrevious, Replace, Workspace,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -114,6 +116,40 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.step_match(false, window, cx);
+    }
+
+    /// Ctrl+PageDown: the next match while a search is going, else the
+    /// start of the next page, as Word browses.
+    pub(super) fn browse_next(
+        &mut self,
+        _: &BrowseNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.browse(true, window, cx);
+    }
+
+    /// Ctrl+PageUp: the previous match, or the start of the previous page.
+    pub(super) fn browse_previous(
+        &mut self,
+        _: &BrowsePrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.browse(false, window, cx);
+    }
+
+    /// A search is going while the bar is open with something to find.
+    fn browse(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let searching =
+            self.find_bar.mode.is_some() && !self.find_bar.query.read(cx).value().is_empty();
+        if searching {
+            self.step_match(forward, window, cx);
+        } else {
+            self.editor.update(cx, |editor, cx| {
+                editor.go_to_page_start(forward, window, cx)
+            });
+        }
     }
 
     /// Selects the next or previous match, opening the bar if it is closed.

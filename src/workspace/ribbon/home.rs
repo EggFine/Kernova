@@ -424,7 +424,7 @@ impl Workspace {
             .compact()
             .icon(IconName::Paintbrush)
             .label("格式刷")
-            .tooltip("格式刷：单击用一次，双击一直用到按 Esc")
+            .tooltip("格式刷：单击用一次，双击一直用到按 Esc (Ctrl+Alt+C / Ctrl+Alt+V)")
             .selected(painting)
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 let sticky = event.click_count() >= 2;

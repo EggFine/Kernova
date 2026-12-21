@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod word_formatting;
+mod word_keys;
 
 pub use word_formatting::{
     CaseChange, CopiedFormat, MAX_FONT_SIZE, MIN_FONT_SIZE, change_case, next_case, next_font_size,
@@ -41,8 +42,8 @@ pub use word_formatting::{
 pub const PAGE_GAP: Pixels = px(24.);
 /// Width of the scroll bars.
 pub const SCROLLBAR_WIDTH: Pixels = px(10.);
-/// The least and the most the pages zoom to.
-pub const MIN_ZOOM: f32 = 0.25;
+/// The least and the most the pages zoom to: Word's 10% and 500%.
+pub const MIN_ZOOM: f32 = 0.1;
 pub const MAX_ZOOM: f32 = 5.0;
 /// Typing within this long of the last keystroke is undone together.
 const TYPING_GROUP: Duration = Duration::from_millis(1500);
@@ -3466,6 +3467,11 @@ impl Render for Editor {
             .on_action(cx.listener(Self::cancel_format_painter))
             .on_action(cx.listener(Self::paste_text_only))
             .on_action(cx.listener(Self::toggle_formatting_marks))
+            .on_action(cx.listener(Self::space_single))
+            .on_action(cx.listener(Self::space_double))
+            .on_action(cx.listener(Self::space_one_and_half))
+            .on_action(cx.listener(Self::hanging_indent))
+            .on_action(cx.listener(Self::unhang_indent))
             .child(DocumentElement::new(cx.entity()));
         let link_tip = self.link_tip(cx);
         div()
