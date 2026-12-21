@@ -2,7 +2,7 @@
 
 use super::markdown::to_markdown;
 use super::text::{char_offset, excerpt};
-use super::{Args, DocumentContext, ToolError, paragraph_id, table_id};
+use super::{Args, DocumentContext, ToolError, character_width, paragraph_id, round2, table_id};
 use kernova_document::find_in_text;
 use kernova_document::{
     BlockId, CellRef, Document, ListId, ListKind, MAX_LIST_LEVEL, Paragraph, Position, StyleKind,
@@ -137,6 +137,61 @@ pub(crate) fn read_paragraphs(args: &Args, context: &DocumentContext) -> Result<
     }))
 }
 
+/// The formatting a paragraph has of its own, beyond its style's, by the
+/// names `set_paragraph_format` takes; `None` when it has none.
+fn own_format(doc: &Document, paragraph: &Paragraph) -> Option<Value> {
+    let props = &paragraph.props;
+    if props.is_empty() {
+        return None;
+    }
+    let width = character_width(doc, paragraph);
+    let chars = |points: f32| round2(points / width);
+    let mut format = Map::new();
+    if let Some(alignment) = props.alignment {
+        let name = match alignment {
+            kernova_document::Alignment::Left => "left",
+            kernova_document::Alignment::Center => "center",
+            kernova_document::Alignment::Right => "right",
+            kernova_document::Alignment::Justify => "justify",
+        };
+        format.insert("alignment".into(), json!(name));
+    }
+    let lengths = [
+        ("indent_left_chars", props.indent_left.map(chars)),
+        ("indent_right_chars", props.indent_right.map(chars)),
+        (
+            "first_line_indent_chars",
+            props.first_line_indent.map(chars),
+        ),
+        ("space_before_pt", props.space_before.map(round2)),
+        ("space_after_pt", props.space_after.map(round2)),
+    ];
+    for (name, value) in lengths {
+        if let Some(value) = value {
+            format.insert(name.into(), json!(value));
+        }
+    }
+    match props.line_spacing {
+        Some(kernova_document::LineSpacing::Multiple(m)) => {
+            format.insert("line_spacing".into(), json!(round2(m)));
+        }
+        Some(kernova_document::LineSpacing::Exact(points)) => {
+            format.insert("exact_line_spacing_pt".into(), json!(round2(points)));
+        }
+        Some(kernova_document::LineSpacing::AtLeast(points)) => {
+            format.insert("min_line_spacing_pt".into(), json!(round2(points)));
+        }
+        None => {}
+    }
+    if let Some(page_break) = props.page_break_before {
+        format.insert("page_break_before".into(), json!(page_break));
+    }
+    if let Some(keep) = props.keep_with_next {
+        format.insert("keep_with_next".into(), json!(keep));
+    }
+    (!format.is_empty()).then_some(Value::Object(format))
+}
+
 /// A paragraph as `read_paragraphs` and `get_selection` show it.
 fn describe(
     doc: &Document,
@@ -148,6 +203,9 @@ fn describe(
     let mut entry = Map::new();
     entry.insert("id".into(), json!(id.to_string()));
     entry.insert("style".into(), json!(paragraph.style.as_str()));
+    if let Some(format) = own_format(doc, paragraph) {
+        entry.insert("paragraph_format".into(), format);
+    }
     let number = numbers.get(&id).copied();
     if let Some(list) = paragraph.list {
         let mut item = Map::new();

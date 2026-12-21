@@ -339,7 +339,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "set_paragraph_format",
             "Format paragraphs",
-            "Changes the style, alignment or list membership of whole paragraphs.",
+            "Changes the style, alignment, indents, spacing or list membership of whole paragraphs. Give only what changes. read_paragraphs shows a paragraph's own formatting under `paragraph_format`, with the same names. Indents are counted in characters of the paragraph's style, as Chinese Word counts them: a first-line indent of 2 is the usual one for Chinese body text.",
             json!({
                 "ids": ids("Ids of the paragraphs to change."),
                 "style": {
@@ -358,6 +358,36 @@ pub fn definitions() -> Vec<Value> {
                     "maximum": kernova_document::MAX_LIST_LEVEL,
                     "description": "Nesting level of list items, from 0.",
                 },
+                "indent_left_chars": {
+                    "type": "number",
+                    "minimum": -100,
+                    "maximum": 100,
+                    "description": "Where the paragraph's lines start, after the first, in characters from the margin.",
+                },
+                "indent_right_chars": {
+                    "type": "number",
+                    "minimum": -100,
+                    "maximum": 100,
+                    "description": "How far the lines end before the right margin, in characters.",
+                },
+                "first_line_indent_chars": {
+                    "type": "number",
+                    "minimum": -100,
+                    "maximum": 100,
+                    "description": "How far the first line starts right of the others, in characters; negative for a hanging indent, 0 for none.",
+                },
+                "space_before_pt": { "type": "number", "minimum": 0, "maximum": 1584, "description": "Space above the paragraph, in points." },
+                "space_after_pt": { "type": "number", "minimum": 0, "maximum": 1584, "description": "Space below the paragraph, in points." },
+                "line_spacing": {
+                    "type": "number",
+                    "minimum": 0.25,
+                    "maximum": 10,
+                    "description": "Line spacing as a multiple of single spacing, such as 1, 1.5 or 2. Give at most one of line_spacing, exact_line_spacing_pt and min_line_spacing_pt.",
+                },
+                "exact_line_spacing_pt": { "type": "number", "minimum": 1, "maximum": 1584, "description": "Each line exactly this tall, in points (Word's 固定值)." },
+                "min_line_spacing_pt": { "type": "number", "minimum": 1, "maximum": 1584, "description": "Each line at least this tall, in points (Word's 最小值)." },
+                "page_break_before": { "type": "boolean", "description": "Start the paragraph on a new page." },
+                "keep_with_next": { "type": "boolean", "description": "Keep the paragraph on the same page as the next one." },
             }),
             &["ids"],
             Hints::IDEMPOTENT,
@@ -381,6 +411,10 @@ pub fn definitions() -> Vec<Value> {
                 "font_size": {
                     "type": "number",
                     "description": "Font size in points, or 0 to use the style's size.",
+                },
+                "link": {
+                    "type": "string",
+                    "description": "Make the text a hyperlink to this full address, such as \"https://example.com\" or \"mailto:ada@example.com\", or \"\" to make it plain text again.",
                 },
             }),
             &["id"],
@@ -831,7 +865,20 @@ pub(crate) const POINTS_PER_CM: f32 = 72.0 / 2.54;
 
 /// A length in points as centimetres, to two decimals.
 pub(crate) fn cm(points: f32) -> f64 {
-    (f64::from(points / POINTS_PER_CM) * 100.0).round() / 100.0
+    round2(points / POINTS_PER_CM)
+}
+
+/// A number to two decimals.
+pub(crate) fn round2(value: f32) -> f64 {
+    (f64::from(value) * 100.0).round() / 100.0
+}
+
+/// One character of `paragraph` in points, the unit indents are counted in
+/// as Chinese Word counts them: the font size of the paragraph's style.
+pub(crate) fn character_width(doc: &Document, paragraph: &kernova_document::Paragraph) -> f32 {
+    doc.effective_run_props(paragraph, &kernova_document::RunProps::default())
+        .font_size
+        .unwrap_or(10.5)
 }
 
 /// The header and footer as `get_document` and `set_header_footer`

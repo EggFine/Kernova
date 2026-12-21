@@ -4,14 +4,14 @@
 
 use super::markdown::{adopt, parse};
 use super::{
-    Args, DocumentContext, NO_TABLE_IN_CELL, PreparedEdit, ToolError, id_strings, insertion,
-    paragraph_id, paragraph_ids, table_id,
+    Args, DocumentContext, NO_TABLE_IN_CELL, PreparedEdit, ToolError, character_width, id_strings,
+    insertion, paragraph_id, paragraph_ids, table_id,
 };
 use kernova_document::find_in_text;
 use kernova_document::{
     Alignment, BlockId, CellRef, Color, Document, IMAGE_CHAR, ImageData, ImageId, InlineImage,
-    ListDef, ListKind, ListRef, MAX_LIST_LEVEL, MAX_TABLE_SIZE, PageText, PaperSize, Paragraph,
-    Position, Range, Run, RunProps, StyleId, StyleKind, Styles, TableId,
+    LineSpacing, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, MAX_TABLE_SIZE, PageText, PaperSize,
+    Paragraph, Position, Range, Run, RunProps, StyleId, StyleKind, Styles, TableId,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -256,7 +256,23 @@ pub(crate) fn set_paragraph_format(
     args: &Args,
     context: &DocumentContext,
 ) -> Result<PreparedEdit, ToolError> {
-    args.allow(&["ids", "style", "alignment", "list", "list_level"])?;
+    args.allow(&[
+        "ids",
+        "style",
+        "alignment",
+        "list",
+        "list_level",
+        "indent_left_chars",
+        "indent_right_chars",
+        "first_line_indent_chars",
+        "space_before_pt",
+        "space_after_pt",
+        "line_spacing",
+        "exact_line_spacing_pt",
+        "min_line_spacing_pt",
+        "page_break_before",
+        "keep_with_next",
+    ])?;
     let doc = context.document;
     let written = args
         .str_list("ids")?
@@ -295,9 +311,15 @@ pub(crate) fn set_paragraph_format(
             )));
         }
     }
-    if style.is_none() && alignment.is_none() && list.is_none() && level.is_none() {
+    let spacing = ParagraphSpacing::from_args(args)?;
+    if style.is_none()
+        && alignment.is_none()
+        && list.is_none()
+        && level.is_none()
+        && spacing.is_empty()
+    {
         return Err(ToolError::new(
-            "Nothing to change: give `style`, `alignment`, `list` or `list_level`.",
+            "Nothing to change: give `style`, `alignment`, `list`, `list_level`, an indent, spacing, line spacing, `page_break_before` or `keep_with_next`.",
         ));
     }
     // A new list item continues a list of its kind just above.
@@ -325,10 +347,19 @@ pub(crate) fn set_paragraph_format(
             _ => None,
         };
         for id in &ids {
+            // Characters of the paragraph's style, as it will be.
+            let width = tx.doc().paragraph(*id).map_or(10.5, |paragraph| {
+                let mut paragraph = paragraph.clone();
+                if let Some((style, _)) = &style {
+                    paragraph.style = style.clone();
+                }
+                character_width(tx.doc(), &paragraph)
+            });
             tx.update_paragraph(*id, |paragraph| {
                 if let Some((style, _)) = &style {
                     paragraph.style = style.clone();
                 }
+                spacing.apply(&mut paragraph.props, width);
                 if let Some(alignment) = alignment {
                     paragraph.props.alignment = Some(alignment);
                 }
@@ -348,6 +379,90 @@ pub(crate) fn set_paragraph_format(
         }
         Ok(json!({ "updated": id_strings(&ids) }))
     }))
+}
+
+/// The indents, spacing and pagination `set_paragraph_format` was given.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ParagraphSpacing {
+    /// In characters.
+    indent_left: Option<f32>,
+    indent_right: Option<f32>,
+    first_line_indent: Option<f32>,
+    /// In points.
+    space_before: Option<f32>,
+    space_after: Option<f32>,
+    line_spacing: Option<LineSpacing>,
+    page_break_before: Option<bool>,
+    keep_with_next: Option<bool>,
+}
+
+impl ParagraphSpacing {
+    fn from_args(args: &Args) -> Result<Self, ToolError> {
+        let number =
+            |name: &str, min: f64, max: f64, unit: &str| -> Result<Option<f32>, ToolError> {
+                match args.number(name)? {
+                    None => Ok(None),
+                    Some(value) if (min..=max).contains(&value) => Ok(Some(value as f32)),
+                    Some(_) => Err(ToolError::new(format!(
+                        "`{name}` must be from {min} to {max} {unit}."
+                    ))),
+                }
+            };
+        let lines = [
+            number("line_spacing", 0.25, 10.0, "times single spacing")?.map(LineSpacing::Multiple),
+            number("exact_line_spacing_pt", 1.0, 1584.0, "points")?.map(LineSpacing::Exact),
+            number("min_line_spacing_pt", 1.0, 1584.0, "points")?.map(LineSpacing::AtLeast),
+        ];
+        let mut given = lines.into_iter().flatten();
+        let line_spacing = given.next();
+        if given.next().is_some() {
+            return Err(ToolError::new(
+                "Give only one of `line_spacing`, `exact_line_spacing_pt` and `min_line_spacing_pt`.",
+            ));
+        }
+        Ok(ParagraphSpacing {
+            indent_left: number("indent_left_chars", -100.0, 100.0, "characters")?,
+            indent_right: number("indent_right_chars", -100.0, 100.0, "characters")?,
+            first_line_indent: number("first_line_indent_chars", -100.0, 100.0, "characters")?,
+            space_before: number("space_before_pt", 0.0, 1584.0, "points")?,
+            space_after: number("space_after_pt", 0.0, 1584.0, "points")?,
+            line_spacing,
+            page_break_before: args.bool("page_break_before")?,
+            keep_with_next: args.bool("keep_with_next")?,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == ParagraphSpacing::default()
+    }
+
+    /// Sets what was given; indents in characters of `width` points.
+    fn apply(&self, props: &mut kernova_document::ParagraphProps, width: f32) {
+        if let Some(chars) = self.indent_left {
+            props.indent_left = Some(chars * width);
+        }
+        if let Some(chars) = self.indent_right {
+            props.indent_right = Some(chars * width);
+        }
+        if let Some(chars) = self.first_line_indent {
+            props.first_line_indent = Some(chars * width);
+        }
+        if let Some(points) = self.space_before {
+            props.space_before = Some(points);
+        }
+        if let Some(points) = self.space_after {
+            props.space_after = Some(points);
+        }
+        if let Some(spacing) = self.line_spacing {
+            props.line_spacing = Some(spacing);
+        }
+        if let Some(page_break) = self.page_break_before {
+            props.page_break_before = Some(page_break);
+        }
+        if let Some(keep) = self.keep_with_next {
+            props.keep_with_next = Some(keep);
+        }
+    }
 }
 
 /// The paragraph style an agent named, by id or by name, and the built-in
@@ -411,6 +526,7 @@ pub(crate) fn format_text(
         "strikethrough",
         "color",
         "font_size",
+        "link",
     ])?;
     let doc = context.document;
     let id = paragraph_id(doc, args.required_str("id")?)?;
@@ -448,14 +564,25 @@ pub(crate) fn format_text(
             ));
         }
     };
+    let link = match args.str("link")?.map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(address) if has_scheme(address) => Some(Some(address.to_owned())),
+        Some(address) => {
+            return Err(ToolError::new(format!(
+                "`{address}` is not a full address; write it with its scheme, such as \"https://{address}\" or \"mailto:{address}\"."
+            )));
+        }
+    };
     if [bold, italic, underline, strikethrough]
         .iter()
         .all(Option::is_none)
         && color.is_none()
         && font_size.is_none()
+        && link.is_none()
     {
         return Err(ToolError::new(
-            "Nothing to change: give bold, italic, underline, strikethrough, color or font_size.",
+            "Nothing to change: give bold, italic, underline, strikethrough, color, font_size or link.",
         ));
     }
     let count = ranges.len();
@@ -481,10 +608,38 @@ pub(crate) fn format_text(
                 if let Some(font_size) = font_size {
                     props.font_size = font_size;
                 }
+                match &link {
+                    // A link in the hyperlink style, as Word makes one.
+                    Some(Some(address)) => {
+                        props.link = Some(address.clone());
+                        props.style = Some(StyleId::HYPERLINK);
+                    }
+                    Some(None) => {
+                        props.link = None;
+                        if props.style.as_ref() == Some(&StyleId::HYPERLINK) {
+                            props.style = None;
+                        }
+                    }
+                    None => {}
+                }
             })?;
         }
         Ok(json!({ "id": id.to_string(), "formatted": count }))
     }))
+}
+
+/// Whether `address` starts with a scheme, such as `https:` or `mailto:`.
+fn has_scheme(address: &str) -> bool {
+    address.split_once(':').is_some_and(|(scheme, rest)| {
+        scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            && !rest.is_empty()
+    })
 }
 
 /// The smallest text area a page may keep between its margins.

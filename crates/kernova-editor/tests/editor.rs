@@ -589,3 +589,204 @@ fn headers_are_edited_on_the_page_and_undone_at_once(cx: &mut TestAppContext) {
     assert_eq!(header(cx), None);
     assert_eq!(text(&editor, cx), "正文");
 }
+
+/// The left indents of the document's paragraphs, in points.
+fn left_indents(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<Option<f32>> {
+    editor.read_with(cx, |editor, _| {
+        editor
+            .document()
+            .paragraphs()
+            .map(|(_, p)| p.props.indent_left)
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn ctrl_m_indents_by_two_characters_and_back(cx: &mut TestAppContext) {
+    let doc = doc_of(
+        vec![
+            Paragraph::with_text("第一段"),
+            Paragraph::with_text("第二段"),
+        ],
+        &[],
+    );
+    let (editor, cx) = open(cx, doc);
+    let step = 2.0 * editor.read_with(cx, |editor, _| editor.character_width());
+    assert!(step > 0.0);
+    // Both paragraphs, selected together, move as one step to undo.
+    cx.simulate_keystrokes("ctrl-a ctrl-m ctrl-m");
+    assert_eq!(
+        left_indents(&editor, cx),
+        [Some(2.0 * step), Some(2.0 * step)]
+    );
+    cx.simulate_keystrokes("ctrl-shift-m");
+    assert_eq!(left_indents(&editor, cx), [Some(step), Some(step)]);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(
+        left_indents(&editor, cx),
+        [Some(2.0 * step), Some(2.0 * step)]
+    );
+    // It stops at the margin.
+    cx.simulate_keystrokes("ctrl-shift-m ctrl-shift-m ctrl-shift-m");
+    assert_eq!(left_indents(&editor, cx), [Some(0.0), Some(0.0)]);
+}
+
+#[gpui_kit::test]
+fn ctrl_m_moves_list_items_a_level_deeper(cx: &mut TestAppContext) {
+    let list = ListRef {
+        list: kernova_document::ListId(1),
+        level: 0,
+    };
+    let doc = doc_of(
+        vec![Paragraph::with_text("第一项").with_list(list)],
+        &[ListDef::bullet()],
+    );
+    let (editor, cx) = open(cx, doc);
+    cx.simulate_keystrokes("ctrl-m");
+    let level = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .document()
+                .paragraphs()
+                .map(|(_, p)| p.list.map(|list| list.level))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(level(&editor, cx), [Some(1)]);
+    assert_eq!(left_indents(&editor, cx), [None]);
+    cx.simulate_keystrokes("ctrl-shift-m");
+    assert_eq!(level(&editor, cx), [Some(0)]);
+}
+
+#[gpui_kit::test]
+fn line_spacing_applies_to_the_selected_paragraphs(cx: &mut TestAppContext) {
+    use kernova_document::LineSpacing;
+    let doc = doc_of(
+        vec![Paragraph::with_text("一"), Paragraph::with_text("二")],
+        &[],
+    );
+    let (editor, cx) = open(cx, doc);
+    // The style's spacing, until the paragraphs have their own.
+    assert_ne!(
+        editor.read_with(cx, |editor, _| editor.formatting().line_spacing),
+        LineSpacing::Multiple(1.5)
+    );
+    cx.simulate_keystrokes("ctrl-a");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_line_spacing(LineSpacing::Multiple(1.5), window, cx)
+        })
+    });
+    let spacings: Vec<_> = editor.read_with(cx, |editor, _| {
+        editor
+            .document()
+            .paragraphs()
+            .map(|(_, p)| p.props.line_spacing)
+            .collect()
+    });
+    assert_eq!(spacings, [Some(LineSpacing::Multiple(1.5)); 2]);
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.formatting().line_spacing),
+        LineSpacing::Multiple(1.5)
+    );
+}
+
+/// Each run of the first paragraph: its text and its link.
+fn links_of(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<(String, Option<String>)> {
+    editor.read_with(cx, |editor, _| {
+        let (_, paragraph) = editor.document().paragraphs().next().expect("a paragraph");
+        paragraph
+            .runs
+            .iter()
+            .map(|run| (run.text.clone(), run.props.link.clone()))
+            .collect()
+    })
+}
+
+fn set_link(
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+    text: Option<&str>,
+    address: Option<&str>,
+) {
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_link(
+                text.map(str::to_owned),
+                address.map(str::to_owned),
+                window,
+                cx,
+            )
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_selection_becomes_a_link_and_typing_after_it_does_not(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("访问官网")], &[]));
+    // Select 官网.
+    cx.simulate_keystrokes("ctrl-end shift-left shift-left");
+    set_link(&editor, cx, None, Some("https://a.example"));
+    let link = Some("https://a.example".to_owned());
+    assert_eq!(
+        links_of(&editor, cx),
+        [("访问".into(), None), ("官网".into(), link.clone())]
+    );
+    // Typed right after the link, the text stays out of it.
+    cx.simulate_keystrokes("ctrl-end");
+    type_text(&editor, cx, "。");
+    assert_eq!(
+        links_of(&editor, cx),
+        [
+            ("访问".into(), None),
+            ("官网".into(), link),
+            ("。".into(), None)
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn the_link_at_the_cursor_is_edited_whole(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("访问官网")], &[]));
+    cx.simulate_keystrokes("ctrl-end shift-left shift-left");
+    set_link(&editor, cx, None, Some("https://a.example"));
+    // A cursor inside the link: the draft is the whole link.
+    cx.simulate_keystrokes("ctrl-end left");
+    let draft =
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.link_draft(window, cx)));
+    assert_eq!(draft.text.as_deref(), Some("官网"));
+    assert_eq!(draft.address.as_deref(), Some("https://a.example"));
+    // New text and address replace it.
+    set_link(&editor, cx, Some("主页"), Some("https://b.example"));
+    assert_eq!(
+        links_of(&editor, cx),
+        [
+            ("访问".into(), None),
+            ("主页".into(), Some("https://b.example".to_owned()))
+        ]
+    );
+    assert_eq!(text(&editor, cx), "访问主页");
+    // Taking the link away leaves the text.
+    cx.simulate_keystrokes("ctrl-end left");
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.link_draft(window, cx)));
+    set_link(&editor, cx, None, None);
+    assert_eq!(links_of(&editor, cx), [("访问主页".into(), None)]);
+    // And all of it is undone a step at a time.
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "访问主页");
+    assert_eq!(
+        links_of(&editor, cx)[1].1.as_deref(),
+        Some("https://b.example")
+    );
+}
+
+#[gpui_kit::test]
+fn a_link_put_in_at_the_cursor_shows_its_address(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("见 ")], &[]));
+    cx.simulate_keystrokes("ctrl-end");
+    set_link(&editor, cx, None, Some("https://a.example"));
+    assert_eq!(text(&editor, cx), "见 https://a.example");
+    // The cursor is after the link, out of it.
+    type_text(&editor, cx, "。");
+    assert_eq!(links_of(&editor, cx).last(), Some(&("。".into(), None)));
+}

@@ -1,5 +1,7 @@
 use super::*;
-use kernova_document::{Alignment, History, ImageId, ListKind, Origin, Position, StyleId};
+use kernova_document::{
+    Alignment, History, ImageId, LineSpacing, ListKind, Origin, Position, StyleId,
+};
 
 fn doc(markdown: &str) -> Document {
     kernova_markdown::import(markdown).document
@@ -731,4 +733,115 @@ fn pdf_targets_are_checked_before_anything_is_written() {
     );
     assert!(matches!(replacing, Ok(Prepared::ExportPdf { .. })));
     let _ = std::fs::remove_file(&here);
+}
+
+#[test]
+fn set_paragraph_format_sets_indents_and_spacing_read_paragraphs_shows() {
+    let mut doc = doc("第一段\n\n第二段\n");
+    let ids = ids(&doc);
+    edit(
+        &mut doc,
+        "set_paragraph_format",
+        json!({
+            "ids": [ids[0]],
+            "first_line_indent_chars": 2,
+            "space_after_pt": 6,
+            "line_spacing": 1.5,
+            "keep_with_next": true,
+        }),
+    );
+    let first = doc.blocks()[0].as_paragraph().unwrap();
+    let width = character_width(&doc, first);
+    assert_eq!(first.props.first_line_indent, Some(2.0 * width));
+    assert_eq!(first.props.line_spacing, Some(LineSpacing::Multiple(1.5)));
+    // Read back by the same names; a paragraph without its own formatting
+    // shows none.
+    let read = read(&doc, "read_paragraphs", json!({}));
+    assert_eq!(
+        read["paragraphs"][0]["paragraph_format"],
+        json!({
+            "first_line_indent_chars": 2.0,
+            "space_after_pt": 6.0,
+            "line_spacing": 1.5,
+            "keep_with_next": true,
+        })
+    );
+    assert_eq!(read["paragraphs"][1].get("paragraph_format"), None);
+
+    edit(
+        &mut doc,
+        "set_paragraph_format",
+        json!({ "ids": [ids[1]], "exact_line_spacing_pt": 20, "indent_left_chars": 4 }),
+    );
+    let second = doc.blocks()[1].as_paragraph().unwrap();
+    assert_eq!(second.props.line_spacing, Some(LineSpacing::Exact(20.0)));
+    assert_eq!(second.props.indent_left, Some(4.0 * width));
+    assert!(
+        refusal(
+            &doc,
+            "set_paragraph_format",
+            json!({ "ids": [ids[1]], "line_spacing": 2, "min_line_spacing_pt": 12 })
+        )
+        .contains("only one of")
+    );
+    assert!(
+        refusal(
+            &doc,
+            "set_paragraph_format",
+            json!({ "ids": [ids[1]], "space_before_pt": -3 })
+        )
+        .contains("must be from 0")
+    );
+}
+
+#[test]
+fn format_text_makes_and_removes_links() {
+    let mut doc = doc("访问官网了解更多\n");
+    let id = ids(&doc)[0].clone();
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "text": "官网", "link": "https://a.example" }),
+    );
+    let runs = |doc: &Document| -> Vec<(String, Option<String>)> {
+        doc.blocks()[0]
+            .as_paragraph()
+            .unwrap()
+            .runs
+            .iter()
+            .map(|run| (run.text.clone(), run.props.link.clone()))
+            .collect()
+    };
+    assert_eq!(
+        runs(&doc),
+        [
+            ("访问".into(), None),
+            ("官网".into(), Some("https://a.example".into())),
+            ("了解更多".into(), None),
+        ]
+    );
+    let linked = &doc.blocks()[0].as_paragraph().unwrap().runs[1];
+    assert_eq!(linked.props.style, Some(StyleId::HYPERLINK));
+    // The link shows when the paragraph is read as Markdown.
+    let read = read(&doc, "read_paragraphs", json!({ "format": "markdown" }));
+    assert!(
+        read["paragraphs"][0]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("[官网](https://a.example)")
+    );
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "text": "官网", "link": "" }),
+    );
+    assert_eq!(runs(&doc), [("访问官网了解更多".into(), None)]);
+    assert!(
+        refusal(
+            &doc,
+            "format_text",
+            json!({ "id": id, "text": "官网", "link": "www.example.com" })
+        )
+        .contains("not a full address")
+    );
 }
