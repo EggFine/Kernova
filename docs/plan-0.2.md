@@ -187,7 +187,7 @@
 - **回复用户用中文。** 代码、注释、提交信息用英文，和仓库现有风格一致。
 - **编译环境**：cargo 一律用 PowerShell 跑，并先设 `$env:GPUI_FXC_PATH = "D:\SDK\WindowsKits\10\bin\10.0.28000.0\x64\fxc.exe"`。不要在 Git Bash 里跑 cargo（会用错 link.exe）。
 - **neo-ui 的改法**：在 neo-ui 的独立 git worktree 里开分支做，不动主检出里别人没提交的东西（那边可能有别的 agent 在工作）。做完用 `git merge --ff-only` 合进本地 main；main 动过就先变基。neo-ui 的代码没有按 rustfmt 排过版，**不要在 neo-ui 里跑 `cargo fmt --all`**，只排自己新写的代码。
-- **Kernova 依赖 neo-ui 的方式**：现在固定在 GitHub 上的提交。开发期间把 `Cargo.toml` 里 neo-ui 的三个依赖和 `gpui-fast-windows` 补丁改成本地路径（`../../NeoMC/neo-ui/...`），做完保持本地路径并在汇报里说明；固定和推送由统筹会话处理。指向本地路径时**不要在 Kernova 里跑 `cargo fmt --all`**（会连 neo-ui 一起改），用 `rustfmt --edition 2024` 只排 Kernova 自己的文件。
+- **Kernova 依赖 neo-ui 的方式**：现在固定在 GitHub 上的提交。开发期间把 `Cargo.toml` 里 neo-ui 的三个依赖改成本地路径（`../../NeoMC/neo-ui/...`），做完保持本地路径并在汇报里说明；固定和推送由统筹会话处理。指向本地路径时**不要在 Kernova 里跑 `cargo fmt --all`**（会连 neo-ui 一起改），用 `rustfmt --edition 2024` 只排 Kernova 自己的文件。
 - **每个里程碑的检查**：`cargo clippy --workspace --all-targets --all-features -- -D warnings`、`cargo test --workspace --all-features`、`cargo check -p kernova-mcp -p kernova-document --all-targets --target x86_64-unknown-linux-gnu`。
 - **在真实窗口里看**：用 `cargo build -p kernova --features driver`，再用 gpui-kit 的 driver（`GPUI_KIT_DRIVER=stdin`）操作窗口。统筹会话的临时目录 `C:\Users\Administrator\AppData\Local\Temp\claude\s\279556028491\scratchpad` 里有现成的 `drive_check.ps1`、`capture_window.ps1` 和测试文档 `格式测试.kn`、`页眉测试.kn`，复制到自己的临时目录再用（脚本里写死了目录，要改）。只结束自己启动的进程。
 - **提交**：每个里程碑各自提交（neo-ui 和 Kernova 分开）。**不要推送**，不要打标签。
