@@ -51,7 +51,7 @@ const GONE: &str = "The sheet the user brought along is not in the workbook any 
 
 /// Functions that fetch something from outside the workbook, or send
 /// something there, when a program works them out or the user follows them,
-/// whether or not Kernova does.
+/// whether or not Kernova does; and INFO, which tells of the computer.
 const FETCHING: &[&str] = &[
     "CALL",
     "COPILOT",
@@ -72,6 +72,7 @@ const FETCHING: &[&str] = &[
     "IMPORTHTML",
     "IMPORTRANGE",
     "IMPORTXML",
+    "INFO",
     "PY",
     "REGISTER.ID",
     "RTD",
@@ -210,8 +211,10 @@ impl WorkbookPart {
                     }
                 };
                 let reads = Reads::of(after, id, &formula);
-                let inside = *self == WorkbookPart::Whole
-                    || !reads.anywhere
+                let whole = *self == WorkbookPart::Whole;
+                let some = matches!(self, WorkbookPart::Cells(_));
+                let inside = whole
+                    || !(reads.anywhere || reads.finds && some)
                         && reads
                             .areas
                             .iter()
@@ -225,7 +228,9 @@ impl WorkbookPart {
                 if !known()
                     .forms
                     .contains(&self.form(before, after, id, &formula))
-                    || !inside && reads.anywhere && !known().uses.contains(&reads.used(after))
+                    || !inside
+                        && (reads.anywhere || reads.finds)
+                        && !known().uses.contains(&reads.used(after))
                 {
                     return Err(refusal);
                 }
@@ -255,7 +260,7 @@ impl WorkbookPart {
                     .forms
                     .insert(self.form(workbook, workbook, id, &formula));
                 let reads = Reads::of(workbook, id, &formula);
-                if reads.anywhere {
+                if reads.anywhere || reads.finds {
                     known.uses.insert(reads.used(workbook));
                 }
             }
@@ -268,13 +273,17 @@ impl WorkbookPart {
     fn form(&self, before: &Workbook, after: &Workbook, on: SheetId, formula: &Expr) -> String {
         let mut form = formula.clone();
         form.map_refs(&mut |reference| {
-            let Some(sheet) = sheet_of(after, on, reference) else {
+            let Some(sheets) = sheets_of(after, on, reference) else {
                 return Some(reference.clone());
             };
             let area = area_of(reference);
-            if *self == WorkbookPart::Whole || self.covers(before, after, sheet.id(), area) {
+            let mut each = sheets.iter();
+            if *self == WorkbookPart::Whole
+                || each.all(|sheet| self.covers(before, after, sheet.id(), area))
+            {
                 return Some(OPEN);
             }
+            let name = |sheet: Option<&Sheet>| sheet.map(|sheet| sheet.name().to_owned());
             let end = |at: CellRef| Addr {
                 row: at.row,
                 col: at.col,
@@ -282,7 +291,8 @@ impl WorkbookPart {
                 col_abs: true,
             };
             Some(Reference {
-                sheet: Some(sheet.name().to_owned()),
+                sheet: name(sheets.first()),
+                last: name(sheets.last().filter(|_| sheets.len() > 1)),
                 area: Area::Range(end(area.start), end(area.end)),
             })
         });
@@ -466,6 +476,8 @@ struct Reads {
     areas: Vec<(SheetId, CellRange)>,
     /// Which cells is not to be seen in the formula.
     anywhere: bool,
+    /// Nor which others of the sheets it names.
+    finds: bool,
     /// It has one of the [`FETCHING`] functions.
     fetches: bool,
     /// Another file.
@@ -484,6 +496,7 @@ struct Used {
 /// Any cell of the part.
 const OPEN: Reference = Reference {
     sheet: None,
+    last: None,
     area: Area::Cell(Addr {
         row: 0,
         col: 0,
@@ -502,33 +515,39 @@ impl Reads {
     fn add(&mut self, workbook: &Workbook, on: SheetId, formula: &Expr, depth: usize) {
         let mut open = formula.clone();
         open.map_refs(&mut |reference| {
-            Some(match sheet_of(workbook, on, reference) {
+            Some(match sheets_of(workbook, on, reference) {
                 Some(_) => OPEN,
                 None => reference.clone(),
             })
         });
         self.form.push_str(&open.to_string());
         self.form.push('\n');
-        formula.visit_refs(&mut |reference| match sheet_of(workbook, on, reference) {
-            Some(sheet) => self.areas.push((sheet.id(), area_of(reference))),
+        self.finds |= formula.finds_cells();
+        formula.visit_refs(&mut |reference| match sheets_of(workbook, on, reference) {
+            Some(sheets) => {
+                let area = area_of(reference);
+                self.areas
+                    .extend(sheets.iter().map(|sheet| (sheet.id(), area)));
+            }
             None => {
                 self.anywhere = true;
                 self.unknown = true;
                 // Such as [预算.xlsx]Sheet1. No sheet has these in its name.
-                let name = reference.sheet.as_deref().unwrap_or_default();
-                self.file |= name.contains(['[', '\\', '/', '|']);
+                let mut names = reference.sheet.iter().chain(&reference.last);
+                self.file |= names.any(|name| name.contains(['[', '\\', '/', '|']));
             }
         });
-        formula.visit_calls(&mut |name| {
-            let name = bare(name);
-            self.fetches |= FETCHING.contains(&name.as_str());
-            self.anywhere |= READING_ANYWHERE.contains(&name.as_str());
-            self.unknown |= !is_known(&name);
-        });
+        // A name may be a function that LET, LAMBDA or MAP is given, and what
+        // is called may be a name of the workbook.
         let mut names = Vec::new();
-        formula.visit_names(&mut |name| names.push(name.to_owned()));
-        for name in names {
+        formula.visit_names(&mut |name| names.push((false, name.to_owned())));
+        formula.visit_calls(&mut |name| names.push((true, name.to_owned())));
+        for (called, name) in names {
+            let function = bare(&name);
+            self.fetches |= FETCHING.contains(&function.as_str());
+            self.anywhere |= READING_ANYWHERE.contains(&function.as_str());
             let Some(defined) = workbook.defined_name(&name) else {
+                self.unknown |= called && !is_known(&function);
                 continue;
             };
             // Names may go in a circle.
@@ -624,12 +643,25 @@ fn bare(name: &str) -> String {
     name
 }
 
-/// The sheet a reference is to, if the workbook has it.
-fn sheet_of<'a>(workbook: &'a Workbook, on: SheetId, reference: &Reference) -> Option<&'a Sheet> {
-    match reference.sheet.as_deref() {
-        None => workbook.sheet(on),
-        Some(name) => workbook.sheet_by_name(name),
-    }
+/// The sheets a reference is to, one or a run of them, if the workbook has
+/// them.
+fn sheets_of<'a>(
+    workbook: &'a Workbook,
+    on: SheetId,
+    reference: &Reference,
+) -> Option<&'a [Sheet]> {
+    let sheets = workbook.sheets();
+    let place = |id: SheetId| sheets.iter().position(|sheet| sheet.id() == id);
+    let named = |name: &String| place(workbook.sheet_by_name(name)?.id());
+    let first = match &reference.sheet {
+        None => place(on)?,
+        Some(name) => named(name)?,
+    };
+    let last = match &reference.last {
+        None => first,
+        Some(name) => named(name)?,
+    };
+    Some(&sheets[first.min(last)..=first.max(last)])
 }
 
 fn area_of(reference: &Reference) -> CellRange {

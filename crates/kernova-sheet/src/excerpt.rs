@@ -63,8 +63,9 @@ impl DefinedName {
         };
         let mut only = true;
         formula.visit_refs(&mut |reference| {
-            let on = reference.sheet.as_deref();
-            only &= on.is_some_and(|on| same_sheet_name(on, sheet));
+            let on = |on: &String| same_sheet_name(on, sheet);
+            only &= reference.sheet.as_ref().is_some_and(on);
+            only &= reference.last.as_ref().is_none_or(on);
         });
         formula.visit_names(&mut |_| only = false);
         only

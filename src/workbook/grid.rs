@@ -7,7 +7,7 @@ use gpui_kit::*;
 use kernova_sheet::{
     BorderKind, BorderLine, CellContent, CellRange, CellRef, CellStyle, Color, EditError, HAlign,
     History, Origin, PasteOptions, PasteWhat, RequestId, RequestState, Revision, Sheet, SheetId,
-    Step, Transaction, Tx, VAlign, Value, Workbook,
+    SheetSetting, Step, Transaction, Tx, VAlign, Value, Workbook,
 };
 use neo_ui::grid::{
     AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
@@ -135,8 +135,11 @@ impl SheetGrid {
     /// A zoom an edit sets goes over the one the user left the sheet at.
     fn let_go_of_zooms(&mut self, transaction: &Transaction) {
         for step in &transaction.steps {
-            if let Step::SetSheetProps { sheet, old, new } = step
-                && old.zoom != new.zoom
+            if let Step::Set {
+                sheet,
+                new: SheetSetting::Zoom(_),
+                ..
+            } = step
             {
                 self.zooms.remove(sheet);
             }
