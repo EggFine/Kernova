@@ -197,3 +197,198 @@ impl Tx<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DocumentBuilder, Origin, Range, RequestId, RequestState, TableDef};
+
+    fn text(blocks: &[Block]) -> Vec<String> {
+        let paragraphs = blocks.iter().filter_map(Block::as_paragraph);
+        paragraphs.map(Paragraph::text).collect()
+    }
+
+    /// A body of two paragraphs, a footnote and an empty comment.
+    fn sample() -> (Document, StoryId, StoryId) {
+        let mut builder = DocumentBuilder::default();
+        let note = vec![Paragraph::with_text("脚注"), Paragraph::with_text("第二段")];
+        let note = builder.add_story(StoryKind::Footnote, note);
+        let comment = builder.add_story(StoryKind::Comment, Vec::new());
+        builder.push(Paragraph::with_text("正文"));
+        builder.push(Paragraph::with_text("结尾"));
+        (builder.build(), note, comment)
+    }
+
+    #[test]
+    fn stories_stand_beside_the_body() {
+        let (doc, note, comment) = sample();
+        assert_eq!(doc.plain_text(), "正文\n结尾");
+        let stories: Vec<_> = doc.stories().collect();
+        assert_eq!(
+            stories,
+            [(note, StoryKind::Footnote), (comment, StoryKind::Comment)]
+        );
+        assert_eq!(text(doc.story(note).unwrap()), ["脚注", "第二段"]);
+        assert_eq!(text(doc.story(comment).unwrap()), [""]);
+        assert_eq!(doc.story(StoryId::BODY), Some(doc.blocks()));
+
+        let first = doc.story(note).unwrap()[0].id;
+        assert_eq!(doc.story_of(first), Some(note));
+        assert_eq!(doc.story_of(doc.start().block), Some(StoryId::BODY));
+        // Not one of the body's blocks, but a paragraph like them.
+        assert_eq!(doc.index_of(first), None);
+        assert_eq!(doc.paragraph(first).unwrap().text(), "脚注");
+        let end = doc.end();
+        assert_eq!(doc.compare(Position::new(first, 0), end), None);
+        // What starts a story is no block to the outside.
+        assert_eq!(doc.story(StoryId(end.block)), None);
+    }
+
+    #[test]
+    fn a_file_has_stories_only_if_the_document_does() {
+        let (doc, note, _) = sample();
+        let json = serde_json::to_value(&doc).unwrap();
+        assert_eq!(json["stories"].as_array().unwrap().len(), 2);
+        assert_eq!(json["stories"][0]["kind"], "footnote");
+        assert_eq!(json["blocks"].as_array().unwrap().len(), 2);
+        let back: Document = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back, doc);
+
+        // Ids are not given out twice, not even those of stories.
+        let mut back = back;
+        let (added, _) = back
+            .edit(Origin::User, |tx| {
+                tx.add_story(StoryKind::Header, Vec::new())
+            })
+            .unwrap();
+        assert!(back.stories().filter(|(id, _)| *id == added).count() == 1);
+
+        let mut same_id = json.clone();
+        same_id["stories"][0]["blocks"][0]["id"] = json["blocks"][0]["id"].clone();
+        assert!(serde_json::from_value::<Document>(same_id).is_err());
+        let mut empty = json;
+        empty["stories"][0]["blocks"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<Document>(empty).is_err());
+
+        let plain = serde_json::to_value(Document::new()).unwrap();
+        assert!(plain.get("stories").is_none());
+        assert_ne!(note, StoryId::BODY);
+    }
+
+    #[test]
+    fn a_story_is_edited_like_the_body() {
+        let (mut doc, note, comment) = sample();
+        let before = doc.clone();
+        let [first, second] = [0, 1].map(|index| doc.story(note).unwrap()[index].id);
+        let (_, tx) = doc
+            .edit(Origin::User, |tx| {
+                let at = tx.insert_text(Position::new(first, 6), "一")?;
+                tx.split_block(at)?;
+                tx.insert_paragraphs(note.start(), vec![Paragraph::with_text("最前")])?;
+                let table = TableDef::new(1, 2, 100.0);
+                tx.insert_table(Position::new(second, 0), table)?;
+                tx.remove_block(second)
+            })
+            .unwrap();
+        // The table ends the note, so a paragraph follows it.
+        let story = doc.story(note).unwrap();
+        assert_eq!(text(story), ["最前", "脚注一", "", "", "", ""]);
+        assert!(story[5].as_paragraph().unwrap().cell.is_none());
+        let table = story[4].as_paragraph().unwrap().cell.unwrap().table;
+        assert_eq!(doc.table_blocks(table), None);
+        let cell = doc.table(table).unwrap().cells(table).next().unwrap();
+        assert_eq!(doc.cell_blocks(cell), [story[3].id]);
+        assert_eq!(text(doc.story(comment).unwrap()), [""]);
+        assert_eq!(text(doc.blocks()), ["正文", "结尾"]);
+
+        let changes = tx.changes(&doc);
+        assert!(changes.blocks.is_empty());
+        assert!(changes.stories.iter().eq([&note]));
+        doc.apply(&tx.inverted()).unwrap();
+        assert_eq!(doc, before);
+        doc.apply(&tx).unwrap();
+        assert_eq!(text(doc.story(note).unwrap()).len(), 6);
+
+        doc.edit(Origin::User, |tx| tx.remove_table(table)).unwrap();
+        assert_eq!(text(doc.story(note).unwrap()), ["最前", "脚注一", "", ""]);
+    }
+
+    #[test]
+    fn edits_stay_within_a_story() {
+        let (mut doc, note, comment) = sample();
+        let before = doc.clone();
+        let start = doc.start();
+        let [first, second] = [0, 1].map(|index| doc.story(note).unwrap()[index].id);
+        let alone = doc.story(comment).unwrap()[0].id;
+        let mut refused = |f: &dyn Fn(&mut Tx<'_>) -> Result<(), EditError>| {
+            let result = doc.edit(Origin::User, |tx| f(tx));
+            assert_eq!(doc, before);
+            result.unwrap_err()
+        };
+        let across = Range::new(start, Position::new(first, 3));
+        assert_eq!(
+            refused(&|tx| tx.delete(across).map(drop)),
+            EditError::AcrossStories
+        );
+        assert_eq!(
+            refused(&|tx| tx.format_text(across, |props| props.bold = Some(true))),
+            EditError::AcrossStories
+        );
+        assert_eq!(
+            refused(&|tx| tx.move_blocks(second, second, None)),
+            EditError::AcrossStories
+        );
+        assert_eq!(
+            refused(&|tx| tx.move_blocks(start.block, start.block, Some(second))),
+            EditError::AcrossStories
+        );
+        assert_eq!(refused(&|tx| tx.remove_block(alone)), EditError::LastBlock);
+        for id in [note.0, END] {
+            let _ = refused(&|tx| tx.remove_block(id));
+            let at = Position::new(id, 0);
+            let _ = refused(&|tx| tx.insert_text(at, "x").map(drop));
+            let _ = refused(&|tx| tx.split_block(at).map(drop));
+        }
+        let new = || vec![Paragraph::new()];
+        let _ = refused(&|tx| tx.insert_paragraphs(Some(END), new()).map(drop));
+        assert_eq!(
+            refused(&|tx| tx.remove_story(StoryId::BODY)),
+            EditError::StoryNotFound(StoryId::BODY)
+        );
+
+        doc.edit(Origin::User, |tx| {
+            tx.move_blocks(second, second, note.start())
+        })
+        .unwrap();
+        assert_eq!(text(doc.story(note).unwrap()), ["第二段", "脚注"]);
+    }
+
+    #[test]
+    fn a_removed_story_takes_along_what_is_put_in_it() {
+        let (mut doc, note, _) = sample();
+        let last = doc.story(note).unwrap()[1].id;
+        let (_, removed) = doc.edit(Origin::User, |tx| tx.remove_story(note)).unwrap();
+        assert!(removed.changes(&doc).stories.iter().eq([&note]));
+        assert_eq!(doc.story(note), None);
+        // The cursor that was in it goes to the body.
+        let cursor = Position::new(last, 3);
+        assert_eq!(removed.map_position(&doc, cursor), doc.start());
+
+        doc.apply(&removed.inverted()).unwrap();
+        let mut history = crate::History::default();
+        let request = RequestId::new();
+        history.record_for(request, {
+            let new = vec![Paragraph::with_text("AI 的脚注")];
+            let add = |tx: &mut Tx<'_>| tx.add_story(StoryKind::Footnote, new);
+            doc.edit(Origin::Ai, add).unwrap().1
+        });
+        assert_eq!(history.request_state(request), RequestState::Ready);
+        let (id, _) = doc.stories().next().unwrap();
+        let last = doc.story(id).unwrap()[0].id;
+        let add = |tx: &mut Tx<'_>| {
+            tx.insert_paragraphs(Some(last), vec![Paragraph::with_text("我加的")])
+        };
+        history.record(doc.edit(Origin::User, add).unwrap().1);
+        assert_eq!(history.request_state(request), RequestState::Covered);
+    }
+}
