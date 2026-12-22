@@ -2082,7 +2082,7 @@ async fn names_name_cells_from_the_name_box_and_the_dialogs(cx: &mut TestAppCont
                 .map(|defined| defined.refers_to.clone())
         })
     };
-    assert_eq!(refers(cx, "一月").as_deref(), Some("'销售'!$B$2:$B$5"));
+    assert_eq!(refers(cx, "一月").as_deref(), Some("销售!$B$2:$B$5"));
     // Formulas use it; the name box takes the selection back there.
     go_to(window, &book, "G1", cx);
     type_cell(window, "=SUM(一月)", cx);
@@ -2095,7 +2095,7 @@ async fn names_name_cells_from_the_name_box_and_the_dialogs(cx: &mut TestAppCont
     click_label(window, "公式", cx);
     click_id(window, gpui_kit::ElementId::from("define-name"), cx);
     click_id(window, gpui_kit::ElementId::from("apply-name"), cx);
-    assert_eq!(refers(cx, "二月").as_deref(), Some("'销售'!$C$2:$C$5"));
+    assert_eq!(refers(cx, "二月").as_deref(), Some("销售!$C$2:$C$5"));
     // 名称管理器 deletes one; the formula then shows #NAME?.
     press(window, "ctrl-f3", cx);
     click_id(

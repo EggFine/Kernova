@@ -513,7 +513,7 @@ fn defined_names_go_both_ways() {
     let read = imported.workbook;
     assert_eq!(
         read.defined_name("一月").map(|d| d.refers_to.as_str()),
-        Some("'销售'!$B$2:$B$3")
+        Some("销售!$B$2:$B$3")
     );
     assert_eq!(
         read.value(read.sheets()[0].id(), at("C1")),

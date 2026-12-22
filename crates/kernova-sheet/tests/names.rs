@@ -50,7 +50,7 @@ fn a_name_stands_for_its_cells_in_formulas_and_undoes() {
     // Without a sheet, the reference is taken to be on the sheet given.
     assert_eq!(
         wb.defined_name("一月").unwrap().refers_to,
-        "'销售'!$B$2:$B$5"
+        "销售!$B$2:$B$5"
     );
     assert_eq!(
         wb.name_range("一月"),
@@ -81,7 +81,7 @@ fn names_move_with_rows_and_follow_a_renamed_or_deleted_sheet() {
     .unwrap();
     assert_eq!(
         wb.defined_name("一月").unwrap().refers_to,
-        "'销售'!$B$4:$B$7"
+        "销售!$B$4:$B$7"
     );
     // A name that refers to itself gives #NAME? rather than going round.
     assert_eq!(
@@ -92,7 +92,7 @@ fn names_move_with_rows_and_follow_a_renamed_or_deleted_sheet() {
         .unwrap();
     assert_eq!(
         wb.defined_name("一月").unwrap().refers_to,
-        "'全年'!$B$4:$B$7"
+        "全年!$B$4:$B$7"
     );
     let (other, _) = wb
         .edit(Origin::User, |tx| tx.add_sheet(Some("别的"), None))
