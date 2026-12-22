@@ -6,7 +6,7 @@ mod common;
 use common::{Long, Numbers, long_document, prose, push_table, text_system};
 use gpui_kit::{Pixels, Point, WindowTextSystem};
 use kernova_document::{
-    Alignment, BlockId, Changes, Document, EditError, IMAGE_CHAR, ImageData, ImageFormat,
+    Alignment, BlockId, CellRef, Changes, Document, EditError, IMAGE_CHAR, ImageData, ImageFormat,
     InlineImage, LINE_BREAK, LineSpacing, ListDef, ListId, ListRef, Origin, PAGE_BREAK, PageSetup,
     Paragraph, ParagraphProps, Position, Range, Run, RunProps, StyleId, TableDef, TableId,
     Transaction, Tx,
@@ -160,6 +160,8 @@ fn change(tx: &mut Tx<'_>, lists: &[ListId], numbers: &mut Numbers) -> Result<()
                 space_before: numbers.one_in(3).then_some(30.0),
                 line_spacing: numbers.one_in(3).then_some(LineSpacing::Exact(30.0)),
                 keep_with_next: numbers.one_in(3).then_some(true),
+                keep_lines: numbers.one_in(5).then_some(true),
+                widow_control: numbers.one_in(2).then_some(true),
                 page_break_before: numbers.one_in(4).then_some(true),
                 ..ParagraphProps::default()
             };
@@ -209,6 +211,7 @@ fn change(tx: &mut Tx<'_>, lists: &[ListId], numbers: &mut Numbers) -> Result<()
             let mut style = tx.doc().styles().get(&StyleId::heading(1)).unwrap().clone();
             style.run.font_size = Some(12.0 + numbers.below(12) as f32);
             style.paragraph.keep_with_next = Some(numbers.one_in(2));
+            style.paragraph.widow_control = Some(numbers.one_in(2));
             tx.set_style(style)?;
         }
         22 => {
@@ -476,4 +479,36 @@ fn a_heading_follows_the_text_it_keeps_to() {
 fn lines_are_ordered_as_they_are_read() {
     let on = |page, line| LineRef { page, line };
     assert!(on(0, 9) < on(1, 0) && on(1, 0) < on(1, 1));
+}
+
+#[test]
+fn the_rows_of_a_table_kept_with_the_next_stay_with_it() {
+    let system = text_system();
+    for filling in 1..40 {
+        let mut builder = Document::builder();
+        builder.page = small_page(&mut Numbers::new(1));
+        for _ in 0..filling {
+            builder.push(Paragraph::with_text("字"));
+        }
+        let mut kept = Paragraph::with_text("同页");
+        kept.props.keep_with_next = Some(true);
+        // A caption over a table, whose rows are kept with the paragraph
+        // after it.
+        builder.push(kept.clone());
+        let grid = TableDef::new(3, 2, 100.0);
+        let cells: Vec<_> = (grid.rows.iter())
+            .flat_map(|row| grid.columns.iter().map(|column| (row.id, column.id)))
+            .collect();
+        let table = builder.add_table(grid);
+        for (row, column) in cells {
+            let cell = CellRef { table, row, column };
+            builder.push(kept.clone().with_cell(cell));
+        }
+        builder.push(Paragraph::with_text("表后"));
+        let doc = builder.build();
+        let layout = DocumentLayout::new(&doc, &system.1, &system.0);
+        let page = |block: usize| layout.page_of(Position::new(doc.blocks()[block].id, 0));
+        let together = filling..doc.blocks().len();
+        assert!(together.len() == 8 && together.clone().all(|block| page(block) == page(filling)));
+    }
 }
