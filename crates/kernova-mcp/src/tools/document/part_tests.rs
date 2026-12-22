@@ -5,7 +5,8 @@ use super::part::{DocumentPart, OUTSIDE};
 use super::*;
 use crate::tools::{Prepared, Reach, prepare, tools_for};
 use kernova_document::{
-    Origin, PageEdge, PageKind, Paragraph, Position, SectionId, SectionStart, StoryKind,
+    Comment, Origin, PageEdge, PageKind, Paragraph, Position, SectionId, SectionStart, StoryId,
+    StoryKind,
 };
 
 fn letter() -> Document {
@@ -15,7 +16,7 @@ fn letter() -> Document {
     doc.edit(Origin::User, |tx| {
         let header = vec![Paragraph::with_text("机密")];
         tx.add_page_story(SectionId::LAST, PageEdge::Header, PageKind::Usual, header)?;
-        tx.add_story(StoryKind::Comment, vec![Paragraph::with_text("批注")])
+        tx.add_story(StoryKind::Footnote, vec![Paragraph::with_text("脚注")])
             .map(drop)
     })
     .unwrap();
@@ -229,8 +230,8 @@ fn the_part_grows_with_what_is_added_to_it() {
 fn an_edit_of_a_text_beside_the_body_reaches_past_the_part() {
     let doc = letter();
     let part = DocumentPart::selected(&doc, whole(&doc, "第二段", "第二段"));
-    let (comment, _) = doc.stories().next().unwrap();
-    let words = Position::new(doc.story(comment).unwrap()[0].id, 0);
+    let (note, _) = doc.stories().next().unwrap();
+    let words = Position::new(doc.story(note).unwrap()[0].id, 0);
     let mut typed = doc.clone();
     typed
         .edit(Origin::Ai, |tx| tx.insert_text(words, "改"))
@@ -238,8 +239,67 @@ fn an_edit_of_a_text_beside_the_body_reaches_past_the_part() {
     assert!(!part.holds(&doc, &typed));
     let mut removed = doc.clone();
     removed
-        .edit(Origin::Ai, |tx| tx.remove_story(comment))
+        .edit(Origin::Ai, |tx| tx.remove_story(note))
         .unwrap();
     assert!(!part.holds(&doc, &removed));
     assert!(part.holds(&doc, &doc.clone()));
+}
+
+/// A comment on some of the letter, with a reply.
+fn comment_on(doc: &mut Document, on: Range, says: &str) -> StoryId {
+    let said = |text: &str| vec![Paragraph::with_text(text)];
+    let (id, _) = doc
+        .edit(Origin::User, |tx| {
+            let id = tx.add_comment(on, Comment::default(), said(says))?;
+            tx.reply_to_comment(id, Comment::default(), said("好"))?;
+            Ok(id)
+        })
+        .unwrap();
+    id
+}
+
+#[test]
+fn comments_on_the_part_go_with_its_text_and_the_others_stay() {
+    let mut doc = letter();
+    let second = whole(&doc, "第二段", "第二段");
+    let both = whole(&doc, "第二段", "第三段");
+    let first = whole(&doc, "第一段", "第一段");
+    let on_it = comment_on(&mut doc, second, "这句删掉");
+    let across = comment_on(&mut doc, both, "两段合成一段");
+    let beside = comment_on(&mut doc, first, "别动这句");
+    let mut part = DocumentPart::selected(&doc, second);
+
+    // What they say, and that they are there, is not the assistant's to read.
+    let excerpt = part.excerpt(&doc).unwrap();
+    assert!(excerpt.comments().is_empty());
+    assert!(!excerpt.paragraphs().any(|(_, text)| text.has_comments()));
+
+    let second = at(&doc, "第二段").to_string();
+    let args = json!({ "id": second, "markdown": "第二段，改过" });
+    run(&mut doc, &mut part, "replace_paragraph", args).unwrap();
+    assert_eq!(doc.comments().len(), 6);
+
+    let mut resolved = doc.clone();
+    resolved
+        .edit(Origin::Ai, |tx| {
+            tx.update_comment(on_it, |comment| comment.done = true)
+        })
+        .unwrap();
+    assert!(!part.holds(&doc, &resolved));
+    for other in [across, beside] {
+        let mut removed = doc.clone();
+        removed
+            .edit(Origin::Ai, |tx| tx.remove_comment(other))
+            .unwrap();
+        assert!(!part.holds(&doc, &removed));
+    }
+
+    // Removed to nothing it would leave the part empty, so with one more.
+    let args = json!({ "after": second, "markdown": "新的一段" });
+    run(&mut doc, &mut part, "insert_paragraphs", args).unwrap();
+    let args = json!({ "ids": [second] });
+    run(&mut doc, &mut part, "delete_paragraphs", args).unwrap();
+    assert!(doc.comment(on_it).is_none());
+    assert!(doc.comment(across).is_some() && doc.comment(beside).is_some());
+    assert_eq!(doc.comments().len(), 4);
 }
