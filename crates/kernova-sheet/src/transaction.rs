@@ -1,12 +1,15 @@
 //! Undoable edits: [`Workbook::edit`], its [`Tx`] and the [`Step`]s it
 //! records.
 
+use crate::format::date_kind;
 use crate::formula::eval::evaluable;
 use crate::formula::refs::{
-    Axis, Shift, delete_sheet_in_formula, offset_formula, rename_in_formula, shift_formula,
+    Axis, Move, Shift, delete_sheet_in_formula, move_formula, offset_formula, rename_in_formula,
+    shift_formula, transpose_formula,
 };
 use crate::formula::{Expr, parse};
 use crate::input::{Input, parse_input};
+use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, SeriesType};
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{
     Cell, CellContent, CellError, CellRange, CellRef, CellStyle, EditError, MAX_COLS, MAX_ROWS,
@@ -1016,6 +1019,21 @@ impl Tx<'_> {
         cell
     }
 
+    /// Copies a cell from `at` to `target` with rows and columns swapped,
+    /// its formula's references swapped with it.
+    fn transposed(cell: Option<Cell>, at: CellRef, target: CellRef) -> Cell {
+        let Some(mut cell) = cell else {
+            return Cell::default();
+        };
+        if let CellContent::Formula { text, .. } = &mut cell.content
+            && let Ok(mut expr) = parse(text)
+            && transpose_formula(&mut expr, (at.row, at.col), (target.row, target.col))
+        {
+            *text = expr.to_text();
+        }
+        cell
+    }
+
     /// Copies a range to another place, top left at `to`, possibly on
     /// another sheet: content, styles and merges, with relative references
     /// moved as Excel's paste does. Empty cells overwrite.
@@ -1103,6 +1121,426 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Fills `to`, which holds `from` and reaches past it one way, as
+    /// Excel's fill handle does: numbers, dates, text with a number in it
+    /// and members of Excel's lists (一月, 星期一 …) carry on as a series;
+    /// anything else is repeated, formulas moving with each copy. Each cell
+    /// takes the style of the cell it carries on from.
+    pub fn auto_fill(
+        &mut self,
+        sheet: SheetId,
+        from: CellRange,
+        to: CellRange,
+    ) -> Result<(), EditError> {
+        Tx::check_range(from)?;
+        Tx::check_range(to)?;
+        if to.len() > MAX_DENSE {
+            return Err(EditError::Invalid("要填充的区域太大。"));
+        }
+        let Some(direction) = fill_direction(from, to)? else {
+            return Ok(());
+        };
+        let source = self.sheet(sheet)?;
+        let vertical = matches!(direction, FillDirection::Down | FillDirection::Up);
+        let lines = if vertical {
+            from.start.col..=from.end.col
+        } else {
+            from.start.row..=from.end.row
+        };
+        let mut writes = Vec::new();
+        for line in lines {
+            let at = |along: u32| {
+                if vertical {
+                    CellRef::new(along, line)
+                } else {
+                    CellRef::new(line, along)
+                }
+            };
+            let (lo, hi, reach_lo, reach_hi) = if vertical {
+                (from.start.row, from.end.row, to.start.row, to.end.row)
+            } else {
+                (from.start.col, from.end.col, to.start.col, to.end.col)
+            };
+            let (sources, targets): (Vec<CellRef>, Vec<CellRef>) = match direction {
+                FillDirection::Down | FillDirection::Right => (
+                    (lo..=hi).map(at).collect(),
+                    (hi + 1..=reach_hi).map(at).collect(),
+                ),
+                FillDirection::Up | FillDirection::Left => (
+                    (lo..=hi).rev().map(at).collect(),
+                    (reach_lo..lo).rev().map(at).collect(),
+                ),
+            };
+            let cells: Vec<Option<Cell>> = sources
+                .iter()
+                .map(|at| source.cells.get(at).cloned())
+                .collect();
+            let items: Vec<Item> = cells
+                .iter()
+                .map(|cell| {
+                    Item::of(
+                        cell.as_ref().map(|c| &c.content),
+                        cell.as_ref()
+                            .and_then(|c| date_kind(self.wb.style(c.style).format_code())),
+                    )
+                })
+                .collect();
+            let back = matches!(direction, FillDirection::Up | FillDirection::Left);
+            let plan = Plan::of(&items, back);
+            for (k, target) in targets.into_iter().enumerate() {
+                let i = k % sources.len();
+                let cell = match plan.value(k) {
+                    Some(value) => Cell {
+                        content: CellContent::Value(value),
+                        style: cells[i].as_ref().map_or(StyleId::default(), |c| c.style),
+                    },
+                    None => {
+                        let rows = i64::from(target.row) - i64::from(sources[i].row);
+                        let cols = i64::from(target.col) - i64::from(sources[i].col);
+                        Tx::copied(cells[i].clone(), rows, cols)
+                    }
+                };
+                writes.push((target, cell));
+            }
+        }
+        for (at, cell) in writes {
+            self.set_cell(sheet, at, cell)?;
+        }
+        Ok(())
+    }
+
+    /// Fills each row or column of `range` from its first cell, as Excel's
+    /// 序列 dialog does: adding the step (等差), multiplying by it (等比),
+    /// stepping dates, or as the fill handle carries on the cells the line
+    /// starts with (自动填充). A line whose first cell holds no number is
+    /// left alone, and no cell goes past the stop value.
+    pub fn fill_series(
+        &mut self,
+        sheet: SheetId,
+        range: CellRange,
+        series: Series,
+    ) -> Result<(), EditError> {
+        Tx::check_range(range)?;
+        if range.len() > MAX_DENSE {
+            return Err(EditError::Invalid("要填充的区域太大。"));
+        }
+        if !series.step.is_finite() {
+            return Err(EditError::Invalid("步长值要是一个数。"));
+        }
+        let lines: Vec<Vec<CellRef>> = if series.rows {
+            (range.start.row..=range.end.row)
+                .map(|row| {
+                    (range.start.col..=range.end.col)
+                        .map(|col| CellRef::new(row, col))
+                        .collect()
+                })
+                .collect()
+        } else {
+            (range.start.col..=range.end.col)
+                .map(|col| {
+                    (range.start.row..=range.end.row)
+                        .map(|row| CellRef::new(row, col))
+                        .collect()
+                })
+                .collect()
+        };
+        if series.kind == SeriesType::AutoFill {
+            for line in lines {
+                let source = self.sheet(sheet)?;
+                let filled = line
+                    .iter()
+                    .take_while(|at| {
+                        source
+                            .cells
+                            .get(at)
+                            .is_some_and(|c| c.content != CellContent::Value(Value::Empty))
+                    })
+                    .count()
+                    .max(1);
+                if filled < line.len() {
+                    let from = CellRange::new(line[0], line[filled - 1]);
+                    let to = CellRange::new(line[0], line[line.len() - 1]);
+                    self.auto_fill(sheet, from, to)?;
+                }
+            }
+            return Ok(());
+        }
+        let source = self.sheet(sheet)?;
+        let mut writes = Vec::new();
+        for line in lines {
+            let Some(first) = source.cells.get(&line[0]) else {
+                continue;
+            };
+            let start = match &first.content {
+                CellContent::Value(Value::Number(x))
+                | CellContent::Formula {
+                    cached: Value::Number(x),
+                    ..
+                } => *x,
+                _ => continue,
+            };
+            for (k, at) in line.iter().enumerate().skip(1) {
+                let Some(value) = series.value(start, k) else {
+                    break;
+                };
+                writes.push((
+                    *at,
+                    Cell {
+                        content: CellContent::Value(Value::Number(value)),
+                        style: first.style,
+                    },
+                ));
+            }
+        }
+        for (at, cell) in writes {
+            self.set_cell(sheet, at, cell)?;
+        }
+        Ok(())
+    }
+
+    /// Pastes a copy of a range, possibly from another sheet, as Excel's
+    /// paste and 选择性粘贴 do: from the top left of `to`, or repeated
+    /// over it when it is a whole number of copies wide and tall; relative
+    /// references move with each cell. Gives the cells pasted.
+    pub fn paste(
+        &mut self,
+        from_sheet: SheetId,
+        from: CellRange,
+        to_sheet: SheetId,
+        to: CellRange,
+        options: PasteOptions,
+    ) -> Result<CellRange, EditError> {
+        Tx::check_range(from)?;
+        Tx::check_range(to)?;
+        if from.len() > MAX_DENSE {
+            return Err(EditError::Invalid("要粘贴的区域太大。"));
+        }
+        let (tall, wide) = if options.transpose {
+            (from.cols(), from.rows())
+        } else {
+            (from.rows(), from.cols())
+        };
+        let (down, across) = if to.rows().is_multiple_of(tall) && to.cols().is_multiple_of(wide) {
+            (to.rows() / tall, to.cols() / wide)
+        } else {
+            (1, 1)
+        };
+        if u64::from(down) * u64::from(across) * from.len() > MAX_DENSE {
+            return Err(EditError::Invalid("要粘贴的区域太大。"));
+        }
+        let end = CellRef::new(
+            to.start.row.saturating_add(tall * down - 1),
+            to.start.col.saturating_add(wide * across - 1),
+        );
+        Tx::check(end)?;
+        let pasted = CellRange::new(to.start, end);
+        let source = self.sheet(from_sheet)?;
+        let cells: Vec<(CellRef, Option<Cell>)> = from
+            .iter()
+            .map(|at| (at, source.cells.get(&at).cloned()))
+            .collect();
+        let merges: Vec<CellRange> = source
+            .props
+            .merges
+            .iter()
+            .copied()
+            .filter(|m| from.contains(m.start) && from.contains(m.end))
+            .collect();
+        let widths: Vec<Option<f64>> = (from.start.col..=from.end.col)
+            .map(|col| source.props.columns.get(&col).copied())
+            .collect();
+        let origins: Vec<CellRef> = (0..down)
+            .flat_map(|i| {
+                (0..across)
+                    .map(move |j| CellRef::new(to.start.row + i * tall, to.start.col + j * wide))
+            })
+            .collect();
+        if options.what == PasteWhat::ColumnWidths {
+            for origin in &origins {
+                for (j, width) in widths.iter().enumerate() {
+                    self.set_column_width(to_sheet, origin.col + j as u32, *width)?;
+                }
+            }
+            return Ok(pasted);
+        }
+        for origin in &origins {
+            for (at, cell) in &cells {
+                let (i, j) = (at.row - from.start.row, at.col - from.start.col);
+                let (i, j) = if options.transpose { (j, i) } else { (i, j) };
+                let target = CellRef::new(origin.row + i, origin.col + j);
+                if options.skip_blanks
+                    && cell
+                        .as_ref()
+                        .is_none_or(|c| c.content == CellContent::Value(Value::Empty))
+                {
+                    continue;
+                }
+                let rows = i64::from(target.row) - i64::from(at.row);
+                let cols = i64::from(target.col) - i64::from(at.col);
+                let there = self.sheet(to_sheet)?.cells.get(&target).cloned();
+                let own_style = there.as_ref().map_or(StyleId::default(), |c| c.style);
+                let copy = || {
+                    if options.transpose {
+                        Tx::transposed(cell.clone(), *at, target)
+                    } else {
+                        Tx::copied(cell.clone(), rows, cols)
+                    }
+                };
+                let new = match options.what {
+                    PasteWhat::All => copy(),
+                    PasteWhat::Formulas => Cell {
+                        content: copy().content,
+                        style: own_style,
+                    },
+                    PasteWhat::Values => Cell {
+                        content: CellContent::Value(
+                            cell.as_ref().map_or(Value::Empty, |c| c.computed().clone()),
+                        ),
+                        style: own_style,
+                    },
+                    PasteWhat::Formats => Cell {
+                        content: there.map(|c| c.content).unwrap_or_default(),
+                        style: cell.as_ref().map_or(StyleId::default(), |c| c.style),
+                    },
+                    PasteWhat::ColumnWidths => unreachable!("widths are pasted above"),
+                };
+                self.set_cell(to_sheet, target, new)?;
+            }
+        }
+        if matches!(options.what, PasteWhat::All | PasteWhat::Formats) && !options.transpose {
+            let placed: Vec<CellRange> = origins
+                .iter()
+                .flat_map(|origin| {
+                    let rows = i64::from(origin.row) - i64::from(from.start.row);
+                    let cols = i64::from(origin.col) - i64::from(from.start.col);
+                    merges.iter().map(move |m| {
+                        CellRange::new(
+                            m.start.offset(rows, cols).expect("inside the paste"),
+                            m.end.offset(rows, cols).expect("inside the paste"),
+                        )
+                    })
+                })
+                .collect();
+            self.update_props(to_sheet, |props| {
+                props.merges.retain(|m| !m.intersects(&pasted));
+                props.merges.extend(placed);
+                Ok(())
+            })?;
+        }
+        Ok(pasted)
+    }
+
+    /// Moves a range, its top left to `to`, possibly onto another sheet,
+    /// as Excel's cut and paste does: content, styles and merges go and
+    /// leave the cells empty; references to the moved cells, anywhere in
+    /// the workbook, follow them; the moved formulas still point where
+    /// they did; references to the cells written over become `#REF!`.
+    pub fn move_range(
+        &mut self,
+        from_sheet: SheetId,
+        from: CellRange,
+        to_sheet: SheetId,
+        to: CellRef,
+    ) -> Result<(), EditError> {
+        Tx::check_range(from)?;
+        if from.len() > MAX_DENSE {
+            return Err(EditError::Invalid("要移动的区域太大。"));
+        }
+        let end = CellRef::new(
+            to.row.saturating_add(from.rows() - 1),
+            to.col.saturating_add(from.cols() - 1),
+        );
+        Tx::check(to)?;
+        Tx::check(end)?;
+        let rows = i64::from(to.row) - i64::from(from.start.row);
+        let cols = i64::from(to.col) - i64::from(from.start.col);
+        if from_sheet == to_sheet && rows == 0 && cols == 0 {
+            return Ok(());
+        }
+        let (fi, ti) = (self.index(from_sheet)?, self.index(to_sheet)?);
+        let from_name = self.wb.sheets[fi].name().to_owned();
+        let to_name = self.wb.sheets[ti].name().to_owned();
+        let dest = CellRange::new(to, end);
+        let source = &self.wb.sheets[fi];
+        let whole = |m: &CellRange| from.contains(m.start) && from.contains(m.end);
+        if source
+            .props
+            .merges
+            .iter()
+            .any(|m| m.intersects(&from) && !whole(m))
+        {
+            return Err(EditError::Invalid("不能只移动合并单元格的一部分。"));
+        }
+        let mv = Move {
+            from: &from_name,
+            to: &to_name,
+            top: from.start.row,
+            left: from.start.col,
+            bottom: from.end.row,
+            right: from.end.col,
+            rows,
+            cols,
+        };
+        let moving: Vec<(CellRef, Cell)> = source
+            .cells
+            .iter()
+            .filter(|(at, _)| from.contains(**at))
+            .map(|(at, cell)| {
+                let mut cell = cell.clone();
+                if let CellContent::Formula { text, .. } = &mut cell.content
+                    && let Some(moved) = move_formula(text, &from_name, &to_name, &mv)
+                {
+                    *text = moved;
+                }
+                let place = at.offset(rows, cols).expect("inside the sheet");
+                (place, cell)
+            })
+            .collect();
+        let merges: Vec<CellRange> = source
+            .props
+            .merges
+            .iter()
+            .filter(|m| whole(m))
+            .map(|m| {
+                CellRange::new(
+                    m.start.offset(rows, cols).expect("inside the sheet"),
+                    m.end.offset(rows, cols).expect("inside the sheet"),
+                )
+            })
+            .collect();
+        let mut replacements = Vec::new();
+        for (j, old) in self.wb.sheets.iter().enumerate() {
+            let mut new = old.clone();
+            if j == fi {
+                new.cells.retain(|at, _| !from.contains(*at));
+                new.props.merges.retain(|m| !m.intersects(&from));
+            }
+            if j == ti {
+                new.cells.retain(|at, _| !dest.contains(*at));
+                new.props.merges.retain(|m| !m.intersects(&dest));
+            }
+            let own = new.props.name.clone();
+            for cell in new.cells.values_mut() {
+                if let CellContent::Formula { text, .. } = &mut cell.content
+                    && let Some(adjusted) = move_formula(text, &own, &own, &mv)
+                {
+                    *text = adjusted;
+                }
+            }
+            if j == ti {
+                new.cells.extend(moving.iter().cloned());
+                new.props.merges.extend(merges.iter().copied());
+            }
+            if new != *old {
+                replacements.push((Box::new(old.clone()), Box::new(new)));
+            }
+        }
+        for (old, new) in replacements {
+            self.push(Step::ReplaceSheet { old, new })?;
+        }
+        Ok(())
+    }
+
     pub fn set_active(&mut self, sheet: SheetId) -> Result<(), EditError> {
         self.index(sheet)?;
         if self.wb.active == sheet {
@@ -1126,6 +1564,32 @@ impl Tx<'_> {
 
 /// Whether formula text is one Kernova evaluates (parses, and uses only
 /// functions it knows).
+/// Which way `to` reaches past `from`: `None` if it is `from` itself.
+fn fill_direction(from: CellRange, to: CellRange) -> Result<Option<FillDirection>, EditError> {
+    let same_cols = to.start.col == from.start.col && to.end.col == from.end.col;
+    let same_rows = to.start.row == from.start.row && to.end.row == from.end.row;
+    Ok(Some(match () {
+        _ if same_cols && same_rows => return Ok(None),
+        _ if same_cols && to.start.row == from.start.row && to.end.row > from.end.row => {
+            FillDirection::Down
+        }
+        _ if same_cols && to.end.row == from.end.row && to.start.row < from.start.row => {
+            FillDirection::Up
+        }
+        _ if same_rows && to.start.col == from.start.col && to.end.col > from.end.col => {
+            FillDirection::Right
+        }
+        _ if same_rows && to.end.col == from.end.col && to.start.col < from.start.col => {
+            FillDirection::Left
+        }
+        _ => {
+            return Err(EditError::Invalid(
+                "要填充的区域得从起始的格子往一个方向延伸。",
+            ));
+        }
+    }))
+}
+
 pub fn is_evaluable(text: &str) -> bool {
     evaluable(text).is_some()
 }

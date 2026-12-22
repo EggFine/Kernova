@@ -3,7 +3,8 @@
 
 use kernova_sheet::csv::{export_csv, import_csv};
 use kernova_sheet::{
-    CellError, CellRange, CellRef, EditError, History, Origin, SheetId, Value, Workbook,
+    CellError, CellRange, CellRef, CellStyle, DateUnit, EditError, History, Origin, PasteOptions,
+    PasteWhat, Series, SeriesType, SheetId, Value, Workbook,
 };
 
 fn at(text: &str) -> CellRef {
@@ -241,6 +242,303 @@ fn fill_and_copy_move_relative_references() {
         tx.copy_range(sheet, range("B1:B2"), sheet, at("A1"))
     });
     assert_eq!(formula(&wb, sheet, "A1"), "#REF!*$A$1+#REF!");
+}
+
+#[test]
+fn cutting_and_pasting_moves_cells_and_the_references_to_them() {
+    let (mut wb, first, second) = sample();
+    edit_and_check(&mut wb, |tx| {
+        tx.move_range(first, range("A2:A3"), first, at("D2"))
+    });
+    assert_eq!(wb.value(first, at("D2")), Value::Number(2.0));
+    assert_eq!(wb.value(first, at("D3")), Value::Number(3.0));
+    assert_eq!(wb.value(first, at("A2")), Value::Empty);
+    // References to the moved cells follow them, on every sheet; one that
+    // only partly covers them stays.
+    assert_eq!(formula(&wb, first, "B2"), "D3*2");
+    assert_eq!(formula(&wb, first, "B1"), "SUM(A1:A5)");
+    assert_eq!(formula(&wb, second, "A1"), "Sheet1!D3+Sheet1!A1:A2");
+    assert_eq!(formula(&wb, second, "A2"), "SUM(Sheet1!A2:A4)");
+    // A moved formula still points where it did, now with its sheet.
+    edit_and_check(&mut wb, |tx| {
+        tx.move_range(first, range("B2"), second, at("C1"))
+    });
+    assert_eq!(formula(&wb, second, "C1"), "Sheet1!D3*2");
+    assert_eq!(wb.value(second, at("C1")), Value::Number(6.0));
+    // References to cells written over are broken.
+    edit_and_check(&mut wb, |tx| {
+        tx.move_range(first, range("A4"), first, at("A5"))
+    });
+    assert_eq!(formula(&wb, first, "B3"), "#REF!+A:A");
+    assert_eq!(wb.value(first, at("A5")), Value::Number(4.0));
+    // Part of a merged cell does not move.
+    wb.edit(Origin::User, |tx| tx.merge(first, range("F1:G1")))
+        .unwrap();
+    let error = wb
+        .edit(Origin::User, |tx| {
+            tx.move_range(first, range("F1"), first, at("F5"))
+        })
+        .unwrap_err();
+    assert!(matches!(error, EditError::Invalid(_)));
+}
+
+#[test]
+fn the_fill_handle_carries_on_series_and_copies_the_rest() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    wb.edit(Origin::User, |tx| {
+        tx.set_input(sheet, at("A1"), "1")?;
+        tx.set_input(sheet, at("A2"), "2")?;
+        tx.set_input(sheet, at("B1"), "第1周")?;
+        tx.set_input(sheet, at("C1"), "十一月")?;
+        tx.set_input(sheet, at("D1"), "=A1*2")?;
+        tx.set_input(sheet, at("E1"), "产品")?;
+        tx.set_input(sheet, at("F5"), "2026/1/31")?;
+        tx.set_input(sheet, at("G5"), "7")
+    })
+    .unwrap();
+    edit_and_check(&mut wb, |tx| {
+        tx.auto_fill(sheet, range("A1:E2"), range("A1:E4"))
+    });
+    let text = |wb: &Workbook, place: &str| match wb.value(sheet, at(place)) {
+        Value::Text(text) => text,
+        other => panic!("{place}: {other:?}"),
+    };
+    assert_eq!(wb.value(sheet, at("A4")), Value::Number(4.0));
+    // One cell and an empty one repeat as a pair.
+    assert_eq!(text(&wb, "B3"), "第1周");
+    assert_eq!(wb.value(sheet, at("B4")), Value::Empty);
+    edit_and_check(&mut wb, |tx| {
+        tx.auto_fill(sheet, range("B1"), range("B1:B3"))
+    });
+    assert_eq!(text(&wb, "B3"), "第3周");
+    edit_and_check(&mut wb, |tx| {
+        tx.auto_fill(sheet, range("C1"), range("C1:C3"))
+    });
+    assert_eq!(text(&wb, "C2"), "十二月");
+    assert_eq!(text(&wb, "C3"), "一月");
+    assert_eq!(formula(&wb, sheet, "D3"), "A3*2");
+    assert_eq!(text(&wb, "E3"), "产品");
+    // A date steps by a day, up as well as down, and keeps its format.
+    edit_and_check(&mut wb, |tx| {
+        tx.auto_fill(sheet, range("F5"), range("F5:F6"))
+    });
+    edit_and_check(&mut wb, |tx| {
+        tx.auto_fill(sheet, range("F5"), range("F3:F5"))
+    });
+    assert_eq!(wb.display(sheet, at("F6")), "2026/2/1");
+    assert_eq!(wb.display(sheet, at("F3")), "2026/1/29");
+    // One number is copied, as Excel's fill handle does.
+    edit_and_check(&mut wb, |tx| {
+        tx.auto_fill(sheet, range("G5"), range("G5:I5"))
+    });
+    assert_eq!(wb.value(sheet, at("I5")), Value::Number(7.0));
+    let error = wb
+        .edit(Origin::User, |tx| {
+            tx.auto_fill(sheet, range("A1"), range("B2:B3"))
+        })
+        .unwrap_err();
+    assert!(matches!(error, EditError::Invalid(_)));
+}
+
+#[test]
+fn series_step_from_the_first_cell_and_stop() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    wb.edit(Origin::User, |tx| {
+        tx.set_input(sheet, at("A1"), "1")?;
+        tx.set_input(sheet, at("B1"), "2")?;
+        tx.set_input(sheet, at("C1"), "2026/1/31")?;
+        tx.set_input(sheet, at("D1"), "星期一")
+    })
+    .unwrap();
+    let linear = Series {
+        rows: false,
+        kind: SeriesType::Linear,
+        step: 2.0,
+        stop: Some(8.0),
+    };
+    edit_and_check(&mut wb, |tx| tx.fill_series(sheet, range("A1:A6"), linear));
+    let numbers: Vec<Value> = (1..=6)
+        .map(|row| wb.value(sheet, at(&format!("A{row}"))))
+        .collect();
+    assert_eq!(
+        numbers,
+        [
+            Value::Number(1.0),
+            Value::Number(3.0),
+            Value::Number(5.0),
+            Value::Number(7.0),
+            Value::Empty,
+            Value::Empty
+        ]
+    );
+    let growth = Series {
+        rows: true,
+        kind: SeriesType::Growth,
+        step: 3.0,
+        stop: None,
+    };
+    edit_and_check(&mut wb, |tx| tx.fill_series(sheet, range("B1:B1"), growth));
+    let months = Series {
+        rows: false,
+        kind: SeriesType::Date(DateUnit::Month),
+        step: 1.0,
+        stop: None,
+    };
+    edit_and_check(&mut wb, |tx| tx.fill_series(sheet, range("C1:C3"), months));
+    assert_eq!(wb.display(sheet, at("C2")), "2026/2/28");
+    assert_eq!(wb.display(sheet, at("C3")), "2026/3/31");
+    let auto = Series {
+        kind: SeriesType::AutoFill,
+        ..months
+    };
+    edit_and_check(&mut wb, |tx| tx.fill_series(sheet, range("D1:D3"), auto));
+    assert_eq!(wb.value(sheet, at("D3")), Value::Text("星期三".into()));
+    let across = Series {
+        rows: true,
+        ..growth
+    };
+    wb.edit(Origin::User, |tx| {
+        tx.fill_series(sheet, range("B5:E5"), across)
+    })
+    .unwrap();
+    edit_and_check(&mut wb, |tx| {
+        tx.set_input(sheet, at("B5"), "2")?;
+        tx.fill_series(sheet, range("B5:E5"), across)
+    });
+    assert_eq!(wb.value(sheet, at("E5")), Value::Number(54.0));
+}
+
+#[test]
+fn paste_special_puts_down_what_is_asked() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    let bold = CellStyle {
+        bold: true,
+        ..CellStyle::default()
+    };
+    wb.edit(Origin::User, |tx| {
+        tx.set_input(sheet, at("A1"), "1")?;
+        tx.set_input(sheet, at("A2"), "2")?;
+        tx.set_input(sheet, at("B1"), "=A1*10")?;
+        tx.set_input(sheet, at("B2"), "=A2*10")?;
+        tx.set_style(sheet, range("A1:B2"), bold.clone())?;
+        tx.set_input(sheet, at("H1"), "x")?;
+        tx.set_input(sheet, at("M1"), "合并")?;
+        tx.merge(sheet, range("M1:N1"))?;
+        tx.set_column_width(sheet, 1, Some(20.0))
+    })
+    .unwrap();
+    let is_bold = |wb: &Workbook, place: &str| wb.cell_style(sheet, at(place)).bold;
+    let paste = |what| PasteOptions {
+        what,
+        ..PasteOptions::default()
+    };
+    edit_and_check(&mut wb, |tx| {
+        let pasted = tx.paste(
+            sheet,
+            range("A1:B2"),
+            sheet,
+            range("D3"),
+            paste(PasteWhat::All),
+        )?;
+        assert_eq!(pasted, range("D3:E4"));
+        Ok(())
+    });
+    assert_eq!(formula(&wb, sheet, "E4"), "D4*10");
+    assert!(is_bold(&wb, "D3"));
+    edit_and_check(&mut wb, |tx| {
+        tx.paste(
+            sheet,
+            range("B1:B2"),
+            sheet,
+            range("G1"),
+            paste(PasteWhat::Values),
+        )
+        .map(drop)
+    });
+    assert_eq!(wb.value(sheet, at("G2")), Value::Number(20.0));
+    assert_eq!(formula(&wb, sheet, "G2"), "");
+    assert!(!is_bold(&wb, "G2"));
+    edit_and_check(&mut wb, |tx| {
+        tx.paste(
+            sheet,
+            range("A1"),
+            sheet,
+            range("H1"),
+            paste(PasteWhat::Formats),
+        )
+        .map(drop)
+    });
+    assert_eq!(wb.value(sheet, at("H1")), Value::Text("x".into()));
+    assert!(is_bold(&wb, "H1"));
+    // One cell copied over three is repeated.
+    edit_and_check(&mut wb, |tx| {
+        tx.paste(
+            sheet,
+            range("B1"),
+            sheet,
+            range("I1:I3"),
+            paste(PasteWhat::Formulas),
+        )
+        .map(drop)
+    });
+    assert_eq!(formula(&wb, sheet, "I3"), "H3*10");
+    assert!(!is_bold(&wb, "I3"));
+    // Rows and columns swap, a reference to the left now pointing up.
+    edit_and_check(&mut wb, |tx| {
+        let options = PasteOptions {
+            transpose: true,
+            ..PasteOptions::default()
+        };
+        let pasted = tx.paste(sheet, range("A1:B1"), sheet, range("K1"), options)?;
+        assert_eq!(pasted, range("K1:K2"));
+        Ok(())
+    });
+    assert_eq!(formula(&wb, sheet, "K2"), "K1*10");
+    assert_eq!(wb.value(sheet, at("K2")), Value::Number(10.0));
+    // Empty cells copied leave what is there.
+    edit_and_check(&mut wb, |tx| {
+        let options = PasteOptions {
+            skip_blanks: true,
+            ..PasteOptions::default()
+        };
+        tx.paste(sheet, range("G3:H3"), sheet, range("H1"), options)
+            .map(drop)
+    });
+    assert_eq!(wb.value(sheet, at("H1")), Value::Text("x".into()));
+    edit_and_check(&mut wb, |tx| {
+        tx.paste(
+            sheet,
+            range("M1:N1"),
+            sheet,
+            range("M5"),
+            paste(PasteWhat::All),
+        )
+        .map(drop)
+    });
+    assert!(
+        wb.sheet(sheet)
+            .unwrap()
+            .props()
+            .merges
+            .contains(&range("M5:N5"))
+    );
+    edit_and_check(&mut wb, |tx| {
+        tx.paste(
+            sheet,
+            range("B1"),
+            sheet,
+            range("P1"),
+            paste(PasteWhat::ColumnWidths),
+        )
+        .map(drop)
+    });
+    assert_eq!(
+        wb.sheet(sheet).unwrap().props().columns.get(&15),
+        Some(&20.0)
+    );
 }
 
 #[test]

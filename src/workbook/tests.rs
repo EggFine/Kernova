@@ -558,12 +558,14 @@ async fn copy_and_paste_go_through_the_clipboard_and_undo(cx: &mut TestAppContex
     press(window, "ctrl-v", cx);
     assert_eq!(shown(&book, "G2", cx), "苹果");
     assert_eq!(shown(&book, "H3", cx), "860");
-    // A formula copied stays a formula.
+    // A formula copied stays a formula, its references moving with it
+    // as in Excel: =SUM(B2:D2) four columns on sums F2:H2.
     go_to(window, &book, "E2", cx);
     press(window, "ctrl-c", cx);
     go_to(window, &book, "I2", cx);
     press(window, "ctrl-v", cx);
-    assert_eq!(shown(&book, "I2", cx), "4030");
+    assert_eq!(formula_at(&book, "I2", cx), "SUM(F2:H2)");
+    assert_eq!(shown(&book, "I2", cx), "1200");
     // One undo takes the whole paste back.
     press(window, "ctrl-z", cx);
     assert_eq!(shown(&book, "I2", cx), "");
@@ -1216,4 +1218,157 @@ async fn a_right_click_on_a_column_header_offers_its_menu(cx: &mut TestAppContex
     click_label(window, "隐藏 (Ctrl+0)", cx);
     assert_eq!(column_width(&book, 1, cx), Some(0.0));
     assert!(cx.update(|cx| book.read(cx).context_menu.is_none()));
+}
+
+// ----- 第 4 步: copying, pasting and filling ----------------------------
+
+/// The formula of a cell of the sheet shown, without its `=`.
+fn formula_at(book: &Entity<WorkbookWindow>, a1: &str, cx: &mut TestAppContext) -> String {
+    let at: CellRef = a1.parse().expect("address");
+    cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .cell(at)
+            .and_then(|cell| cell.formula_text())
+            .unwrap_or_default()
+            .to_owned()
+    })
+}
+
+/// The range selected last.
+fn selected(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> CellRange {
+    cx.update(|cx| super::grid::to_cell_range(book.read(cx).grid.read(cx).selection().last()))
+}
+
+#[gpui_kit::test]
+async fn a_copy_pastes_with_its_looks_and_a_cut_moves_its_cells(cx: &mut TestAppContext) {
+    let dir = folder("paste-all", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    go_to(window, &book, "A1:E2", cx);
+    press(window, "ctrl-c", cx);
+    go_to(window, &book, "A12", cx);
+    press(window, "ctrl-v", cx);
+    assert_eq!(shown(&book, "A12", cx), "产品");
+    assert!(
+        style_at(&book, "A12", cx).bold,
+        "the header's look comes too"
+    );
+    assert_eq!(formula_at(&book, "E13", cx), "SUM(B13:D13)");
+    assert_eq!(
+        selected(&book, cx),
+        range("A12:E13"),
+        "the paste is selected"
+    );
+    // One cell over three is repeated.
+    go_to(window, &book, "E2", cx);
+    press(window, "ctrl-c", cx);
+    go_to(window, &book, "F2:F4", cx);
+    press(window, "ctrl-v", cx);
+    assert_eq!(formula_at(&book, "F4", cx), "SUM(C4:E4)");
+    // A cut moves the cells, and the formula that sums them follows.
+    go_to(window, &book, "B2:D2", cx);
+    press(window, "ctrl-x", cx);
+    go_to(window, &book, "H2", cx);
+    press(window, "ctrl-v", cx);
+    assert_eq!(shown(&book, "H2", cx), "1200");
+    assert_eq!(shown(&book, "B2", cx), "");
+    assert_eq!(formula_at(&book, "E2", cx), "SUM(H2:J2)");
+    assert_eq!(shown(&book, "E2", cx), "4030");
+    // It pastes once.
+    go_to(window, &book, "H8", cx);
+    press(window, "ctrl-v", cx);
+    assert_eq!(shown(&book, "H8", cx), "");
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "B2", cx), "1200");
+    assert_eq!(formula_at(&book, "E2", cx), "SUM(B2:D2)");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn paste_options_and_the_dialog_paste_values_formats_or_transposed(cx: &mut TestAppContext) {
+    use kernova_sheet::{PasteOptions, PasteWhat};
+    let dir = folder("paste-special", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    go_to(window, &book, "E2", cx);
+    press(window, "ctrl-c", cx);
+    go_to(window, &book, "G5", cx);
+    command(window, &book, cx, |this, window, cx| {
+        let values = PasteOptions {
+            what: PasteWhat::Values,
+            ..PasteOptions::default()
+        };
+        this.paste_as(values, window, cx)
+    });
+    assert_eq!(shown(&book, "G5", cx), "4030");
+    assert_eq!(
+        formula_at(&book, "G5", cx),
+        "",
+        "the value, not the formula"
+    );
+    // Formats only: the header's look on 增长率, which keeps its text.
+    go_to(window, &book, "A1", cx);
+    press(window, "ctrl-c", cx);
+    go_to(window, &book, "A8", cx);
+    command(window, &book, cx, |this, window, cx| {
+        let formats = PasteOptions {
+            what: PasteWhat::Formats,
+            ..PasteOptions::default()
+        };
+        this.paste_as(formats, window, cx)
+    });
+    assert_eq!(shown(&book, "A8", cx), "增长率");
+    assert!(style_at(&book, "A8", cx).bold);
+    // The dialog, rows turned into a column.
+    go_to(window, &book, "A1:E1", cx);
+    press(window, "ctrl-c", cx);
+    go_to(window, &book, "H1", cx);
+    press(window, "ctrl-alt-v", cx);
+    click_label(window, "转置", cx);
+    click_id(window, gpui_kit::ElementId::from("apply-paste-special"), cx);
+    assert_eq!(shown(&book, "H1", cx), "产品");
+    assert_eq!(shown(&book, "H5", cx), "合计");
+    assert_eq!(selected(&book, cx), range("H1:H5"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn ctrl_d_and_ctrl_r_fill_and_the_series_dialog_counts_on(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "1", cx);
+    go_to(window, &book, "B1", cx);
+    type_cell(window, "=A1*2", cx);
+    go_to(window, &book, "A1:B3", cx);
+    press(window, "ctrl-d", cx);
+    assert_eq!(shown(&book, "A3", cx), "1", "Ctrl+D copies");
+    assert_eq!(formula_at(&book, "B3", cx), "A3*2");
+    go_to(window, &book, "B1:C1", cx);
+    press(window, "ctrl-r", cx);
+    assert_eq!(formula_at(&book, "C1", cx), "B1*2");
+    // 序列: 1 counted on by the step, 1, down the column.
+    go_to(window, &book, "D1", cx);
+    type_cell(window, "1", cx);
+    go_to(window, &book, "D1:D5", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.ask_series(window, cx)
+    });
+    click_id(window, gpui_kit::ElementId::from("apply-series"), cx);
+    assert_eq!(shown(&book, "D5", cx), "5");
+    // 自动填充 carries on a list.
+    go_to(window, &book, "E1", cx);
+    type_cell(window, "星期一", cx);
+    go_to(window, &book, "E1:E3", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.ask_series(window, cx)
+    });
+    click_label(window, "自动填充", cx);
+    click_id(window, gpui_kit::ElementId::from("apply-series"), cx);
+    assert_eq!(shown(&book, "E3", cx), "星期三");
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "E3", cx), "");
 }

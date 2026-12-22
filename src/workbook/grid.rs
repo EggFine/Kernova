@@ -5,7 +5,8 @@
 use gpui_kit::*;
 use kernova_sheet::{
     BorderKind, BorderLine, CellContent, CellRange, CellRef, CellStyle, Color, EditError, HAlign,
-    History, Origin, Sheet, SheetId, Transaction, Tx, VAlign, Value, Workbook,
+    History, Origin, PasteOptions, PasteWhat, Sheet, SheetId, Transaction, Tx, VAlign, Value,
+    Workbook,
 };
 use neo_ui::grid::{
     AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
@@ -36,8 +37,14 @@ pub(crate) struct SheetGrid {
     /// The id on top of the undo stack when the workbook was saved; `None`
     /// when nothing was done since.
     saved: Option<u64>,
-    /// What was cut (Ctrl+X), emptied once it is pasted.
-    cut_from: Option<(SheetId, GridRange)>,
+    /// What was last copied or cut here; a cut is let go of once it is
+    /// pasted.
+    pub(super) copied: Option<Copied>,
+    /// The cells the last paste put down, for the window to select them.
+    pub(super) pasted: Option<CellRange>,
+    /// Why the last paste the grid asked for could not be made, for the
+    /// window to say.
+    pub(super) problem: Option<String>,
     /// Set by a change the grid did not make itself (paste, clear), for the
     /// window to refresh it.
     pub(super) changed: bool,
@@ -56,7 +63,9 @@ impl SheetGrid {
             redo_ids: Vec::new(),
             next_id: 0,
             saved: None,
-            cut_from: None,
+            copied: None,
+            pasted: None,
+            problem: None,
             changed: false,
             functions: kernova_sheet::formula::FUNCTIONS
                 .iter()
@@ -228,22 +237,114 @@ impl SheetGrid {
     }
 
     /// Keeps `rows` of typed text from `start`, in one edit.
+    /// Pastes the clipboard's `text` into `target` as `options` asks. What
+    /// was copied here pastes as Excel's paste does, with its styles,
+    /// formulas and merges, and what was cut moves; other text is typed
+    /// into the cells from the top left. Gives the cells pasted.
+    pub(super) fn paste_text(
+        &mut self,
+        text: &str,
+        target: GridRange,
+        options: PasteOptions,
+    ) -> Result<Option<CellRange>, EditError> {
+        let sheet = self.sheet;
+        let target = to_cell_range(target);
+        let copied = self
+            .copied
+            .clone()
+            .filter(|copied| copied.text == text && self.workbook.sheet(copied.sheet).is_some());
+        match copied {
+            // What was cut pastes once, as in Excel.
+            Some(copied) if copied.spent => Ok(None),
+            Some(copied) if copied.cut => {
+                if options != PasteOptions::default() {
+                    return Err(EditError::Invalid(
+                        "剪切的单元格只能直接粘贴，不能选择性粘贴。",
+                    ));
+                }
+                let moved = CellRange::new(
+                    target.start,
+                    CellRef::new(
+                        target.start.row.saturating_add(copied.range.rows() - 1),
+                        target.start.col.saturating_add(copied.range.cols() - 1),
+                    ),
+                );
+                self.edit(|tx| tx.move_range(copied.sheet, copied.range, sheet, target.start))?;
+                self.copied = Some(Copied {
+                    spent: true,
+                    ..copied
+                });
+                Ok(Some(moved))
+            }
+            Some(copied) => self
+                .edit(|tx| tx.paste(copied.sheet, copied.range, sheet, target, options))
+                .map(Some),
+            None => {
+                if matches!(options.what, PasteWhat::Formats | PasteWhat::ColumnWidths) {
+                    return Err(EditError::Invalid(
+                        "剪贴板里只有文字，没有格式和列宽可以粘贴。",
+                    ));
+                }
+                let mut rows = tsv::decode(text);
+                if options.transpose {
+                    rows = transposed(&rows);
+                }
+                let tall = rows.len().max(1) as u32;
+                let wide = rows.iter().map(Vec::len).max().unwrap_or(0).max(1) as u32;
+                let skip = options.skip_blanks;
+                self.edit(|tx| Self::put_rows(tx, sheet, target.start, &rows, skip))?;
+                Ok(Some(CellRange::new(
+                    target.start,
+                    CellRef::new(
+                        (target.start.row + tall - 1).min(kernova_sheet::MAX_ROWS - 1),
+                        (target.start.col + wide - 1).min(kernova_sheet::MAX_COLS - 1),
+                    ),
+                )))
+            }
+        }
+    }
+
     fn put_rows(
         tx: &mut Tx<'_>,
         sheet: SheetId,
-        start: GridCell,
+        start: CellRef,
         rows: &[Vec<String>],
+        skip_blanks: bool,
     ) -> Result<(), EditError> {
         for (r, row) in rows.iter().enumerate() {
             for (c, text) in row.iter().enumerate() {
                 let at = CellRef::new(start.row + r as u32, start.col + c as u32);
-                if at.is_valid() {
+                if at.is_valid() && !(skip_blanks && text.is_empty()) {
                     tx.set_input(sheet, at, text)?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// What was last copied or cut in a window, and the text it put on the
+/// clipboard, so that a paste of that text knows it is this copy.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Copied {
+    pub(super) sheet: SheetId,
+    pub(super) range: CellRange,
+    pub(super) cut: bool,
+    /// A cut already pasted.
+    pub(super) spent: bool,
+    text: String,
+}
+
+/// Rows of text with rows and columns swapped.
+fn transposed(rows: &[Vec<String>]) -> Vec<Vec<String>> {
+    let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+    (0..wide)
+        .map(|c| {
+            rows.iter()
+                .map(|row| row.get(c).cloned().unwrap_or_default())
+                .collect()
+        })
+        .collect()
 }
 
 /// The numbers of the cells selected, as Excel's status bar shows them.
@@ -584,8 +685,15 @@ impl GridDelegate for SheetGrid {
                     .collect()
             })
             .collect();
-        cx.write_to_clipboard(ClipboardItem::new_string(tsv::encode(&rows)));
-        self.cut_from = cut.then_some((self.sheet, range));
+        let text = tsv::encode(&rows);
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.copied = Some(Copied {
+            sheet: self.sheet,
+            range: to_cell_range(range),
+            cut,
+            spent: false,
+            text,
+        });
     }
 
     fn paste(
@@ -597,16 +705,10 @@ impl GridDelegate for SheetGrid {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        let rows = tsv::decode(&text);
-        let cut = self.cut_from.take();
-        let sheet = self.sheet;
-        let start = selection.last().start;
-        let _ = self.edit(|tx| {
-            if let Some((from, range)) = cut {
-                tx.clear_contents(from, to_cell_range(range))?;
-            }
-            Self::put_rows(tx, sheet, start, &rows)
-        });
+        match self.paste_text(&text, selection.last(), PasteOptions::default()) {
+            Ok(pasted) => self.pasted = pasted,
+            Err(error) => self.problem = Some(error.to_string()),
+        }
         cx.notify();
     }
 

@@ -30,6 +30,7 @@ pub mod format;
 pub mod formula;
 mod history;
 mod input;
+mod series;
 mod sheet;
 mod style;
 mod transaction;
@@ -42,6 +43,7 @@ pub use cell::{
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
 pub use input::{Input, parse_input, parse_number};
+pub use series::{DateUnit, FillDirection, PasteOptions, PasteWhat, Series, SeriesType};
 pub use sheet::{
     DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, Sheet, SheetId,
     SheetProps, is_valid_sheet_name, same_sheet_name,

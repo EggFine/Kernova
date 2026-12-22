@@ -310,6 +310,53 @@ fn literal_text(piece: &str) -> String {
     out
 }
 
+/// What a number in this format shows: a date (with or without a time),
+/// a time of day only, or neither. Excel's fill handle steps a date by
+/// days and a time by hours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateKind {
+    Date,
+    Time,
+}
+
+pub fn date_kind(code: &str) -> Option<DateKind> {
+    let section = strip_brackets(split_sections(code).first()?);
+    if !is_date_format(&section) {
+        return None;
+    }
+    let mut quoted = false;
+    let mut chars = section.chars();
+    let mut time = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' | '_' | '*' if !quoted => {
+                chars.next();
+            }
+            'y' | 'Y' | 'd' | 'D' if !quoted => return Some(DateKind::Date),
+            'h' | 'H' | 's' | 'S' if !quoted => time = true,
+            _ => {}
+        }
+    }
+    Some(if time { DateKind::Time } else { DateKind::Date })
+}
+
+/// Days in a month of the proleptic Gregorian calendar.
+pub fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        _ => 28,
+    }
+}
+
+/// The day of the week of a serial, 0 for Sunday to 6 for Saturday.
+pub fn weekday(serial: f64) -> Option<u32> {
+    let (y, m, d) = serial_to_date(serial)?;
+    Some((days_from_civil(y, i64::from(m), i64::from(d)) + 4).rem_euclid(7) as u32)
+}
+
 fn is_date_format(section: &str) -> bool {
     let mut quoted = false;
     let mut chars = section.chars();

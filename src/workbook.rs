@@ -8,6 +8,7 @@
 
 mod grid;
 mod lines;
+mod paste;
 mod ribbon;
 #[cfg(test)]
 mod tests;
@@ -72,6 +73,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     ribbon::bind_keys(cx);
     lines::bind_keys(cx);
+    paste::bind_keys(cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -179,6 +181,16 @@ impl WorkbookWindow {
                     SheetGrid::push_shape(grid, cx);
                     grid.refresh(cx);
                 });
+            }
+            let (pasted, problem) = grid.update(cx, |grid, _| {
+                let book = grid.delegate_mut();
+                (book.pasted.take(), book.problem.take())
+            });
+            if let Some(range) = pasted {
+                this.select_pasted(range, cx);
+            }
+            if let Some(problem) = problem {
+                this.notify(Toast::error(problem), window, cx);
             }
             this.update_title(window, cx);
             cx.notify();
@@ -1094,7 +1106,10 @@ impl Render for WorkbookWindow {
         let formula_bar = self.formula_bar(cx);
         let tabs = self.sheet_tabs(cx);
         let status = self.status_bar(window, cx);
-        let root = Self::line_actions(Self::format_actions(v_flex(), cx), cx);
+        let root = Self::paste_actions(
+            Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+            cx,
+        );
         root.key_context(CONTEXT)
             .size_full()
             .bg(cx.theme().background)

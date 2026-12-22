@@ -502,6 +502,9 @@ impl WorkbookWindow {
                 .item(send("剪切 (Ctrl+X)", || Box::new(CutCells)))
                 .item(send("复制 (Ctrl+C)", || Box::new(CopyCells)))
                 .item(send("粘贴 (Ctrl+V)", || Box::new(PasteCells)))
+                .item(command("选择性粘贴…", |this, window, cx| {
+                    this.ask_paste_special(window, cx)
+                }))
                 .separator();
             match hit {
                 GridHit::ColumnHeader(_) => menu

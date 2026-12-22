@@ -5,18 +5,17 @@
 
 use super::WorkbookWindow;
 use super::grid::{MOST_CELLS, to_cell_range, to_ref};
+use super::paste::Fill;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_sheet::{
     BorderKind, BorderLine, Borders, CellRange, CellStyle, Color, DEFAULT_FONT, DEFAULT_FONT_SIZE,
-    HAlign, VAlign,
+    HAlign, PasteOptions, PasteWhat, VAlign,
 };
 use neo_look::Hex;
 use neo_ui::grid::{GridRange, PasteCells};
-use neo_ui::ribbon::{
-    Ribbon, RibbonButton, RibbonGroup, RibbonSplitButton, RibbonTab, ribbon_row, ribbon_rows,
-};
+use neo_ui::ribbon::{Ribbon, RibbonGroup, RibbonSplitButton, RibbonTab, ribbon_row, ribbon_rows};
 use neo_ui::{
     Button, ColourMenu, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize,
     theme_shades,
@@ -771,9 +770,44 @@ impl WorkbookWindow {
                 focus.dispatch_action(action.as_ref(), window, cx);
             }
         };
-        let paste = RibbonButton::new("paste", IconName::ClipboardPaste, "粘贴")
+        let book = cx.entity().downgrade();
+        let paste = RibbonSplitButton::new("paste", IconName::ClipboardPaste, "粘贴")
+            .large()
             .tooltip("粘贴 (Ctrl+V)")
-            .on_click(send(Box::new(PasteCells)));
+            .arrow_label("粘贴选项")
+            .on_click(send(Box::new(PasteCells)))
+            .menu(move |menu, _, _| {
+                let item = |label: &'static str, options: PasteOptions| {
+                    let book = book.clone();
+                    MenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = book.update(cx, |this, cx| this.paste_as(options, window, cx));
+                    })
+                };
+                let only = |what| PasteOptions {
+                    what,
+                    ..PasteOptions::default()
+                };
+                let special = {
+                    let book = book.clone();
+                    MenuItem::new("选择性粘贴… (Ctrl+Alt+V)").on_click(move |_, window, cx| {
+                        let _ = book.update(cx, |this, cx| this.ask_paste_special(window, cx));
+                    })
+                };
+                menu.item(item("粘贴", PasteOptions::default()))
+                    .item(item("公式", only(PasteWhat::Formulas)))
+                    .item(item("值", only(PasteWhat::Values)))
+                    .item(item("格式", only(PasteWhat::Formats)))
+                    .item(item("列宽", only(PasteWhat::ColumnWidths)))
+                    .item(item(
+                        "转置",
+                        PasteOptions {
+                            transpose: true,
+                            ..PasteOptions::default()
+                        },
+                    ))
+                    .separator()
+                    .item(special)
+            });
         let labelled =
             |id: &'static str, icon: IconName, label: &'static str, tip: &'static str| {
                 Button::new(id)
@@ -1286,10 +1320,41 @@ impl WorkbookWindow {
                     .item(item("清除格式", Clear::Formats))
                     .item(item("清除内容", Clear::Contents))
             });
+        let book = cx.entity().downgrade();
+        let fill = Button::new("fill")
+            .ghost()
+            .compact()
+            .icon(IconName::ArrowDownToLine)
+            .label("填充")
+            .tooltip("填充：向下、向右、向上、向左或序列")
+            .dropdown_menu(move |menu, _, _| {
+                let item = |label: &'static str, fill: Fill| {
+                    let book = book.clone();
+                    MenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = book.update(cx, |this, cx| this.fill(fill, window, cx));
+                    })
+                };
+                let series = {
+                    let book = book.clone();
+                    MenuItem::new("序列…").on_click(move |_, window, cx| {
+                        let _ = book.update(cx, |this, cx| this.ask_series(window, cx));
+                    })
+                };
+                menu.item(item("向下 (Ctrl+D)", Fill::Down))
+                    .item(item("向右 (Ctrl+R)", Fill::Right))
+                    .item(item("向上", Fill::Up))
+                    .item(item("向左", Fill::Left))
+                    .separator()
+                    .item(series)
+            });
         RibbonGroup::new("editing", "编辑")
             .icon(IconName::Eraser)
             .fold_order(5)
-            .child(ribbon_rows().child(ribbon_row().child(clear)))
+            .child(
+                ribbon_rows()
+                    .child(ribbon_row().child(fill))
+                    .child(ribbon_row().child(clear)),
+            )
     }
 
     /// The window's format keys and the ribbon's fold, as the root's

@@ -109,6 +109,8 @@ gpui_kit::assets::icon_assets!(
         DecimalsArrowLeft,
         DecimalsArrowRight,
         Eraser,
+        // 填充.
+        ArrowDownToLine,
     ]
 );
 
