@@ -13,6 +13,10 @@ use serde_json::Value;
 impl FileWindow for Workspace {
     type File = Document;
 
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.editor.read(cx).is_composing(window)
+    }
+
     fn open_file<'a>(&'a self, cx: &'a App) -> Open<'a, Document> {
         let editor = self.editor.read(cx);
         Open::new(editor.document(), editor.selection().range())

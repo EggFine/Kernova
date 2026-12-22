@@ -161,7 +161,7 @@ impl StateStore {
 
     /// Kept in `file`, or, with none, only for this run.
     pub fn at(file: Option<PathBuf>) -> Self {
-        let state = file.as_deref().map(read).unwrap_or_default();
+        let state = file.as_deref().and_then(read).unwrap_or_default();
         StateStore { file, state }
     }
 
@@ -169,8 +169,21 @@ impl StateStore {
         &self.state
     }
 
-    /// Changes the state and writes it out.
+    /// Takes in what another Kernova wrote since. Whether that changed
+    /// anything.
+    pub fn read_again(&mut self) -> bool {
+        let written = self.file.as_deref().and_then(read);
+        let Some(written) = written.filter(|written| *written != self.state) else {
+            return false;
+        };
+        self.state = written;
+        true
+    }
+
+    /// Changes the state and writes it out, with what another Kernova has
+    /// changed in it left as that is.
     pub fn update(&mut self, change: impl FnOnce(&mut AppState)) {
+        self.read_again();
         let before = self.state.clone();
         change(&mut self.state);
         if self.state != before
@@ -181,11 +194,9 @@ impl StateStore {
     }
 }
 
-fn read(file: &Path) -> AppState {
-    fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn read(file: &Path) -> Option<AppState> {
+    let bytes = fs::read(file).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Writes beside the file first, then puts it in place, so a crash midway
@@ -322,6 +333,20 @@ mod tests {
         });
         let again = StateStore::at(Some(file.clone()));
         assert_eq!(again.state(), store.state());
+        let _ = fs::remove_dir_all(file.parent().expect("a directory"));
+    }
+
+    #[test]
+    fn two_that_run_at_once_keep_what_the_other_changed() {
+        let file = temp_file("two");
+        let mut one = StateStore::at(Some(file.clone()));
+        let mut two = StateStore::at(Some(file.clone()));
+        one.update(|state| state.recent.add(&at("一.knd")));
+        two.update(|state| state.recent.add(&at("二.knd")));
+        assert_eq!(paths(&two.state().recent), ["二.knd", "一.knd"]);
+        assert!(one.read_again());
+        assert_eq!(one.state(), two.state());
+        assert!(!one.read_again());
         let _ = fs::remove_dir_all(file.parent().expect("a directory"));
     }
 

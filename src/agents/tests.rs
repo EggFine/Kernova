@@ -5,6 +5,7 @@ use super::{CLOSED, KEPT_OUT, NOT_AN_AGENT_CHANGE, TYPING, allow, allowed, hub, 
 use crate::assistant::Keys;
 use crate::assistant::tests::init as init_app;
 use crate::file_window::FileWindow as _;
+use crate::state::StateStore;
 use crate::workbook::WorkbookWindow;
 use crate::workspace::Workspace;
 use gpui_kit::test::TestWindowExt as _;
@@ -217,6 +218,10 @@ async fn it_reads_a_file_opened_since_before_it_changes_it(cx: &mut TestAppConte
         let refused = tool.call("insert_paragraphs", add.clone(), cx);
         assert_eq!(refused, Err(super::REPLACED.to_owned()));
         let _ = tool.call("read_paragraphs", json!({ "count": 0 }), cx);
+        let path = office.dir.join("out.pdf");
+        let refused = tool.call("export_pdf", json!({ "path": path }), cx);
+        assert_eq!(refused, Err(super::REPLACED.to_owned()));
+        assert!(!path.exists());
     }
     tool.call("read_paragraphs", json!({}), cx).expect("read");
     tool.call("insert_paragraphs", add, cx).expect("added");
@@ -290,6 +295,22 @@ async fn disconnecting_keeps_them_out_until_they_are_let_in_again(cx: &mut TestA
         assert!(start.elapsed() < Duration::from_secs(10), "still there");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[gpui_kit::test]
+async fn switched_off_in_another_kernova_they_are_kept_out_of_this_one(cx: &mut TestAppContext) {
+    let office = office("both", cx);
+    document("甲", cx);
+    let tool = Tool::connect(&office.address, "claude-code", cx);
+    tool.call("get_document", json!({}), cx).expect("read");
+    let mut other = StateStore::at(Some(office.dir.join("state.json")));
+    other.update(|state| state.agents.allowed = false);
+    let refused = tool.call("get_document", json!({}), cx);
+    assert_eq!(refused, Err(KEPT_OUT.into()));
+    // And what this one writes does not let them in again.
+    cx.update(|cx| crate::state::update(cx, |state| state.recent.add("一.knd".as_ref())));
+    let written = StateStore::at(Some(office.dir.join("state.json")));
+    assert!(!written.state().agents.allowed);
 }
 
 #[gpui_kit::test]

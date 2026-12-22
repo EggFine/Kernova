@@ -246,6 +246,32 @@ async fn what_it_changes_for_a_question_is_one_step_to_take_back(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+async fn taking_back_keeps_what_was_typed_and_left_open(cx: &mut TestAppContext) {
+    let lines = json!({ "action": "insert", "rows": "1" });
+    let model = Model::new(vec![
+        Does::Calls("", vec![("edit_rows_columns", lines)]),
+        Does::Says("好了。"),
+    ]);
+    let desk = desk(&model, cx);
+    desk.open(cx);
+    desk.ask("上面加一行", cx);
+    assert_eq!(desk.cell("A2", cx), "区域");
+    let id = desk.last_id(cx);
+    desk.press("alt-i", "cmd-alt-i", cx);
+    desk.type_in("我的", cx);
+    desk.open(cx);
+    desk.click(("assistant-take-back", id), cx);
+    // It is in its cell, and the sheet as it was typed into.
+    let typed: Vec<String> = ["A1", "A2", "A3"]
+        .iter()
+        .map(|at| desk.cell(at, cx))
+        .collect();
+    assert_eq!(typed.iter().filter(|text| *text == "我的").count(), 1);
+    assert!(typed.contains(&"华东".to_owned()), "{typed:?}");
+    assert!(!desk.has(("assistant-take-back", id), cx));
+}
+
+#[gpui_kit::test]
 async fn a_cell_left_open_is_kept_and_one_being_typed_in_is_waited_for(cx: &mut TestAppContext) {
     let (go, told) = std::sync::mpsc::channel();
     let change = vec![("set_cells", json!({ "cell": "A9", "rows": [["改"]] }))];

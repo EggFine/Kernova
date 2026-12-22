@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     BlockId, Changes, Document, EditError, History, ImageId, Origin, PageSetup, Paragraph,
-    Position, Range, RequestId, RunProps, Transaction, Tx,
+    Position, Range, RequestId, Revision, RunProps, Transaction, Tx,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -264,10 +264,26 @@ impl Editor {
         cx.notify();
     }
 
-    pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
-        self.modified = false;
+    /// The state the document is in, to tell [`Editor::mark_saved`] what
+    /// was saved.
+    pub fn revision(&self) -> Revision {
+        self.history.revision()
+    }
+
+    /// Marks the document as saved the way it was at `saved`. What was
+    /// changed while the file was being written is not in it.
+    pub fn mark_saved(&mut self, saved: Revision, cx: &mut Context<Self>) {
+        self.modified = self.history.revision() != saved;
         cx.emit(EditorEvent::Edited);
         cx.notify();
+    }
+
+    /// Whether the user is in the middle of a word with an input method.
+    /// The word goes in as it is if the focus has gone elsewhere since.
+    pub fn is_composing(&self, window: &Window) -> bool {
+        self.composition.is_some()
+            && window.is_window_active()
+            && self.focus_handle.is_focused(window)
     }
 
     pub fn selection(&self) -> Selection {

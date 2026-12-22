@@ -238,6 +238,14 @@ fn listen(hub: &Entity<Agents>, cx: &mut App) {
 
 /// Answers a tool's call in the window it is for.
 fn answer(hub: &Entity<Agents>, call: ToolCall, cx: &mut App) {
+    // They may have been switched off in another Kernova that runs too.
+    let had = allowed(cx);
+    if cx.has_global::<StateStore>() {
+        cx.global_mut::<StateStore>().read_again();
+    }
+    if allowed(cx) != had {
+        hub.update(cx, |_, cx| cx.notify());
+    }
     if !allowed(cx) {
         return call.reply(Err(KEPT_OUT.into()));
     }
@@ -424,9 +432,11 @@ fn decide<F: File>(
 ) -> (Result<Prepared<F>, String>, bool) {
     match prepared {
         Err(error) => (Err(error.message().to_owned()), false),
-        Ok(Prepared::Edit(_) | Prepared::Undo) if stale => (Err(REPLACED.to_owned()), false),
-        // Undoing shows nothing of what the file holds.
-        Ok(Prepared::Undo) => (Ok(Prepared::Undo), false),
+        Ok(Prepared::Edit(_) | Prepared::Undo | Prepared::ExportPdf { .. }) if stale => {
+            (Err(REPLACED.to_owned()), false)
+        }
+        // These show nothing of what the file holds.
+        Ok(prepared @ (Prepared::Undo | Prepared::ExportPdf { .. })) => (Ok(prepared), false),
         Ok(prepared) => (Ok(prepared), true),
     }
 }

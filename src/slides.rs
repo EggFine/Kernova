@@ -942,6 +942,11 @@ impl PresentationWindow {
                                 cx,
                             );
                         }
+                        if then_close && this.is_modified() {
+                            // Changed meanwhile, as by the assistant.
+                            let file = this.file.clone().expect("just saved");
+                            return this.write_now(file, true, window, cx);
+                        }
                         if then_close {
                             this.closing = true;
                             window.remove_window();

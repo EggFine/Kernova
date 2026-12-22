@@ -81,6 +81,9 @@ struct Asked {
 
 pub(crate) struct ServiceForm {
     key: Entity<InputState>,
+    /// The service the key field is for: another may be chosen in another
+    /// window while a key is typed here.
+    key_for: Service,
     address: Entity<InputState>,
     /// Another key is being typed in, over the one kept.
     replacing: bool,
@@ -113,6 +116,7 @@ impl ServiceForm {
         let on_address = cx.subscribe_in(&address, window, Self::typed);
         let mut form = ServiceForm {
             key: cx.new(|cx| InputState::new(window, cx)),
+            key_for: prefs::current(cx).service(),
             address,
             replacing: false,
             shown: false,
@@ -141,6 +145,7 @@ impl ServiceForm {
                 .masked(true)
                 .placeholder("粘贴密钥")
         });
+        self.key_for = prefs::current(cx).service();
         self.shown = false;
         self.replacing = false;
         let on_key = cx.subscribe_in(&self.key, window, Self::typed);
@@ -177,9 +182,16 @@ impl ServiceForm {
         if prefs::current(cx).service() == service {
             return;
         }
-        self.give_up();
-        self.clear_key(window, cx);
         prefs::update(cx, |prefs| prefs.choose_service(service));
+        self.follow_service(window, cx);
+    }
+
+    /// Lets go of a key typed for another service than the one chosen now.
+    fn follow_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.key_for != prefs::current(cx).service() {
+            self.give_up();
+            self.clear_key(window, cx);
+        }
     }
 
     /// Whether the key field is there, and not the line on the key kept.
@@ -233,6 +245,7 @@ impl ServiceForm {
         if self.checking {
             return;
         }
+        self.follow_service(window, cx);
         self.give_up();
         cx.notify();
         let asked = match self.asked(cx) {
@@ -802,6 +815,7 @@ impl ServiceForm {
 
 impl Render for ServiceForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_service(window, cx);
         let prefs = prefs::current(cx);
         let service = prefs.service();
         // As the settings' own pages do, a name and its control share a line

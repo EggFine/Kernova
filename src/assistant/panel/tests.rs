@@ -6,11 +6,12 @@ mod seat;
 mod slides;
 mod workbook;
 
-use super::{End, Entry};
+use super::{Doing, End, Entry};
 use crate::assistant::Keys;
 use crate::assistant::tests::{files_in, init};
 use crate::workspace::Workspace;
-use gpui_kit::{Entity, Focusable as _, TestAppContext};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Entity, EntityInputHandler as _, Focusable as _, TestAppContext};
 use kernova_ai::ErrorKind;
 use kernova_document::{Alignment, BlockId, Document, Origin, PageText, Paragraph, Position};
 use kernova_editor::Editor;
@@ -22,6 +23,7 @@ use std::ops::Deref;
 
 struct Desk {
     seat: Seat,
+    workspace: Entity<Workspace>,
     editor: Entity<Editor>,
 }
 
@@ -72,8 +74,12 @@ fn closed_desk(cx: &mut TestAppContext) -> Desk {
         })
         .expect("a header");
     editor.update(cx, |editor, cx| editor.set_document(document, cx));
-    let seat = Seat::new::<Workspace>(window, workspace, dir, cx);
-    Desk { seat, editor }
+    let seat = Seat::new::<Workspace>(window, workspace.clone(), dir, cx);
+    Desk {
+        seat,
+        workspace,
+        editor,
+    }
 }
 
 /// The document the last question went with.
@@ -406,6 +412,149 @@ async fn stopping_closes_the_connection_and_keeps_what_was_said(cx: &mut TestApp
     assert_eq!(roles, ["system", "user", "assistant", "user"]);
     assert_eq!(messages[2]["content"], "说到一");
     assert_eq!(desk.answer(cx).0, End::Done);
+}
+
+#[gpui_kit::test]
+async fn it_waits_for_a_word_being_composed(cx: &mut TestAppContext) {
+    let insert = |text: &str| ("insert_paragraphs", json!({ "markdown": text }));
+    let model = Model::new(vec![
+        Does::Calls("我来加。", vec![insert("一号"), insert("二号")]),
+        Does::Says("好。"),
+    ]);
+    let desk = desk(&model, cx);
+    // The user is in the middle of a word when the first is in.
+    let composing = |desk: &Desk, text: &str, cx: &mut TestAppContext| {
+        desk.update(cx, |window, cx| {
+            window.activate_window();
+            desk.editor.update(cx, |editor, cx| {
+                editor.focus_handle(cx).focus(window, cx);
+                editor.replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
+        });
+    };
+    desk.send("加两段", cx);
+    composing(&desk, "ni", cx);
+    desk.until(cx, |assistant, _| {
+        matches!(
+            assistant.entries.last(),
+            Some(Entry::Answer(answer)) if answer.end == End::Running(Doing::AfterYou)
+        )
+    });
+    assert!(!desk.texts(cx).contains(&"一号".to_owned()));
+    // It goes on once the word is there, and the word is whole.
+    desk.update(cx, |window, cx| {
+        desk.editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, "你", window, cx);
+        });
+    });
+    desk.until(cx, |assistant, _| assistant.running.is_none());
+    let texts = desk.texts(cx);
+    assert_eq!(texts[0], "你标题");
+    assert!(texts.contains(&"一号".to_owned()) && texts.contains(&"二号".to_owned()));
+    let _ = (model.asked(), model.asked());
+}
+
+#[gpui_kit::test]
+async fn calls_not_run_when_it_is_stopped_are_answered_as_such(cx: &mut TestAppContext) {
+    let model = Model::new(vec![
+        Does::Calls(
+            "我来加。",
+            vec![("insert_paragraphs", json!({ "markdown": "一号" }))],
+        ),
+        Does::Says("好。"),
+    ]);
+    let desk = desk(&model, cx);
+    desk.send("加一段", cx);
+    desk.update(cx, |window, cx| {
+        window.activate_window();
+        desk.editor.update(cx, |editor, cx| {
+            editor.focus_handle(cx).focus(window, cx);
+            editor.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        });
+    });
+    let assistant = desk.assistant(cx);
+    desk.until(cx, |assistant, _| {
+        matches!(
+            assistant.entries.last(),
+            Some(Entry::Answer(answer)) if answer.end == End::Running(Doing::AfterYou)
+        )
+    });
+    assistant.update(cx, |assistant, cx| assistant.stop(cx));
+    desk.settle(cx);
+    assert_eq!(desk.answer(cx).0, End::Stopped);
+    assert!(!desk.texts(cx).contains(&"一号".to_owned()));
+    model.asked();
+    desk.ask("算了", cx);
+    let messages = model.asked()["messages"].clone();
+    let roles: Vec<&str> = messages
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter_map(|message| message["role"].as_str())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "user"]);
+    assert!(messages[3]["content"].to_string().contains("stopped"));
+}
+
+#[gpui_kit::test]
+async fn a_question_stays_with_the_service_it_was_asked_of(cx: &mut TestAppContext) {
+    let (go, told) = std::sync::mpsc::channel();
+    let search = vec![("search", json!({ "query": "段" }))];
+    let model = Model::new(vec![
+        Does::Once(told, Box::new(Does::Calls("", search))),
+        Does::Says("三处。"),
+    ]);
+    let other = Model::new(vec![Does::Says("我是别人。")]);
+    let desk = desk(&model, cx);
+    desk.send("有几处", cx);
+    model.asked();
+    // Another is chosen, as in 设置, while it works.
+    choose(&other, cx);
+    go.send(()).expect("the model is there");
+    desk.done(cx);
+    assert_eq!(desk.answer(cx).1, "三处。");
+    assert!(model.asked().to_string().contains("第三段"));
+    // The next question goes to the new one.
+    desk.ask("你好", cx);
+    assert_eq!(desk.answer(cx).1, "我是别人。");
+}
+
+#[gpui_kit::test]
+async fn what_it_changes_while_the_document_is_saved_is_not_lost(cx: &mut TestAppContext) {
+    let desk = closed_desk(cx);
+    let path = desk.dir.join("稿子.knd");
+    let document = cx.update(|cx| desk.editor.read(cx).document().clone());
+    kernova_format::save(&path, kernova_format::Format::Native, &document).expect("saved");
+    let workspace = desk.workspace.clone();
+    desk.update(cx, |window, cx| {
+        workspace.update(cx, |this, cx| this.open_path(path.clone(), window, cx));
+    });
+    desk.settle(cx);
+    let end = |cx: &mut TestAppContext| cx.update(|cx| desk.editor.read(cx).is_modified());
+    desk.write_at((1, 0), "先", cx);
+    let save = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    desk.update(cx, |window, cx| {
+        desk.editor.focus_handle(cx).focus(window, cx);
+        window.render_frame(cx);
+        window.press(save, cx);
+        desk.editor.update(cx, |editor, cx| {
+            let at = Position::new(editor.document().blocks()[1].id, 0);
+            editor
+                .edit_document(Origin::Ai, window, cx, |tx| tx.insert_text(at, "后"))
+                .expect("the paragraph is there");
+        });
+    });
+    desk.settle(cx);
+    let written = || kernova_format::open(&path).expect("the file").1.document;
+    assert!(written().plain_text().contains("\n先第一段"));
+    assert!(end(cx), "what came after is still to be saved");
+    desk.press("ctrl-s", "cmd-s", cx);
+    assert!(!end(cx));
+    assert!(written().plain_text().contains("后先第一段"));
 }
 
 #[gpui_kit::test]

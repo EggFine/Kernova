@@ -274,6 +274,10 @@ impl Surface for DocumentSurface {
         "文档"
     }
 
+    fn settle(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        !self.editor.read(cx).is_composing(window)
+    }
+
     fn starters(&self, cx: &App) -> &'static [Starter] {
         const SELECTED: &[Starter] = &[
             Starter {

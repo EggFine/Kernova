@@ -1,6 +1,7 @@
 //! The presentation window's file for the AI assistant and for AI tools
 //! that connect to Kernova.
 
+use super::text_edit::TypingPlace;
 use super::{PresentationWindow, UndoEdit};
 use crate::assistant::{PresentationSurface, Sidebar, SidebarHost, Surface};
 use crate::file_window::{By, FileWindow};
@@ -16,8 +17,8 @@ use std::rc::Rc;
 impl FileWindow for PresentationWindow {
     type File = Presentation;
 
-    fn settle(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        !self.is_composing()
+    fn settle(&mut self, window: &mut Window, _: &mut Context<Self>) -> bool {
+        !self.is_composing(window)
     }
 
     fn open_file<'a>(&'a self, cx: &'a App) -> Open<'a, Presentation> {
@@ -37,7 +38,10 @@ impl FileWindow for PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Value, EditError> {
-        let shown = self.shown_slide().map(|slide| slide.id);
+        let place = (
+            self.shown_slide().map(|slide| slide.id),
+            self.typing_place(),
+        );
         let presentation = Rc::make_mut(&mut self.presentation);
         let (answer, transaction) = presentation.edit(by.origin(), |tx| edit.apply(tx))?;
         if !transaction.is_empty() {
@@ -45,7 +49,7 @@ impl FileWindow for PresentationWindow {
                 By::Assistant(request) => self.history.record_for(request, transaction),
                 By::Agent => self.history.record(transaction),
             }
-            self.changed_beside(shown, window, cx);
+            self.changed_beside(place, window, cx);
         }
         Ok(answer)
     }
@@ -60,11 +64,14 @@ impl FileWindow for PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let shown = self.shown_slide().map(|slide| slide.id);
+        let place = (
+            self.shown_slide().map(|slide| slide.id),
+            self.typing_place(),
+        );
         let presentation = Rc::make_mut(&mut self.presentation);
         let taken = matches!(self.history.take_back(request, presentation), Ok(Some(_)));
         if taken {
-            self.changed_beside(shown, window, cx);
+            self.changed_beside(place, window, cx);
         }
         taken
     }
@@ -89,11 +96,11 @@ impl FileWindow for PresentationWindow {
 
 impl PresentationWindow {
     /// After a change the user did not make on the slide: `shown` stays the
-    /// slide shown wherever it went, and what they are typing goes on from
-    /// where the text now lets it.
+    /// slide shown wherever it went, and what they are typing goes on where
+    /// it was.
     fn changed_beside(
         &mut self,
-        shown: Option<SlideId>,
+        (shown, typing): (Option<SlideId>, Option<TypingPlace>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -106,7 +113,7 @@ impl PresentationWindow {
         } else {
             self.sync_notes(cx);
         }
-        self.keep_caret_in_text(cx);
+        self.keep_caret_in_text(typing, cx);
         self.update_title(window, cx);
         cx.notify();
     }

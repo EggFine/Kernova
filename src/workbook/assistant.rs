@@ -74,12 +74,20 @@ impl FileWindow for WorkbookWindow {
         self.sheet_grid(cx).request_state(request)
     }
 
-    fn take_back(&mut self, request: RequestId, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.grid.update(cx, |grid, cx| {
-            let taken = grid.delegate_mut().take_back(request);
-            cx.notify();
-            taken
-        })
+    /// What was typed into a cell left open is kept first: it may be for one
+    /// of those that would go.
+    fn take_back(
+        &mut self,
+        request: RequestId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.settle(window, cx)
+            && self.grid.update(cx, |grid, cx| {
+                let taken = grid.delegate_mut().take_back(request);
+                cx.notify();
+                taken
+            })
     }
 
     fn undo_origin(&self, cx: &App) -> Option<Origin> {

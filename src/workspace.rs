@@ -626,7 +626,8 @@ impl Workspace {
     ) {
         // Once written, the file holds what Kernova wrote.
         file.dropped.clear();
-        let doc = self.editor.read(cx).document().clone();
+        let editor = self.editor.read(cx);
+        let (doc, revision) = (editor.document().clone(), editor.revision());
         self.busy = true;
         cx.notify();
         let task = cx.background_spawn({
@@ -642,9 +643,15 @@ impl Workspace {
                         this.remember_recent(&file.path, cx);
                         let lossy = !file.format.is_lossless();
                         let format = file.format;
-                        this.file = Some(file);
-                        this.editor.update(cx, |editor, cx| editor.mark_saved(cx));
+                        this.file = Some(file.clone());
+                        this.editor
+                            .update(cx, |editor, cx| editor.mark_saved(revision, cx));
                         this.update_title(window, cx);
+                        // Changed meanwhile, as by the assistant: that is to
+                        // be saved too before the document goes.
+                        if next.is_some() && this.editor.read(cx).is_modified() {
+                            return this.write_now(file, next, window, cx);
+                        }
                         if lossy {
                             this.notify(
                                 Toast::info(format!(

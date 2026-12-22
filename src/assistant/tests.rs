@@ -257,6 +257,25 @@ async fn a_key_goes_to_no_other_address_than_its_own(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_key_typed_for_one_service_goes_to_no_other(cx: &mut TestAppContext) {
+    let (address, got) = serve(vec![("200 OK", models(&["one"]))]);
+    let (store, _) = Keys::in_memory();
+    let dir = init(store, cx);
+    let window = open(cx);
+    paste(window, false, KEY, cx);
+    // Another service is chosen beside a file meanwhile.
+    cx.update(|cx| {
+        prefs::update(cx, |prefs| prefs.choose_service(Service::Custom));
+    });
+    settle(cx);
+    paste(window, true, &address, cx);
+    click(window, "ai-check", cx);
+    let head = got.recv().expect("asked");
+    assert!(!head.contains(KEY), "{head}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
 async fn offline_a_key_can_be_kept_unchecked_and_deleted_again(cx: &mut TestAppContext) {
     // Bound and let go of, so that nothing listens there.
     let port = TcpListener::bind("127.0.0.1:0")

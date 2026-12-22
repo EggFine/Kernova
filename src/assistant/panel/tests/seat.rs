@@ -305,6 +305,7 @@ impl Seat {
                 "it took too long"
             );
             std::thread::sleep(Duration::from_millis(5));
+            cx.executor().advance_clock(Duration::from_millis(5));
         }
     }
 
