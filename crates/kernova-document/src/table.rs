@@ -9,8 +9,8 @@
 //! refuses an edit that would break this.
 
 use crate::EditError;
-use crate::attributes::{Change, make};
 use crate::step::{Lines, Setting};
+use kernova_history::{Change, make};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -396,6 +396,12 @@ impl TableDef {
         grid
     }
 
+    /// Whether it has no cells, as when one edit added the last columns that
+    /// another left and those are taken back.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty() || self.columns.is_empty()
+    }
+
     /// Whether the grid is usable: some rows and columns, not too many, ids
     /// unique and widths positive.
     pub fn is_valid(&self) -> bool {
@@ -405,8 +411,7 @@ impl TableDef {
             sorted.dedup();
             sorted.len() == ids.len()
         };
-        !self.rows.is_empty()
-            && !self.columns.is_empty()
+        !self.is_empty()
             && self.rows.len() <= MAX_TABLE_SIZE
             && self.columns.len() <= MAX_TABLE_SIZE
             && unique(self.rows.iter().map(|row| row.id).collect())

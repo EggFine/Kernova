@@ -39,6 +39,20 @@ pub fn text_changes(old: &str, new: &str) -> Vec<(Range<usize>, Range<usize>)> {
     changes
 }
 
+/// The parts of `old` that `new` has kept, each with where it is in `new`.
+pub fn kept_text(old: &str, new: &str) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut kept = Vec::new();
+    let (mut from, mut to) = (0, 0);
+    let end = (old.len()..old.len(), new.len()..new.len());
+    for (removed, added) in text_changes(old, new).into_iter().chain([end]) {
+        if from < removed.start {
+            kept.push((from..removed.start, to..added.start));
+        }
+        (from, to) = (removed.end, added.end);
+    }
+    kept
+}
+
 /// Letters typed into a word, or taken out of it, are just those letters
 /// and not another word.
 fn without_what_stays(old: &str, new: &str, removed: &mut Range<usize>, added: &mut Range<usize>) {

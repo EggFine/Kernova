@@ -273,7 +273,7 @@ impl Paragraph {
         if !old.has_comments() {
             return;
         }
-        let kept = crate::diff::kept_text(&old.text(), &self.text());
+        let kept = kernova_history::kept_text(&old.text(), &self.text());
         for (id, _) in old.comment_ranges() {
             let mut on: Vec<std::ops::Range<usize>> = Vec::new();
             let mut start = 0;
@@ -434,6 +434,10 @@ impl Document {
             }
         }
     }
+}
+
+fn is_on_runs(runs: &[Run], id: StoryId) -> bool {
+    runs.iter().any(|run| run.props.comments.contains(id))
 }
 
 /// The style of the text of comments.
@@ -724,6 +728,31 @@ impl Tx<'_> {
 }
 
 impl Step {
+    /// Whether it puts a comment on some text, or puts text in that has it.
+    fn puts_comment(&self, id: StoryId) -> bool {
+        let on = CommentMark {
+            comment: id,
+            is_on: true,
+        };
+        let has = |paragraph: &Paragraph| {
+            paragraph.comments.contains(id) || is_on_runs(&paragraph.runs, id)
+        };
+        match self {
+            Step::InsertText { runs, .. } => is_on_runs(runs, id),
+            Step::InsertBlocks { blocks, .. } => {
+                blocks.iter().filter_map(Block::as_paragraph).any(has)
+            }
+            Step::FormatText { stretches, .. } => {
+                let mut changes = stretches.iter().flat_map(|stretch| &stretch.changes);
+                changes.any(|change| change.new == RunAttribute::Comment(on))
+            }
+            Step::Set(Setting::Paragraph(_, change)) => {
+                change.new == ParagraphAttribute::Comment(on)
+            }
+            _ => false,
+        }
+    }
+
     /// Adds the comments it took from some text.
     fn comments_taken(&self, taken: &mut BTreeSet<StoryId>) {
         let of_runs = |runs: &[Run], taken: &mut BTreeSet<StoryId>| {
@@ -755,6 +784,30 @@ impl Step {
             _ => {}
         }
     }
+}
+
+/// Whether a comment `added` by steps goes with what other steps take away,
+/// made to the same document: `added_after` and `others_after` are the two
+/// each after the other. A comment does if none of its text is left, and a
+/// reply if its thread is not.
+pub(crate) fn loses_comments(added: &[Step], added_after: &[Step], others_after: &[Step]) -> bool {
+    let new = added.iter().filter_map(|step| match step {
+        Step::Add(part) => match &**part {
+            Part::Comment(id, comment) => Some((*id, comment.reply_to)),
+            _ => None,
+        },
+        _ => None,
+    });
+    let is_gone = |first: StoryId| {
+        others_after.iter().any(|step| match step {
+            Step::Remove(part) => matches!(**part, Part::Comment(id, _) if id == first),
+            _ => false,
+        })
+    };
+    new.into_iter().any(|(id, reply_to)| match reply_to {
+        Some(first) => is_gone(first),
+        None => !added_after.iter().any(|step| step.puts_comment(id)),
+    })
 }
 
 #[cfg(test)]
@@ -1067,5 +1120,62 @@ mod tests {
             most = most.max(doc.comments().len());
         }
         assert!(most > 3, "{most}");
+    }
+
+    /// Taking back what an assistant did never takes along what the person
+    /// wrote about it since.
+    #[test]
+    fn a_comment_or_reply_keeps_a_request_from_being_taken_back() {
+        use crate::{History, RequestId, RequestState, Tx};
+        type Edit<'a> = &'a dyn Fn(&mut Tx<'_>) -> Result<(), EditError>;
+        let state = |doc: &Document, asked: Edit<'_>, since: Edit<'_>| {
+            let (mut doc, mut history) = (doc.clone(), History::default());
+            let request = RequestId::new();
+            let (_, edit) = doc.edit(Origin::Ai, |tx| asked(tx)).unwrap();
+            history.record_for(request, edit);
+            let (_, edit) = doc.edit(Origin::User, |tx| since(tx)).unwrap();
+            history.record(edit);
+            let state = history.request_state(request);
+            let taken = history.take_back(request, &mut doc).unwrap();
+            assert_eq!(taken.is_some(), state == RequestState::Ready);
+            (state, doc)
+        };
+        let mut doc = letter(&["First paragraph", "Second"]);
+        let old = comment(&mut doc, (1, 0), (1, 6));
+        let word = |doc: &Document, from, to| Range::new(at(doc, 0, from), at(doc, 0, to));
+        let types: Edit<'_> = &|tx| {
+            let place = at(tx.doc(), 0, 5);
+            tx.insert_text(place, " new").map(drop)
+        };
+        let comments = |from, to| {
+            move |tx: &mut Tx<'_>| {
+                let on = word(tx.doc(), from, to);
+                tx.add_comment(on, by("Ada"), says("Why?")).map(drop)
+            }
+        };
+        let newest = |tx: &Tx<'_>| *tx.doc().comments().keys().next_back().unwrap();
+        let replies: Edit<'_> = &|tx| {
+            let to = newest(tx);
+            tx.reply_to_comment(to, by("Ada"), says("No")).map(drop)
+        };
+        let resolves: Edit<'_> = &|tx| {
+            let id = newest(tx);
+            tx.update_comment(id, |comment| comment.done = true)
+        };
+
+        // On nothing but the new text, and on some that was there.
+        let (on_new, on_both) = (comments(6, 9), comments(0, 9));
+        assert_eq!(state(&doc, types, &on_new).0, RequestState::Covered);
+        let (ready, left) = state(&doc, types, &on_both);
+        assert_eq!((ready, left.comments().len()), (RequestState::Ready, 2));
+        assert_eq!(left.plain_text(), doc.plain_text());
+        // To a comment of the assistant's, which can go if it is only
+        // resolved, and to one that was there.
+        assert_eq!(state(&doc, &on_new, replies).0, RequestState::Covered);
+        let (ready, left) = state(&doc, &on_new, resolves);
+        assert_eq!((ready, &left), (RequestState::Ready, &doc));
+        let (ready, left) = state(&doc, resolves, replies);
+        assert_eq!((ready, left.comments().len()), (RequestState::Ready, 2));
+        assert!(!left.comment(old).unwrap().done);
     }
 }
