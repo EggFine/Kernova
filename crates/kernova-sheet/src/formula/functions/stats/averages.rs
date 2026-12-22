@@ -1,14 +1,15 @@
-//! 统计.
+//! 统计: averages, counts and the greatest and least.
 
-use super::criteria::places;
-use super::math::{sum_if, sum_ifs};
-use super::{Call, Category::*, Func, NEW, func};
+use super::super::criteria::places;
+use super::super::math::{sum_if, sum_ifs};
+use super::super::{Call, Category::*, Func, NEW, func};
+use super::{mean, of_all, of_numbers};
 use crate::formula::eval::{Calc, Item};
 use crate::formula::text_value::number_in;
-use crate::formula::value::{Res, Val, number};
+use crate::formula::value::{Val, number};
 use crate::{CellError, Value};
 
-pub(super) const FUNCS: &[Func] = &[
+pub(in crate::formula::functions) const FUNCS: &[Func] = &[
     func(
         "AVERAGE",
         Statistical,
@@ -16,6 +17,15 @@ pub(super) const FUNCS: &[Func] = &[
         "返回参数的算术平均值。",
         Call::Mixed("r", |calc, a| {
             Val::from(calc.numbers(a).and_then(|numbers| mean(&numbers)))
+        }),
+    ),
+    func(
+        "AVERAGEA",
+        Statistical,
+        "value1 要平均的值或区域|[value2] 更多要平均的值或区域|...",
+        "返回参数的平均值，单元格里的文本和 FALSE 算作 0，TRUE 算作 1。",
+        Call::Mixed("r", |calc, a| {
+            Val::from(calc.numbers_a(a).and_then(|numbers| mean(&numbers)))
         }),
     ),
     func(
@@ -106,9 +116,14 @@ pub(super) const FUNCS: &[Func] = &[
         Statistical,
         "number1 要比较的数或区域|[number2] 更多要比较的数或区域|...",
         "返回一组数值中的最大值，不计逻辑值和文本。",
-        Call::Mixed("r", |calc, a| {
-            Val::from(calc.numbers(a).map(|n| most(&n, f64::max)))
-        }),
+        Call::Mixed("r", |calc, a| of_numbers(calc, a, |n| Ok(greatest(n)))),
+    ),
+    func(
+        "MAXA",
+        Statistical,
+        "value1 要比较的值或区域|[value2] 更多要比较的值或区域|...",
+        "返回一组值中的最大值，单元格里的文本和 FALSE 算作 0，TRUE 算作 1。",
+        Call::Mixed("r", |calc, a| of_all(calc, a, |n| Ok(greatest(n)))),
     ),
     func(
         "MAXIFS",
@@ -116,7 +131,7 @@ pub(super) const FUNCS: &[Func] = &[
         "max_range 要取最大值的区域|criteria_range1 要检查第一个条件的区域|criteria1 第一个条件|[criteria_range2] 要检查下一个条件的区域|[criteria2] 下一个条件|...",
         "返回同时满足多组条件的单元格中的最大值。",
         Call::Mixed("r|rv", |calc, a| {
-            Val::from(sum_ifs(calc, a).map(|n| most(&n, f64::max)))
+            Val::from(sum_ifs(calc, a).map(|n| number(greatest(&n))))
         }),
     )
     .with(NEW),
@@ -125,9 +140,14 @@ pub(super) const FUNCS: &[Func] = &[
         Statistical,
         "number1 要比较的数或区域|[number2] 更多要比较的数或区域|...",
         "返回一组数值中的最小值，不计逻辑值和文本。",
-        Call::Mixed("r", |calc, a| {
-            Val::from(calc.numbers(a).map(|n| most(&n, f64::min)))
-        }),
+        Call::Mixed("r", |calc, a| of_numbers(calc, a, |n| Ok(least(n)))),
+    ),
+    func(
+        "MINA",
+        Statistical,
+        "value1 要比较的值或区域|[value2] 更多要比较的值或区域|...",
+        "返回一组值中的最小值，单元格里的文本和 FALSE 算作 0，TRUE 算作 1。",
+        Call::Mixed("r", |calc, a| of_all(calc, a, |n| Ok(least(n)))),
     ),
     func(
         "MINIFS",
@@ -135,23 +155,20 @@ pub(super) const FUNCS: &[Func] = &[
         "min_range 要取最小值的区域|criteria_range1 要检查第一个条件的区域|criteria1 第一个条件|[criteria_range2] 要检查下一个条件的区域|[criteria2] 下一个条件|...",
         "返回同时满足多组条件的单元格中的最小值。",
         Call::Mixed("r|rv", |calc, a| {
-            Val::from(sum_ifs(calc, a).map(|n| most(&n, f64::min)))
+            Val::from(sum_ifs(calc, a).map(|n| number(least(&n))))
         }),
     )
     .with(NEW),
 ];
 
-/// The mean, `#DIV/0!` of nothing.
-pub(super) fn mean(numbers: &[f64]) -> Res<Value> {
-    if numbers.is_empty() {
-        return Err(CellError::Div0);
-    }
-    Ok(number(numbers.iter().sum::<f64>() / numbers.len() as f64))
+/// 0 of nothing.
+fn greatest(numbers: &[f64]) -> f64 {
+    numbers.iter().copied().reduce(f64::max).unwrap_or(0.0)
 }
 
-/// The greatest or least, 0 of nothing.
-fn most(numbers: &[f64], f: fn(f64, f64) -> f64) -> Value {
-    number(numbers.iter().copied().reduce(f).unwrap_or(0.0))
+/// 0 of nothing.
+fn least(numbers: &[f64]) -> f64 {
+    numbers.iter().copied().reduce(f64::min).unwrap_or(0.0)
 }
 
 fn count_ifs(calc: &mut Calc, args: &[Val]) -> Val {
