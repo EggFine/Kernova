@@ -8,7 +8,6 @@ license.workspace = true
 
 [dependencies]
 async-channel.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 # The HTTP client, with the system's certificates and proxy. rustls runs on
 # ring: ureq's own default, aws-lc, needs a C toolchain of its own to build.

@@ -34,6 +34,12 @@ impl Key {
         &self.0
     }
 
+    /// Its last four characters, for the user to tell it from another. None
+    /// for one so short that they would give much of it away.
+    pub fn ending(&self) -> Option<&str> {
+        (self.0.len() >= 20).then(|| &self.0[self.0.len() - 4..])
+    }
+
     /// `text` with this key taken out of it, for showing what a service
     /// said.
     pub fn scrub(&self, text: &str) -> String {
@@ -80,5 +86,12 @@ mod tests {
             key.scrub("Incorrect API key provided: sk-secret-42."),
             "Incorrect API key provided: （密钥）."
         );
+    }
+
+    #[test]
+    fn only_a_long_key_shows_its_end() {
+        let key = Key::parse("sk-test-0123456789abcdef").unwrap();
+        assert_eq!(key.ending(), Some("cdef"));
+        assert_eq!(Key::parse("ollama").unwrap().ending(), None);
     }
 }

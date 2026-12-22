@@ -4213,7 +4213,6 @@ version = "0.2.0"
 dependencies = [
  "async-channel",
  "rustls",
- "serde",
  "serde_json",
  "ureq",
 ]

@@ -1,19 +1,16 @@
 //! The services Kernova can ask, and where each one answers.
 
 use crate::Key;
-use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 
 /// A service the user has a key to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Service {
     /// Anthropic's Messages API.
     #[default]
     Claude,
     /// OpenAI's Responses API: its newer models take tools only there.
-    #[serde(rename = "openai")]
     OpenAi,
     /// Any server with OpenAI's Chat Completions API, at an address the
     /// user gives: Ollama, LM Studio, DeepSeek and many more.
@@ -30,6 +27,11 @@ impl Service {
             Service::OpenAi => "openai",
             Service::Custom => "custom",
         }
+    }
+
+    /// The service kept under `id`, if this version has it.
+    pub fn named(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|service| service.id() == id)
     }
 
     /// What the user sees.
@@ -368,8 +370,8 @@ mod tests {
     #[test]
     fn services_are_kept_by_name() {
         for service in Service::ALL {
-            let json = serde_json::to_string(&service).unwrap();
-            assert_eq!(json, format!("\"{}\"", service.id()));
+            assert_eq!(Service::named(service.id()), Some(service));
         }
+        assert_eq!(Service::named("a later one"), None);
     }
 }
