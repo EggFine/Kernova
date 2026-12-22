@@ -185,6 +185,34 @@ const NAMESPACES: &[(&str, &str)] = &[
         "http://schemas.microsoft.com/office/drawing/2010/main",
         "a14",
     ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2014/main",
+        "a16",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
+        "asvg",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2008/diagram",
+        "dsp",
+    ),
+    (
+        "http://schemas.microsoft.com/office/powerpoint/2015/09/main",
+        "p159",
+    ),
+    (
+        "http://schemas.microsoft.com/office/powerpoint/2016/slidezoom",
+        "pslz",
+    ),
+    (
+        "http://schemas.microsoft.com/office/powerpoint/2016/sectionzoom",
+        "psez",
+    ),
+    (
+        "http://schemas.microsoft.com/office/powerpoint/2016/summaryzoom",
+        "psuz",
+    ),
 ];
 
 /// The fixed prefix of a namespace, if Kernova knows it.

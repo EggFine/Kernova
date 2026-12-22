@@ -6,13 +6,15 @@
 //! Errors here are generic; each format crate turns them into messages that
 //! name its own kind of file.
 
+pub mod diff;
 pub mod edit;
 pub mod package;
 pub mod shapes;
 pub mod tree;
+pub mod values;
 pub mod xml;
 
-pub use package::{Package, PackageWriter, Relationship, Relationships, is_legacy_office};
+pub use package::{Package, PackageWriter, Parts, Relationship, Relationships, is_legacy_office};
 
 /// Which Office application a package belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

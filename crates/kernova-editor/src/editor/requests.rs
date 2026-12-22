@@ -59,7 +59,7 @@ impl Editor {
         self.last_typing = None;
         self.last_formatting = None;
         self.goal_x = None;
-        self.changed(inverse.changes(&self.doc), window, cx);
+        self.stepped(&inverse, window, cx);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();

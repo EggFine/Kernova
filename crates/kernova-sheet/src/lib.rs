@@ -26,6 +26,7 @@
 //! formats; [`csv`] reads and writes CSV.
 
 mod arrays;
+mod beside;
 mod calc;
 mod cell;
 mod cells;

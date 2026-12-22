@@ -2460,9 +2460,8 @@ async fn ctrl_shift_enter_fills_the_cells_selected_with_one_formula(cx: &mut Tes
 
     // Nothing else takes a part of it either: a paste, a fill, a row put in
     // or taken out, a sort.
-    let steps = |cx: &mut TestAppContext| {
-        cx.update(|cx| book.read(cx).grid.read(cx).delegate().last_edit())
-    };
+    let steps =
+        |cx: &mut TestAppContext| cx.update(|cx| book.read(cx).grid.read(cx).delegate().revision());
     let made = steps(cx);
     select_range(window, &book, "A1:B2", cx);
     press(window, "ctrl-c", cx);
@@ -2476,6 +2475,19 @@ async fn ctrl_shift_enter_fills_the_cells_selected_with_one_formula(cx: &mut Tes
         book.shift_lines(super::lines::Axis::Rows, false, window, cx);
         book.sort_with(range("A1:D4"), Default::default(), window, cx);
     });
+    assert_eq!(column(cx), "2 3 4 #N/A");
+    assert_eq!(steps(cx), made);
+
+    // Neither does an AI tool.
+    let refused = cx.update(|cx| {
+        book.read(cx).grid.clone().update(cx, |grid, _| {
+            let grid = grid.delegate_mut();
+            let sheet = grid.sheet;
+            let by = crate::file_window::By::Agent;
+            grid.edit_by(by, |tx| tx.set_input(sheet, "C2".parse().unwrap(), "5"))
+        })
+    });
+    assert!(refused.is_err());
     assert_eq!(column(cx), "2 3 4 #N/A");
     assert_eq!(steps(cx), made);
 

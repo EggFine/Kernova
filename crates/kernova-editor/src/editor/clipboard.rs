@@ -4,7 +4,7 @@ use super::{EditKind, Editor, Selection, input::delete_selection};
 use crate::actions::*;
 use gpui_kit::{ClipboardItem, Context, Window};
 use kernova_document::{
-    EditError, IMAGE_CHAR, ImageData, ImageFormat, ImageId, Paragraph, StyleId, Tx,
+    CopiedThread, EditError, IMAGE_CHAR, ImageData, ImageFormat, ImageId, Paragraph, StyleId, Tx,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -16,6 +16,9 @@ struct ClipboardFragment {
     /// document too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     images: Vec<ClipboardImage>,
+    /// The comments on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    comments: Vec<CopiedThread>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -58,6 +61,7 @@ impl Editor {
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(
             text,
             ClipboardFragment {
+                comments: self.doc.copy_comments(&fragment),
                 kernova: fragment,
                 images,
             },
@@ -119,12 +123,13 @@ impl Editor {
             _ => None,
         });
         if let Some(fragment) = fragment {
-            let pictures = fragment.images;
+            let (pictures, comments) = (fragment.images, fragment.comments);
             let fragment = self.adopt(fragment.kernova);
             self.edit(EditKind::Other, window, cx, |tx, selection| {
                 let fragment = adopt_pictures(tx, fragment, pictures)?;
                 let at = delete_selection(tx, selection)?;
-                Ok(Selection::collapsed(tx.insert_fragment(at, fragment)?))
+                let end = tx.insert_fragment_with_comments(at, fragment, comments)?;
+                Ok(Selection::collapsed(end))
             });
         } else if let Some(picture) = picture {
             self.insert_picture(picture, window, cx);

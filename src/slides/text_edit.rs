@@ -23,8 +23,8 @@ use super::{EditKind, PresentationWindow};
 use gpui_kit::*;
 use kernova_editor::slide_view::{ShapeText, cell_at, cell_text, shape_text, table_heights};
 use kernova_slides::{
-    Alignment, Bullet, MAX_LEVEL, RunFormat, Shape, ShapeId, ShapeKind, SlideId, Spacing,
-    TextParagraph, VerticalAnchor,
+    Alignment, Bullet, MAX_LEVEL, RunFormat, Shape, ShapeId, ShapeKind, SlideId, Spacing, Table,
+    TableCell, TextParagraph, VerticalAnchor,
 };
 use std::ops::Range;
 
@@ -138,6 +138,39 @@ pub(super) fn bind_keys(cx: &mut App, key: impl Fn(&'static str, &'static str) -
         KeyBinding::new(key("cmd-left", "ctrl-left"), TextLeft, Some(TEXT)),
         KeyBinding::new(key("cmd-right", "ctrl-right"), TextRight, Some(TEXT)),
     ]);
+}
+
+/// The words around the caret: of the text it is in, and of the table with
+/// that cell.
+pub(super) struct TypingPlace {
+    table: Vec<Vec<String>>,
+    paragraphs: Vec<String>,
+}
+
+fn words(paragraphs: &[TextParagraph]) -> Vec<String> {
+    let text = |paragraph: &TextParagraph| {
+        let runs = paragraph.runs.iter().map(|run| run.text.as_str());
+        runs.collect()
+    };
+    paragraphs.iter().map(text).collect()
+}
+
+fn table_words(table: &Table) -> Vec<Vec<String>> {
+    let cell = |cell: &TableCell| words(&cell.text.paragraphs).join("\n");
+    let rows = table.rows.iter();
+    rows.map(|row| row.cells.iter().map(cell).collect())
+        .collect()
+}
+
+/// Where the item at `at` is after others were put in or taken out before or
+/// behind it; `None` when it cannot be told.
+fn place_now<T: PartialEq>(was: &[T], now: &[T], at: usize) -> Option<usize> {
+    let item = was.get(at)?;
+    if was.len() == now.len() && now[at] == *item || now.starts_with(&was[..=at]) {
+        return Some(at);
+    }
+    let behind = &was[at..];
+    now.ends_with(behind).then(|| now.len() - behind.len())
 }
 
 /// The text being edited: which shape's, the caret and the other end of
@@ -285,6 +318,68 @@ impl PresentationWindow {
     fn edited_paragraphs(&self) -> Option<Vec<TextParagraph>> {
         let id = self.editing_shape()?;
         self.paragraphs_of(id, self.text.as_ref()?.cell)
+    }
+
+    /// Whether an input method has text of its own in the shape, not
+    /// confirmed yet, and the user is there to confirm it.
+    pub(super) fn is_composing(&self, window: &Window) -> bool {
+        self.text.as_ref().is_some_and(|edit| edit.marked.is_some())
+            && window.is_window_active()
+            && self.focus.is_focused(window)
+    }
+
+    /// Where the caret is, to find that place again when something else than
+    /// the user has changed the slide.
+    pub(super) fn typing_place(&self) -> Option<TypingPlace> {
+        let edit = self.text.as_ref()?;
+        let table = edit
+            .cell
+            .and_then(|_| table_of(self.shape_on_slide(edit.shape)?));
+        Some(TypingPlace {
+            table: table.map(table_words).unwrap_or_default(),
+            paragraphs: words(&self.edited_paragraphs()?),
+        })
+    }
+
+    /// Puts the caret back where it was once something else has changed the
+    /// slide: in the same words, wherever those are now. Stops editing when
+    /// they are gone, or what is typed next would go into others.
+    pub(super) fn keep_caret_in_text(&mut self, was: Option<TypingPlace>, cx: &mut Context<Self>) {
+        if self.text.is_none() {
+            return;
+        }
+        if self.find_place(was).is_none() {
+            self.stop_editing(cx);
+        }
+    }
+
+    fn find_place(&mut self, was: Option<TypingPlace>) -> Option<()> {
+        let was = was?;
+        let edit = self.text.as_ref()?;
+        let (shape, mut cell) = (edit.shape, edit.cell);
+        if let Some((row, column)) = &mut cell {
+            let now = table_words(table_of(self.shape_on_slide(shape)?)?);
+            let columns = |rows: &[Vec<String>]| -> Vec<Vec<String>> {
+                let count = rows.first().map_or(0, Vec::len);
+                let column = |at| rows.iter().filter_map(|row| row.get(at).cloned()).collect();
+                (0..count).map(column).collect()
+            };
+            let (across, across_now) = (columns(&was.table), columns(&now));
+            if across.len() == across_now.len() {
+                *row = place_now(&was.table, &now, *row)?;
+            } else {
+                *column = place_now(&across, &across_now, *column)?;
+            }
+        }
+        let paragraphs = self.paragraphs_of(shape, cell)?;
+        let now = words(&paragraphs);
+        let edit = self.text.as_mut()?;
+        for spot in [&mut edit.caret, &mut edit.anchor] {
+            spot.0 = place_now(&was.paragraphs, &now, spot.0)?;
+            *spot = text_ops::clamp(&paragraphs, *spot);
+        }
+        edit.cell = cell;
+        Some(())
     }
 
     /// How many pixels a point of the slide shows as.

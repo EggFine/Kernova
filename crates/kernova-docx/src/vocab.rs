@@ -40,6 +40,24 @@ pub(crate) const REL_FOOTER: &str =
 pub(crate) const REL_HYPERLINK: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
 
+pub(crate) const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+pub(crate) const NS_W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+pub(crate) const NS_W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+pub(crate) const NS_W16CID: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
+pub(crate) const NS_W16CEX: &str = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
+/// What newer versions of Word add to dates.
+pub(crate) const NS_W16DU: &str = "http://schemas.microsoft.com/office/word/2023/wordml/word16du";
+
+pub(crate) const REL_COMMENTS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+pub(crate) const REL_COMMENTS_EXTENDED: &str =
+    "http://schemas.microsoft.com/office/2011/relationships/commentsExtended";
+pub(crate) const REL_COMMENTS_IDS: &str =
+    "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds";
+pub(crate) const REL_COMMENTS_EXTENSIBLE: &str =
+    "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible";
+pub(crate) const REL_PEOPLE: &str = "http://schemas.microsoft.com/office/2011/relationships/people";
+
 /// The colors `w:highlight` can name.
 pub(crate) const HIGHLIGHT_COLORS: [(&str, Color); 16] = [
     ("black", Color::rgb(0x00, 0x00, 0x00)),
@@ -60,6 +78,10 @@ pub(crate) const HIGHLIGHT_COLORS: [(&str, Color); 16] = [
     ("lightGray", Color::rgb(0xC0, 0xC0, 0xC0)),
 ];
 
+/// The style Word gives the marks of comments in the text. Kernova draws
+/// them its own way, so only the file has it.
+pub(crate) const COMMENT_REFERENCE: StyleId = StyleId::from_static("CommentReference");
+
 /// The name Word knows a built-in style by. Word recognizes built-in styles
 /// (for the navigation pane, outline view and tables of contents) by these
 /// names, some of which are lower case, rather than by their ids.
@@ -71,6 +93,8 @@ pub(crate) fn word_builtin_name(id: &StyleId) -> Option<String> {
         "Hyperlink" => "Hyperlink",
         "Header" => "header",
         "Footer" => "footer",
+        "CommentText" => "annotation text",
+        "CommentReference" => "annotation reference",
         other => {
             let level = other.strip_prefix("Heading")?;
             let level: u8 = level.parse().ok()?;
@@ -97,6 +121,7 @@ pub(crate) fn builtin_for_name(name: &str, kind: StyleKind) -> Option<StyleId> {
         "quote" | "引用" => Some(StyleId::QUOTE),
         "header" | "页眉" => Some(StyleId::HEADER),
         "footer" | "页脚" => Some(StyleId::FOOTER),
+        "annotationtext" | "批注文字" => Some(StyleId::COMMENT_TEXT),
         _ => ["heading", "标题"].iter().find_map(|prefix| {
             let level: u8 = key.strip_prefix(prefix)?.parse().ok()?;
             (1..=6).contains(&level).then(|| StyleId::heading(level))
@@ -104,9 +129,11 @@ pub(crate) fn builtin_for_name(name: &str, kind: StyleKind) -> Option<StyleId> {
     };
     match kind {
         StyleKind::Paragraph => paragraph,
-        StyleKind::Character => {
-            matches!(key.as_str(), "hyperlink" | "超链接").then_some(StyleId::HYPERLINK)
-        }
+        StyleKind::Character => match key.as_str() {
+            "hyperlink" | "超链接" => Some(StyleId::HYPERLINK),
+            "annotationreference" | "批注引用" => Some(COMMENT_REFERENCE),
+            _ => None,
+        },
     }
 }
 

@@ -32,6 +32,10 @@ const LIST: Duration = Duration::from_secs(30);
 /// The most read of an error, or of a list of models.
 const MAX_BODY: u64 = 4 * 1024 * 1024;
 
+/// The most of an answer taken: several times the longest one a model gives,
+/// with all that is around each word of it, but not without end.
+const MAX_ANSWER: u64 = 256 * 1024 * 1024;
+
 /// How often a question the service is too busy for is asked again.
 const TRIES: u32 = 3;
 
@@ -183,7 +187,7 @@ fn ask_once(
         response
             .into_body()
             .into_with_config()
-            .limit(u64::MAX)
+            .limit(MAX_ANSWER)
             .reader(),
     );
     loop {

@@ -129,7 +129,7 @@ impl Workspace {
                 dropped: info.dropped.clone(),
             })
         });
-        self.mcp.document_replaced();
+        self.document_replaced(cx);
         self.editor.update(cx, |editor, cx| {
             editor.set_document(doc, cx);
             editor.mark_modified(cx);

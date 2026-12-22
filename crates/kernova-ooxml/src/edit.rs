@@ -6,8 +6,8 @@
 //! nor has to know what it is. A file nothing was changed in comes back
 //! byte for byte.
 
-use crate::package::{Package, Relationship, rels_part, resolve, split_part};
-use crate::tree::{Elem, Tree};
+use crate::package::{Package, Parts, Relationship, Relationships, rels_part, resolve, split_part};
+use crate::tree::{Elem, Scope, Tree};
 use crate::{OpcError, xml};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Write};
@@ -15,11 +15,12 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 
 const CONTENT_TYPES: &str = "[Content_Types].xml";
 const CT_ORDER: &[&str] = &["ct:Default", "ct:Override"];
+const RELATIONSHIPS: &str = "application/vnd.openxmlformats-package.relationships+xml";
 /// The relationship from the package to its digital signatures.
 const SIGNATURES: &str = "/digital-signature/origin";
 
 /// A part's name as names are compared: without regard to case.
-fn key(part: &str) -> String {
+pub fn key(part: &str) -> String {
     part.trim_start_matches('/').to_ascii_lowercase()
 }
 
@@ -108,6 +109,26 @@ pub struct Editor<'a> {
     removed: BTreeSet<String>,
     /// Relationships read so far, by their source part's key.
     rels: BTreeMap<String, Rels>,
+}
+
+impl Parts for Editor<'_> {
+    fn has_part(&self, part: &str) -> bool {
+        Editor::has_part(self, part)
+    }
+
+    fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, OpcError> {
+        Editor::read(self, part)
+    }
+
+    fn relationships(&mut self, part: &str) -> Result<Relationships, OpcError> {
+        Ok(Relationships {
+            list: Editor::relationships(self, part)?,
+        })
+    }
+
+    fn content_type_of(&mut self, part: &str) -> Result<Option<String>, OpcError> {
+        Ok(Editor::content_type(self, part).map(str::to_owned))
+    }
 }
 
 impl<'a> Editor<'a> {
@@ -485,8 +506,8 @@ impl<'a> Editor<'a> {
 
     /// Copies a part of another package into this one, with everything it
     /// is related to, and returns its new name. Parts named in `shared`
-    /// (from there, to here) are not copied: the relationship goes to the
-    /// one given.
+    /// (from there, by [`key`], to here) are not copied: the relationship
+    /// goes to the one given, or is left out where that is empty.
     pub fn transplant(
         &mut self,
         from: &mut Editor<'_>,
@@ -494,7 +515,7 @@ impl<'a> Editor<'a> {
         shared: &mut BTreeMap<String, String>,
     ) -> Result<Option<String>, OpcError> {
         if let Some(here) = shared.get(&key(part)) {
-            return Ok(Some(here.clone()));
+            return Ok(Some(here.clone()).filter(|here| !here.is_empty()));
         }
         let Some(bytes) = from.read(part)? else {
             return Ok(None);
@@ -546,6 +567,56 @@ impl<'a> Editor<'a> {
         Ok(())
     }
 
+    /// Changes what the file's properties say, such as `dc:title`; `None`
+    /// takes one out. A file without any gets them.
+    pub fn set_core_properties(
+        &mut self,
+        changes: &[(&str, Option<&str>)],
+    ) -> Result<(), OpcError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        const CORE: &str =
+            "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+        let known = self
+            .related("", "/metadata/core-properties")?
+            .filter(|part| self.has_part(part));
+        let (part, tree) = match known {
+            Some(part) => {
+                let tree = self.tree(&part, &[])?;
+                (part, tree)
+            }
+            None => {
+                let part = self.add(
+                    "docProps/core.xml",
+                    "application/vnd.openxmlformats-package.core-properties+xml",
+                    Vec::new(),
+                )?;
+                self.relate("", CORE, &part, false)?;
+                (part, None)
+            }
+        };
+        let mut tree = tree.unwrap_or_else(|| {
+            let scope = Scope::of(&["cp", "dc", "dcterms"]);
+            Tree::new(Elem::new(&scope, "cp:coreProperties"))
+        });
+        let root = &mut tree.root;
+        for (name, value) in changes {
+            match value {
+                Some(text) => {
+                    if root.child(name).is_none() {
+                        root.push(Elem::new(&root.scope().clone(), name));
+                    }
+                    if let Some(elem) = root.child_mut(name) {
+                        elem.set_text(text);
+                    }
+                }
+                None => root.remove(name),
+            }
+        }
+        self.put_tree(&part, &tree)
+    }
+
     /// The file. One in which nothing was changed is the source itself.
     pub fn finish(mut self) -> Result<Edited, OpcError> {
         if !self.is_changed() {
@@ -576,7 +647,12 @@ impl<'a> Editor<'a> {
             if !rels.changed {
                 continue;
             }
-            let part = rels_part(&source);
+            // Beside its part, and spelled like it.
+            let name = match self.written.get(&source) {
+                Some(content) => Some(content.name.clone()),
+                None => self.package.entry_name(&source),
+            };
+            let part = rels_part(name.as_deref().unwrap_or(&source));
             if rels.tree.root.elements().next().is_none() && !source.is_empty() {
                 let id = key(&part);
                 self.written.remove(&id);
@@ -584,6 +660,7 @@ impl<'a> Editor<'a> {
                     self.removed.insert(id);
                 }
             } else {
+                self.set_content_type(&part, RELATIONSHIPS);
                 self.put(&part, rels.tree.write().into_bytes())?;
             }
         }

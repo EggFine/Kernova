@@ -23,6 +23,26 @@ pub fn package_with(parts: &[(&str, &str)], method: zip::CompressionMethod) -> V
     zip.finish().unwrap().into_inner()
 }
 
+/// `docx` with more parts added.
+pub fn with_parts(docx: &[u8], parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        zip.start_file(file.name().unwrap().into_owned(), options)
+            .unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    for (name, bytes) in parts {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 /// The parts of a package, by name, pictures as the text they are not.
 pub fn unzip(bytes: &[u8]) -> Vec<(String, String)> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();

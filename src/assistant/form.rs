@@ -81,11 +81,12 @@ struct Asked {
 
 pub(crate) struct ServiceForm {
     key: Entity<InputState>,
+    /// The service the key field is for: another may be chosen in another
+    /// window while a key is typed here.
+    key_for: Service,
     address: Entity<InputState>,
     /// Another key is being typed in, over the one kept.
     replacing: bool,
-    /// The key being typed is shown.
-    shown: bool,
     checking: bool,
     /// Counts the checks, to tell an answer to one given up.
     checks: usize,
@@ -113,9 +114,9 @@ impl ServiceForm {
         let on_address = cx.subscribe_in(&address, window, Self::typed);
         let mut form = ServiceForm {
             key: cx.new(|cx| InputState::new(window, cx)),
+            key_for: prefs::current(cx).service(),
             address,
             replacing: false,
-            shown: false,
             checking: false,
             checks: 0,
             said: None,
@@ -141,7 +142,7 @@ impl ServiceForm {
                 .masked(true)
                 .placeholder("粘贴密钥")
         });
-        self.shown = false;
+        self.key_for = prefs::current(cx).service();
         self.replacing = false;
         let on_key = cx.subscribe_in(&self.key, window, Self::typed);
         self._subscriptions.truncate(1);
@@ -177,9 +178,16 @@ impl ServiceForm {
         if prefs::current(cx).service() == service {
             return;
         }
-        self.give_up();
-        self.clear_key(window, cx);
         prefs::update(cx, |prefs| prefs.choose_service(service));
+        self.follow_service(window, cx);
+    }
+
+    /// Lets go of a key typed for another service than the one chosen now.
+    fn follow_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.key_for != prefs::current(cx).service() {
+            self.give_up();
+            self.clear_key(window, cx);
+        }
     }
 
     /// Whether the key field is there, and not the line on the key kept.
@@ -233,6 +241,7 @@ impl ServiceForm {
         if self.checking {
             return;
         }
+        self.follow_service(window, cx);
         self.give_up();
         cx.notify();
         let asked = match self.asked(cx) {
@@ -520,27 +529,6 @@ impl ServiceForm {
 
     /// The field a key is pasted into, and what to do with it.
     fn key_field(&self, service: Service, cx: &mut Context<Self>) -> Div {
-        let shown = self.shown;
-        let reveal = Button::new("ai-key-reveal")
-            .ghost()
-            .xsmall()
-            .icon(if shown {
-                IconName::EyeOff
-            } else {
-                IconName::Eye
-            })
-            .tooltip(if shown {
-                "隐藏密钥"
-            } else {
-                "显示密钥"
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.shown = !this.shown;
-                let masked = !this.shown;
-                this.key
-                    .update(cx, |input, cx| input.set_masked(masked, window, cx));
-                cx.notify();
-            }));
         let replacing = self.replacing;
         v_flex()
             .w_full()
@@ -548,7 +536,7 @@ impl ServiceForm {
             .child(
                 Input::new(&self.key)
                     .accessibility_label(format!("{} 的密钥", service.label()))
-                    .suffix(reveal),
+                    .mask_toggle(true),
             )
             .children(self.said_under(Field::Key, cx))
             .child(
@@ -785,12 +773,12 @@ impl ServiceForm {
     }
 
     fn edits_row(&self, prefs: &prefs::AiPrefs, wide: bool) -> SettingRow {
-        SettingRow::new("让它改文档")
+        SettingRow::new("让它改打开的文件")
             .note("要模型支持工具调用。回答总是出错的话，关掉试试，关掉以后它只回答问题。")
             .control(
                 Switch::new("ai-custom-edits")
                     .checked(prefs.custom_edits())
-                    .accessibility_label("让它改文档")
+                    .accessibility_label("让它改打开的文件")
                     .on_click(|on: &bool, _, cx| {
                         let on = *on;
                         prefs::update(cx, |prefs| prefs.set_custom_edits(on));
@@ -802,6 +790,7 @@ impl ServiceForm {
 
 impl Render for ServiceForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_service(window, cx);
         let prefs = prefs::current(cx);
         let service = prefs.service();
         // As the settings' own pages do, a name and its control share a line

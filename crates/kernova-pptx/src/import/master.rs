@@ -3,12 +3,12 @@
 
 use super::shapes::xfrm_frame;
 use super::styles::{Levels, MasterStyles, StyleLevel, levels, stack};
-use super::theme::{ColorContext, ColorMap, Theme};
-use super::{Budget, Warning, Warnings, read_xml, relationships};
-use crate::package::{Package, rel_type};
+use super::theme::{ColorContext, ColorMap, Deck, Theme};
+use super::{Kept, Tools, backgrounds, read_xml, relationships};
+use crate::package::{Relationships, rel_type};
 use crate::vocab::placeholder_kind;
 use crate::xml::Element;
-use kernova_slides::{Color, Frame, Layout, PlaceholderKind, SlideSize};
+use kernova_slides::{Fill, Frame, Layout, PlaceholderKind, SlideSize};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -28,8 +28,13 @@ pub(crate) struct Master {
     pub theme: Theme,
     pub color_map: ColorMap,
     pub placeholders: Vec<PlaceholderInfo>,
-    pub background: Option<Color>,
+    pub background: Option<Fill>,
     pub styles: MasterStyles,
+    /// The style of text outside placeholders, where the presentation sets
+    /// one.
+    pub default_text: Option<Box<Levels>>,
+    /// The presentation's theme: that of the first master.
+    pub deck: Option<Rc<Deck>>,
 }
 
 /// A slide layout, with the master it belongs to.
@@ -38,7 +43,7 @@ pub(crate) struct LayoutInfo {
     pub master: Rc<Master>,
     pub layout: Layout,
     pub placeholders: Vec<PlaceholderInfo>,
-    pub background: Option<Color>,
+    pub background: Option<Fill>,
 }
 
 impl LayoutInfo {
@@ -47,13 +52,22 @@ impl LayoutInfo {
             theme: &self.master.theme,
             map: &self.master.color_map,
             placeholder: None,
+            deck: self.master.deck.as_deref(),
         }
     }
 
     /// The background a slide without its own shows: the layout's, or the
-    /// master's, when it is a solid fill.
-    pub fn background(&self) -> Option<Color> {
-        self.background.or(self.master.background)
+    /// master's, or else the plain one.
+    pub fn background(&self) -> Fill {
+        let own = self.background.as_ref().or(self.master.background.as_ref());
+        own.cloned()
+            .unwrap_or(Fill::Solid(self.colors().background()))
+    }
+
+    /// The style text outside placeholders has at a level.
+    pub fn default_text(&self, level: usize) -> Option<&StyleLevel> {
+        let levels = self.master.default_text.as_deref()?;
+        levels.get(level)
     }
 
     /// The layout's placeholder a slide's placeholder takes after: the one
@@ -126,50 +140,82 @@ pub(crate) struct Masters {
     layouts: HashMap<String, Rc<LayoutInfo>>,
     masters: HashMap<String, Rc<Master>>,
     fallback: Rc<LayoutInfo>,
-    /// Kernova's own layouts, as export writes them for this slide size.
+    /// Kernova's own layouts, as export writes them for this slide size
+    /// and the presentation's theme.
     ours: HashMap<Layout, Rc<LayoutInfo>>,
     size: SlideSize,
+    /// The first master, whose theme is the presentation's.
+    first: Rc<Master>,
+    /// The presentation's theme, once it is known.
+    deck: Option<Rc<Deck>>,
+    /// The presentation's `p:defaultTextStyle`.
+    default_text: Option<Element>,
 }
 
 impl Masters {
-    pub fn new(size: SlideSize) -> Self {
-        Masters {
+    /// For a presentation with this first master and default text style.
+    pub fn new(
+        size: SlideSize,
+        first: Option<&str>,
+        default_text: Option<Element>,
+        tools: &mut Tools<'_>,
+    ) -> Self {
+        let mut masters = Masters {
             layouts: HashMap::new(),
             masters: HashMap::new(),
             fallback: Rc::new(LayoutInfo::default()),
             ours: HashMap::new(),
             size,
+            first: Rc::new(Master::default()),
+            deck: None,
+            default_text,
+        };
+        if let Some(first) = first {
+            masters.first = masters.master(first, None, tools);
         }
+        masters.deck = Some(Rc::new(Deck::from(&masters.theme())));
+        masters
+    }
+
+    /// The presentation's theme: that of its first master.
+    pub fn theme(&self) -> kernova_slides::Theme {
+        let master = &self.first;
+        master
+            .theme
+            .for_deck(&master.color_map, master.background.clone())
     }
 
     /// The layout part, read if it was not yet; a default for a slide
     /// without a layout or with one that cannot be read.
+    ///
+    /// `colors` is the colour map of a slide with one of its own.
     pub fn layout(
         &mut self,
-        package: &mut Package<'_>,
         part: Option<&str>,
-        budget: &mut Budget,
-        warnings: &mut Warnings,
+        colors: Option<&Element>,
+        tools: &mut Tools<'_>,
     ) -> Rc<LayoutInfo> {
         let Some(part) = part else {
             return self.fallback.clone();
         };
-        if let Some(layout) = self.layouts.get(part) {
+        let key = map_key(part, colors);
+        if let Some(layout) = self.layouts.get(&key) {
             return layout.clone();
         }
-        let layout = match read_xml(package, part, budget) {
+        let layout = match read_xml(tools.parts, part, tools.budget) {
             Ok(Some(root)) if root.is("p:sldLayout") => {
-                let rels = relationships(package, part, budget);
+                let rels = relationships(tools.parts, part, tools.budget);
+                let colors = colors.or_else(|| color_override(&root));
                 let master = rels
                     .part_of_type(rel_type::SLIDE_MASTER)
                     .map(str::to_owned)
-                    .map(|master| self.master(package, &master, budget, warnings))
+                    .map(|master| self.master(&master, colors, tools))
                     .unwrap_or_default();
-                Rc::new(layout_from(&root, master, warnings))
+                Rc::new(layout_from(&root, master, &rels, tools))
             }
             _ => self.fallback.clone(),
         };
-        self.layouts.insert(part.to_owned(), layout.clone());
+        self.layouts.insert(key, layout.clone());
         layout
     }
 
@@ -179,89 +225,149 @@ impl Masters {
             return ours.clone();
         }
         let parse = |xml: String| crate::xml::parse(xml.as_bytes()).ok();
-        use crate::export::template::{slide_layout, slide_master, theme};
-        let mut warnings = Warnings::default();
-        let theme = parse(theme("Kernova"))
-            .map(|root| Theme::parse(&root))
+        use crate::export::template::{default_text_part, slide_layout, slide_master};
+        let color_map = ColorMap::plain(self.first.color_map.is_dark());
+        let colors = ColorContext {
+            theme: &self.first.theme,
+            map: &color_map,
+            placeholder: None,
+            deck: self.deck.as_deref(),
+        };
+        let master = parse(slide_master(
+            self.size,
+            &kernova_slides::Theme::default(),
+            None,
+        ));
+        let master = master.map_or_else(Master::default, |root| Master {
+            placeholders: placeholders(&root, colors).0,
+            styles: MasterStyles::parse(&root, colors),
+            default_text: parse(default_text_part()).map(|list| Box::new(levels(&list, colors))),
+            background: None,
+            theme: colors.theme.clone(),
+            color_map: color_map.clone(),
+            deck: self.deck.clone(),
+        });
+        let placeholders = parse(slide_layout(layout, self.size))
+            .map(|root| placeholders(&root, colors).0)
             .unwrap_or_default();
-        let master = parse(slide_master(self.size))
-            .map(|root| master_from(&root, theme, &mut warnings))
-            .unwrap_or_default();
-        let ours = parse(slide_layout(layout, self.size))
-            .map(|root| layout_from(&root, Rc::new(master), &mut warnings))
-            .unwrap_or_default();
-        let ours = Rc::new(ours);
+        let ours = Rc::new(LayoutInfo {
+            master: Rc::new(master),
+            layout,
+            placeholders,
+            background: None,
+        });
         self.ours.insert(layout, ours.clone());
         ours
     }
 
     fn master(
         &mut self,
-        package: &mut Package<'_>,
         part: &str,
-        budget: &mut Budget,
-        warnings: &mut Warnings,
+        colors: Option<&Element>,
+        tools: &mut Tools<'_>,
     ) -> Rc<Master> {
-        if let Some(master) = self.masters.get(part) {
+        let key = map_key(part, colors);
+        if let Some(master) = self.masters.get(&key) {
             return master.clone();
         }
-        let master = match read_xml(package, part, budget) {
+        let master = match read_xml(tools.parts, part, tools.budget) {
             Ok(Some(root)) if root.is("p:sldMaster") => {
-                let rels = relationships(package, part, budget);
+                let rels = relationships(tools.parts, part, tools.budget);
                 let theme = rels
                     .part_of_type(rel_type::THEME)
                     .map(str::to_owned)
-                    .and_then(|theme| read_xml(package, &theme, budget).ok().flatten())
-                    .map(|root| Theme::parse(&root))
+                    .and_then(|part| {
+                        let root = read_xml(tools.parts, &part, tools.budget).ok().flatten()?;
+                        let mut theme = Theme::parse(&root);
+                        theme.rels = relationships(tools.parts, &part, tools.budget);
+                        Some(theme)
+                    })
                     .unwrap_or_default();
-                master_from(&root, theme, warnings)
+                let map = colors.or_else(|| root.child("p:clrMap"));
+                let map = map.map(ColorMap::parse).unwrap_or_default();
+                self.master_from(&root, theme, map, &rels, tools)
             }
             _ => Master::default(),
         };
         let master = Rc::new(master);
-        self.masters.insert(part.to_owned(), master.clone());
+        self.masters.insert(key, master.clone());
         master
+    }
+
+    /// A master from its `p:sldMaster` and its theme.
+    fn master_from(
+        &self,
+        root: &Element,
+        theme: Theme,
+        color_map: ColorMap,
+        rels: &Relationships,
+        tools: &mut Tools<'_>,
+    ) -> Master {
+        // The first one read is the first one there is.
+        let deck = self
+            .deck
+            .clone()
+            .unwrap_or_else(|| Rc::new(Deck::from(&theme.for_deck(&color_map, None))));
+        let colors = ColorContext {
+            theme: &theme,
+            map: &color_map,
+            placeholder: None,
+            deck: Some(&deck),
+        };
+        let (placeholders, art) = placeholders(root, colors);
+        if art {
+            tools.warnings.keep(Kept::MasterArt, 1);
+        }
+        let background = backgrounds::own(root, &colors, rels, tools);
+        let styles = MasterStyles::parse(root, colors);
+        let default_text = self
+            .default_text
+            .as_ref()
+            .map(|list| Box::new(levels(list, colors)));
+        Master {
+            placeholders,
+            background,
+            styles,
+            default_text,
+            theme,
+            color_map,
+            deck: Some(deck),
+        }
     }
 }
 
-/// A master from its `p:sldMaster` and its theme.
-fn master_from(root: &Element, theme: Theme, warnings: &mut Warnings) -> Master {
-    let color_map = root
-        .child("p:clrMap")
-        .map(ColorMap::parse)
-        .unwrap_or_default();
-    let colors = ColorContext {
-        theme: &theme,
-        map: &color_map,
-        placeholder: None,
-    };
-    let (placeholders, art) = placeholders(root, colors);
-    if art {
-        warnings.add(Warning::MasterArt);
+/// What a part read with a colour map of a slide's own is remembered by.
+fn map_key(part: &str, colors: Option<&Element>) -> String {
+    let mut key = part.to_ascii_lowercase();
+    for (name, value) in colors.into_iter().flat_map(|colors| &colors.attrs) {
+        key.push_str(&format!("|{name}={value}"));
     }
-    let background = background(root, &colors, warnings);
-    let styles = MasterStyles::parse(root, colors);
-    Master {
-        theme,
-        color_map,
-        placeholders,
-        background,
-        styles,
-    }
+    key
+}
+
+/// The colour map a slide or layout has in place of its master's.
+pub(crate) fn color_override(root: &Element) -> Option<&Element> {
+    root.child("p:clrMapOvr")?.child("a:overrideClrMapping")
 }
 
 /// A layout from its `p:sldLayout` and its master.
-fn layout_from(root: &Element, master: Rc<Master>, warnings: &mut Warnings) -> LayoutInfo {
+fn layout_from(
+    root: &Element,
+    master: Rc<Master>,
+    rels: &Relationships,
+    tools: &mut Tools<'_>,
+) -> LayoutInfo {
     let colors = ColorContext {
         theme: &master.theme,
         map: &master.color_map,
         placeholder: None,
+        deck: master.deck.as_deref(),
     };
     let (placeholders, art) = placeholders(root, colors);
     if art {
-        warnings.add(Warning::MasterArt);
+        tools.warnings.keep(Kept::MasterArt, 1);
     }
-    let background = background(root, &colors, warnings);
+    let background = backgrounds::own(root, &colors, rels, tools);
     let layout = layout_kind(root.attr("type"), &placeholders);
     LayoutInfo {
         master,
@@ -319,31 +425,16 @@ fn placeholders(root: &Element, colors: ColorContext<'_>) -> (Vec<PlaceholderInf
     (list, art)
 }
 
-/// A solid background (`p:bg/p:bgPr/a:solidFill`); a reference to the
-/// theme's background styles counts as none. Gradients give their first
-/// colour; pictures and patterns are dropped with a warning.
-pub(crate) fn background(
-    root: &Element,
-    colors: &ColorContext<'_>,
-    warnings: &mut Warnings,
-) -> Option<Color> {
-    let bg = root.child("p:cSld")?.child("p:bg")?;
-    let props = bg.child("p:bgPr")?;
-    for fill in props.elements() {
-        match fill.name.as_str() {
-            "a:solidFill" => return colors.resolve_in(fill),
-            "a:gradFill" => {
-                warnings.add(Warning::Backgrounds);
-                return super::text::first_gradient_color(colors, fill);
-            }
-            "a:blipFill" | "a:pattFill" => {
-                warnings.add(Warning::Backgrounds);
-                return None;
-            }
-            _ => {}
-        }
-    }
-    None
+/// The kind of a slide layout.
+pub(crate) fn kind_of(root: &Element) -> Layout {
+    let map = ColorMap::default();
+    let colors = ColorContext {
+        theme: &Theme::default(),
+        map: &map,
+        placeholder: None,
+        deck: None,
+    };
+    layout_kind(root.attr("type"), &placeholders(root, colors).0)
 }
 
 /// The layout a `p:sldLayout`'s `type` names, or one guessed from its

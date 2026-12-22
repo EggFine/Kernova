@@ -4,12 +4,12 @@
 //! document window has no sidebar or history, and its look follows the
 //! system, so those controls are left out.
 
-use super::{Find, SaveDocument, ToggleAssistant, Workspace};
+use super::{Find, SaveDocument, Workspace};
+use crate::file_window::undo_tooltip;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kernova_document::Origin;
 use neo_ui::Button;
 use neo_ui::chrome::Titlebar;
 
@@ -51,11 +51,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.find(&Find, window, cx)));
         let editor = self.editor.read(cx);
         let (can_undo, can_redo) = (editor.can_undo(), editor.can_redo());
-        let undo_tooltip = match editor.undo_origin() {
-            Some(Origin::Mcp) => "撤销 MCP 所做的修改 (Ctrl+Z)",
-            Some(Origin::Ai) => "撤销 AI 助手所做的修改 (Ctrl+Z)",
-            _ => "撤销 (Ctrl+Z)",
-        };
+        let undo_tooltip = undo_tooltip(editor.undo_origin());
         let save = Button::new("quick-save")
             .ghost()
             .icon(IconName::Save)
@@ -87,16 +83,7 @@ impl Workspace {
                     .update(cx, |editor, cx| editor.redo_action(window, cx));
                 this.focus_editor(window, cx);
             }));
-        let open = self.sidebar.is_open();
-        let assistant = Button::new("assistant-toggle")
-            .ghost()
-            .icon(IconName::Sparkles)
-            .accessibility_label("AI 助手")
-            .tooltip("AI 助手 (Alt+I)")
-            .selected(open)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.toggle_assistant(&ToggleAssistant, window, cx);
-            }));
+        let assistant = self.sidebar.button(cx);
         let titlebar = Titlebar::new("Kernova", mark)
             .navigation(false)
             .mode_toggle(false)

@@ -1,12 +1,13 @@
 //! Writing a presentation as a PPTX package.
 
-mod slide;
+pub(crate) mod slide;
 pub(crate) mod template;
 
-use crate::PptxError;
 use crate::package::PackageWriter;
 use crate::vocab::*;
 use crate::xml::Writer;
+use crate::{FileKind, PptxError};
+use kernova_ooxml::shapes::Spelled;
 use kernova_slides::{ImageId, Layout, Presentation};
 use slide::SlideRels;
 use std::collections::BTreeMap;
@@ -15,7 +16,7 @@ use template::MASTER_ID;
 /// The first id of `p:sldIdLst`; PowerPoint wants at least 256.
 const FIRST_SLIDE_ID: usize = 256;
 
-pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
+pub(crate) fn export(pres: &Presentation, kind: FileKind) -> Result<Vec<u8>, PptxError> {
     let pres = pres.without_unused();
     let size = pres.slide_size();
     // Each picture is one part, however many slides show it.
@@ -28,7 +29,10 @@ pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
     let has_notes = pres.slides().iter().any(|slide| !slide.notes.is_empty());
 
     let mut package = PackageWriter::new();
-    package.add("[Content_Types].xml", &content_types(&pres, has_notes))?;
+    package.add(
+        "[Content_Types].xml",
+        &content_types(&pres, kind, has_notes),
+    )?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(&pres))?;
     package.add("docProps/app.xml", &app_properties(&pres))?;
@@ -40,11 +44,23 @@ pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
     package.add("ppt/presProps.xml", &template::presentation_props())?;
     package.add("ppt/viewProps.xml", &template::view_props())?;
     package.add("ppt/tableStyles.xml", &template::table_styles())?;
-    package.add("ppt/theme/theme1.xml", &template::theme("Kernova"))?;
+    let theme = pres.theme();
+    package.add("ppt/theme/theme1.xml", &template::theme(theme, &theme.name))?;
+    // The master has the theme's background.
+    let mut master_rels = SlideRels::from(Layout::ALL.len() + 2);
+    let background = theme.background.as_ref().map(|background| {
+        let mut w = Writer::fragment();
+        slide::background_fill(&mut w, &pres, background, &mut master_rels, &Spelled::of);
+        w
+    });
     package.add(
         "ppt/slideMasters/slideMaster1.xml",
-        &template::slide_master(size),
+        &template::slide_master(size, theme, background),
     )?;
+    let master_images = master_rels.images.iter().filter_map(|(image, id)| {
+        let part = media.get(image)?;
+        Some((id.clone(), REL_IMAGE, format!("../{part}"), false))
+    });
     let layout_rels: Vec<(String, &str, String, bool)> = Layout::ALL
         .iter()
         .enumerate()
@@ -62,6 +78,7 @@ pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
             "../theme/theme1.xml".to_owned(),
             false,
         )])
+        .chain(master_images)
         .collect();
     package.add(
         "ppt/slideMasters/_rels/slideMaster1.xml.rels",
@@ -98,12 +115,16 @@ pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
                 false,
             )]),
         )?;
-        package.add("ppt/theme/theme2.xml", &template::theme("Kernova Notes"))?;
+        package.add(
+            "ppt/theme/theme2.xml",
+            &template::theme(&kernova_slides::Theme::default(), "Kernova Notes"),
+        )?;
     }
 
     for (index, slide) in pres.slides().iter().enumerate() {
         let n = index + 1;
-        let mut rels = SlideRels::new();
+        // `rId1` is the layout and `rId2` the notes slide.
+        let mut rels = SlideRels::from(3);
         let xml = slide::slide_part(&pres, slide, &mut rels);
         package.add(&format!("ppt/slides/slide{n}.xml"), &xml)?;
         let mut list = vec![(
@@ -185,7 +206,7 @@ fn relationships(rels: &[(String, &str, String, bool)]) -> String {
     w.finish()
 }
 
-fn content_types(pres: &Presentation, has_notes: bool) -> String {
+fn content_types(pres: &Presentation, kind: FileKind, has_notes: bool) -> String {
     let mut w = Writer::new();
     w.open("Types", &[("xmlns", NS_CONTENT_TYPES)]);
     let formats: BTreeMap<&str, &str> = pres
@@ -208,7 +229,7 @@ fn content_types(pres: &Presentation, has_notes: bool) -> String {
         &[("Extension", "xml"), ("ContentType", "application/xml")],
     );
     let mut parts: Vec<(String, &str)> = vec![
-        ("/ppt/presentation.xml".into(), CT_PRESENTATION),
+        ("/ppt/presentation.xml".into(), kind.content_type()),
         ("/ppt/slideMasters/slideMaster1.xml".into(), CT_SLIDE_MASTER),
         ("/ppt/presProps.xml".into(), CT_PRES_PROPS),
         ("/ppt/viewProps.xml".into(), CT_VIEW_PROPS),

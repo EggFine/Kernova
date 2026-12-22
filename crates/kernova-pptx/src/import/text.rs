@@ -1,7 +1,7 @@
 //! Reading DrawingML text (`p:txBody`, `a:txBody`) into a [`TextBody`].
 
 use super::theme::{ColorContext, Theme};
-use super::{Warning, Warnings};
+use super::{Kept, Warning, Warnings};
 use crate::package::Relationships;
 use crate::units::{is_true, parse_number, percentage};
 use crate::vocab::REL_SUFFIX_HYPERLINK;
@@ -71,7 +71,7 @@ impl TextContext<'_> {
         self.body(element, None, &mut warnings).plain_text()
     }
 
-    fn paragraph(
+    pub fn paragraph(
         &self,
         element: &Element,
         font_color: Option<Color>,
@@ -95,7 +95,22 @@ impl TextContext<'_> {
             paragraph.space_after = props.child("a:spcAft").and_then(spacing);
             paragraph.bullet = self.bullet(props);
         }
-        for child in element.elements() {
+        let pieces = self.pieces(element, font_color, warnings);
+        paragraph.runs = pieces.into_iter().map(|(_, run)| run).collect();
+        paragraph.normalize();
+        paragraph
+    }
+
+    /// The runs, fields and line breaks of a paragraph as they are, each
+    /// with its place among the paragraph's elements.
+    pub fn pieces(
+        &self,
+        element: &Element,
+        font_color: Option<Color>,
+        warnings: &mut Warnings,
+    ) -> Vec<(usize, TextRun)> {
+        let mut pieces = Vec::new();
+        for (index, child) in element.elements().enumerate() {
             let (text, field) = match child.name.as_str() {
                 "a:r" => (
                     child.child("a:t").map(Element::text).unwrap_or_default(),
@@ -123,14 +138,16 @@ impl TextContext<'_> {
             if format.color.is_none() {
                 format.color = font_color;
             }
-            paragraph.runs.push(TextRun {
-                text,
-                format,
-                field,
-            });
+            pieces.push((
+                index,
+                TextRun {
+                    text,
+                    format,
+                    field,
+                },
+            ));
         }
-        paragraph.normalize();
-        paragraph
+        pieces
     }
 
     pub fn bullet(&self, props: &Element) -> Option<Bullet> {
@@ -173,7 +190,7 @@ impl TextContext<'_> {
         None
     }
 
-    fn run_format(&self, props: &Element, warnings: &mut Warnings) -> RunFormat {
+    pub fn run_format(&self, props: &Element, warnings: &mut Warnings) -> RunFormat {
         let flag = |name: &str| props.attr(name).map(is_true);
         let mut format = RunFormat {
             bold: flag("b"),
@@ -200,10 +217,10 @@ impl TextContext<'_> {
                     format.color = first_gradient_color(&self.colors, child);
                     warnings.add(Warning::Fills);
                 }
-                "a:latin" => format.font = child.attr("typeface").and_then(|f| self.theme.font(f)),
+                "a:latin" => format.font = child.attr("typeface").and_then(|f| self.colors.font(f)),
                 "a:ea" => {
                     format.font_east_asian =
-                        child.attr("typeface").and_then(|f| self.theme.font(f));
+                        child.attr("typeface").and_then(|f| self.colors.font(f));
                 }
                 "a:hlinkClick" => format.link = self.link(child, warnings),
                 "a:highlight" => warnings.add(Warning::Highlight),
@@ -222,7 +239,7 @@ impl TextContext<'_> {
         {
             Some(crate::units::encode_uri(&rel.target))
         } else {
-            warnings.add(Warning::InternalLinks);
+            warnings.keep(Kept::Links, 1);
             None
         }
     }

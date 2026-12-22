@@ -128,6 +128,7 @@ fn full_document() -> Document {
                     link: None,
                     image: None,
                     field: None,
+                    ..RunProps::default()
                 },
             ))
             .with_run(Run::styled(

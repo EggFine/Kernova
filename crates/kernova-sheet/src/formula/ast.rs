@@ -293,6 +293,13 @@ impl Expr {
         }
     }
 
+    /// Whether it takes in cells that none of its references names, as
+    /// `A1:INDEX(B:B,5)` and `A1#` do.
+    pub fn finds_cells(&self) -> bool {
+        matches!(self, Expr::Spilled(_) | Expr::Binary(BinaryOp::Range, _, _))
+            || self.parts().into_iter().any(Expr::finds_cells)
+    }
+
     /// Whether Kernova can evaluate the formula: every function is one it
     /// knows.
     pub fn is_supported(&self) -> bool {

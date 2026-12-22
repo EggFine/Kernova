@@ -2,8 +2,8 @@
 //! position, and the frame the element paints.
 
 use super::{
-    EdgeMark, Editor, EditorEvent, MAX_ZOOM, MIN_ZOOM, PAGE_GAP, SCROLLBAR_WIDTH, Selection,
-    TextView, mouse::Drag,
+    CommentTint, EdgeMark, Editor, EditorEvent, MAX_ZOOM, MIN_ZOOM, PAGE_GAP, SCROLLBAR_WIDTH,
+    Selection, TextView, mouse::Drag,
 };
 use crate::actions::*;
 use crate::element;
@@ -33,6 +33,8 @@ pub(crate) struct Frame {
     pub content_size: gpui_kit::Size<Pixels>,
     /// The search matches in view to highlight, without the selected one.
     pub matches: Vec<Range>,
+    /// The text in view that has comments, but for that of resolved ones.
+    pub comments: Vec<CommentTint>,
     /// The ascent and descent of the text typed next, when the person chose
     /// its formatting before typing; the caret takes its height.
     pub caret_metrics: Option<(Pixels, Pixels)>,
@@ -120,13 +122,14 @@ impl Editor {
             .size
             .width
             .max(self.content_size(layout).width);
+        let room = room - self.comment_room(layout);
         (room - layout.pages[page].geometry.width * self.zoom) / 2.
     }
 
     pub(super) fn content_size(&self, layout: &DocumentLayout) -> gpui_kit::Size<Pixels> {
         let gaps = PAGE_GAP * (layout.page_count() + 1) as f32;
         gpui_kit::size(
-            layout.width() * self.zoom + PAGE_GAP * 2.,
+            layout.width() * self.zoom + PAGE_GAP * 2. + self.comment_room(layout),
             layout.height() * self.zoom + gaps,
         )
     }
@@ -147,7 +150,7 @@ impl Editor {
     }
 
     /// The pages in view.
-    fn visible_pages(&self, layout: &DocumentLayout) -> std::ops::Range<usize> {
+    pub(super) fn visible_pages(&self, layout: &DocumentLayout) -> std::ops::Range<usize> {
         let bottom = self.scroll.y + self.viewport.size.height;
         self.page_at(layout, self.scroll.y)..self.page_at(layout, bottom) + 1
     }
@@ -360,6 +363,7 @@ impl Editor {
             .map(|page| self.page_corner(&layout, page))
             .collect();
         let matches = self.matches_on(&layout, visible.clone());
+        let comments = self.comment_tints(&layout, &visible);
         Frame {
             zoom: self.zoom,
             content_size: self.content_size(&layout),
@@ -371,6 +375,7 @@ impl Editor {
             selection: self.selection,
             composition,
             matches,
+            comments,
             caret_metrics,
             images: self.gpui_images(),
             editing,

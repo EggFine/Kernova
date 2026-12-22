@@ -1,7 +1,7 @@
 //! Reading and writing spreadsheets: Kernova's own `.kns`, Excel's XLSX and
 //! CSV.
 
-use crate::{FormatError, ImportedWorkbook, PackageKind, native, save_with};
+use crate::{FormatError, ImportedWorkbook, PackageKind, Saved, native, save_with};
 use kernova_ooxml::OfficeKind;
 use kernova_sheet::Workbook;
 use kernova_sheet::csv::{export_csv, import_csv};
@@ -201,14 +201,6 @@ pub fn save(
         Ok(file.bytes)
     })?;
     Ok(saved)
-}
-
-/// What there is to tell about a file that was saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Saved {
-    /// The file was digitally signed. The signature was for what it said
-    /// before, so it is not in it any more.
-    pub signature_removed: bool,
 }
 
 /// Whether saving under this name leaves out macros of the Excel file the

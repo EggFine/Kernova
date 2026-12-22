@@ -32,6 +32,8 @@ pub enum EditError {
     UnknownSection(SectionId),
     #[error("a section can only end in the body of the document, outside tables")]
     NoSectionHere,
+    #[error("only the body of the document can be commented on")]
+    NoCommentHere,
     #[error("a table cannot be put inside another table")]
     TableInTable,
     #[error("list level {0} is deeper than the deepest level")]

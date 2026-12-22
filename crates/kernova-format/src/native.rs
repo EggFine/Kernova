@@ -139,6 +139,10 @@ struct Manifest {
 const OFFICE_WORKBOOK: &str = "office/workbook.xlsx";
 const OFFICE_NOTES: &str = "office/workbook.json";
 
+/// The entries with the PowerPoint file of a presentation.
+const OFFICE_DECK: &str = "office/presentation.pptx";
+const OFFICE_DECK_NOTES: &str = "office/presentation.json";
+
 /// How a model and the Office file beside it belong together.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -154,6 +158,23 @@ struct OfficeNotes {
     /// The edits that moved cells since the file was as it is.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     trail: Vec<Change>,
+}
+
+/// Which slides and shapes of the PowerPoint file beside a presentation its
+/// own are.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DeckNotes {
+    slides: Vec<SlideNotes>,
+}
+
+/// A slide's number among those of the file, from 1, and the numbers of its
+/// shapes among all shapes of the file. What is not in the file has none.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SlideNotes {
+    from: Option<u64>,
+    shapes: Vec<Option<u64>>,
 }
 
 fn document_kind() -> PackageKind {
@@ -292,14 +313,91 @@ pub fn import_workbook(bytes: &[u8]) -> Result<Workbook, NativeError> {
 }
 
 /// Writes a presentation as a `.knp` package, with its pictures beside it.
+///
+/// A presentation that came from a PowerPoint file takes that file along
+/// with the edits made since, so that nothing deleted is still in it.
 pub fn export_presentation(presentation: &Presentation) -> Result<Vec<u8>, NativeError> {
     let presentation = presentation.without_unused();
-    write_package(
-        PackageKind::Presentation,
-        presentation.format_version(),
-        &presentation,
-        presentation.images(),
-    )
+    let office = deck_with_edits(&presentation);
+    write_presentation(&presentation, office)
+}
+
+/// Writes a presentation as a `.knp` package for Kernova to read back after
+/// a crash, which is quick: the PowerPoint file it came from goes in as it
+/// was.
+pub fn export_presentation_copy(presentation: &Presentation) -> Result<Vec<u8>, NativeError> {
+    let presentation = presentation.without_unused();
+    let source = presentation.source();
+    let origins = presentation.slides().iter().flat_map(|slide| {
+        let shapes = slide.shapes.iter().map(|shape| &shape.origin);
+        std::iter::once(&slide.origin).chain(shapes)
+    });
+    // What was pasted from another file takes more than the one file.
+    let is_mixed = source.is_some_and(|source| {
+        let mut sources = origins.filter_map(|origin| origin.source());
+        sources.any(|other| !other.is(source))
+    });
+    let office = if is_mixed {
+        deck_with_edits(&presentation)
+    } else {
+        deck_as_it_was(&presentation)
+    };
+    write_presentation(&presentation, office)
+}
+
+fn deck_with_edits(presentation: &Presentation) -> Option<(Vec<u8>, DeckNotes)> {
+    match kernova_pptx::export_source(presentation) {
+        // The file has the same slides and shapes, one for one.
+        Ok(file) => file.map(|file| {
+            let mut shapes = 0;
+            let slides = presentation.slides().iter().zip(1..);
+            let slides = slides.map(|(slide, number)| SlideNotes {
+                from: Some(number),
+                shapes: slide
+                    .shapes
+                    .iter()
+                    .map(|_| {
+                        shapes += 1;
+                        Some(shapes)
+                    })
+                    .collect(),
+            });
+            let slides = slides.collect();
+            (file.bytes, DeckNotes { slides })
+        }),
+        // This file is where the work is safe when the PowerPoint file
+        // cannot be written.
+        Err(_) => deck_as_it_was(presentation),
+    }
+}
+
+fn deck_as_it_was(presentation: &Presentation) -> Option<(Vec<u8>, DeckNotes)> {
+    let source = presentation.source()?;
+    let slides = presentation.slides().iter().map(|slide| SlideNotes {
+        from: slide.origin.within(source),
+        shapes: slide
+            .shapes
+            .iter()
+            .map(|shape| shape.origin.within(source))
+            .collect(),
+    });
+    let slides = slides.collect();
+    Some((source.bytes().to_vec(), DeckNotes { slides }))
+}
+
+fn write_presentation(
+    presentation: &Presentation,
+    office: Option<(Vec<u8>, DeckNotes)>,
+) -> Result<Vec<u8>, NativeError> {
+    let kind = PackageKind::Presentation;
+    let mut extra = Vec::new();
+    if let Some((bytes, notes)) = office {
+        let notes = serde_json::to_vec(&notes).map_err(|error| damaged(kind, error))?;
+        extra.push((OFFICE_DECK_NOTES, notes));
+        extra.push((OFFICE_DECK, bytes));
+    }
+    let version = presentation.format_version();
+    write_package_with(kind, version, presentation, presentation.images(), &extra)
 }
 
 /// Reads a `.knp` package, with notes on pictures whose data is missing.
@@ -312,7 +410,37 @@ pub fn import_presentation(bytes: &[u8]) -> Result<(Presentation, Vec<String>), 
     for (id, bytes) in images.found {
         presentation.set_image_bytes(id, bytes);
     }
+    if let Some(file) = read_entry(kind, &mut archive, OFFICE_DECK)?
+        && office_kind(&file) == Some(OfficeKind::PowerPoint)
+        && let Some(notes) = read_entry(kind, &mut archive, OFFICE_DECK_NOTES)?
+        && let Ok(notes) = serde_json::from_slice::<DeckNotes>(&notes)
+    {
+        restore_deck(&mut presentation, file, &notes);
+    }
     Ok((presentation, missing_pictures(images.missing)))
+}
+
+/// Gives a presentation its PowerPoint file, unless the notes on it are
+/// about another one.
+fn restore_deck(presentation: &mut Presentation, file: Vec<u8>, notes: &DeckNotes) {
+    let slides = presentation.slides();
+    let fits = slides.len() == notes.slides.len()
+        && slides
+            .iter()
+            .zip(&notes.slides)
+            .all(|(slide, notes)| slide.shapes.len() == notes.shapes.len());
+    if !fits {
+        return;
+    }
+    let slides = || slides.iter().zip(&notes.slides);
+    let slide_numbers = slides()
+        .filter_map(|(slide, notes)| Some((slide.id, notes.from?)))
+        .collect();
+    let shape_numbers = slides()
+        .flat_map(|(slide, notes)| slide.shapes.iter().zip(&notes.shapes))
+        .filter_map(|(shape, number)| Some((shape.id, (*number)?)))
+        .collect();
+    presentation.restore_source(SourceFile::new(file), &slide_numbers, &shape_numbers);
 }
 
 /// What a ZIP archive holds, judged by its `mimetype`, if it is a Kernova

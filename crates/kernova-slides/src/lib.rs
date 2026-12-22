@@ -27,6 +27,7 @@ mod excerpt;
 mod history;
 mod id;
 mod meet;
+mod origin;
 mod presentation;
 mod shape;
 mod slide;
@@ -44,6 +45,7 @@ use kernova_shapes::text;
 pub use error::EditError;
 pub use history::History;
 pub use id::{ShapeId, SlideId};
+pub use origin::FileOrigin;
 pub use presentation::{
     EMU_PER_INCH, EMU_PER_PIXEL, EMU_PER_POINT, MAX_SLIDE_SIDE, MIN_SLIDE_SIDE, OutlineEntry,
     Presentation, PresentationBuilder, SlideSize,
@@ -59,7 +61,7 @@ pub use transaction::{Transaction, Tx, ZOrder};
 
 // The types the model shares with Kernova's documents.
 pub use kernova_document::{
-    Alignment, Color, ImageData, ImageFormat, ImageId, Metadata, Origin, VerticalAlign,
+    Alignment, Color, ImageData, ImageFormat, ImageId, Metadata, Origin, SourceFile, VerticalAlign,
 };
 // What the three kinds of file share for how shapes look, for undo, and for
 // themes.
@@ -83,5 +85,6 @@ pub use kernova_theme::{
     DEFAULT_THEME_NAME, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };
 pub use transition::{
-    Advance, Effect, MAX_ADVANCE_SECONDS, MAX_TRANSITION_SECONDS, Side, Transition, Way,
+    Advance, Effect, MAX_ADVANCE_SECONDS, MAX_TRANSITION_SECONDS, OtherEffect, Side, Transition,
+    Way,
 };

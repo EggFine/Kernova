@@ -15,6 +15,7 @@ mod part_tests;
 mod read;
 mod sheets;
 
+use super::Kind;
 use super::args::{Args, ToolError};
 use super::files::Files;
 use super::registry::{self, File, Hints, Open, Reach, Run, Tool};
@@ -27,6 +28,8 @@ use kernova_sheet::{
 use serde_json::{Value, json};
 
 impl File for Workbook {
+    const KIND: Kind = Kind::Workbook;
+
     type Selection = WorkbookSelection;
     type Tx<'a> = Tx<'a>;
     type EditError = EditError;
