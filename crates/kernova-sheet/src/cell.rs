@@ -209,7 +209,7 @@ impl CellRange {
     }
 
     /// Every cell, row by row.
-    pub fn iter(&self) -> impl Iterator<Item = CellRef> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = CellRef> + use<> {
         let (r0, r1, c0, c1) = (self.start.row, self.end.row, self.start.col, self.end.col);
         (r0..=r1).flat_map(move |row| (c0..=c1).map(move |col| CellRef::new(row, col)))
     }

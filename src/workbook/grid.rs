@@ -14,6 +14,7 @@ use neo_ui::grid::{
     CellVAlign, CellView, DataGrid, FormulaReference, GridCell, GridDelegate, GridRange,
     GridSelection, tsv,
 };
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -64,6 +65,9 @@ pub(crate) struct SheetGrid {
     /// The cells that what is being typed is entered into as an array
     /// formula.
     pub(super) entering: Option<CellRange>,
+    /// What was last selected and its [`Summary`], until something changes:
+    /// the status bar asks each time the window is drawn.
+    summed: RefCell<Option<(SheetId, GridSelection, Summary)>>,
 }
 
 impl SheetGrid {
@@ -88,6 +92,7 @@ impl SheetGrid {
             spill: None,
             spill_colour: Hsla::default(),
             entering: None,
+            summed: RefCell::default(),
         };
         grid.rebuild_looks();
         grid.rebuild_completions();
@@ -196,6 +201,7 @@ impl SheetGrid {
     pub(super) fn set_calculation(&mut self, options: Calculation) {
         if options != self.workbook.calculation() {
             self.workbook.set_calculation(options);
+            self.values_changed();
             self.mark_modified();
         }
     }
@@ -214,7 +220,13 @@ impl SheetGrid {
 
     /// After any change: the looks again if the styles changed, and the
     /// sheet shown kept to one the workbook still has.
+    /// To be told of anything that gives formulas other values.
+    pub(super) fn values_changed(&mut self) {
+        *self.summed.get_mut() = None;
+    }
+
     fn after_change(&mut self) {
+        self.values_changed();
         if self.looks.len() != self.workbook.styles().len() {
             self.rebuild_looks();
         }
@@ -328,25 +340,36 @@ impl SheetGrid {
     /// The values of `ranges`' cells, for the status bar: how many hold
     /// something, and the sum and count of the numbers.
     pub(super) fn summary(&self, selection: &GridSelection) -> Summary {
+        let mut summed = self.summed.borrow_mut();
+        if let Some((sheet, of, summary)) = &*summed
+            && (*sheet, of) == (self.sheet, selection)
+        {
+            return *summary;
+        }
         let mut summary = Summary::default();
-        for (at, value) in self.workbook.filled(self.sheet) {
-            if !selection.contains(to_cell(at)) {
-                continue;
-            }
-            match &*value {
-                Value::Empty => {}
-                Value::Number(n) => {
-                    summary.count += 1;
-                    summary.numbers += 1;
-                    summary.sum += n;
+        let ranges = selection.ranges();
+        for (i, range) in ranges.iter().enumerate() {
+            let range = to_cell_range(*range);
+            for (at, value) in self.workbook.filled_in(self.sheet, range) {
+                // A cell selected twice counts once.
+                if ranges[..i].iter().any(|range| range.contains(to_cell(at))) {
+                    continue;
                 }
-                _ => summary.count += 1,
+                match &*value {
+                    Value::Empty => {}
+                    Value::Number(n) => {
+                        summary.count += 1;
+                        summary.numbers += 1;
+                        summary.sum += n;
+                    }
+                    _ => summary.count += 1,
+                }
             }
         }
+        *summed = Some((self.sheet, selection.clone(), summary));
         summary
     }
 
-    /// Keeps `rows` of typed text from `start`, in one edit.
     /// Pastes the clipboard's `text` into `target` as `options` asks. What
     /// was copied here pastes as Excel's paste does, with its styles,
     /// formulas and merges, and what was cut moves; other text is typed

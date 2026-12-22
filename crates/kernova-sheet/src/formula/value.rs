@@ -666,6 +666,11 @@ pub(crate) fn folded(text: &str) -> impl Iterator<Item = char> {
         .map(|c| if c == 'ς' { 'σ' } else { c })
 }
 
+/// What [`compare_text`] compares of a text.
+pub(crate) fn text_places(text: &str) -> Vec<u32> {
+    folded(text).map(place_of).collect()
+}
+
 /// Text as Excel compares it: letters without regard to case, and Chinese
 /// by pinyin.
 pub(crate) fn compare_text(x: &str, y: &str) -> Ordering {

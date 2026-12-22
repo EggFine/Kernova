@@ -2600,3 +2600,135 @@ async fn a_circle_is_said_and_can_be_iterated(cx: &mut TestAppContext) {
     assert_eq!(shown(&book, "C3", cx), "200");
     assert!(modified(&book, cx));
 }
+
+// ----- A big sheet -------------------------------------------------------------
+
+/// How long things take in a sheet of a million cells: run in release with
+/// `cargo test --release --bin kernova a_million -- --ignored --nocapture`.
+#[ignore = "for reading how long it takes"]
+#[gpui_kit::test]
+async fn a_million_cells_in_the_window(cx: &mut TestAppContext) {
+    use std::time::Instant;
+    let (window, book) = open_book(cx).await;
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1000.;
+    let start = Instant::now();
+    act_book(window, &book, cx, |book, _, cx| {
+        book.grid.update(cx, |grid, cx| {
+            let grid = grid.delegate_mut();
+            let sheet = grid.sheet;
+            grid.edit(|tx| {
+                for row in 0..100_000u32 {
+                    let mixed = row.wrapping_mul(2_654_435_761) >> 7;
+                    let words = ["北京", "上海", "广州", "深圳", "成都", "杭州", "武汉"];
+                    let texts = [
+                        row.to_string(),
+                        words[(mixed % 7) as usize].to_owned(),
+                        (mixed % 100_000).to_string(),
+                        format!("{}.{:02}", mixed % 900, mixed % 97),
+                        format!("2026-{:02}-{:02}", mixed % 12 + 1, mixed % 28 + 1),
+                        format!("客户 {}", mixed % 5000),
+                        format!("=C{0}*D{0}", row + 1),
+                        (mixed % 3).to_string(),
+                        "x".to_owned(),
+                        (row % 50).to_string(),
+                    ];
+                    for (col, text) in texts.iter().enumerate() {
+                        tx.set_input(sheet, CellRef::new(row, col as u32), text)?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            cx.notify();
+        })
+    });
+    println!("filled in {:.0} ms", ms(start));
+    let draw = |cx: &mut TestAppContext| {
+        let start = Instant::now();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .expect("window is open");
+        ms(start)
+    };
+    let mut frames = Vec::new();
+    for step in 0..40u32 {
+        cx.update(|cx| {
+            book.read(cx).grid.clone().update(cx, |grid, cx| {
+                grid.scroll_to(GridCell::new(step * 2_477, 0), cx);
+            })
+        });
+        frames.push(draw(cx));
+    }
+    frames.sort_by(f64::total_cmp);
+    println!(
+        "a frame while scrolling: {:.1} ms, the slowest {:.1}",
+        frames[20], frames[39]
+    );
+    select_range(window, &book, "A1:J100000", cx);
+    println!(
+        "a frame with all selected: {:.1} ms",
+        draw(cx).min(draw(cx))
+    );
+    go_to(window, &book, "C5", cx);
+    let timed = |what: &str,
+                 cx: &mut TestAppContext,
+                 f: &dyn Fn(
+        &mut WorkbookWindow,
+        &mut Window,
+        &mut gpui_kit::Context<WorkbookWindow>,
+    )| {
+        let start = Instant::now();
+        cx.update_window(window, |_, window, cx| {
+            book.update(cx, |this, cx| f(this, window, cx))
+        })
+        .expect("window is open");
+        let done = ms(start);
+        cx.run_until_parked();
+        let settled = ms(start);
+        println!(
+            "{what}: {done:.1} ms, with what follows {settled:.1}, then a frame {:.1}",
+            draw(cx)
+        );
+    };
+    let key = |line, descending| kernova_sheet::SortOptions {
+        keys: vec![kernova_sheet::SortKey { line, descending }],
+        ..Default::default()
+    };
+    timed("sorting by numbers", cx, &|book, window, cx| {
+        book.sort_with(range("A1:J100000"), key(2, false), window, cx)
+    });
+    timed("sorting by text", cx, &|book, window, cx| {
+        book.sort_with(range("A1:J100000"), key(5, true), window, cx)
+    });
+    timed("taking it back", cx, &|book, window, cx| {
+        book.undo(&super::UndoEdit, window, cx)
+    });
+    go_to(window, &book, "B5", cx);
+    timed("filtering by a value", cx, &|book, window, cx| {
+        book.filter_by_active_value(window, cx)
+    });
+    timed("the list of a column", cx, &|book, window, cx| {
+        book.ask_column_filter(window, cx)
+    });
+    press(window, "escape", cx);
+    timed("all of it again", cx, &|book, window, cx| {
+        book.toggle_filter(window, cx)
+    });
+    select_lines(window, &book, Some((50, 50)), None, cx);
+    timed("a row in", cx, &|book, window, cx| {
+        book.shift_lines(super::lines::Axis::Rows, true, window, cx)
+    });
+    timed("a row out", cx, &|book, window, cx| {
+        book.shift_lines(super::lines::Axis::Rows, false, window, cx)
+    });
+    select_range(window, &book, "A1:J20000", cx);
+    timed("bold", cx, &|book, window, cx| {
+        book.restyle(window, cx, |style| style.bold = true)
+    });
+    go_to(window, &book, "C5", cx);
+    let start = Instant::now();
+    type_cell(window, "12345", cx);
+    println!("typing a number: {:.1} ms", ms(start));
+}

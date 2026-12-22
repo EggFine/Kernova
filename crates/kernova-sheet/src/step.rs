@@ -615,7 +615,13 @@ impl Sheet {
     }
 
     fn sort(&mut self, step: &Rearrange) -> Result<(), EditError> {
-        let Change::Sort { range, .. } = &step.change else {
+        let Change::Sort {
+            range,
+            rows,
+            places,
+            ..
+        } = &step.change
+        else {
             return Err(EditError::Mismatch);
         };
         let fits = step.reworded.iter().all(|formula| {
@@ -632,12 +638,7 @@ impl Sheet {
                 }
             });
         }
-        let moved = self.cells.take(*range);
-        self.cells
-            .extend(moved.into_iter().filter_map(|(at, cell)| {
-                let (_, at) = step.change.cell(self.id, at)?;
-                Some((at, cell))
-            }));
+        self.cells.reorder(*range, *rows, places);
         Ok(())
     }
 

@@ -281,10 +281,20 @@ impl Workbook {
     /// Everything a sheet shows, row by row: the cells that hold something,
     /// with the values of their formulas, and what formulas have spilled.
     pub fn filled(&self, sheet: SheetId) -> impl Iterator<Item = (CellRef, Cow<'_, Value>)> + '_ {
+        let end = CellRef::new(crate::MAX_ROWS - 1, crate::MAX_COLS - 1);
+        self.filled_in(sheet, CellRange::new(CellRef::new(0, 0), end))
+    }
+
+    /// As [`filled`](Workbook::filled), of a range.
+    pub fn filled_in(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+    ) -> impl Iterator<Item = (CellRef, Cow<'_, Value>)> + '_ {
         let index = self.sheet_index(sheet);
         let cells = index
             .into_iter()
-            .flat_map(|index| self.sheets[index].cells())
+            .flat_map(move |index| self.sheets[index].cells.range(range))
             .map(|(at, cell)| (at, cell.computed()))
             .filter(|(_, value)| !value.is_empty())
             .map(|(at, value)| (at, Cow::Borrowed(value)));
@@ -292,8 +302,11 @@ impl Workbook {
             .into_iter()
             .flat_map(|index| self.engine.spills().on(index))
             .flat_map(|(from, spill)| {
-                let cells = spill.range.iter().filter(move |at| *at != from);
-                cells.map(|at| (at, Cow::Owned(spill.value(at))))
+                let cells = spill.range.shared(range).into_iter();
+                let cells = cells.flat_map(|part| part.iter());
+                cells
+                    .filter(move |at| *at != from)
+                    .map(|at| (at, Cow::Owned(spill.value(at))))
             })
             .collect();
         spilled.sort_unstable_by_key(|(at, _)| *at);

@@ -131,6 +131,7 @@ impl WorkbookWindow {
             let book = grid.delegate_mut();
             f(book);
             book.changed = true;
+            book.values_changed();
             cx.notify();
         });
     }

@@ -23,7 +23,7 @@
 
 mod args;
 mod compat;
-mod criteria;
+pub(crate) mod criteria;
 mod database;
 mod date;
 mod engineering;

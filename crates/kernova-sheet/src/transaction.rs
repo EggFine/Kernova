@@ -1110,11 +1110,13 @@ impl Tx<'_> {
         filter.hidden = if filter.columns.is_empty() || end <= top {
             Default::default()
         } else {
+            let columns = filter.columns.iter();
+            let checks: Vec<_> = columns.map(|(col, one)| (*col, one.check())).collect();
             (top + 1..=end)
                 .filter(|row| {
-                    !filter.columns.iter().all(|(col, condition)| {
+                    !checks.iter().all(|(col, lets_through)| {
                         let at = CellRef::new(*row, *col);
-                        condition.matches(&self.wb.value(sheet, at), &self.wb.display(sheet, at))
+                        lets_through(&self.wb.value(sheet, at), &self.wb.display(sheet, at))
                     })
                 })
                 .collect()

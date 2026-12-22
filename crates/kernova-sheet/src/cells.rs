@@ -499,6 +499,72 @@ impl Cells {
         }
     }
 
+    /// Puts the rows of a range, or its columns, in another order: the first
+    /// goes to the place `places[0]`, counted from the start of the range.
+    pub(crate) fn reorder(&mut self, range: CellRange, rows: bool, places: &[u32]) {
+        let from = self.split_at(range.start.row);
+        let to = self.split_at(range.end.row + 1);
+        let blocks: Vec<Block> = self.blocks.drain(from..to).collect();
+        // Every row of the range, as its cells are afterwards.
+        let mut lines: Vec<Vec<(u32, Cell)>> = Vec::new();
+        lines.resize_with(range.rows() as usize, Vec::new);
+        let put = |line: &mut Vec<(u32, Cell)>, mut cells: Vec<(u32, Cell)>| {
+            if line.is_empty() {
+                *line = cells;
+            } else {
+                line.append(&mut cells);
+                line.sort_unstable_by_key(|(col, _)| *col);
+            }
+        };
+        for block in blocks {
+            for Row { row, mut cells } in Arc::unwrap_or_clone(block.held).rows {
+                let row = (block.start + row - range.start.row) as usize;
+                let (first, last) = (range.start.col, range.end.col);
+                if !rows {
+                    for (col, _) in &mut cells {
+                        if (first..=last).contains(col) {
+                            *col = first + places[(*col - first) as usize];
+                        }
+                    }
+                    cells.sort_unstable_by_key(|(col, _)| *col);
+                    lines[row] = cells;
+                    continue;
+                }
+                let start = cells.partition_point(|(col, _)| *col < first);
+                let end = cells.partition_point(|(col, _)| *col <= last);
+                let to = places[row] as usize;
+                if (start, end) == (0, cells.len()) {
+                    put(&mut lines[to], cells);
+                } else {
+                    let moved: Vec<(u32, Cell)> = cells.drain(start..end).collect();
+                    put(&mut lines[row], cells);
+                    put(&mut lines[to], moved);
+                }
+            }
+        }
+        let mut made: Vec<Block> = Vec::new();
+        let (mut held, mut len) = (Vec::new(), 0);
+        for (row, cells) in lines.into_iter().enumerate() {
+            if cells.is_empty() {
+                continue;
+            }
+            if len > 0 && len + cells.len() > FULL {
+                made.push(Block::of(range.start.row, std::mem::take(&mut held)));
+                len = 0;
+            }
+            len += cells.len();
+            let row = row as u32;
+            held.push(Row { row, cells });
+        }
+        if len > 0 {
+            made.push(Block::of(range.start.row, held));
+        }
+        let end = from + made.len();
+        self.blocks.splice(from..from, made);
+        self.tidy(end);
+        self.tidy(from);
+    }
+
     /// Takes the cells of a range out.
     pub(crate) fn take(&mut self, range: CellRange) -> Vec<(CellRef, Cell)> {
         let places: Vec<CellRef> = self.range(range).map(|(at, _)| at).collect();
@@ -643,7 +709,7 @@ mod tests {
             let mut map: BTreeMap<CellRef, Cell> = BTreeMap::new();
             for step in 0..6_000u64 {
                 let at = CellRef::new(random(rows) as u32, random(9) as u32);
-                match random(40) {
+                match random(41) {
                     0..=26 => {
                         let cell = if random(3) == 0 {
                             formula(step)
@@ -688,6 +754,34 @@ mod tests {
                         cells.check();
                         cells.shift_columns(at.col, -2);
                         assert!(cells == was);
+                    }
+                    39 => {
+                        let to = CellRef::new(
+                            at.row + random(5) as u32 * random(300) as u32,
+                            random(9) as u32,
+                        );
+                        let range = CellRange::new(at, to);
+                        let rows = random(2) == 0;
+                        let count = if rows { range.rows() } else { range.cols() };
+                        let mut places: Vec<u32> = (0..count).collect();
+                        for i in 1..places.len() {
+                            places.swap(i, random(i as u64 + 1) as usize);
+                        }
+                        cells.reorder(range, rows, &places);
+                        let start = range.start;
+                        let moved = |at: CellRef| match range.contains(at) {
+                            true if rows => {
+                                let row = places[(at.row - start.row) as usize];
+                                CellRef::new(start.row + row, at.col)
+                            }
+                            true => {
+                                let col = places[(at.col - start.col) as usize];
+                                CellRef::new(at.row, start.col + col)
+                            }
+                            false => at,
+                        };
+                        let cells = std::mem::take(&mut map).into_iter();
+                        map = cells.map(|(at, cell)| (moved(at), cell)).collect();
                     }
                     _ => {
                         let to = CellRef::new(random(rows) as u32, random(9) as u32);
