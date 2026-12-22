@@ -1088,15 +1088,28 @@ pub(crate) fn power(x: f64, y: f64) -> Res<f64> {
     if x == 0.0 && y < 0.0 {
         return Err(CellError::Div0);
     }
-    if x < 0.0 && y.fract() != 0.0 {
-        return Err(CellError::Num);
-    }
-    let result = x.powf(y);
+    let result = if x < 0.0 && y.fract() != 0.0 {
+        if !is_odd_root(y) {
+            return Err(CellError::Num);
+        }
+        -(-x).powf(y)
+    } else {
+        x.powf(y)
+    };
     if result.is_finite() {
         Ok(result)
     } else {
         Err(CellError::Num)
     }
+}
+
+/// Whether an exponent is 1/3, −1/5 and so on, to as many digits as an
+/// `f64` has: Excel gives −2 for `(-8)^(1/3)`, though not 4 for
+/// `(-8)^(2/3)`.
+fn is_odd_root(y: f64) -> bool {
+    let root = 1.0 / y;
+    let whole = root.round();
+    whole % 2.0 != 0.0 && (root - whole).abs() <= whole.abs() * 4e-15
 }
 
 /// What a formula gives in a cell of a sheet, by the values the cells have.

@@ -168,7 +168,9 @@ fn arithmetic_and_coercion() {
     assert_eq!(eval("\"a\"&1&TRUE"), t("a1TRUE"));
     assert_eq!(eval("1/3&\"\""), t("0.333333333333333"));
     assert_eq!(eval("0^0"), e(CellError::Num));
-    assert_eq!(eval("(-8)^(1/3)"), e(CellError::Num));
+    // Excel knows the odd roots of negative numbers, but no other powers.
+    assert_eq!(eval("(-8)^(1/3)"), n(-2.0));
+    assert_eq!(eval("(-8)^(2/3)"), e(CellError::Num));
     assert_eq!(eval("A1:A3"), n(1.0));
     assert_eq!(eval("0.1+0.2=0.3"), Value::Bool(true));
     assert_eq!(eval("1.1-1-0.1"), n(0.0));
