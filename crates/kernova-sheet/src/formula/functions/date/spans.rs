@@ -137,7 +137,11 @@ fn american(start: Day, end: Day) -> f64 {
         _ if february(start) && february(end) => 30,
         day => day,
     };
-    let from = if february(start) { 30 } else { start.day.min(30) };
+    let from = if february(start) {
+        30
+    } else {
+        start.day.min(30)
+    };
     by_360(start, end, (from, to))
 }
 
@@ -149,7 +153,9 @@ fn year_length(start: Day, end: Day) -> f64 {
         || (start.year + 1 == end.year && (end.month, end.day) <= (start.month, start.day));
     if !within_a_year {
         // As long as the years they touch are on average.
-        let leap = (start.year..=end.year).filter(|year| is_leap(*year)).count();
+        let leap = (start.year..=end.year)
+            .filter(|year| is_leap(*year))
+            .count();
         return 365.0 + leap as f64 / (end.year - start.year + 1) as f64;
     }
     let has_leap_day = if start.year == end.year {

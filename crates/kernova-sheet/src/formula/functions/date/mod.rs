@@ -40,7 +40,7 @@ pub(super) const FUNCS: &[Func] = &[
         DateTime,
         "date_text 写成文本的日期，如 \"2024/1/15\"、\"2024年1月15日\"；没有写年时算今年",
         "把写成文本的日期换成序列号，不计其中的时间。",
-        Call::Each(|a| Ok(written_date(a)?.floor().into())),
+        Call::Each(|a| Ok(written_date(a)?.0.into())),
     ),
     func(
         "DAY",
@@ -162,10 +162,7 @@ pub(super) const FUNCS: &[Func] = &[
         DateTime,
         "time_text 写成文本的时间，如 \"8:30\"、\"下午8:30\"",
         "把写成文本的时间换成代表它的小数，不计其中的日期。",
-        Call::Each(|a| {
-            let serial = written_date(a)?;
-            Ok((serial - serial.floor()).into())
-        }),
+        Call::Each(|a| Ok(written_date(a)?.1.into())),
     ),
     func(
         "TODAY",
@@ -302,8 +299,8 @@ fn time(a: &Args) -> Res<Value> {
     Ok((total % 86_400.0 / 86_400.0).into())
 }
 
-/// The date and time the first argument writes; only text will do.
-fn written_date(a: &Args) -> Res<f64> {
+/// The day and the time the first argument writes; only text will do.
+fn written_date(a: &Args) -> Res<(f64, f64)> {
     match a.value(0) {
         Value::Text(text) => date_in(text).ok_or(CellError::Value),
         Value::Error(error) => Err(*error),

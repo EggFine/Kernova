@@ -7,16 +7,16 @@ use crate::formula::clock;
 /// A date, a time or both, in either order.
 pub(super) fn moment(chars: &[char]) -> Option<Reading> {
     let mut scan = Scan::new(chars);
-    let reading = |value, format| {
+    let reading = |day: f64, time: f64, format| {
         Some(Reading {
-            value,
-            is_date: true,
+            value: day + time,
+            time: Some(time.fract()),
             format: Some(format),
         })
     };
     if let Some(day) = scan.attempt(day) {
         if scan.done() {
-            return reading(day.serial, day.format);
+            return reading(day.serial, 0.0, day.format);
         }
         let parted = scan.spaces() || scan.eat('T') || scan.eat('t');
         // 2024年1月15日8时30分
@@ -28,11 +28,11 @@ pub(super) fn moment(chars: &[char]) -> Option<Reading> {
             return None;
         }
         // 24:00 is the next day's midnight.
-        return reading(day.serial + time.days, day.with_time);
+        return reading(day.serial, time.days, day.with_time);
     }
     let time = time(&mut scan)?;
     if scan.done() {
-        return reading(time.days, time.format);
+        return reading(0.0, time.days, time.format);
     }
     if !scan.spaces() {
         return None;
@@ -41,7 +41,7 @@ pub(super) fn moment(chars: &[char]) -> Option<Reading> {
     if !scan.done() {
         return None;
     }
-    reading(day.serial + time.days, day.with_time)
+    reading(day.serial, time.days, day.with_time)
 }
 
 struct Day {

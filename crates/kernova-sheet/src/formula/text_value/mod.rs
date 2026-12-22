@@ -10,8 +10,9 @@ use moment::moment;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Reading {
     pub value: f64,
-    /// Whether it is a date or a time and not a plain number.
-    pub is_date: bool,
+    /// The time of day alone, if it is a date or a time and not a plain
+    /// number. Taken from the value it would lose some of its digits.
+    pub time: Option<f64>,
     /// The number format Excel gives a cell this is typed into, if any.
     pub format: Option<&'static str>,
 }
@@ -21,11 +22,11 @@ pub(crate) fn number_in(text: &str) -> Option<f64> {
     read(text).map(|reading| reading.value)
 }
 
-/// The date and time a piece of text stands for; not a plain number.
-pub(crate) fn date_in(text: &str) -> Option<f64> {
-    read(text)
-        .filter(|reading| reading.is_date)
-        .map(|reading| reading.value)
+/// The day and the time of day a piece of text stands for; not a plain
+/// number.
+pub(crate) fn date_in(text: &str) -> Option<(f64, f64)> {
+    let reading = read(text)?;
+    Some((reading.value.floor(), reading.time?))
 }
 
 /// No number or date is longer than this many bytes.
@@ -228,7 +229,7 @@ fn number(chars: &[char]) -> Option<Reading> {
     };
     Some(Reading {
         value: x,
-        is_date: false,
+        time: None,
         format,
     })
 }
@@ -490,6 +491,7 @@ mod tests {
     fn tells_dates_from_numbers() {
         assert_eq!(date_in("100"), None);
         assert_eq!(date_in("10.5"), None);
-        assert_eq!(date_in("8:30"), Some(0.3541666666666667));
+        assert_eq!(date_in("8:30"), Some((0.0, 8.5 / 24.0)));
+        assert_eq!(date_in("2024/1/15 8:30"), Some((45306.0, 8.5 / 24.0)));
     }
 }
