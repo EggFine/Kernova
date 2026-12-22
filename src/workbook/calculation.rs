@@ -269,7 +269,8 @@ impl WorkbookWindow {
 
     /// Keeps the outline round the array that the active cell is part of.
     pub(super) fn outline_spill(&mut self, cx: &mut Context<Self>) {
-        let colour = cx.theme().primary;
+        // The colour the grid outlines the selection in, on white paper.
+        let colour = neo_look::light_primary(cx);
         self.grid.update(cx, |grid, cx| {
             let active = super::grid::to_ref(grid.selection().active());
             let book = grid.delegate_mut();
