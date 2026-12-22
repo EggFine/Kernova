@@ -3,9 +3,10 @@
 
 use super::follow::Follow;
 use super::strings::{Strings, escape};
-use super::styles::Styles;
+use super::styles::{SameStyles, Styles};
 use crate::export::{error_text, number};
 use crate::import::is_date_code;
+use crate::xstring::encode;
 use kernova_sheet::formula::{offset_text, parse};
 use kernova_sheet::{
     Cell, CellContent, CellError, CellRange, CellRef, MAX_ROWS, Sheet, SheetId, StyleId, Value,
@@ -26,6 +27,9 @@ pub(super) struct Grid<'a> {
 
 struct SourceRow<'a> {
     row: u32,
+    /// Whether the file says which row it is; one that does not comes after
+    /// the row before it.
+    numbered: bool,
     raw: &'a str,
     open: &'a str,
     cells: Range<usize>,
@@ -35,6 +39,8 @@ struct SourceRow<'a> {
 
 struct SourceCell<'a> {
     at: CellRef,
+    /// Whether the file says where it is, as with rows.
+    numbered: bool,
     /// The cell's format in the file, where it names one.
     format: Option<u32>,
     raw: &'a str,
@@ -154,14 +160,15 @@ impl<'a> Grid<'a> {
             let local = tag.local_name();
             match (depth, local.as_ref()) {
                 (0, "row") => {
-                    let index = attribute(&tag, "r")
+                    let number = attribute(&tag, "r")
                         .and_then(|r| r.trim().parse::<u32>().ok())
-                        .filter(|r| (1..=MAX_ROWS).contains(r))
-                        .map_or(next_row, |r| r - 1);
+                        .filter(|r| (1..=MAX_ROWS).contains(r));
+                    let index = number.map_or(next_row, |r| r - 1);
                     next_row = index + 1;
                     next_col = 0;
                     let new = SourceRow {
                         row: index,
+                        numbered: number.is_some(),
                         raw: &raw[before..after],
                         open: &raw[before..after],
                         cells: grid.cells.len()..grid.cells.len(),
@@ -175,12 +182,12 @@ impl<'a> Grid<'a> {
                 }
                 (1, "c") => {
                     let index = row.as_ref().map_or(0, |(row, _)| row.row);
-                    let at = attribute(&tag, "r")
-                        .and_then(|r| r.parse().ok())
-                        .unwrap_or(CellRef::new(index, next_col));
+                    let place = attribute(&tag, "r").and_then(|r| r.parse().ok());
+                    let at = place.unwrap_or(CellRef::new(index, next_col));
                     next_col = at.col + 1;
                     let new = SourceCell {
                         at,
+                        numbered: place.is_some(),
                         format: attribute(&tag, "s").and_then(|s| s.parse().ok()),
                         raw: &raw[before..after],
                         formula: None,
@@ -305,6 +312,17 @@ pub(super) fn strings_in(raw: &str) -> BTreeSet<usize> {
     }
 }
 
+impl SourceCell<'_> {
+    /// The cell as it is written, at another place.
+    fn placed(&self, at: CellRef) -> String {
+        let open = pieces(self.raw).open;
+        let place = at.to_string();
+        let mut out = retag(open, &[("r", Some(&place))]);
+        out.push_str(&self.raw[open.len()..]);
+        out
+    }
+}
+
 /// A start tag with some attributes set, or taken off for `None`; the rest
 /// as they are written.
 fn retag(open: &str, changes: &[(&str, Option<&str>)]) -> String {
@@ -425,8 +443,9 @@ pub(super) struct Writer<'w, 'a> {
     pub grids: &'w HashMap<SheetId, Grid<'w>>,
     pub styles: &'w mut Styles<'a>,
     pub strings: &'w mut Strings,
-    /// The styles, by their number, that are the same in the source.
-    pub same_styles: Vec<bool>,
+    /// The style in the source that each of the workbook's is, by its
+    /// number.
+    pub same_styles: &'w SameStyles,
     /// Texts a table needs in its headings, whatever the cell holds.
     pub headings: &'w HashMap<(SheetId, CellRef), String>,
     /// Whether the file counts its days from 1904.
@@ -467,7 +486,7 @@ pub(super) fn is_unchanged(
     sheet: &Sheet,
     base: &Sheet,
     follow: &Follow<'_>,
-    same_styles: &[bool],
+    same_styles: &SameStyles,
     headings: &HashMap<(SheetId, CellRef), String>,
     tables: &dyn Fn(&str) -> Option<String>,
 ) -> bool {
@@ -481,8 +500,7 @@ pub(super) fn is_unchanged(
             .zip(base.cells())
             .all(|((at, cell), (at2, was))| {
                 at == at2
-                    && cell.style == was.style
-                    && same_styles.get(cell.style.0 as usize) == Some(&true)
+                    && same_styles.are_same(was.style, cell.style)
                     && cell.content == was.content
                     && !matches!(&cell.content, CellContent::Formula { text, .. }
                         if text.contains('[') && tables(text).is_some())
@@ -490,15 +508,6 @@ pub(super) fn is_unchanged(
 }
 
 impl<'w, 'a> Writer<'w, 'a> {
-    fn same_style(&self, base: StyleId, now: StyleId) -> bool {
-        base == now
-            && self
-                .same_styles
-                .get(now.0 as usize)
-                .copied()
-                .unwrap_or(false)
-    }
-
     /// The `sheetData` of a sheet, start and end tags left out. `base` is
     /// the sheet as its source has it, for one that is in it.
     pub fn write(
@@ -526,10 +535,12 @@ impl<'w, 'a> Writer<'w, 'a> {
                 } else {
                     Some((*from, cell.at))
                 };
-                if let Some((to, at)) = place
-                    && to == id
-                {
-                    landed.insert(at, Landed { sheet: *from, cell });
+                match place {
+                    Some((to, at)) if to == id => {
+                        landed.insert(at, Landed { sheet: *from, cell });
+                    }
+                    None if *from == id => self.note_dropped(cell),
+                    _ => {}
                 }
             }
         }
@@ -547,18 +558,28 @@ impl<'w, 'a> Writer<'w, 'a> {
         all.extend(landed.keys().map(|at| at.row));
         all.extend(sheet.cells().map(|(at, _)| at.row));
         all.extend(sheet.props().rows.keys().copied());
+        // Headings of tables, of which some have no cell yet.
+        let headings: BTreeSet<CellRef> = self
+            .headings
+            .keys()
+            .filter(|(sheet, _)| *sheet == id)
+            .map(|(_, at)| *at)
+            .collect();
+        all.extend(headings.iter().map(|at| at.row));
         all.extend(hidden(sheet).into_iter().flatten().copied());
         let mut cells = sheet.cells().peekable();
         let mut out = String::new();
+        // The row after the last one written, which one without a number
+        // would be.
+        let mut next = 0;
         for row in all {
             let source = rows.get(&row).copied();
             let row_format = source
                 .and_then(|source| row_format(source.open))
                 .unwrap_or(0);
-            let mut written = String::new();
+            let mut written: Vec<Written<'_>> = Vec::new();
             // Whether every cell is as it was; those are all the row's own.
             let mut intact = source.is_some_and(|source| source.row == row);
-            let mut count = 0usize;
             let mut places: BTreeSet<u32> = landed
                 .range(CellRef::new(row, 0)..=CellRef::new(row, u32::MAX))
                 .map(|(at, _)| at.col)
@@ -568,6 +589,11 @@ impl<'w, 'a> Writer<'w, 'a> {
                 places.insert(at.col);
                 here.insert(at.col, cell);
             }
+            places.extend(
+                headings
+                    .range(CellRef::new(row, 0)..=CellRef::new(row, u32::MAX))
+                    .map(|at| at.col),
+            );
             for col in places {
                 let at = CellRef::new(row, col);
                 let from = landed.get(&at).copied();
@@ -586,32 +612,41 @@ impl<'w, 'a> Writer<'w, 'a> {
                     &whole,
                     &arrays,
                 );
-                match markup {
-                    Written::AsItWas(raw) => written.push_str(raw),
-                    Written::New(markup) => {
-                        intact = false;
-                        written.push_str(&markup);
-                    }
-                    Written::Nothing => intact = false,
-                }
-                count += 1;
+                intact &= matches!(markup, Written::AsItWas(_));
+                written.push(markup);
             }
             if let Some(source) = source {
-                intact &= count == source.cells.len();
+                intact &= written.len() == source.cells.len();
             }
             let open = row_tag(prefix, row, source, sheet, base, intact);
+            let placed = source.is_some_and(|source| source.numbered || row == next);
+            next = row + 1;
             match (source, open) {
-                (Some(source), None) if intact => out.push_str(source.raw),
+                (Some(source), None) if intact && placed => out.push_str(source.raw),
                 (source, open) => {
                     let rest = source.map_or("", |source| source.rest.as_str());
+                    let number = (row + 1).to_string();
                     let open = open.unwrap_or_else(|| {
-                        source.map_or_else(String::new, |source| source.open.to_owned())
+                        source.map_or_else(String::new, |source| {
+                            retag(source.open, &[("r", Some(&number))])
+                        })
                     });
-                    if written.is_empty() && rest.is_empty() {
+                    let mut markup = String::new();
+                    for cell in &written {
+                        match cell {
+                            Written::AsItWas(cell) if cell.numbered || intact => {
+                                markup.push_str(cell.raw);
+                            }
+                            Written::AsItWas(cell) => markup.push_str(&cell.placed(cell.at)),
+                            Written::New(cell) => markup.push_str(cell),
+                            Written::Nothing => {}
+                        }
+                    }
+                    if markup.is_empty() && rest.is_empty() {
                         out.push_str(&closed(&open));
                     } else {
                         out.push_str(&opened(&open));
-                        out.push_str(&written);
+                        out.push_str(&markup);
                         out.push_str(rest);
                         out.push_str(&format!("</{prefix}row>"));
                     }
@@ -740,20 +775,15 @@ impl<'w, 'a> Writer<'w, 'a> {
             // One Kernova has nothing to show for, such as an empty cell
             // that is not locked.
             if from.cell.at == at && from.sheet == sheet {
-                return Written::AsItWas(from.cell.raw);
+                return Written::AsItWas(from.cell);
             }
-            let pieces = pieces(from.cell.raw);
-            return Written::New(from.cell.raw.replacen(
-                pieces.open,
-                &retag(pieces.open, &[("r", Some(&place))]),
-                1,
-            ));
+            return Written::New(from.cell.placed(at));
         };
         // The format.
         let was = base.map_or(StyleId::DEFAULT, |cell| cell.style);
         let source_format = from.and_then(|from| from.cell.format);
         let format = match from {
-            Some(_) if self.same_style(was, cell.style) => source_format.unwrap_or(0),
+            Some(_) if self.same_styles.are_same(was, cell.style) => source_format.unwrap_or(0),
             _ if cell.style.is_default() && from.is_none() => line,
             // The cell's format held something Kernova does not show, such
             // as a cell that is not locked: that stays.
@@ -843,14 +873,9 @@ impl<'w, 'a> Writer<'w, 'a> {
             };
         if matches!(same_input, Same::AsWritten) && same_value && same_format {
             if same_place {
-                return Written::AsItWas(from.cell.raw);
+                return Written::AsItWas(from.cell);
             }
-            let open = pieces(from.cell.raw).open;
-            return Written::New(from.cell.raw.replacen(
-                open,
-                &retag(open, &[("r", Some(&place))]),
-                1,
-            ));
+            return Written::New(from.cell.placed(at));
         }
         let old = pieces(from.cell.raw);
         if heading.is_none() && !matches!(same_input, Same::No) {
@@ -1046,7 +1071,7 @@ enum Same {
 }
 
 enum Written<'g> {
-    AsItWas(&'g str),
+    AsItWas(&'g SourceCell<'g>),
     New(String),
     Nothing,
 }
@@ -1075,7 +1100,7 @@ fn computed(content: &CellContent, days: f64) -> (Option<&'static str>, Option<S
     };
     match value {
         Value::Number(n) => (None, Some(number(*n - days))),
-        Value::Text(text) => (Some("str"), Some(text.clone())),
+        Value::Text(text) => (Some("str"), Some(encode(text).into_owned())),
         Value::Bool(b) => (Some("b"), Some(if *b { "1" } else { "0" }.to_owned())),
         Value::Empty => (None, None),
         Value::Error(CellError::Circular) if formula => (None, None),

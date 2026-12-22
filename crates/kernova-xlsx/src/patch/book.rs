@@ -44,6 +44,30 @@ pub(super) struct Places {
     pub sheets: HashMap<SheetId, usize>,
 }
 
+/// The numbers that the sheets have in the file for good, wherever they are
+/// in its list. New sheets get the next ones.
+pub(super) fn numbers(list: &Elem, follow: &Follow<'_>, new: &[NewSheet]) -> HashMap<SheetId, u32> {
+    let entries: Vec<Option<u32>> = list
+        .children_named("x:sheet")
+        .map(|entry| entry.attr("sheetId")?.parse().ok())
+        .collect();
+    let mut next = entries.iter().flatten().max().copied().unwrap_or(0);
+    let mut numbers: HashMap<SheetId, u32> = follow
+        .base
+        .sheets
+        .iter()
+        .zip(follow.ids())
+        .filter_map(|(sheet, id)| Some((*id, entries.get(sheet.tab).copied().flatten()?)))
+        .collect();
+    for sheet in follow.now.sheets() {
+        if new.iter().any(|new| new.id == sheet.id()) {
+            next = next.saturating_add(1);
+            numbers.insert(sheet.id(), next);
+        }
+    }
+    numbers
+}
+
 /// Brings the list of sheets up to date. `drop` picks the sheets Kernova
 /// does not show that are to go.
 pub(super) fn update_sheets(
@@ -55,11 +79,7 @@ pub(super) fn update_sheets(
     let list = root.child_or_insert("x:sheets", WORKBOOK);
     let scope = list.scope().clone();
     let before: Vec<Elem> = list.children_named("x:sheet").cloned().collect();
-    let mut next = before
-        .iter()
-        .filter_map(|entry| entry.attr("sheetId")?.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
+    let numbers = numbers(list, follow, new);
     // The sheets Kernova shows, by their place in the source.
     let known: Vec<(usize, SheetId)> = follow
         .base
@@ -83,13 +103,12 @@ pub(super) fn update_sheets(
                     .is_some_and(|base| base.hidden()),
             ),
             None => {
-                next += 1;
                 let Some(new) = new.iter().find(|new| new.id == sheet.id()) else {
                     continue;
                 };
                 let entry = Elem::new(&scope, "x:sheet")
                     .with("name", sheet.name())
-                    .with("sheetId", next.to_string())
+                    .with("sheetId", numbers[&sheet.id()].to_string())
                     .with("r:id", &*new.rel);
                 (entry, false)
             }
@@ -203,7 +222,7 @@ pub(super) fn update_names(
     root: &mut Elem,
     follow: &Follow<'_>,
     places: &Places,
-    is_macro: &dyn Fn(&Elem) -> bool,
+    dropped: &dyn Fn(&Elem) -> bool,
 ) {
     let scope = root.scope().clone();
     let base = &follow.base.workbook;
@@ -223,10 +242,11 @@ pub(super) fn update_names(
         .map(|list| list.elements().cloned().collect())
         .unwrap_or_default();
     for mut defined in before.iter().cloned() {
-        if is_macro(&defined) {
+        let name = defined.attr("name").unwrap_or_default().to_owned();
+        if dropped(&defined) {
+            seen.insert(name.to_uppercase());
             continue;
         }
-        let name = defined.attr("name").unwrap_or_default().to_owned();
         let text = defined.text();
         let tab = defined
             .attr("localSheetId")

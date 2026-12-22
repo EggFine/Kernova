@@ -1,6 +1,7 @@
 //! The shared strings: what is there stays at its place, new text goes to
 //! the end.
 
+use crate::xstring::encode;
 use kernova_ooxml::xml::Writer;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
@@ -41,11 +42,7 @@ impl Strings {
                     let name = tag.name();
                     let name = name.as_ref();
                     match depth {
-                        0 => {
-                            if let Some(colon) = name.find(':') {
-                                prefix = name[..=colon].to_owned();
-                            }
-                        }
+                        0 => prefix = prefix_of(name),
                         1 => {
                             start = before;
                             value = Some(String::new());
@@ -56,6 +53,7 @@ impl Strings {
                     depth += 1;
                 }
                 Event::Empty(tag) => match depth {
+                    0 => prefix = prefix_of(tag.name().as_ref()),
                     1 => {
                         plain.entry(String::new()).or_insert(items.len());
                         items.push(before..after);
@@ -109,6 +107,7 @@ impl Strings {
 
     /// The place of a plain text, added if it is not there.
     pub fn add(&mut self, text: &str) -> usize {
+        let text = &*encode(text);
         if let Some(index) = self.plain.get(text) {
             self.unused.remove(index);
             return *index;
@@ -175,6 +174,12 @@ impl Strings {
         out.push_str(&self.text[tail..]);
         Some(out.into_bytes())
     }
+}
+
+/// The prefix of a tag's name, with its colon.
+fn prefix_of(name: &str) -> String {
+    name.find(':')
+        .map_or(String::new(), |colon| name[..=colon].to_owned())
 }
 
 fn item(prefix: &str, text: &str) -> String {
@@ -302,8 +307,8 @@ mod tests {
             strings.add("a");
             let out = String::from_utf8(strings.finish().unwrap()).unwrap();
             assert_eq!(
-                out,
-                "<s:sst uniqueCount=\"1\" xmlns:s='x'><s:si><s:t>a</s:t></s:si></s:sst>"
+                out, "<s:sst uniqueCount=\"1\" xmlns:s='x'><s:si><s:t>a</s:t></s:si></s:sst>",
+                "from {empty}"
             );
         }
     }

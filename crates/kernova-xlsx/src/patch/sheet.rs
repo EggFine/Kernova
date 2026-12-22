@@ -600,7 +600,9 @@ pub(super) fn follow_all(
     id: SheetId,
     arrived: &mut BTreeMap<SheetId, Arrived>,
 ) {
+    let ignorable = root.ignorable();
     let to = |arrived: &mut BTreeMap<SheetId, Arrived>, sheet, list: &'static str, elem: Elem| {
+        let elem = elem.without(&ignorable);
         arrived.entry(sheet).or_default().elems.push((list, elem));
     };
     follow_list(
@@ -948,6 +950,7 @@ pub(super) fn follow_links(
     address: &dyn Fn(&str) -> Option<(String, String)>,
     arrived: &mut BTreeMap<SheetId, Arrived>,
 ) {
+    let ignorable = root.ignorable();
     let Some(links) = root.child_mut("x:hyperlinks") else {
         return;
     };
@@ -994,7 +997,7 @@ pub(super) fn follow_links(
                 .entry(sheet)
                 .or_default()
                 .links
-                .push((link.clone(), address));
+                .push((link.without(&ignorable), address));
         }
         sheet == id
     });

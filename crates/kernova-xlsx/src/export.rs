@@ -5,6 +5,7 @@ use crate::vocab::{
     BUILTIN_FORMATS, CT_NS, MAIN_NS, PKG_REL_NS, PORTABLE_FORMATS, REL_NS, REL_TYPE,
     border_style_name,
 };
+use crate::xstring::encode;
 use kernova_ooxml::PackageWriter;
 use kernova_ooxml::tree::{Elem, Item, Scope, fragment};
 use kernova_ooxml::xml::Writer;
@@ -455,6 +456,23 @@ struct Font {
     color: Option<Color>,
 }
 
+impl Font {
+    fn of(style: &CellStyle) -> Font {
+        Font {
+            name: style
+                .font
+                .clone()
+                .unwrap_or_else(|| kernova_sheet::DEFAULT_FONT.into()),
+            size: style.font_size.unwrap_or(kernova_sheet::DEFAULT_FONT_SIZE),
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            strike: style.strike,
+            color: style.color,
+        }
+    }
+}
+
 /// The fonts, fills, borders and number formats the cell styles use, each
 /// kept once, and one `xf` for each workbook style, in order.
 struct Styles {
@@ -479,15 +497,9 @@ impl Styles {
     fn new(styles: &[CellStyle]) -> Self {
         let mut this = Styles {
             formats: Vec::new(),
-            fonts: vec![Font {
-                name: kernova_sheet::DEFAULT_FONT.into(),
-                size: kernova_sheet::DEFAULT_FONT_SIZE,
-                bold: false,
-                italic: false,
-                underline: false,
-                strike: false,
-                color: None,
-            }],
+            // The first is the workbook's usual font, which the width of
+            // its columns is measured in.
+            fonts: vec![Font::of(styles.first().unwrap_or(&CellStyle::default()))],
             // The first two fills are required as they are.
             fills: vec![None, None],
             borders: vec![Borders::default()],
@@ -495,21 +507,7 @@ impl Styles {
         };
         for style in styles {
             let format = this.format_id(style.number_format.as_deref());
-            let font = index_of(
-                &mut this.fonts,
-                Font {
-                    name: style
-                        .font
-                        .clone()
-                        .unwrap_or_else(|| kernova_sheet::DEFAULT_FONT.into()),
-                    size: style.font_size.unwrap_or(kernova_sheet::DEFAULT_FONT_SIZE),
-                    bold: style.bold,
-                    italic: style.italic,
-                    underline: style.underline,
-                    strike: style.strike,
-                    color: style.color,
-                },
-            );
+            let font = index_of(&mut this.fonts, Font::of(style));
             let fill = match style.fill {
                 None => 0,
                 Some(color) => match this.fills.iter().skip(2).position(|f| *f == Some(color)) {
@@ -751,7 +749,7 @@ impl SharedStrings {
         );
         for text in &self.list {
             w.open("si", &[]);
-            w.text_element("t", &[("xml:space", "preserve")], text);
+            w.text_element("t", &[("xml:space", "preserve")], &encode(text));
             w.close("si");
         }
         w.close("sst");
@@ -998,7 +996,7 @@ fn write_cells(w: &mut Writer, sheet: &Sheet, strings: &mut SharedStrings) {
                         parse(text).map_or_else(|_| text.clone(), |expr| expr.to_file_text());
                     let (kind, value) = match cached {
                         Value::Number(n) => (None, Some(number(*n))),
-                        Value::Text(t) => (Some("str"), Some(t.clone())),
+                        Value::Text(t) => (Some("str"), Some(encode(t).into_owned())),
                         Value::Bool(b) => (Some("b"), Some(if *b { "1" } else { "0" }.to_owned())),
                         Value::Error(CellError::Circular) | Value::Empty => (None, None),
                         Value::Error(error) => (Some("e"), Some(error_text(*error).to_owned())),

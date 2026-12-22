@@ -9,10 +9,12 @@
 mod book;
 mod cells;
 mod charts;
+mod check;
 mod drawings;
 mod follow;
 mod notes;
 mod sheet;
+mod slicers;
 mod strings;
 mod styles;
 mod tables;
@@ -20,7 +22,7 @@ mod tables;
 use crate::export::{MACRO_WORKBOOK_CT, SHEET_CT, WORKBOOK_CT, blank_sheet, blank_styles};
 use crate::import::{Read, import};
 use crate::vocab::{MAIN_NS, REL_NS};
-use crate::{FileKind, XlsxError};
+use crate::{Exported, FileKind, XlsxError};
 use book::NewSheet;
 use cells::{Grid, Lines, Writer};
 use drawings::Geometry;
@@ -32,33 +34,27 @@ use kernova_sheet::{
 };
 use notes::Taken;
 use sheet::Arrived;
+use slicers::{Pivots, prune_links};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use strings::Strings;
-use styles::Styles;
+use styles::{SameStyles, Styles};
 use tables::{Outcome, Renamed};
 
 const SST_CT: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml";
 const STYLES_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
 const NOTES_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml";
+const THREADS_CT: &str = "application/vnd.ms-excel.threadedcomments+xml";
+const THREADS_REL: &str =
+    "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment";
+const THREADS_NS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 const VML_CT: &str = "application/vnd.openxmlformats-officedocument.vmlDrawing";
-
-/// What saving into the source gave.
-pub(crate) struct Patched {
-    pub bytes: Vec<u8>,
-    /// The ids of the file's worksheets in the workbook, in its order.
-    pub ids: Vec<SheetId>,
-    /// The file's cell format of each style that has one.
-    pub formats: HashMap<StyleId, u32>,
-    /// A digital signature was taken off, as it no longer fits.
-    pub signature_removed: bool,
-}
 
 pub(crate) fn patch(
     now: &Workbook,
     source: &SourceFile,
     kind: Option<FileKind>,
-) -> Result<Patched, XlsxError> {
+) -> Result<Exported, XlsxError> {
     let base = import(source.bytes())?;
     let count = base.sheets.len();
     let ids: Vec<SheetId> = if source.ids().len() == count {
@@ -69,6 +65,7 @@ pub(crate) fn patch(
     let follow = Follow::new(&base, now, ids);
     let mut editor = Editor::open(source.bytes())?;
     let mut formats = HashMap::new();
+    let mut headings = None;
     let convert =
         kind.is_some_and(|kind| editor.content_type(&base.main) != Some(kind.content_type()));
     if !is_same(&follow) || convert {
@@ -80,25 +77,66 @@ pub(crate) fn patch(
         if let Some(kind) = kind {
             patch.convert(kind)?;
         }
-        formats = patch.run(kind)?;
+        let (used, tables) = patch.run(kind)?;
+        formats = used;
+        headings = Some(tables);
     }
     let edited = editor.finish()?;
-    Ok(Patched {
+    let checked = match headings {
+        Some(headings) => Some(check::check(source.bytes(), &edited.bytes, now, &headings)?),
+        None => None,
+    };
+    let cells = checked
+        .as_ref()
+        .map_or_else(Vec::new, |read| special_cells(now, read));
+    Ok(Exported {
         bytes: edited.bytes,
         ids: now.sheets().iter().map(Sheet::id).collect(),
-        formats,
+        formats: special_formats(now, checked.as_ref().unwrap_or(&base), &formats),
+        cells,
         signature_removed: edited.signature_removed,
     })
 }
 
-/// Which styles of the workbook, by their number, are what they are in the
-/// source.
-fn same_styles(base: &Workbook, now: &Workbook) -> Vec<bool> {
+/// The format in the file `read` of each style of the workbook where the
+/// file says more of it than Kernova shows. `found` are the formats of the
+/// styles that were looked up; the others are what they were.
+fn special_formats(
+    now: &Workbook,
+    read: &Read,
+    found: &HashMap<StyleId, u32>,
+) -> HashMap<StyleId, u32> {
+    let is_special = |format: u32| {
+        let style = read.formats.get(format as usize);
+        style.is_some_and(|style| read.workbook.style(*style).file_format.is_some())
+    };
     now.styles()
         .iter()
         .enumerate()
-        .map(|(index, style)| base.styles().get(index) == Some(style))
+        .filter_map(|(index, style)| {
+            let id = StyleId(index as u32);
+            let format = found.get(&id).copied().or(style.file_format)?;
+            is_special(format).then_some((id, format))
+        })
         .collect()
+}
+
+/// The cells of which the file `read` says more than Kernova shows while
+/// their style does not know: one that was empty and not locked before
+/// something was done to it.
+fn special_cells(now: &Workbook, read: &Read) -> Vec<(SheetId, CellRef, u32)> {
+    let mut found = Vec::new();
+    for (sheet, back) in now.sheets().iter().zip(read.workbook.sheets()) {
+        for (at, cell) in back.cells() {
+            if let Some(format) = read.workbook.style(cell.style).file_format
+                && let Some(cell) = sheet.cell(at)
+                && now.style(cell.style).file_format.is_none()
+            {
+                found.push((sheet.id(), at, format));
+            }
+        }
+    }
+    found
 }
 
 /// Whether nobody has changed anything. What formulas gave does not count:
@@ -116,10 +154,7 @@ fn is_same(follow: &Follow<'_>) -> bool {
     if active != Some(now.active()) {
         return false;
     }
-    let styles = same_styles(base, now);
-    let same_style = |was: StyleId, now: StyleId| {
-        was == now && styles.get(now.0 as usize).copied().unwrap_or(false)
-    };
+    let styles = SameStyles::new(base, now);
     base.sheets()
         .iter()
         .zip(follow.ids())
@@ -130,7 +165,7 @@ fn is_same(follow: &Follow<'_>) -> bool {
                 && was.cell_count() == now.cell_count()
                 && was.cells().zip(now.cells()).all(|((at, a), (at2, b))| {
                     at == at2
-                        && same_style(a.style, b.style)
+                        && styles.are_same(a.style, b.style)
                         && match (&a.content, &b.content) {
                             (
                                 CellContent::Formula { text: a, .. },
@@ -243,7 +278,13 @@ impl Patch<'_, '_> {
         Ok(self.editor.tree(part, opaque)?)
     }
 
-    fn run(&mut self, kind: Option<FileKind>) -> Result<HashMap<StyleId, u32>, XlsxError> {
+    /// Does all of it. Gives the formats of the workbook's styles, and the
+    /// cells whose text a table decided on.
+    #[allow(clippy::type_complexity)]
+    fn run(
+        &mut self,
+        kind: Option<FileKind>,
+    ) -> Result<(HashMap<StyleId, u32>, HashMap<(SheetId, CellRef), String>), XlsxError> {
         let follow = self.follow;
         let now = follow.now;
         let main = self.main().to_owned();
@@ -306,8 +347,9 @@ impl Patch<'_, '_> {
 
         let mut arrived: BTreeMap<SheetId, Arrived> = BTreeMap::new();
         let mut notes: BTreeMap<SheetId, Vec<(CellRef, Taken)>> = BTreeMap::new();
+        let mut threads: Vec<(SheetId, Elem)> = Vec::new();
         for work in &mut works {
-            self.around_cells(work, &mut arrived, &mut notes)?;
+            self.around_cells(work, &mut arrived, &mut notes, &mut threads)?;
         }
         for work in works.iter_mut().filter(|work| work.alive) {
             if let Some(arrived) = arrived.remove(&work.id) {
@@ -328,8 +370,17 @@ impl Patch<'_, '_> {
             if let Some(notes) = notes.remove(&work.id) {
                 self.add_notes(work, notes)?;
             }
+            let threads: Vec<&Elem> = threads
+                .iter()
+                .filter(|(sheet, _)| *sheet == work.id)
+                .map(|(_, thread)| thread)
+                .collect();
+            if !threads.is_empty() {
+                self.add_threads(&work.part, &threads)?;
+            }
         }
-        self.pivots(&works)?;
+        let pivots = self.pivots(&works, &new_sheets)?;
+        let unnamed = self.slicers(&mut works, &pivots)?;
         self.charts()?;
         self.show_active(&mut works)?;
         for work in works {
@@ -340,10 +391,17 @@ impl Patch<'_, '_> {
                     .unrelate(&main, |rel| rel.target.eq_ignore_ascii_case(&work.part))?;
             }
         }
-        self.book(&new_sheets, values_changed, formulas_changed, no_macros)?;
+        self.book(
+            &new_sheets,
+            &unnamed,
+            &renamed,
+            values_changed,
+            formulas_changed,
+            no_macros,
+        )?;
         self.properties()?;
         self.editor.sweep()?;
-        Ok(formats)
+        Ok((formats, headings))
     }
 
     /// Follows the tables of every sheet, before the cells are written:
@@ -398,6 +456,19 @@ impl Patch<'_, '_> {
             parts.push(part);
             recount(&mut work.tree.root, "x:tableParts");
         }
+        if renamed.is_empty() {
+            return Ok(());
+        }
+        for work in works.iter() {
+            for rel in self.editor.relationships(&work.part)? {
+                if rel.kind.ends_with("/table")
+                    && let Some(mut table) = self.tree(&rel.target, &[])?
+                    && tables::rename_in_table(&mut table.root, renamed)
+                {
+                    self.editor.put_tree(&rel.target, &table)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -435,7 +506,7 @@ impl Patch<'_, '_> {
                     message,
                 }
             })?;
-        let same_styles = same_styles(&self.base.workbook, now);
+        let same_styles = SameStyles::new(&self.base.workbook, now);
         let tables = |text: &str| tables::rename_columns(text, renamed);
 
         let prefixes: Vec<String> = works.iter().map(|work| prefix(&work.tree.root)).collect();
@@ -496,7 +567,7 @@ impl Patch<'_, '_> {
                 grids: &grids,
                 styles: &mut styles,
                 strings: &mut strings,
-                same_styles,
+                same_styles: &same_styles,
                 headings,
                 date1904: self.base.date1904,
                 tables: &tables,
@@ -590,6 +661,7 @@ impl Patch<'_, '_> {
         work: &mut Work,
         arrived: &mut BTreeMap<SheetId, Arrived>,
         notes: &mut BTreeMap<SheetId, Vec<(CellRef, Taken)>>,
+        threads: &mut Vec<(SheetId, Elem)>,
     ) -> Result<(), XlsxError> {
         let follow = self.follow;
         let id = work.id;
@@ -663,11 +735,21 @@ impl Patch<'_, '_> {
                             .unrelate(&work.part, |known| known.id == rel.id)?;
                     }
                 }
-                "threadedComment" => {
+                "threadedComment" | "tableSingleCells" => {
                     let Some(mut tree) = self.tree(&rel.target, &[])? else {
                         continue;
                     };
-                    notes::follow_cells(&mut tree.root, "x18tc:threadedComment", "ref", follow, id);
+                    if kind == "threadedComment" {
+                        threads.extend(notes::follow_cells(
+                            &mut tree.root,
+                            "x18tc:threadedComment",
+                            "ref",
+                            follow,
+                            id,
+                        ));
+                    } else {
+                        notes::follow_cells(&mut tree.root, "x:singleXmlCell", "r", follow, id);
+                    }
                     if tree.root.elements().next().is_some() {
                         self.editor.put_tree(&rel.target, &tree)?;
                     } else {
@@ -686,12 +768,6 @@ impl Patch<'_, '_> {
                         for name in ["fmlaLink", "fmlaRange", "fmlaGroup", "fmlaTxbx"] {
                             drawings::follow_attribute(&mut tree.root, name, follow, id);
                         }
-                        self.editor.put_tree(&rel.target, &tree)?;
-                    }
-                }
-                "tableSingleCells" => {
-                    if let Some(mut tree) = self.tree(&rel.target, &[])? {
-                        notes::follow_cells(&mut tree.root, "x:singleXmlCell", "r", follow, id);
                         self.editor.put_tree(&rel.target, &tree)?;
                     }
                 }
@@ -806,13 +882,49 @@ impl Patch<'_, '_> {
         Ok(())
     }
 
+    /// Puts the threads that a cut brought along on a sheet. Each also has
+    /// a note, for programs that do not know threads.
+    fn add_threads(&mut self, sheet: &str, threads: &[&Elem]) -> Result<(), XlsxError> {
+        let part = match self.editor.related(sheet, "/threadedComment")? {
+            Some(part) => part,
+            None => {
+                let markup = format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+                     <ThreadedComments xmlns=\"{THREADS_NS}\"/>"
+                );
+                let part = self.editor.add(
+                    "xl/threadedComments/threadedComment1.xml",
+                    THREADS_CT,
+                    markup.into_bytes(),
+                )?;
+                self.editor.relate(sheet, THREADS_REL, &part, false)?;
+                part
+            }
+        };
+        if let Some(mut tree) = self.tree(&part, &[])? {
+            for thread in threads {
+                let thread = thread.portable(tree.root.scope());
+                tree.root.push(thread);
+            }
+            self.editor.put_tree(&part, &tree)?;
+        }
+        Ok(())
+    }
+
     /// Pivot tables: where they are, and the cells they are made from.
-    fn pivots(&mut self, works: &[Work]) -> Result<(), XlsxError> {
+    /// Gives where each is now.
+    fn pivots(&mut self, works: &[Work], new: &[NewSheet]) -> Result<Pivots, XlsxError> {
         let follow = self.follow;
+        let mut places = Pivots::new();
         if !follow.moves_formulas() && works.iter().all(|work| work.alive) {
-            return Ok(());
+            return Ok(places);
         }
         let main = self.main().to_owned();
+        let numbers = self
+            .tree(&main, &[])?
+            .and_then(|tree| Some(book::numbers(tree.root.child("x:sheets")?, follow, new)))
+            .unwrap_or_default();
+        let number = |sheet: SheetId| numbers.get(&sheet).map(u32::to_string);
         let mut used_before: BTreeSet<String> = BTreeSet::new();
         let mut used_after: BTreeSet<String> = BTreeSet::new();
         let mut refresh: BTreeSet<String> = BTreeSet::new();
@@ -835,6 +947,13 @@ impl Patch<'_, '_> {
                     .and_then(|location| location.attr("ref"))
                     .and_then(|range| range.parse::<kernova_sheet::CellRange>().ok());
                 let place = location.map(|range| (range, follow.range(work.id, range)));
+                if let (Some(tab), Some(name)) = (number(work.id), tree.root.attr("name")) {
+                    let now = match &place {
+                        Some((_, now)) => now.and_then(|(sheet, _)| number(sheet)),
+                        None => work.alive.then(|| tab.clone()),
+                    };
+                    places.insert((tab, name.to_owned()), now);
+                }
                 match place {
                     Some((_, None)) => {
                         self.editor
@@ -897,7 +1016,7 @@ impl Patch<'_, '_> {
             }
             self.editor.put_tree(&rel.target, &tree)?;
         }
-        Ok(())
+        Ok(places)
     }
 
     /// The charts of every sheet, chart sheets included.
@@ -989,6 +1108,8 @@ impl Patch<'_, '_> {
     fn book(
         &mut self,
         new: &[NewSheet],
+        unnamed: &BTreeSet<String>,
+        renamed: &[Renamed],
         values_changed: bool,
         formulas_changed: bool,
         no_macros: bool,
@@ -1008,9 +1129,21 @@ impl Patch<'_, '_> {
         book::update_views(root, follow, &places);
         let on = |value: Option<&str>| matches!(value, Some("1" | "true"));
         book::update_names(root, follow, &places, &|defined| {
-            no_macros && (on(defined.attr("vbProcedure")) || on(defined.attr("xlm")))
+            let is_macro = on(defined.attr("vbProcedure")) || on(defined.attr("xlm"));
+            no_macros && is_macro
+                || defined
+                    .attr("name")
+                    .is_some_and(|name| unnamed.contains(&name.to_uppercase()))
         });
+        if let Some(names) = root.child_mut("x:definedNames") {
+            for name in names.elements_mut() {
+                if let Some(text) = tables::rename_columns(&name.text(), renamed) {
+                    name.set_text(&text);
+                }
+            }
+        }
         book::update_extensions(root, follow);
+        prune_links(root, &|id| !rels.iter().any(|rel| rel.id == id));
         if let Some(caches) = root.child_mut("x:pivotCaches") {
             caches
                 .items_mut()

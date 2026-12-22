@@ -101,6 +101,10 @@ const NAMESPACES: &[(&str, &str)] = &[
         "sle",
     ),
     (
+        "http://schemas.microsoft.com/office/drawing/2012/timeslicer",
+        "tsle",
+    ),
+    (
         "http://purl.oclc.org/ooxml/officeDocument/extendedProperties",
         "ap",
     ),
@@ -241,6 +245,27 @@ impl Element {
 
     pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> {
         self.elements().filter(move |element| element.is(name))
+    }
+
+    /// The children named `name` of a list whose places count, those in an
+    /// `mc:AlternateContent` as well: of its choices the fallback, the one
+    /// for readers that know nothing special.
+    pub fn entries<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> {
+        self.elements().flat_map(move |element| {
+            let inside = element.is("mc:AlternateContent").then(|| {
+                element
+                    .child("mc:Fallback")
+                    .or_else(|| element.child("mc:Choice"))
+            });
+            std::iter::once(element)
+                .chain(
+                    inside
+                        .flatten()
+                        .into_iter()
+                        .flat_map(|choice| choice.elements()),
+                )
+                .filter(move |element| element.is(name))
+        })
     }
 
     /// The text directly inside the element.

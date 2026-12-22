@@ -4,6 +4,7 @@ use crate::XlsxError;
 use crate::vocab::{
     DEFAULT_THEME, PORTABLE_FORMATS, border_kind, border_style_name, builtin_format, indexed_color,
 };
+use crate::xstring::decode;
 use kernova_ooxml::xml::Element;
 use kernova_ooxml::{Package, is_legacy_office, package::rel_type};
 use kernova_sheet::formula::{offset_text, parse};
@@ -22,6 +23,10 @@ const MAX_CELLS_PER_SHEET: usize = 5_000_000;
 const MAX_CELLS: usize = 20_000_000;
 /// The most bytes all parts may unpack to.
 const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+/// The most bytes the texts and formulas of all cells may come to. Cells
+/// share a text and a formula in the file, so a small file can ask for a
+/// lot of them.
+const MAX_CELL_TEXT: usize = 512 * 1024 * 1024;
 /// The most styles a workbook may have, as in Excel.
 const MAX_STYLES: usize = 65_000;
 
@@ -192,6 +197,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let mut total_cells = 0usize;
+    let mut text_left = MAX_CELL_TEXT;
     let mut active = 0usize;
     let mut parts = Vec::new();
     let sheets: Vec<Element> = workbook_xml
@@ -218,8 +224,15 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         };
         let state = entry.attr("state").unwrap_or("visible");
         let hidden = state == "hidden" || state == "veryHidden";
-        let (mut props, cells) =
-            read_sheet(&xml, &strings, &formats, &theme, date1904, &mut warnings)?;
+        let (mut props, cells) = read_sheet(
+            &xml,
+            &strings,
+            &formats,
+            &theme,
+            date1904,
+            &mut text_left,
+            &mut warnings,
+        )?;
         if let Some(area) = print_area(&workbook_xml, tab) {
             props.page.print_area = Some(area);
         }
@@ -282,8 +295,6 @@ struct Formats {
     blank: Vec<bool>,
     /// Whether the format shows numbers as dates.
     dates: Vec<bool>,
-    /// Whether the first looks like Kernova's first style.
-    usual: bool,
 }
 
 fn read_core(core: &Element) -> Metadata {
@@ -500,7 +511,7 @@ fn read_styles(
     let fonts: Vec<Font> = styles
         .child("x:fonts")
         .map(|list| {
-            list.children_named("x:font")
+            list.entries("x:font")
                 .map(|font| Font {
                     name: font
                         .child("x:name")
@@ -522,7 +533,7 @@ fn read_styles(
     let fills: Vec<Option<Color>> = styles
         .child("x:fills")
         .map(|list| {
-            list.children_named("x:fill")
+            list.entries("x:fill")
                 .map(|fill| {
                     if let Some(pattern) = fill.child("x:patternFill") {
                         match pattern.attr("patternType") {
@@ -553,7 +564,7 @@ fn read_styles(
     let borders: Vec<Borders> = styles
         .child("x:borders")
         .map(|list| {
-            list.children_named("x:border")
+            list.entries("x:border")
                 .map(|border| {
                     let side = |name: &str| {
                         let side = border.child(name)?;
@@ -586,7 +597,8 @@ fn read_styles(
     let Some(xfs) = styles.child("x:cellXfs") else {
         return map;
     };
-    for (place, xf) in xfs.children_named("x:xf").take(MAX_STYLES).enumerate() {
+    let mut usual: Option<CellStyle> = None;
+    for (place, xf) in xfs.entries("x:xf").take(MAX_STYLES).enumerate() {
         let index = |name: &str| {
             xf.attr(name)
                 .and_then(|v| v.parse::<usize>().ok())
@@ -648,17 +660,17 @@ fn read_styles(
             && is_plain(&plain_fonts, "fontId")
             && is_plain(&plain_fills, "fillId")
             && is_plain(&plain_borders, "borderId");
-        map.blank.push(style.is_default());
+        // One like that of a cell with no format shows nothing by itself.
+        let usual = usual.get_or_insert_with(|| style.clone());
+        map.blank.push(style.looks_like(usual));
         map.dates.push(is_date_code(style.format_code()));
-        // The first format is what a cell without one has. Where it looks
-        // like Kernova's own first style, it is that style, and a style
-        // that remembers no format is taken to differ from it. In a file
-        // with another usual font, every style remembers its own.
-        let usual = map.usual || (place == 0 && style.is_default());
         if place == 0 {
-            map.usual = usual;
+            // What a cell without a format has.
+            builder.usual_style(style);
+            map.styles.push(StyleId::DEFAULT);
+            continue;
         }
-        if !(place == 0 && usual) && !(plain && usual) {
+        if !plain {
             style.file_format = Some(place as u32);
         }
         map.styles.push(builder.style(style));
@@ -680,14 +692,14 @@ fn read_shared_strings(sst: &Element, warnings: &mut Warnings) -> Result<Vec<Str
 /// The plain text of a string item: its `t`, or its runs' text.
 fn rich_text(si: &Element, warnings: &mut Warnings) -> String {
     if let Some(t) = si.child("x:t") {
-        return t.text();
+        return decode(&t.text()).into_owned();
     }
     let mut text = String::new();
     let mut runs = 0;
     for run in si.children_named("x:r") {
         runs += 1;
         if let Some(t) = run.child("x:t") {
-            text.push_str(&t.text());
+            text.push_str(&decode(&t.text()));
         }
     }
     if runs > 1 || si.children_named("x:r").any(|r| r.child("x:rPr").is_some()) {
@@ -867,12 +879,20 @@ fn condition_of(operator: Option<&str>, val: &str) -> Condition {
     }
 }
 
+fn text_len(value: &Value) -> usize {
+    match value {
+        Value::Text(text) => text.len(),
+        _ => 0,
+    }
+}
+
 fn read_sheet(
     xml: &Element,
     strings: &[String],
     formats: &Formats,
     theme: &[Color; 12],
     date1904: bool,
+    text_left: &mut usize,
     warnings: &mut Warnings,
 ) -> Result<(SheetProps, BTreeMap<CellRef, Cell>), XlsxError> {
     let mut props = SheetProps::default();
@@ -1009,7 +1029,7 @@ fn read_sheet(
                         .and_then(|i| strings.get(i))
                         .map(|t| Value::Text(t.clone()))
                         .unwrap_or(Value::Empty),
-                    "str" => v.map_or(Value::Empty, Value::Text),
+                    "str" => v.map_or(Value::Empty, |v| Value::Text(decode(&v).into_owned())),
                     "inlineStr" => c
                         .child("x:is")
                         .map(|is| Value::Text(rich_text(is, warnings)))
@@ -1093,6 +1113,13 @@ fn read_sheet(
                         };
                     }
                 }
+                let texts = match &content {
+                    CellContent::Value(value) => text_len(value),
+                    CellContent::Formula { text, cached } => text.len() + text_len(cached),
+                };
+                *text_left = text_left
+                    .checked_sub(texts)
+                    .ok_or_else(|| XlsxError::TooLarge("worksheet".into()))?;
                 let blank = formats.blank.get(format).copied().unwrap_or(true)
                     && content == CellContent::default();
                 let cell = Cell { content, style };

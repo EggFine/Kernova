@@ -64,6 +64,51 @@ pub(super) struct Styles<'a> {
     over: HashMap<(u32, StyleId), u32>,
 }
 
+/// Which style of the source each of the workbook's styles is.
+pub(super) struct SameStyles(Vec<Option<StyleId>>);
+
+impl SameStyles {
+    /// A workbook that has just been read has them in the source's order.
+    /// One from a file of Kernova's own has the order it always had.
+    pub fn new(base: &Workbook, now: &Workbook) -> Self {
+        let key = |style: &CellStyle| {
+            (
+                style.file_format,
+                style.font.clone(),
+                style.font_size.map(f32::to_bits),
+                style.number_format.clone(),
+                (style.bold, style.italic),
+            )
+        };
+        let known = base.styles();
+        let mut places: HashMap<_, Vec<usize>> = HashMap::new();
+        if known.len() != now.styles().len() || known != now.styles() {
+            for (index, style) in known.iter().enumerate() {
+                places.entry(key(style)).or_default().push(index);
+            }
+        }
+        let find = |index: usize, style: &CellStyle| {
+            if known.get(index) == Some(style) {
+                return Some(index);
+            }
+            let same = places.get(&key(style))?;
+            same.iter().copied().find(|index| known[*index] == *style)
+        };
+        SameStyles(
+            now.styles()
+                .iter()
+                .enumerate()
+                .map(|(index, style)| find(index, style).map(|index| StyleId(index as u32)))
+                .collect(),
+        )
+    }
+
+    /// Whether the style `base` of the source is the workbook's `now`.
+    pub fn are_same(&self, base: StyleId, now: StyleId) -> bool {
+        self.0.get(now.0 as usize) == Some(&Some(base))
+    }
+}
+
 impl<'a> Styles<'a> {
     /// `looks` are the styles the file's formats were read as.
     pub fn new(tree: Tree, now: &'a Workbook, looks: Vec<CellStyle>) -> Self {
@@ -108,9 +153,7 @@ impl<'a> Styles<'a> {
         {
             index as u32
         } else {
-            // What the style does not say is as the file's first format
-            // has it, its usual font for one.
-            self.make(0, &CellStyle::default(), &style)
+            self.derive(0, &style)
         };
         self.found.insert(id, index);
         index
@@ -138,36 +181,40 @@ impl<'a> Styles<'a> {
     /// Adds an item to one of the lists, or finds the same one there.
     fn add(&mut self, list: &str, item: Elem) -> usize {
         let wanted = item.to_xml();
+        let name = item.name().to_owned();
         let elem = self.tree.root.child_or_insert(list, PARTS);
+        if elem.entries(&name).next().is_none() {
+            // The file leaves its formats without what they count from.
+            for first in first_of(elem.scope(), list) {
+                elem.push(first);
+            }
+        }
         if let Some(index) = elem
-            .elements()
-            .filter(|known| known.is(item.name()))
+            .entries(&name)
             .position(|known| known.to_xml() == wanted)
         {
             return index;
         }
         elem.push(item);
-        let count = elem.elements().count();
+        let count = elem.entries(&name).count();
         elem.set_attr("count", count.to_string());
         self.changed = true;
         count - 1
     }
 
-    fn item(&self, list: &str, index: usize) -> Option<Elem> {
-        self.tree.root.child(list)?.elements().nth(index).cloned()
+    fn item(&self, list: &str, name: &str, index: usize) -> Option<Elem> {
+        let list = self.tree.root.child(list)?;
+        let item = list.entries(name).nth(index)?;
+        Some(item.portable(list.scope()))
     }
 
     /// The format `from` with only what looks different in `style`
     /// changed: a theme's font, an angle or a lock stay.
     fn derive(&mut self, from: usize, style: &CellStyle) -> u32 {
-        let look = self.looks[from].clone();
-        self.make(from, &look, style)
-    }
-
-    fn make(&mut self, from: usize, look: &CellStyle, style: &CellStyle) -> u32 {
+        let look = self.looks.get(from).cloned().unwrap_or_default();
         let scope = self.tree.root.scope().clone();
         let mut xf = self
-            .item("x:cellXfs", from)
+            .item("x:cellXfs", "x:xf", from)
             .unwrap_or_else(|| Elem::new(&scope, "x:xf").with("xfId", "0"));
         let part = |xf: &Elem, name: &str| -> usize {
             xf.attr(name).and_then(|v| v.parse().ok()).unwrap_or(0)
@@ -184,9 +231,9 @@ impl<'a> Styles<'a> {
                 == (look.bold, look.italic, look.underline, look.strike);
         if !same_font {
             let font = self
-                .item("x:fonts", part(&xf, "fontId"))
+                .item("x:fonts", "x:font", part(&xf, "fontId"))
                 .unwrap_or_else(|| Elem::new(&scope, "x:font"));
-            let font = font_like(font, look, style);
+            let font = font_like(font, &look, style);
             let id = self.add("x:fonts", font);
             xf.set_attr("fontId", id.to_string());
             xf.set_attr("applyFont", "1");
@@ -209,7 +256,7 @@ impl<'a> Styles<'a> {
         }
         if style.borders != look.borders {
             let mut border = self
-                .item("x:borders", part(&xf, "borderId"))
+                .item("x:borders", "x:border", part(&xf, "borderId"))
                 .unwrap_or_else(|| Elem::new(&scope, "x:border"));
             let (new, old) = (&style.borders, &look.borders);
             for (name, other, new, old) in [
@@ -233,7 +280,7 @@ impl<'a> Styles<'a> {
             xf.set_attr("applyBorder", "1");
         }
         if (style.h_align, style.v_align, style.wrap) != (look.h_align, look.v_align, look.wrap) {
-            align(&mut xf, look, style);
+            align(&mut xf, &look, style);
             xf.set_attr("applyAlignment", "1");
         }
         self.add("x:cellXfs", xf) as u32
@@ -275,19 +322,31 @@ impl<'a> Styles<'a> {
     /// Whether the file has formats at all; one without has nothing to
     /// add to.
     pub fn is_usable(tree: &Tree) -> bool {
-        [
-            "x:fonts",
-            "x:fills",
-            "x:borders",
-            "x:cellStyleXfs",
-            "x:cellXfs",
-        ]
-        .iter()
-        .all(|list| {
-            tree.root
-                .child(list)
-                .is_some_and(|list| list.elements().next().is_some())
-        })
+        tree.root
+            .child("x:cellXfs")
+            .is_some_and(|list| list.entries("x:xf").next().is_some())
+    }
+}
+
+/// What a list of fonts, fills or borders starts with, for a file that has
+/// none.
+fn first_of(scope: &Arc<Scope>, list: &str) -> Vec<Elem> {
+    let fill = |kind: &str| {
+        Elem::new(scope, "x:fill")
+            .holding(Elem::new(scope, "x:patternFill").with("patternType", kind))
+    };
+    match list {
+        "x:fonts" => vec![
+            Elem::new(scope, "x:font")
+                .holding(
+                    Elem::new(scope, "x:sz")
+                        .with("val", kernova_sheet::DEFAULT_FONT_SIZE.to_string()),
+                )
+                .holding(Elem::new(scope, "x:name").with("val", kernova_sheet::DEFAULT_FONT)),
+        ],
+        "x:fills" => vec![fill("none"), fill("gray125")],
+        "x:borders" => vec![Elem::new(scope, "x:border")],
+        _ => Vec::new(),
     }
 }
 

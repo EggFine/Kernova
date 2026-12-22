@@ -153,6 +153,11 @@ pub struct Elem {
     end: Option<Raw>,
 }
 
+/// The namespaces that a part lets readers ignore, as the start of names in
+/// them. See [`Elem::ignorable`].
+#[derive(Clone, Debug, Default)]
+pub struct Ignorable(Vec<String>);
+
 /// What an element holds.
 #[derive(Clone, Debug)]
 pub enum Item {
@@ -452,6 +457,25 @@ impl Elem {
         self.elements().filter(move |elem| elem.is(name))
     }
 
+    /// The children named `name` of a list whose places count, as
+    /// [`xml::Element::entries`] finds them.
+    pub fn entries<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Elem> {
+        self.elements().flat_map(move |elem| {
+            let inside = elem.is("mc:AlternateContent").then(|| {
+                elem.child("mc:Fallback")
+                    .or_else(|| elem.child("mc:Choice"))
+            });
+            std::iter::once(elem)
+                .chain(
+                    inside
+                        .flatten()
+                        .into_iter()
+                        .flat_map(|choice| choice.elements()),
+                )
+                .filter(move |elem| elem.is(name))
+        })
+    }
+
     /// The element down a path of names.
     pub fn at(&self, path: &[&str]) -> Option<&Elem> {
         path.iter().try_fold(self, |elem, name| elem.child(name))
@@ -589,6 +613,45 @@ impl Elem {
                 })
                 .collect(),
         }
+    }
+
+    /// What the part, whose root this is, marks as something that readers
+    /// may ignore.
+    pub fn ignorable(&self) -> Ignorable {
+        let prefixes = self.attr("mc:Ignorable").unwrap_or_default();
+        Ignorable(
+            prefixes
+                .split_whitespace()
+                .filter_map(|prefix| self.scope.uri(prefix))
+                .map(|uri| match short_prefix(uri) {
+                    Some(short) => format!("{short}:"),
+                    None => format!("{{{uri}}}"),
+                })
+                .collect(),
+        )
+    }
+
+    /// The element without what its part lets readers ignore. Another part
+    /// it goes to does not say so, and readers would stumble over it.
+    pub fn without(&self, ignorable: &Ignorable) -> Elem {
+        let mut copy = self.clone();
+        if ignorable.0.is_empty() {
+            return copy;
+        }
+        let is_one = |name: &str| ignorable.0.iter().any(|start| name.starts_with(&**start));
+        copy.prune(&mut |elem| is_one(elem.name()));
+        copy.walk_mut(&mut |elem| {
+            let extra: Vec<String> = elem
+                .attrs()
+                .map(|(name, _)| name)
+                .filter(|name| is_one(name))
+                .map(str::to_owned)
+                .collect();
+            for name in extra {
+                elem.remove_attr(&name);
+            }
+        });
+        copy
     }
 
     /// A copy to put in another part: it declares every prefix that it

@@ -27,6 +27,7 @@ pub(super) fn follow_notes(
         .map(|list| list.elements().map(Elem::text).collect())
         .unwrap_or_default();
     let mut taken = Vec::new();
+    let ignorable = root.ignorable();
     let Some(list) = root.child_mut("x:commentList") else {
         return taken;
     };
@@ -53,7 +54,7 @@ pub(super) fn follow_notes(
                 sheet,
                 at,
                 Taken {
-                    note: note.clone(),
+                    note: note.without(&ignorable),
                     author,
                     shape: None,
                 },

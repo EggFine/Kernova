@@ -7,7 +7,7 @@
 //! byte for byte.
 
 use crate::package::{Package, Relationship, rels_part, resolve, split_part};
-use crate::tree::{Elem, Scope, Tree};
+use crate::tree::{Elem, Tree};
 use crate::{OpcError, xml};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Write};
@@ -40,6 +40,56 @@ struct Content {
     bytes: Vec<u8>,
 }
 
+/// A part of the package itself with nothing in it, written without
+/// prefixes as every program does.
+fn blank(root: &str, namespace: &str) -> Tree {
+    let markup = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <{root} xmlns=\"{namespace}\"/>"
+    );
+    Tree::parse(markup.as_bytes(), &[]).expect("well formed")
+}
+
+/// What does not hold together in a package: relationships to parts that
+/// are not there or with the same id, and parts without a content type.
+fn faults(bytes: &[u8]) -> Result<Vec<String>, OpcError> {
+    let mut editor = Editor::open(bytes)?;
+    let names = editor.package.names().to_vec();
+    let mut found = Vec::new();
+    for name in names.iter().filter(|name| !name.ends_with('/')) {
+        let id = key(name);
+        if id == key(CONTENT_TYPES) {
+            continue;
+        }
+        if editor.content_type(name).is_none() {
+            found.push(format!("{name}: no content type"));
+        }
+        let Some(source) = id.strip_suffix(".rels") else {
+            continue;
+        };
+        let source = source.replacen("_rels/", "", 1);
+        let mut ids = HashSet::new();
+        for rel in editor.relationships(&source)? {
+            if !rel.external && !editor.package.has_part(&rel.target) {
+                found.push(format!("{source}: {} is not there", rel.target));
+            }
+            if !ids.insert(rel.id.clone()) {
+                found.push(format!("{source}: {} is there twice", rel.id));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// What does not hold together in a package that was made from another one,
+/// where it did.
+pub fn new_faults(before: &[u8], after: &[u8]) -> Result<Vec<String>, OpcError> {
+    let known: HashSet<String> = faults(before)?.into_iter().collect();
+    let mut found = faults(after)?;
+    found.retain(|fault| !known.contains(fault));
+    Ok(found)
+}
+
 /// The relationships of one part, being changed.
 #[derive(Clone, Debug)]
 struct Rels {
@@ -65,7 +115,10 @@ impl<'a> Editor<'a> {
         let mut package = Package::open(source)?;
         let types = match package.read(CONTENT_TYPES)? {
             Some(bytes) => parse(CONTENT_TYPES, &bytes, &[])?,
-            None => Tree::new(Elem::new(&Scope::of(&[]), "ct:Types")),
+            None => blank(
+                "Types",
+                "http://schemas.openxmlformats.org/package/2006/content-types",
+            ),
         };
         Ok(Editor {
             source,
@@ -268,9 +321,12 @@ impl<'a> Editor<'a> {
         let id = key(source);
         if !self.rels.contains_key(&id) {
             let part = rels_part(&id);
-            let tree = self
-                .tree(&part, &[])?
-                .unwrap_or_else(|| Tree::new(Elem::new(&Scope::of(&[]), "rel:Relationships")));
+            let tree = self.tree(&part, &[])?.unwrap_or_else(|| {
+                blank(
+                    "Relationships",
+                    "http://schemas.openxmlformats.org/package/2006/relationships",
+                )
+            });
             self.rels.insert(
                 id.clone(),
                 Rels {

@@ -14,9 +14,10 @@ mod export;
 mod import;
 mod patch;
 mod vocab;
+mod xstring;
 
 use kernova_ooxml::OpcError;
-use kernova_sheet::{SheetId, SourceFile, StyleId, Workbook};
+use kernova_sheet::{CellRef, SheetId, SourceFile, StyleId, Workbook};
 use std::collections::HashMap;
 
 /// A workbook read from an XLSX file, with notes on what could not be
@@ -48,6 +49,12 @@ pub enum XlsxError {
     TooLarge(String),
     #[error("读写 Excel 工作簿时出错：{0}")]
     Io(#[from] std::io::Error),
+    /// A file made to take the place of the one it came from is not right.
+    /// The message says where.
+    #[error(
+        "写出来的 Excel 文件没有通过 Kernova 的自查，所以没有存，原来的文件没有动。请先另存为 .kns，免得丢掉这次的改动。\n详细信息：{0}"
+    )]
+    Check(String),
 }
 
 impl From<OpcError> for XlsxError {
@@ -78,8 +85,12 @@ pub struct Exported {
     pub bytes: Vec<u8>,
     /// The ids of the file's worksheets in the workbook, in its order.
     pub ids: Vec<SheetId>,
-    /// The file's cell format of each style that has one.
+    /// The file's cell format of each style of which the file says more
+    /// than the workbook, for [`Workbook::set_file_formats`].
     pub formats: HashMap<StyleId, u32>,
+    /// The same for single cells: the file says more of one than its style
+    /// is known to.
+    pub cells: Vec<(SheetId, CellRef, u32)>,
     /// Whether a digital signature was taken off: it was for the file as
     /// it was.
     pub signature_removed: bool,
@@ -113,20 +124,25 @@ pub fn export(workbook: &Workbook) -> Result<Vec<u8>, XlsxError> {
 /// Writes a workbook as a file of a kind, as [`export`] does.
 pub fn export_as(workbook: &Workbook, kind: FileKind) -> Result<Exported, XlsxError> {
     if let Some(source) = workbook.source() {
-        let patched = patch::patch(workbook, source, Some(kind))?;
-        return Ok(Exported {
-            bytes: patched.bytes,
-            ids: patched.ids,
-            formats: patched.formats,
-            signature_removed: patched.signature_removed,
-        });
+        return patch::patch(workbook, source, Some(kind));
     }
     Ok(Exported {
         bytes: export::export(workbook, kind == FileKind::MacroWorkbook)?,
         ids: workbook.sheets().iter().map(|sheet| sheet.id()).collect(),
         formats: HashMap::new(),
+        cells: Vec::new(),
         signature_removed: false,
     })
+}
+
+/// The workbook's [source](Workbook::source) with every edit since, for
+/// one of Kernova's own files to keep what the workbook does not show.
+/// `None` for a workbook that did not come from an Excel file.
+pub fn export_source(workbook: &Workbook) -> Result<Option<Exported>, XlsxError> {
+    let source = workbook.source();
+    source
+        .map(|source| patch::patch(workbook, source, None))
+        .transpose()
 }
 
 /// Writes a workbook as an XLSM file, the kind that may hold macros; the

@@ -74,7 +74,8 @@ impl<'a> Geometry<'a> {
         let mut index = from.0;
         while index < last {
             let size = self.size(row, index);
-            if left <= size {
+            // At the end of a cell is the start of the next.
+            if left < size || left == 0 {
                 break;
             }
             left -= size;
@@ -281,7 +282,7 @@ pub(super) fn follow_drawing(
     old: &Geometry<'_>,
     new: &Geometry<'_>,
 ) {
-    for anchor in root.elements_mut() {
+    let mut place = |anchor: &mut Elem| {
         let tie = match anchor.name() {
             "xdr:twoCellAnchor" => match anchor.attr("editAs") {
                 Some("oneCell") => Tie::Place,
@@ -289,19 +290,19 @@ pub(super) fn follow_drawing(
                 _ => Tie::Both,
             },
             "xdr:oneCellAnchor" => Tie::Place,
-            // One within a choice between ways to write it.
-            _ => {
-                for inner in anchor.elements_mut() {
-                    for anchor in inner.elements_mut() {
-                        if anchor.is("xdr:twoCellAnchor") {
-                            follow_corners(anchor, follow, id, Tie::Both, old, new);
-                        }
-                    }
-                }
-                continue;
-            }
+            _ => return,
         };
         follow_corners(anchor, follow, id, tie, old, new);
+    };
+    for anchor in root.elements_mut() {
+        if anchor.is("mc:AlternateContent") {
+            // A choice between ways to write one.
+            for choice in anchor.elements_mut() {
+                choice.elements_mut().for_each(&mut place);
+            }
+        } else {
+            place(anchor);
+        }
     }
     follow_text_links(root, follow, id);
 }

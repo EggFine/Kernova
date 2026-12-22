@@ -12,9 +12,11 @@ use crate::cell::{MAX_COLS, MAX_ROWS};
 use crate::formula::refs::{Axis, Move, Shift};
 use crate::formula::{Area, Template};
 use crate::{CellRange, CellRef, SheetId};
+use serde::{Deserialize, Serialize};
 
 /// An edit that moved cells.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Change {
     /// Rows (or columns) put in at `at`, or taken out for a `count` below
     /// zero.
@@ -50,6 +52,45 @@ pub(crate) enum Followed {
 }
 
 impl Change {
+    /// Whether an edit could have made it, for one read from a file.
+    pub(crate) fn is_possible(&self) -> bool {
+        let on_sheet = |at: CellRef| at.row < MAX_ROWS && at.col < MAX_COLS;
+        let is_range = |range: &CellRange| {
+            on_sheet(range.end)
+                && range.start.row <= range.end.row
+                && range.start.col <= range.end.col
+        };
+        match self {
+            Change::Shift {
+                rows, at, count, ..
+            } => {
+                let last = if *rows { MAX_ROWS } else { MAX_COLS };
+                *at < last && count.unsigned_abs() <= u64::from(last)
+            }
+            Change::Move { range, at, .. } => {
+                is_range(range)
+                    && on_sheet(*at)
+                    && at.row + range.rows() <= MAX_ROWS
+                    && at.col + range.cols() <= MAX_COLS
+            }
+            Change::Sort {
+                range,
+                rows,
+                places,
+                ..
+            } => {
+                let count = if *rows { range.rows() } else { range.cols() };
+                let mut seen = vec![false; places.len()];
+                is_range(range)
+                    && places.len() == count as usize
+                    && places.iter().all(|place| {
+                        seen.get_mut(*place as usize)
+                            .is_some_and(|seen| !std::mem::replace(seen, true))
+                    })
+            }
+        }
+    }
+
     fn shift(&self) -> Option<Shift<'static>> {
         match *self {
             Change::Shift {

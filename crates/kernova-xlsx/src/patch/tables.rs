@@ -3,6 +3,7 @@
 
 use super::follow::Follow;
 use super::sheet::{a1, follow_sort};
+use crate::xstring::{decode, encode_name};
 use kernova_ooxml::tree::Elem;
 use kernova_sheet::{CellContent, CellRange, CellRef, Change, SheetId, Value};
 use std::collections::HashMap;
@@ -173,7 +174,7 @@ pub(super) fn follow_table(
                     .with("name", "")
             }
         };
-        let old = unescape(column.attr("name").unwrap_or_default());
+        let old = decode_name(column.attr("name").unwrap_or_default());
         let was_content = from.and_then(|index| {
             base?
                 .cell(CellRef::new(was.start.row, was.start.col + index as u32))
@@ -193,7 +194,7 @@ pub(super) fn follow_table(
                 names.iter().any(|known| same(known, name))
                     || columns.iter().skip(place + 1).flatten().any(|index| {
                         same(
-                            &unescape(before[*index].attr("name").unwrap_or_default()),
+                            &decode_name(before[*index].attr("name").unwrap_or_default()),
                             name,
                         )
                     })
@@ -213,7 +214,7 @@ pub(super) fn follow_table(
                 headings.insert((sheet, at), name.clone());
             }
             if name != old {
-                column.set_attr("name", escape(&name));
+                column.set_attr("name", encode_name(&name).into_owned());
                 if from.is_some() {
                     renamed.push(Renamed {
                         table: table.clone(),
@@ -236,7 +237,7 @@ pub(super) fn follow_table(
         if !columns.contains(&Some(index)) {
             renamed.push(Renamed {
                 table: table.clone(),
-                old: unescape(column.attr("name").unwrap_or_default()),
+                old: decode_name(column.attr("name").unwrap_or_default()),
                 new: None,
             });
         }
@@ -261,42 +262,25 @@ pub(super) fn follow_table(
     Outcome::Stays(sheet)
 }
 
-/// Column names write a line end and the like as `_x000a_`.
-fn unescape(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut rest = name;
-    while let Some(at) = rest.find("_x") {
-        let code = rest.get(at + 2..at + 6);
-        let ch = code
-            .filter(|_| rest[at..].as_bytes().get(6) == Some(&b'_'))
-            .and_then(|code| u32::from_str_radix(code, 16).ok())
-            .and_then(char::from_u32);
-        out.push_str(&rest[..at]);
-        match ch {
-            Some(ch) => {
-                out.push(ch);
-                rest = &rest[at + 7..];
-            }
-            None => {
-                out.push_str("_x");
-                rest = &rest[at + 2..];
-            }
+/// Gives the formulas that a table itself holds the new names of columns.
+/// Says whether that changed any.
+pub(super) fn rename_in_table(root: &mut Elem, renamed: &[Renamed]) -> bool {
+    let mut changed = false;
+    root.walk_mut(&mut |elem| {
+        if matches!(
+            elem.name(),
+            "x:calculatedColumnFormula" | "x:totalsRowFormula"
+        ) && let Some(text) = rename_columns(&elem.text(), renamed)
+        {
+            elem.set_text(&text);
+            changed = true;
         }
-    }
-    out.push_str(rest);
-    out
+    });
+    changed
 }
 
-fn escape(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_control() {
-            out.push_str(&format!("_x{:04x}_", ch as u32));
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+fn decode_name(name: &str) -> String {
+    decode(name).into_owned()
 }
 
 /// Gives formulas the new names of the columns they use:
@@ -430,11 +414,5 @@ mod tests {
         );
         assert_eq!(rename("表2[单价]+表1[总价]"), None);
         assert_eq!(rename("SUM(表1[数量])").as_deref(), Some("SUM(表1[#REF!])"));
-    }
-
-    #[test]
-    fn reads_names_with_line_ends() {
-        assert_eq!(unescape("a_x000a_b_x_c_xyz"), "a\nb_x_c_xyz");
-        assert_eq!(escape("a\nb"), "a_x000a_b");
     }
 }
