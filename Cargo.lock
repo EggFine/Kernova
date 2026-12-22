@@ -4297,6 +4297,7 @@ dependencies = [
  "jiff 1.1.1",
  "kernova-document",
  "libm",
+ "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
