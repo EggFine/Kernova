@@ -207,8 +207,11 @@ pub(super) fn slide_info(slide: &Slide, index: usize) -> Value {
     if slide.hidden {
         entry["hidden"] = json!(true);
     }
-    if let Some(color) = slide.background {
-        entry["background"] = json!(color);
+    match &slide.background {
+        None => {}
+        Some(Background::Solid(color)) => entry["background"] = json!(color),
+        Some(Background::Gradient(gradient)) => entry["background"] = json!(gradient),
+        Some(Background::Picture(_)) => entry["background"] = json!("picture"),
     }
     entry
 }

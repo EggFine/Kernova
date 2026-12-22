@@ -483,7 +483,7 @@ fn set_slide_properties_changes_layouts_and_notes() {
         presentation
             .slides()
             .iter()
-            .all(|slide| slide.background == Color::from_hex("222222"))
+            .all(|slide| slide.background == Color::from_hex("222222").map(Background::Solid))
     );
     edit(
         &mut presentation,

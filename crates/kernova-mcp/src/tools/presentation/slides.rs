@@ -219,8 +219,8 @@ impl New {
         if !self.notes.is_empty() {
             tx.set_notes(id, &self.notes)?;
         }
-        if self.background.is_some() {
-            tx.set_background(id, self.background)?;
+        if let Some(color) = self.background {
+            tx.set_background(id, Some(Background::Solid(color)))?;
         }
         Ok(())
     }
@@ -464,7 +464,7 @@ fn set_slide_properties(args: &Args, open: &OpenPresentation) -> Result<Prepared
                     tx.apply_layout(*id, layout)?;
                 }
                 if let Some(background) = background {
-                    tx.set_background(*id, background)?;
+                    tx.set_background(*id, background.map(Background::Solid))?;
                 }
                 if let Some(hidden) = hidden {
                     tx.set_hidden(*id, hidden)?;
