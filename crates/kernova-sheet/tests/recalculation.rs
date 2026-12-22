@@ -232,7 +232,7 @@ fn one_edit(random: &mut Random, wb: &mut Workbook, history: &mut History) -> St
         .map(|sheet| sheet.name().to_owned())
         .collect();
     let sheet = wb.sheets()[random.below(sheets.len() as u32) as usize].id();
-    let kind = random.below(40);
+    let kind = random.below(42);
     let (from, to) = (range(random), cell(random));
     let mut what = String::new();
     if kind == 0 {

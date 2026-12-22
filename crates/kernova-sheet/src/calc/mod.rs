@@ -22,7 +22,7 @@ pub(crate) mod spill;
 pub use options::Calculation;
 
 use crate::changes::Changes;
-use crate::formula::eval::{Book, Calc, Outcome, Work};
+use crate::formula::eval::{Book, Calc, Fixed, Outcome, Work};
 use crate::{
     Cell, CellContent, CellRange, CellRef, CellStyle, Change, DefinedName, Sheet, SheetId, Value,
 };
@@ -85,6 +85,8 @@ struct Loaded {
     used: Vec<Option<(u32, u32)>>,
     /// Formulas found to read what only their values tell.
     restless: QuickSet<u64>,
+    /// The formulas that fill a set number of cells.
+    fixed: Fixed,
 }
 
 /// What a round of calculation leaves for the next.
@@ -305,6 +307,12 @@ impl Engine {
             cells.dedup();
         }
         let columns = || cells.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1));
+        // No other array has the cells that one with a set size is to fill.
+        if !loaded.fixed.is_empty() {
+            for &(sheet, col, row) in &cells {
+                free.extend(loaded.filled(sheet, CellRef::new(row, col)));
+            }
+        }
         if known {
             for cells in columns() {
                 let (sheet, col, _) = cells[0];
@@ -325,6 +333,13 @@ impl Engine {
                 }
                 dirty.touch(&loaded.groups, &loaded.index, sheet, range);
                 self.spills.disturbed(sheet, range, &mut disturbed);
+            }
+        }
+        if !loaded.fixed.is_empty() {
+            for &(sheet, col, row) in &cells {
+                if let Some((sheet, range)) = loaded.filled(sheet, CellRef::new(row, col)) {
+                    self.spills.disturbed(sheet, range, &mut disturbed);
+                }
             }
         }
         for (sheet, range) in stirred {
@@ -409,6 +424,7 @@ impl Engine {
             .with_spills(std::mem::take(&mut self.spills), circular)
             .within(std::mem::take(&mut loaded.used))
             .iterating(&parts.options)
+            .filling(&loaded.fixed)
             .run(loaded.work(&dirty.runs));
         loaded.used = used;
         self.spills = spills;
@@ -451,8 +467,15 @@ impl Engine {
         let book = Book::new(parts.sheets, parts.names);
         let mut groups = Groups::default();
         let mut used = Vec::new();
+        let mut fixed = Fixed::new();
         for (i, sheet) in parts.sheets.iter().enumerate() {
-            groups.load(i, sheet.cells.formulas(), &book);
+            let formulas = sheet.cells.formula_cells().filter_map(|(at, cell)| {
+                if let Some(extent) = cell.fills() {
+                    fixed.insert((i, at), extent);
+                }
+                Some((at, cell.formula_text()?))
+            });
+            groups.load(i, formulas, &book);
             let mut bounds = sheet.cells.last();
             for (_, spill) in self.spills.on(i) {
                 let (row, col) = bounds.unwrap_or_default();
@@ -467,6 +490,7 @@ impl Engine {
             index: Vec::new(),
             used,
             restless: QuickSet::default(),
+            fixed,
         };
         loaded.index_all(parts.sheets.len());
         self.loaded = Some(Box::new(loaded));
@@ -549,14 +573,29 @@ impl Loaded {
         self.used[sheet] = Some((row.max(at.row), col.max(at.col)));
     }
 
+    /// The cells that a formula with a set size is to fill.
+    fn filled(&self, sheet: usize, at: CellRef) -> Option<(usize, CellRange)> {
+        let extent = self.fixed.get(&(sheet, at))?;
+        Some((sheet, extent.from(at)?))
+    }
+
     /// Reads the changed cells of a column again: each a sheet, a column
     /// and a row.
     fn read_again(&mut self, data: &Sheet, sheet: usize, col: u32, cells: &[(usize, u32, u32)]) {
         let mut changed: Vec<Changed> = Vec::with_capacity(cells.len());
         for (.., row) in cells {
             let cell = data.cell(CellRef::new(*row, col));
+            let at = CellRef::new(*row, col);
             if cell.is_some() {
-                self.uses(sheet, CellRef::new(*row, col));
+                self.uses(sheet, at);
+            }
+            match cell.and_then(Cell::fills) {
+                Some(extent) => {
+                    self.fixed.insert((sheet, at), extent);
+                }
+                None => {
+                    self.fixed.remove(&(sheet, at));
+                }
             }
             changed.push((*row, cell.and_then(Cell::formula_text)));
         }

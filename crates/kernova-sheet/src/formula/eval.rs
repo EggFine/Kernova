@@ -21,7 +21,7 @@ use crate::calc::hash::{QuickMap, QuickSet, key};
 use crate::calc::spill::{Spill, Spills};
 use crate::format::round15;
 use crate::{
-    Cell, CellContent, CellError, CellRange, CellRef, CellStyle, DefinedName, Sheet, Value,
+    Cell, CellContent, CellError, CellRange, CellRef, CellStyle, DefinedName, Extent, Sheet, Value,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -116,6 +116,9 @@ enum State {
     Done,
 }
 
+/// The formulas that fill a set number of cells, by sheet and place.
+pub(crate) type Fixed = BTreeMap<(usize, CellRef), Extent>;
+
 /// A formula to be calculated, and where it is.
 pub(crate) struct Work {
     pub sheet: usize,
@@ -193,6 +196,7 @@ pub(crate) struct Calc<'a> {
     /// How often formulas in circles are worked out at most, and the change
     /// that is worth going on for; `None` if they are errors.
     iterate: Option<(u32, f64)>,
+    fixed: Option<&'a Fixed>,
     /// Per sheet, the last row and column that hold a cell.
     used: Vec<Option<(u32, u32)>>,
     /// Defined names being evaluated, to catch one that refers to itself.
@@ -238,6 +242,7 @@ impl<'a> Calc<'a> {
             round: Vec::new(),
             restless: Vec::new(),
             iterate: None,
+            fixed: None,
             used: Vec::new(),
             naming: Vec::new(),
             calls: 0,
@@ -264,6 +269,17 @@ impl<'a> Calc<'a> {
             .iterate
             .then_some((options.iterations, options.least_change));
         self
+    }
+
+    /// With the formulas that fill a set number of cells.
+    pub(crate) fn filling(mut self, fixed: &'a Fixed) -> Self {
+        self.fixed = Some(fixed).filter(|fixed| !fixed.is_empty());
+        self
+    }
+
+    /// The number of cells a formula is to fill.
+    fn fixed(&self, sheet: usize, at: CellRef) -> Option<Extent> {
+        self.fixed?.get(&(sheet, at)).copied()
     }
 
     /// With the last row and column each sheet uses.
@@ -507,10 +523,32 @@ impl<'a> Calc<'a> {
         {
             return (Value::Error(CellError::Circular), None);
         }
-        match result {
-            Val::Array(array) => (finish(array.get(0, 0).clone()), Some(array)),
-            other => (finish(self.single(other)), None),
-        }
+        let Some(extent) = self.fixed(self.sheet, self.own) else {
+            return match result {
+                Val::Array(array) => (finish(array.get(0, 0).clone()), Some(array)),
+                other => (finish(self.single(other)), None),
+            };
+        };
+        let array = match result {
+            Val::Array(array) => array,
+            other => Arc::new(Array::single(self.single(other))),
+        };
+        let filled = Array::build(extent.rows() as usize, extent.cols() as usize, |r, c| {
+            let r = if array.rows() == 1 { 0 } else { r };
+            let c = if array.cols() == 1 { 0 } else { c };
+            if r < array.rows() && c < array.cols() {
+                array.get(r, c).clone()
+            } else {
+                Value::Error(CellError::Na)
+            }
+        });
+        let filled = match filled {
+            Ok(filled) => filled,
+            Err(error) => return (Value::Error(error), None),
+        };
+        let own = finish(filled.get(0, 0).clone());
+        let many = extent.rows() > 1 || extent.cols() > 1;
+        (own, many.then(|| Arc::new(filled)))
     }
 
     /// Puts the values of a formula that gives more than one in the cells
@@ -574,12 +612,24 @@ impl<'a> Calc<'a> {
         {
             return false;
         }
-        if self
-            .spills
-            .meeting(sheet, range)
-            .iter()
-            .any(|from| *from < range.start)
-        {
+        // Those that fill a set number of cells come first.
+        let fixed = self.fixed(sheet, range.start).is_some();
+        if let Some(all) = self.fixed {
+            let there = all.range((sheet, CellRef::new(0, 0))..(sheet + 1, CellRef::new(0, 0)));
+            let mut others = there.filter(|((_, at), _)| *at != range.start);
+            let in_the_way = |at: CellRef, extent: Extent| {
+                extent
+                    .from(at)
+                    .is_some_and(|filled| filled.intersects(&range))
+            };
+            if others
+                .any(|((_, at), extent)| (!fixed || *at < range.start) && in_the_way(*at, *extent))
+            {
+                return false;
+            }
+        }
+        let meeting = self.spills.meeting(sheet, range);
+        if !fixed && meeting.iter().any(|from| *from < range.start) {
             return false;
         }
         data.cells.range(range).all(|(at, cell)| {

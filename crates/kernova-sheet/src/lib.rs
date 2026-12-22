@@ -25,6 +25,7 @@
 //! [`format`] shows values in Excel's General format and in common number
 //! formats; [`csv`] reads and writes CSV.
 
+mod arrays;
 mod calc;
 mod cell;
 mod cells;
@@ -53,8 +54,8 @@ mod workbook;
 
 pub use calc::Calculation;
 pub use cell::{
-    BadAddress, Cell, CellContent, CellError, CellRange, CellRef, MAX_COLS, MAX_ROWS, Value,
-    column_name, parse_column,
+    BadAddress, Cell, CellContent, CellError, CellRange, CellRef, Extent, MAX_COLS, MAX_ROWS,
+    Value, column_name, parse_column,
 };
 pub use cells::Cells;
 pub use changes::{Changes, SheetChanges};

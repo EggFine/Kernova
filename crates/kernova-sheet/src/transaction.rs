@@ -356,6 +356,7 @@ impl Tx<'_> {
                 content: CellContent::Formula {
                     text: expr.to_text(),
                     cached,
+                    fills: None,
                 },
                 style,
             },

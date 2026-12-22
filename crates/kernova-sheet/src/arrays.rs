@@ -1,0 +1,62 @@
+//! Array formulas of the old kind, entered with Ctrl+Shift+Enter: each
+//! fills the cells it was entered into, no more and no fewer.
+
+use crate::formula::parse;
+use crate::{
+    Cell, CellContent, CellError, CellRange, CellRef, EditError, Extent, Sheet, SheetId, Tx, Value,
+    Workbook,
+};
+
+impl Workbook {
+    /// The cells that an array formula entered with Ctrl+Shift+Enter fills,
+    /// if a cell is one of them. Only the formula as a whole can be changed.
+    pub fn array_at(&self, sheet: SheetId, at: CellRef) -> Option<CellRange> {
+        let start = self.spill_at(sheet, at).map_or(at, |range| range.start);
+        self.sheet(sheet)?.cell(start)?.fills()?.from(start)
+    }
+}
+
+impl Tx<'_> {
+    /// Enters a formula into a range as Ctrl+Shift+Enter does: it fills the
+    /// range whatever it gives. What the other cells held goes. A range
+    /// that takes in only part of another such array is refused.
+    pub fn set_array_formula(
+        &mut self,
+        sheet: SheetId,
+        range: CellRange,
+        text: &str,
+    ) -> Result<(), EditError> {
+        let expr = parse(text).map_err(|error| EditError::InvalidFormula(error.to_string()))?;
+        let there = self.workbook().sheet(sheet);
+        let there = there.ok_or(EditError::SheetNotFound(sheet))?;
+        if cuts_an_array(there, range) {
+            return Err(EditError::Invalid("不能只更改数组的一部分。"));
+        }
+        let style = there.cell(range.start).map(|cell| cell.style);
+        self.clear_contents(sheet, range)?;
+        let cached = if expr.is_supported() {
+            Value::Empty
+        } else {
+            Value::Error(CellError::Name)
+        };
+        let content = CellContent::Formula {
+            text: expr.to_text(),
+            cached,
+            fills: Some(Extent::of(range)),
+        };
+        let style = style.unwrap_or_default();
+        self.set_cell(sheet, range.start, Cell { content, style })
+    }
+}
+
+/// Whether some of the cells an array formula fills are in a range, and
+/// some are not.
+fn cuts_an_array(sheet: &Sheet, range: CellRange) -> bool {
+    let mut arrays = sheet
+        .cells
+        .formula_cells()
+        .filter_map(|(at, cell)| cell.fills()?.from(at));
+    arrays.any(|array| {
+        array.intersects(&range) && !(range.contains(array.start) && range.contains(array.end))
+    })
+}

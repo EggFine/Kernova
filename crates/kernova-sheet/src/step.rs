@@ -274,7 +274,14 @@ pub(crate) fn push_joined(steps: &mut Vec<Step>, step: Step) {
 /// gave.
 pub(crate) fn same_content(a: &CellContent, b: &CellContent) -> bool {
     match (a, b) {
-        (CellContent::Formula { text: x, .. }, CellContent::Formula { text: y, .. }) => x == y,
+        (
+            CellContent::Formula {
+                text: x, fills: a, ..
+            },
+            CellContent::Formula {
+                text: y, fills: b, ..
+            },
+        ) => x == y && a == b,
         (x, y) => x == y,
     }
 }

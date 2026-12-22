@@ -73,8 +73,16 @@ fn reference(book: &Workbook, rng: &mut Rng) -> String {
 }
 
 fn formula(book: &Workbook, rng: &mut Rng) -> String {
-    let one = reference(book, rng);
-    match rng.below(4) {
+    let mut one = reference(book, rng);
+    let kind = rng.below(4);
+    let place = one.rsplit('!').next().unwrap_or_default();
+    let whole = !place.contains(|c: char| c.is_ascii_digit())
+        || !place.contains(|c: char| c.is_ascii_alphabetic());
+    if kind > 1 && whole {
+        // It would spill over the whole sheet, which takes its time.
+        one = format!("MAX({one})");
+    }
+    match kind {
         0 => format!("SUM({one})+1"),
         1 => format!("COUNT({one},{})", reference(book, rng)),
         2 => format!("IF({one}=1,\"A1\",0)"),
@@ -89,6 +97,13 @@ fn put(tx: &mut Tx<'_>, sheet: SheetId, at: CellRef, rng: &mut Rng) -> Result<()
         let one = reference(tx.workbook(), rng).to_lowercase();
         let text = format!("SUM( 表1[[#This Row],[A1]] ,{one};\"B2\")");
         return tx.set_cell(sheet, at, Cell::formula(text));
+    }
+    if rng.below(12) == 0 {
+        let end = CellRef::new(at.row + rng.below(3), at.col + rng.below(3));
+        let text = formula(tx.workbook(), rng);
+        let entered = tx.set_array_formula(sheet, CellRange::new(at, end), &text);
+        // Not over a part of another.
+        return entered.or(Ok(()));
     }
     let text = cell_text(tx.workbook(), rng);
     tx.set_input(sheet, at, &text)

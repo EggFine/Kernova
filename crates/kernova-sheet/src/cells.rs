@@ -348,16 +348,17 @@ impl Cells {
     /// The cells that hold formulas, with their text, passing over what
     /// holds none.
     pub fn formulas(&self) -> impl Iterator<Item = (CellRef, &str)> {
+        self.formula_cells()
+            .filter_map(|(at, cell)| Some((at, cell.formula_text()?)))
+    }
+
+    pub(crate) fn formula_cells(&self) -> impl Iterator<Item = (CellRef, &Cell)> {
         let blocks = self.blocks.iter().filter(|block| block.held.formulas > 0);
         blocks.flat_map(|block| {
             block.held.rows.iter().flat_map(|line| {
                 let row = block.start + line.row;
-                line.cells.iter().filter_map(move |(col, cell)| {
-                    let CellContent::Formula { text, .. } = &cell.content else {
-                        return None;
-                    };
-                    Some((CellRef::new(row, *col), text.as_str()))
-                })
+                let cells = line.cells.iter().filter(|(_, cell)| is_formula(cell));
+                cells.map(move |(col, cell)| (CellRef::new(row, *col), cell))
             })
         })
     }
@@ -568,6 +569,7 @@ mod tests {
             content: CellContent::Formula {
                 text: format!("A{}", n + 1),
                 cached: Value::Empty,
+                fills: None,
             },
             ..Cell::default()
         }
