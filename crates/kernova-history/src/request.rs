@@ -17,11 +17,12 @@ impl RequestId {
 /// What has become of the changes a request made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestState {
-    /// They are the last changes made, and
-    /// [`History::take_back`](crate::History::take_back) undoes them.
+    /// [`History::take_back`](crate::History::take_back) undoes them and
+    /// leaves what was changed since.
     Ready,
-    /// Something else was changed after them, or between them, so they
-    /// cannot be undone on their own. Undoing step by step still reaches
+    /// They cannot be undone on their own: something that was changed since
+    /// would be lost with them, such as words typed into a paragraph they
+    /// added, or nothing is left of them. Undoing step by step still reaches
     /// them.
     Covered,
     /// All of them are undone.

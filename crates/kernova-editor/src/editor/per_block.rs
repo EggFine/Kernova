@@ -86,14 +86,14 @@ mod tests {
             .unwrap();
         // Only what changed is worked out again.
         let kept = [doc.blocks()[0].id, doc.blocks()[3].id];
-        count.update(&doc, &transaction.changes(), |block| {
+        count.update(&doc, &transaction.changes(&doc), |block| {
             assert!(!kept.contains(&block.id));
             words(block)
         });
         assert_eq!(counts(&count), [3, 3, 1, 3]);
         let undone = transaction.inverted();
         doc.apply(&undone).unwrap();
-        count.update(&doc, &undone.changes(), words);
+        count.update(&doc, &undone.changes(&doc), words);
         assert_eq!(counts(&count), [3, 2, 3]);
     }
 }

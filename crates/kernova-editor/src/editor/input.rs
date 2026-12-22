@@ -76,7 +76,7 @@ impl Editor {
         let composition = self.composition.take()?;
         let removal = composition.transaction.inverted();
         match self.doc.apply(&removal) {
-            Ok(()) => self.follow(removal.changes()),
+            Ok(()) => self.follow(removal.changes(&self.doc)),
             Err(error) => log::warn!("could not remove composed text: {error}"),
         }
         Some(Position::new(composition.block, composition.range.start))
@@ -359,7 +359,7 @@ impl EntityInputHandler for Editor {
             .edit(Origin::User, |tx| tx.insert_text_with(at, new_text, props))
         {
             Ok((end, transaction)) => {
-                self.follow(transaction.changes());
+                self.follow(transaction.changes(&self.doc));
                 self.composition = Some(Composition {
                     block: at.block,
                     range: at.offset..end.offset,

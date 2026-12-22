@@ -56,7 +56,7 @@ fn layout_only(name: &str, doc: &Document) {
             .edit(Default::default(), |tx| tx.insert_text(at, "字"))
             .expect("the middle takes text");
         let start = Instant::now();
-        let relaid = layout.update(&doc, &fonts, &text_system, &transaction.changes());
+        let relaid = layout.update(&doc, &fonts, &text_system, &transaction.changes(&doc));
         times.push(start.elapsed());
         most = most.max(relaid.pages);
     }
@@ -72,7 +72,7 @@ fn layout_only(name: &str, doc: &Document) {
                 .edit(Default::default(), |tx| tx.set_page(page))
                 .expect("a page can have another margin");
             let start = Instant::now();
-            layout.update(&doc, &fonts, &text_system, &transaction.changes());
+            layout.update(&doc, &fonts, &text_system, &transaction.changes(&doc));
             start.elapsed()
         })
         .collect();

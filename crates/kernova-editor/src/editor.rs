@@ -339,7 +339,7 @@ impl Editor {
             }
         };
         if !transaction.is_empty() {
-            let changes = transaction.changes();
+            let changes = transaction.changes(&self.doc);
             transaction.selection_before = Some(before.range());
             transaction.selection_after = Some(after.range());
             let continues_typing = kind == EditKind::Typing
@@ -410,7 +410,7 @@ impl Editor {
         };
         transaction.selection_before = Some(before.range());
         transaction.selection_after = Some(after.range());
-        let changes = transaction.changes();
+        let changes = transaction.changes(&self.doc);
         match request {
             Some(request) => self.history.record_for(request, transaction),
             None => self.history.record(transaction),
@@ -462,7 +462,7 @@ impl Editor {
             head: self.clamp(selection.head),
             upstream: false,
         };
-        self.changed(applied.changes(), window, cx);
+        self.changed(applied.changes(&self.doc), window, cx);
         self.select(selection, window, cx);
     }
 

@@ -19,7 +19,7 @@ pub const IMAGE_CHAR: char = '\u{FFFC}';
 /// Displayed and parsed as `img<number>`, for example `img3`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ImageId(pub u32);
+pub struct ImageId(pub u64);
 
 impl fmt::Display for ImageId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

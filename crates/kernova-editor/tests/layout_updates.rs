@@ -331,13 +331,13 @@ fn edits_agree(seed: u64, steps: usize) {
             {
                 let undone = last.inverted();
                 doc.apply(&undone).expect("the last edit can be undone");
-                changes.append(undone.changes());
+                changes.append(undone.changes(&doc));
                 continue;
             }
             // Some changes do not fit where they fall, and change nothing.
             let edit = doc.edit(Origin::User, |tx| change(tx, &lists, &mut numbers));
             if let Ok((_, transaction)) = edit {
-                changes.append(transaction.changes());
+                changes.append(transaction.changes(&doc));
                 done.push(transaction);
             }
         }
@@ -388,7 +388,7 @@ fn update(
     edit: impl FnOnce(&mut Tx<'_>) -> Result<(), EditError>,
 ) -> kernova_editor::layout::Relaid {
     let (_, transaction) = doc.edit(Origin::User, edit).unwrap();
-    layout.update(doc, fonts, text_system, &transaction.changes())
+    layout.update(doc, fonts, text_system, &transaction.changes(doc))
 }
 
 #[test]
