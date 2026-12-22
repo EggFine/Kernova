@@ -4,8 +4,9 @@
 //! which is which. A new one looks like the one before it.
 
 use super::Out;
+use super::looks::Look;
 use super::shape::Around;
-use super::text::{TextPatch, solid};
+use super::text::TextPatch;
 use crate::PptxError;
 use crate::export::slide::anchor_value;
 use crate::import::styles::StyleLevel;
@@ -131,7 +132,7 @@ pub(super) fn patch(
                             anchor: like.and_then(|cell| cell.text.anchor),
                             ..TextBody::default()
                         },
-                        fill: like.and_then(|cell| cell.fill),
+                        fill: like.and_then(|cell| cell.fill.clone()),
                         ..TableCell::default()
                     };
                     &blank
@@ -315,22 +316,9 @@ fn change_cell(
     }
     if was.fill != now.fill {
         let props = elem.child_or_insert("a:tcPr", CELL_ORDER);
-        for name in [
-            "a:noFill",
-            "a:solidFill",
-            "a:gradFill",
-            "a:blipFill",
-            "a:pattFill",
-            "a:grpFill",
-        ] {
-            props.remove(name);
-        }
-        if let Some(color) = now.fill {
-            props.insert_ordered(
-                solid(props, color, &around.context().colors),
-                CELL_PROPS_ORDER,
-            );
-        }
+        let colors = &around.context().colors;
+        let (was, now) = (Look::Fill(was.fill.as_ref()), Look::Fill(now.fill.as_ref()));
+        out.change_look(props, was, now, CELL_PROPS_ORDER, colors)?;
     }
     Ok(())
 }

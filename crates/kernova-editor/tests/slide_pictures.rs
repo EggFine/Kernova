@@ -3,12 +3,13 @@
 
 use gpui_kit::{SvgRenderer, TextSystem, WindowTextSystem, px, size};
 use kernova_drawing::Bitmap;
-use kernova_editor::drawing::page::SlideDrawing;
+use kernova_editor::drawing::page::{SlideDrawing, SlideImage};
 use kernova_editor::fonts::FontBook;
 use kernova_editor::slide_view::SlidePictures;
 use kernova_slides::{
-    Background, Color, Crop, Frame, Geometry, ImageData, Layout, Origin, Picture, Presentation,
-    RunFormat, Shape, ShapeId, ShapeKind, TextBody, TextParagraph, TextRun,
+    Color, Crop, Effects, Fill, Frame, Geometry, Gradient, ImageData, Layout, Origin, Pattern,
+    PatternFill, Picture, Presentation, RunFormat, Shadow, Shape, ShapeId, ShapeKind, TextBody,
+    TextParagraph, TextRun, picture_fill,
 };
 use std::sync::Arc;
 
@@ -29,23 +30,38 @@ fn halves() -> Vec<u8> {
     kernova_drawing::raster::png(&bitmap).unwrap()
 }
 
-#[test]
-fn a_slide_is_drawn_whole_on_another_thread() {
+/// The first slide drawn on another thread, a dot to each point.
+fn drawn(presentation: &Presentation) -> SlideImage {
     let text_system = WindowTextSystem::new(Arc::new(TextSystem::new(
         gpui_kit::platform::current_text_system(),
     )));
     let fonts = FontBook::new(text_system.all_font_names());
+    let pictures = SlidePictures::new(presentation);
+    let (width, height) = kernova_editor::slide_view::slide_points(presentation);
+    // Half a pixel to a point, and two dots to a pixel.
+    let page = (size(px(width / 2.0), px(height / 2.0)), 2.0);
+    let svg = SvgRenderer::new(Arc::new(()));
+    let drawing =
+        SlideDrawing::new(presentation, 0, page, &fonts, &pictures, &text_system, svg).unwrap();
+    std::thread::spawn(move || drawing.draw())
+        .join()
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn a_slide_is_drawn_whole_on_another_thread() {
     let mut presentation = Presentation::new();
     let shape = |frame, kind| Shape::new(ShapeId(0), "Shape", frame, kind);
     presentation
         .edit(Origin::User, |tx| {
             let image = tx.add_image(ImageData::from_bytes(halves()).unwrap())?;
             let slide = tx.add_slide(0, Layout::Blank)?;
-            let green = Background::Solid(Color::rgb(10, 60, 30));
+            let green = Color::rgb(10, 60, 30).into();
             tx.set_background(slide, Some(green))?;
             let filled = Geometry {
                 preset: "ellipse".into(),
-                fill: Some(Color::rgb(250, 240, 20)),
+                fill: Color::rgb(250, 240, 20).into(),
                 text: TextBody {
                     paragraphs: vec![TextParagraph {
                         runs: vec![TextRun {
@@ -77,17 +93,8 @@ fn a_slide_is_drawn_whole_on_another_thread() {
             Ok(())
         })
         .unwrap();
-    let pictures = SlidePictures::new(&presentation);
     let (width, height) = kernova_editor::slide_view::slide_points(&presentation);
-    // Half a pixel to a point, two dots to a pixel: a dot to each point.
-    let page = (size(px(width / 2.0), px(height / 2.0)), 2.0);
-    let svg = SvgRenderer::new(Arc::new(()));
-    let drawing =
-        SlideDrawing::new(&presentation, 0, page, &fonts, &pictures, &text_system, svg).unwrap();
-    let image = std::thread::spawn(move || drawing.draw())
-        .join()
-        .unwrap()
-        .unwrap();
+    let image = drawn(&presentation);
     let bitmap = &image.bitmap;
     assert_eq!(
         (bitmap.width(), bitmap.height()),
@@ -107,4 +114,83 @@ fn a_slide_is_drawn_whole_on_another_thread() {
     let bytes = image.image.as_bytes(0).unwrap();
     assert_eq!(bytes[..4], [30, 60, 10, 255]);
     assert!(image.png().unwrap().starts_with(b"\x89PNG"));
+}
+
+#[test]
+fn shapes_and_cells_show_whatever_fills_them() {
+    let red = Color::rgb(200, 0, 0);
+    let mut presentation = Presentation::new();
+    presentation
+        .edit(Origin::User, |tx| {
+            let image = tx.add_image(ImageData::from_bytes(halves()).unwrap())?;
+            let slide = tx.add_slide(0, Layout::Blank)?;
+            tx.set_background(slide, Some(picture_fill(image).into()))?;
+            let fills: [Fill; 3] = [
+                Gradient::linear(Color::BLACK, Color::WHITE, 0.0).into(),
+                PatternFill {
+                    pattern: Pattern::Horizontal,
+                    ink: red,
+                    paper: Color::WHITE,
+                }
+                .into(),
+                picture_fill(image).into(),
+            ];
+            for (column, fill) in (0..).zip(&fills) {
+                let frame = Frame::new((100 + 200 * column) * EMU, 100 * EMU, 100 * EMU, 80 * EMU);
+                let shape = tx.add_geometry(slide, "rect", frame)?;
+                tx.set_fill(shape, fill.clone())?;
+                tx.set_outline(shape, None)?;
+                if column == 0 {
+                    let effects = Effects {
+                        shadow: Some(Shadow {
+                            color: Color::rgb(0, 200, 0),
+                            blur: 0,
+                            distance: 20 * EMU,
+                            direction: 90.0,
+                            ..Shadow::default()
+                        }),
+                        ..Effects::default()
+                    };
+                    tx.set_effects(shape, effects)?;
+                }
+            }
+            let frame = Frame::new(100 * EMU, 300 * EMU, 300 * EMU, 80 * EMU);
+            let table = tx.add_table(slide, 1, 3, frame)?;
+            tx.update_shape(table, |shape| {
+                if let ShapeKind::Table(table) = &mut shape.kind {
+                    table.style = None;
+                    for (cell, fill) in table.rows[0].cells.iter_mut().zip(&fills) {
+                        cell.fill = Some(fill.clone());
+                    }
+                }
+            })
+        })
+        .unwrap();
+    let image = drawn(&presentation);
+    let bitmap = &image.bitmap;
+    let blue_right = |x: u32, y: u32| {
+        let ([r, ..], [_, _, b, _]) = (dot(bitmap, x, y), dot(bitmap, x + 70, y));
+        assert!(r > 150 && b > 150, "the picture at {x}, {y}");
+    };
+    // The slide's background, a shape's fill and a cell's.
+    let [r, _, b, _] = dot(bitmap, 20, 20);
+    assert!(r > 150 && b < 50);
+    let [r, _, b, _] = dot(bitmap, 940, 20);
+    assert!(b > 150 && r < 50);
+    blue_right(515, 140);
+    blue_right(315, 340);
+    // From black on the left to white on the right.
+    for y in [140, 340] {
+        let (left, middle, right) = (
+            dot(bitmap, 105, y)[0],
+            dot(bitmap, 150, y)[0],
+            dot(bitmap, 195, y)[0],
+        );
+        assert!(left < 30 && (90..170).contains(&middle) && right > 225);
+    }
+    // One line in eight.
+    let inked = (100..180).filter(|y| dot(bitmap, 350, *y) == [200, 0, 0, 255]);
+    assert_eq!(inked.count(), 10);
+    // The shadow, straight below.
+    assert_eq!(dot(bitmap, 150, 190), [0, 200, 0, 255]);
 }

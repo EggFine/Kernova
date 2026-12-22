@@ -3,6 +3,7 @@
 pub(crate) mod backgrounds;
 pub(crate) mod cards;
 pub(crate) mod images;
+pub(crate) mod looks;
 pub(crate) mod master;
 pub(crate) mod shapes;
 pub(crate) mod styles;
@@ -66,11 +67,9 @@ impl Warning {
             Warning::Groups => "组合里的形状在这里各是各的，存回去还是组合。",
             Warning::CustomGeometry => "自定义形状（如任意多边形）先显示成矩形。",
             Warning::Adjustments => "有的形状的调整控点（如圆角的大小）按默认值显示。",
-            Warning::Fills => "渐变、图案和图片填充先显示成纯色，或者不显示。",
-            Warning::Effects => "阴影、发光、映像和三维效果先不显示。",
-            Warning::Backgrounds => {
-                "有的背景只显示成相近的样子（如射线渐变、图案、调整过的图片）。"
-            }
+            Warning::Fills => "有的渐变、图案和图片填充只显示成相近的样子。",
+            Warning::Effects => "三维效果和少见的特效先不显示。",
+            Warning::Backgrounds => "有的背景只显示成相近的样子（如调整过颜色的图片）。",
             Warning::VerticalText => "竖排文字先显示成横排。",
             Warning::Autofit => "自动缩小的文字按原来的字号显示，可能超出文本框。",
             Warning::Columns => "文本框的分栏先不显示。",

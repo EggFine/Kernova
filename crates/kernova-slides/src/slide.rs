@@ -1,8 +1,9 @@
 //! Slides and the layouts they start from.
 
-use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind};
+use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind, check_fill};
 use crate::text::TextBody;
-use crate::{Advance, Background, EditError, FileOrigin, ShapeId, SlideId, SlideSize, Transition};
+use crate::{Advance, EditError, FileOrigin, ShapeId, SlideId, SlideSize, Transition};
+use kernova_drawing::style::Fill;
 use serde::{Deserialize, Serialize};
 
 /// The layout a slide was made from, which says what placeholders it
@@ -143,7 +144,7 @@ pub struct Slide {
     pub notes: String,
     /// The slide's own background; `None` shows the theme's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<Background>,
+    pub background: Option<Fill>,
     /// Left out of the slide show.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -164,7 +165,7 @@ pub struct Slide {
 pub struct SlideProps {
     pub layout: Layout,
     pub notes: String,
-    pub background: Option<Background>,
+    pub background: Option<Fill>,
     pub hidden: bool,
     pub transition: Option<Transition>,
     pub advance: Advance,
@@ -287,9 +288,7 @@ impl Slide {
     }
 
     pub(crate) fn check(&self) -> Result<(), EditError> {
-        if let Some(background) = &self.background {
-            background.check()?;
-        }
+        self.background.iter().try_for_each(check_fill)?;
         if let Some(transition) = &self.transition {
             transition.check()?;
         }

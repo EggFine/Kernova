@@ -1,15 +1,16 @@
 //! Writing slides: their shapes, text, pictures and tables.
 
 use super::template::{placeholder, root_namespaces, tree_start, xfrm};
-use crate::color::Spelled;
 use crate::transition;
-use crate::vocab::{DASHES, LINE_ENDS, URI_TABLE};
+use crate::vocab::URI_TABLE;
 use crate::xml::Writer;
+use kernova_ooxml::shapes::{self, Spelled, Spelling};
 use kernova_slides::{
-    Alignment, Bullet, Color, Geometry, ImageId, Outline, PlaceholderKind, Presentation, RunFormat,
-    Shape, ShapeKind, Slide, Spacing, Table, TextBody, TextParagraph, TextRun, VerticalAlign,
-    VerticalAnchor,
+    Alignment, Bullet, Color, Fill, Geometry, ImageId, PictureId, PlaceholderKind, Presentation,
+    RunFormat, Shape, ShapeKind, Slide, Spacing, Table, TextBody, TextParagraph, TextRun,
+    VerticalAlign, VerticalAnchor, image_of,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// A slide's relationships beyond its layout: pictures and hyperlinks.
@@ -46,6 +47,17 @@ impl SlideRels {
         id
     }
 
+    /// Finds pictures that fill something, by the presentation's images.
+    pub fn pictures<'a>(
+        &'a mut self,
+        pres: &'a Presentation,
+    ) -> impl FnMut(PictureId) -> Option<String> + 'a {
+        |picture| {
+            let image = ImageId(picture.0);
+            pres.image(image).map(|_| self.image(image))
+        }
+    }
+
     fn link(&mut self, target: &str) -> String {
         if let Some((id, _)) = self.links.iter().find(|(_, t)| t == target) {
             return id.clone();
@@ -73,6 +85,7 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     for (n, shape) in slide.shapes.iter().enumerate() {
         let id = (n + 2).to_string();
         let mut writer = ShapeWriter {
+            pres,
             w: &mut w,
             rels,
             fields: &mut fields,
@@ -109,6 +122,7 @@ pub(crate) fn shape_part(
     let mut writer = ShapeWriter {
         w: &mut w,
         rels,
+        pres,
         fields: &mut FieldIds::default(),
     };
     let id = id.to_string();
@@ -137,6 +151,7 @@ impl FieldIds {
 }
 
 struct ShapeWriter<'a> {
+    pres: &'a Presentation,
     w: &'a mut Writer,
     rels: &'a mut SlideRels,
     fields: &'a mut FieldIds,
@@ -204,20 +219,30 @@ impl ShapeWriter<'_> {
             self.w.close("a:avLst");
         }
         self.w.close("a:prstGeom");
-        match geometry.fill {
-            Some(color) => solid_fill(self.w, color),
-            None => self.w.empty("a:noFill", &[]),
-        }
+        shapes::fill(
+            self.w,
+            &geometry.fill,
+            &Spelled::of,
+            &mut self.rels.pictures(self.pres),
+        );
         if let Some(outline) = &geometry.outline {
-            write_outline(self.w, outline);
+            shapes::outline(
+                self.w,
+                outline,
+                &Spelled::of,
+                &mut self.rels.pictures(self.pres),
+            );
         }
+        shapes::effects(self.w, &geometry.effects, &Spelled::of);
         self.w.close("p:spPr");
         if !connector {
             let indent = !matches!(
                 shape.placeholder.map(|p| p.kind),
                 Some(PlaceholderKind::Body | PlaceholderKind::Object)
             );
-            self.text_body("p:txBody", &geometry.text, geometry.text_box, indent);
+            let color = shape.text_color(self.pres.theme());
+            let text = colored(&geometry.text, color);
+            self.text_body("p:txBody", &text, geometry.text_box, indent);
         }
         self.w.close(root);
     }
@@ -337,7 +362,9 @@ impl ShapeWriter<'_> {
                 }
                 self.w.open("a:tc", &attrs);
                 let anchor = cell.text.anchor;
-                let mut text = cell.text.clone();
+                let fill = cell.fill.as_ref();
+                let color = fill.and_then(|fill| self.pres.theme().text_color_on(fill));
+                let mut text = colored(&cell.text, color).into_owned();
                 text.anchor = None;
                 self.text_body("a:txBody", &text, false, true);
                 let anchor = anchor.map(anchor_value);
@@ -345,10 +372,15 @@ impl ShapeWriter<'_> {
                 if let Some(anchor) = anchor {
                     cell_attrs.push(("anchor", anchor));
                 }
-                match cell.fill {
-                    Some(color) => {
+                match &cell.fill {
+                    Some(fill) => {
                         self.w.open("a:tcPr", &cell_attrs);
-                        solid_fill(self.w, color);
+                        shapes::fill(
+                            self.w,
+                            fill,
+                            &Spelled::of,
+                            &mut self.rels.pictures(self.pres),
+                        );
                         self.w.close("a:tcPr");
                     }
                     None => self.w.empty("a:tcPr", &cell_attrs),
@@ -484,6 +516,21 @@ impl ShapeWriter<'_> {
     }
 }
 
+/// Text with the colour that Kernova gives it over a fill where it has none
+/// of its own: Office would write it in the slide's text colour.
+pub(crate) fn colored(text: &TextBody, color: Option<Color>) -> Cow<'_, TextBody> {
+    let Some(color) = color else {
+        return Cow::Borrowed(text);
+    };
+    let mut text = text.clone();
+    for run in text.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+        if run.format.color.is_none() && run.format.link.is_none() {
+            run.format.color = Some(color);
+        }
+    }
+    Cow::Owned(text)
+}
+
 pub(crate) fn anchor_value(anchor: VerticalAnchor) -> &'static str {
     match anchor {
         VerticalAnchor::Top => "t",
@@ -580,98 +627,28 @@ fn paragraph_props(w: &mut Writer, paragraph: &TextParagraph, indent: bool) {
     w.close("a:pPr");
 }
 
-/// A slide's `p:bg`: a colour, a gradient, or a picture stretched over the
-/// slide or tiled. `spell` says how colours are written.
+/// A slide's `p:bg`: a fill of any kind. `spell` says how colours are
+/// written.
 pub(crate) fn background_fill(
     w: &mut Writer,
     pres: &Presentation,
-    background: &kernova_slides::Background,
+    background: &Fill,
     rels: &mut SlideRels,
-    spell: &dyn Fn(Color) -> Spelled,
+    spell: Spelling,
 ) {
-    use kernova_slides::Background;
-    if let Background::Picture(picture) = background
-        && pres.image(picture.image).is_none()
-    {
+    if image_of(background).is_some_and(|image| pres.image(image).is_none()) {
         return;
     }
     w.open("p:bg", &[]);
     w.open("p:bgPr", &[]);
-    match background {
-        Background::Solid(color) => {
-            w.open("a:solidFill", &[]);
-            spell(*color).write(w);
-            w.close("a:solidFill");
-        }
-        Background::Gradient(gradient) => {
-            w.open("a:gradFill", &[("rotWithShape", "1")]);
-            w.open("a:gsLst", &[]);
-            for stop in &gradient.stops {
-                let at = ((stop.position.clamp(0.0, 1.0) * 100_000.0).round() as i64).to_string();
-                w.open("a:gs", &[("pos", &at)]);
-                spell(stop.color).write(w);
-                w.close("a:gs");
-            }
-            w.close("a:gsLst");
-            let angle = ((gradient.angle.rem_euclid(360.0) * 60_000.0).round() as i64).to_string();
-            w.empty("a:lin", &[("ang", &angle), ("scaled", "0")]);
-            w.close("a:gradFill");
-        }
-        Background::Picture(picture) => {
-            let rid = rels.image(picture.image);
-            w.open("a:blipFill", &[("dpi", "0"), ("rotWithShape", "1")]);
-            w.empty("a:blip", &[("r:embed", &rid)]);
-            w.empty("a:srcRect", &[]);
-            if picture.tile {
-                w.empty(
-                    "a:tile",
-                    &[
-                        ("tx", "0"),
-                        ("ty", "0"),
-                        ("sx", "100000"),
-                        ("sy", "100000"),
-                        ("flip", "none"),
-                        ("algn", "tl"),
-                    ],
-                );
-            } else {
-                w.open("a:stretch", &[]);
-                w.empty("a:fillRect", &[]);
-                w.close("a:stretch");
-            }
-            w.close("a:blipFill");
-        }
-    }
+    shapes::fill(w, background, spell, &mut rels.pictures(pres));
     w.empty("a:effectLst", &[]);
     w.close("p:bgPr");
     w.close("p:bg");
 }
 
 pub(crate) fn solid_fill(w: &mut Writer, color: Color) {
-    w.open("a:solidFill", &[]);
-    Spelled::of(color).write(w);
-    w.close("a:solidFill");
-}
-
-fn write_outline(w: &mut Writer, outline: &Outline) {
-    let width = outline.width.to_string();
-    w.open("a:ln", &[("w", &width)]);
-    solid_fill(w, outline.color);
-    let dash = DASHES
-        .iter()
-        .find(|(dash, _)| *dash == outline.dash)
-        .map_or("solid", |(_, name)| name);
-    w.empty("a:prstDash", &[("val", dash)]);
-    for (name, end) in [("a:headEnd", outline.head), ("a:tailEnd", outline.tail)] {
-        if end != kernova_slides::LineEnd::None {
-            let value = LINE_ENDS
-                .iter()
-                .find(|(e, _)| *e == end)
-                .map_or("none", |(_, name)| name);
-            w.empty(name, &[("type", value)]);
-        }
-    }
-    w.close("a:ln");
+    shapes::fill(w, &color.into(), &Spelled::of, &mut |_| None);
 }
 
 /// A notes slide holding a slide's notes.

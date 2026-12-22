@@ -173,14 +173,14 @@ fn theme_colours_fonts_and_styles_are_resolved() {
     let pres = imported.presentation;
     let slide = &pres.slides()[0];
     // The master's background is the theme's, which the slide takes.
-    let background = kernova_slides::Background::Solid(Color::theme(ThemeSlot::Background2));
+    let background = kernova_slides::Fill::Solid(Color::theme(ThemeSlot::Background2));
     assert_eq!(slide.background, None);
     assert_eq!(pres.background_of(slide), background);
     let theme = pres.theme();
     assert_eq!(theme.background, Some(background));
     let looks = |color: Option<Color>| color.unwrap().to_hex();
     let slot = |color: Option<Color>| color.unwrap().theme_color().map(|color| color.slot);
-    assert_eq!(looks(pres.background_of(slide).main_color()), "EEEEEE");
+    assert_eq!(looks(pres.background_of(slide).color()), "EEEEEE");
     assert_eq!((theme.name.as_str(), theme.dark), ("t", false));
     assert_eq!(theme.accent1(), Color::rgb(0xAA, 0, 0));
     assert_eq!(theme.colors.light1, Color::rgb(0xFA, 0xFA, 0xFA));
@@ -190,10 +190,10 @@ fn theme_colours_fonts_and_styles_are_resolved() {
     let ShapeKind::Geometry(styled) = &slide.shapes[0].kind else {
         panic!()
     };
-    assert_eq!(looks(styled.fill), "550000");
-    let outline = styled.outline.unwrap();
+    assert_eq!(looks(styled.fill.color()), "550000");
+    let outline = styled.outline.as_ref().unwrap();
     assert_eq!(outline.width, 2222);
-    assert_eq!(looks(Some(outline.color)), "00AA00");
+    assert_eq!(looks(outline.color()), "00AA00");
     let runs = &styled.text.paragraphs[0].runs;
     // Colours and fonts of the theme are known by their names.
     let fonts = |run: &kernova_slides::TextRun| {
@@ -208,12 +208,12 @@ fn theme_colours_fonts_and_styles_are_resolved() {
         panic!()
     };
     assert_eq!(line.preset, "straightConnector1");
-    assert_eq!(line.fill, None);
-    let outline = line.outline.unwrap();
+    assert!(line.fill.is_none());
+    let outline = line.outline.as_ref().unwrap();
     assert_eq!(outline.width, 5000);
-    assert_eq!(looks(Some(outline.color)), "00AA00");
+    assert_eq!(looks(outline.color()), "00AA00");
     assert_eq!(outline.dash, kernova_slides::Dash::SystemDot);
-    assert_eq!(outline.tail, kernova_slides::LineEnd::Stealth);
+    assert_eq!(outline.tail, kernova_slides::LineEndKind::Stealth.into());
 }
 
 /// The package with the master's `p:cSld` starting with a background.

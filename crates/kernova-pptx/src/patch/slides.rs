@@ -2,11 +2,11 @@
 
 use super::arrange::{self, Wanted, arrange, highest_id, renumber};
 use super::copies::OWN;
+use super::looks::{Look, align, color_text};
 use super::shape::{self, Around};
 use super::timing::{self, Moved};
 use super::{Patch, Pictures, frames, is_same_background, is_same_slide, transition};
 use crate::PptxError;
-use crate::color::Spelled;
 use crate::export::slide::{SlideRels, background_fill};
 use crate::export::template;
 use crate::import::backgrounds::looks_alike;
@@ -16,10 +16,11 @@ use crate::import::{Reader, SlideRead};
 use crate::package::Parts;
 use crate::vocab::*;
 use crate::xml::Writer;
+use kernova_ooxml::shapes::Spelled;
 use kernova_ooxml::tree::{Elem, Item};
 use kernova_slides::{
-    Background, Color, Layout, OtherEffect, Placeholder, PlaceholderKind, Presentation, Shape,
-    ShapeKind, Slide, ThemeSlot,
+    Color, Fill, Layout, OtherEffect, Placeholder, PlaceholderKind, Presentation, Shape, ShapeKind,
+    Slide, ThemeSlot,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -49,6 +50,19 @@ const SLIDE_DATA: &[&str] = &[
     "p:spTree",
     "p:custDataLst",
     "p:controls",
+    "p:extLst",
+];
+
+/// The children of `p:bgPr`.
+const BACKGROUND_PROPS: &[&str] = &[
+    "a:noFill",
+    "a:solidFill",
+    "a:gradFill",
+    "a:blipFill",
+    "a:pattFill",
+    "a:grpFill",
+    "a:effectLst",
+    "a:effectDag",
     "p:extLst",
 ];
 
@@ -444,6 +458,7 @@ impl<'a> Patch<'_, 'a> {
             let was = &was.shapes[at];
             let mut shape = now_shape.clone();
             shape.placeholder = was.placeholder;
+            color_text(&mut shape, self.now.theme());
             if sources[at].card
                 && let (ShapeKind::Picture(was), ShapeKind::Picture(now)) =
                     (&was.kind, &mut shape.kind)
@@ -479,7 +494,12 @@ impl<'a> Patch<'_, 'a> {
             root.put_attr("show", now.hidden.then_some("0"));
         }
         if !is_same_background(was.background.as_ref(), now.background.as_ref(), &pictures) {
-            self.background(root, part, now.background.as_ref(), &read.layout)?;
+            let mut was = was.background.clone();
+            if let (Some(was), Some(now)) = (&mut was, &now.background) {
+                align(was, now, &pictures);
+            }
+            let now = now.background.as_ref();
+            self.background(root, part, was.as_ref(), now, &read.layout)?;
         }
         let wanted = now.transition.and_then(|transition| transition.other);
         let like = match wanted {
@@ -663,17 +683,28 @@ impl<'a> Patch<'_, 'a> {
         &mut self,
         root: &mut Elem,
         part: &str,
-        now: Option<&Background>,
+        was: Option<&Fill>,
+        now: Option<&Fill>,
         layout: &LayoutInfo,
     ) -> Result<(), PptxError> {
         let Some(data) = root.child_mut("p:cSld") else {
             return Ok(());
         };
+        // What it has is changed into another of its kind.
+        if let (Some(was), Some(now)) = (was, now)
+            && let Some(props) = data.at_mut(&["p:bg", "p:bgPr"])
+        {
+            let (was, now) = (Look::Fill(Some(was)), Look::Fill(Some(now)));
+            let colors = layout.colors();
+            return self
+                .out(part)
+                .change_look(props, was, now, BACKGROUND_PROPS, &colors);
+        }
         data.remove("p:bg");
         let theme = self.now.theme();
         let theirs = theme.background.clone().unwrap_or_else(|| {
             let color = Color::theme(ThemeSlot::Background1);
-            Background::Solid(color.resolved(&theme.palette()))
+            Fill::Solid(color.resolved(&theme.palette()))
         });
         // A layout can have one that is not the theme's.
         let now = match now {

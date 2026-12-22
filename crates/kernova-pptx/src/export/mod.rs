@@ -3,11 +3,11 @@
 pub(crate) mod slide;
 pub(crate) mod template;
 
-use crate::color::Spelled;
 use crate::package::PackageWriter;
 use crate::vocab::*;
 use crate::xml::Writer;
 use crate::{FileKind, PptxError};
+use kernova_ooxml::shapes::Spelled;
 use kernova_slides::{ImageId, Layout, Presentation};
 use slide::SlideRels;
 use std::collections::BTreeMap;

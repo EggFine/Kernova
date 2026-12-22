@@ -12,8 +12,8 @@ use gpui_kit::{
 };
 use kernova_format::PresentationFormat;
 use kernova_slides::{
-    Alignment, Bullet, Color, Crop, Frame, Geometry, ImageData, ImageFormat, LineEnd, Origin,
-    Outline, Picture, Presentation, Shape, ShapeId, ShapeKind, SlideSize, Table, TextBody,
+    Alignment, Bullet, Color, Crop, Fill, Frame, Geometry, ImageData, ImageFormat, LineEndKind,
+    Origin, Outline, Picture, Presentation, Shape, ShapeId, ShapeKind, SlideSize, Table, TextBody,
     TextParagraph, TextRun, VerticalAnchor,
 };
 use neo_look::{Look, Motion};
@@ -37,7 +37,7 @@ fn geometry(preset: &str, frame: Frame, fill: Option<Color>, text: &str) -> Shap
         frame,
         ShapeKind::Geometry(Geometry {
             preset: preset.into(),
-            fill,
+            fill: fill.into(),
             text: TextBody {
                 anchor: Some(VerticalAnchor::Middle),
                 ..TextBody::from_text(text)
@@ -159,7 +159,7 @@ pub(crate) fn sample() -> Presentation {
                     );
                     if let ShapeKind::Geometry(line) = &mut arrow.kind {
                         line.outline = Some(Outline {
-                            tail: LineEnd::Triangle,
+                            tail: LineEndKind::Triangle.into(),
                             ..Outline::new(Color::rgb(0x59, 0x59, 0x59), 28_575)
                         });
                     }
@@ -1918,10 +1918,10 @@ async fn shapes_and_text_boxes_are_drawn_with_the_pointer(cx: &mut TestAppContex
         let paragraph = &text.paragraphs[0];
         assert_eq!(paragraph.alignment, Some(kernova_slides::Alignment::Center));
         assert_eq!(paragraph.runs[0].text, "下一步");
-        assert_eq!(
-            paragraph.runs[0].format.color,
-            Some(Color::rgb(0xFF, 0xFF, 0xFF))
-        );
+        // The text keeps no colour, so it can be read on any fill.
+        assert_eq!(paragraph.runs[0].format.color, None);
+        let ink = shape.text_color(this.presentation.theme());
+        assert_eq!(ink.map(Color::to_hex).as_deref(), Some("FFFFFF"));
     });
     press(window, "escape", cx);
     // 文本框, clicked: four inches wide, with the caret in it.
@@ -2540,9 +2540,7 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
         gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-6"))),
         cx,
     );
-    let blue = Some(kernova_slides::Background::Solid(Color::rgb(
-        0x00, 0xB0, 0xF0,
-    )));
+    let blue = Some(Color::rgb(0x00, 0xB0, 0xF0).into());
     let mut expected = vec![None; count];
     expected[0] = blue.clone();
     assert_eq!(backgrounds(&shown, cx), expected);
@@ -3181,9 +3179,7 @@ async fn a_new_deck_through_the_nine_steps_saves_and_reopens_as_knp_and_pptx(
     act(window, &shown, cx, move |this, window, cx| {
         this.set_backgrounds(
             everyone,
-            Some(kernova_slides::Background::Solid(Color::rgb(
-                0xDA, 0xE3, 0xF3,
-            ))),
+            Some(Color::rgb(0xDA, 0xE3, 0xF3).into()),
             window,
             cx,
         )
@@ -3490,7 +3486,9 @@ fn look_of(
 ) -> (Option<Color>, Option<Outline>) {
     cx.update(
         |cx| match shown.read(cx).presentation.shape(id).map(|s| &s.kind) {
-            Some(ShapeKind::Geometry(geometry)) => (geometry.fill, geometry.outline),
+            Some(ShapeKind::Geometry(geometry)) => {
+                (geometry.fill.color(), geometry.outline.clone())
+            }
             _ => (None, None),
         },
     )
@@ -3499,7 +3497,7 @@ fn look_of(
 #[gpui_kit::test]
 async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut TestAppContext) {
     use super::shape_format::SHAPE_FORMAT;
-    use kernova_slides::{Dash, LineEnd};
+    use kernova_slides::Dash;
     let (dir, window, shown) = sample_window("shape-format", cx).await;
     focus_slide(window, &shown, cx);
     press(window, "ctrl-m", cx);
@@ -3565,8 +3563,8 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
     click_label(window, "末端箭头", cx);
     let outline = look_of(&shown, line, cx).1.expect("a line");
     assert_eq!(
-        (outline.head, outline.tail),
-        (LineEnd::None, LineEnd::Triangle)
+        (outline.head.kind, outline.tail.kind),
+        (LineEndKind::None, LineEndKind::Triangle)
     );
     // In a table, the cell edited, or with none edited, every cell.
     act(window, &shown, cx, |this, _, cx| {
@@ -3590,7 +3588,8 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
                 Some(ShapeKind::Table(table)) => table
                     .rows
                     .iter()
-                    .flat_map(|row| row.cells.iter().map(|cell| cell.fill))
+                    .flat_map(|row| &row.cells)
+                    .map(|cell| cell.fill.as_ref().and_then(Fill::color))
                     .collect(),
                 _ => Vec::new(),
             },
@@ -3621,7 +3620,7 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
 async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures(
     cx: &mut TestAppContext,
 ) {
-    use kernova_slides::{Background, ShapeKind};
+    use kernova_slides::PictureMode;
     let (dir, window, shown) = sample_window("themes", cx).await;
     click_id(window, "ribbon-tab-design", cx);
     let theme = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
@@ -3634,7 +3633,7 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
                 .presentation
                 .shapes()
                 .filter_map(|(_, shape)| match &shape.kind {
-                    ShapeKind::Geometry(geometry) => geometry.fill,
+                    ShapeKind::Geometry(geometry) => geometry.fill.color(),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -3666,7 +3665,7 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
     click_id(window, "format-background", cx);
     click_label(window, "渐变", cx);
     click_id(window, ("background-gradient-preset", 0usize), cx);
-    let Some(Background::Gradient(preset)) = background(&shown, cx) else {
+    let Some(Fill::Gradient(preset)) = background(&shown, cx) else {
         panic!("no gradient: {:?}", background(&shown, cx));
     };
     assert_eq!(preset.stops.len(), 2);
@@ -3676,10 +3675,10 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
         kernova_slides::tint(before.accent1(), 0.45)
     );
     click_id(window, "background-direction-0", cx);
-    let Some(Background::Gradient(turned)) = background(&shown, cx) else {
+    let Some(Fill::Gradient(turned)) = background(&shown, cx) else {
         panic!("no gradient");
     };
-    assert_eq!(turned.angle, 0.0);
+    assert_eq!(turned.angle(), Some(0.0));
     assert_eq!(turned.stops, preset.stops);
 
     // 图片: a picture stretched over the slide, then tiled; 设置背景格式
@@ -3689,18 +3688,18 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
     act(window, &shown, cx, |this, window, cx| {
         this.set_background_picture(bytes, window, cx)
     });
-    let Some(Background::Picture(picture)) = background(&shown, cx) else {
+    let Some(Fill::Picture(picture)) = background(&shown, cx) else {
         panic!("no picture");
     };
-    assert!(!picture.tile);
+    assert_eq!(picture.mode, PictureMode::default());
     click_id(window, "format-background", cx);
     cx.update(|cx| assert_eq!(shown.read(cx).home.background_kind, 2));
     click_label(window, "平铺", cx);
-    let Some(Background::Picture(tiled)) = background(&shown, cx) else {
+    let Some(Fill::Picture(tiled)) = background(&shown, cx) else {
         panic!("no picture");
     };
-    assert!(tiled.tile);
-    assert_eq!(tiled.image, picture.image);
+    assert_eq!(tiled.mode, PictureMode::tiled());
+    assert_eq!(tiled.picture, picture.picture);
     // The picture and the gradient's slide are saved, and come back.
     press(window, "escape", cx);
     focus_slide(window, &shown, cx);
@@ -3713,8 +3712,9 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
         .iter()
         .find(|slide| slide.background.is_some())
         .expect("the slide with its background");
-    assert_eq!(slide.background, Some(Background::Picture(tiled)));
-    assert!(again.presentation.image(tiled.image).is_some());
+    assert_eq!(slide.background, Some(Fill::Picture(tiled.clone())));
+    let image = kernova_slides::ImageId(tiled.picture.0);
+    assert!(again.presentation.image(image).is_some());
 }
 
 #[gpui_kit::test]

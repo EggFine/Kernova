@@ -135,12 +135,7 @@ fn undo_and_redo_restore_every_state() {
         }),
         Box::new(move |tx| {
             tx.set_notes(second, "Say hello.\nThen go on.")?;
-            tx.set_background(
-                second,
-                Some(kernova_slides::Background::Solid(Color::rgb(
-                    0x20, 0x20, 0x20,
-                ))),
-            )?;
+            tx.set_background(second, Some(Color::rgb(0x20, 0x20, 0x20).into()))?;
             tx.set_hidden(second, true)
         }),
         Box::new(move |tx| {

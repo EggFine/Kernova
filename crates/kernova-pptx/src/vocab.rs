@@ -85,7 +85,7 @@ pub(crate) const URI_CHARTEX: &str = "http://schemas.microsoft.com/office/drawin
 /// The `uri` of a SmartArt diagram's.
 pub(crate) const URI_DIAGRAM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 
-use kernova_slides::{Dash, LineEnd, PlaceholderKind};
+use kernova_slides::PlaceholderKind;
 
 /// `p:ph`'s `type` for each placeholder kind; `None` for `obj`, the
 /// default, which is left out.
@@ -133,26 +133,3 @@ pub(crate) fn placeholder_kind(value: Option<&str>) -> PlaceholderKind {
         _ => Object,
     }
 }
-
-pub(crate) const DASHES: &[(Dash, &str)] = &[
-    (Dash::Solid, "solid"),
-    (Dash::Dot, "dot"),
-    (Dash::Dash, "dash"),
-    (Dash::LongDash, "lgDash"),
-    (Dash::DashDot, "dashDot"),
-    (Dash::LongDashDot, "lgDashDot"),
-    (Dash::LongDashDotDot, "lgDashDotDot"),
-    (Dash::SystemDash, "sysDash"),
-    (Dash::SystemDot, "sysDot"),
-    (Dash::SystemDashDot, "sysDashDot"),
-    (Dash::SystemDashDotDot, "sysDashDotDot"),
-];
-
-pub(crate) const LINE_ENDS: &[(LineEnd, &str)] = &[
-    (LineEnd::None, "none"),
-    (LineEnd::Triangle, "triangle"),
-    (LineEnd::Stealth, "stealth"),
-    (LineEnd::Diamond, "diamond"),
-    (LineEnd::Oval, "oval"),
-    (LineEnd::Arrow, "arrow"),
-];

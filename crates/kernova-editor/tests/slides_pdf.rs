@@ -8,7 +8,7 @@ use kernova_editor::slides_pdf::export_presentation_pdf;
 use kernova_editor::text_box::{BoxParagraph, BoxRun, BoxStyle, layout_text_box};
 use kernova_slides::{
     Adjustment, Alignment, Bullet, Color, Crop, Dash, Frame, Geometry, ImageData, ImageFormat,
-    Layout, LineEnd, Outline, Picture, Placeholder, PlaceholderKind, Presentation, RunFormat,
+    Layout, LineEndKind, Outline, Picture, Placeholder, PlaceholderKind, Presentation, RunFormat,
     Shape, ShapeId, ShapeKind, Slide, SlideId, Table, TextBody, TextParagraph, TextRun,
     VerticalAnchor,
 };
@@ -188,7 +188,7 @@ fn showcase() -> Presentation {
         inches(5.5, 1.6, 2.0, 1.2),
         ShapeKind::Geometry(Geometry {
             preset: "ellipse".into(),
-            fill: Some(Color::rgb(0x44, 0x72, 0xC4)),
+            fill: Color::rgb(0x44, 0x72, 0xC4).into(),
             outline: Some(Outline::new(Color::BLACK, 12_700)),
             text: TextBody {
                 anchor: Some(VerticalAnchor::Middle),
@@ -206,7 +206,7 @@ fn showcase() -> Presentation {
                 name: "adj".into(),
                 value: 30_000,
             }],
-            fill: Some(Color::rgb(0xED, 0x7D, 0x31)),
+            fill: Color::rgb(0xED, 0x7D, 0x31).into(),
             outline: Some(Outline {
                 dash: Dash::Dash,
                 ..Outline::new(Color::rgb(0x40, 0x40, 0x40), 25_400)
@@ -223,7 +223,7 @@ fn showcase() -> Presentation {
         ShapeKind::Geometry(Geometry {
             preset: "straightConnector1".into(),
             outline: Some(Outline {
-                tail: LineEnd::Triangle,
+                tail: LineEndKind::Triangle.into(),
                 ..Outline::new(Color::rgb(0x70, 0xAD, 0x47), 38_100)
             }),
             ..Geometry::default()
@@ -234,7 +234,7 @@ fn showcase() -> Presentation {
         inches(7.8, 3.0, 1.2, 1.0),
         ShapeKind::Geometry(Geometry {
             preset: "triangle".into(),
-            fill: Some(Color::rgb(0xFF, 0xC0, 0)),
+            fill: Color::rgb(0xFF, 0xC0, 0).into(),
             ..Geometry::default()
         }),
     );
@@ -272,9 +272,7 @@ fn showcase() -> Presentation {
 
     builder.push(Slide {
         notes: "Speaker notes that are not printed".into(),
-        background: Some(kernova_slides::Background::Solid(Color::rgb(
-            0xF4, 0xF4, 0xF4,
-        ))),
+        background: Some(Color::rgb(0xF4, 0xF4, 0xF4).into()),
         shapes: vec![
             title, body, ellipse, rounded, arrow, triangle, picture, table, text_box,
         ],

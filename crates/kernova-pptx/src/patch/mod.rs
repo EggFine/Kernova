@@ -17,6 +17,7 @@ mod check;
 mod copies;
 mod deck;
 mod frames;
+mod looks;
 mod notes;
 mod shape;
 mod slides;
@@ -35,9 +36,9 @@ use crate::{Exported, FileKind, PptxError};
 use copies::Origins;
 use kernova_ooxml::edit::Editor;
 use kernova_ooxml::tree::{Elem, Item};
-use kernova_slides::{Background, ImageData, ImageId, Presentation, Shape, Slide, SourceFile};
+use kernova_slides::{Fill, ImageData, ImageId, Presentation, Shape, Slide, SourceFile};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const REL_STEM: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const REL_STEM_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
@@ -111,17 +112,13 @@ fn is_same_theme(was: &Presentation, now: &Presentation, pictures: &Pictures<'_>
         && is_same_background(was.background.as_ref(), now.background.as_ref(), pictures)
 }
 
-fn is_same_background(
-    was: Option<&Background>,
-    now: Option<&Background>,
-    pictures: &Pictures<'_>,
-) -> bool {
-    match (was, now) {
-        (Some(Background::Picture(was)), Some(Background::Picture(now))) => {
-            was.tile == now.tile && pictures.is_same(was.image, now.image)
-        }
-        (was, now) => was == now,
-    }
+fn is_same_background(was: Option<&Fill>, now: Option<&Fill>, pictures: &Pictures<'_>) -> bool {
+    let (Some(was @ Fill::Picture(_)), Some(now)) = (was, now) else {
+        return was == now;
+    };
+    let mut was = was.clone();
+    looks::align(&mut was, now, pictures);
+    was == *now
 }
 
 /// Whether a slide is what it was read as, down to its shapes being the
@@ -318,8 +315,13 @@ impl Out<'_, '_> {
 
     /// Gives markup Kernova wrote the relationships it is to have.
     fn settle(&mut self, elem: &mut Elem, rels: &SlideRels) -> Result<(), PptxError> {
+        let mut used = HashSet::new();
+        elem.walk(&mut |inner| {
+            let ids = inner.attrs().filter(|(name, _)| name.starts_with("r:"));
+            used.extend(ids.map(|(_, id)| id.to_owned()));
+        });
         let mut ids: HashMap<String, String> = HashMap::new();
-        for (image, id) in &rels.images {
+        for (image, id) in rels.images.iter().filter(|(_, id)| used.contains(*id)) {
             if let Some(real) = self.image(*image)? {
                 ids.insert(id.clone(), real);
             }

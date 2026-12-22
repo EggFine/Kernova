@@ -1,19 +1,25 @@
 //! How a colour is written.
 
+use crate::tree::Elem;
 use crate::xml::Writer;
-use kernova_ooxml::tree::Elem;
-use kernova_slides::{Color, Share};
+use kernova_drawing::{Color, Share};
 
 /// The element of a colour: `a:schemeClr` for one of the theme's, or
 /// `a:srgbClr`, and what is done to it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Spelled {
+pub struct Spelled {
     name: &'static str,
     value: String,
     changes: Vec<(&'static str, String)>,
 }
 
+/// Says how a colour is written where it goes: a file can have a theme in
+/// which the names of the document's colours mean others.
+pub type Spelling<'a> = &'a dyn Fn(Color) -> Spelled;
+
 impl Spelled {
+    /// A colour by the name it has in the document's theme, if it is one of
+    /// the theme's.
     pub fn of(color: Color) -> Spelled {
         let mut changes = Vec::new();
         let mut change = |name, value: Share, usual: Share| {
@@ -38,6 +44,11 @@ impl Spelled {
             value,
             changes,
         }
+    }
+
+    /// A colour as it looks, which is right whatever theme the file has.
+    pub fn fixed(color: Color) -> Spelled {
+        Spelled::of(color.fixed())
     }
 
     pub fn write(&self, w: &mut Writer) {

@@ -154,7 +154,7 @@ fn absurd_values_are_clamped() {
     };
     assert_eq!(geometry.preset, "rect");
     assert_eq!(
-        geometry.outline.unwrap().width,
+        geometry.outline.as_ref().unwrap().width,
         kernova_slides::MAX_LINE_WIDTH
     );
     let paragraph = &geometry.text.paragraphs[0];

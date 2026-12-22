@@ -15,19 +15,21 @@
 use crate::fonts::FontBook;
 use crate::text_box::{BoxParagraph, BoxRun, BoxSpacing, BoxStyle, TextBox, layout_text_box};
 use gpui_kit::WindowTextSystem;
-use kernova_drawing::canvas::{Canvas, Paint, Stroke};
+use kernova_drawing::canvas::{Bitmap, Canvas, Stroke};
 use kernova_drawing::geometry::Drawn;
-use kernova_drawing::style::{self, Fill, Join, LineEndKind, ShapeStyle};
+use kernova_drawing::style::{self, ShapeStyle};
 use kernova_drawing::{
-    Affine, NoPictures, Palette, Path, PictureCache, Rect, Rgba, Scene, draw_shape, presets,
+    Affine, Path, PictureCache, Pictures, Rect, Rgba, Scene, draw_shape, paint_of, presets,
 };
 use kernova_slides::{
-    Alignment, BAND_TINT, Background, Bullet, Color, Crop, Dash, Frame, Geometry, ImageId,
-    LIGHT_BAND_TINT, Layout, LineEnd, Outline, Picture, PlaceholderKind, Presentation, RunFormat,
-    Shape, ShapeId, ShapeKind, Slide, Spacing, Table, TextBody, TextParagraph, Theme, ThemeFonts,
-    VerticalAlign, VerticalAnchor, tint,
+    Alignment, BAND_TINT, Bullet, Color, Crop, Dash, Fill, Frame, Geometry, ImageId,
+    LIGHT_BAND_TINT, Layout, Outline, Picture, PictureFill, PictureId, PictureMode,
+    PlaceholderKind, Presentation, RunFormat, Shape, ShapeId, ShapeKind, Slide, Spacing, Table,
+    TableCell, TextBody, TextParagraph, Theme, ThemeFonts, VerticalAlign, VerticalAnchor, image_of,
+    picture_fill, tint,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A text body's insets, PowerPoint's defaults: 0.1 inch at the sides and
 /// 0.05 inch above and below.
@@ -35,9 +37,6 @@ pub(crate) const INSET_X: f32 = 7.2;
 pub(crate) const INSET_Y: f32 = 3.6;
 /// The table style "No Style, Table Grid": thin black lines, no fills.
 const TABLE_GRID: &str = "{5940675A-B579-460E-94D1-54222C63F5DA}";
-/// How pointed corners get, in line widths, before they are cut off: what
-/// Office's themes have.
-const MITER: f32 = 8.0;
 
 /// A length in EMU, in points.
 pub(crate) fn emu(value: i64) -> f32 {
@@ -62,6 +61,10 @@ pub(crate) trait SlideCanvas {
     /// shown` shows when `clipped`, as a cropped picture.
     fn picture(&mut self, image: ImageId, shown: (f32, f32), whole: Rect, clipped: bool);
 
+    /// A picture's dots, to fill something with: `None` where they cannot
+    /// be read, or not yet.
+    fn dots(&mut self, image: ImageId) -> Option<Arc<Bitmap>>;
+
     /// Draws laid out text with its box's top left corner at `(x, y)`. The
     /// text was laid out [`SlideCanvas::text_scale`] times larger.
     fn text(&mut self, text: &TextBox, x: f32, y: f32);
@@ -84,20 +87,6 @@ pub(crate) struct SlidePainter<'a> {
     pub(crate) editing: Option<ShapeId>,
     /// Keeps the pictures made of shapes from one drawing to the next.
     pub(crate) kept: Option<&'a PictureCache>,
-}
-
-/// A colour of a slide, to draw with.
-pub(crate) fn rgba(color: Color) -> Rgba {
-    Rgba::rgb(color.r, color.g, color.b)
-}
-
-fn drawn_color(color: Color) -> kernova_drawing::Color {
-    kernova_drawing::Color::rgb(color.r, color.g, color.b)
-}
-
-/// A theme's twelve colours, for what names them.
-pub(crate) fn palette(theme: &Theme) -> Palette {
-    Palette(theme.colors.slots().map(|(_, color)| rgba(color)))
 }
 
 /// Where a shape is, for `kernova-drawing`.
@@ -126,59 +115,64 @@ pub(crate) fn drawn(geometry: &Geometry, (width, height): (f32, f32)) -> Drawn {
         .unwrap_or_default()
 }
 
-/// A shape's fill and outline, for `kernova-drawing`.
+/// How a shape looks, for `kernova-drawing`.
 fn shape_style(geometry: &Geometry) -> ShapeStyle {
     ShapeStyle {
-        fill: geometry
-            .fill
-            .map_or(Fill::None, |color| Fill::Solid(drawn_color(color))),
-        outline: geometry.outline.as_ref().map(drawn_outline),
-        ..ShapeStyle::default()
+        fill: geometry.fill.clone(),
+        outline: geometry.outline.clone(),
+        effects: geometry.effects.clone(),
     }
 }
 
-fn drawn_outline(outline: &Outline) -> style::Outline {
-    let end = |end: LineEnd| {
-        style::LineEnd::from(match end {
-            LineEnd::None => LineEndKind::None,
-            LineEnd::Triangle => LineEndKind::Triangle,
-            LineEnd::Stealth => LineEndKind::Stealth,
-            LineEnd::Diamond => LineEndKind::Diamond,
-            LineEnd::Oval => LineEndKind::Oval,
-            LineEnd::Arrow => LineEndKind::Arrow,
-        })
-    };
-    style::Outline {
-        dash: match outline.dash {
-            Dash::Solid => style::Dash::Solid,
-            Dash::Dot => style::Dash::Dot,
-            Dash::Dash => style::Dash::Dash,
-            Dash::LongDash => style::Dash::LongDash,
-            Dash::DashDot => style::Dash::DashDot,
-            Dash::LongDashDot => style::Dash::LongDashDot,
-            Dash::LongDashDotDot => style::Dash::LongDashDotDot,
-            Dash::SystemDash => style::Dash::SystemDash,
-            Dash::SystemDot => style::Dash::SystemDot,
-            Dash::SystemDashDot => style::Dash::SystemDashDot,
-            Dash::SystemDashDotDot => style::Dash::SystemDashDotDot,
-        },
-        join: Join::Miter(MITER),
-        head: end(outline.head),
-        tail: end(outline.tail),
-        ..style::Outline::new(drawn_color(outline.color), outline.width)
+/// The pictures that fill something, read before it is drawn.
+#[derive(Default)]
+struct Loaded(HashMap<PictureId, (Arc<Bitmap>, (f32, f32))>);
+
+impl Loaded {
+    /// The pictures of `fills`, which a canvas reads its own way.
+    fn of<'a>(
+        presentation: &Presentation,
+        canvas: &mut impl SlideCanvas,
+        fills: impl IntoIterator<Item = &'a Fill>,
+    ) -> Self {
+        let mut loaded = Loaded::default();
+        for (picture, image) in fills
+            .into_iter()
+            .filter_map(|fill| Some((fill.picture()?, image_of(fill)?)))
+        {
+            let Some(data) = presentation.image(image) else {
+                continue;
+            };
+            if let Some(bitmap) = canvas.dots(image) {
+                loaded.0.insert(picture, (bitmap, data.natural_size()));
+            }
+        }
+        loaded
+    }
+}
+
+impl Pictures for Loaded {
+    fn picture(&self, picture: PictureId) -> Option<Arc<Bitmap>> {
+        self.0.get(&picture).map(|(bitmap, _)| bitmap.clone())
+    }
+
+    fn size(&self, picture: PictureId) -> Option<(f32, f32)> {
+        self.0.get(&picture).map(|(_, size)| *size)
     }
 }
 
 /// Strokes a box with a plain or dashed line.
-fn stroke_box(canvas: &mut dyn Canvas, at: Rect, outline: &Outline) {
-    let line = drawn_outline(outline);
-    let width = kernova_drawing::line::width(&line);
+fn stroke_box(canvas: &mut dyn Canvas, at: Rect, line: &Outline) {
+    let Some(color) = line.color() else {
+        return;
+    };
+    let width = kernova_drawing::line::width(line);
     let stroke = Stroke {
         join: line.join,
         dashes: line.dash.lengths().iter().map(|l| l * width).collect(),
         ..Stroke::new(width)
     };
-    canvas.stroke(&Path::rect(at), &stroke, &rgba(outline.color).into());
+    canvas.stroke(&Path::rect(at), &stroke, &Rgba::from(color).into());
 }
 
 /// Laid out text, and where it goes: the box's top left corner at `(x, y)`
@@ -194,71 +188,82 @@ pub(crate) struct PlacedText {
 /// picture is drawn larger, so a tiny one doesn't slow every frame.
 const MAX_TILES: f32 = 1024.0;
 
-/// Draws a background over a whole slide `(width, height)` points large: a
-/// colour, a gradient, or a picture stretched over it or tiled at its own
-/// size from the top left, over the theme's background colour.
+/// Draws a background over a whole slide `(width, height)` points large,
+/// over the theme's background colour where it does not cover that. A
+/// picture stretched over the slide, or tiled at its own size from the top
+/// left, is drawn as the slide's other pictures are.
 pub(crate) fn draw_background(
     presentation: &Presentation,
     canvas: &mut impl SlideCanvas,
-    background: &Background,
+    background: &Fill,
     (width, height): (f32, f32),
+    kept: Option<&PictureCache>,
 ) {
     let whole = Rect::new(0.0, 0.0, width, height);
     let path = Path::rect(whole);
-    match background {
-        Background::Solid(color) => canvas.canvas().fill(&path, &rgba(*color).into()),
-        Background::Gradient(gradient) => {
-            // Through the slide's middle at the gradient's angle, long
-            // enough for its ends to reach the corners.
-            let (sin, cos) = gradient.angle.to_radians().sin_cos();
-            let reach = (width * cos.abs() + height * sin.abs()) / 2.0;
-            let (cx, cy) = whole.center();
-            let stops = gradient.stops.iter();
-            let paint = Paint::Linear {
-                from: (cx - cos * reach, cy - sin * reach),
-                to: (cx + cos * reach, cy + sin * reach),
-                stops: stops
-                    .map(|stop| (stop.position.clamp(0.0, 1.0), rgba(stop.color)))
-                    .collect(),
+    let theme = presentation.theme();
+    if !background.is_opaque() {
+        let paper = Rgba::from(theme.background_color());
+        canvas.canvas().fill(&path, &paper.into());
+    }
+    let plain = match background {
+        Fill::Picture(picture) => {
+            let image = ImageId(picture.picture.0);
+            let is = |mode: PictureMode| {
+                let plain = PictureFill {
+                    mode,
+                    ..picture_fill(image)
+                };
+                *picture == plain
             };
+            let tiled = is(PictureMode::tiled());
+            (tiled || is(PictureMode::default())).then_some((image, tiled))
+        }
+        _ => None,
+    };
+    let Some((picture, tiled)) = plain else {
+        let scene = Scene {
+            palette: &theme.palette(),
+            pictures: &Loaded::of(presentation, canvas, [background]),
+            kept,
+        };
+        let density = canvas.canvas().density();
+        if let Some(paint) = paint_of(background, whole, density, Some(&path), &scene) {
             canvas.canvas().fill(&path, &paint);
         }
-        Background::Picture(picture) => {
-            let paper = rgba(presentation.theme().background_color());
-            canvas.canvas().fill(&path, &paper.into());
-            let Some(image) = presentation.image(picture.image) else {
-                return;
-            };
-            if !picture.tile {
-                canvas.picture(picture.image, (width, height), whole, false);
-                return;
-            }
-            // At its own size, 96 pixels to the inch.
-            let (w, h) = if image.width == 0 || image.height == 0 {
-                (width, height)
-            } else {
-                image.natural_size()
-            };
-            let (mut w, mut h) = (w.max(1.0), h.max(1.0));
-            let tiles = (width / w).ceil() * (height / h).ceil();
-            if tiles > MAX_TILES {
-                let grow = (tiles / MAX_TILES).sqrt();
-                w *= grow;
-                h *= grow;
-            }
-            let mut y = 0.0;
-            while y < height {
-                let mut x = 0.0;
-                while x < width {
-                    let shown = ((width - x).min(w), (height - y).min(h));
-                    canvas.canvas().push_transform(Affine::translate(x, y));
-                    canvas.picture(picture.image, shown, Rect::new(0.0, 0.0, w, h), true);
-                    canvas.canvas().pop();
-                    x += w;
-                }
-                y += h;
-            }
+        return;
+    };
+    let Some(image) = presentation.image(picture) else {
+        return;
+    };
+    if !tiled {
+        canvas.picture(picture, (width, height), whole, false);
+        return;
+    }
+    // At its own size, 96 pixels to the inch.
+    let (w, h) = if image.width == 0 || image.height == 0 {
+        (width, height)
+    } else {
+        image.natural_size()
+    };
+    let (mut w, mut h) = (w.max(1.0), h.max(1.0));
+    let tiles = (width / w).ceil() * (height / h).ceil();
+    if tiles > MAX_TILES {
+        let grow = (tiles / MAX_TILES).sqrt();
+        w *= grow;
+        h *= grow;
+    }
+    let mut y = 0.0;
+    while y < height {
+        let mut x = 0.0;
+        while x < width {
+            let shown = ((width - x).min(w), (height - y).min(h));
+            canvas.canvas().push_transform(Affine::translate(x, y));
+            canvas.picture(picture, shown, Rect::new(0.0, 0.0, w, h), true);
+            canvas.canvas().pop();
+            x += w;
         }
+        y += h;
     }
 }
 
@@ -299,7 +304,8 @@ impl SlidePainter<'_> {
         (width, height): (f32, f32),
     ) {
         let background = self.presentation.background_of(slide);
-        draw_background(self.presentation, canvas, &background, (width, height));
+        let size = (width, height);
+        draw_background(self.presentation, canvas, &background, size, self.kept);
         self.shapes(canvas, slide, number);
     }
 
@@ -336,8 +342,8 @@ impl SlidePainter<'_> {
         let frame = place(&shape.frame);
         let look = drawn(geometry, frame.size());
         let scene = Scene {
-            palette: &palette(self.presentation.theme()),
-            pictures: &NoPictures,
+            palette: &self.presentation.theme().palette(),
+            pictures: &Loaded::of(self.presentation, canvas, shape.fills()),
             kept: self.kept,
         };
         draw_shape(
@@ -564,7 +570,7 @@ impl SlidePainter<'_> {
                 }
                 let span = (cell.column_span.max(1) as usize).min(columns.len() - c);
                 let width = column_x[c + span] - column_x[c] - 2.0 * INSET_X;
-                let defaults = TextDefaults::table_cell(theme, look.header(r));
+                let defaults = TextDefaults::table_cell(theme, look.header(r), cell);
                 let text = self.layout(&cell.text, &defaults, width, number, scale, 1.0);
                 if cell.row_span <= 1 {
                     height = height.max(text.height / scale + 2.0 * INSET_Y);
@@ -618,11 +624,21 @@ impl SlidePainter<'_> {
             .filter(|(r, c, _)| !grid.covered[*r][*c])
             .collect();
         // Fills, then lines, then text.
+        let scene = Scene {
+            palette: &self.presentation.theme().palette(),
+            pictures: &Loaded::of(self.presentation, canvas, shape.fills()),
+            kept: self.kept,
+        };
         for &(r, c, cell) in &cells {
-            if let Some(color) = cell.fill.or_else(|| grid.look.fill(r)) {
-                let (x, y, w, h) = grid.bounds(r, c, cell);
-                let cell = Path::rect(Rect::new(x, y, w, h));
-                canvas.canvas().fill(&cell, &rgba(color).into());
+            let (x, y, w, h) = grid.bounds(r, c, cell);
+            let fill = match &cell.fill {
+                Some(fill) => fill.clone(),
+                None => grid.look.fill(r).into(),
+            };
+            let (whole, density) = (Rect::new(x, y, w, h), canvas.canvas().density());
+            let path = Path::rect(whole);
+            if let Some(paint) = paint_of(&fill, whole, density, Some(&path), &scene) {
+                canvas.canvas().fill(&path, &paint);
             }
         }
         if let Some(line) = &grid.look.lines {
@@ -841,7 +857,7 @@ pub(crate) fn shape_defaults(
     // A table's text is its cells', which its style formats, not the
     // placeholder it may fill.
     let defaults = match &shape.kind {
-        ShapeKind::Table(_) => TextDefaults::table_cell(theme, false),
+        ShapeKind::Table(_) => TextDefaults::table_cell(theme, false, &TableCell::default()),
         _ => TextDefaults::for_shape(theme, slide, shape),
     };
     (
@@ -856,15 +872,13 @@ pub(crate) fn shape_defaults(
 pub(crate) fn cell_defaults(
     theme: &Theme,
     table: &Table,
-    row: usize,
+    (row, column): (usize, usize),
     format: &RunFormat,
 ) -> BoxStyle {
-    let look = TableLook::of(theme, table);
-    box_style(
-        format,
-        &TextDefaults::table_cell(theme, look.header(row)),
-        0,
-    )
+    let header = TableLook::of(theme, table).header(row);
+    let plain = TableCell::default();
+    let cell = table.cell(row, column).unwrap_or(&plain);
+    box_style(format, &TextDefaults::table_cell(theme, header, cell), 0)
 }
 
 /// What a text body's paragraphs and runs leave unset comes from Kernova's
@@ -914,14 +928,18 @@ impl TextDefaults {
 
     /// A table's style writes its body in the theme's first dark colour on
     /// light tints, and its header in the first light colour on the
-    /// accent, whether the theme is dark or light.
-    fn table_cell(theme: &Theme, header: bool) -> Self {
+    /// accent, whether the theme is dark or light. On a fill of the cell's
+    /// own it is the one of them that can be read there.
+    fn table_cell(theme: &Theme, header: bool, cell: &TableCell) -> Self {
+        let own = cell.fill.as_ref();
+        let color = own.and_then(|fill| theme.text_color_on(fill));
+        let styled = if header {
+            theme.colors.light1
+        } else {
+            theme.colors.dark1
+        };
         TextDefaults {
-            color: if header {
-                theme.colors.light1
-            } else {
-                theme.colors.dark1
-            },
+            color: color.unwrap_or(styled),
             bold: header,
             ..TextDefaults::other(theme)
         }
@@ -929,8 +947,10 @@ impl TextDefaults {
 
     fn for_shape(theme: &Theme, slide: &Slide, shape: &Shape) -> Self {
         use PlaceholderKind::*;
-        let other = TextDefaults::other(theme);
+        let mut other = TextDefaults::other(theme);
         let Some(placeholder) = shape.placeholder else {
+            // Over a fill, a colour that can be read there.
+            other.color = shape.text_color(theme).unwrap_or(other.color);
             return other;
         };
         let title = |size: f32, alignment: Alignment, anchor: VerticalAnchor| TextDefaults {
@@ -1012,7 +1032,9 @@ fn box_style(format: &RunFormat, defaults: &TextDefaults, level: u8) -> BoxStyle
         color: format
             .color
             .unwrap_or(if link { defaults.link } else { defaults.color }),
-        opacity: 1.0,
+        opacity: format
+            .color
+            .map_or(1.0, |color| color.alpha().fraction() as f32),
         vertical_align: format.vertical_align.unwrap_or(VerticalAlign::Baseline),
     }
 }
@@ -1318,6 +1340,8 @@ fn chinese_number(n: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernova_drawing::style::{Join, LineEndKind};
+    use kernova_drawing::{NoPictures, Paint, Palette};
 
     #[test]
     fn numbers_in_each_scheme() {
@@ -1388,6 +1412,9 @@ mod tests {
         fn picture(&mut self, _: ImageId, shown: (f32, f32), _: Rect, clipped: bool) {
             self.pictures.push((shown, clipped));
         }
+        fn dots(&mut self, _: ImageId) -> Option<Arc<Bitmap>> {
+            None
+        }
         fn text(&mut self, _: &TextBox, _: f32, _: f32) {}
     }
 
@@ -1402,9 +1429,9 @@ mod tests {
 
     #[test]
     fn backgrounds_fill_tile_and_stretch() {
-        use kernova_slides::{BackgroundPicture, Gradient, ImageData, Origin};
+        use kernova_slides::{Gradient, ImageData, Origin};
         let mut presentation = Presentation::new();
-        let (image, big) = presentation
+        let (image, tiny) = presentation
             .edit(Origin::User, |tx| {
                 Ok((
                     tx.add_image(ImageData::from_bytes(png(96, 64)).unwrap())?,
@@ -1416,13 +1443,8 @@ mod tests {
         let size = (200.0, 100.0);
 
         let mut canvas = Recorder::default();
-        let gradient = Gradient::two(Color::BLACK, Color::rgb(0xFF, 0xFF, 0xFF), 90.0);
-        draw_background(
-            &presentation,
-            &mut canvas,
-            &Background::Gradient(gradient),
-            size,
-        );
+        let gradient = Gradient::linear(Color::BLACK, Color::WHITE, 90.0);
+        draw_background(&presentation, &mut canvas, &gradient.into(), size, None);
         let Paint::Linear { from, to, stops } = &canvas.fills[0].1 else {
             panic!("not a gradient: {:?}", canvas.fills);
         };
@@ -1433,13 +1455,8 @@ mod tests {
 
         // Stretched: one picture over the whole slide, on the theme's white.
         let mut canvas = Recorder::default();
-        let stretched = BackgroundPicture { image, tile: false };
-        draw_background(
-            &presentation,
-            &mut canvas,
-            &Background::Picture(stretched),
-            size,
-        );
+        let stretched = picture_fill(image);
+        draw_background(&presentation, &mut canvas, &stretched.into(), size, None);
         assert_eq!(canvas.fills.len(), 1);
         assert_eq!(canvas.fills[0].1, Paint::Solid(Rgba::WHITE));
         assert_eq!(canvas.pictures, vec![(size, false)]);
@@ -1447,13 +1464,11 @@ mod tests {
         // Tiled at 72 by 48 points: three across and three down, the last
         // ones cut at the slide's edges.
         let mut canvas = Recorder::default();
-        let tiled = BackgroundPicture { image, tile: true };
-        draw_background(
-            &presentation,
-            &mut canvas,
-            &Background::Picture(tiled),
-            size,
-        );
+        let tiled = |image: ImageId| PictureFill {
+            mode: PictureMode::tiled(),
+            ..picture_fill(image)
+        };
+        draw_background(&presentation, &mut canvas, &tiled(image).into(), size, None);
         assert_eq!(canvas.pictures.len(), 9);
         assert_eq!(canvas.pictures[0], ((72.0, 48.0), true));
         assert_eq!(canvas.pictures[2], ((56.0, 48.0), true));
@@ -1462,15 +1477,12 @@ mod tests {
         // A tiny picture is drawn larger rather than tens of thousands of
         // times.
         let mut canvas = Recorder::default();
-        let tiny = BackgroundPicture {
-            image: big,
-            tile: true,
-        };
         draw_background(
             &presentation,
             &mut canvas,
-            &Background::Picture(tiny),
+            &tiled(tiny).into(),
             (960.0, 540.0),
+            None,
         );
         assert!(canvas.pictures.len() <= 1100, "{}", canvas.pictures.len());
     }
@@ -1481,10 +1493,10 @@ mod tests {
     fn a_shape_is_drawn_as_its_preset_in_its_frame() {
         let mut outline = Outline::new(Color::rgb(1, 2, 3), 12_700 * 2);
         outline.dash = Dash::Dot;
-        outline.tail = LineEnd::Triangle;
+        outline.tail = LineEndKind::Triangle.into();
         let geometry = Geometry {
             preset: "roundRect".into(),
-            fill: Some(Color::rgb(9, 8, 7)),
+            fill: Color::rgb(9, 8, 7).into(),
             outline: Some(outline),
             ..Geometry::default()
         };
@@ -1512,7 +1524,7 @@ mod tests {
         // has no ends.
         let (_, stroke) = &canvas.strokes[0];
         assert_eq!(canvas.fills.len(), 1);
-        assert_eq!((stroke.width, stroke.join), (2.0, Join::Miter(MITER)));
+        assert_eq!((stroke.width, stroke.join), (2.0, Join::default()));
         assert_eq!(stroke.dashes, [2.0, 6.0]);
     }
 

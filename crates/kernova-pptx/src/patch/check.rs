@@ -5,10 +5,14 @@ use super::frames::distance;
 use crate::PptxError;
 use crate::import::import;
 use crate::transition::milliseconds;
+use crate::xml::Writer;
 use kernova_ooxml::edit::new_faults;
+use kernova_ooxml::shapes::{self, Spelled};
 use kernova_slides::{
-    Background, Color, Outline, Presentation, Shape, ShapeKind, Slide, SourceFile, TextBody,
+    Effects, Fill, Geometry, ImageId, Outline, PictureId, Presentation, Shape, ShapeKind, Slide,
+    SourceFile, TextBody,
 };
+use std::sync::Arc;
 
 /// How far a shape may be from its place, in EMU: a point, lost in groups
 /// that count in larger units.
@@ -48,7 +52,9 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Presentation) -> Result<(
         if squeezed(&back.notes) != squeezed(&slide.notes) {
             return fault(place("notes"));
         }
-        if !is_like(&read.background_of(back), &now.background_of(slide)) {
+        let names = &mut Names::default();
+        let background = written(Some(&read.background_of(back)), &read, names);
+        if background != written(Some(&now.background_of(slide)), now, names) {
             return fault(place("bg"));
         }
         if back.shapes.len() != slide.shapes.len() {
@@ -68,18 +74,44 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Presentation) -> Result<(
     Ok(())
 }
 
-fn is_like(a: &Background, b: &Background) -> bool {
-    match (a, b) {
-        (Background::Picture(a), Background::Picture(b)) => a.tile == b.tile,
-        (Background::Solid(a), Background::Solid(b)) => looks(*a) == looks(*b),
-        (Background::Gradient(a), Background::Gradient(b)) => a.stops.len() == b.stops.len(),
-        _ => false,
+/// How a fill is written, with the colours that it looks like. A picture is
+/// named by its data in the presentation it is in.
+fn written(fill: Option<&Fill>, data: &Presentation, names: &mut Names) -> String {
+    let mut w = Writer::fragment();
+    if let Some(fill) = fill {
+        shapes::fill(&mut w, fill, &Spelled::fixed, &mut |id| names.of(data, id));
     }
+    w.finish()
 }
 
-/// A colour of the theme is written as what it looks like.
-fn looks(color: Color) -> [u8; 3] {
-    [color.r, color.g, color.b]
+fn written_line(line: Option<&Outline>, data: &Presentation, names: &mut Names) -> String {
+    let mut w = Writer::fragment();
+    if let Some(line) = line {
+        shapes::outline(&mut w, line, &Spelled::fixed, &mut |id| names.of(data, id));
+    }
+    w.finish()
+}
+
+fn written_effects(effects: &Effects) -> String {
+    let mut w = Writer::fragment();
+    shapes::effects(&mut w, effects, &Spelled::fixed);
+    w.finish()
+}
+
+/// Names for the pictures that fill things: the same for the same data.
+#[derive(Default)]
+struct Names(Vec<Arc<[u8]>>);
+
+impl Names {
+    fn of(&mut self, data: &Presentation, id: PictureId) -> Option<String> {
+        let bytes = &data.image(ImageId(id.0))?.bytes;
+        let known = self.0.iter().position(|known| known == bytes);
+        let place = known.unwrap_or_else(|| {
+            self.0.push(bytes.clone());
+            self.0.len() - 1
+        });
+        Some(format!("rId{place}"))
+    }
 }
 
 /// Text without what XML has no place for.
@@ -94,7 +126,7 @@ fn squeezed(text: &str) -> String {
 fn difference(
     read: &Presentation,
     back: &Shape,
-    now: &Presentation,
+    this: &Presentation,
     shape: &Shape,
     card: bool,
 ) -> Option<&'static str> {
@@ -109,18 +141,19 @@ fn difference(
             if back.preset != now.preset || back.adjustments != now.adjustments {
                 return Some("prstGeom");
             }
-            if back.fill.map(looks) != now.fill.map(looks) {
+            let names = &mut Names::default();
+            let fill = |fill, data, names: &mut Names| written(Some(fill), data, names);
+            if fill(&back.fill, read, names) != fill(&now.fill, this, names) {
                 return Some("fill");
             }
-            let line = |line: &Option<Outline>| {
-                let line = line.as_ref()?;
-                Some(Outline {
-                    color: line.color.fixed(),
-                    ..*line
-                })
+            let line = |of: &Geometry, data, names: &mut Names| {
+                written_line(of.outline.as_ref(), data, names)
             };
-            if line(&back.outline) != line(&now.outline) {
+            if line(back, read, names) != line(now, this, names) {
                 return Some("ln");
+            }
+            if written_effects(&back.effects) != written_effects(&now.effects) {
+                return Some("effectLst");
             }
             text(&back.text, &now.text)
         }
@@ -129,7 +162,7 @@ fn difference(
             let bytes = |presentation: &Presentation, id| {
                 presentation.image(id).map(|image| image.bytes.clone())
             };
-            if bytes(read, back.image) != bytes(now, shape.image) {
+            if bytes(read, back.image) != bytes(this, shape.image) {
                 return Some("blip");
             }
             let near = |a: f64, b: f64| (a - b).abs() < 0.0001;
@@ -152,7 +185,10 @@ fn difference(
                     if back.row_span != now.row_span || back.column_span != now.column_span {
                         return Some("gridSpan");
                     }
-                    if back.fill.map(looks) != now.fill.map(looks) {
+                    let names = &mut Names::default();
+                    if written(back.fill.as_ref(), read, names)
+                        != written(now.fill.as_ref(), this, names)
+                    {
                         return Some("tcPr");
                     }
                     let found = text(&back.text, &now.text);

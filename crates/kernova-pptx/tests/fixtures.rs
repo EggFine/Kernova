@@ -1,7 +1,7 @@
 //! Importing files written by other programs.
 
 use kernova_pptx::ImportedPresentation;
-use kernova_slides::{Color, Frame, Layout, Presentation, ShapeKind, ThemeSlot};
+use kernova_slides::{Color, Fill, Frame, Layout, Presentation, ShapeKind, ThemeSlot};
 
 fn fixture(name: &str) -> ImportedPresentation {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -22,8 +22,10 @@ fn describe(pres: &Presentation) -> String {
                 ShapeKind::Geometry(g) => format!(
                     "{} fill={:?} line={:?}",
                     g.preset,
-                    g.fill.map(|c| c.to_hex()),
-                    g.outline.map(|o| (o.color.to_hex(), o.width))
+                    g.fill.color().map(Color::to_hex),
+                    g.outline
+                        .as_ref()
+                        .map(|o| (o.color().map(Color::to_hex), o.width))
                 ),
                 ShapeKind::Picture(p) => format!("picture {} {:?}", p.image, p.crop),
                 ShapeKind::Table(t) => format!("table {}x{}", t.rows.len(), t.columns.len()),
@@ -151,8 +153,8 @@ fn python_pptx_sample() {
     let rounded = geometry(&shapes[0]);
     assert_eq!(shapes[0].frame.rotation, 30.0);
     assert_eq!(rounded.preset, "roundRect");
-    assert_eq!(rounded.fill, Some(Color::rgb(0x11, 0x22, 0x33)));
-    assert_eq!(rounded.outline.unwrap().width, 25_400);
+    assert_eq!(rounded.fill.color(), Some(Color::rgb(0x11, 0x22, 0x33)));
+    assert_eq!(rounded.outline.as_ref().unwrap().width, 25_400);
     // The style's font colour, white, for text that sets none.
     let palette = pres.theme().palette();
     let accent = Color::theme(ThemeSlot::Accent1).resolved(&palette);
@@ -160,12 +162,15 @@ fn python_pptx_sample() {
     let white = Some(Color::theme(ThemeSlot::Light1));
     assert_eq!(rounded.text.paragraphs[0].runs[0].format.color, white);
     let oval = geometry(&shapes[1]);
-    assert_eq!((oval.preset.as_str(), oval.fill), ("ellipse", Some(accent)));
-    let line = oval.outline.unwrap().color;
+    assert_eq!(oval.preset, "ellipse");
+    let line = oval.outline.as_ref().unwrap().color().unwrap();
     assert_eq!(line.theme_color().unwrap().slot, ThemeSlot::Accent1);
     let connector = geometry(&shapes[2]);
-    assert_eq!((connector.preset.as_str(), connector.fill), ("line", None));
-    assert_eq!(connector.outline.unwrap().width, 25_400);
+    assert_eq!(
+        (connector.preset.as_str(), connector.fill.is_none()),
+        ("line", true)
+    );
+    assert_eq!(connector.outline.as_ref().unwrap().width, 25_400);
     let ShapeKind::Picture(picture) = &shapes[3].kind else {
         panic!()
     };
@@ -198,9 +203,7 @@ fn python_pptx_sample() {
     assert!(slides[3].hidden);
     assert_eq!(
         slides[3].background,
-        Some(kernova_slides::Background::Solid(Color::rgb(
-            0x20, 0x40, 0x60
-        )))
+        Some(Color::rgb(0x20, 0x40, 0x60).into())
     );
 
     // It all survives Kernova's own round trip.
@@ -214,23 +217,19 @@ fn python_pptx_sample() {
 
 /// `libreoffice-resaved.pptx` is `python-pptx-sample.pptx` opened in
 /// LibreOffice Impress 24.2, saved as ODF and then as PPTX: LibreOffice
-/// writes every placeholder's frame and every run's formatting out, turns
-/// the theme's fills into gradients and shadows, and gives every slide an
-/// empty transition.
+/// writes every placeholder's frame and every run's formatting out, writes
+/// the theme's gradients and shadows into the shapes, and gives every slide
+/// an empty transition.
 #[test]
 fn libreoffice_resaved() {
     let imported = fixture("libreoffice-resaved.pptx");
-    for warning in [
-        "阴影、发光、映像和三维效果先不显示。",
-        "渐变、图案和图片填充先显示成纯色，或者不显示。",
-        "组合里的形状在这里各是各的，存回去还是组合。",
-    ] {
-        assert!(
-            imported.warnings.contains(&warning.to_owned()),
-            "{warning}: {:?}",
-            imported.warnings
-        );
-    }
+    assert_eq!(
+        imported.warnings,
+        [
+            "组合里的形状在这里各是各的，存回去还是组合。",
+            "表格单元格各自的边框先显示成表格样式的边框。"
+        ]
+    );
     // LibreOffice's empty transitions are no animation.
     assert!(
         !imported.kept.iter().any(|w| w.contains("切换")),
@@ -254,9 +253,7 @@ fn libreoffice_resaved() {
     assert!(slides[3].hidden);
     assert_eq!(
         slides[3].background,
-        Some(kernova_slides::Background::Solid(Color::rgb(
-            0x20, 0x40, 0x60
-        )))
+        Some(Color::rgb(0x20, 0x40, 0x60).into())
     );
     let body = geometry(&slides[1].shapes[1]);
     let runs = &body.text.paragraphs[2].runs;
@@ -270,11 +267,13 @@ fn libreoffice_resaved() {
     let rounded = &slides[2].shapes[0];
     assert_eq!(rounded.frame.rotation, 30.0);
     assert_eq!(geometry(rounded).adjustments[0].value, 16_667);
-    // The gradient the theme gave the oval stands as its first colour.
-    assert_eq!(
-        geometry(&slides[2].shapes[1]).fill,
-        Some(Color::rgb(0x3E, 0x7F, 0xCC))
-    );
+    // The gradient and the shadow the theme gave the oval.
+    let oval = geometry(&slides[2].shapes[1]);
+    let Fill::Gradient(gradient) = &oval.fill else {
+        panic!("{:?}", oval.fill)
+    };
+    assert_eq!(gradient.stops[0].color, Color::rgb(0x3E, 0x7F, 0xCC));
+    assert!(oval.effects.shadow.is_some());
     assert!(matches!(slides[2].shapes[3].kind, ShapeKind::Picture(_)));
     let ShapeKind::Table(table) = &slides[2].shapes[7].kind else {
         panic!()

@@ -1,12 +1,12 @@
 //! A slide master's theme: its colours, fonts and line widths, and the
 //! colour map that says which theme colour "text 1" or "background 1" is.
 
-use crate::color::Spelled;
 use crate::package::Relationships;
 use crate::units::{parse_number, percentage};
 use crate::xml::Element;
+use kernova_ooxml::shapes::Spelled;
 use kernova_slides::{
-    Background, Color, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
+    Color, Fill, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };
 use std::collections::HashMap;
 
@@ -25,11 +25,12 @@ pub(crate) struct Theme {
     major_east_asian: Option<String>,
     minor_latin: Option<String>,
     minor_east_asian: Option<String>,
-    /// The widths of the theme's three line styles, in EMU.
-    line_widths: [i64; 3],
-    /// The fills that `a:bgRef` and `a:fillRef` number, and the
+    /// The lines, fills and effects that a shape's style numbers, and the
     /// relationships their pictures are found with.
+    lines: Vec<Element>,
+    effects: Vec<Element>,
     fills: Vec<Element>,
+    /// The fills for backgrounds, which `a:bgRef` numbers on from 1001.
     background_fills: Vec<Element>,
     pub rels: Relationships,
 }
@@ -61,7 +62,8 @@ impl Default for Theme {
             major_east_asian: None,
             minor_latin: None,
             minor_east_asian: None,
-            line_widths: [6350, 12700, 19050],
+            lines: Vec::new(),
+            effects: Vec::new(),
             fills: Vec::new(),
             background_fills: Vec::new(),
             rels: Relationships::default(),
@@ -87,6 +89,8 @@ impl Theme {
                 .map(|list| list.elements().cloned().collect())
                 .unwrap_or_default()
         };
+        theme.lines = list("a:lnStyleLst");
+        theme.effects = list("a:effectStyleLst");
         theme.fills = list("a:fillStyleLst");
         theme.background_fills = list("a:bgFillStyleLst");
         if let Some(scheme) = elements.child("a:clrScheme") {
@@ -132,25 +136,11 @@ impl Theme {
             (theme.major_latin, theme.major_east_asian) = read(fonts.child("a:majorFont"));
             (theme.minor_latin, theme.minor_east_asian) = read(fonts.child("a:minorFont"));
         }
-        if let Some(lines) = elements
-            .child("a:fmtScheme")
-            .and_then(|f| f.child("a:lnStyleLst"))
-        {
-            for (slot, line) in theme
-                .line_widths
-                .iter_mut()
-                .zip(lines.children_named("a:ln"))
-            {
-                if let Some(width) = line.attr("w").and_then(parse_number) {
-                    *slot = width.clamp(0.0, kernova_slides::MAX_LINE_WIDTH as f64) as i64;
-                }
-            }
-        }
         theme
     }
 
-    /// The fill `a:bgRef` means by `index`.
-    pub fn background_fill(&self, index: usize) -> Option<&Element> {
+    /// The fill `a:bgRef` or `a:fillRef` means by `index`.
+    pub fn fill(&self, index: usize) -> Option<&Element> {
         match index {
             0 | 1000 => None,
             1..1000 => self.fills.get(index - 1),
@@ -160,11 +150,7 @@ impl Theme {
 
     /// The theme as a presentation has it, for a master with this theme,
     /// this colour map and this background.
-    pub fn for_deck(
-        &self,
-        map: &ColorMap,
-        background: Option<Background>,
-    ) -> kernova_slides::Theme {
+    pub fn for_deck(&self, map: &ColorMap, background: Option<Fill>) -> kernova_slides::Theme {
         let usual = kernova_slides::Theme::default();
         let color = |slot: &str| self.colors.get(slot).copied().unwrap_or(Color::BLACK);
         let font = |font: &Option<String>, usual: &str| font.as_deref().unwrap_or(usual).to_owned();
@@ -202,16 +188,20 @@ impl Theme {
         // That of the background's own colour is the plain one.
         let plain = theme.background_color();
         theme.background = background.filter(|background| match background {
-            Background::Solid(color) => color.fixed() != plain,
+            Fill::Solid(color) => color.fixed() != plain,
             _ => true,
         });
         theme
     }
 
-    /// The width of the theme's line style `index`, counted from 1 as
-    /// `a:lnRef` counts.
-    pub fn line_width(&self, index: usize) -> i64 {
-        self.line_widths[index.clamp(1, 3) - 1]
+    /// The line `a:lnRef` means by `index`.
+    pub fn line(&self, index: usize) -> Option<&Element> {
+        self.lines.get(index.checked_sub(1)?)
+    }
+
+    /// The `a:effectStyle` that `a:effectRef` means by `index`.
+    pub fn effect(&self, index: usize) -> Option<&Element> {
+        self.effects.get(index.checked_sub(1)?)
     }
 
     /// A font name, with theme font references such as `+mn-lt` (the minor
@@ -382,7 +372,7 @@ impl ColorContext<'_> {
 
     /// A colour of the scheme by its name: the presentation's theme colour
     /// of that name if it is that here too, or the fixed one it is.
-    fn scheme(&self, name: &str) -> Option<Color> {
+    pub fn scheme(&self, name: &str) -> Option<Color> {
         let direct = self.map.slot(name);
         let fixed = self.theme.colors.get(direct).copied()?;
         let of_theme = |name: &str| {
@@ -716,9 +706,8 @@ mod tests {
         assert_eq!(theme.font(" Arial ").as_deref(), Some("Arial"));
         assert_eq!(theme.colors["dk1"], Color::rgb(0x10, 0x10, 0x10));
         assert_eq!(theme.colors["lt1"], Color::rgb(255, 255, 255));
-        assert_eq!(theme.line_width(2), 2);
-        assert_eq!(theme.line_width(0), 1);
-        assert_eq!(theme.line_width(9), 3);
+        let width = |index| theme.line(index).and_then(|line| line.attr("w"));
+        assert_eq!([0, 1, 3, 9].map(width), [None, Some("1"), Some("3"), None]);
         // A colour map can swap text and background.
         let map = r#"<p:clrMap xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" bg1="dk1" tx1="lt1"/>"#;
         let map = ColorMap::parse(&parse(map.as_bytes()).unwrap());

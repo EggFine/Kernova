@@ -8,7 +8,7 @@ use super::{Kept, Tools, backgrounds, read_xml, relationships};
 use crate::package::{Relationships, rel_type};
 use crate::vocab::placeholder_kind;
 use crate::xml::Element;
-use kernova_slides::{Background, Frame, Layout, PlaceholderKind, SlideSize};
+use kernova_slides::{Fill, Frame, Layout, PlaceholderKind, SlideSize};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -28,7 +28,7 @@ pub(crate) struct Master {
     pub theme: Theme,
     pub color_map: ColorMap,
     pub placeholders: Vec<PlaceholderInfo>,
-    pub background: Option<Background>,
+    pub background: Option<Fill>,
     pub styles: MasterStyles,
     /// The style of text outside placeholders, where the presentation sets
     /// one.
@@ -43,7 +43,7 @@ pub(crate) struct LayoutInfo {
     pub master: Rc<Master>,
     pub layout: Layout,
     pub placeholders: Vec<PlaceholderInfo>,
-    pub background: Option<Background>,
+    pub background: Option<Fill>,
 }
 
 impl LayoutInfo {
@@ -58,10 +58,10 @@ impl LayoutInfo {
 
     /// The background a slide without its own shows: the layout's, or the
     /// master's, or else the plain one.
-    pub fn background(&self) -> Background {
+    pub fn background(&self) -> Fill {
         let own = self.background.as_ref().or(self.master.background.as_ref());
         own.cloned()
-            .unwrap_or(Background::Solid(self.colors().background()))
+            .unwrap_or(Fill::Solid(self.colors().background()))
     }
 
     /// The style text outside placeholders has at a level.

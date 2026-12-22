@@ -8,9 +8,11 @@
 use kernova_ooxml::xml::{Element, parse};
 use kernova_pptx::{Exported, FileKind, export, export_as, export_source, has_macros, import};
 use kernova_slides::{
-    Advance, Background, Color, Effect, Frame, History, Layout, Origin, Presentation, Shape,
-    ShapeId, ShapeKind, Share, Side, Slide, SlideId, SlideSize, Table, TableCell, TextBody,
-    TextParagraph, TextRun, ThemeColor, ThemeFonts, ThemeSlot, Transition, Tx, ZOrder,
+    Advance, Cap, Color, Compound, Dash, Effect, Effects, Fill, Frame, Geometry, Gradient,
+    GradientShape, History, Insets, Layout, LineEndKind, Origin, Pattern, PatternFill, PictureFill,
+    PictureId, PictureMode, Presentation, Shape, ShapeId, ShapeKind, Share, Side, Slide, SlideId,
+    SlideSize, Table, TableCell, TextBody, TextParagraph, TextRun, ThemeColor, ThemeFonts,
+    ThemeSlot, Transition, Tx, ZOrder,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
@@ -408,7 +410,7 @@ fn new_shapes_go_in_front() {
     assert_eq!(names(tree(&xml(&unpack(&bytes), SLIDE_4))), whole);
     let read = Deck::open(bytes);
     let color = |deck: &Deck| match &deck.slide(3).shapes.iter().nth_back(1).unwrap().kind {
-        ShapeKind::Geometry(ellipse) => ellipse.fill.unwrap().to_hex(),
+        ShapeKind::Geometry(ellipse) => ellipse.fill.color().unwrap().to_hex(),
         _ => panic!("no ellipse"),
     };
     assert_eq!(color(&read), color(&deck));
@@ -914,7 +916,7 @@ fn hidden_slides_notes_and_backgrounds() {
             .unwrap();
         tx.set_notes(ids[2], "看图").unwrap();
         tx.set_background(ids[5], None).unwrap();
-        tx.set_background(ids[4], Some(Background::Solid(Color::rgb(1, 2, 3))))
+        tx.set_background(ids[4], Some(Fill::Solid(Color::rgb(1, 2, 3))))
             .unwrap();
     });
     let parts = deck.save();
@@ -1153,11 +1155,165 @@ fn what_the_theme_colours_follows_another_theme() {
     );
 }
 
-fn geometry(shape: &Shape) -> &kernova_slides::Geometry {
+fn geometry(shape: &Shape) -> &Geometry {
     match &shape.kind {
         ShapeKind::Geometry(geometry) => geometry,
         _ => panic!("no geometry"),
     }
+}
+
+/// The markup of a shape's `p:spPr`, without its frame.
+fn look_of(parts: &Parts, part: &str, shape: &str) -> String {
+    let slide = text(parts, part);
+    let from = slide.find(&format!("name=\"{shape}\"")).unwrap();
+    let props = &slide[from..][slide[from..].find("<p:spPr").unwrap()..];
+    let props = &props[..props.find("</p:spPr>").unwrap()];
+    let from = props.find("</a:xfrm>").unwrap() + "</a:xfrm>".len();
+    props[from..].to_owned()
+}
+
+#[test]
+fn looks_change_only_where_they_were_changed() {
+    const HILL: &str = "山 17";
+    let mut deck = Deck::rich();
+    let hill = deck.shape(3, HILL).id;
+    let read = geometry(deck.shape(3, HILL)).clone();
+    // On this slide accent 1 is not that of the presentation.
+    let red = Color::rgb(0xC0, 0x39, 0x2B);
+    let wave = PatternFill {
+        pattern: Pattern::Wave,
+        ink: red,
+        paper: Color::theme(ThemeSlot::Background1),
+    };
+    assert_eq!(read.fill, Fill::Pattern(wave));
+    let line = read.outline.clone().unwrap();
+    assert_eq!((line.cap, &line.dash), (Cap::Round, &Dash::SystemDot));
+    let shadow = read.effects.shadow.unwrap();
+    assert_eq!((shadow.blur, shadow.direction), (50_800, 45.0));
+
+    let old = look_of(&unpack(&deck.source), SLIDE_4, HILL);
+    let mut written = |change: &dyn Fn(&mut Geometry)| {
+        deck.edit(|tx| {
+            tx.update_shape(hill, |shape| {
+                if let ShapeKind::Geometry(geometry) = &mut shape.kind {
+                    change(geometry);
+                }
+            })
+            .unwrap();
+        });
+        let changed = deck.changed();
+        assert!(changed.is_subset(&set(&[SLIDE_4, "ppt/slides/_rels/slide4.xml.rels"])));
+        let back = import(&deck.bytes()).unwrap().presentation;
+        let back = back.slides()[3].shapes.iter().find(|s| s.name == HILL);
+        let (back, now) = (geometry(back.unwrap()), geometry(deck.shape(3, HILL)));
+        assert_eq!((&back.outline, &back.effects), (&now.outline, &now.effects));
+        let written = look_of(&deck.save(), SLIDE_4, HILL);
+        deck.undo_all();
+        assert_eq!(deck.bytes(), deck.source);
+        written
+    };
+    let thicker = written(&|hill| hill.outline.as_mut().unwrap().width = 38_100);
+    assert_eq!(thicker, old.replace("w=\"28575\"", "w=\"38100\""));
+    let double = written(&|hill| hill.outline.as_mut().unwrap().compound = Compound::Double);
+    assert_eq!(
+        double,
+        old.replace(" cap=\"rnd\"", " cap=\"rnd\" cmpd=\"dbl\"")
+    );
+    let arrow = written(&|hill| {
+        hill.outline.as_mut().unwrap().tail = LineEndKind::Stealth.into();
+    });
+    let ends = "<a:prstDash val=\"sysDot\"/><a:tailEnd type=\"stealth\" w=\"med\" len=\"med\"/>";
+    assert_eq!(arrow, old.replace("<a:prstDash val=\"sysDot\"/>", ends));
+    let blue = "<a:fgClr><a:srgbClr val=\"0000FF\"/></a:fgClr>";
+    let inked = written(&|hill| {
+        hill.fill = Fill::Pattern(PatternFill {
+            ink: Color::rgb(0, 0, 255),
+            ..wave
+        });
+    });
+    assert_eq!(
+        inked,
+        old.replace("<a:fgClr><a:schemeClr val=\"accent1\"/></a:fgClr>", blue)
+    );
+    let softer = written(&|hill| hill.effects.shadow.as_mut().unwrap().blur = 101_600);
+    assert_eq!(
+        softer,
+        old.replace("blurRad=\"50800\"", "blurRad=\"101600\"")
+    );
+    let bare = written(&|hill| {
+        hill.fill = Fill::None;
+        hill.effects = Effects::default();
+    });
+    assert!(bare.contains("</a:custGeom><a:noFill/><a:ln w=\"28575\""));
+    assert!(bare.ends_with("</a:ln><a:effectLst></a:effectLst>"));
+    let round = written(&|hill| {
+        let mut gradient = Gradient::linear(red, Color::WHITE, 0.0);
+        gradient.shape = GradientShape::Circle {
+            focus: Insets::point(0.5, 0.5),
+        };
+        hill.fill = gradient.into();
+    });
+    assert!(round.contains("<a:path path=\"circle\"><a:fillToRect"));
+    assert!(!round.contains("pattFill"));
+}
+
+#[test]
+fn a_picture_filling_a_shape_keeps_what_was_done_to_it() {
+    const HILL: &str = "山 17";
+    let duotone = "<a:duotone><a:prstClr val=\"black\"/><a:schemeClr val=\"accent2\"/></a:duotone>";
+    let blip = format!("<a:blip r:embed=\"rId9\">{duotone}</a:blip>");
+    let filled = format!(
+        "<a:blipFill dpi=\"0\" rotWithShape=\"1\">{blip}<a:srcRect/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"
+    );
+    let pattern = "<a:pattFill prst=\"wave\"><a:fgClr><a:schemeClr val=\"accent1\"/></a:fgClr><a:bgClr><a:schemeClr val=\"bg1\"/></a:bgClr></a:pattFill>";
+    let slide_rels = "ppt/slides/_rels/slide4.xml.rels";
+    let rel = "<Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image1.png\"/></Relationships>";
+    let mut deck = Deck::open(rich_with(
+        &[
+            (SLIDE_4, pattern, &filled),
+            (slide_rels, "</Relationships>", rel),
+        ],
+        &[],
+    ));
+    let hill = deck.shape(3, HILL).id;
+    let Fill::Picture(picture) = geometry(deck.shape(3, HILL)).fill.clone() else {
+        panic!()
+    };
+    let other = deck
+        .pres
+        .images()
+        .keys()
+        .copied()
+        .find(|id| id.0 != picture.picture.0)
+        .unwrap();
+    let old = look_of(&unpack(&deck.source), SLIDE_4, HILL);
+    let before = rels(&unpack(&deck.source), SLIDE_4);
+    let mut written = |change: &dyn Fn(&mut PictureFill)| {
+        let mut picture = picture.clone();
+        change(&mut picture);
+        deck.edit(|tx| tx.set_fill(hill, picture).unwrap());
+        let parts = deck.save();
+        deck.undo_all();
+        assert_eq!(deck.bytes(), deck.source);
+        let used = rels(&parts, SLIDE_4);
+        (look_of(&parts, SLIDE_4, HILL), used)
+    };
+    let (paler, used) = written(&|picture| picture.alpha = 0.5);
+    let pale = format!("<a:blip r:embed=\"rId9\">{duotone}<a:alphaModFix amt=\"50000\"/></a:blip>");
+    assert_eq!((paler, &used), (old.replace(&blip, &pale), &before));
+    let (cut, used) = written(&|picture| picture.crop.left = 0.25);
+    let rect = "<a:srcRect l=\"25000\"/>";
+    assert_eq!((cut, &used), (old.replace("<a:srcRect/>", rect), &before));
+    let (tiled, _) = written(&|picture| picture.mode = PictureMode::tiled());
+    assert!(tiled.contains(&blip) && tiled.contains("<a:tile tx=\"0\""));
+    assert!(!tiled.contains("stretch"));
+    // Another picture has nothing done to it.
+    let (changed, used) = written(&|picture| picture.picture = PictureId(other.0));
+    assert!(!changed.contains("duotone") && !changed.contains("rId9"));
+    assert!(!used.iter().any(|(id, _, _)| id == "rId9"));
+    deck.edit(|tx| tx.set_fill(hill, None).unwrap());
+    let bare = look_of(&deck.save(), SLIDE_4, HILL);
+    assert!(bare.contains("</a:custGeom><a:noFill/><a:ln"), "{bare}");
 }
 
 /// How `a:solidFill` in a slide's shape says its colour.
@@ -1189,7 +1345,12 @@ fn colours_of_the_theme_stay_its_colours() {
         accent.to_hex(),
         deck.pres.theme().colors.accents[2].to_hex()
     );
-    let line = geometry(deck.shape(3, "山 17")).outline.unwrap().color;
+    let line = geometry(deck.shape(3, "山 17"))
+        .outline
+        .clone()
+        .unwrap()
+        .color()
+        .unwrap();
     assert_eq!(line, Color::rgb(0xC0, 0x39, 0x2B));
 
     let (second, fourth) = (deck.id(1), deck.id(3));
@@ -1220,7 +1381,10 @@ fn colours_of_the_theme_stay_its_colours() {
     assert_eq!(spelled(&slide, "红色"), "a:srgbClr C80000");
     // There the name would be for another colour.
     let slide = xml(&parts, SLIDE_4);
-    let look = geometry(deck.slide(3).shapes.last().unwrap()).fill.unwrap();
+    let look = geometry(deck.slide(3).shapes.last().unwrap())
+        .fill
+        .color()
+        .unwrap();
     assert_eq!(
         spelled(&slide, "另一套"),
         format!("a:srgbClr {}", look.to_hex())
@@ -1229,7 +1393,7 @@ fn colours_of_the_theme_stay_its_colours() {
     // They read back as what they were, and a second save changes nothing.
     let mut read = Deck::open(bytes);
     for name in ["浅色", "玻璃", "红色"] {
-        let fill = |deck: &Deck| geometry(deck.shape(1, name)).fill.unwrap();
+        let fill = |deck: &Deck| geometry(deck.shape(1, name)).fill.color().unwrap();
         assert_eq!(
             (fill(&read), fill(&read).to_hex()),
             (fill(&deck), fill(&deck).to_hex())

@@ -6,9 +6,9 @@
 
 use super::{Patch, Pictures, is_same_background};
 use crate::PptxError;
-use crate::color::Spelled;
 use crate::export::slide::{SlideRels, background_fill};
 use crate::xml::Writer;
+use kernova_ooxml::shapes::Spelled;
 use kernova_ooxml::tree::{Elem, Item};
 use kernova_slides::{Color, FontPair, SlideSize};
 

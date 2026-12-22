@@ -4254,6 +4254,7 @@ name = "kernova-drawing"
 version = "0.2.0"
 dependencies = [
  "fontdb 0.24.0",
+ "kernova-theme",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4339,6 +4340,7 @@ dependencies = [
 name = "kernova-ooxml"
 version = "0.2.0"
 dependencies = [
+ "kernova-drawing",
  "quick-xml 0.42.0",
  "thiserror 2.0.21",
  "zip",
@@ -4382,6 +4384,7 @@ name = "kernova-slides"
 version = "0.2.0"
 dependencies = [
  "kernova-document",
+ "kernova-drawing",
  "kernova-history",
  "kernova-theme",
  "serde",

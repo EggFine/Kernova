@@ -42,27 +42,30 @@ pub use presentation::{
     Presentation, PresentationBuilder, SlideSize,
 };
 pub use shape::{
-    Adjustment, Crop, DEFAULT_TABLE_STYLE, Dash, Frame, Geometry, LineEnd, MAX_ADJUSTMENTS,
-    MAX_COORDINATE, MAX_LINE_WIDTH, MAX_TABLE_SIZE, Outline, PRESET_GEOMETRIES, Picture,
-    Placeholder, PlaceholderKind, Shape, ShapeKind, Table, TableCell, TableRow, is_guid,
-    is_preset_geometry,
+    Adjustment, Crop, DEFAULT_TABLE_STYLE, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE,
+    MAX_LINE_WIDTH, MAX_TABLE_SIZE, PRESET_GEOMETRIES, Picture, Placeholder, PlaceholderKind,
+    Shape, ShapeKind, Table, TableCell, TableRow, image_of, is_guid, is_preset_geometry,
+    picture_fill,
 };
 pub use slide::{Layout, PlaceholderTemplate, Slide, SlideProps};
 pub use text::{
     Bullet, MAX_FONT_SIZE, MAX_LEVEL, MAX_NUMBER_START, MIN_FONT_SIZE, NUMBER_SCHEMES, RunFormat,
     Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,
 };
-pub use theme::{
-    BAND_TINT, Background, BackgroundPicture, Gradient, GradientStop, LIGHT_BAND_TINT, LINE_SHADE,
-    MAX_GRADIENT_STOPS, Recolor, Theme, shade, tint,
-};
+pub use theme::{BAND_TINT, LIGHT_BAND_TINT, LINE_SHADE, Recolor, Theme, shade, tint};
 pub use transaction::{Step, Transaction, Tx, ZOrder};
 
 // The types the model shares with Kernova's documents.
 pub use kernova_document::{
     Alignment, Color, ImageData, ImageFormat, ImageId, Metadata, Origin, SourceFile, VerticalAlign,
 };
-// What the three kinds of file share for undo, and for themes.
+// What the three kinds of file share for how shapes look, for undo, and for
+// themes.
+pub use kernova_drawing::style::{
+    Cap, Compound, Corner, Dash, Effects, EndSize, Fill, Glow, Gradient, GradientShape,
+    InnerShadow, Insets, Join, LineEnd, LineEndKind, MAX_STOPS, Mirror, Outline, Pattern,
+    PatternFill, PictureFill, PictureId, PictureMode, Reflection, Shadow, Stop,
+};
 pub use kernova_history::{RequestId, RequestState, Revision};
 pub use kernova_theme::{
     DEFAULT_THEME_NAME, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,

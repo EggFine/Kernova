@@ -5,21 +5,20 @@
 
 use super::cards::Card;
 use super::images::Images;
+use super::looks::{Looks, cell_font_color, font_color};
 use super::master::LayoutInfo;
 use super::styles::{Levels, levels};
-use super::text::{TextContext, first_gradient_color};
+use super::text::TextContext;
 use super::theme::ColorContext;
 use super::{Budget, Kept, Tools, Warning, Warnings};
 use crate::package::{Parts, Relationships};
 use crate::units::{coordinate, emu, is_true, length, parse_number, percentage};
-use crate::vocab::{
-    DASHES, LINE_ENDS, URI_CHART, URI_CHARTEX, URI_DIAGRAM, URI_TABLE, placeholder_kind,
-};
+use crate::vocab::{URI_CHART, URI_CHARTEX, URI_DIAGRAM, URI_TABLE, placeholder_kind};
 use crate::xml::Element;
 use kernova_slides::{
-    Adjustment, Color, Crop, Dash, Frame, Geometry, LineEnd, MAX_ADJUSTMENTS, MAX_LINE_WIDTH,
-    MAX_TABLE_SIZE, Outline, Picture, Placeholder, Shape, ShapeId, ShapeKind, Table, TableCell,
-    TableRow, TextBody, is_guid, is_preset_geometry,
+    Adjustment, Crop, Fill, Frame, Geometry, MAX_ADJUSTMENTS, MAX_TABLE_SIZE, Picture, PictureMode,
+    Placeholder, Shape, ShapeId, ShapeKind, Table, TableCell, TableRow, TextBody, is_guid,
+    is_preset_geometry,
 };
 
 /// The most shapes read from one slide; a file with more is hostile or
@@ -239,7 +238,7 @@ pub(crate) struct ShapeReader<'s> {
     /// The groups around the shapes being read, outermost first.
     groups: Vec<GroupTransform>,
     /// The fill of the innermost group, for `a:grpFill`.
-    group_fill: Vec<Option<Color>>,
+    group_fill: Vec<Fill>,
 }
 
 impl<'s> ShapeReader<'s> {
@@ -407,42 +406,32 @@ impl<'s> ShapeReader<'s> {
             .is_some_and(is_true);
         let style = element.child("p:style");
         let colors = self.colors();
-        let style_color = |name: &str| -> Option<(usize, Option<Color>)> {
-            let reference = style?.child(name)?;
-            let index = reference.attr("idx").and_then(parse_number).unwrap_or(0.0);
-            Some((
-                index.clamp(0.0, 9999.0) as usize,
-                colors.resolve_in(reference),
-            ))
-        };
+        let style_of = |name: &str| style.and_then(|style| style.child(name));
         let (preset, adjustments) = self.preset(props);
-        // A shape filled with a picture and holding no text is a picture.
+        let fill = match props.and_then(|p| self.fill(p)) {
+            Some(fill) => fill,
+            None if connector => Fill::None,
+            None => {
+                let reference = style_of("a:fillRef");
+                self.looks().style_fill(reference).unwrap_or_default()
+            }
+        };
+        let line = props.and_then(|p| p.child("a:ln"));
+        let outline = self.looks().outline(line, style_of("a:lnRef"));
+        let effects = self.looks().effects(props, style_of("a:effectRef"));
+        // A rectangle that shows a picture and nothing else is a picture.
         if let Some(blip) = props.and_then(|p| p.child("a:blipFill"))
+            && preset == "rect"
+            && outline.is_none()
+            && effects.is_none()
+            && is_plain_picture(&fill)
             && element.child("p:txBody").is_none_or(text_is_empty)
             && let Some(picture) = self.blip(blip)
         {
             self.push(name, placeholder, frame, ShapeKind::Picture(picture));
             return;
         }
-        let fill = match props.and_then(|p| self.fill(p)) {
-            Some(fill) => fill,
-            None => match style_color("a:fillRef") {
-                Some((index, color)) if index > 0 && !connector => color,
-                _ => None,
-            },
-        };
-        let outline = self.outline(props.and_then(|p| p.child("a:ln")), style_color("a:lnRef"));
-        if props
-            .and_then(|p| p.child("a:effectLst"))
-            .is_some_and(|e| e.elements().next().is_some())
-            || props.is_some_and(|p| p.child("a:scene3d").is_some() || p.child("a:sp3d").is_some())
-        {
-            self.warnings.add(Warning::Effects);
-        }
-        let font_color = style
-            .and_then(|s| s.child("a:fontRef"))
-            .and_then(|f| colors.resolve_in(f))
-            .filter(|_| placeholder.is_none());
+        let font_color = font_color(style, &fill, placeholder, &colors);
         let text = match element.child("p:txBody") {
             Some(body) => {
                 let context = TextContext {
@@ -459,6 +448,7 @@ impl<'s> ShapeReader<'s> {
             adjustments,
             fill,
             outline,
+            effects,
             text,
             text_box,
         };
@@ -509,98 +499,22 @@ impl<'s> ShapeReader<'s> {
         ("rect".into(), Vec::new())
     }
 
-    /// The fill a shape's properties give: `Some(None)` for no fill,
-    /// `None` when they leave it to the shape's style.
-    fn fill(&mut self, props: &Element) -> Option<Option<Color>> {
-        let colors = self.colors();
-        for fill in props.elements() {
-            match fill.name.as_str() {
-                "a:noFill" => return Some(None),
-                "a:solidFill" => return Some(colors.resolve_in(fill)),
-                "a:gradFill" => {
-                    self.warnings.add(Warning::Fills);
-                    return Some(first_gradient_color(&colors, fill));
-                }
-                "a:pattFill" => {
-                    self.warnings.add(Warning::Fills);
-                    return Some(fill.child("a:fgClr").and_then(|c| colors.resolve_in(c)));
-                }
-                "a:blipFill" => {
-                    self.warnings.add(Warning::Fills);
-                    return Some(None);
-                }
-                "a:grpFill" => return Some(self.group_fill.last().copied().flatten()),
-                _ => {}
-            }
+    /// Reads how something looks with what is around this slide's shapes.
+    fn looks(&mut self) -> Looks<'_> {
+        Looks {
+            parts: &mut *self.package,
+            images: &mut *self.images,
+            warnings: &mut *self.warnings,
+            colors: self.layout.colors(),
+            rels: self.rels,
         }
-        None
     }
 
-    /// A shape's outline from its `a:ln`, or from its style's line
-    /// reference when it has none or the line leaves its colour out.
-    fn outline(
-        &mut self,
-        line: Option<&Element>,
-        style: Option<(usize, Option<Color>)>,
-    ) -> Option<Outline> {
-        let colors = self.colors();
-        let theme = &self.layout.master.theme;
-        let from_style = style.filter(|(index, _)| *index > 0);
-        let Some(line) = line else {
-            let (index, color) = from_style?;
-            return Some(Outline::new(color?, theme.line_width(index)));
-        };
-        let mut color = match from_style {
-            Some((_, color)) => color,
-            None => None,
-        };
-        let mut explicit = false;
-        for fill in line.elements() {
-            match fill.name.as_str() {
-                "a:noFill" => return None,
-                "a:solidFill" => {
-                    color = colors.resolve_in(fill);
-                    explicit = true;
-                }
-                "a:gradFill" => {
-                    color = first_gradient_color(&colors, fill);
-                    explicit = true;
-                    self.warnings.add(Warning::Fills);
-                }
-                "a:pattFill" => {
-                    color = fill.child("a:fgClr").and_then(|c| colors.resolve_in(c));
-                    explicit = true;
-                }
-                _ => {}
-            }
-        }
-        if !explicit && from_style.is_none() {
-            return None;
-        }
-        let width = line
-            .attr("w")
-            .and_then(parse_number)
-            .map(|w| w.clamp(0.0, MAX_LINE_WIDTH as f64).round() as i64)
-            .or_else(|| from_style.map(|(index, _)| theme.line_width(index)))
-            .unwrap_or(9525);
-        let dash = line
-            .child("a:prstDash")
-            .and_then(|d| d.attr("val"))
-            .and_then(|val| DASHES.iter().find(|(_, name)| *name == val))
-            .map_or(Dash::Solid, |(dash, _)| *dash);
-        let end = |name: &str| {
-            line.child(name)
-                .and_then(|e| e.attr("type"))
-                .and_then(|val| LINE_ENDS.iter().find(|(_, n)| *n == val))
-                .map_or(LineEnd::None, |(end, _)| *end)
-        };
-        Some(Outline {
-            color: color?,
-            width,
-            dash,
-            head: end("a:headEnd"),
-            tail: end("a:tailEnd"),
-        })
+    /// The fill that `props` gives, `None` when it leaves it to something
+    /// else.
+    fn fill(&mut self, props: &Element) -> Option<Fill> {
+        let group = self.group_fill.last().cloned();
+        self.looks().fill(props, group.as_ref())
     }
 
     fn picture(&mut self, element: &Element) {
@@ -649,7 +563,7 @@ impl<'s> ShapeReader<'s> {
             .and_then(GroupTransform::parse);
         let fill = props
             .and_then(|p| self.fill(p))
-            .unwrap_or_else(|| self.group_fill.last().copied().flatten());
+            .unwrap_or_else(|| self.group_fill.last().cloned().unwrap_or_default());
         let pushed = transform.is_some();
         if let Some(transform) = transform {
             self.groups.push(transform);
@@ -745,12 +659,14 @@ impl<'s> ShapeReader<'s> {
                 };
                 let covered = cell.attr("hMerge").is_some_and(is_true)
                     || cell.attr("vMerge").is_some_and(is_true);
-                let text = cell
-                    .child("a:txBody")
-                    .map(|body| context.body(body, None, self.warnings))
-                    .unwrap_or_default();
-                let mut text = text;
                 let cell_props = cell.child("a:tcPr");
+                let fill = cell_props.and_then(|p| self.looks().fill(p, None));
+                let is_header = flag("firstRow") && style.is_some() && rows.is_empty();
+                let font_color = cell_font_color(fill.as_ref(), is_header, &colors);
+                let mut text = cell
+                    .child("a:txBody")
+                    .map(|body| context.body(body, font_color, self.warnings))
+                    .unwrap_or_default();
                 if let Some(anchor) = cell_props.and_then(|p| p.attr("anchor")) {
                     text.anchor = match anchor {
                         "t" => Some(kernova_slides::VerticalAnchor::Top),
@@ -759,13 +675,6 @@ impl<'s> ShapeReader<'s> {
                         _ => None,
                     };
                 }
-                let fill = cell_props.and_then(|p| {
-                    p.elements().find_map(|fill| match fill.name.as_str() {
-                        "a:solidFill" => colors.resolve_in(fill),
-                        "a:gradFill" => first_gradient_color(&colors, fill),
-                        _ => None,
-                    })
-                });
                 if cell_props.is_some_and(|p| {
                     ["a:lnL", "a:lnR", "a:lnT", "a:lnB"]
                         .iter()
@@ -809,6 +718,12 @@ fn has_media_extension(nv: &Element) -> bool {
             .flat_map(|ext| ext.elements())
             .any(|e| e.is("p14:media") || e.name.ends_with("}media"))
     })
+}
+
+/// Whether a fill shows its picture as one that stands by itself.
+fn is_plain_picture(fill: &Fill) -> bool {
+    matches!(fill, Fill::Picture(picture)
+        if picture.alpha == 1.0 && picture.mode == PictureMode::default())
 }
 
 /// Whether a text body shows no characters. The picture that stands for a

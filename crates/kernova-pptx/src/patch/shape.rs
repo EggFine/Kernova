@@ -1,45 +1,21 @@
 //! Changing the element of a shape into what the shape is now.
 
 use super::frames::{self, PROPS_ORDER};
+use super::looks::{Look, aligned};
 use super::table;
-use super::text::{TextPatch, solid};
+use super::text::TextPatch;
 use super::{Out, Pictures};
 use crate::PptxError;
+use crate::import::looks::font_color;
 use crate::import::master::LayoutInfo;
 use crate::import::shapes::ShapeSource;
 use crate::import::styles::{Levels, inherited};
 use crate::import::text::TextContext;
-use crate::import::theme::ColorContext;
 use crate::package::Relationships;
-use crate::vocab::{DASHES, LINE_ENDS, placeholder_type};
+use crate::vocab::placeholder_type;
 use kernova_ooxml::tree::{Elem, Item};
-use kernova_slides::{
-    Color, Crop, Geometry, LineEnd, Outline, Picture, Placeholder, PlaceholderKind, Shape,
-    ShapeKind,
-};
+use kernova_slides::{Crop, Geometry, Picture, Placeholder, PlaceholderKind, Shape, ShapeKind};
 
-const FILLS: &[&str] = &[
-    "a:noFill",
-    "a:solidFill",
-    "a:gradFill",
-    "a:blipFill",
-    "a:pattFill",
-    "a:grpFill",
-];
-const LINE_ORDER: &[&str] = &[
-    "a:noFill",
-    "a:solidFill",
-    "a:gradFill",
-    "a:pattFill",
-    "a:prstDash",
-    "a:custDash",
-    "a:round",
-    "a:bevel",
-    "a:miter",
-    "a:headEnd",
-    "a:tailEnd",
-    "a:extLst",
-];
 const SHAPE_ORDER: &[&str] = &["p:nvSpPr", "p:spPr", "p:style", "p:txBody", "p:extLst"];
 
 /// What shapes on one slide are read with.
@@ -80,7 +56,7 @@ fn is_same_kind(was: &ShapeKind, now: &ShapeKind, pictures: &Pictures<'_>) -> bo
         (ShapeKind::Picture(was), ShapeKind::Picture(now)) => {
             was.crop == now.crop && pictures.is_same(was.image, now.image)
         }
-        (was, now) => was == now,
+        (was, now) => *aligned(was, now, pictures) == *now,
     }
 }
 
@@ -97,6 +73,7 @@ pub(super) fn patch(
     around: &Around<'_>,
 ) -> Result<Patched, PptxError> {
     let mut patched = Patched::default();
+    let was_kind = aligned(&was.kind, &now.kind, around.pictures);
     let same_kind = is_same_kind(&was.kind, &now.kind, around.pictures);
     if !same_kind {
         // What newer programs show of it and what older ones do cannot both
@@ -131,7 +108,7 @@ pub(super) fn patch(
     if same_kind {
         return Ok(patched);
     }
-    match (&was.kind, &now.kind) {
+    match (&*was_kind, &now.kind) {
         (ShapeKind::Geometry(was_geometry), ShapeKind::Geometry(geometry)) => {
             patched.paragraphs = change_geometry(
                 out,
@@ -296,17 +273,6 @@ pub(super) fn set_placeholder(elem: &mut Elem, placeholder: Option<Placeholder>)
     ph.remove_attr("sz");
 }
 
-fn set_fill(props: &mut Elem, fill: Option<Color>, order: &[&str], colors: &ColorContext<'_>) {
-    for name in FILLS {
-        props.remove(name);
-    }
-    let fill = match fill {
-        Some(color) => solid(props, color, colors),
-        None => Elem::new(props.scope(), "a:noFill"),
-    };
-    props.insert_ordered(fill, order);
-}
-
 fn change_geometry(
     out: &mut Out<'_, '_>,
     elem: &mut Elem,
@@ -328,6 +294,7 @@ fn change_geometry(
         || was.adjustments != now.adjustments
         || was.fill != now.fill
         || was.outline != now.outline
+        || was.effects != now.effects
     {
         let colors = &around.context().colors;
         let props = elem.child_or_insert("p:spPr", SHAPE_ORDER);
@@ -335,10 +302,16 @@ fn change_geometry(
             set_preset(props, now, was.preset == now.preset);
         }
         if was.fill != now.fill {
-            set_fill(props, now.fill, PROPS_ORDER, colors);
+            let (was, now) = (Look::Fill(Some(&was.fill)), Look::Fill(Some(&now.fill)));
+            out.change_look(props, was, now, PROPS_ORDER, colors)?;
         }
         if was.outline != now.outline {
-            set_outline(props, was.outline.as_ref(), now.outline.as_ref(), colors);
+            let (was, now) = (was.outline.as_ref(), now.outline.as_ref());
+            out.change_look(props, Look::Line(was), Look::Line(now), PROPS_ORDER, colors)?;
+        }
+        if was.effects != now.effects {
+            let (was, now) = (Look::Effects(&was.effects), Look::Effects(&now.effects));
+            out.change_look(props, was, now, PROPS_ORDER, colors)?;
         }
     }
     if was.text == now.text {
@@ -354,11 +327,8 @@ fn change_geometry(
         }
     }
     let context = around.context();
-    // Text in a shape with a style takes the style's colour.
-    let font_color = elem
-        .at(&["p:style", "a:fontRef"])
-        .filter(|_| placeholder.is_none())
-        .and_then(|font| context.colors.resolve_in(&font.to_xml()));
+    let style = elem.child("p:style").map(Elem::to_xml);
+    let font_color = font_color(style.as_ref(), &was.fill, placeholder, &context.colors);
     let Some(body) = elem.child_mut("p:txBody") else {
         return Ok(None);
     };
@@ -420,48 +390,6 @@ fn set_preset(props: &mut Elem, now: &Geometry, only_adjusted: bool) {
         .with("prst", &now.preset)
         .holding(list);
     props.insert_ordered(preset, PROPS_ORDER);
-}
-
-fn set_outline(
-    props: &mut Elem,
-    was: Option<&Outline>,
-    now: Option<&Outline>,
-    colors: &ColorContext<'_>,
-) {
-    let line = props.child_or_insert("a:ln", PROPS_ORDER);
-    let Some(now) = now else {
-        set_fill(line, None, LINE_ORDER, colors);
-        return;
-    };
-    if was.map(|was| was.color) != Some(now.color) {
-        set_fill(line, Some(now.color), LINE_ORDER, colors);
-    }
-    if was.map(|was| was.width) != Some(now.width) {
-        line.set_attr("w", now.width.to_string());
-    }
-    if was.map(|was| was.dash) != Some(now.dash) {
-        line.remove("a:prstDash");
-        line.remove("a:custDash");
-        let dash = DASHES
-            .iter()
-            .find(|(dash, _)| *dash == now.dash)
-            .map_or("solid", |(_, name)| name);
-        let dash = Elem::new(line.scope(), "a:prstDash").with("val", dash);
-        line.insert_ordered(dash, LINE_ORDER);
-    }
-    for (name, was, now) in [
-        ("a:headEnd", was.map(|was| was.head), now.head),
-        ("a:tailEnd", was.map(|was| was.tail), now.tail),
-    ] {
-        if was.unwrap_or(LineEnd::None) != now {
-            let value = LINE_ENDS
-                .iter()
-                .find(|(end, _)| *end == now)
-                .map_or("none", |(_, name)| name);
-            line.child_or_insert(name, LINE_ORDER)
-                .set_attr("type", value);
-        }
-    }
 }
 
 fn change_picture(
