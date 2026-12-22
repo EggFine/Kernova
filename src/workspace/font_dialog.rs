@@ -5,18 +5,23 @@
 //! As with the 段落 dialog, only what is changed in it is applied, so text
 //! selected together keeps what differs within it.
 
-use super::ribbon::{
-    TEXT_COLORS, font_options, size_choice, size_label, size_options, size_points,
-};
+use super::ribbon::{font_options, size_choice, size_label, size_options, size_points};
 use super::{EditFont, Workspace};
+use crate::colours;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kernova_document::{Color, RunProps, VerticalAlign};
+use kernova_document::{Color, Palette, RunProps, VerticalAlign};
+use kernova_editor::Formatting;
 use kernova_editor::fonts::display_name;
 use kernova_editor::layout::to_hsla;
-use kernova_editor::{Editor, Formatting};
-use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Segmented, Select, SelectOption, SelectSize};
+use neo_look::Hex;
+use neo_ui::{
+    Button, Checkbox, ColourMenu, Dialog, DialogFooter, Popover, Segmented, Select, SelectOption,
+    SelectSize,
+};
 use std::rc::Rc;
 
 /// Word's 字形: the four combinations of bold and italic.
@@ -26,16 +31,6 @@ const FONT_STYLES: [(&str, bool, bool); 4] = [
     ("加粗", true, false),
     ("加粗 倾斜", true, true),
 ];
-
-/// The colour list's value for the style's own colour, Word's 自动.
-const AUTOMATIC: &str = "auto";
-
-fn color_value(color: Option<Color>) -> SharedString {
-    color.map_or_else(
-        || AUTOMATIC.into(),
-        |color| format!("#{}", color.to_hex()).into(),
-    )
-}
 
 /// The text formatting the dialog edits: what it was opened with, or what
 /// it shows now.
@@ -153,20 +148,19 @@ struct FontForm {
     size_options: Rc<[SelectOption<usize>]>,
     /// The size list's choice: 小四 and 12 are both 12 points.
     size_chosen: Option<usize>,
-    /// Word's 自动, then its standard colours, each by [`color_value`].
-    color_options: Rc<[SelectOption<SharedString>]>,
+    /// The document's colours, for the colour menu.
+    palette: Palette,
+    recent_colors: Vec<Hex>,
+    color_open: bool,
 }
 
 impl FontForm {
-    fn new(font: Font, fonts: &kernova_editor::fonts::FontBook) -> Self {
-        let color_options =
-            std::iter::once(SelectOption::new(SharedString::from(AUTOMATIC), "自动"))
-                .chain(
-                    TEXT_COLORS
-                        .iter()
-                        .map(|(name, color)| SelectOption::new(color_value(Some(*color)), *name)),
-                )
-                .collect();
+    fn new(
+        font: Font,
+        fonts: &kernova_editor::fonts::FontBook,
+        palette: Palette,
+        recent_colors: Vec<Hex>,
+    ) -> Self {
         FontForm {
             before: font.clone(),
             size_chosen: size_choice(font.size, None),
@@ -174,12 +168,62 @@ impl FontForm {
             east_asian_options: font_options(fonts, true),
             latin_options: font_options(fonts, false),
             size_options: size_options(),
-            color_options,
+            palette,
+            recent_colors,
+            color_open: false,
         }
     }
 
     fn change(&self) -> Change {
         Change::between(&self.before, &self.now)
+    }
+
+    /// The colour chosen, which opens the menu the ribbon has.
+    fn color_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = self.now.color;
+        let name = now.map_or("自动".into(), colours::name);
+        let palette = self.palette.clone();
+        let shown = cx.entity().downgrade();
+        let menu = colours::menu(
+            "font-dialog-color-menu",
+            "字体颜色",
+            self.palette.clone(),
+            now,
+            &self.recent_colors,
+        )
+        .automatic("自动")
+        .on_pick(move |hex, _, _, cx| {
+            let _ = shown.update(cx, |this, cx| {
+                this.now.color = hex.map(|hex| colours::picked(&palette, hex));
+                this.color_open = false;
+                cx.notify();
+            });
+        });
+        let field = Button::new("font-color")
+            .outline()
+            .small()
+            .w_full()
+            .accessibility_label(format!("字体颜色，{name}"))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(colours::swatch(
+                        now.unwrap_or(Color::BLACK),
+                        cx.theme().border,
+                    ))
+                    .child(div().flex_1().min_w_0().truncate().text_left().child(name))
+                    .child(Icon::new(IconName::ChevronDown).size(rems(0.75))),
+            );
+        Popover::new("font-color-popover")
+            .open(self.color_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.color_open = *open;
+                cx.notify();
+            }))
+            .trigger(field.selected(self.color_open))
+            .p_2()
+            .child(menu)
     }
 
     /// The sample text, in the font chosen: Word's preview shows Chinese and
@@ -306,18 +350,9 @@ impl Render for FontForm {
                         )),
                     )
                     .child(
-                        div().w(px(150.)).child(column(
-                            "字体颜色",
-                            Select::new("font-color", self.color_options.clone())
-                                .size(SelectSize::Small)
-                                .selected(Some(color_value(self.now.color)))
-                                .accessibility_label("字体颜色")
-                                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
-                                    this.now.color = Color::from_hex(value);
-                                    cx.notify();
-                                }))
-                                .into_any_element(),
-                        )),
+                        div()
+                            .w(px(150.))
+                            .child(column("字体颜色", self.color_field(cx).into_any_element())),
                     ),
             )
             .child(column(
@@ -391,14 +426,25 @@ impl Render for FontForm {
 
 /// Applies what the form changed to the selection, or to the text typed
 /// next at a cursor.
-fn apply(form: &Entity<FontForm>, editor: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
+fn apply(
+    form: &Entity<FontForm>,
+    workspace: &WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let change = form.read(cx).change();
-    if !change.is_empty() {
-        let _ = editor.update(cx, |editor, cx| {
+    if change.is_empty() {
+        return;
+    }
+    let _ = workspace.update(cx, |workspace, cx| {
+        if let Some(Some(color)) = change.color {
+            ColourMenu::remember(&mut workspace.format.recent_colors, colours::to_hex(color));
+        }
+        workspace.editor.update(cx, |editor, cx| {
             editor.format_selection(window, cx, |props| change.apply(props));
             window.focus(&editor.focus_handle(cx), cx);
         });
-    }
+    });
 }
 
 impl Workspace {
@@ -408,14 +454,16 @@ impl Workspace {
         let east_asian = fonts.east_asian(formatting.font_family_east_asia.as_deref());
         let latin = fonts.latin(formatting.font_family.as_deref());
         let font = Font::from_formatting(&formatting, east_asian, latin);
-        let form = cx.new(|_| FontForm::new(font, &fonts));
-        let editor = self.editor.downgrade();
+        let palette = self.editor.read(cx).document().theme().palette();
+        let recent = self.format.recent_colors.clone();
+        let form = cx.new(|_| FontForm::new(font, &fonts, palette, recent));
+        let workspace = cx.entity().downgrade();
         Dialog::open(window, cx, move |dialog, _, _| {
             let ok = {
                 let form = form.clone();
-                let editor = editor.clone();
+                let workspace = workspace.clone();
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    apply(&form, &editor, window, cx);
+                    apply(&form, &workspace, window, cx);
                     window.close_dialog(cx);
                 }
             };
@@ -425,9 +473,9 @@ impl Workspace {
                 .child(form.clone())
                 .on_ok({
                     let form = form.clone();
-                    let editor = editor.clone();
+                    let workspace = workspace.clone();
                     move |_, window, cx| {
-                        apply(&form, &editor, window, cx);
+                        apply(&form, &workspace, window, cx);
                         true
                     }
                 })
@@ -488,7 +536,7 @@ mod tests {
         let mut before = font();
         before.color = Some(Color::rgb(0xFF, 0, 0));
         let mut after = before.clone();
-        after.color = Color::from_hex(AUTOMATIC);
+        after.color = None;
         let mut props = RunProps {
             color: Some(Color::rgb(0xFF, 0, 0)),
             ..RunProps::default()

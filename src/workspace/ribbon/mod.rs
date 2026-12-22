@@ -14,9 +14,7 @@ mod view;
 pub(super) mod tests;
 
 pub(crate) use home::font_options;
-pub(super) use home::{
-    FormatControls, TEXT_COLORS, size_choice, size_label, size_options, size_points,
-};
+pub(super) use home::{FormatControls, size_choice, size_label, size_options, size_points};
 
 use super::Workspace;
 use gpui_kit::assets::IconName;

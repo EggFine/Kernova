@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Focusable as _, MouseButton, Role,
     SharedString, TestAppContext, Window, WindowBounds, WindowOptions, px, size,
 };
-use kernova_document::{Alignment, PageEdge, PageKind, PageSetup};
+use kernova_document::{Alignment, Color, PageEdge, PageKind, PageSetup, ThemeColor, ThemeSlot};
 use neo_look::{Look, Motion};
 
 // ----- The rules ------------------------------------------------------------
@@ -946,10 +946,120 @@ async fn the_colour_buttons_apply_the_colour_used_last(cx: &mut TestAppContext) 
     })
     .expect("window is open");
     settle(window, cx);
-    cx.update_window(window, |_, window, _| {
-        assert!(window.try_find("text-color-clear").is_some());
+    // The first accent 40% lighter is kept as the theme's.
+    cx.update_window(window, |_, window, cx| {
+        window.click(swatch("text-color-menu", "theme", 34), cx);
     })
     .expect("window is open");
+    settle(window, cx);
+    let lighter = Color::theme(ThemeColor::lighter(ThemeSlot::Accent1, 0.4));
+    cx.update(|cx| {
+        let color = workspace.read(cx).editor.read(cx).formatting().color;
+        assert_eq!(color, Some(lighter));
+        assert_eq!(
+            color.map(crate::colours::name),
+            Some("着色 1，淡色 40%".into())
+        );
+    });
+    // The menu closed, and the body now applies that one.
+    cx.update_window(window, |_, window, cx| {
+        assert!(
+            window
+                .try_find(swatch("text-color-menu", "theme", 0))
+                .is_none()
+        );
+        window.press("ctrl-z", cx);
+        window.click("text-color", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let color = workspace.read(cx).editor.read(cx).formatting().color;
+        assert_eq!(color, Some(lighter));
+    });
+}
+
+/// The id of a swatch in a part of a colour menu.
+fn swatch(menu: &'static str, part: &'static str, place: usize) -> ElementId {
+    let grid = ElementId::from((ElementId::from(menu), part));
+    (grid, SharedString::from(format!("swatch-{place}"))).into()
+}
+
+#[gpui_kit::test]
+async fn text_is_highlighted_in_words_fifteen_colours(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    let highlight = |cx: &mut TestAppContext| {
+        cx.update(|cx| workspace.read(cx).editor.read(cx).formatting().highlight)
+    };
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "重点", window, cx);
+        window.press("ctrl-a", cx);
+        window.click("highlight-arrow", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let place = |place: usize| {
+            let grid = ElementId::from("highlight-colors");
+            ElementId::from((grid, SharedString::from(format!("swatch-{place}"))))
+        };
+        assert!(window.try_find(place(15)).is_none());
+        assert_eq!(window.find(place(2)).label(), Some("青绿"));
+        window.click(place(2), cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    assert_eq!(highlight(cx), Some(Color::rgb(0, 0xFF, 0xFF)));
+    cx.update_window(window, |_, window, cx| window.click("highlight-arrow", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| window.click("highlight-clear", cx))
+        .expect("window is open");
+    settle(window, cx);
+    assert_eq!(highlight(cx), None);
+}
+
+#[gpui_kit::test]
+async fn the_font_dialog_has_the_themes_colours(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    let step = |act: &dyn Fn(&mut Window, &mut gpui_kit::App), cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| act(window, cx))
+            .expect("window is open");
+        settle(window, cx);
+    };
+    step(
+        &|window, cx| {
+            type_in(&workspace, "标题", window, cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-d", cx);
+        },
+        cx,
+    );
+    step(
+        &|window, cx| {
+            assert_eq!(window.find("font-color").label(), Some("字体颜色，自动"));
+            window.click("font-color", cx);
+        },
+        cx,
+    );
+    step(
+        &|window, cx| window.click(swatch("font-dialog-color-menu", "theme", 5), cx),
+        cx,
+    );
+    step(
+        &|window, cx| {
+            assert_eq!(window.find("font-color").label(), Some("字体颜色，着色 2"));
+            window.click("apply-font", cx);
+        },
+        cx,
+    );
+    cx.update(|cx| {
+        let workspace = workspace.read(cx);
+        let color = workspace.editor.read(cx).formatting().color;
+        assert_eq!(color, Some(Color::theme(ThemeSlot::Accent2)));
+        // The ribbon's menu has it among those used lately.
+        assert_eq!(workspace.format.recent_colors.len(), 1);
+    });
 }
 
 #[gpui_kit::test]
