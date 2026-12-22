@@ -2166,3 +2166,42 @@ async fn the_fill_handle_carries_series_on_and_cuts_back(cx: &mut TestAppContext
     assert_eq!(shown(&book, "H5", cx), "40");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The app's own look has motion on, so a mouse wheel's notches scroll the
+/// sheet eased: the path where the wheel once crashed the window, which the
+/// other tests, with motion off, do not take.
+#[gpui_kit::test]
+async fn a_mouse_wheel_scrolls_the_sheet_with_motion_on(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    // Tests run with the system's reduced motion on; the app's users mostly
+    // do not have it.
+    cx.update(|cx| {
+        cx.set_reduce_motion(false);
+        neo_look::choose(Look::default().with_motion(Motion::Full), cx);
+    });
+    settle(window, cx);
+    assert_eq!(cx.update(|cx| neo_look::motion(cx)), Motion::Full);
+    let a1 = |cx: &mut TestAppContext| {
+        cx.update(|cx| book.read(cx).grid.read(cx).cell_bounds(GridCell::new(0, 0)))
+    };
+    let before = a1(cx).expect("A1 shows");
+    // Three notches down, as a mouse wheel sends them: in lines.
+    cx.update_window(window, |_, window, cx| {
+        window.scroll(
+            "sheet-area",
+            gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -3.)),
+            cx,
+        )
+    })
+    .expect("window is open");
+    for _ in 0..20 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        settle(window, cx);
+    }
+    let after = a1(cx);
+    assert!(
+        after.is_none_or(|after| after.origin.y < before.origin.y),
+        "the sheet scrolled: {before:?} then {after:?}"
+    );
+}
