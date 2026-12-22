@@ -3,8 +3,9 @@
 use crate::{EditError, ShapeId, Theme};
 use kernova_document::{Color, ImageId};
 use kernova_drawing::style::Fill;
+use kernova_shapes::MAX_COORDINATE;
 use kernova_shapes::text::{TextBody, clean_plain_text};
-use kernova_shapes::{Frame, Geometry, MAX_COORDINATE, Picture, check_fill, image_of};
+pub(crate) use kernova_shapes::{Crop, Frame, Geometry, Picture, check_fill, image_of};
 use serde::{Deserialize, Serialize};
 
 /// The most rows, and the most columns, a table may have.

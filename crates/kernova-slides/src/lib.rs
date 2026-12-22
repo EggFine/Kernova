@@ -31,6 +31,8 @@ mod themed;
 mod transaction;
 mod transition;
 
+use kernova_shapes::text;
+
 pub use error::EditError;
 pub use history::History;
 pub use id::{ShapeId, SlideId};

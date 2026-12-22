@@ -1,13 +1,12 @@
 //! Undoable edits: [`Presentation::edit`], its [`Tx`] and the [`Step`]s it
 //! records.
 
-use crate::shape::{Shape, ShapeKind, Table};
+use crate::shape::{Crop, Frame, Geometry, Picture, Shape, ShapeKind, Table, check_fill};
 use crate::slide::{Layout, Slide, SlideProps};
+use crate::text::{RunFormat, TextBody, TextParagraph, paragraphs_from_text};
 use crate::{EditError, Presentation, ShapeId, SlideId, SlideSize, Theme};
 use kernova_document::{ImageData, ImageId, Metadata, Origin};
 use kernova_drawing::style::{Effects, Fill, Outline};
-use kernova_shapes::text::{RunFormat, TextBody, TextParagraph, paragraphs_from_text};
-use kernova_shapes::{Crop, Frame, Geometry, Picture, check_fill};
 use kernova_theme::{Color, Share, ThemeColor, ThemeSlot};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -446,7 +445,7 @@ impl Tx<'_> {
 
     /// Sets the speaker notes, as plain text.
     pub fn set_notes(&mut self, slide: SlideId, notes: &str) -> Result<(), EditError> {
-        let notes = kernova_shapes::text::clean_plain_text(notes, true);
+        let notes = crate::text::clean_plain_text(notes, true);
         self.update_props(slide, |props| props.notes = notes)
     }
 

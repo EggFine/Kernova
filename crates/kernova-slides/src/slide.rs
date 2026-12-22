@@ -271,7 +271,7 @@ impl Slide {
     /// Puts the slide in canonical form: see [`Shape::normalize`].
     /// The notes lose control characters other than tabs and line breaks.
     pub fn normalize(&mut self) {
-        self.notes = kernova_shapes::text::clean_plain_text(&self.notes, true);
+        self.notes = crate::text::clean_plain_text(&self.notes, true);
         if let Some(transition) = &mut self.transition {
             transition.repair();
         }
