@@ -27,7 +27,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use grid::SheetGrid;
-use kernova_format::{FileKind, WorkbookFormat};
+use kernova_format::{FileKind, FileStamp, WorkbookFormat};
 #[cfg(test)]
 use kernova_sheet::{CellRange, CellRef};
 use kernova_sheet::{SheetId, Workbook};
@@ -148,14 +148,37 @@ pub fn open_window(
     })
 }
 
+/// What to say when a file opens that holds more than shows here, or that
+/// shows otherwise than in Excel.
+fn told_on_opening(kept: &[String], otherwise: &[String]) -> Option<Toast> {
+    let mut lines = Vec::new();
+    if !kept.is_empty() {
+        lines.push(format!(
+            "这里还不显示：{}。保存时会原样留在文件里。",
+            kept.join("、")
+        ));
+    }
+    lines.extend_from_slice(otherwise);
+    let title = if kept.is_empty() {
+        "有些内容和原来的样子不同"
+    } else {
+        "有些内容这里还看不到"
+    };
+    (!lines.is_empty()).then(|| Toast::info(lines.join("\n")).title(title))
+}
+
 /// The file a workbook came from or was saved to.
 #[derive(Clone, Debug)]
 struct SheetFile {
     path: PathBuf,
     format: WorkbookFormat,
     /// What could not be imported, which saving over the file would lose;
-    /// empty once the user agreed to that or saved elsewhere.
+    /// empty once the user agreed to that or saved elsewhere. Only copies
+    /// that an older Kernova kept after a crash have any: a workbook takes
+    /// what it does not show along.
     dropped: Vec<String>,
+    /// The file as it was when it was opened or saved here.
+    stamp: Option<FileStamp>,
 }
 
 pub struct WorkbookWindow {
@@ -172,6 +195,8 @@ pub struct WorkbookWindow {
     bar_expanded: bool,
     /// A CSV file the user agreed to keep only one sheet's values in.
     csv_agreed: Option<PathBuf>,
+    /// A file the user agreed to save without macros.
+    macros_agreed: Option<PathBuf>,
     /// The ribbon's 开始 tab: its lists, colours and format painter.
     home: ribbon::HomeTab,
     /// The right-click menu, while it is open.
@@ -243,6 +268,7 @@ impl WorkbookWindow {
             renaming: None,
             bar_expanded: false,
             csv_agreed: None,
+            macros_agreed: None,
             home: ribbon::HomeTab::new(window),
             context_menu: None,
             find: find::FindBar::new(window, cx),
@@ -537,20 +563,26 @@ impl WorkbookWindow {
         cx.notify();
         let task = cx.background_spawn({
             let path = path.clone();
-            async move { kernova_format::workbook::open(&path) }
+            async move {
+                let stamp = FileStamp::of(&path);
+                kernova_format::workbook::open(&path)
+                    .map(|(format, imported)| (format, imported, stamp))
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok((format, imported)) => {
+                    Ok((format, imported, stamp)) => {
                         crate::state::update(cx, |state| state.recent.add(&path));
                         this.file = Some(SheetFile {
                             path,
                             format,
-                            dropped: imported.warnings.clone(),
+                            dropped: Vec::new(),
+                            stamp,
                         });
+                        let told = told_on_opening(&imported.kept, &imported.warnings);
                         this.views.clear();
                         this.grid.update(cx, |grid, cx| {
                             *grid.delegate_mut() = SheetGrid::new(imported.workbook);
@@ -560,13 +592,8 @@ impl WorkbookWindow {
                         });
                         this.update_title(window, cx);
                         this.focus_grid(window, cx);
-                        if !imported.warnings.is_empty() {
-                            this.notify(
-                                Toast::warning(imported.warnings.join("\n"))
-                                    .title("部分内容未能完整导入"),
-                                window,
-                                cx,
-                            );
+                        if let Some(told) = told {
+                            this.notify(told, window, cx);
                         }
                     }
                     Err(error) => this.notify(
@@ -617,20 +644,27 @@ impl WorkbookWindow {
     }
 
     fn choose_save_path(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (directory, name) = match &self.file {
-            Some(file) => (
-                file.path
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(workspace::default_directory),
-                self.display_name(),
-            ),
-            None => (
-                workspace::default_directory(),
-                "未命名工作簿.kns".to_owned(),
-            ),
+        let name = match &self.file {
+            Some(_) => self.display_name(),
+            None => "未命名工作簿.kns".to_owned(),
         };
-        let path = cx.prompt_for_new_path(&directory, Some(&name));
+        self.choose_save_path_as(&name, then_close, window, cx);
+    }
+
+    /// Asks where to save, with a name to start from.
+    fn choose_save_path_as(
+        &mut self,
+        name: &str,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self
+            .file
+            .as_ref()
+            .and_then(|file| file.path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(workspace::default_directory);
+        let path = cx.prompt_for_new_path(&directory, Some(name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut path))) = path.await else {
                 return;
@@ -644,6 +678,7 @@ impl WorkbookWindow {
                     path,
                     format,
                     dropped: Vec::new(),
+                    stamp: None,
                 };
                 this.write(file, then_close, window, cx)
             });
@@ -742,12 +777,96 @@ impl WorkbookWindow {
             );
             return;
         }
-        self.write_now(file, then_close, window, cx);
+        let macros_go = self.macros_agreed.as_ref() != Some(&file.path)
+            && kernova_format::workbook::loses_macros(
+                &file.path,
+                file.format,
+                &self.sheet_grid(cx).workbook,
+            );
+        if macros_go {
+            self.ask(
+                Asked {
+                    title: format!("“{name}”里不能有宏"),
+                    detail: vec![
+                        "这个工作簿带着宏。Kernova 不运行宏，只替你留着；.xlsx 格式的文件放不下它们。"
+                            .into(),
+                        "要留着宏，请存成 .xlsm。".into(),
+                    ],
+                    answers: &[
+                        ("存成 .xlsm…", Answer::Primary),
+                        ("去掉宏再保存", Answer::Danger),
+                        ("取消", Answer::Normal),
+                    ],
+                    escape: 2,
+                },
+                window,
+                cx,
+                move |this, answer, window, cx| match answer {
+                    0 => {
+                        let name = file.path.with_extension("xlsm");
+                        let name = name.file_name().unwrap_or_default().to_string_lossy();
+                        this.choose_save_path_as(&name, then_close, window, cx)
+                    }
+                    1 => {
+                        this.macros_agreed = Some(file.path.clone());
+                        this.write(file.clone(), then_close, window, cx)
+                    }
+                    _ => {}
+                },
+            );
+            return;
+        }
+        // The stamp of the file as this window last knew it.
+        let known = self
+            .file
+            .as_ref()
+            .filter(|current| workspace::same_file(&current.path, &file.path))
+            .and_then(|current| current.stamp.clone());
+        self.write_now(file, known, then_close, window, cx);
     }
 
+    /// Another program changed the file since: saving would undo that.
+    fn ask_about_other_changes(
+        &mut self,
+        file: SheetFile,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.ask(
+            Asked {
+                title: format!("“{name}”在别处改过了"),
+                detail: vec![
+                    "在这里打开以后，别的程序又改了这个文件。现在保存会盖掉那边的改动。".into(),
+                ],
+                answers: &[
+                    ("另存为…", Answer::Primary),
+                    ("仍然覆盖", Answer::Danger),
+                    ("取消", Answer::Normal),
+                ],
+                escape: 2,
+            },
+            window,
+            cx,
+            move |this, answer, window, cx| match answer {
+                0 => this.choose_save_path(then_close, window, cx),
+                1 => this.write_now(file.clone(), None, then_close, window, cx),
+                _ => {}
+            },
+        );
+    }
+
+    /// Saves without asking, unless the file is not what `known` says any
+    /// more.
     fn write_now(
         &mut self,
         mut file: SheetFile,
+        known: Option<FileStamp>,
         then_close: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -758,24 +877,31 @@ impl WorkbookWindow {
         cx.notify();
         let task = cx.background_spawn({
             let path = file.path.clone();
-            async move { kernova_format::workbook::save(&path, file.format, &workbook) }
+            async move {
+                if known.is_some_and(|known| known.is_outdated(&path)) {
+                    return Ok(None);
+                }
+                let saved = kernova_format::workbook::save(&path, file.format, &workbook)?;
+                Ok(Some((saved, FileStamp::of(&path))))
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let result: Result<_, kernova_format::FormatError> = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => {
+                    Ok(None) => this.ask_about_other_changes(file, then_close, window, cx),
+                    Ok(Some((saved, stamp))) => {
                         crate::state::update(cx, |state| state.recent.add(&file.path));
-                        let format = file.format;
+                        file.stamp = stamp;
                         this.file = Some(file);
                         this.grid
                             .update(cx, |grid, _| grid.delegate_mut().mark_saved());
                         this.update_title(window, cx);
-                        if format == WorkbookFormat::Xlsx {
+                        if saved.signature_removed {
                             this.notify(
                                 Toast::info(
-                                    "已保存为“Excel 工作簿”格式。Kernova 表格的个别设置可能无法保留，如需完整保留，请另存为 .kns 文件。",
+                                    "这个文件有过数字签名。签名是给改动以前的内容签的，改了就不再有效，已经去掉。",
                                 ),
                                 window,
                                 cx,

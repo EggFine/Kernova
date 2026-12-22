@@ -148,6 +148,7 @@ impl WorkbookWindow {
                 format: WorkbookFormat::from_path(path)?,
                 path: path.clone(),
                 dropped: info.dropped.clone(),
+                stamp: None,
             })
         });
         self.views.clear();

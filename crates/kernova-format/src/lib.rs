@@ -9,6 +9,7 @@
 
 pub mod native;
 pub mod presentation;
+mod stamp;
 pub mod workbook;
 
 pub use kernova_document::Imported;
@@ -19,6 +20,7 @@ pub use kernova_sheet::csv::CsvError;
 pub use kernova_xlsx::{ImportedWorkbook, XlsxError};
 pub use native::{NativeError, PackageKind};
 pub use presentation::PresentationFormat;
+pub use stamp::FileStamp;
 pub use workbook::WorkbookFormat;
 
 use kernova_document::Document;
