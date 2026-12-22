@@ -62,6 +62,21 @@ fn layout_only(name: &str, doc: &Document) {
     }
     println!("{name}: pages filled again after a character: at most {most}");
     report(name, "layout after a character", times);
+    // The most an edit can move: every page, as when a line more on a page
+    // pushes one off each page after it.
+    let times = (0..20)
+        .map(|round| {
+            let mut page = *doc.page();
+            page.margins.bottom += if round % 2 == 0 { 1.0 } else { -1.0 };
+            let (_, transaction) = doc
+                .edit(Default::default(), |tx| tx.set_page(page))
+                .expect("a page can have another margin");
+            let start = Instant::now();
+            layout.update(&doc, &fonts, &text_system, &transaction.changes());
+            start.elapsed()
+        })
+        .collect();
+    report(name, "filling every page again", times);
 }
 
 /// Everything between a key and its frame, but the graphics card.
