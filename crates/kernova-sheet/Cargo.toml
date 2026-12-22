@@ -4,6 +4,7 @@ description = "Kernova's spreadsheet model: workbooks, sheets, cells, formulas a
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 kernova-document.workspace = true

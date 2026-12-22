@@ -4,6 +4,7 @@ description = "The Office Open XML plumbing Kernova's DOCX, XLSX and PPTX crates
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 quick-xml.workspace = true

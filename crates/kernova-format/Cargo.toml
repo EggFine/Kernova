@@ -4,6 +4,7 @@ description = "Reading and writing Kernova files: its own .knd, .kns and .knp fo
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 kernova-document.workspace = true
