@@ -3,10 +3,10 @@
 
 use super::{EditorCommand, Small, group};
 use crate::colours;
+use crate::workspace::style_names::style_title;
 use crate::workspace::{Find, Replace, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{
     Alignment, Color, Document, LineSpacing, ListKind, RunProps, Style, StyleId, StyleKind,
@@ -23,7 +23,7 @@ use neo_ui::ribbon::{
 };
 use neo_ui::{
     Button, ColourMenu, ColourSwatches, DropdownMenu as _, MenuItem, Popover, Select, SelectOption,
-    SelectSize,
+    SelectSize, Tooltip,
 };
 use std::rc::Rc;
 
@@ -68,20 +68,6 @@ const HIGHLIGHT_COLORS: &[(&str, Color)] = &[
     ("灰色 50%", Color::rgb(0x80, 0x80, 0x80)),
     ("灰色 25%", Color::rgb(0xC0, 0xC0, 0xC0)),
     ("黑色", Color::rgb(0x00, 0x00, 0x00)),
-];
-
-/// Built-in paragraph styles, in the order the style gallery shows them.
-const STYLE_ORDER: &[&str] = &[
-    "Normal",
-    "Title",
-    "Heading1",
-    "Heading2",
-    "Heading3",
-    "Heading4",
-    "Heading5",
-    "Heading6",
-    "Quote",
-    "CodeBlock",
 ];
 
 /// How many styles the gallery's row shows; the rest are under 其他.
@@ -197,42 +183,66 @@ impl FormatControls {
     }
 }
 
-/// The paragraph styles a person can choose: the built-in ones in their
-/// usual order, then the document's own by name.
-fn style_choices(doc: &Document) -> Vec<(StyleId, SharedString)> {
-    let styles = doc.styles();
-    let choice = |style: &Style| (style.id.clone(), style_title(style));
-    let mut choices: Vec<(StyleId, SharedString)> = STYLE_ORDER
-        .iter()
-        .filter_map(|id| styles.get(&StyleId::new(*id)))
-        .filter(|style| style.kind == StyleKind::Paragraph)
-        .map(choice)
-        .collect();
-    let mut others: Vec<(StyleId, SharedString)> = styles
-        .iter()
-        .filter(|style| {
-            style.kind == StyleKind::Paragraph
-                && style.id != StyleId::HORIZONTAL_RULE
-                && !STYLE_ORDER.contains(&style.id.as_str())
+/// The paragraph styles the gallery shows, as Word's does: the quick styles,
+/// in the order that is recommended, and `current`, the one in use, whatever
+/// it is. The headings are all there, one after another, also those a file
+/// says to show only once the one before is used.
+fn style_choices(doc: &Document, current: &StyleId) -> Vec<(StyleId, SharedString)> {
+    let is_shown = |style: &&Style| {
+        let listing = style.listing();
+        let is_shown = listing.quick && (!listing.hidden || style.outline_level.is_some());
+        style.kind == StyleKind::Paragraph && (is_shown || style.id == *current)
+    };
+    let mut choices: Vec<(bool, u8, SharedString, StyleId)> = (doc.styles().iter())
+        .filter(is_shown)
+        .map(|style| {
+            let is_first = style.id == StyleId::NORMAL;
+            let priority = style.listing().priority;
+            (!is_first, priority, style_title(style), style.id.clone())
         })
-        .map(choice)
         .collect();
-    others.sort_by(|a, b| a.1.cmp(&b.1));
-    choices.extend(others);
-    choices
+    choices.sort();
+    let choices = choices.into_iter();
+    choices.map(|(.., title, id)| (id, title)).collect()
 }
 
-fn style_title(style: &Style) -> SharedString {
-    match style.id.as_str() {
-        "Normal" => "正文".into(),
-        "Title" => "标题".into(),
-        "Quote" => "引用".into(),
-        "CodeBlock" => "代码".into(),
-        id => match id.strip_prefix("Heading") {
-            Some(level) if level.len() == 1 => format!("标题 {level}").into(),
-            _ => style.name.clone().into(),
-        },
+/// How wide the sample of a style may be in its tile of the gallery: the
+/// tile without the space at its sides.
+fn sample_width(window: &Window) -> Pixels {
+    (neo_look::RIBBON_TILE.to_pixels(window.rem_size()) - px(10.)).max(px(20.))
+}
+
+/// The sample of a style that fits a tile, and its size: all of it a little
+/// smaller if that is enough, or else as many whole letters as fit.
+fn fitting_sample(font: &Font, size: Pixels, window: &Window) -> (SharedString, Pixels) {
+    const SAMPLE: &str = "AaBbCcDd";
+    /// How much smaller letters may be without the styles looking the same.
+    const LEAST: f32 = 0.8;
+    let room = sample_width(window);
+    let width = |text: &str| {
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(text.to_owned().into(), size, &[run], None);
+        line.width()
+    };
+    let whole = width(SAMPLE);
+    if whole <= room {
+        return (SAMPLE.into(), size);
     }
+    if whole * LEAST <= room {
+        return (SAMPLE.into(), (size * (room / whole)).floor());
+    }
+    let shorter = (1..SAMPLE.len()).rev().map(|len| &SAMPLE[..len]);
+    let fits = shorter.into_iter().find(|text| width(text) <= room);
+    (fits.unwrap_or("A").into(), size)
 }
 
 pub(in crate::workspace) fn size_label(points: f32) -> String {
@@ -747,7 +757,8 @@ impl Workspace {
         let foreground = theme.foreground;
         // What the gallery stands on in the ribbon, opened, and chosen.
         let grounds = [theme.background, theme.popover, theme.accent];
-        let items: Vec<RibbonGalleryItem> = style_choices(doc)
+        let current = formatting.style.clone();
+        let items: Vec<RibbonGalleryItem> = style_choices(doc, &current)
             .into_iter()
             .map(|(id, title)| {
                 // Each style shows in its own font, size and colour, as
@@ -768,23 +779,35 @@ impl Workspace {
                                 .fold(to_hsla(color), |color, ground| legible(color, *ground))
                         });
                 let (bold, italic) = (run.bold == Some(true), run.italic == Some(true));
-                RibbonGalleryItem::new(SharedString::from(id.as_str().to_owned()), title).preview(
-                    move |_, _| {
-                        div()
-                            .font_family(family.clone())
-                            .text_size(px(pixels))
-                            .line_height(relative(1.2))
-                            .text_color(color)
-                            .when(bold, |text| text.font_weight(FontWeight::BOLD))
-                            .when(italic, |text| text.italic())
-                            .whitespace_nowrap()
-                            .child("AaBbCcDd")
-                            .into_any_element()
-                    },
-                )
+                let mut font = gpui_kit::font(family);
+                if bold {
+                    font.weight = FontWeight::BOLD;
+                }
+                if italic {
+                    font.style = FontStyle::Italic;
+                }
+                let name = title.clone();
+                let id = SharedString::from(id.as_str().to_owned());
+                RibbonGalleryItem::new(id.clone(), title).preview(move |window, _| {
+                    let (sample, size) = fitting_sample(&font, px(pixels), window);
+                    let name = name.clone();
+                    div()
+                        .id(id.clone())
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .font(font.clone())
+                        .text_size(size)
+                        .line_height(relative(1.2))
+                        .text_color(color)
+                        .whitespace_nowrap()
+                        .child(sample)
+                        // The name under it may not fit.
+                        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                        .into_any_element()
+                })
             })
             .collect();
-        let current = formatting.style.clone();
         group("styles", "样式", IconName::Palette)
             .fold_order(1)
             .child(

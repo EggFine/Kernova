@@ -1,13 +1,14 @@
 //! Writing the settings of sections, and their headers and footers.
 
-use super::{Context, Links, NAMESPACES, NumberingIds, Pictures, relationships, write_paragraphs};
+use super::{
+    Links, NAMESPACES, NumberingIds, Pictures, SidePart, beside_the_body, write_paragraphs,
+};
 use crate::units::{twips, unsigned_twips};
-use crate::vocab::{REL_IMAGE, number_format_name};
+use crate::vocab::{REL_FOOTER, REL_HEADER, number_format_name};
 use crate::xml::Writer;
 use kernova_document::{
-    Block, Document, ImageId, PageEdge, PageKind, Paragraph, Section, SectionStart, StoryId,
+    Block, BlockId, Document, PageEdge, PageKind, Paragraph, Section, SectionStart, StoryId,
 };
-use std::collections::BTreeSet;
 
 /// The headers and footers of a document, each a part of the package.
 pub(super) struct PageTexts {
@@ -16,20 +17,8 @@ pub(super) struct PageTexts {
 
 pub(super) struct PageTextPart {
     story: StoryId,
-    /// The id the main document names it by.
-    pub id: String,
-    pub name: String,
-    pub edge: PageEdge,
-    pub xml: String,
-    /// Its own relationships, for its pictures and links.
-    pub rels: Option<String>,
-}
-
-pub(super) fn edge_name(edge: PageEdge) -> &'static str {
-    match edge {
-        PageEdge::Header => "header",
-        PageEdge::Footer => "footer",
-    }
+    edge: PageEdge,
+    pub part: SidePart,
 }
 
 const EDGES: [PageEdge; 2] = [PageEdge::Header, PageEdge::Footer];
@@ -50,8 +39,8 @@ impl PageTexts {
                     }
                     if let Some(blocks) = doc.story(story) {
                         let n = parts.len() + 1;
-                        let part = page_text(doc, story, blocks, edge, n, numbering, pictures);
-                        parts.push(part);
+                        let part = page_text(doc, blocks, edge, n, numbering, pictures);
+                        parts.push(PageTextPart { story, edge, part });
                     }
                 }
             }
@@ -62,57 +51,43 @@ impl PageTexts {
     fn id(&self, story: StoryId, edge: PageEdge) -> Option<&str> {
         let mut parts = self.parts.iter();
         let part = parts.find(|part| part.story == story && part.edge == edge)?;
-        Some(&part.id)
+        Some(&part.part.id)
     }
 }
 
 fn page_text(
     doc: &Document,
-    story: StoryId,
     blocks: &[Block],
     edge: PageEdge,
     n: usize,
     numbering: &NumberingIds,
     pictures: &mut Pictures,
-) -> PageTextPart {
-    let root = match edge {
-        PageEdge::Header => "w:hdr",
-        PageEdge::Footer => "w:ftr",
+) -> SidePart {
+    let (root, content, relation) = match edge {
+        PageEdge::Header => ("w:hdr", "header", REL_HEADER),
+        PageEdge::Footer => ("w:ftr", "footer", REL_FOOTER),
     };
-    let paragraphs: Vec<&Paragraph> = blocks.iter().filter_map(Block::as_paragraph).collect();
+    let paragraphs: Vec<(BlockId, &Paragraph)> = (blocks.iter())
+        .filter_map(|block| Some((block.id, block.as_paragraph()?)))
+        .collect();
     let mut links = Links::default();
     let mut w = Writer::new();
     w.open(root, &NAMESPACES);
-    let mut context = Context {
-        doc,
-        numbering,
-        links: &mut links,
-        pictures,
-        pages: None,
-    };
+    let mut context = beside_the_body(doc, numbering, &mut links, pictures);
     write_paragraphs(&mut w, &paragraphs, &mut context);
     w.close(root);
 
-    let images: BTreeSet<ImageId> = (paragraphs.iter())
-        .flat_map(|paragraph| paragraph.images())
-        .map(|(_, image)| image.image)
-        .collect();
-    let images = images.iter().filter_map(|image| {
-        let (id, part) = pictures.parts.get(image)?;
-        Some((id.as_str(), REL_IMAGE, part.as_str(), false))
-    });
-    let links = links.rels();
-    let links = links
+    let images = paragraphs
         .iter()
-        .map(|(id, kind, target, external)| (*id, *kind, target.as_str(), *external));
-    let rels: Vec<_> = links.chain(images).collect();
-    PageTextPart {
-        story,
+        .flat_map(|(_, paragraph)| paragraph.images());
+    let images = images.map(|(_, image)| image.image).collect();
+    SidePart {
         id: format!("rIdPage{n}"),
-        name: format!("{}{n}.xml", edge_name(edge)),
-        edge,
+        name: format!("{content}{n}.xml"),
+        content,
+        relation,
         xml: w.finish(),
-        rels: (!rels.is_empty()).then(|| relationships(rels)),
+        rels: links.rels_with(images, pictures),
     }
 }
 

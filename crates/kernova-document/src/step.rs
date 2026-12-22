@@ -5,14 +5,14 @@
 //! by its index, so a step means the same whatever happens to other blocks.
 
 use crate::attributes::{
-    Attribute, Change, ColumnAttribute, ListAttribute, MetaAttribute, ParagraphAttribute,
-    RowAttribute, RunAttribute, SectionAttribute, SettingsAttribute, StyleAttribute,
-    TableAttribute, ThemeAttribute, make,
+    Attribute, Change, ColumnAttribute, CommentAttribute, ListAttribute, MetaAttribute,
+    ParagraphAttribute, RowAttribute, RunAttribute, SectionAttribute, SettingsAttribute,
+    StyleAttribute, TableAttribute, ThemeAttribute, make,
 };
 use crate::{
-    Block, BlockContent, BlockId, Document, EditError, ImageData, ImageId, LineId, ListDef, ListId,
-    Paragraph, Position, Run, Section, SectionId, Style, StyleId, TableColumn, TableDef, TableId,
-    TableRow,
+    Block, BlockContent, BlockId, Comment, Document, EditError, ImageData, ImageId, LineId,
+    ListDef, ListId, Paragraph, Position, Run, Section, SectionId, StoryId, Style, StyleId,
+    TableColumn, TableDef, TableId, TableRow,
 };
 
 /// One reversible change. Each step holds what it takes to undo it, so
@@ -97,6 +97,7 @@ pub struct Stretch {
 pub enum Setting {
     Paragraph(BlockId, Change<ParagraphAttribute>),
     Section(SectionId, Change<SectionAttribute>),
+    Comment(StoryId, Change<CommentAttribute>),
     Document(Change<SettingsAttribute>),
     Theme(Box<Change<ThemeAttribute>>),
     Meta(Change<MetaAttribute>),
@@ -119,6 +120,8 @@ pub enum Part {
     Image(ImageId, ImageData),
     Table(TableId, TableDef),
     Section(SectionId, Section),
+    /// Who wrote a comment, and the like. Its text is a story.
+    Comment(StoryId, Comment),
 }
 
 /// Rows or columns of a table's grid that stand together.
@@ -182,6 +185,7 @@ impl Setting {
         match self {
             Setting::Paragraph(id, change) => Setting::Paragraph(id, change.inverted()),
             Setting::Section(id, change) => Setting::Section(id, change.inverted()),
+            Setting::Comment(id, change) => Setting::Comment(id, change.inverted()),
             Setting::Document(change) => Setting::Document(change.inverted()),
             Setting::Theme(change) => Setting::Theme(Box::new(change.inverted())),
             Setting::Meta(change) => Setting::Meta(change.inverted()),
@@ -217,6 +221,7 @@ pub(crate) fn format_of(paragraph: &Paragraph) -> Box<Paragraph> {
         list: paragraph.list,
         cell: paragraph.cell,
         section: paragraph.section,
+        comments: paragraph.comments.clone(),
         runs: Vec::new(),
     })
 }
@@ -372,6 +377,10 @@ impl Document {
             Setting::Section(id, change) => self
                 .section_mut(*id)
                 .is_some_and(|section| make(change, section)),
+            Setting::Comment(id, change) => self
+                .comments_mut()
+                .get_mut(id)
+                .is_some_and(|comment| make(change, comment)),
             Setting::Document(change) => make(change, self.settings_mut()),
             Setting::Theme(change) => make(change, self.theme_mut()),
             Setting::Meta(change) => make(change, self.meta_mut()),
@@ -397,6 +406,7 @@ impl Document {
             Part::Image(id, _) => self.image(*id).is_some(),
             Part::Table(id, _) => self.table(*id).is_some(),
             Part::Section(id, _) => self.section(*id).is_some(),
+            Part::Comment(id, _) => self.comment(*id).is_some(),
         };
         if is_there {
             return Err(EditError::Mismatch);
@@ -412,6 +422,7 @@ impl Document {
             Part::Image(id, image) => self.image(*id) == Some(image),
             Part::Table(id, table) => self.table(*id) == Some(table),
             Part::Section(id, section) => self.sections().get(id) == Some(section),
+            Part::Comment(id, comment) => self.comment(*id) == Some(comment),
         };
         if !fits {
             return Err(EditError::Mismatch);

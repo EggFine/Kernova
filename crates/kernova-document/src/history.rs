@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn a_thousand_random_edits_follow_the_snapshots() {
         let (mut taken_back, mut covered, mut known) = (0, 0, 0);
-        for seed in 0..8 {
+        for seed in 0..10 {
             let mut rng = Rng::new(seed);
             let mut doc = random_document(&mut rng);
             let mut history = History::default();

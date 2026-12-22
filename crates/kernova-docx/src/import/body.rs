@@ -1,5 +1,6 @@
 //! Reading the paragraphs of `w:body`.
 
+use super::comments::{Comments, is_comment_mark};
 use super::fields::{hyperlink_instruction, page_field};
 use super::numbering::{ListKey, Numbering};
 use super::pictures::{Pictures, picture_part};
@@ -53,9 +54,9 @@ pub(crate) struct BodyReader<'a, 'b> {
     pub styles: &'a StyleSheet,
     pub numbering: Option<&'a Numbering>,
     /// The relationships of the part being read.
-    rels: Relationships,
+    pub(super) rels: Relationships,
     /// The package's pictures, read as they are shown.
-    pictures: Pictures<'a, 'b>,
+    pub(super) pictures: Pictures<'a, 'b>,
     /// The pictures added to the document so far, by part name.
     picture_ids: HashMap<String, ImageId>,
     pub warnings: &'a mut Warnings,
@@ -65,8 +66,9 @@ pub(crate) struct BodyReader<'a, 'b> {
     fields: Vec<Field>,
     /// The headers and footers read so far, by part name.
     page_texts: HashMap<String, Option<StoryId>>,
-    /// Whether what is being read is one of them.
-    in_page_text: bool,
+    /// Whether what is being read is one of them, or a comment.
+    pub(super) is_beside_the_body: bool,
+    pub(super) comments: Comments,
     /// The cell being read, and the style of its table.
     cell: Option<CellRef>,
     table_style: Option<String>,
@@ -94,7 +96,8 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             lists: HashMap::new(),
             fields: Vec::new(),
             page_texts: HashMap::new(),
-            in_page_text: false,
+            is_beside_the_body: false,
+            comments: Comments::default(),
             cell: None,
             table_style: None,
         }
@@ -103,7 +106,10 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     /// Reads the body. `final_section` is its last `w:sectPr`, which holds
     /// the settings of the last section.
     pub fn read(mut self, body: &Element, final_section: Option<&Element>) {
+        self.comments = self.comments(body);
         self.blocks(body);
+        let comments = std::mem::take(&mut self.comments);
+        comments.place_the_rest(&mut self.builder.paragraphs);
         if let Some(section) = final_section {
             self.builder.last_section = self.section(section);
         } else if let Some(last) = self.builder.paragraphs.last_mut()
@@ -146,21 +152,30 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             }
         };
         let rels = self.pictures.package.relationships(part);
-        // What is being read of the body waits.
-        let rels = std::mem::replace(&mut self.rels, rels.unwrap_or_default());
-        let body = std::mem::take(&mut self.builder.paragraphs);
-        let fields = std::mem::take(&mut self.fields);
-        self.in_page_text = true;
-        self.blocks(&root);
-        self.in_page_text = false;
-        self.fields = fields;
-        let paragraphs = std::mem::replace(&mut self.builder.paragraphs, body);
-        self.rels = rels;
+        let paragraphs = self.beside_the_body(rels.unwrap_or_default(), &root);
         let kind = match edge {
             PageEdge::Header => StoryKind::Header,
             PageEdge::Footer => StoryKind::Footer,
         };
         Some(self.builder.add_story(kind, paragraphs))
+    }
+
+    /// Reads the paragraphs of a text beside the body, in a part with
+    /// relationships of its own. What is being read of the body waits.
+    pub(super) fn beside_the_body(
+        &mut self,
+        rels: Relationships,
+        text: &Element,
+    ) -> Vec<Paragraph> {
+        let rels = std::mem::replace(&mut self.rels, rels);
+        let body = std::mem::take(&mut self.builder.paragraphs);
+        let fields = std::mem::take(&mut self.fields);
+        self.is_beside_the_body = true;
+        self.blocks(text);
+        self.is_beside_the_body = false;
+        self.fields = fields;
+        self.rels = rels;
+        std::mem::replace(&mut self.builder.paragraphs, body)
     }
 
     /// Block-level content: paragraphs, tables and their wrappers.
@@ -179,7 +194,11 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     self.warnings.add(Warning::TrackedChanges);
                     self.blocks(child);
                 }
-                "w:del" | "w:moveFrom" => self.warnings.add(Warning::TrackedChanges),
+                "w:del" | "w:moveFrom" => {
+                    self.warnings.add(Warning::TrackedChanges);
+                    self.comment_marks_in(child, 0);
+                }
+                _ if is_comment_mark(child) => self.comment_mark(child, 0),
                 "w:altChunk" => self.warnings.add(Warning::Objects),
                 "mc:AlternateContent" => {
                     if let Some(content) = alternate(child) {
@@ -196,11 +215,14 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     fn table(&mut self, element: &Element) {
         if self.cell.is_some() {
             self.warnings.add(Warning::NestedTables);
+            let mut order = cells_and_marks(element);
             for row in table_rows(element) {
                 for cell in row_cells(row) {
+                    self.marks_up_to(&mut order, Some(cell));
                     self.blocks(cell);
                 }
             }
+            self.marks_up_to(&mut order, None);
             return;
         }
         let properties = element.child("w:tblPr");
@@ -341,6 +363,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         }
         let id = self.builder.add_table(table);
         self.table_style = style;
+        let mut order = cells_and_marks(element);
         for (row_index, row) in rows.iter().enumerate() {
             for &GridCell { cell, start, .. } in &row.cells {
                 // A cell under a merged cell shows nothing unless it has
@@ -349,6 +372,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 {
                     continue;
                 }
+                self.marks_up_to(&mut order, Some(cell));
                 self.cell = Some(CellRef {
                     table: id,
                     row: row_index as u64,
@@ -359,6 +383,21 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         }
         self.cell = None;
         self.table_style = None;
+        self.marks_up_to(&mut order, None);
+    }
+
+    /// Takes in the marks of comments between the cells of a table and in
+    /// those left out, up to a cell or to the table's end.
+    fn marks_up_to(&mut self, order: &mut std::vec::IntoIter<&Element>, cell: Option<&Element>) {
+        for element in order.by_ref() {
+            if is_comment_mark(element) {
+                self.comment_mark(element, 0);
+            } else if cell.is_some_and(|cell| std::ptr::eq(cell, element)) {
+                return;
+            } else {
+                self.comment_marks_in(element, 0);
+            }
+        }
     }
 
     fn paragraph(&mut self, p: &Element) {
@@ -381,6 +420,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             list,
             cell: self.cell,
             section: None,
+            comments: Default::default(),
             runs: Vec::new(),
         };
         let base = RunProps::default();
@@ -391,7 +431,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         self.fields.retain(|field| field.phase == Phase::Result);
         // Sections end only in paragraphs of the body, not of tables.
         let ends = ppr.and_then(|ppr| ppr.child("w:sectPr"));
-        if let Some(section) = ends.filter(|_| self.cell.is_none() && !self.in_page_text) {
+        if let Some(section) = ends.filter(|_| self.cell.is_none() && !self.is_beside_the_body) {
             let section = self.section(section);
             paragraph.section = Some(self.builder.add_section(section));
         }
@@ -447,6 +487,9 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         }
         let mut props = props.clone();
         props.link = link.or_else(|| self.field_link()).map(str::to_owned);
+        if !self.is_beside_the_body {
+            props.comments = self.comments.on_text();
+        }
         // A field the document works out takes the place of its result.
         let shows = |field: &&mut Field| field.shows.is_some();
         if let Some(field) = self.fields.iter_mut().find(shows) {
@@ -592,7 +635,10 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     self.warnings.add(Warning::TrackedChanges);
                     self.inline(child, out, base, link);
                 }
-                "w:del" | "w:moveFrom" => self.warnings.add(Warning::TrackedChanges),
+                "w:del" | "w:moveFrom" => {
+                    self.warnings.add(Warning::TrackedChanges);
+                    self.comment_marks_in(child, out.len());
+                }
                 "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => {
                     self.inline(child, out, base, link)
                 }
@@ -625,7 +671,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     math_text(child, &mut text);
                     self.emit(out, &text, base, link);
                 }
-                "w:commentRangeStart" => self.warnings.add(Warning::Comments),
+                "w:commentRangeStart" | "w:commentRangeEnd" => self.comment_mark(child, out.len()),
                 _ => {}
             }
         }
@@ -737,7 +783,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 "w:pict" => self.vml_picture(child, out, props, link),
                 "w:object" | "w:contentPart" => self.warnings.add(Warning::Objects),
                 "w:footnoteReference" | "w:endnoteReference" => self.warnings.add(Warning::Notes),
-                "w:commentReference" => self.warnings.add(Warning::Comments),
+                "w:commentReference" => self.comment_mark(child, out.len()),
                 "w:ruby" => {
                     if let Some(base) = child.child("w:rubyBase") {
                         self.inline(base, out, props, link);
@@ -808,6 +854,23 @@ fn row_cells(row: &Element) -> impl Iterator<Item = &Element> {
     }
     walk(row, &mut cells);
     cells.into_iter()
+}
+
+/// The cells of a table, and the marks of comments between them, in order.
+fn cells_and_marks(table: &Element) -> std::vec::IntoIter<&Element> {
+    fn walk<'e>(parent: &'e Element, found: &mut Vec<&'e Element>) {
+        for child in parent.elements() {
+            match child.name.as_str() {
+                "w:tr" | "w:sdt" | "w:customXml" | "w:sdtContent" => walk(child, found),
+                "w:tc" => found.push(child),
+                _ if is_comment_mark(child) => found.push(child),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(table, &mut found);
+    found.into_iter()
 }
 
 /// Whether an element holds any text that shows.
