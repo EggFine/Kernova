@@ -15,7 +15,7 @@
 
 use crate::headless::HeadlessDocument;
 use crate::relay::{self, CallError, RelayClient};
-use crate::tools;
+use crate::tools::{self, Reach};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::time::Duration;
@@ -233,18 +233,19 @@ impl Server {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        // The window may run elsewhere than the agent, so a picture is read
-        // here, where its path means what the agent meant.
-        // A PDF goes where the agent's path means, wherever the window runs.
-        if name == "export_pdf"
+        // The window may run elsewhere than the agent, so a file is read
+        // here, where its path means what the agent meant, and one to write
+        // goes there too.
+        let reach = tools::reach(name);
+        if reach == Some(Reach::WritesFile)
             && let Some(path) = arguments.get_mut("path")
             && let Some(written) = path.as_str()
             && let Ok(absolute) = std::path::absolute(written.trim())
         {
             *path = json!(absolute.display().to_string());
         }
-        if name == "insert_image"
-            && let Err(message) = read_picture(&mut arguments)
+        if reach == Some(Reach::ReadsFile)
+            && let Err(message) = read_file(&mut arguments)
         {
             return Ok(json!({
                 "content": [{ "type": "text", "text": message }],
@@ -303,13 +304,13 @@ impl Server {
 fn changes_document(tool: &str) -> bool {
     !tools::is_read(tool)
         && !matches!(
-            tool,
-            "export_pdf" | "open_document" | "new_document" | "save_document"
+            tools::reach(tool),
+            Some(Reach::WritesFile | Reach::Headless)
         )
 }
 
-/// Replaces an `insert_image` call's `path` with the file's bytes.
-fn read_picture(arguments: &mut Value) -> Result<(), String> {
+/// Replaces the `path` of a call that reads a file with the file's bytes.
+fn read_file(arguments: &mut Value) -> Result<(), String> {
     /// Pictures larger than this are refused rather than sent on.
     const MAX_PICTURE: u64 = 64 * 1024 * 1024;
     let Some(arguments) = arguments.as_object_mut() else {
@@ -347,7 +348,7 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
 mod tests {
     use super::*;
     use crate::relay::{RelayEvent, test_address};
-    use crate::tools::{DocumentContext, Prepared, prepare};
+    use crate::tools::{Open, Prepared, prepare};
     use kernova_document::{Document, Origin, Range};
 
     /// Runs the server over the given lines and returns its answers.
@@ -380,7 +381,7 @@ mod tests {
                 match event {
                     RelayEvent::Call(call) => {
                         let prepared = {
-                            let context = DocumentContext::new(&doc, Range::collapsed(doc.start()));
+                            let context = Open::new(&doc, Range::collapsed(doc.start()));
                             prepare(call.tool(), call.arguments(), &context)
                         };
                         let answer = match prepared {
@@ -532,7 +533,7 @@ mod tests {
                 };
                 calls += 1;
                 let prepared = {
-                    let context = DocumentContext::new(&doc, Range::collapsed(doc.start()));
+                    let context = Open::new(&doc, Range::collapsed(doc.start()));
                     prepare(call.tool(), call.arguments(), &context)
                 };
                 let answer = match prepared {
