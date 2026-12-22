@@ -1,5 +1,6 @@
 //! What an edit can do: [`Tx`].
 
+mod sections;
 mod tables;
 
 pub(crate) use tables::cell_paragraph;
@@ -8,11 +9,10 @@ use crate::diff::{format_step, paragraph_steps};
 use crate::step::{Part, Setting, Step, format_of};
 use crate::story::END;
 use crate::{
-    Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, HeaderFooter,
-    HeaderFooterAttribute, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListAttribute, ListDef,
-    ListId, ListRef, MetaAttribute, Metadata, PageAttribute, PageSetup, Paragraph,
-    ParagraphAttribute, Position, Range, Run, RunProps, Style, StyleAttribute, StyleId, StyleKind,
-    TableId,
+    Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, IMAGE_CHAR,
+    ImageData, ImageId, InlineImage, ListAttribute, ListDef, ListId, ListRef, MetaAttribute,
+    Metadata, Paragraph, ParagraphAttribute, Position, Range, Run, RunProps, StoryId, Style,
+    StyleAttribute, StyleId, StyleKind, TableId,
 };
 use std::collections::BTreeSet;
 
@@ -144,6 +144,7 @@ impl<'a> Tx<'a> {
         let first_len = first.len();
         let (end_index, last) = self.doc.checked(end)?;
         let format = format_of(last);
+        let section = last.section;
         self.delete_text(start, first_len)?;
         self.delete_blocks(start_index + 1..end_index)?;
         self.delete_text(Position::new(end.block, 0), end.offset)?;
@@ -151,7 +152,10 @@ impl<'a> Tx<'a> {
             at: start,
             tail: end.block,
             format,
-        })
+        })?;
+        // The mark that ends the joined paragraph is that of the second, and
+        // so is the section that ends there.
+        self.end_section(start.block, section)
     }
 
     /// Deletes the text of a paragraph from `at` to the offset `to`.
@@ -189,8 +193,11 @@ impl<'a> Tx<'a> {
     }
 
     /// Splits a paragraph, giving what comes after `at` the settings of
-    /// `format`, and returns the start of it.
-    fn split(&mut self, at: Position, format: Box<Paragraph>) -> Result<Position, EditError> {
+    /// `format`, and returns the start of it. A section that ends with the
+    /// paragraph ends with that part.
+    fn split(&mut self, at: Position, mut format: Box<Paragraph>) -> Result<Position, EditError> {
+        format.section = self.doc.checked(at)?.1.section;
+        self.end_section(at.block, None)?;
         let tail = self.doc.alloc_block_id();
         self.push(Step::Split { at, tail, format })?;
         Ok(Position::new(tail, 0))
@@ -254,6 +261,13 @@ impl<'a> Tx<'a> {
             return Ok(());
         }
         self.doc.validate_paragraph(&paragraph)?;
+        // A section ends once.
+        if let Some(section) = paragraph
+            .section
+            .filter(|_| paragraph.section != current.section)
+        {
+            return Err(EditError::UnknownSection(section));
+        }
         let steps = paragraph_steps(id, current, &paragraph);
         self.push_all(steps)
     }
@@ -280,18 +294,23 @@ impl<'a> Tx<'a> {
         {
             return Err(EditError::BlockNotFound(id));
         }
-        let blocks = self.new_blocks(paragraphs)?;
+        let story = after.and_then(|id| self.doc.story_of(id));
+        let in_body = story.is_none_or(|story| story == StoryId::BODY);
+        let blocks = self.new_blocks(paragraphs, in_body)?;
         let ids = blocks.iter().map(|block| block.id).collect();
         self.insert_blocks(after, blocks)?;
         Ok(ids)
     }
 
-    /// Checks paragraphs to put in, and gives each its id.
+    /// Checks paragraphs to put in, and gives each its id. Sections end only
+    /// `in_body`.
     pub(crate) fn new_blocks(
         &mut self,
-        paragraphs: Vec<Paragraph>,
+        mut paragraphs: Vec<Paragraph>,
+        in_body: bool,
     ) -> Result<Vec<Block>, EditError> {
-        for paragraph in &paragraphs {
+        for paragraph in &mut paragraphs {
+            self.own_section(paragraph, in_body)?;
             self.doc.validate_paragraph(paragraph)?;
         }
         let blocks = paragraphs.into_iter().map(|mut paragraph| {
@@ -357,9 +376,17 @@ impl<'a> Tx<'a> {
         at: Position,
         mut fragment: Vec<Paragraph>,
     ) -> Result<Position, EditError> {
-        let (_, paragraph) = self.doc.checked(at)?;
+        let (index, paragraph) = self.doc.checked(at)?;
+        let cell = paragraph.cell;
+        let in_body = index < self.doc.blocks().len();
+        // Pasted text that all goes into one paragraph has no end of its own,
+        // and no more has the last of several.
+        if let Some(last) = fragment.last_mut() {
+            last.section = None;
+        }
         for pasted in &mut fragment {
-            pasted.cell = paragraph.cell;
+            pasted.cell = cell;
+            self.own_section(pasted, in_body)?;
             pasted.normalize();
             self.doc.validate_paragraph(pasted)?;
         }
@@ -372,25 +399,13 @@ impl<'a> Tx<'a> {
         };
         // What was after `at` goes on in the last paragraph pasted.
         let tail = self.split(at, format_of(&last))?;
+        self.end_section(at.block, first.section)?;
         self.insert_runs(at, first.runs)?;
         let blocks = middle
             .map(|paragraph| self.new_block(BlockContent::Paragraph(paragraph)))
             .collect();
         self.insert_blocks(Some(at.block), blocks)?;
         self.insert_runs(tail, last.runs)
-    }
-
-    pub fn set_page(&mut self, page: PageSetup) -> Result<(), EditError> {
-        let changes = PageAttribute::changes(self.doc.page(), &page);
-        self.set_all(changes, Setting::Page)
-    }
-
-    /// Sets the header and footer of every page. One that shows nothing is
-    /// dropped.
-    pub fn set_header_footer(&mut self, header_footer: HeaderFooter) -> Result<(), EditError> {
-        let new = header_footer.normalized();
-        let changes = HeaderFooterAttribute::changes(self.doc.header_footer(), &new);
-        self.set_all(changes, Setting::HeaderFooter)
     }
 
     pub fn set_meta(&mut self, meta: Metadata) -> Result<(), EditError> {

@@ -692,6 +692,7 @@ pub(crate) fn cell_paragraph(cell: CellRef, like: Option<&Paragraph>) -> Paragra
             },
             list: None,
             cell: Some(cell),
+            section: None,
             runs: Vec::new(),
         },
         None => Paragraph {

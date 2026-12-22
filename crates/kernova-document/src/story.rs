@@ -177,7 +177,7 @@ impl Tx<'_> {
         if paragraphs.is_empty() {
             paragraphs.push(Paragraph::new());
         }
-        let mut blocks = self.new_blocks(paragraphs)?;
+        let mut blocks = self.new_blocks(paragraphs, false)?;
         let head = self.new_block(BlockContent::Story(kind));
         let id = StoryId(head.id);
         blocks.insert(0, head);

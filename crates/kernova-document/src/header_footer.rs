@@ -1,7 +1,12 @@
-//! Headers and footers: a line of text at the top and the bottom of every
-//! page, which may show the page's number and the number of pages.
+//! Headers and footers as a template writes them: a line of text at the top
+//! or the bottom of the pages, which may show the page's number and the
+//! number of pages. In a document they are [stories](crate::StoryId) of its
+//! [sections](crate::Section).
 
-use crate::Alignment;
+use crate::{
+    Alignment, Block, BlockContent, Document, FieldKind, PageEdge, Paragraph, ParagraphProps, Run,
+    RunProps, SectionId, StoryId, StoryKind, StyleId, Styles,
+};
 use serde::{Deserialize, Serialize};
 
 /// A piece of header or footer text.
@@ -15,7 +20,8 @@ pub enum PagePart {
     PageCount,
 }
 
-/// The text of a header or footer.
+/// A line of text with fields in it: what a header or footer mostly is, and
+/// what a template says it is to be.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageText {
@@ -99,16 +105,65 @@ impl PageText {
             .collect()
     }
 
-    /// The text shown on page `page` (from 1) of `pages`.
-    pub fn render(&self, page: usize, pages: usize) -> String {
-        self.parts
-            .iter()
-            .map(|part| match part {
-                PagePart::Text(text) => text.clone(),
-                PagePart::PageNumber => page.to_string(),
-                PagePart::PageCount => pages.to_string(),
-            })
-            .collect()
+    /// The paragraph that shows it.
+    pub fn to_paragraph(&self, style: StyleId) -> Paragraph {
+        let mut paragraph = Paragraph::new().with_style(style);
+        paragraph.props = ParagraphProps {
+            alignment: Some(self.alignment),
+            ..ParagraphProps::default()
+        };
+        for part in &self.parts {
+            paragraph.push(match part {
+                PagePart::Text(text) => Run::new(text),
+                PagePart::PageNumber => Run::field(FieldKind::PageNumber, RunProps::default()),
+                PagePart::PageCount => Run::field(FieldKind::PageCount, RunProps::default()),
+            });
+        }
+        paragraph
+    }
+
+    /// What a header or footer says, in one line whatever it looks like.
+    /// Pictures, and fields a template has no name for, are left out.
+    pub fn of_story(doc: &Document, story: StoryId) -> Option<Self> {
+        let blocks = doc.story(story)?;
+        let first = blocks.first()?.as_paragraph()?;
+        let mut text = PageText {
+            parts: Vec::new(),
+            alignment: doc
+                .effective_paragraph_props(first)
+                .alignment
+                .unwrap_or_default(),
+        };
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                text.push_text(" ");
+            }
+            for run in &block.as_paragraph()?.runs {
+                let field = match run.props.field {
+                    None if run.props.image.is_some() => continue,
+                    None => {
+                        text.push_text(&run.text.replace(char::is_control, " "));
+                        continue;
+                    }
+                    Some(field) => match field.kind {
+                        FieldKind::PageNumber => PagePart::PageNumber,
+                        FieldKind::PageCount => PagePart::PageCount,
+                        FieldKind::SectionPageCount | FieldKind::SectionNumber => continue,
+                    },
+                };
+                let count = run.text.chars().count();
+                text.parts.extend(std::iter::repeat_n(field, count));
+            }
+        }
+        Some(text)
+    }
+
+    fn push_text(&mut self, text: &str) {
+        match self.parts.last_mut() {
+            _ if text.is_empty() => {}
+            Some(PagePart::Text(last)) => last.push_str(text),
+            _ => self.parts.push(PagePart::Text(text.into())),
+        }
     }
 
     /// Whether it shows nothing.
@@ -120,40 +175,45 @@ impl PageText {
     }
 }
 
-/// The header and footer of a document's pages.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The header and footer of a document's pages, as Kernova 0.2 saved them.
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct HeaderFooter {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub header: Option<PageText>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub footer: Option<PageText>,
+pub(crate) struct OldHeaderFooter {
+    header: Option<PageText>,
+    footer: Option<PageText>,
     /// The first page, such as a cover, shows neither.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub different_first_page: bool,
+    different_first_page: bool,
 }
 
-impl HeaderFooter {
-    pub fn is_empty(&self) -> bool {
-        self.header.is_none() && self.footer.is_none()
-    }
-
-    /// The header and footer to show on page `page`, from 0.
-    pub fn on_page(&self, page: usize) -> (Option<&PageText>, Option<&PageText>) {
-        if page == 0 && self.different_first_page {
-            return (None, None);
+impl OldHeaderFooter {
+    /// Makes them the headers and footers of a document's last section.
+    pub(crate) fn put_into(self, doc: &mut Document) {
+        let texts = [
+            (PageEdge::Header, StoryKind::Header, self.header),
+            (PageEdge::Footer, StoryKind::Footer, self.footer),
+        ];
+        for (edge, kind, text) in texts {
+            let Some(text) = text else { continue };
+            let style = Styles::page_text(edge);
+            let paragraph = text.to_paragraph(style.id.clone());
+            if !doc.styles().contains(&style.id) {
+                doc.styles_mut().insert(style);
+            }
+            let id = StoryId(doc.alloc_block_id());
+            let block = Block {
+                id: doc.alloc_block_id(),
+                content: BlockContent::Paragraph(paragraph),
+            };
+            let head = Block {
+                id: id.0,
+                content: BlockContent::Story(kind),
+            };
+            doc.add_blocks(doc.all_blocks().len(), vec![head, block]);
+            let section = doc.section_mut(SectionId::LAST);
+            let section = section.expect("every document has a last section");
+            section.stories_mut(edge).usual = Some(id);
+            section.different_first_page = self.different_first_page;
         }
-        (self.header.as_ref(), self.footer.as_ref())
-    }
-
-    /// Drops a header or footer that shows nothing.
-    pub fn normalized(mut self) -> Self {
-        self.header = self.header.filter(|text| !text.is_empty());
-        self.footer = self.footer.filter(|text| !text.is_empty());
-        if self.is_empty() {
-            self.different_first_page = false;
-        }
-        self
     }
 }
 
@@ -174,7 +234,6 @@ mod tests {
                 PagePart::Text(" 页".into()),
             ]
         );
-        assert_eq!(text.render(3, 12), "第 3 页，共 12 页");
         assert_eq!(
             text.template(FieldNames::Chinese),
             "第 {页码} 页，共 {总页数} 页"
@@ -184,25 +243,62 @@ mod tests {
             "第 {page} 页，共 {pages} 页"
         );
         assert_eq!(
-            PageText::from_template("a\nb {x}", Alignment::Left).render(1, 1),
+            PageText::from_template("a\nb {x}", Alignment::Left).template(FieldNames::English),
             "a b {x}"
         );
     }
 
     #[test]
-    fn the_first_page_can_go_without() {
-        let both = HeaderFooter {
-            header: Some(PageText::from_template("标题", Alignment::Left)),
-            footer: Some(PageText::from_template("{page}", Alignment::Center)),
-            different_first_page: true,
+    fn a_story_says_what_its_template_does() {
+        let mut doc = Document::new();
+        let text = PageText::from_template("第 {页码} 页，共 {pages} 页", Alignment::Right);
+        let paragraph = text.to_paragraph(StyleId::NORMAL);
+        let (story, _) = doc
+            .edit(crate::Origin::User, |tx| {
+                let paragraphs = vec![paragraph, Paragraph::with_text("第二行")];
+                tx.add_page_story(
+                    SectionId::LAST,
+                    PageEdge::Footer,
+                    crate::PageKind::Usual,
+                    paragraphs,
+                )
+            })
+            .unwrap();
+        let read = PageText::of_story(&doc, story).unwrap();
+        assert_eq!(read.alignment, Alignment::Right);
+        assert_eq!(
+            read.template(FieldNames::Chinese),
+            "第 {页码} 页，共 {总页数} 页 第二行"
+        );
+    }
+
+    #[test]
+    fn headers_of_kernova_0_2_become_stories() {
+        let json = r#"{"headerFooter":{
+                "header":{"parts":[{"text":"年度报告"}],"alignment":"right"},
+                "footer":{"parts":[{"text":"第 "},"pageNumber",{"text":" 页"}],"alignment":"center"},
+                "differentFirstPage":true},
+            "blocks":[{"id":7,"type":"paragraph","style":"Normal","runs":[{"text":"正文"}]}]}"#;
+        let doc: Document = serde_json::from_str(json).unwrap();
+        let section = doc.section(SectionId::LAST).unwrap();
+        assert!(section.different_first_page);
+        let read = |edge| {
+            let story = section.stories(edge).usual.unwrap();
+            let text = PageText::of_story(&doc, story).unwrap();
+            (text.template(FieldNames::English), text.alignment)
         };
-        assert_eq!(both.on_page(0), (None, None));
-        assert!(both.on_page(1).0.is_some() && both.on_page(1).1.is_some());
-        let blank = HeaderFooter {
-            header: Some(PageText::from_template("  ", Alignment::Left)),
-            footer: None,
-            different_first_page: true,
-        };
-        assert_eq!(blank.normalized(), HeaderFooter::default());
+        assert_eq!(
+            read(PageEdge::Header),
+            ("年度报告".into(), Alignment::Right)
+        );
+        assert_eq!(
+            read(PageEdge::Footer),
+            ("第 {page} 页".into(), Alignment::Center)
+        );
+        assert_eq!(doc.blocks().len(), 1);
+
+        let saved = serde_json::to_string(&doc).unwrap();
+        assert!(!saved.contains("headerFooter"));
+        assert_eq!(serde_json::from_str::<Document>(&saved).unwrap(), doc);
     }
 }

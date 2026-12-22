@@ -1,11 +1,12 @@
 use crate::blocks::Blocks;
+use crate::header_footer::OldHeaderFooter;
 use crate::id::IdCounter;
 use crate::step::Part;
 use crate::story::{END, SavedStory};
 use crate::{
-    AreaGrid, BlockId, CellRef, EditError, HeaderFooter, ImageData, ImageId, LineId, ListDef,
-    ListId, MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, StoryId,
-    StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId,
+    AreaGrid, BlockId, CellRef, EditError, ImageData, ImageId, LineId, ListDef, ListId,
+    MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, Section, SectionId,
+    Settings, StoryId, StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -119,9 +120,14 @@ impl Range {
 #[serde(rename_all = "camelCase", try_from = "DocumentData")]
 pub struct Document {
     meta: Metadata,
-    page: PageSetup,
-    #[serde(skip_serializing_if = "HeaderFooter::is_empty")]
-    header_footer: HeaderFooter,
+    /// The settings of the section the document ends with.
+    #[serde(flatten)]
+    last_section: Section,
+    #[serde(flatten)]
+    settings: Settings,
+    /// The other sections, which paragraphs name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    sections: BTreeMap<SectionId, Section>,
     styles: Styles,
     lists: BTreeMap<ListId, ListDef>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -143,6 +149,7 @@ struct Ids {
     lists: IdCounter,
     images: IdCounter,
     tables: IdCounter,
+    sections: IdCounter,
 }
 
 impl Document {
@@ -161,13 +168,26 @@ impl Document {
         &self.meta
     }
 
+    /// The paper and margins of the last section, which is all there is in
+    /// most documents.
     pub fn page(&self) -> &PageSetup {
-        &self.page
+        &self.last_section.page
     }
 
-    /// The header and footer of every page.
-    pub fn header_footer(&self) -> &HeaderFooter {
-        &self.header_footer
+    pub(crate) fn last_section(&self) -> &Section {
+        &self.last_section
+    }
+
+    /// The sections before the last one, each of which ends with the
+    /// paragraph that names it. See [`Document::section_spans`] for all of
+    /// them in order.
+    pub fn sections(&self) -> &BTreeMap<SectionId, Section> {
+        &self.sections
+    }
+
+    /// What holds for the document as a whole.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     pub fn styles(&self) -> &Styles {
@@ -199,16 +219,37 @@ impl Document {
             .collect()
     }
 
-    /// The document without the pictures no paragraph shows and the tables
-    /// no paragraph is in, which edits may leave behind: what a file should
-    /// hold.
+    /// The document without what edits may leave behind: sections no
+    /// paragraph ends, headers and footers no section shows, pictures no
+    /// paragraph shows and tables no paragraph is in. It is what a file
+    /// should hold.
     pub fn without_unused(&self) -> Document {
-        let images = self.referenced_images();
-        let tables: BTreeSet<TableId> = self
+        let mut doc = self.clone();
+        let spans: BTreeSet<SectionId> = doc
+            .section_spans()
+            .into_iter()
+            .map(|span| span.id)
+            .collect();
+        doc.sections.retain(|id, _| spans.contains(id));
+        let shown: HashSet<StoryId> = (doc.sections.values())
+            .chain([&doc.last_section])
+            .flat_map(|section| section.headers.iter().chain(section.footers.iter()))
+            .collect();
+        let hidden: Vec<StoryId> = doc
+            .stories()
+            .filter(|(_, kind)| matches!(kind, StoryKind::Header | StoryKind::Footer))
+            .map(|(id, _)| id)
+            .filter(|id| !shown.contains(id))
+            .collect();
+        for id in hidden {
+            let start = doc.place_of(id.0).expect("a story found just now");
+            doc.remove_blocks(start..doc.story_end(start + 1));
+        }
+        let images = doc.referenced_images();
+        let tables: BTreeSet<TableId> = doc
             .all_paragraphs()
             .filter_map(|(_, paragraph)| Some(paragraph.cell?.table))
             .collect();
-        let mut doc = self.clone();
         doc.images.retain(|id, _| images.contains(id));
         doc.tables.retain(|id, _| tables.contains(id));
         doc
@@ -453,6 +494,11 @@ impl Document {
                 return Err(EditError::BrokenTable(cell.table));
             }
         }
+        if let Some(section) = paragraph.section
+            && (paragraph.cell.is_some() || !self.sections.contains_key(&section))
+        {
+            return Err(EditError::UnknownSection(section));
+        }
         Ok(())
     }
 
@@ -546,6 +592,7 @@ impl Document {
             lists: IdCounter::new(session, self.lists.keys().map(|id| id.0)),
             images: IdCounter::new(session, self.images.keys().map(|id| id.0)),
             tables: IdCounter::new(session, self.tables.keys().map(|id| id.0)),
+            sections: IdCounter::new(session, self.sections.keys().map(|id| id.0)),
         };
     }
 
@@ -563,6 +610,10 @@ impl Document {
 
     pub(crate) fn alloc_table_id(&mut self) -> TableId {
         TableId(self.ids.tables.next())
+    }
+
+    pub(crate) fn alloc_section_id(&mut self) -> SectionId {
+        SectionId(self.ids.sections.next())
     }
 
     /// Ids for `count` new rows or columns of a table that has `lines`.
@@ -591,12 +642,15 @@ impl Document {
         self.blocks.remove(range)
     }
 
-    pub(crate) fn page_mut(&mut self) -> &mut PageSetup {
-        &mut self.page
+    pub(crate) fn section_mut(&mut self, id: SectionId) -> Option<&mut Section> {
+        match id {
+            SectionId::LAST => Some(&mut self.last_section),
+            _ => self.sections.get_mut(&id),
+        }
     }
 
-    pub(crate) fn header_footer_mut(&mut self) -> &mut HeaderFooter {
-        &mut self.header_footer
+    pub(crate) fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
     }
 
     pub(crate) fn meta_mut(&mut self) -> &mut Metadata {
@@ -633,6 +687,10 @@ impl Document {
                 self.ids.tables.note(id.0);
                 self.tables.insert(id, table);
             }
+            Part::Section(id, section) => {
+                self.ids.sections.note(id.0);
+                self.sections.insert(id, section);
+            }
         }
     }
 
@@ -643,6 +701,7 @@ impl Document {
             Part::List(id, _) => drop(self.lists.remove(id)),
             Part::Image(id, _) => drop(self.images.remove(id)),
             Part::Table(id, _) => drop(self.tables.remove(id)),
+            Part::Section(id, _) => drop(self.sections.remove(id)),
         }
     }
 }
@@ -652,8 +711,9 @@ impl Document {
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         self.meta == other.meta
-            && self.page == other.page
-            && self.header_footer == other.header_footer
+            && self.last_section == other.last_section
+            && self.settings == other.settings
+            && self.sections == other.sections
             && self.styles == other.styles
             && self.lists == other.lists
             && self.images == other.images
@@ -675,12 +735,16 @@ impl Default for Document {
 /// a style or list that a paragraph names but the builder lacks is added, a
 /// table's paragraphs are put in order with an empty one for each cell that
 /// has none, a table that ends the document is followed by an empty
-/// paragraph, and an empty document gets one empty paragraph.
+/// paragraph, a section ends where the last paragraph outside a table names
+/// it, and an empty document gets one empty paragraph.
 #[derive(Clone, Debug, Default)]
 pub struct DocumentBuilder {
     pub meta: Metadata,
-    pub page: PageSetup,
-    pub header_footer: HeaderFooter,
+    /// The settings of the section the document ends with: of all of it,
+    /// if no paragraph ends another.
+    pub last_section: Section,
+    pub sections: BTreeMap<SectionId, Section>,
+    pub settings: Settings,
     pub styles: Styles,
     pub lists: BTreeMap<ListId, ListDef>,
     pub images: BTreeMap<ImageId, ImageData>,
@@ -710,6 +774,14 @@ impl DocumentBuilder {
     pub fn add_table(&mut self, table: TableDef) -> TableId {
         let id = TableId(self.tables.keys().next_back().map_or(1, |id| id.0 + 1));
         self.tables.insert(id, table);
+        id
+    }
+
+    /// Adds a section and returns its id, for the paragraph it ends with to
+    /// name.
+    pub fn add_section(&mut self, section: Section) -> SectionId {
+        let id = SectionId(self.sections.keys().next_back().map_or(1, |id| id.0 + 1));
+        self.sections.insert(id, section);
         id
     }
 
@@ -769,6 +841,17 @@ impl DocumentBuilder {
             }
         }
         styles.drop_dangling_next();
+        let mut sections = self.sections;
+        repair_sections(&mut texts, &mut sections);
+        let mut last_section = self.last_section;
+        for section in sections.values_mut().chain([&mut last_section]) {
+            // A header the builder lacks shows nothing.
+            for stories in [&mut section.headers, &mut section.footers] {
+                for story in [&mut stories.usual, &mut stories.first, &mut stories.even] {
+                    *story = story.filter(|id| (1..=kinds.len() as u64).contains(&id.0.0));
+                }
+            }
+        }
         // The stories have the first ids, as the builder gave them out.
         let mut ids = (kinds.len() as u64 + 1..).map(BlockId);
         let mut texts = texts.into_iter().map(|paragraphs| {
@@ -793,8 +876,9 @@ impl DocumentBuilder {
         }
         let mut document = Document {
             meta: self.meta,
-            page: self.page,
-            header_footer: self.header_footer.normalized(),
+            last_section,
+            settings: self.settings,
+            sections,
             styles,
             lists,
             images,
@@ -805,6 +889,22 @@ impl DocumentBuilder {
         document.count_ids();
         document
     }
+}
+
+/// Leaves each section named by one paragraph, the last of those of the body
+/// outside tables that named it, and drops those named by none.
+fn repair_sections(texts: &mut [Vec<Paragraph>], sections: &mut BTreeMap<SectionId, Section>) {
+    let mut named = BTreeSet::new();
+    for (index, paragraphs) in texts.iter_mut().enumerate() {
+        for paragraph in paragraphs.iter_mut().rev() {
+            let stays = |id: &SectionId| {
+                index == 0 && paragraph.cell.is_none() && sections.contains_key(id)
+            };
+            paragraph.section = paragraph.section.filter(stays);
+            paragraph.section = paragraph.section.filter(|id| named.insert(*id));
+        }
+    }
+    sections.retain(|id, _| named.contains(id));
 }
 
 /// Makes the tables of built texts follow the document's rules. A
@@ -883,10 +983,15 @@ fn repair_tables(texts: &mut [Vec<Paragraph>], tables: &mut BTreeMap<TableId, Ta
 struct DocumentData {
     #[serde(default)]
     meta: Metadata,
+    #[serde(flatten)]
+    last_section: Section,
+    #[serde(flatten)]
+    settings: Settings,
     #[serde(default)]
-    page: PageSetup,
+    sections: BTreeMap<SectionId, Section>,
+    /// What Kernova 0.2 kept in place of the sections' headers and footers.
     #[serde(default)]
-    header_footer: HeaderFooter,
+    header_footer: OldHeaderFooter,
     #[serde(default)]
     styles: Styles,
     #[serde(default)]
@@ -935,8 +1040,9 @@ impl TryFrom<DocumentData> for Document {
         styles.drop_dangling_next();
         let mut document = Document {
             meta: data.meta,
-            page: data.page,
-            header_footer: data.header_footer,
+            last_section: data.last_section,
+            settings: data.settings,
+            sections: data.sections,
             styles,
             lists: data.lists,
             images: data.images,
@@ -945,6 +1051,7 @@ impl TryFrom<DocumentData> for Document {
             ids: Ids::default(),
         };
         document.count_ids();
+        data.header_footer.put_into(&mut document);
         for (_, paragraph) in document.all_paragraphs() {
             document
                 .validate_paragraph(paragraph)

@@ -264,11 +264,13 @@ impl Setting {
             (Setting::Paragraph(id, one), Setting::Paragraph(other, two)) if id == other => {
                 same!(one, two, |change| Setting::Paragraph(*id, change))
             }
-            (Setting::Page(one), Setting::Page(two)) => same!(one, two, Setting::Page),
-            (Setting::Meta(one), Setting::Meta(two)) => same!(one, two, Setting::Meta),
-            (Setting::HeaderFooter(one), Setting::HeaderFooter(two)) => {
-                same!(one, two, Setting::HeaderFooter)
+            (Setting::Section(id, one), Setting::Section(other, two)) if id == other => {
+                same!(one, two, |change| Setting::Section(*id, change))
             }
+            (Setting::Document(one), Setting::Document(two)) => {
+                same!(one, two, Setting::Document)
+            }
+            (Setting::Meta(one), Setting::Meta(two)) => same!(one, two, Setting::Meta),
             (Setting::Style(id, one), Setting::Style(other, two)) if id == other => {
                 same!(one, two, |change| Setting::Style(id.clone(), change))
             }

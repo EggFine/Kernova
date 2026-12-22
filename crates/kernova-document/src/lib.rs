@@ -23,15 +23,18 @@ mod changes;
 mod diff;
 mod document;
 mod error;
+mod field;
 mod header_footer;
 mod history;
 mod id;
 mod image;
 mod join;
 mod list;
+mod number;
 mod page;
 mod paragraph;
 mod search;
+mod section;
 mod settle;
 mod source;
 mod step;
@@ -45,23 +48,28 @@ mod transform;
 mod tx;
 
 pub use attributes::{
-    Attribute, Change, ColumnAttribute, HeaderFooterAttribute, ListAttribute, MetaAttribute,
-    PageAttribute, ParagraphAttribute, ParagraphPropsAttribute, RowAttribute, RunAttribute,
-    StyleAttribute, TableAttribute,
+    Attribute, Change, ColumnAttribute, ListAttribute, MetaAttribute, PageAttribute,
+    PageStoriesAttribute, ParagraphAttribute, ParagraphPropsAttribute, RowAttribute, RunAttribute,
+    SectionAttribute, SettingsAttribute, StyleAttribute, TableAttribute,
 };
 pub use changes::{BlocksReplaced, Changes};
 pub use document::{
     Block, BlockContent, Document, DocumentBuilder, Imported, Metadata, Position, Range,
 };
 pub use error::EditError;
-pub use header_footer::{FieldNames, HeaderFooter, PagePart, PageText};
+pub use field::{Field, FieldKind};
+pub use header_footer::{FieldNames, PagePart, PageText};
 pub use history::History;
 pub use id::{BlockId, ListId, StyleId};
 pub use image::{IMAGE_CHAR, ImageData, ImageFormat, ImageId, InlineImage};
 pub use list::{ListDef, ListKind, ListRef, MAX_LIST_LEVEL};
+pub use number::NumberFormat;
 pub use page::{Margins, PageSetup, PaperSize};
 pub use paragraph::{Paragraph, Run};
 pub use search::find_in_text;
+pub use section::{
+    PageEdge, PageKind, PageStories, Section, SectionId, SectionSpan, SectionStart, Settings,
+};
 pub use source::SourceFile;
 pub use step::{Lines, Part, Setting, Step, Stretch};
 pub use story::{StoryId, StoryKind};

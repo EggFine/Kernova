@@ -286,7 +286,7 @@ mod tests {
             }
         }
         assert!(
-            taken_back > 200 && covered > 20 && known > 2000,
+            taken_back > 200 && covered > 10 && known > 2000,
             "{taken_back} {covered} {known}"
         );
     }

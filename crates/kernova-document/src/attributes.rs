@@ -6,9 +6,10 @@
 //! and undoing one leaves the other.
 
 use crate::{
-    Alignment, CellRef, Color, HeaderFooter, InlineImage, LineSpacing, ListDef, ListKind, ListRef,
-    Margins, Metadata, PageSetup, PageText, Paragraph, ParagraphProps, RunProps, Style, StyleId,
-    StyleKind, TableColumn, TableDef, TableRow, VerticalAlign,
+    Alignment, CellRef, Color, Field, InlineImage, LineSpacing, ListDef, ListKind, ListRef,
+    Margins, Metadata, NumberFormat, PageSetup, PageStories, Paragraph, ParagraphProps, RunProps,
+    Section, SectionId, SectionStart, Settings, StoryId, Style, StyleId, StyleKind, TableColumn,
+    TableDef, TableRow, VerticalAlign,
 };
 use std::mem::discriminant;
 
@@ -133,7 +134,7 @@ attributes! {
     /// A setting of text.
     RunAttribute of RunProps, all RunProps {
         style, bold, italic, underline, strikethrough, vertical_align, font_family,
-        font_family_east_asia, font_size, color, highlight, link, image,
+        font_family_east_asia, font_size, color, highlight, link, image, field,
     } =>
     Style(Option<StyleId>) = style;
     Bold(Option<bool>) = bold;
@@ -148,6 +149,7 @@ attributes! {
     Highlight(Option<Color>) = highlight;
     Link(Option<String>) = link;
     Image(Option<InlineImage>) = image;
+    Field(Option<Field>) = field;
 }
 
 attributes! {
@@ -172,10 +174,13 @@ attributes! {
 attributes! {
     /// A setting of a paragraph as a whole. Its text is no setting: edits
     /// record that by itself.
-    ParagraphAttribute of Paragraph, all Paragraph { style, props, list, cell, runs: _ } =>
+    ParagraphAttribute of Paragraph, all Paragraph {
+        style, props, list, cell, section, runs: _,
+    } =>
     Style(StyleId) = style;
     List(Option<ListRef>) = list;
     Cell(Option<CellRef>) = cell;
+    Section(Option<SectionId>) = section;
     @in Props(ParagraphPropsAttribute) = props;
 }
 
@@ -221,13 +226,32 @@ attributes! {
 }
 
 attributes! {
-    /// A setting of the header and footer.
-    HeaderFooterAttribute of HeaderFooter, all HeaderFooter {
-        header, footer, different_first_page,
+    /// A setting of a section.
+    SectionAttribute of Section, all Section {
+        page, start, first_page_number, page_number_format, different_first_page, headers,
+        footers,
     } =>
-    Header(Option<PageText>) = header;
-    Footer(Option<PageText>) = footer;
+    Start(SectionStart) = start;
+    FirstPageNumber(Option<u32>) = first_page_number;
+    PageNumberFormat(NumberFormat) = page_number_format;
     DifferentFirstPage(bool) = different_first_page;
+    @in Page(PageAttribute) = page;
+    @in Headers(PageStoriesAttribute) = headers;
+    @in Footers(PageStoriesAttribute) = footers;
+}
+
+attributes! {
+    /// One of a section's headers or footers.
+    PageStoriesAttribute of PageStories, all PageStories { usual, first, even } =>
+    Usual(Option<StoryId>) = usual;
+    First(Option<StoryId>) = first;
+    Even(Option<StoryId>) = even;
+}
+
+attributes! {
+    /// A setting of the document as a whole.
+    SettingsAttribute of Settings, all Settings { different_even_pages } =>
+    DifferentEvenPages(bool) = different_even_pages;
 }
 
 attributes! {

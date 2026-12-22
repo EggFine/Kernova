@@ -5,13 +5,14 @@
 //! by its index, so a step means the same whatever happens to other blocks.
 
 use crate::attributes::{
-    Attribute, Change, ColumnAttribute, HeaderFooterAttribute, ListAttribute, MetaAttribute,
-    PageAttribute, ParagraphAttribute, RowAttribute, RunAttribute, StyleAttribute, TableAttribute,
-    make,
+    Attribute, Change, ColumnAttribute, ListAttribute, MetaAttribute, ParagraphAttribute,
+    RowAttribute, RunAttribute, SectionAttribute, SettingsAttribute, StyleAttribute,
+    TableAttribute, make,
 };
 use crate::{
     Block, BlockContent, BlockId, Document, EditError, ImageData, ImageId, LineId, ListDef, ListId,
-    Paragraph, Position, Run, Style, StyleId, TableColumn, TableDef, TableId, TableRow,
+    Paragraph, Position, Run, Section, SectionId, Style, StyleId, TableColumn, TableDef, TableId,
+    TableRow,
 };
 
 /// One reversible change. Each step holds what it takes to undo it, so
@@ -62,8 +63,8 @@ pub enum Step {
     },
     /// Changes one setting of something.
     Set(Setting),
-    /// Adds something the text names: a style, a list, a picture or a
-    /// table's grid.
+    /// Adds something the text names: a style, a list, a picture, a table's
+    /// grid or a section.
     Add(Box<Part>),
     /// Removes what `Add` adds.
     Remove(Box<Part>),
@@ -95,9 +96,9 @@ pub struct Stretch {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Setting {
     Paragraph(BlockId, Change<ParagraphAttribute>),
-    Page(Change<PageAttribute>),
+    Section(SectionId, Change<SectionAttribute>),
+    Document(Change<SettingsAttribute>),
     Meta(Change<MetaAttribute>),
-    HeaderFooter(Change<HeaderFooterAttribute>),
     Style(StyleId, Change<StyleAttribute>),
     List(ListId, Change<ListAttribute>),
     Table(TableId, Change<TableAttribute>),
@@ -110,12 +111,12 @@ pub enum Setting {
 
 /// Something the document keeps apart from its blocks, which they name.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(clippy::large_enum_variant, reason = "a step keeps it in a box")]
 pub enum Part {
     Style(Style),
     List(ListId, ListDef),
     Image(ImageId, ImageData),
     Table(TableId, TableDef),
+    Section(SectionId, Section),
 }
 
 /// Rows or columns of a table's grid that stand together.
@@ -178,9 +179,9 @@ impl Setting {
     pub(crate) fn inverted(self) -> Setting {
         match self {
             Setting::Paragraph(id, change) => Setting::Paragraph(id, change.inverted()),
-            Setting::Page(change) => Setting::Page(change.inverted()),
+            Setting::Section(id, change) => Setting::Section(id, change.inverted()),
+            Setting::Document(change) => Setting::Document(change.inverted()),
             Setting::Meta(change) => Setting::Meta(change.inverted()),
-            Setting::HeaderFooter(change) => Setting::HeaderFooter(change.inverted()),
             Setting::Style(id, change) => Setting::Style(id, change.inverted()),
             Setting::List(id, change) => Setting::List(id, change.inverted()),
             Setting::Table(id, change) => Setting::Table(id, change.inverted()),
@@ -212,6 +213,7 @@ pub(crate) fn format_of(paragraph: &Paragraph) -> Box<Paragraph> {
         props: paragraph.props.clone(),
         list: paragraph.list,
         cell: paragraph.cell,
+        section: paragraph.section,
         runs: Vec::new(),
     })
 }
@@ -363,9 +365,11 @@ impl Document {
                 .block_mut(*id)
                 .and_then(Block::as_paragraph_mut)
                 .is_some_and(|paragraph| make(change, paragraph)),
-            Setting::Page(change) => make(change, self.page_mut()),
+            Setting::Section(id, change) => self
+                .section_mut(*id)
+                .is_some_and(|section| make(change, section)),
+            Setting::Document(change) => make(change, self.settings_mut()),
             Setting::Meta(change) => make(change, self.meta_mut()),
-            Setting::HeaderFooter(change) => make(change, self.header_footer_mut()),
             Setting::Style(id, change) => self
                 .styles_mut()
                 .get_mut(id)
@@ -387,6 +391,7 @@ impl Document {
             Part::List(id, _) => self.list(*id).is_some(),
             Part::Image(id, _) => self.image(*id).is_some(),
             Part::Table(id, _) => self.table(*id).is_some(),
+            Part::Section(id, _) => self.section(*id).is_some(),
         };
         if is_there {
             return Err(EditError::Mismatch);
@@ -401,6 +406,7 @@ impl Document {
             Part::List(id, list) => self.list(*id) == Some(list),
             Part::Image(id, image) => self.image(*id) == Some(image),
             Part::Table(id, table) => self.table(*id) == Some(table),
+            Part::Section(id, section) => self.sections().get(id) == Some(section),
         };
         if !fits {
             return Err(EditError::Mismatch);

@@ -2,7 +2,8 @@
 //! such as an editor's layout, and want to redo only those it touched.
 
 use crate::{
-    BlockId, Document, ListId, Part, Setting, Step, StoryId, StyleId, TableId, Transaction,
+    Block, BlockId, Document, ListId, ParagraphAttribute, Part, Setting, Step, StoryId, StyleId,
+    TableId, Transaction,
 };
 use std::collections::{BTreeSet, HashSet};
 
@@ -31,10 +32,9 @@ pub struct Changes {
     pub lists: BTreeSet<ListId>,
     /// Styles added, changed or removed.
     pub styles: BTreeSet<StyleId>,
-    /// Whether the paper or the margins changed.
-    pub page: bool,
-    /// Whether the headers or footers changed.
-    pub header_footer: bool,
+    /// Whether a section began or ended elsewhere, or its pages changed: the
+    /// paper, the margins, or which header or footer they show.
+    pub sections: bool,
     /// Stories beside the body that were added, changed or removed.
     pub stories: BTreeSet<StoryId>,
 }
@@ -51,8 +51,7 @@ impl Changes {
         self.tables.extend(later.tables);
         self.lists.extend(later.lists);
         self.styles.extend(later.styles);
-        self.page |= later.page;
-        self.header_footer |= later.header_footer;
+        self.sections |= later.sections;
         self.stories.extend(later.stories);
     }
 }
@@ -63,15 +62,21 @@ impl Transaction {
     pub fn changes(&self, after: &Document) -> Changes {
         let mut changes = Changes::default();
         let mut written = BTreeSet::new();
+        let ends_section = |block: &Block| {
+            let paragraph = block.as_paragraph();
+            paragraph.is_some_and(|paragraph| paragraph.section.is_some())
+        };
         for step in &self.steps {
             match step {
                 Step::InsertText { at, .. }
                 | Step::DeleteText { at, .. }
                 | Step::FormatText { at, .. } => written.extend(after.place_of(at.block)),
                 Step::Set(setting) => match setting {
-                    Setting::Paragraph(id, _) => written.extend(after.place_of(*id)),
-                    Setting::Page(_) => changes.page = true,
-                    Setting::HeaderFooter(_) => changes.header_footer = true,
+                    Setting::Paragraph(id, change) => {
+                        written.extend(after.place_of(*id));
+                        changes.sections |= matches!(change.new, ParagraphAttribute::Section(_));
+                    }
+                    Setting::Section(..) | Setting::Document(_) => changes.sections = true,
                     Setting::Meta(_) => {}
                     Setting::Style(id, _) => drop(changes.styles.insert(id.clone())),
                     Setting::List(id, _) => drop(changes.lists.insert(*id)),
@@ -85,15 +90,19 @@ impl Transaction {
                     Part::List(id, _) => drop(changes.lists.insert(*id)),
                     Part::Table(id, _) => drop(changes.tables.insert(*id)),
                     Part::Image(..) => {}
+                    Part::Section(..) => changes.sections = true,
                 },
                 Step::InsertLines { table, .. } | Step::DeleteLines { table, .. } => {
                     changes.tables.insert(*table);
                 }
-                Step::Split { .. }
-                | Step::Join { .. }
-                | Step::InsertBlocks { .. }
-                | Step::DeleteBlocks { .. }
-                | Step::MoveBlocks { .. } => {}
+                Step::Split { format, .. } | Step::Join { format, .. } => {
+                    changes.sections |= format.section.is_some();
+                }
+                Step::InsertBlocks { blocks, .. } | Step::DeleteBlocks { blocks, .. } => {
+                    changes.sections |= blocks.iter().any(ends_section);
+                }
+                // Which blocks end one is only known of the others.
+                Step::MoveBlocks { .. } => changes.sections |= !after.sections().is_empty(),
             }
         }
         self.rearranged(after, &mut changes);
@@ -264,7 +273,12 @@ mod tests {
             let changes = all.changes(&doc);
             check(&before, &changes, &doc);
             check(&doc, &all.inverted().changes(&before), &before);
-            assert!(changes.page || before.page() == doc.page());
+            let sections = |doc: &Document| {
+                let spans = doc.section_spans().into_iter();
+                let ends = spans.map(|span| (span.id, doc.section(span.id).cloned()));
+                (ends.collect::<Vec<_>>(), *doc.settings())
+            };
+            assert!(changes.sections || sections(&before) == sections(&doc));
             for (id, table) in doc.tables() {
                 assert!(changes.tables.contains(id) || before.table(*id) == Some(table));
             }
@@ -324,7 +338,7 @@ mod tests {
             })
             .unwrap();
         let mut changes = transaction.changes(&doc);
-        assert!(changes.page && !changes.header_footer);
+        assert!(changes.sections);
         assert_eq!(changes.tables.len(), 1);
         assert!(!changes.is_empty());
 
@@ -334,7 +348,7 @@ mod tests {
         let blocks = changes.blocks.len();
         changes.append(typed.changes(&doc));
         assert_eq!(changes.blocks.len(), blocks + 1);
-        assert!(changes.page);
+        assert!(changes.sections);
         assert!(Transaction::default().changes(&doc).is_empty());
     }
 }
