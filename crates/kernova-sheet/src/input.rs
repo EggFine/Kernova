@@ -45,6 +45,20 @@ pub fn parse_input(text: &str) -> Input {
     }
 }
 
+/// Reads a field of a file of plain text. It is read as if typed, but a
+/// formula is only text there, and so is a date without a year: what such
+/// files hold as `1-2` or `MARCH1` is more often a number of something or
+/// the name of a gene.
+pub(crate) fn read_field(text: &str) -> Input {
+    match parse_input(text) {
+        Input::Formula(_) => Input::Value(Value::Text(text.to_owned())),
+        Input::Formatted(..) if text_value::read(text).is_some_and(|reading| reading.no_year) => {
+            Input::Value(Value::Text(text.to_owned()))
+        }
+        other => other,
+    }
+}
+
 /// Reads a number, a date or a time the way Excel for China reads typed
 /// text and text in arithmetic: `1234.5`, `-1,234.5`, `1e3`, `50%`, `¥5`,
 /// `2024-01-15`, `1月15日`, `8:30 PM`. Gives the number format typing it
@@ -145,5 +159,39 @@ mod tests {
             );
         }
         assert_eq!(parse_input("(12)"), Input::Value(Value::Number(-12.0)));
+    }
+
+    #[test]
+    fn fields_of_text_files_keep_what_has_no_year() {
+        let text = |text: &str| Input::Value(Value::Text(text.into()));
+        for field in [
+            "1-2",
+            "1/2",
+            "MARCH1",
+            "SEPT2",
+            "1月15日",
+            "Jan-15",
+            "Jan-50",
+            "1-2 8:30",
+            "=1+1",
+        ] {
+            assert_eq!(read_field(field), text(field), "{field}");
+        }
+        for (field, serial) in [
+            ("2024-1-15", 45306.0),
+            ("2024年1月15日", 45306.0),
+            ("1/15/2024", 45306.0),
+            ("15-Jan-24", 45306.0),
+            ("2024/1", 45292.0),
+            ("Jan 2024", 45292.0),
+            ("8:30", 8.5 / 24.0),
+            ("50%", 0.5),
+            ("1 1/2", 1.5),
+        ] {
+            let Input::Formatted(value, _) = read_field(field) else {
+                panic!("{field}: {:?}", read_field(field));
+            };
+            assert_eq!(value, Value::Number(serial), "{field}");
+        }
     }
 }

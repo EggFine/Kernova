@@ -4,7 +4,7 @@
 //! Files are read as UTF-8, with or without a byte order mark; other
 //! encodings, such as GBK, are not detected and must be converted first.
 
-use crate::input::{Input, parse_input};
+use crate::input::{Input, read_field};
 use crate::{
     Cell, CellContent, CellRef, CellStyle, MAX_COLS, MAX_ROWS, SheetId, SheetProps, Workbook,
 };
@@ -101,7 +101,7 @@ pub fn parse_records(text: &str, separator: char) -> Vec<Vec<String>> {
 
 /// Reads a CSV file into a workbook with one sheet named `name`, each
 /// field read as if typed into its cell (numbers, dates, percentages,
-/// logical values; formulas stay text).
+/// logical values), but that formulas and dates without a year stay text.
 pub fn import_csv(bytes: &[u8], name: &str) -> Result<Workbook, CsvError> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| CsvError::NotUtf8)?;
@@ -118,8 +118,7 @@ pub fn import_csv(bytes: &[u8], name: &str) -> Result<Workbook, CsvError> {
     for (row, record) in records.iter().enumerate() {
         for (col, field) in record.iter().enumerate() {
             let at = CellRef::new(row as u32, col as u32);
-            let cell = match parse_input(field) {
-                // Text such as `=1+1` in a CSV file is data, not a formula.
+            let cell = match read_field(field) {
                 Input::Formula(_) => Cell::value(crate::Value::Text(field.clone())),
                 Input::Value(value) => Cell::value(value),
                 Input::Formatted(value, code) => Cell {

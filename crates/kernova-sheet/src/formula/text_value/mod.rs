@@ -15,6 +15,9 @@ pub(crate) struct Reading {
     pub time: Option<f64>,
     /// The number format Excel gives a cell this is typed into, if any.
     pub format: Option<&'static str>,
+    /// Whether it is a date without a year, which might as well be
+    /// something else: `1-2`, `MARCH1`.
+    pub no_year: bool,
 }
 
 /// The number a piece of text stands for where a number is needed.
@@ -231,6 +234,7 @@ fn number(chars: &[char]) -> Option<Reading> {
         value: x,
         time: None,
         format,
+        no_year: false,
     })
 }
 
