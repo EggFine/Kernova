@@ -1,291 +1,17 @@
 //! Shapes on a slide: their place, and what they show.
 
-use crate::text::TextBody;
 use crate::{EditError, ShapeId, Theme};
 use kernova_document::{Color, ImageId};
-use kernova_drawing::style::{Effects, Fill, Outline, PictureFill, PictureId};
+use kernova_drawing::style::Fill;
+use kernova_shapes::MAX_COORDINATE;
+use kernova_shapes::text::{TextBody, clean_plain_text};
+pub(crate) use kernova_shapes::{Crop, Frame, Geometry, Picture, check_fill, image_of};
 use serde::{Deserialize, Serialize};
 
-/// The largest coordinate or length, in EMU, that Office Open XML can hold.
-pub const MAX_COORDINATE: i64 = 27_273_042_316_900;
-/// The widest outline, in EMU (1584 points).
-pub const MAX_LINE_WIDTH: i64 = 20_116_800;
 /// The most rows, and the most columns, a table may have.
 pub const MAX_TABLE_SIZE: usize = 1000;
 /// The table style PowerPoint gives new tables, "Medium Style 2 - Accent 1".
 pub const DEFAULT_TABLE_STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
-
-/// The preset geometries of DrawingML (`a:prstGeom`), by the names
-/// PresentationML uses.
-pub const PRESET_GEOMETRIES: &[&str] = &[
-    "line",
-    "lineInv",
-    "triangle",
-    "rtTriangle",
-    "rect",
-    "diamond",
-    "parallelogram",
-    "trapezoid",
-    "nonIsoscelesTrapezoid",
-    "pentagon",
-    "hexagon",
-    "heptagon",
-    "octagon",
-    "decagon",
-    "dodecagon",
-    "star4",
-    "star5",
-    "star6",
-    "star7",
-    "star8",
-    "star10",
-    "star12",
-    "star16",
-    "star24",
-    "star32",
-    "roundRect",
-    "round1Rect",
-    "round2SameRect",
-    "round2DiagRect",
-    "snipRoundRect",
-    "snip1Rect",
-    "snip2SameRect",
-    "snip2DiagRect",
-    "plaque",
-    "ellipse",
-    "teardrop",
-    "homePlate",
-    "chevron",
-    "pieWedge",
-    "pie",
-    "blockArc",
-    "donut",
-    "noSmoking",
-    "rightArrow",
-    "leftArrow",
-    "upArrow",
-    "downArrow",
-    "stripedRightArrow",
-    "notchedRightArrow",
-    "bentUpArrow",
-    "leftRightArrow",
-    "upDownArrow",
-    "leftUpArrow",
-    "leftRightUpArrow",
-    "quadArrow",
-    "leftArrowCallout",
-    "rightArrowCallout",
-    "upArrowCallout",
-    "downArrowCallout",
-    "leftRightArrowCallout",
-    "upDownArrowCallout",
-    "quadArrowCallout",
-    "bentArrow",
-    "uturnArrow",
-    "circularArrow",
-    "leftCircularArrow",
-    "leftRightCircularArrow",
-    "curvedRightArrow",
-    "curvedLeftArrow",
-    "curvedUpArrow",
-    "curvedDownArrow",
-    "swooshArrow",
-    "cube",
-    "can",
-    "lightningBolt",
-    "heart",
-    "sun",
-    "moon",
-    "smileyFace",
-    "irregularSeal1",
-    "irregularSeal2",
-    "foldedCorner",
-    "bevel",
-    "frame",
-    "halfFrame",
-    "corner",
-    "diagStripe",
-    "chord",
-    "arc",
-    "leftBracket",
-    "rightBracket",
-    "leftBrace",
-    "rightBrace",
-    "bracketPair",
-    "bracePair",
-    "straightConnector1",
-    "bentConnector2",
-    "bentConnector3",
-    "bentConnector4",
-    "bentConnector5",
-    "curvedConnector2",
-    "curvedConnector3",
-    "curvedConnector4",
-    "curvedConnector5",
-    "callout1",
-    "callout2",
-    "callout3",
-    "accentCallout1",
-    "accentCallout2",
-    "accentCallout3",
-    "borderCallout1",
-    "borderCallout2",
-    "borderCallout3",
-    "accentBorderCallout1",
-    "accentBorderCallout2",
-    "accentBorderCallout3",
-    "wedgeRectCallout",
-    "wedgeRoundRectCallout",
-    "wedgeEllipseCallout",
-    "cloudCallout",
-    "cloud",
-    "ribbon",
-    "ribbon2",
-    "ellipseRibbon",
-    "ellipseRibbon2",
-    "leftRightRibbon",
-    "verticalScroll",
-    "horizontalScroll",
-    "wave",
-    "doubleWave",
-    "plus",
-    "flowChartProcess",
-    "flowChartDecision",
-    "flowChartInputOutput",
-    "flowChartPredefinedProcess",
-    "flowChartInternalStorage",
-    "flowChartDocument",
-    "flowChartMultidocument",
-    "flowChartTerminator",
-    "flowChartPreparation",
-    "flowChartManualInput",
-    "flowChartManualOperation",
-    "flowChartConnector",
-    "flowChartPunchedCard",
-    "flowChartPunchedTape",
-    "flowChartSummingJunction",
-    "flowChartOr",
-    "flowChartCollate",
-    "flowChartSort",
-    "flowChartExtract",
-    "flowChartMerge",
-    "flowChartOfflineStorage",
-    "flowChartOnlineStorage",
-    "flowChartMagneticTape",
-    "flowChartMagneticDisk",
-    "flowChartMagneticDrum",
-    "flowChartDisplay",
-    "flowChartDelay",
-    "flowChartAlternateProcess",
-    "flowChartOffpageConnector",
-    "actionButtonBlank",
-    "actionButtonHome",
-    "actionButtonHelp",
-    "actionButtonInformation",
-    "actionButtonForwardNext",
-    "actionButtonBackPrevious",
-    "actionButtonEnd",
-    "actionButtonBeginning",
-    "actionButtonReturn",
-    "actionButtonDocument",
-    "actionButtonSound",
-    "actionButtonMovie",
-    "gear6",
-    "gear9",
-    "funnel",
-    "mathPlus",
-    "mathMinus",
-    "mathMultiply",
-    "mathDivide",
-    "mathEqual",
-    "mathNotEqual",
-    "cornerTabs",
-    "squareTabs",
-    "plaqueTabs",
-    "chartX",
-    "chartStar",
-    "chartPlus",
-];
-
-/// Whether `name` is one of the [`PRESET_GEOMETRIES`].
-pub fn is_preset_geometry(name: &str) -> bool {
-    PRESET_GEOMETRIES.contains(&name)
-}
-
-/// Where a shape is on its slide, in EMU (914 400 to the inch, 12 700 to
-/// the point) from the slide's top left corner.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Frame {
-    pub x: i64,
-    pub y: i64,
-    pub width: i64,
-    pub height: i64,
-    /// Clockwise rotation about the frame's centre, in degrees, from 0 up
-    /// to 360. PPTX keeps it to 1/60000 of a degree.
-    #[serde(skip_serializing_if = "is_zero_f64")]
-    pub rotation: f64,
-    /// Mirrored left to right, before the rotation.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub flip_h: bool,
-    /// Mirrored top to bottom, before the rotation.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub flip_v: bool,
-}
-
-fn is_zero_f64(value: &f64) -> bool {
-    *value == 0.0
-}
-
-impl Frame {
-    /// An unrotated frame.
-    pub fn new(x: i64, y: i64, width: i64, height: i64) -> Self {
-        Frame {
-            x,
-            y,
-            width,
-            height,
-            ..Frame::default()
-        }
-    }
-
-    /// Brings the rotation into `0..360`.
-    pub fn normalize(&mut self) {
-        if self.rotation.is_finite() {
-            self.rotation = self.rotation.rem_euclid(360.0);
-            if self.rotation >= 360.0 {
-                self.rotation = 0.0;
-            }
-        }
-    }
-
-    pub(crate) fn check(&self) -> Result<(), EditError> {
-        let coordinate = |v: i64| (-MAX_COORDINATE..=MAX_COORDINATE).contains(&v);
-        let length = |v: i64| (0..=MAX_COORDINATE).contains(&v);
-        if coordinate(self.x)
-            && coordinate(self.y)
-            && length(self.width)
-            && length(self.height)
-            && self.rotation.is_finite()
-            && (0.0..360.0).contains(&self.rotation)
-        {
-            Ok(())
-        } else {
-            Err(EditError::InvalidFrame)
-        }
-    }
-
-    pub(crate) fn repair(&mut self) {
-        self.x = self.x.clamp(-MAX_COORDINATE, MAX_COORDINATE);
-        self.y = self.y.clamp(-MAX_COORDINATE, MAX_COORDINATE);
-        self.width = self.width.clamp(0, MAX_COORDINATE);
-        self.height = self.height.clamp(0, MAX_COORDINATE);
-        if !self.rotation.is_finite() {
-            self.rotation = 0.0;
-        }
-        self.normalize();
-    }
-}
 
 /// The kind of a placeholder: what the slide layout put it there for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -332,104 +58,6 @@ pub struct Placeholder {
     /// Tells apart placeholders of one kind, such as the two columns of a
     /// two-content slide. Titles have index 0.
     pub index: u32,
-}
-
-/// The most adjustment values a shape may have.
-pub const MAX_ADJUSTMENTS: usize = 16;
-
-/// A value that changes a preset geometry, such as how round a rounded
-/// rectangle's corners are: DrawingML's `a:gd` with a `val` formula. What
-/// a value means, and its usual range, depends on the preset; `adj` of a
-/// `roundRect` is the corner radius in 1/100000 of the shorter side.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Adjustment {
-    /// The guide's name, such as `adj` or `adj1`: 1 to 16 ASCII letters and
-    /// digits.
-    pub name: String,
-    pub value: i32,
-}
-
-/// A shape drawn from a preset geometry, which may hold text: a text box, a
-/// rectangle, an ellipse, a line, a placeholder.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Geometry {
-    /// One of the [`PRESET_GEOMETRIES`], such as `rect`, `roundRect`,
-    /// `ellipse` or `line`.
-    pub preset: String,
-    /// Values that change the preset's shape; none keeps its defaults.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub adjustments: Vec<Adjustment>,
-    #[serde(skip_serializing_if = "Fill::is_none")]
-    pub fill: Fill,
-    /// `None` is no line.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outline: Option<Outline>,
-    #[serde(skip_serializing_if = "Effects::is_none")]
-    pub effects: Effects,
-    pub text: TextBody,
-    /// A text box, which PowerPoint grows to fit its text.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub text_box: bool,
-}
-
-impl Default for Geometry {
-    fn default() -> Self {
-        Geometry {
-            preset: "rect".into(),
-            adjustments: Vec::new(),
-            fill: Fill::None,
-            outline: None,
-            effects: Effects::default(),
-            text: TextBody::default(),
-            text_box: false,
-        }
-    }
-}
-
-/// How much of a picture is cut off at each side, as a fraction of its
-/// width or height; negative values add space instead. PPTX keeps them to
-/// 1/100000.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Crop {
-    pub left: f64,
-    pub top: f64,
-    pub right: f64,
-    pub bottom: f64,
-}
-
-impl Crop {
-    pub fn is_none(&self) -> bool {
-        *self == Crop::default()
-    }
-
-    fn check(&self) -> Result<(), EditError> {
-        let side = |v: f64| v.is_finite() && (-10.0..1.0).contains(&v);
-        if side(self.left)
-            && side(self.top)
-            && side(self.right)
-            && side(self.bottom)
-            && self.left + self.right < 1.0
-            && self.top + self.bottom < 1.0
-        {
-            Ok(())
-        } else {
-            Err(EditError::Invalid(
-                "a crop must leave some of the picture and stay within ten times its size",
-            ))
-        }
-    }
-}
-
-/// A picture.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Picture {
-    /// The picture's data, in [`Presentation::images`](crate::Presentation::images).
-    pub image: ImageId,
-    #[serde(default, skip_serializing_if = "Crop::is_none")]
-    pub crop: Crop,
 }
 
 /// A table: a grid of cells holding text.
@@ -707,35 +335,6 @@ impl Table {
     }
 }
 
-/// A picture over all of what it fills.
-pub fn picture_fill(image: ImageId) -> PictureFill {
-    PictureId(image.0).into()
-}
-
-/// The picture a fill shows, if it is one: its number in
-/// [`Presentation::images`](crate::Presentation::images).
-pub fn image_of(fill: &Fill) -> Option<ImageId> {
-    fill.picture().map(|picture| ImageId(picture.0))
-}
-
-/// Checks a fill as an edit leaves it, but not whether its picture exists.
-pub(crate) fn check_fill(fill: &Fill) -> Result<(), EditError> {
-    match (fill.is_sound(), fill) {
-        (true, _) => Ok(()),
-        (false, Fill::Gradient(_)) => Err(EditError::Invalid(
-            "a gradient needs 2 to 10 stops in order, at places from 0 to 1",
-        )),
-        (false, _) => Err(EditError::Invalid(
-            "a picture filling a shape must keep some of itself, at a size above 0",
-        )),
-    }
-}
-
-/// Whether the text can name an adjustment guide.
-fn is_guide_name(name: &str) -> bool {
-    (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
 /// Whether the text is a GUID in braces, as table style ids are.
 pub fn is_guid(text: &str) -> bool {
     let Some(inner) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else {
@@ -859,9 +458,7 @@ impl Shape {
     /// table's cells.
     pub fn fills(&self) -> Vec<&Fill> {
         match &self.kind {
-            ShapeKind::Geometry(geometry) => std::iter::once(&geometry.fill)
-                .chain(geometry.outline.as_ref().map(|outline| &outline.ink))
-                .collect(),
+            ShapeKind::Geometry(geometry) => geometry.fills().collect(),
             ShapeKind::Table(table) => {
                 let cells = table.rows.iter().flat_map(|row| &row.cells);
                 cells.filter_map(|cell| cell.fill.as_ref()).collect()
@@ -872,9 +469,7 @@ impl Shape {
 
     pub(crate) fn fills_mut(&mut self) -> Vec<&mut Fill> {
         match &mut self.kind {
-            ShapeKind::Geometry(geometry) => std::iter::once(&mut geometry.fill)
-                .chain(geometry.outline.as_mut().map(|outline| &mut outline.ink))
-                .collect(),
+            ShapeKind::Geometry(geometry) => geometry.fills_mut().collect(),
             ShapeKind::Table(table) => {
                 let cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
                 cells.filter_map(|cell| cell.fill.as_mut()).collect()
@@ -901,7 +496,7 @@ impl Shape {
     /// [`TextBody::normalize`]. The name loses its control characters but
     /// tabs.
     pub fn normalize(&mut self) {
-        self.name = crate::text::clean_plain_text(&self.name, false);
+        self.name = clean_plain_text(&self.name, false);
         self.frame.normalize();
         for text in self.text_bodies_mut() {
             text.normalize();
@@ -913,39 +508,8 @@ impl Shape {
     pub(crate) fn check(&self) -> Result<(), EditError> {
         self.frame.check()?;
         match &self.kind {
-            ShapeKind::Geometry(geometry) => {
-                if !is_preset_geometry(&geometry.preset) {
-                    return Err(EditError::UnknownGeometry(geometry.preset.clone()));
-                }
-                if geometry.adjustments.len() > MAX_ADJUSTMENTS
-                    || !geometry.adjustments.iter().all(|a| is_guide_name(&a.name))
-                {
-                    return Err(EditError::Invalid(
-                        "a shape may have 16 adjustments, named with 1 to 16 letters or digits",
-                    ));
-                }
-                check_fill(&geometry.fill)?;
-                if let Some(outline) = &geometry.outline {
-                    if !(0..=MAX_LINE_WIDTH).contains(&outline.width) {
-                        return Err(EditError::Invalid(
-                            "an outline must be 0 to 1584 points wide",
-                        ));
-                    }
-                    check_fill(&outline.ink)?;
-                    if !outline.is_sound() {
-                        return Err(EditError::Invalid(
-                            "an outline's dashes and corners must be numbers from 0 to 1000",
-                        ));
-                    }
-                }
-                if !geometry.effects.is_sound() {
-                    return Err(EditError::Invalid(
-                        "a shape's effects must reach at most 2000 points and their shares be from 0 to 1",
-                    ));
-                }
-                geometry.text.check()
-            }
-            ShapeKind::Picture(picture) => picture.crop.check(),
+            ShapeKind::Geometry(geometry) => Ok(geometry.check()?),
+            ShapeKind::Picture(picture) => Ok(picture.crop.check()?),
             ShapeKind::Table(table) => {
                 if self.frame.rotation != 0.0 || self.frame.flip_h || self.frame.flip_v {
                     return Err(EditError::Invalid("a table cannot be turned or mirrored"));
@@ -960,26 +524,8 @@ impl Shape {
     pub(crate) fn repair(&mut self) {
         self.frame.repair();
         match &mut self.kind {
-            ShapeKind::Geometry(geometry) => {
-                if !is_preset_geometry(&geometry.preset) {
-                    geometry.preset = "rect".into();
-                    geometry.adjustments.clear();
-                }
-                geometry.adjustments.retain(|a| is_guide_name(&a.name));
-                geometry.adjustments.truncate(MAX_ADJUSTMENTS);
-                geometry.fill.repair();
-                if let Some(outline) = &mut geometry.outline {
-                    outline.width = outline.width.clamp(0, MAX_LINE_WIDTH);
-                    outline.repair();
-                }
-                geometry.effects.repair();
-                geometry.text.repair();
-            }
-            ShapeKind::Picture(picture) => {
-                if picture.crop.check().is_err() {
-                    picture.crop = Crop::default();
-                }
-            }
+            ShapeKind::Geometry(geometry) => geometry.repair(),
+            ShapeKind::Picture(picture) => picture.repair(),
             ShapeKind::Table(table) => {
                 self.frame.rotation = 0.0;
                 self.frame.flip_h = false;
@@ -993,28 +539,6 @@ impl Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rotation_is_brought_into_range() {
-        let mut frame = Frame {
-            rotation: -90.0,
-            ..Frame::new(0, 0, 10, 10)
-        };
-        frame.normalize();
-        assert_eq!(frame.rotation, 270.0);
-        frame.rotation = 720.0;
-        frame.normalize();
-        assert_eq!(frame.rotation, 0.0);
-        assert_eq!(frame.check(), Ok(()));
-        frame.width = -1;
-        assert_eq!(frame.check(), Err(EditError::InvalidFrame));
-        frame.repair();
-        assert_eq!(frame.width, 0);
-        frame.rotation = f64::NAN;
-        assert!(frame.check().is_err());
-        frame.repair();
-        assert_eq!(frame.check(), Ok(()));
-    }
 
     #[test]
     fn table_spans_are_checked() {
@@ -1059,17 +583,6 @@ mod tests {
         assert!(!is_guid("5C22544A-7EE6-4342-B048-85BDC9FD1C3A"));
         assert!(!is_guid("{5C22544A-7EE6-4342-B048-85BDC9FD1C3}"));
         assert!(!is_guid("{}"));
-    }
-
-    #[test]
-    fn presets() {
-        assert_eq!(PRESET_GEOMETRIES.len(), 187);
-        assert!(is_preset_geometry("roundRect"));
-        assert!(!is_preset_geometry("roundrect"));
-        let mut names = PRESET_GEOMETRIES.to_vec();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), PRESET_GEOMETRIES.len());
     }
 
     #[test]

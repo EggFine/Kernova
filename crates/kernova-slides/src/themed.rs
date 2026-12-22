@@ -4,19 +4,18 @@
 //! the exports go by. Whatever puts such a colour into the presentation, or
 //! changes the theme, makes it look right here, so that it always does.
 
-use crate::transaction::Step;
-use crate::{Advance, Presentation, Shape, ShapeId, ShapeKind, TextBody};
-use kernova_drawing::style::{Fill, Outline};
+use crate::step::{Step, TextPlace};
+use crate::{Advance, Presentation, Shape, ShapeId, ShapeKind};
 use kernova_theme::Color;
 
 impl Shape {
     /// Goes through every colour of the shape, its text and its cells.
     fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
+        if let ShapeKind::Geometry(geometry) = &mut self.kind {
+            return geometry.each_color(f);
+        }
         for fill in self.fills_mut() {
             fill.each_color(f);
-        }
-        if let ShapeKind::Geometry(geometry) = &mut self.kind {
-            geometry.effects.each_color(f);
         }
         for text in self.text_bodies_mut() {
             text.each_color(f);
@@ -26,26 +25,14 @@ impl Shape {
     /// Whether its surfaces are all as shapes first were: filled with a
     /// colour or nothing, lined with a colour, and without effects.
     fn is_plain(&self) -> bool {
-        let plain = |fill: &Fill| fill.is_none() || fill.color().is_some();
         match &self.kind {
-            ShapeKind::Geometry(geometry) => {
-                plain(&geometry.fill)
-                    && geometry.outline.iter().all(Outline::is_plain)
-                    && geometry.effects.is_none()
-            }
+            ShapeKind::Geometry(geometry) => geometry.is_plain(),
             ShapeKind::Table(table) => {
                 let mut cells = table.rows.iter().flat_map(|row| &row.cells);
                 cells.all(|cell| cell.fill.iter().all(|fill| fill.color().is_some()))
             }
             ShapeKind::Picture(_) => true,
         }
-    }
-}
-
-impl TextBody {
-    fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
-        let runs = self.paragraphs.iter_mut().flat_map(|p| &mut p.runs);
-        runs.filter_map(|run| run.format.color.as_mut()).for_each(f);
     }
 }
 
@@ -78,10 +65,9 @@ impl Presentation {
         let palette = self.theme().palette();
         let mut resolve = |color: &mut Color| *color = color.resolved(&palette);
         match step {
-            Step::ReplaceSlides {
-                index, inserted, ..
-            } => {
-                for slide in &mut self.slides_mut()[*index..index + inserted.len()] {
+            Step::Slides(list) => {
+                let added = |slide: &&mut crate::Slide| list.added.iter().any(|s| s.id == slide.id);
+                for slide in self.slides_mut().iter_mut().filter(added) {
                     if let Some(background) = &mut slide.background {
                         background.each_color(&mut resolve);
                     }
@@ -90,27 +76,41 @@ impl Presentation {
                     }
                 }
             }
-            Step::ReplaceShapes {
-                slide, inserted, ..
+            Step::Shapes { slide, list } => {
+                let ids: Vec<ShapeId> = list.added.iter().map(|shape| shape.id).collect();
+                let shapes = self
+                    .slide_mut(*slide)
+                    .into_iter()
+                    .flat_map(|s| &mut s.shapes);
+                for shape in shapes.filter(|shape| ids.contains(&shape.id)) {
+                    shape.each_color(&mut resolve);
+                }
+            }
+            Step::SetShape { slide, shape, .. }
+            | Step::Text {
+                slide,
+                place: TextPlace::Shape(shape) | TextPlace::Cell(shape, ..),
+                ..
             } => {
-                let ids: Vec<ShapeId> = inserted.iter().map(|shape| shape.id).collect();
-                let slides = self.slides_mut().iter_mut();
-                for slide in slides.filter(|other| other.id == *slide) {
-                    for shape in slide.shapes.iter_mut().filter(|s| ids.contains(&s.id)) {
-                        shape.each_color(&mut resolve);
-                    }
+                let shapes = self
+                    .slide_mut(*slide)
+                    .into_iter()
+                    .flat_map(|s| &mut s.shapes);
+                for shape in shapes.filter(|one| one.id == *shape) {
+                    shape.each_color(&mut resolve);
                 }
             }
-            Step::SetSlideProps { slide, .. } => {
-                let slides = self.slides_mut().iter_mut();
-                for slide in slides.filter(|other| other.id == *slide) {
-                    if let Some(background) = &mut slide.background {
-                        background.each_color(&mut resolve);
-                    }
+            Step::SetSlide { slide, .. } => {
+                let slide = self.slide_mut(*slide);
+                if let Some(background) = slide.and_then(|slide| slide.background.as_mut()) {
+                    background.each_color(&mut resolve);
                 }
             }
-            Step::SetTheme { .. } => self.resolve_colors(),
-            Step::SetSlideSize { .. } | Step::SetMeta { .. } | Step::SetImage { .. } => {}
+            Step::SetTheme(_) => self.resolve_colors(),
+            Step::Text { .. }
+            | Step::SetSlideSize(_)
+            | Step::SetMeta(_)
+            | Step::SetImage { .. } => {}
         }
     }
 

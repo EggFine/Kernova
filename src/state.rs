@@ -141,6 +141,8 @@ pub struct AppState {
     pub updates: crate::settings::UpdatePrefs,
     /// The AI assistant's service and model. Its keys are not here.
     pub ai: crate::assistant::AiPrefs,
+    /// 演示文稿's choices kept from one show to the next.
+    pub slides: crate::slides::SlidePrefs,
 }
 
 /// The file the state is kept in, and the state as last read or changed.

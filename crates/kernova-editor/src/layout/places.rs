@@ -6,7 +6,7 @@ use super::table::CellBox;
 use super::{BlockLayout, DocumentLayout, LineLayout, PARAGRAPH_MARK_PT, pt};
 use crate::breaking::LineEnd;
 use gpui_kit::{Bounds, Pixels, Point, point, px, size};
-use kernova_document::{BlockId, Position};
+use kernova_document::{BlockId, PageEdge, PageKind, Position, SectionStart, StoryId};
 use std::ops::Range;
 
 /// A line of the document: which of its page's lines it is. They are ordered
@@ -49,6 +49,69 @@ impl DocumentLayout {
         self.pages.len()
     }
 
+    /// The part of a page between its header and its footer.
+    pub fn body(&self, page: usize) -> Bounds<Pixels> {
+        self.starts[page].frame.body
+    }
+
+    /// The section whose paper and headers a page has: the one at its top,
+    /// by its index.
+    pub fn section_of_page(&self, page: usize) -> usize {
+        self.sheets[page].section
+    }
+
+    /// Which of its section's headers and footers a page shows.
+    pub fn page_kind(&self, page: usize) -> PageKind {
+        self.sheets[page].kind
+    }
+
+    /// The number a page has, which is not always how many there are up to
+    /// it.
+    pub fn page_number(&self, page: usize) -> u32 {
+        self.sheets[page].number
+    }
+
+    /// Whether an empty page comes before a page on paper: where a section
+    /// starts on an odd or an even page and the one before is of the same
+    /// kind, so that it would be on the back of a sheet.
+    pub fn blank_before(&self, page: usize) -> bool {
+        let Some(before) = page.checked_sub(1).map(|before| self.sheets[before]) else {
+            return false;
+        };
+        let sheet = self.sheets[page];
+        let starts_section = sheet.section != before.section
+            && self.starts[page].from.block == self.sections[sheet.section].blocks.start;
+        let start = self.sections[sheet.section].start;
+        starts_section
+            && matches!(start, SectionStart::EvenPage | SectionStart::OddPage)
+            && sheet.number % 2 == before.number % 2
+    }
+
+    /// The story a page shows as its header or footer.
+    pub fn page_story(&self, page: usize, edge: PageEdge) -> Option<StoryId> {
+        let sheet = self.sheets[page];
+        self.sections[sheet.section].edges(sheet.kind).get(edge)
+    }
+
+    /// The page nearest to page `near` that shows a story, and where.
+    pub fn page_showing(&self, story: StoryId, near: usize) -> Option<(usize, PageEdge)> {
+        let near = near.min(self.pages.len() - 1);
+        let after = near..self.pages.len();
+        let before = (0..near).rev();
+        let on = |page: usize| {
+            let edges = [PageEdge::Header, PageEdge::Footer];
+            let edge = edges
+                .into_iter()
+                .find(|edge| self.page_story(page, *edge) == Some(story))?;
+            Some((page, edge))
+        };
+        let (after, before) = (after.filter_map(on).next(), before.filter_map(on).next());
+        [after, before]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(page, _)| page.abs_diff(near))
+    }
+
     /// How tall the pages before page `page` are together.
     pub fn page_top(&self, page: usize) -> Pixels {
         self.tops[page]
@@ -80,7 +143,7 @@ impl DocumentLayout {
     }
 
     /// The place of one of a block's lines, which can go on over pages.
-    fn line_of(&self, block: &BlockLayout, line: usize) -> LineRef {
+    pub(super) fn line_of(&self, block: &BlockLayout, line: usize) -> LineRef {
         let first = block.first_line;
         let on_page = self.pages[first.page].lines.len() - first.line;
         if line < on_page {

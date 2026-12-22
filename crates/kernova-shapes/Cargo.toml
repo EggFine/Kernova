@@ -1,0 +1,18 @@
+[package]
+name = "kernova-shapes"
+description = "The shapes Kernova's presentations and workbooks share: geometry, text and pictures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+kernova-document.workspace = true
+kernova-drawing.workspace = true
+kernova-history.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+kernova-theme.workspace = true
+serde_json.workspace = true

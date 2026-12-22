@@ -5,6 +5,7 @@ use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
 use crate::formula::{FileArray, FileFormula, Names};
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
+use crate::trail::Trail;
 use crate::{
     Cell, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps, StyleId, Value,
 };
@@ -42,7 +43,7 @@ pub struct Workbook {
     #[serde(skip)]
     pub(crate) source: Option<SourceFile>,
     #[serde(skip)]
-    pub(crate) trail: Vec<Change>,
+    pub(crate) trail: Trail,
     /// What the formulas are calculated with, and what they spill.
     #[serde(skip)]
     pub(crate) engine: Engine,
@@ -146,7 +147,7 @@ impl Workbook {
     /// does. Its cells are followed from here on.
     pub fn set_source(&mut self, source: Option<SourceFile>) {
         self.source = source;
-        self.trail.clear();
+        self.trail = Trail::default();
     }
 
     /// Says which Excel file the workbook was before the edits in `trail`,
@@ -157,14 +158,14 @@ impl Workbook {
             return false;
         }
         self.source = Some(source);
-        self.trail = trail;
+        self.trail = trail.into();
         true
     }
 
     /// The edits that moved cells since the workbook was as its source has
     /// it, first to last. An undo takes them back.
     pub fn trail(&self) -> &[Change] {
-        &self.trail
+        self.trail.changes()
     }
 
     /// Sets which cell format of its source each style started as, by the
@@ -676,7 +677,7 @@ impl WorkbookBuilder {
             names: self.names,
             calculation: self.calculation,
             source: None,
-            trail: Vec::new(),
+            trail: Trail::default(),
             engine: Engine::default(),
         };
         workbook.resolve_colors();
@@ -811,7 +812,7 @@ impl TryFrom<WorkbookData> for Workbook {
             calculation: data.calculation.sound(),
             next_sheet_id,
             source: None,
-            trail: Vec::new(),
+            trail: Trail::default(),
             engine: Engine::default(),
         };
         workbook.resolve_colors();

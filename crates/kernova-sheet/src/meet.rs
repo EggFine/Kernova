@@ -30,69 +30,12 @@ use crate::{
     CellContent, CellRange, CellRef, CellStyle, DefinedName, Sheet, SheetId, StyleId, Transaction,
     same_sheet_name,
 };
-use kernova_document::{Metadata, Priority, Side};
+use kernova_document::Metadata;
+use kernova_history::{Clash, Meets, Priority, Side, meet_or_drop, merged_order};
 use kernova_theme::Theme;
 use std::collections::HashMap;
 
-/// Two edits that cannot both be made: which one is not.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Clash {
-    Loses(Side),
-    /// The one that does not have [`Priority::wins`].
-    Loser,
-}
-
-/// Two edits that met: each as it is after the other.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Met {
-    pub a: Vec<Step>,
-    pub b: Vec<Step>,
-    /// Whether something the first did does not hold after the second, and
-    /// the other way round.
-    pub lost: (bool, bool),
-}
-
-fn other(side: Side) -> Side {
-    match side {
-        Side::A => Side::B,
-        Side::B => Side::A,
-    }
-}
-
-fn swapped(priority: Priority) -> Priority {
-    Priority {
-        left: other(priority.left),
-        wins: other(priority.wins),
-    }
-}
-
-impl Clash {
-    fn swapped(self) -> Clash {
-        match self {
-            Clash::Loses(side) => Clash::Loses(other(side)),
-            Clash::Loser => Clash::Loser,
-        }
-    }
-}
-
-impl Met {
-    fn both(a: Step, b: Step) -> Met {
-        Met {
-            a: vec![a],
-            b: vec![b],
-            lost: (false, false),
-        }
-    }
-
-    fn swapped(self) -> Met {
-        Met {
-            a: self.b,
-            b: self.a,
-            lost: (self.lost.1, self.lost.0),
-        }
-    }
-}
-
+type Met = kernova_history::Met<Step>;
 type Result<T = Met> = std::result::Result<T, Clash>;
 
 impl Transaction {
@@ -101,112 +44,48 @@ impl Transaction {
     /// one and then what this gives for the other leads to the same
     /// workbook, once it is settled.
     pub fn meet(&self, other: &Transaction, priority: Priority) -> (Transaction, Transaction) {
-        let (a, b) = match meet(&self.steps, &other.steps, priority) {
-            Ok(met) => (met.a, met.b),
-            Err(clash) => {
-                // One of the two is as if it had never been made.
-                let gone = |one: &Transaction, stays: &Transaction| {
-                    let mut steps = one.inverted().steps;
-                    steps.extend(stays.steps.iter().cloned());
-                    steps
-                };
-                match loser(clash, priority) {
-                    Side::A => (Vec::new(), gone(self, other)),
-                    Side::B => (gone(other, self), Vec::new()),
-                }
-            }
-        };
+        let (a, b) = meet_or_drop(&self.steps, &other.steps, priority);
         let with = |one: &Transaction, steps| Transaction {
             origin: one.origin,
             steps,
         };
         (with(self, a), with(other, b))
     }
+}
 
-    /// Turns this transaction, which was not applied, into the one that does
-    /// the same after `next`. Gives `false` if something `next` did would be
-    /// lost with it.
-    pub(crate) fn carry(&mut self, next: &Transaction) -> bool {
-        let priority = Priority {
-            left: Side::A,
-            wins: Side::B,
-        };
-        match meet(&self.steps, &next.steps, priority) {
-            Ok(met) => {
-                self.steps = met.a;
-                !met.lost.1
-            }
-            Err(_) => false,
+impl Meets for Step {
+    fn rank(&self) -> u8 {
+        match self {
+            Step::Cells(_) => 0,
+            Step::Set { .. } => 1,
+            Step::SetName { .. } => 2,
+            Step::SetActive { .. } => 3,
+            Step::SetMeta { .. } => 4,
+            Step::SetTheme { .. } => 5,
+            Step::AddStyle { .. } => 6,
+            Step::RemoveStyle { .. } => 7,
+            Step::Rename { .. } => 8,
+            Step::Sheets(_) => 9,
+            Step::Rearrange(_) => 10,
         }
     }
-}
 
-fn loser(clash: Clash, priority: Priority) -> Side {
-    match clash {
-        Clash::Loses(side) => side,
-        Clash::Loser => other(priority.wins),
+    fn meet(&self, other: &Step, priority: Priority) -> Result {
+        meet_steps(self, other, priority)
     }
-}
 
-/// Takes the steps of two edits past each other.
-pub(crate) fn meet(a: &[Step], b: &[Step], priority: Priority) -> Result {
-    let mut met = Met {
-        a: Vec::new(),
-        b: b.to_vec(),
-        lost: (false, false),
-    };
-    for step in a {
-        let mut one = vec![step.clone()];
-        let mut rest = Vec::new();
-        for next in std::mem::take(&mut met.b) {
-            let past = match one.as_slice() {
-                [step] => meet_steps(step, &next, priority)?,
-                steps => meet(steps, &[next], priority)?,
-            };
-            one = past.a;
-            past.b.into_iter().for_each(|s| push_joined(&mut rest, s));
-            met.lost.0 |= past.lost.0;
-            met.lost.1 |= past.lost.1;
-        }
-        one.into_iter().for_each(|s| push_joined(&mut met.a, s));
-        met.b = rest;
+    fn inverted(&self) -> Step {
+        Step::inverted(self)
     }
-    Ok(met)
-}
 
-/// The order in which [`meet_steps`] takes the kinds of steps.
-fn rank(step: &Step) -> u8 {
-    match step {
-        Step::Cells(_) => 0,
-        Step::Set { .. } => 1,
-        Step::SetName { .. } => 2,
-        Step::SetActive { .. } => 3,
-        Step::SetMeta { .. } => 4,
-        Step::SetTheme { .. } => 5,
-        Step::AddStyle { .. } => 6,
-        Step::RemoveStyle { .. } => 7,
-        Step::Rename { .. } => 8,
-        Step::Sheets(_) => 9,
-        Step::Rearrange(_) => 10,
+    fn push(steps: &mut Vec<Step>, step: Step) {
+        push_joined(steps, step);
     }
 }
 
 fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Result {
-    if rank(a) > rank(b) {
-        let met = meet_steps(b, a, swapped(priority));
-        return met.map(Met::swapped).map_err(Clash::swapped);
-    }
     let both = || Ok(Met::both(a.clone(), b.clone()));
-    let wins = |a: Step, b: Step, equal: bool| {
-        // Of two that set the same thing, one goes.
-        let (a, b) = match (equal, priority.wins) {
-            (true, _) => (Vec::new(), Vec::new()),
-            (_, Side::A) => (vec![a], Vec::new()),
-            (_, Side::B) => (Vec::new(), vec![b]),
-        };
-        let lost = (!equal && a.is_empty(), !equal && b.is_empty());
-        Ok(Met { a, b, lost })
-    };
+    let wins = |a: Step, b: Step, equal: bool| Ok(Met::one_of(a, b, equal, priority));
     match (a, b) {
         (Step::Cells(a), Step::Cells(b)) => Ok(cells_meet_cells(a, b, priority)),
         (Step::Cells(cells), Step::AddStyle { id, .. }) => {
@@ -1018,7 +897,11 @@ fn sheets_meet(a: &SheetList, b: &SheetList, priority: Priority) -> Result {
         let mut others = b.added.iter();
         others.any(|two| one.id == two.id || same_sheet_name(one.name(), two.name()))
     });
-    let merged = merged_order(a, b, priority);
+    let second_wins = |second: Side| priority.wins == second;
+    let merged = match priority.left {
+        Side::A => merged_order(&a.old, &a.new, &b.new, second_wins(Side::B)),
+        Side::B => merged_order(&a.old, &b.new, &a.new, second_wins(Side::A)),
+    };
     if same_name || merged.is_empty() {
         return Err(Clash::Loser);
     }
@@ -1068,38 +951,6 @@ fn sheets_meet(a: &SheetList, b: &SheetList, priority: Priority) -> Result {
         b: steps(before_b, two),
         lost: (lost_a, lost_b),
     })
-}
-
-/// The order of the sheets once both have changed it: that of the one who
-/// wins, or of the only one who moved a sheet, with the sheets the other put
-/// in after the ones they were put after.
-fn merged_order(a: &SheetList, b: &SheetList, priority: Priority) -> Vec<SheetId> {
-    let moved = |list: &SheetList| {
-        let stay = |ids: &[SheetId], other: &[SheetId]| -> Vec<SheetId> {
-            ids.iter()
-                .filter(|id| other.contains(id))
-                .copied()
-                .collect()
-        };
-        stay(&list.old, &list.new) != stay(&list.new, &list.old)
-    };
-    let (base, other) = match (moved(a), moved(b), priority.wins) {
-        (true, false, _) => (a, b),
-        (false, true, _) => (b, a),
-        (_, _, Side::A) => (a, b),
-        (_, _, Side::B) => (b, a),
-    };
-    let mut order = base.new.clone();
-    order.retain(|id| other.new.contains(id) || !other.old.contains(id));
-    for (index, id) in other.new.iter().enumerate() {
-        if other.old.contains(id) {
-            continue;
-        }
-        let mut before = other.new[..index].iter().rev();
-        let after = before.find_map(|id| order.iter().position(|there| there == id));
-        order.insert(after.map_or(0, |at| at + 1), *id);
-    }
-    order
 }
 
 fn sheets_meet_rearrange(list: &SheetList, step: &Rearrange) -> Result {
@@ -1178,6 +1029,7 @@ fn rearranges_meet(a: &Rearrange, b: &Rearrange, priority: Priority) -> Result {
                 from: one.from.clone(),
                 to: one.to.clone(),
                 reworded: one.reworded.clone(),
+                id: one.id,
             }))
         });
         (steps.collect::<Vec<_>>(), first)
@@ -1267,7 +1119,7 @@ pub(crate) fn meet_changes(
             both(a.clone(), cut)
         }
         (Change::Sort { .. } | Change::Move { .. }, Change::Shift { .. }) => {
-            let met = meet_changes(b, a, other(left)).map_err(Clash::swapped)?;
+            let met = meet_changes(b, a, left.other()).map_err(Clash::swapped)?;
             Ok((met.1, met.0))
         }
         _ if a == b => Ok((Vec::new(), Vec::new())),
@@ -1449,7 +1301,7 @@ mod tests {
                 left: side(rng.below(2) == 0),
                 wins: side(rng.below(2) == 0),
             };
-            let clash = meet(&a.steps, &b.steps, priority).is_err();
+            let clash = kernova_history::meet(&a.steps, &b.steps, priority).is_err();
             met[usize::from(clash)] += 1;
             let (a_after, b_after) = a.meet(&b, priority);
             let made = |book: &mut Workbook, steps: &Transaction, what: &str| {

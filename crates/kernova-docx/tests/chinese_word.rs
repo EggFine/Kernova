@@ -217,7 +217,7 @@ fn text_in_reading_order() {
             "总体要求",
             "普通文字 加粗倾斜不加粗三号仿宋上标无",
             "链接：示例网站 和 目录断链",
-            "中国政府网，日期：2024年1月1日，页码5",
+            "中国政府网，日期：2024年1月1日，页码\u{fffc}",
             "修订：新增",
             "姓名",
             "年龄",
@@ -256,7 +256,7 @@ fn warnings_are_reported_once_each() {
     for expected in [
         "表格",
         "图片",
-        "多个节",
+        "页眉",
         "修订",
         "脚注",
         "批注",
@@ -404,7 +404,7 @@ fn hyperlinks_and_fields() {
     assert_eq!(run(links, "目录").props.link.as_deref(), Some("#_Toc1"));
     assert_eq!(run(links, "断链").props.link, None);
 
-    let fields = paragraph(&doc, "中国政府网，日期：2024年1月1日，页码5");
+    let fields = paragraph(&doc, "中国政府网，日期：2024年1月1日，页码\u{fffc}");
     let gov = &run(fields, "中国政府网").props;
     assert_eq!(gov.link.as_deref(), Some("https://www.gov.cn/"));
     assert_eq!(gov.style, Some(StyleId::HYPERLINK));
@@ -474,12 +474,16 @@ fn sections_page_setup_and_metadata() {
     assert_eq!(page.margins.right, 90.0);
     assert_eq!(page.margins.header, 42.55);
     assert_eq!(page.margins.footer, 49.6);
-    // The second section starts on a new page.
-    assert_eq!(
-        paragraph(&doc, "具体措施").props.page_break_before,
-        Some(true)
-    );
-    assert_eq!(paragraph(&doc, "第一节结束").props.page_break_before, None);
+    // The first section is on its side, and the second starts on a new page.
+    let spans = doc.section_spans();
+    assert_eq!(spans.len(), 2);
+    let first = doc.section(spans[0].id).unwrap();
+    assert!(first.page.is_landscape() && !page.is_landscape());
+    let end = paragraph(&doc, "第一节结束");
+    assert_eq!(end.section, Some(spans[0].id));
+    let second = doc.section(spans[1].id).unwrap();
+    assert_eq!(second.start, kernova_document::SectionStart::NextPage);
+    assert_eq!(paragraph(&doc, "具体措施").props.page_break_before, None);
     assert_eq!(paragraph(&doc, "\u{c}").runs[0].text, "\u{c}");
 
     let meta = doc.meta();

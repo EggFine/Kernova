@@ -23,14 +23,15 @@ pub fn package_with(parts: &[(&str, &str)], method: zip::CompressionMethod) -> V
     zip.finish().unwrap().into_inner()
 }
 
-/// The parts of a package, by name.
+/// The parts of a package, by name, pictures as the text they are not.
 pub fn unzip(bytes: &[u8]) -> Vec<(String, String)> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut parts = Vec::new();
     for index in 0..archive.len() {
         let mut file = archive.by_index(index).unwrap();
-        let mut content = String::new();
-        file.read_to_string(&mut content).unwrap();
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).unwrap();
+        let content = String::from_utf8_lossy(&content).into_owned();
         parts.push((file.name().unwrap().into_owned(), content));
     }
     parts

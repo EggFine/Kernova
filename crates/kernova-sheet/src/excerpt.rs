@@ -55,7 +55,7 @@ impl Workbook {
             calculation: self.calculation,
             // The file it came from holds all the rest.
             source: None,
-            trail: Vec::new(),
+            trail: crate::trail::Trail::default(),
             engine: self.engine.only(sheet.id, spilled),
             sheets: vec![sheet],
         }

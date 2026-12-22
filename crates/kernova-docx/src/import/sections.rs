@@ -1,0 +1,111 @@
+//! Reading the settings of sections.
+
+use super::props::on_off;
+use super::{Warning, Warnings};
+use crate::units::parse_length;
+use crate::vocab::number_format;
+use crate::xml::Element;
+use kernova_document::{PageEdge, PageKind, PageSetup, Section, SectionStart};
+
+/// What a `w:sectPr` says, but for the headers and footers it names.
+pub(crate) fn section(element: &Element, warnings: &mut Warnings) -> Section {
+    let value = |element: &Element| element.attr("w:val").map(|value| value.trim().to_owned());
+    let numbers = element.child("w:pgNumType");
+    if has_unknown_layout(element) {
+        warnings.add(Warning::PageLayout);
+    }
+    Section {
+        page: page_setup(element),
+        start: match element.child("w:type").and_then(value).as_deref() {
+            Some("continuous" | "nextColumn") => SectionStart::Continuous,
+            Some("evenPage") => SectionStart::EvenPage,
+            Some("oddPage") => SectionStart::OddPage,
+            _ => SectionStart::NextPage,
+        },
+        first_page_number: numbers
+            .and_then(|numbers| numbers.attr("w:start"))
+            .and_then(|start| start.trim().parse().ok()),
+        page_number_format: numbers
+            .and_then(|numbers| numbers.attr("w:fmt"))
+            .map(|format| number_format(format.trim()))
+            .unwrap_or_default(),
+        different_first_page: element.child("w:titlePg").and_then(on_off) == Some(true),
+        ..Section::default()
+    }
+}
+
+/// The headers and footers a `w:sectPr` names: where each shows, and the id
+/// of the relationship to its part.
+pub(crate) fn page_texts(
+    element: &Element,
+) -> impl Iterator<Item = (PageEdge, PageKind, &str)> + '_ {
+    element.elements().filter_map(|reference| {
+        let edge = match reference.name.as_str() {
+            "w:headerReference" => PageEdge::Header,
+            "w:footerReference" => PageEdge::Footer,
+            _ => return None,
+        };
+        let kind = match reference.attr("w:type").map(str::trim) {
+            Some("first") => PageKind::First,
+            Some("even") => PageKind::Even,
+            _ => PageKind::Usual,
+        };
+        Some((edge, kind, reference.attr("r:id")?.trim()))
+    })
+}
+
+/// Whether the pages have more to them than Kernova shows.
+fn has_unknown_layout(element: &Element) -> bool {
+    let columns = element.child("w:cols").is_some_and(|columns| {
+        let count = columns.attr("w:num").and_then(|n| n.trim().parse().ok());
+        count.unwrap_or(1) > 1
+    });
+    let turned = element
+        .child("w:textDirection")
+        .and_then(|direction| direction.attr("w:val"))
+        .is_some_and(|direction| !matches!(direction.trim(), "lrTb" | "tb"));
+    let borders = (element.child("w:pgBorders"))
+        .and_then(super::styles::borders_drawn)
+        .unwrap_or(false);
+    columns || turned || borders || element.child("w:lnNumType").is_some()
+}
+
+/// Page size and margins from a `w:sectPr`; what it leaves out stays as in
+/// the default A4 page.
+fn page_setup(section: &Element) -> PageSetup {
+    let mut page = PageSetup::default();
+    let length = |element: &Element, name: &str| {
+        element
+            .attr(name)
+            .and_then(|value| parse_length(value, 20.0))
+    };
+    if let Some(size) = section.child("w:pgSz") {
+        if let Some(width) = length(size, "w:w").filter(|w| *w > 0.0) {
+            page.width = width;
+        }
+        if let Some(height) = length(size, "w:h").filter(|h| *h > 0.0) {
+            page.height = height;
+        }
+    }
+    if let Some(margins) = section.child("w:pgMar") {
+        let m = &mut page.margins;
+        // Negative top and bottom margins only say that text may not move
+        // the margin; their size is what counts.
+        for (name, field) in [
+            ("w:top", &mut m.top),
+            ("w:right", &mut m.right),
+            ("w:bottom", &mut m.bottom),
+            ("w:left", &mut m.left),
+            ("w:header", &mut m.header),
+            ("w:footer", &mut m.footer),
+        ] {
+            if let Some(value) = length(margins, name) {
+                *field = value.abs();
+            }
+        }
+        if let Some(gutter) = length(margins, "w:gutter").filter(|g| *g > 0.0) {
+            m.left += gutter;
+        }
+    }
+    page
+}
