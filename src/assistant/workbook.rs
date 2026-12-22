@@ -243,7 +243,11 @@ impl Surface for WorkbookSurface {
             sheet.note = Some(format!("现在是{}", quoted(&looking.name)).into());
         }
         vec![
-            Choice::selected("选中的单元格", selected.as_deref(), "表格"),
+            Choice::selected(
+                "选中的单元格",
+                selected.as_deref(),
+                "先在表格里选中几个单元格",
+            ),
             sheet,
             Choice::new(Bring::Everything, IconName::FileSpreadsheet, "整个工作簿"),
             Choice::nothing("工作簿"),

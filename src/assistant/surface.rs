@@ -46,8 +46,9 @@ impl Choice {
         }
     }
 
-    /// What is selected: `what` it comes to, such as 3 段, or nothing.
-    pub fn selected(name: &'static str, what: Option<&str>, noun: &str) -> Self {
+    /// What is selected: `what` it comes to, such as 3 段, or nothing, and
+    /// then `how` to have something.
+    pub fn selected(name: &'static str, what: Option<&str>, how: &'static str) -> Self {
         let choice = Choice::new(Bring::Selected, IconName::SquareDashedText, name);
         match what {
             Some(what) => Choice {
@@ -56,7 +57,7 @@ impl Choice {
                 ..choice
             },
             None => Choice {
-                note: Some(format!("先在{noun}里选中一些内容").into()),
+                note: Some(how.into()),
                 disabled: true,
                 ..choice
             },

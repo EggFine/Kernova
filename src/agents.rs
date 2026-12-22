@@ -18,7 +18,7 @@ use crate::settings::{SettingsPage, open_settings};
 use crate::state::{self, StateStore};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, IntoElement,
+    Anchor, AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, IntoElement,
     SharedString, WeakEntity, Window,
 };
 use kernova_document::Origin;
@@ -450,16 +450,22 @@ pub(crate) fn status(cx: &App) -> Option<impl IntoElement + use<>> {
         .icon(gpui_kit::assets::IconName::Plug)
         .label(label)
         .tooltip("外部 AI 工具可以读写你在 Kernova 里打开的文件");
-    Some(button.dropdown_menu(move |menu, _, _| {
-        let menu = names
-            .iter()
-            .fold(menu, |menu, name| menu.label(format!("{name} 已连接")));
-        menu.separator()
-            .item(MenuItem::new("断开").on_click(|_, window, cx| disconnect(window, cx)))
+    let menu = button.dropdown_menu(move |menu, _, _| {
+        // One is named on the button already.
+        let menu = match &names[..] {
+            [_] => menu,
+            names => names
+                .iter()
+                .fold(menu, |menu, name| menu.label(name.clone()))
+                .separator(),
+        };
+        menu.item(MenuItem::new("断开").on_click(|_, window, cx| disconnect(window, cx)))
             .item(MenuItem::new("设置…").on_click(|_, _, cx| {
                 open_settings(Some(SettingsPage::Assistant), cx);
             }))
-    }))
+    });
+    // Over the status bar, not over the button.
+    Some(menu.anchor(Anchor::BottomRight))
 }
 
 /// Keeps them out from now on. A tool only dropped would be back with its

@@ -200,7 +200,11 @@ impl Surface for PresentationSurface {
             None => slide.disabled = true,
         }
         vec![
-            Choice::selected("选中的内容", self.selected(cx).as_deref(), "幻灯片"),
+            Choice::selected(
+                "选中的内容",
+                self.selected(cx).as_deref(),
+                "先在幻灯片里选中一些内容",
+            ),
             slide,
             Choice::new(Bring::Everything, IconName::Presentation, "整份演示文稿"),
             Choice::nothing("演示文稿"),

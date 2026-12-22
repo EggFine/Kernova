@@ -349,7 +349,7 @@ impl Surface for DocumentSurface {
             .part(cx)
             .map(|part| format!("{} 段", part.count(document)));
         vec![
-            Choice::selected("选中的内容", selected.as_deref(), "文档"),
+            Choice::selected("选中的内容", selected.as_deref(), "先在文档里选中一些内容"),
             Choice::new(Bring::Everything, IconName::FileText, "整篇文档"),
             Choice::nothing("文档"),
         ]
