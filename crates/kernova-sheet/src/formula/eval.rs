@@ -3,10 +3,9 @@
 
 use super::ast::{BinaryOp, Expr, Reference, UnaryOp};
 use super::parse::parse;
-use crate::cell::MAX_COLS;
 use crate::format::round15;
 use crate::input::parse_number;
-use crate::{Cell, CellContent, CellError, CellRange, CellRef, DefinedName, Sheet, Value};
+use crate::{CellContent, CellError, CellRange, CellRef, DefinedName, Sheet, Value};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -105,10 +104,10 @@ impl<'a> Calc<'a> {
             for (at, cell) in &sheet.cells {
                 if let CellContent::Formula { text, .. } = &cell.content {
                     if let Some(expr) = evaluable(text) {
-                        self.exprs.insert((s, *at), Some(Rc::new(expr)));
-                        formulas.push((s, *at));
+                        self.exprs.insert((s, at), Some(Rc::new(expr)));
+                        formulas.push((s, at));
                     } else {
-                        self.exprs.insert((s, *at), None);
+                        self.exprs.insert((s, at), None);
                     }
                 }
             }
@@ -288,12 +287,7 @@ impl<'a> Calc<'a> {
         let Some(data) = sheets.get(sheet) else {
             return Vec::new();
         };
-        let places: Vec<CellRef> = data
-            .cells
-            .range(CellRef::new(range.start.row, 0)..=CellRef::new(range.end.row, MAX_COLS - 1))
-            .map(|(at, _)| *at)
-            .filter(|at| (range.start.col..=range.end.col).contains(&at.col))
-            .collect();
+        let places: Vec<CellRef> = data.cells.range(range).map(|(at, _)| at).collect();
         places
             .into_iter()
             .map(|at| (at, self.cell_value(sheet, at)))
@@ -532,12 +526,17 @@ pub(crate) fn power(x: f64, y: f64) -> Result<f64, CellError> {
 pub(crate) fn recalculate(sheets: &mut [Sheet], defined: &BTreeMap<String, DefinedName>) {
     let results = Calc::new(sheets, defined).run();
     for (s, at, value) in results {
-        if let Some(Cell {
-            content: CellContent::Formula { cached, .. },
-            ..
-        }) = sheets[s].cells.get_mut(&at)
+        // Only what changes is written, so that copies go on sharing the rest.
+        if sheets[s]
+            .cells
+            .get(&at)
+            .is_some_and(|cell| *cell.computed() != value)
         {
-            *cached = value;
+            sheets[s].cells.update(&at, |cell| {
+                if let CellContent::Formula { cached, .. } = &mut cell.content {
+                    *cached = value;
+                }
+            });
         }
     }
 }

@@ -31,10 +31,16 @@ pub mod format;
 pub mod formula;
 mod history;
 mod input;
+mod meet;
+mod rearrange;
 mod series;
+mod settings;
 mod sheet;
 mod sort;
+mod step;
 mod style;
+#[cfg(test)]
+mod testing;
 mod themed;
 mod trail;
 mod transaction;
@@ -48,7 +54,9 @@ pub use cells::Cells;
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
 pub use input::{Input, parse_input, parse_number};
+pub use rearrange::{Rearrange, Reworded};
 pub use series::{DateUnit, FillDirection, PasteOptions, PasteWhat, Series, SeriesType};
+pub use settings::SheetSetting;
 pub use sheet::{
     DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, PageScale,
     PageSetup, Paper, Sheet, SheetId, SheetProps, is_valid_sheet_name, same_sheet_name,
@@ -56,16 +64,17 @@ pub use sheet::{
 pub use sort::{
     AutoFilter, ColumnFilter, Condition, FilterOp, SortKey, SortOptions, compare_values, sort_order,
 };
+pub use step::{CellChange, ContentChange, SheetList, Step};
 pub use style::{
     BorderKind, BorderLine, Borders, CellStyle, DEFAULT_FONT, DEFAULT_FONT_SIZE, HAlign, StyleId,
     VAlign,
 };
 pub use trail::{Change, Placed};
-pub use transaction::{Step, Transaction, Tx, is_evaluable, normalize_formula};
+pub use transaction::{Transaction, Tx, is_evaluable, normalize_formula};
 pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 
 // The types the model shares with Kernova's documents.
-pub use kernova_document::{Metadata, Origin, SourceFile};
+pub use kernova_document::{Metadata, Origin, Priority, Side, SourceFile};
 pub use kernova_theme::{
     Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };

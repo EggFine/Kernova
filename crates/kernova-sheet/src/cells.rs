@@ -32,6 +32,8 @@ pub struct Cells {
 struct Block {
     /// The row its rows are counted from.
     start: u32,
+    /// The first and the last of them, here to be found quickly.
+    ends: (u32, u32),
     held: Arc<Held>,
 }
 
@@ -66,30 +68,55 @@ impl Held {
         }
     }
 
-    fn first(&self) -> u32 {
-        self.rows[0].row
+    fn ends(&self) -> (u32, u32) {
+        let row = |line: Option<&Row>| line.map_or(0, |line| line.row);
+        (row(self.rows.first()), row(self.rows.last()))
     }
 
-    fn last(&self) -> u32 {
-        self.rows[self.rows.len() - 1].row
+    /// The line of a row, by its number in the block. Most often there are
+    /// no gaps, so it is looked for there first.
+    fn line(&self, row: u32) -> Option<usize> {
+        let first = self.rows.first()?.row;
+        let guess = row.checked_sub(first)? as usize;
+        if self.rows.get(guess).is_some_and(|line| line.row == row) {
+            return Some(guess);
+        }
+        self.rows.binary_search_by_key(&row, |line| line.row).ok()
+    }
+}
+
+impl Row {
+    fn place(&self, col: u32) -> Option<usize> {
+        let first = self.cells.first()?.0;
+        let guess = col.checked_sub(first)? as usize;
+        if self
+            .cells
+            .get(guess)
+            .is_some_and(|(there, _)| *there == col)
+        {
+            return Some(guess);
+        }
+        self.cells.binary_search_by_key(&col, |(col, _)| *col).ok()
     }
 }
 
 impl Block {
-    /// A block of rows counted from the top of the sheet.
-    fn of(rows: Vec<Row>) -> Block {
+    /// A block of rows counted from `start`.
+    fn of(start: u32, rows: Vec<Row>) -> Block {
+        let held = Held::of(rows);
         Block {
-            start: 0,
-            held: Arc::new(Held::of(rows)),
+            start,
+            ends: held.ends(),
+            held: Arc::new(held),
         }
     }
 
     fn first(&self) -> u32 {
-        self.start + self.held.first()
+        self.start + self.ends.0
     }
 
     fn last(&self) -> u32 {
-        self.start + self.held.last()
+        self.start + self.ends.1
     }
 
     /// The part above `row`, counted from the top of the sheet, and the
@@ -105,11 +132,10 @@ impl Block {
         let mut held = Arc::unwrap_or_clone(self.held);
         let at = held.rows.partition_point(|line| start + line.row < row);
         let rest = held.rows.split_off(at);
-        let block = |rows| Block {
-            start,
-            held: Arc::new(Held::of(rows)),
-        };
-        (Some(block(held.rows)), Some(block(rest)))
+        (
+            Some(Block::of(start, held.rows)),
+            Some(Block::of(start, rest)),
+        )
     }
 }
 
@@ -132,10 +158,8 @@ impl Cells {
     pub fn get(&self, at: &CellRef) -> Option<&Cell> {
         let block = &self.blocks[self.block_for(at.row)?];
         let row = at.row.checked_sub(block.start)?;
-        let rows = &block.held.rows;
-        let row = &rows[rows.binary_search_by_key(&row, |line| line.row).ok()?];
-        let cell = row.cells.binary_search_by_key(&at.col, |(col, _)| *col);
-        Some(&row.cells[cell.ok()?].1)
+        let line = &block.held.rows[block.held.line(row)?];
+        Some(&line.cells[line.place(at.col)?].1)
     }
 
     /// Changes what a cell holds, keeping count of the formulas.
@@ -145,10 +169,9 @@ impl Cells {
         let block = &mut self.blocks[index];
         let row = at.row - block.start;
         let held = Arc::make_mut(&mut block.held);
-        let row = held.rows.binary_search_by_key(&row, |line| line.row).ok()?;
-        let cells = &mut held.rows[row].cells;
-        let cell = cells.binary_search_by_key(&at.col, |(col, _)| *col).ok()?;
-        let cell = &mut cells[cell].1;
+        let row = held.line(row)?;
+        let place = held.rows[row].place(at.col)?;
+        let cell = &mut held.rows[row].cells[place].1;
         let was = usize::from(is_formula(cell));
         let done = f(cell);
         held.formulas = held.formulas + usize::from(is_formula(cell)) - was;
@@ -163,10 +186,11 @@ impl Cells {
         self.len += 1;
         let formulas = usize::from(is_formula(&cell));
         let Some(index) = self.block_for(at.row) else {
-            self.blocks.push(Block::of(vec![Row {
+            let line = Row {
                 row: at.row,
                 cells: vec![(at.col, cell)],
-            }]));
+            };
+            self.blocks.push(Block::of(0, vec![line]));
             return None;
         };
         let block = &mut self.blocks[index];
@@ -176,6 +200,7 @@ impl Cells {
             for line in &mut held.rows {
                 line.row += block.start;
             }
+            block.ends = held.ends();
             block.start = 0;
         }
         let row = at.row - block.start;
@@ -196,6 +221,7 @@ impl Cells {
                 },
             ),
         }
+        block.ends = held.ends();
         if held.len > FULL && held.rows.len() > 1 {
             self.halve(index);
         }
@@ -253,6 +279,7 @@ impl Cells {
                 held.formulas += line.cells.iter().filter(|(_, c)| is_formula(c)).count();
                 held.rows.push(line);
             }
+            self.blocks[at].ends = held.ends();
         }
     }
 
@@ -262,17 +289,18 @@ impl Cells {
         let block = &mut self.blocks[index];
         let held = Arc::make_mut(&mut block.held);
         let row = at.row - block.start;
-        let row = held.rows.binary_search_by_key(&row, |line| line.row).ok()?;
+        let row = held.line(row)?;
+        let place = held.rows[row].place(at.col)?;
         let cells = &mut held.rows[row].cells;
-        let place = cells.binary_search_by_key(&at.col, |(col, _)| *col).ok()?;
         let (_, cell) = cells.remove(place);
         if cells.is_empty() {
             held.rows.remove(row);
         }
         held.len -= 1;
         held.formulas -= usize::from(is_formula(&cell));
+        block.ends = held.ends();
         self.len -= 1;
-        if held.len == 0 {
+        if block.held.len == 0 {
             self.blocks.remove(index);
         }
         Some(cell)
@@ -402,11 +430,12 @@ impl Cells {
             let start = i64::from(block.start) + count;
             if start < 0 {
                 // Its own rows start further down.
-                let first = block.held.first();
+                let first = block.ends.0;
                 let held = Arc::make_mut(&mut block.held);
                 for line in &mut held.rows {
                     line.row -= first;
                 }
+                block.ends = held.ends();
                 block.start += first;
             }
             block.start = (i64::from(block.start) + count) as u32;
@@ -544,6 +573,7 @@ mod tests {
                 let held = Held::of(block.held.rows.clone());
                 assert_eq!(held.len, block.held.len);
                 assert_eq!(held.formulas, block.held.formulas);
+                assert_eq!(held.ends(), block.ends);
                 assert!(block.held.len <= FULL || block.held.rows.len() == 1);
                 assert!(last.is_none_or(|last| last < block.first()));
                 last = Some(block.last());

@@ -1,3 +1,4 @@
+use crate::step::push_joined;
 use crate::{EditError, Origin, Transaction, Workbook};
 use kernova_history::Undoable;
 
@@ -25,6 +26,17 @@ impl Undoable for Transaction {
     }
 
     fn absorb(&mut self, next: Self) {
-        self.steps.extend(next.steps);
+        for step in next.steps {
+            push_joined(&mut self.steps, step);
+        }
+    }
+
+    fn carry(&mut self, next: &Self) -> bool {
+        Transaction::carry(self, next)
+    }
+
+    fn apply_carried(mut self, workbook: &mut Workbook) -> Result<Self, EditError> {
+        self.steps = workbook.apply_carried(self.steps)?;
+        Ok(self)
     }
 }
