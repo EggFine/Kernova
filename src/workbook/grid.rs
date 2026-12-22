@@ -160,6 +160,18 @@ impl SheetGrid {
         self.saved = self.undo_ids.last().copied();
     }
 
+    /// Marks the workbook unsaved, as a recovered one is, until it is
+    /// saved: no edit reaches this mark.
+    pub(super) fn mark_modified(&mut self) {
+        self.saved = Some(u64::MAX);
+    }
+
+    /// Which state the workbook is in: the last edit not undone, or 0 for
+    /// none. Undoing back to a state gives its number again.
+    pub(super) fn version(&self) -> u64 {
+        self.undo_ids.last().copied().unwrap_or(0)
+    }
+
     /// After any change: the looks again if the styles changed, and the
     /// sheet shown kept to one the workbook still has.
     fn after_change(&mut self) {

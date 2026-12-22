@@ -869,6 +869,42 @@ impl Tx<'_> {
         })
     }
 
+    /// Replaces a table cell's paragraphs. No paragraphs at all leaves one
+    /// empty paragraph.
+    pub fn set_cell_paragraphs(
+        &mut self,
+        id: ShapeId,
+        row: usize,
+        column: usize,
+        paragraphs: Vec<TextParagraph>,
+    ) -> Result<(), EditError> {
+        self.update_cell(id, row, column, |cell| cell.text.paragraphs = paragraphs)
+    }
+
+    /// Changes a table cell: its text, its fill or its spans.
+    pub fn update_cell(
+        &mut self,
+        id: ShapeId,
+        row: usize,
+        column: usize,
+        f: impl FnOnce(&mut crate::TableCell),
+    ) -> Result<(), EditError> {
+        let shape = self.pres.shape(id).ok_or(EditError::ShapeNotFound(id))?;
+        let ShapeKind::Table(table) = &shape.kind else {
+            return Err(EditError::WrongShapeKind(id, "table"));
+        };
+        table.cell(row, column).ok_or(EditError::CellOutOfRange {
+            shape: id,
+            row,
+            column,
+        })?;
+        self.update_shape(id, |shape| {
+            if let ShapeKind::Table(table) = &mut shape.kind {
+                f(&mut table.rows[row].cells[column]);
+            }
+        })
+    }
+
     fn slide_index(&self, id: SlideId) -> Result<usize, EditError> {
         self.pres
             .slide_index(id)

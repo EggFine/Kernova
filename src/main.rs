@@ -73,15 +73,23 @@ fn main() {
             {
                 return;
             }
-            // Without a file, the start page; but a document window at once
-            // when one was left unsaved last time, which it offers back.
+            // Without a file, the start page; but a window at once when a
+            // file was left unsaved last time, of the newest one's kind,
+            // which offers them all back.
             let Some(path) = path else {
-                let unsaved =
-                    recovery::RecoveryDir::for_user().is_some_and(|dir| !dir.orphans().is_empty());
-                if unsaved {
-                    workspace::open_window(cx).detach_and_log_err(cx);
-                } else {
-                    start::open_start_window(cx).detach_and_log_err(cx);
+                let newest = recovery::RecoveryDir::for_user()
+                    .and_then(|dir| dir.orphans().first().map(|orphan| orphan.info().kind));
+                match newest {
+                    Some(recovery::CopyKind::Document) => {
+                        workspace::open_window(cx).detach_and_log_err(cx)
+                    }
+                    Some(recovery::CopyKind::Workbook) => {
+                        workbook::open_window(cx).detach_and_log_err(cx)
+                    }
+                    Some(recovery::CopyKind::Presentation) => {
+                        slides::open_window(cx).detach_and_log_err(cx)
+                    }
+                    None => start::open_start_window(cx).detach_and_log_err(cx),
                 }
                 return;
             };
