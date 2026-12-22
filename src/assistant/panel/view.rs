@@ -697,7 +697,7 @@ impl Assistant {
             .anchor(Anchor::BottomLeft);
         // Its icon under the first word of the message, as far as the ring it
         // has with the focus stays inside the box.
-        div().ml(rems(-0.625)).child(button)
+        div().ml(rems(-0.5)).child(button)
     }
 }
 
