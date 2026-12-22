@@ -138,6 +138,37 @@ fn other_shapes() {
             "B7",
         ),
         (
+            "100 000 COUNTIFs of other values each",
+            &[
+                ("A1", "=MOD(ROW()*7919,10007)"),
+                ("B1", "=COUNTIF(A$1:A$100000,A1)"),
+            ],
+            100_000,
+            "D1",
+        ),
+        (
+            "100 000 SUMIFS of other values each",
+            &[
+                ("A1", "=MOD(ROW()*7919,10007)"),
+                ("B1", "=ROW()"),
+                (
+                    "C1",
+                    "=SUMIFS(B$1:B$100000,A$1:A$100000,A1,B$1:B$100000,\">50\")",
+                ),
+            ],
+            100_000,
+            "D1",
+        ),
+        (
+            "100 000 COUNTIFs of more than each",
+            &[
+                ("A1", "=MOD(ROW()*7919,10007)"),
+                ("B1", "=COUNTIF(A$1:A$100000,\">\"&A1)"),
+            ],
+            100_000,
+            "D1",
+        ),
+        (
             "2 000 SUMPRODUCTs over 2 000 rows",
             &[
                 ("A1", "5"),

@@ -1,5 +1,6 @@
 //! The conditions of SUMIF, COUNTIFS and their kin: `">5"`, `"苹果*"`.
 
+use super::search::Key;
 use crate::formula::eval::Calc;
 use crate::formula::text_value::number_in;
 use crate::formula::value::{Array, Res, Val, compare_numbers, compare_text};
@@ -119,6 +120,20 @@ impl Criterion {
             }
             other => Some(Criterion::new(other)),
         }
+    }
+
+    /// The value cells have to hold, if there is just one.
+    fn sought(&self) -> Option<Key> {
+        if self.test != Test::Equal {
+            return None;
+        }
+        Some(match &self.target {
+            Target::Number(n) => Key::new(&Value::Number(*n)),
+            Target::Text(text) => Key::new(&Value::Text(text.clone())),
+            Target::Bool(b) => Key::Bool(*b),
+            Target::Error(error) => Key::Error(*error),
+            Target::Nothing | Target::Blank | Target::Pattern(_) => return None,
+        })
     }
 
     pub fn matches(&self, value: &Value) -> bool {
@@ -246,6 +261,31 @@ fn searched(calc: &mut Calc, val: &Val) -> Res<Arc<Array>> {
     }
 }
 
+/// How many cells meet every one of the `(range, condition)` pairs.
+pub(crate) fn count(calc: &mut Calc, pairs: &[Val]) -> Res<f64> {
+    // More or less than a number: the numbers in order tell.
+    if let [range, condition] = pairs {
+        let criterion = calc.single(condition.clone());
+        if let Criterion {
+            test: test @ (Test::Less | Test::LessOrEqual | Test::Greater | Test::GreaterOrEqual),
+            target: Target::Number(n),
+        } = Criterion::new(&criterion)
+            && let Some(ordered) = calc.in_order(range)
+        {
+            let numbers = &ordered.numbers;
+            let less = numbers.partition_point(|x| compare_numbers(*x, n).is_lt());
+            let not_more = numbers.partition_point(|x| compare_numbers(*x, n).is_le());
+            return Ok(match test {
+                Test::Less => less,
+                Test::LessOrEqual => not_more,
+                Test::Greater => numbers.len() - not_more,
+                _ => numbers.len() - less,
+            } as f64);
+        }
+    }
+    places(calc, pairs).map(|places| (places.at.len() + places.outside) as f64)
+}
+
 /// The places where every one of the `(range, condition)` pairs holds.
 /// `#VALUE!` unless the ranges are all of one size.
 pub(crate) fn places(calc: &mut Calc, pairs: &[Val]) -> Res<Places> {
@@ -269,14 +309,36 @@ pub(crate) fn places(calc: &mut Calc, pairs: &[Val]) -> Res<Places> {
     // are empty.
     let held_rows = tests.iter().map(|(a, _)| a.held().0).max().unwrap_or(0);
     let held_cols = tests.iter().map(|(a, _)| a.held().1).max().unwrap_or(0);
+    let all_hold = |r: usize, c: usize| {
+        let mut tests = tests.iter();
+        tests.all(|(array, criterion)| criterion.matches(array.get(r, c)))
+    };
     let mut at = Vec::new();
-    for r in 0..held_rows {
-        for c in 0..held_cols {
-            if tests
-                .iter()
-                .all(|(array, criterion)| criterion.matches(array.get(r, c)))
-            {
-                at.push((r, c));
+    // The condition that fewest cells meet, among those that ask for one
+    // value and know where it is.
+    let mut fewest: Option<(usize, Vec<u32>)> = None;
+    for (array, criterion) in &tests {
+        let Some(key) = criterion.sought() else {
+            continue;
+        };
+        if let Some(places) = calc.again.places(array, &key)
+            && fewest
+                .as_ref()
+                .is_none_or(|(_, few)| places.len() < few.len())
+        {
+            fewest = Some((array.held().1, places.to_vec()));
+        }
+    }
+    if let Some((cols, places)) = fewest {
+        let places = places.into_iter().map(|place| place as usize);
+        let places = places.map(|place| (place / cols, place % cols));
+        at.extend(places.filter(|(r, c)| all_hold(*r, *c)));
+    } else {
+        for r in 0..held_rows {
+            for c in 0..held_cols {
+                if all_hold(r, c) {
+                    at.push((r, c));
+                }
             }
         }
     }

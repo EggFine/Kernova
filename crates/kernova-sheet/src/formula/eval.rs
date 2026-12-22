@@ -7,6 +7,7 @@
 //! then the formula again. So no chain of references, however long, uses
 //! the stack, and what is read is always final.
 
+use super::again::Again;
 use super::ast::{BinaryOp, UnaryOp};
 use super::functions::{Args, Call, Func, Indexes, PLACES, pattern_at};
 use super::node::{Names, Node, SheetRef, compile};
@@ -211,6 +212,8 @@ pub(crate) struct Calc<'a> {
     pub(super) totals: Totals,
     /// Where values are in the arrays that are searched over and over.
     pub(crate) indexes: Indexes,
+    /// Answers and lists that formulas ask for again and again.
+    pub(crate) again: Again,
 }
 
 /// Ranges with fewer cells than this are not worth keeping as arrays.
@@ -253,6 +256,7 @@ impl<'a> Calc<'a> {
             ready: QuickMap::default(),
             totals: Totals::default(),
             indexes: Indexes::default(),
+            again: Again::default(),
         }
     }
 
@@ -473,6 +477,7 @@ impl<'a> Calc<'a> {
         self.arrays_held = 0;
         self.totals.clear();
         self.indexes = Indexes::default();
+        self.again.clear();
     }
 
     /// Lets others read what a formula gave in the last recalculation.
@@ -1203,11 +1208,20 @@ impl<'a> Calc<'a> {
                 }
                 let each = func.takes_each_reference();
                 if each || func.gives_references() {
-                    return self
-                        .lift_references(&vals, &single, each, &mut |calc, vals| f(calc, vals));
+                    return self.lift_references(&vals, &single, each, &mut |calc, vals| {
+                        calc.once(func, vals, f)
+                    });
                 }
-                self.lift(&vals, &single, &mut |calc, vals| f(calc, vals))
+                self.lift(&vals, &single, &mut |calc, vals| calc.once(func, vals, f))
             }
+        }
+    }
+
+    /// Calls a function, unless it was asked the same before.
+    fn once(&mut self, func: &'static Func, vals: &[Val], f: fn(&mut Self, &[Val]) -> Val) -> Val {
+        match self.question(func, vals) {
+            Some(question) => self.answer(question, |calc| f(calc, vals)),
+            None => f(self, vals),
         }
     }
 

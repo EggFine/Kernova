@@ -32,7 +32,7 @@ mod info;
 mod logical;
 mod lookup;
 mod math;
-mod search;
+pub(super) mod search;
 mod special;
 mod stats;
 mod text;

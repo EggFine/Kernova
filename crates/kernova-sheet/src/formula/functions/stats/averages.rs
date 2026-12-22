@@ -1,6 +1,6 @@
 //! 统计: averages, counts and the greatest and least.
 
-use super::super::criteria::places;
+use super::super::criteria::count;
 use super::super::math::{sum_if, sum_ifs};
 use super::super::{Call, Category::*, Func, NEW, func};
 use super::{mean, of_all, of_numbers};
@@ -201,7 +201,5 @@ fn least(numbers: &[f64]) -> f64 {
 }
 
 fn count_ifs(calc: &mut Calc, args: &[Val]) -> Val {
-    Val::from(
-        places(calc, args).map(|places| Value::Number((places.at.len() + places.outside) as f64)),
-    )
+    Val::from(count(calc, args).map(Value::Number))
 }
