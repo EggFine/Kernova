@@ -122,6 +122,7 @@ impl Assistant {
         let model = prefs.model(service).unwrap_or_default().to_owned();
         let name = prefs.name_of(service, &model).to_owned();
         let running = self.running.is_some();
+        let this = cx.entity().downgrade();
         div().min_w_0().child(
             Button::new("assistant-model")
                 .ghost()
@@ -154,12 +155,14 @@ impl Assistant {
                         }
                         for (id, name) in models {
                             let checked = each == service && id == model;
+                            let this = this.clone();
                             menu = menu.item(MenuItem::new(name).checked(checked).on_click(
-                                move |_, _, cx| {
+                                move |_, window, cx| {
                                     prefs::update(cx, |prefs| {
                                         prefs.choose_service(each);
                                         prefs.choose_model(each, &id);
                                     });
+                                    let _ = this.update(cx, |this, cx| this.enter(window, cx));
                                 },
                             ));
                         }
@@ -645,9 +648,10 @@ impl Assistant {
             .dropdown_menu(move |menu, _, _| {
                 let choose = |bring: Bring| {
                     let this = this.clone();
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let _ = this.update(cx, |this, cx| {
                             this.bring = bring;
+                            this.enter(window, cx);
                             cx.notify();
                         });
                     }
@@ -680,9 +684,10 @@ impl Assistant {
                         MenuItem::new(format!("可以改{noun}"))
                             .checked(!answers_only)
                             .disabled(!can_edit)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let _ = toggle.update(cx, |this, cx| {
                                     this.answers_only = !this.answers_only;
+                                    this.enter(window, cx);
                                     cx.notify();
                                 });
                             }),
@@ -690,8 +695,9 @@ impl Assistant {
             })
             // Over the box, at the bottom of the window as it is.
             .anchor(Anchor::BottomLeft);
-        // Its icon under the first word of the message.
-        div().ml(-BUTTON_INSET).child(button)
+        // Its icon under the first word of the message, as far as the ring it
+        // has with the focus stays inside the box.
+        div().ml(rems(-0.625)).child(button)
     }
 }
 
