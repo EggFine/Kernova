@@ -89,6 +89,11 @@ pub fn open_window(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| {
+        // Tests open document windows too, from the start page and the
+        // other windows' 新建; those keep no recovery copies.
+        #[cfg(test)]
+        return cx.new(|cx| Workspace::detached(window, cx));
+        #[cfg(not(test))]
         cx.new(|cx| Workspace::new(window, cx))
     })
 }
@@ -203,6 +208,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    #[cfg_attr(test, allow(dead_code))]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::build(true, window, cx)
     }

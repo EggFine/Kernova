@@ -305,6 +305,16 @@ pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
             }
         },
     };
+    // An empty .knd is a blank document, saved back over it.
+    if bytes.is_empty() && format == Format::Native && !guessed {
+        return Ok((
+            format,
+            Imported {
+                document: kernova_document::Document::new(),
+                warnings: Vec::new(),
+            },
+        ));
+    }
     // Markdown names its pictures by paths from its own folder.
     let mut imported = if format == Format::Markdown {
         import_markdown(&bytes, path.parent())

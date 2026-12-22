@@ -1,0 +1,287 @@
+//! The start page, driven as a person drives it: its three blank files, the
+//! files used lately, and that it closes once the window chosen is open.
+
+use super::{StartPage, open_start_window};
+use crate::slides::PresentationWindow;
+use crate::state::StateStore;
+use crate::workbook::WorkbookWindow;
+use crate::workspace::Workspace;
+use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, MouseButton, TestAppContext, Window};
+use kernova_format::PresentationFormat;
+use neo_look::{Look, Motion};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        neo_i18n::set_locale("zh-CN");
+        neo_look::choose(Look::default().with_motion(Motion::Off), cx);
+        kernova_editor::init(cx);
+        crate::workspace::bind_keys(cx);
+        crate::workbook::bind_keys(cx);
+        crate::slides::bind_keys(cx);
+        super::bind_keys(cx);
+    });
+}
+
+/// A folder of its own for a test's files, with a list of files used
+/// lately of its own, these first, so that the user's is never touched.
+fn folder(tag: &str, recent: &[&Path], cx: &mut TestAppContext) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kernova-start-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the folder");
+    let mut store = StateStore::at(Some(dir.join("state.json")));
+    store.update(|state| {
+        for path in recent.iter().rev() {
+            state.recent.add(&dir.join(path));
+        }
+    });
+    cx.update(|cx| cx.set_global(store));
+    dir
+}
+
+/// Draws every window open and runs what waits.
+fn settle(cx: &mut TestAppContext) {
+    for _ in 0..6 {
+        for window in cx.windows() {
+            let _ = cx.update_window(window, |_, window, cx| window.render_frame(cx));
+        }
+        cx.run_until_parked();
+    }
+}
+
+/// Lets the start page see the window it opened, and close.
+fn wait(cx: &mut TestAppContext) {
+    for _ in 0..4 {
+        cx.executor().advance_clock(Duration::from_millis(60));
+        settle(cx);
+    }
+}
+
+fn is_open(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+    cx.windows().contains(&window)
+}
+
+/// The windows open whose content is a `T`.
+fn windows_of<T: 'static>(cx: &mut TestAppContext) -> Vec<(AnyWindowHandle, Entity<T>)> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| {
+            let root = window.downcast::<gpui_kit::base::Root>()?.root(cx).ok()?;
+            let view = cx.update(|cx| root.read(cx).view().clone());
+            Some((window, view.downcast::<T>().ok()?))
+        })
+        .collect()
+}
+
+async fn open_start(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<StartPage>) {
+    init(cx);
+    let (window, page) = cx
+        .update(open_start_window)
+        .await
+        .expect("open the start page");
+    settle(cx);
+    (window, page)
+}
+
+fn click_id(window: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>, cx: &mut TestAppContext) {
+    let id = id.into();
+    cx.update_window(window, |_, window: &mut Window, cx| {
+        let at = window.find(id).bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(cx);
+}
+
+fn click_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window: &mut Window, cx| {
+        let at = window.find_by_label(label).bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(cx);
+}
+
+fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| window.press(keys, cx))
+        .expect("window is open");
+    settle(cx);
+}
+
+#[gpui_kit::test]
+async fn the_start_page_shows_new_and_the_files_used_lately_newest_first(cx: &mut TestAppContext) {
+    let dir = folder(
+        "shows",
+        &[
+            Path::new("规划.knp"),
+            Path::new("报表.kns"),
+            Path::new("不见了.knd"),
+        ],
+        cx,
+    );
+    let plan = dir.join("规划.knp");
+    kernova_format::presentation::save(&plan, PresentationFormat::Native, &crate::slides::blank())
+        .expect("save");
+    std::fs::write(dir.join("报表.kns"), b"").expect("write");
+    let (window, page) = open_start(cx).await;
+    let folder = dir.display().to_string();
+    cx.update_window(window, |_, window, _| {
+        for id in [
+            "new-blank",
+            "new-workbook",
+            "new-presentation",
+            "open-other",
+        ] {
+            assert!(window.try_find(id).is_some(), "no {id}");
+        }
+        assert!(window.try_find("start-recent-empty").is_none());
+        let first = window
+            .find_by_label(&format!("规划.knp，{folder}"))
+            .bounds();
+        let second = window
+            .find_by_label(&format!("报表.kns，{folder}"))
+            .bounds();
+        assert!(first.origin.y < second.origin.y, "newest first");
+        // A file that is gone says so, before it is opened.
+        assert!(
+            window
+                .try_find_by_label(&format!("不见了.knd，{folder}，找不到文件"))
+                .is_some()
+        );
+    })
+    .expect("window is open");
+    cx.update(|cx| assert_eq!(page.read(cx).recent.len(), 3));
+    // Opening a file that is gone leaves the start page as it is, and the
+    // file stays listed until taken out of the list.
+    click_label(window, &format!("不见了.knd，{folder}，找不到文件"), cx);
+    wait(cx);
+    assert!(is_open(window, cx));
+    cx.update(|cx| assert_eq!(page.read(cx).recent.len(), 3));
+    let remove = cx.update(|cx| page.read(cx).recent[2].id("remove"));
+    click_id(window, remove, cx);
+    cx.update(|cx| {
+        assert_eq!(page.read(cx).recent.len(), 2);
+        let listed = crate::state::current(cx).recent.paths().to_vec();
+        assert!(!listed.contains(&dir.join("不见了.knd")), "out of the list");
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_blank_file_opens_in_its_own_window_and_the_start_page_closes(cx: &mut TestAppContext) {
+    let dir = folder("blank", &[], cx);
+    let (window, _) = open_start(cx).await;
+    cx.update_window(window, |_, window, _| {
+        assert!(
+            window.try_find("start-recent-empty").is_some(),
+            "nothing yet"
+        );
+    })
+    .expect("window is open");
+    click_id(window, "new-presentation", cx);
+    wait(cx);
+    assert!(!is_open(window, cx), "the start page closed");
+    let shown = windows_of::<PresentationWindow>(cx);
+    assert_eq!(shown.len(), 1);
+    cx.update(|cx| {
+        let this = shown[0].1.read(cx);
+        assert_eq!(this.display_name(), "未命名演示文稿");
+        assert_eq!(this.slide_count(), 1);
+    });
+    // 空白工作簿 likewise.
+    let (window, _) = open_start(cx).await;
+    click_id(window, "new-workbook", cx);
+    wait(cx);
+    assert!(!is_open(window, cx));
+    assert_eq!(windows_of::<WorkbookWindow>(cx).len(), 1);
+    // As in Word, Escape is a blank document, and so is Ctrl+N.
+    for keys in ["escape", "ctrl-n"] {
+        let (window, _) = open_start(cx).await;
+        press(window, keys, cx);
+        wait(cx);
+        assert!(!is_open(window, cx), "{keys} closed the start page");
+    }
+    assert_eq!(windows_of::<Workspace>(cx).len(), 2);
+    assert_eq!(windows_of::<StartPage>(cx).len(), 0);
+    // Ctrl+O asks for a file.
+    let (window, _) = open_start(cx).await;
+    assert!(!cx.did_prompt_for_paths());
+    press(window, "ctrl-o", cx);
+    assert!(cx.did_prompt_for_paths());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn empty_files_open_blank_from_the_list_and_save_back(cx: &mut TestAppContext) {
+    let dir = folder("empty", &[Path::new("空.knp"), Path::new("空.kns")], cx);
+    let (slides, sheet) = (dir.join("空.knp"), dir.join("空.kns"));
+    for path in [&slides, &sheet] {
+        std::fs::write(path, b"").expect("write an empty file");
+    }
+    let folder = dir.display().to_string();
+    let (window, _) = open_start(cx).await;
+    click_label(window, &format!("空.knp，{folder}"), cx);
+    wait(cx);
+    assert!(!is_open(window, cx));
+    let (shown_window, shown) = windows_of::<PresentationWindow>(cx)
+        .pop()
+        .expect("a presentation window");
+    cx.update(|cx| {
+        // Opened as itself, not as a broken file.
+        let this = shown.read(cx);
+        assert_eq!(this.display_name(), "空.knp");
+        assert_eq!(this.slide_count(), 1);
+    });
+    press(shown_window, "ctrl-s", cx);
+    let (format, again) = kernova_format::presentation::open(&slides).expect("read back");
+    assert_eq!(format, PresentationFormat::Native);
+    assert_eq!(again.presentation.slides().len(), 1);
+    // The workbook too.
+    let (window, _) = open_start(cx).await;
+    click_label(window, &format!("空.kns，{folder}"), cx);
+    wait(cx);
+    assert!(!is_open(window, cx));
+    let (book_window, book) = windows_of::<WorkbookWindow>(cx)
+        .pop()
+        .expect("a workbook window");
+    cx.update(|cx| assert_eq!(book.read(cx).display_name(), "空.kns"));
+    press(book_window, "ctrl-s", cx);
+    let (_, read) = kernova_format::workbook::open(&sheet).expect("read back");
+    assert_eq!(read.workbook.sheets().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn files_dropped_on_the_start_page_open_and_it_closes(cx: &mut TestAppContext) {
+    let dir = folder("drop", &[], cx);
+    let plan = dir.join("规划.knp");
+    kernova_format::presentation::save(&plan, PresentationFormat::Native, &crate::slides::blank())
+        .expect("save");
+    let (window, page) = open_start(cx).await;
+    // A folder or a file that is not there opens nothing.
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            page.open_paths(vec![dir.clone(), dir.join("没有.knp")], window, cx)
+        })
+    })
+    .expect("window is open");
+    wait(cx);
+    assert!(is_open(window, cx));
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |page, cx| {
+            page.open_paths(vec![plan.clone()], window, cx)
+        })
+    })
+    .expect("window is open");
+    wait(cx);
+    assert!(!is_open(window, cx));
+    let shown = windows_of::<PresentationWindow>(cx);
+    assert_eq!(shown.len(), 1);
+    cx.update(|cx| assert_eq!(shown[0].1.read(cx).display_name(), "规划.knp"));
+    let _ = std::fs::remove_dir_all(dir);
+}

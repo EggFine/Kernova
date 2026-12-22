@@ -6,6 +6,7 @@
 //! 打开, or Ctrl+O here, each in its own window, and are saved in the
 //! format they came in, or as `.knp` or `.pptx`.
 
+mod backstage;
 mod insert;
 mod notes;
 mod objects;
@@ -81,7 +82,11 @@ pub fn bind_keys(cx: &mut App) {
         // Ctrl+N makes another blank presentation, as in PowerPoint.
         KeyBinding::new(key("cmd-n", "ctrl-n"), NewPresentation, Some(CONTEXT)),
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenFile, Some(CONTEXT)),
-        KeyBinding::new(key("cmd-o", "ctrl-f12"), OpenFile, Some(CONTEXT)),
+        KeyBinding::new(
+            key("cmd-shift-o", "ctrl-f12"),
+            backstage::BrowsePresentation,
+            Some(CONTEXT),
+        ),
         KeyBinding::new(key("cmd-s", "ctrl-s"), SavePresentation, Some(CONTEXT)),
         // PowerPoint's, as Word's: F12 saves as, Shift+F12 saves.
         KeyBinding::new(key("cmd-shift-s", "f12"), SavePresentationAs, Some(CONTEXT)),
@@ -291,6 +296,10 @@ pub struct PresentationWindow {
     context_menu: Option<neo_ui::PointMenu>,
     notes: notes::NotesPane,
     ribbon_collapsed: bool,
+    /// 文件's page while its backstage is open, and the files it lists.
+    backstage: Option<backstage::BackstagePage>,
+    backstage_focus: FocusHandle,
+    recent: Vec<crate::start::RecentShown>,
     /// 字体's lists and its colour button.
     home: ribbon::TextTools,
     /// The shapes selected on the slide shown, and a drag on it.
@@ -363,6 +372,9 @@ impl PresentationWindow {
             context_menu: None,
             notes,
             ribbon_collapsed: false,
+            backstage: None,
+            backstage_focus: cx.focus_handle(),
+            recent: Vec::new(),
             home,
             objects: objects::Objects::default(),
             text: None,
@@ -379,7 +391,7 @@ impl PresentationWindow {
         self.revision != self.saved_revision
     }
 
-    fn display_name(&self) -> String {
+    pub(crate) fn display_name(&self) -> String {
         self.file
             .as_ref()
             .and_then(|file| file.path.file_name())
@@ -475,7 +487,7 @@ impl PresentationWindow {
 
     // ----- Slides ------------------------------------------------------------
 
-    fn slide_count(&self) -> usize {
+    pub(crate) fn slide_count(&self) -> usize {
         self.presentation.slides().len()
     }
 
@@ -691,25 +703,6 @@ impl PresentationWindow {
 
     fn new_presentation(&mut self, _: &NewPresentation, _: &mut Window, cx: &mut Context<Self>) {
         open_window(cx).detach_and_log_err(cx);
-    }
-
-    /// Ctrl+O: a file from a folder, opened in a window of its kind.
-    fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("打开".into()),
-        });
-        cx.spawn_in(window, async move |_, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            if let Some(path) = paths.into_iter().next() {
-                let _ = cx.update(|_, cx| crate::workbook::open_file(path, cx));
-            }
-        })
-        .detach();
     }
 
     /// Reads a presentation into this window.
@@ -1355,6 +1348,7 @@ impl Render for PresentationWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.take_pending_notes(window, cx);
         let title_bar = self.title_bar(cx);
+        let backstage = self.backstage.map(|page| self.backstage_view(page, cx));
         let ribbon = self.ribbon(cx);
         let pane = self.slide_pane(cx);
         let area = self.slide_area(window, cx);
@@ -1367,6 +1361,7 @@ impl Render for PresentationWindow {
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(Self::new_presentation))
             .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::browse_presentation))
             .on_action(cx.listener(Self::save_presentation))
             .on_action(cx.listener(Self::save_presentation_as))
             .on_action(cx.listener(Self::close_presentation))
@@ -1446,23 +1441,29 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::justify))
             .on_action(cx.listener(Self::clear_formatting))
             .child(title_bar)
-            .child(ribbon)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(pane)
+            .map(|root| match backstage {
+                // 文件's backstage covers the ribbon, the slides and the
+                // status bar, as in PowerPoint.
+                Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
+                None => root
+                    .child(ribbon)
                     .child(
-                        v_flex()
+                        h_flex()
                             .flex_1()
-                            .min_w_0()
                             .min_h_0()
-                            .child(area)
-                            .children(notes),
-                    ),
-            )
-            .child(status)
+                            .items_stretch()
+                            .child(pane)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(area)
+                                    .children(notes),
+                            ),
+                    )
+                    .child(status),
+            })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))
     }
 }

@@ -418,95 +418,37 @@ impl WorkbookWindow {
 
     /// 新建: a blank workbook or document, each in a window of its own.
     fn new_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tile = |id: &'static str, icon: IconName, label: &'static str, tip: &'static str| {
-            Button::new(id)
-                .outline()
-                .icon(icon)
-                .label(label)
-                .tooltip(tip)
-                .h(rems(7.))
-                .w(rems(10.))
-                .flex_col()
-        };
-        h_flex()
-            .gap_3()
-            .child(
-                tile(
-                    "new-workbook",
-                    IconName::FileSpreadsheet,
-                    "空白工作簿",
-                    "空白工作簿 (Ctrl+N)",
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_backstage(window, cx);
-                    super::open_window(cx).detach_and_log_err(cx);
-                })),
-            )
-            .child(
-                tile(
-                    "new-document",
-                    IconName::File,
-                    "空白文档",
-                    "在新窗口中新建空白文档",
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_backstage(window, cx);
-                    workspace::open_window(cx).detach_and_log_err(cx);
-                })),
-            )
-            .child(
-                tile(
-                    "new-presentation",
-                    IconName::Presentation,
-                    "空白演示文稿",
-                    "在新窗口中新建空白演示文稿",
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_backstage(window, cx);
-                    crate::slides::open_window(cx).detach_and_log_err(cx);
-                })),
-            )
-            .into_any_element()
+        let book = cx.entity().downgrade();
+        crate::start::new_buttons(
+            Some(crate::start::NewKind::Workbook),
+            move |kind, window, cx| {
+                let _ = book.update(cx, |this, cx| this.close_backstage(window, cx));
+                crate::start::open_new(kind, cx);
+            },
+        )
+        .into_any_element()
     }
 
     /// 打开: 浏览, and the files used lately.
     fn open_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
-        let recent: Vec<PathBuf> = crate::state::current(cx).recent.paths().to_vec();
-        let rows: Vec<AnyElement> = recent
-            .into_iter()
-            .enumerate()
-            .map(|(i, path)| {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                let folder = path
-                    .parent()
-                    .map(|folder| folder.display().to_string())
-                    .unwrap_or_default();
-                let open = path.clone();
-                Button::new(("recent", i))
-                    .ghost()
-                    .icon(IconName::FileText)
-                    .accessibility_label(format!("{name}，{folder}"))
-                    .tooltip(path.display().to_string())
-                    .w_full()
-                    .h(rems(3.25))
-                    .justify_start()
-                    .child(
-                        v_flex()
-                            .items_start()
-                            .min_w_0()
-                            .child(div().truncate().child(name))
-                            .child(div().text_xs().text_color(muted).truncate().child(folder)),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+        let rows: Vec<AnyElement> = crate::start::RecentShown::listed(cx)
+            .iter()
+            .map(|shown| {
+                let (open, remove) = (shown.path.clone(), shown.path.clone());
+                crate::start::recent_row(
+                    shown,
+                    muted,
+                    cx.listener(move |this, _, window, cx| {
                         this.close_backstage(window, cx);
                         super::open_file(open.clone(), cx);
-                    }))
-                    .into_any_element()
+                    }),
+                    cx.listener(move |_, _, _, cx| {
+                        crate::state::update(cx, |state| state.recent.remove(&remove));
+                        cx.notify();
+                    }),
+                )
             })
             .collect();
         v_flex()

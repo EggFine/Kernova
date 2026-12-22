@@ -150,6 +150,16 @@ pub fn open(path: &Path) -> Result<(WorkbookFormat, ImportedWorkbook), FormatErr
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // An empty .kns is a blank workbook, saved back over it.
+    if bytes.is_empty() && format == WorkbookFormat::Native && !guessed {
+        return Ok((
+            format,
+            ImportedWorkbook {
+                workbook: kernova_sheet::Workbook::new(),
+                warnings: Vec::new(),
+            },
+        ));
+    }
     let mut imported = import(format, &bytes, &name)?;
     if guessed {
         imported.warnings.insert(

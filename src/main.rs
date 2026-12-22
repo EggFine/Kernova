@@ -7,6 +7,7 @@ mod assets;
 mod frame_edit;
 mod recovery;
 mod slides;
+mod start;
 mod state;
 mod workbook;
 mod workspace;
@@ -52,6 +53,7 @@ fn main() {
             workspace::bind_keys(cx);
             workbook::bind_keys(cx);
             slides::bind_keys(cx);
+            start::bind_keys(cx);
             // The documents used lately and where the window was.
             cx.set_global(state::StateStore::for_user());
             cx.on_window_closed(|cx, _| {
@@ -69,14 +71,24 @@ fn main() {
             {
                 return;
             }
+            // Without a file, the start page; but a document window at once
+            // when one was left unsaved last time, which it offers back.
+            let Some(path) = path else {
+                let unsaved =
+                    recovery::RecoveryDir::for_user().is_some_and(|dir| !dir.orphans().is_empty());
+                if unsaved {
+                    workspace::open_window(cx).detach_and_log_err(cx);
+                } else {
+                    start::open_start_window(cx).detach_and_log_err(cx);
+                }
+                return;
+            };
             let opening = workspace::open_window(cx);
             cx.spawn(async move |cx| {
                 let (window, workspace) = opening.await?;
-                if let Some(path) = path {
-                    window.update(cx, |_, window, cx| {
-                        workspace.update(cx, |workspace, cx| workspace.open_path(path, window, cx));
-                    })?;
-                }
+                window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.open_path(path, window, cx));
+                })?;
                 anyhow::Ok(())
             })
             .detach_and_log_err(cx);

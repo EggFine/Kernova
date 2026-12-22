@@ -120,6 +120,21 @@ pub fn open(path: &Path) -> Result<(PresentationFormat, ImportedPresentation), F
             None => return Err(FormatError::NotAPresentation(path.to_owned())),
         },
     };
+    // An empty .knp, as made by hand or by a file manager's 新建, is a
+    // blank presentation, saved back over it.
+    if bytes.is_empty() && format == PresentationFormat::Native && !guessed {
+        let mut presentation = kernova_slides::Presentation::new();
+        let _ = presentation.edit(kernova_slides::Origin::System, |tx| {
+            tx.add_slide(0, kernova_slides::Layout::Title)
+        });
+        return Ok((
+            format,
+            ImportedPresentation {
+                presentation,
+                warnings: Vec::new(),
+            },
+        ));
+    }
     let mut imported = import(format, &bytes)?;
     if guessed {
         imported.warnings.insert(

@@ -12,18 +12,17 @@ use super::{
     BrowseDocument, CloseDocument, ExportPdf, NewDocument, OpenDocument, Print, SaveDocument,
     SaveDocumentAs, Workspace, confirm,
 };
+use crate::start::NewKind;
 use crate::state;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use neo_look::{BODY, CAPTION, HEADING, TypeScale as _};
+use neo_look::HEADING;
 use neo_ui::Button;
 use neo_ui::ribbon::{Backstage, BackstageItem};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 /// The backstage's pages: those of its items that are not commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,76 +50,8 @@ impl BackstagePage {
     }
 }
 
-/// A document in the 打开 page's list, as last looked at.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct RecentShown {
-    pub(super) path: PathBuf,
-    /// When it was last changed, or `None` while it is being looked at.
-    modified: Option<Modified>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Modified {
-    At(String),
-    /// The file is no longer there.
-    Missing,
-}
-
-impl RecentShown {
-    fn name(&self) -> String {
-        self.path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.path.display().to_string())
-    }
-
-    fn folder(&self) -> String {
-        self.path
-            .parent()
-            .map(|folder| folder.display().to_string())
-            .unwrap_or_default()
-    }
-
-    fn missing(&self) -> bool {
-        self.modified == Some(Modified::Missing)
-    }
-
-    /// An id that stays with the document, wherever it is in the list.
-    fn id(&self, part: &str) -> SharedString {
-        let mut hasher = DefaultHasher::new();
-        self.path.hash(&mut hasher);
-        format!("recent-{part}-{:x}", hasher.finish()).into()
-    }
-}
-
-/// When a file was last changed, as Word lists it: `2026/12/21 7:13`, in
-/// the local time.
-fn modified_text(at: SystemTime) -> Option<String> {
-    let at = jiff::Timestamp::try_from(at).ok()?;
-    let zoned = at.to_zoned_datetime(jiff::tz::TimeZone::system());
-    Some(zoned.strftime("%Y/%-m/%-d %-H:%M").to_string())
-}
-
-/// Looks at each file: when it was changed, or that it is gone.
-fn look_at(paths: Vec<PathBuf>) -> Vec<RecentShown> {
-    paths
-        .into_iter()
-        .map(|path| {
-            let modified = match std::fs::metadata(&path) {
-                Ok(metadata) if metadata.is_file() => metadata
-                    .modified()
-                    .ok()
-                    .and_then(modified_text)
-                    .map_or(Modified::At(String::new()), Modified::At),
-                _ => Modified::Missing,
-            };
-            RecentShown {
-                path,
-                modified: Some(modified),
-            }
-        })
-        .collect()
-}
+pub(super) use crate::start::RecentShown;
+use crate::start::{Modified, look_at};
 
 impl Workspace {
     /// Ctrl+O: the backstage at 打开, as Word has it.
@@ -173,14 +104,8 @@ impl Workspace {
     /// Lists the documents used lately at once, then when each was changed,
     /// once the files have been looked at.
     fn refresh_recent(&mut self, cx: &mut Context<Self>) {
-        let paths = state::current(cx).recent.paths().to_vec();
-        self.recent = paths
-            .iter()
-            .map(|path| RecentShown {
-                path: path.clone(),
-                modified: None,
-            })
-            .collect();
+        self.recent = RecentShown::listed(cx);
+        let paths: Vec<PathBuf> = self.recent.iter().map(|shown| shown.path.clone()).collect();
         let task = cx.background_spawn(async move { look_at(paths) });
         cx.spawn(async move |this, cx| {
             let shown = task.await;
@@ -350,56 +275,23 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// 新建: a blank document here, or a blank workbook in a window of its
-    /// own.
+    /// 新建: a blank document here, or a blank workbook or presentation in
+    /// a window of its own.
     fn new_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_3()
-            .child(
-                Button::new("new-blank")
-                    .outline()
-                    .icon(IconName::File)
-                    .label("空白文档")
-                    .tooltip("空白文档 (Ctrl+N)")
-                    .h(rems(7.))
-                    .w(rems(10.))
-                    .flex_col()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_from_backstage(
-                            |this, window, cx| this.new_document(&NewDocument, window, cx),
-                            window,
-                            cx,
-                        )
-                    })),
-            )
-            .child(
-                Button::new("new-workbook")
-                    .outline()
-                    .icon(IconName::FileSpreadsheet)
-                    .label("空白工作簿")
-                    .tooltip("在新窗口中新建空白工作簿")
-                    .h(rems(7.))
-                    .w(rems(10.))
-                    .flex_col()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_backstage(window, cx);
-                        crate::workbook::open_window(cx).detach_and_log_err(cx);
-                    })),
-            )
-            .child(
-                Button::new("new-presentation")
-                    .outline()
-                    .icon(IconName::Presentation)
-                    .label("空白演示文稿")
-                    .tooltip("在新窗口中新建空白演示文稿")
-                    .h(rems(7.))
-                    .w(rems(10.))
-                    .flex_col()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_backstage(window, cx);
-                        crate::slides::open_window(cx).detach_and_log_err(cx);
-                    })),
-            )
+        let workspace = cx.entity().downgrade();
+        crate::start::new_buttons(Some(NewKind::Document), move |kind, window, cx| {
+            let _ = workspace.update(cx, |this, cx| match kind {
+                NewKind::Document => this.run_from_backstage(
+                    |this, window, cx| this.new_document(&NewDocument, window, cx),
+                    window,
+                    cx,
+                ),
+                other => {
+                    this.close_backstage(window, cx);
+                    crate::start::open_new(other, cx);
+                }
+            });
+        })
     }
 
     /// 打开: the documents used lately, and 浏览.
@@ -451,89 +343,13 @@ impl Workspace {
     }
 
     fn recent_row(&self, shown: &RecentShown, muted: Hsla, cx: &mut Context<Self>) -> AnyElement {
-        let name = shown.name();
-        let folder = shown.folder();
-        let missing = shown.missing();
-        let when = match &shown.modified {
-            Some(Modified::At(when)) => when.clone(),
-            Some(Modified::Missing) => "找不到文件".into(),
-            None => String::new(),
-        };
-        let said = if missing {
-            format!("{name}，{folder}，找不到文件")
-        } else {
-            format!("{name}，{folder}")
-        };
-        let open = {
-            let path = shown.path.clone();
-            cx.listener(move |this, _, window, cx| this.open_recent(path.clone(), window, cx))
-        };
-        let remove = {
-            let path = shown.path.clone();
-            cx.listener(move |this, _, _, cx| this.forget_recent(&path, cx))
-        };
-        h_flex()
-            .w_full()
-            .gap_1()
-            .child(
-                Button::new(shown.id("open"))
-                    .ghost()
-                    .icon(if missing {
-                        IconName::FileX
-                    } else {
-                        IconName::FileText
-                    })
-                    .accessibility_label(said)
-                    .tooltip(shown.path.display().to_string())
-                    .flex_1()
-                    .min_w_0()
-                    .h(rems(3.25))
-                    .justify_start()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_4()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_start()
-                                    .child(
-                                        div()
-                                            .text_size(BODY)
-                                            .truncate()
-                                            .when(missing, |name| name.text_color(muted))
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_caption()
-                                            .text_color(muted)
-                                            .truncate()
-                                            .child(folder),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(CAPTION)
-                                    .text_color(muted)
-                                    .child(when),
-                            ),
-                    )
-                    .on_click(open),
-            )
-            .child(
-                Button::new(shown.id("remove"))
-                    .ghost()
-                    .small()
-                    .icon(IconName::X)
-                    .accessibility_label("从列表中删除")
-                    .tooltip("从列表中删除")
-                    .on_click(remove),
-            )
-            .into_any_element()
+        let (open, remove) = (shown.path.clone(), shown.path.clone());
+        crate::start::recent_row(
+            shown,
+            muted,
+            cx.listener(move |this, _, window, cx| this.open_recent(open.clone(), window, cx)),
+            cx.listener(move |this, _, _, cx| this.forget_recent(&remove, cx)),
+        )
     }
 
     /// 打印: by way of a PDF, in the system's PDF viewer.

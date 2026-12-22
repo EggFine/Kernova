@@ -171,10 +171,18 @@ impl PresentationWindow {
                 self.drawing_group(cx),
             ]
         };
+        let shown = cx.entity().downgrade();
         Ribbon::new("presentation-ribbon")
+            .tab(RibbonTab::app("file", "文件"))
             .tab(RibbonTab::new(HOME, "开始"))
             .tab(RibbonTab::new(INSERT, "插入"))
             .selected(self.home.tab)
+            // 文件 opens the backstage, at 打开.
+            .on_app(move |_, window, cx| {
+                let _ = shown.update(cx, |this, cx| {
+                    this.open_backstage(super::backstage::BackstagePage::Open, window, cx)
+                });
+            })
             .on_select(cx.listener(|this, id: &SharedString, window, cx| {
                 this.home.tab = if id.as_ref() == INSERT { INSERT } else { HOME };
                 window.focus(&this.focus, cx);

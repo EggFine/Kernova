@@ -263,7 +263,7 @@ impl WorkbookWindow {
         self.sheet_grid(cx).is_modified()
     }
 
-    fn display_name(&self) -> String {
+    pub(crate) fn display_name(&self) -> String {
         self.file
             .as_ref()
             .and_then(|file| file.path.file_name())

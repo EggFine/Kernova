@@ -1994,3 +1994,109 @@ async fn a_link_goes_on_the_text_selected(cx: &mut TestAppContext) {
     assert_eq!(links(&shown, cx), vec!["官网".to_owned()]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ----- 文件: the backstage ------------------------------------------------------
+
+/// How many windows show a `T`.
+fn count_windows<T: 'static>(cx: &mut TestAppContext) -> usize {
+    let roots: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gpui_kit::base::Root>()?.root(cx).ok())
+        .collect();
+    cx.update(|cx| {
+        roots
+            .iter()
+            .filter(|root| root.read(cx).view().clone().downcast::<T>().is_ok())
+            .count()
+    })
+}
+
+#[gpui_kit::test]
+async fn the_file_tab_shows_new_and_open_and_escape_goes_back(cx: &mut TestAppContext) {
+    let dir = folder("backstage", cx);
+    let plan = write_sample(&dir, "规划.knp", PresentationFormat::Native);
+    let gone = dir.join("不见了.kns");
+    cx.update(|cx| {
+        crate::state::update(cx, |state| {
+            state.recent.add(&gone);
+            state.recent.add(&plan);
+        })
+    });
+    let (window, shown) = open_slides(cx).await;
+    click_id(window, "ribbon-tab-file", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("backstage").is_some());
+        for item in [
+            "backstage-new",
+            "backstage-open",
+            "backstage-save",
+            "backstage-save-as",
+            "backstage-close",
+        ] {
+            assert!(window.try_find(item).is_some(), "no {item}");
+        }
+        // It covers the ribbon, the slides and the status bar.
+        assert!(window.try_find("ribbon-group-clipboard").is_none());
+        assert_eq!(window.find("backstage-open").selected(), Some(true));
+    })
+    .expect("window is open");
+    // Escape goes back to the slides, with the focus there.
+    press(window, "escape", cx);
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find("backstage").is_none());
+        assert!(window.try_find("ribbon-group-clipboard").is_some());
+        assert!(shown.read(cx).focus.is_focused(window));
+    })
+    .expect("window is open");
+    // Ctrl+O opens it at 打开: 浏览 and the files used lately.
+    press(window, "ctrl-o", cx);
+    let folder = dir.display().to_string();
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("backstage-open").selected(), Some(true));
+        assert!(window.try_find("browse").is_some());
+        let first = window
+            .find_by_label(&format!("规划.knp，{folder}"))
+            .bounds();
+        let second = window
+            .find_by_label(&format!("不见了.kns，{folder}，找不到文件"))
+            .bounds();
+        assert!(first.origin.y < second.origin.y);
+    })
+    .expect("window is open");
+    // A file that is gone stays listed and opens nothing.
+    let windows = cx.windows().len();
+    click_label(window, &format!("不见了.kns，{folder}，找不到文件"), cx);
+    assert_eq!(cx.windows().len(), windows);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("backstage").is_some())
+    })
+    .expect("window is open");
+    // 新建 makes a blank presentation, document or workbook, each in a
+    // window of its own.
+    click_id(window, "backstage-new", cx);
+    cx.update_window(window, |_, window, _| {
+        for id in ["new-blank", "new-workbook", "new-presentation"] {
+            assert!(window.try_find(id).is_some(), "no {id}");
+        }
+    })
+    .expect("window is open");
+    let books = count_windows::<crate::workbook::WorkbookWindow>(cx);
+    click_id(window, "new-workbook", cx);
+    for window in cx.windows() {
+        settle(window, cx);
+    }
+    assert_eq!(
+        count_windows::<crate::workbook::WorkbookWindow>(cx),
+        books + 1
+    );
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("backstage").is_none())
+    })
+    .expect("window is open");
+    // Ctrl+F12 is 浏览, which asks for a file at once.
+    assert!(!cx.did_prompt_for_paths());
+    press(window, "ctrl-f12", cx);
+    assert!(cx.did_prompt_for_paths());
+    let _ = std::fs::remove_dir_all(dir);
+}
