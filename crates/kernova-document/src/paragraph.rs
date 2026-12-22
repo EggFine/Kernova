@@ -1,4 +1,4 @@
-use crate::{CellRef, IMAGE_CHAR, ListRef, ParagraphProps, RunProps, StyleId};
+use crate::{CellRef, Field, IMAGE_CHAR, ListRef, ParagraphProps, RunProps, SectionId, StyleId};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -24,6 +24,15 @@ impl Run {
             props,
         }
     }
+
+    /// A field, in the formatting `props`.
+    pub fn field(field: impl Into<Field>, props: RunProps) -> Self {
+        let props = RunProps {
+            field: Some(field.into()),
+            ..props
+        };
+        Run::styled(IMAGE_CHAR.to_string(), props)
+    }
 }
 
 /// A paragraph: runs of text with a paragraph style, direct paragraph
@@ -43,6 +52,10 @@ pub struct Paragraph {
     /// The table cell the paragraph is in, if it is in one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<CellRef>,
+    /// The section that ends with this paragraph. The one the document ends
+    /// with is named by none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<SectionId>,
     #[serde(default)]
     pub runs: Vec<Run>,
 }
@@ -54,6 +67,7 @@ impl Default for Paragraph {
             props: ParagraphProps::default(),
             list: None,
             cell: None,
+            section: None,
             runs: Vec::new(),
         }
     }
@@ -91,29 +105,28 @@ impl Paragraph {
     }
 
     /// Appends a run, joining it to the last one if their formatting is the
-    /// same. In a run that shows an image, characters other than
-    /// [`IMAGE_CHAR`] lose the image.
+    /// same. In a run that shows an image or a field, characters other than
+    /// [`IMAGE_CHAR`] lose it.
     pub fn push(&mut self, run: Run) {
         if run.text.is_empty() {
             return;
         }
-        if run.props.image.is_some() && run.text.chars().any(|ch| ch != IMAGE_CHAR) {
-            let mut plain = run.props.clone();
-            plain.image = None;
+        if run.props.is_object() && run.text.chars().any(|ch| ch != IMAGE_CHAR) {
+            let plain = run.props.clone().without_object();
             let mut start = 0;
             let mut pieces = Vec::new();
-            let mut last_is_image = None;
+            let mut last_is_object = None;
             for (at, ch) in run.text.char_indices() {
-                let is_image = ch == IMAGE_CHAR;
-                if last_is_image.is_some_and(|last| last != is_image) {
-                    pieces.push((start..at, last_is_image == Some(true)));
+                let is_object = ch == IMAGE_CHAR;
+                if last_is_object.is_some_and(|last| last != is_object) {
+                    pieces.push((start..at, last_is_object == Some(true)));
                     start = at;
                 }
-                last_is_image = Some(is_image);
+                last_is_object = Some(is_object);
             }
-            pieces.push((start..run.text.len(), last_is_image == Some(true)));
-            for (range, is_image) in pieces {
-                let props = if is_image { &run.props } else { &plain };
+            pieces.push((start..run.text.len(), last_is_object == Some(true)));
+            for (range, is_object) in pieces {
+                let props = if is_object { &run.props } else { &plain };
                 self.push_plain(Run::styled(&run.text[range], props.clone()));
             }
             return;
@@ -155,15 +168,14 @@ impl Paragraph {
     }
 
     /// The formatting text typed at `offset` takes: that of the character
-    /// before it, or of the first character at the start, without an image.
+    /// before it, or of the first character at the start, without an image or
+    /// a field.
     pub fn props_at(&self, offset: usize) -> RunProps {
         let mut start = 0;
         for run in &self.runs {
             let end = start + run.text.len();
             if offset <= end && (offset > start || start == 0) && !run.text.is_empty() {
-                let mut props = run.props.clone();
-                props.image = None;
-                return props;
+                return run.props.clone().without_object();
             }
             start = end;
         }
@@ -180,6 +192,20 @@ impl Paragraph {
                 run.text
                     .char_indices()
                     .map(move |(at, _)| (run_start + at, image))
+            })
+        })
+    }
+
+    /// The fields the paragraph shows, with the byte offset of each.
+    pub fn fields(&self) -> impl Iterator<Item = (usize, Field)> + '_ {
+        let mut start = 0;
+        self.runs.iter().flat_map(move |run| {
+            let run_start = start;
+            start += run.text.len();
+            run.props.field.into_iter().flat_map(move |field| {
+                run.text
+                    .char_indices()
+                    .map(move |(at, _)| (run_start + at, field))
             })
         })
     }

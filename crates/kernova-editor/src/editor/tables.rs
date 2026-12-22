@@ -69,7 +69,9 @@ impl Editor {
         let layout = self.layout.as_ref()?;
         let (page, at) = self.on_page(layout, self.to_content(at));
         let near = px(3.) / self.zoom;
-        let cells = &layout.pages[page].cells;
+        let text = self.text_view()?;
+        let (cells, corner) = text.cells(page);
+        let at = at - corner;
         let cell = cells.iter().find(|cell| {
             at.y >= cell.bounds.top()
                 && at.y <= cell.bounds.bottom()
@@ -88,9 +90,9 @@ impl Editor {
             table: cell.table,
             column: cell.column + cell.column_span - 1,
             page,
-            x: cell.bounds.right(),
-            top,
-            bottom,
+            x: corner.x + cell.bounds.right(),
+            top: corner.y + top,
+            bottom: corner.y + bottom,
         })
     }
 
@@ -107,7 +109,7 @@ impl Editor {
             return;
         };
         // Tables wider than the text between the margins are drawn smaller.
-        let content = self.doc.page().content_width();
+        let content = self.text_width();
         let fit = (content / table.width()).min(1.0);
         let points = f32::from(delta) / (layout::PX_PER_PT * fit);
         let mut widths: Vec<f32> = table.columns.iter().map(|column| column.width).collect();
@@ -157,8 +159,7 @@ impl Editor {
             .paragraph(at.block)
             .is_some_and(|p| p.is_empty() && p.cell.is_none())
             && self
-                .doc
-                .blocks()
+                .text_blocks()
                 .last()
                 .is_some_and(|last| last.id != at.block);
         if removable {
@@ -236,7 +237,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let width = self.doc.page().content_width();
+        let width = self.text_width();
         self.edit(EditKind::Other, window, cx, |tx, selection| {
             let at = delete_selection(tx, selection)?;
             let (_, first) = tx.insert_table(at, TableDef::new(rows, columns, width))?;

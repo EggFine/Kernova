@@ -10,7 +10,8 @@ use gpui_kit::{
     WindowTextSystem, px,
 };
 use kernova_document::{
-    Alignment, Document, ImageId, LineSpacing, Paragraph, RunProps, StyleId, VerticalAlign,
+    Alignment, Document, IMAGE_CHAR, ImageId, LineSpacing, Paragraph, RunProps, StyleId,
+    VerticalAlign,
 };
 use std::ops::Range;
 
@@ -37,9 +38,19 @@ pub struct TextPiece {
     pub runs: Vec<TextRun>,
     /// Raises the text above the baseline (superscript) or below it.
     pub baseline_shift: Pixels,
+    /// What it shows in place of the text in `range`: a field's value.
+    pub shown: Option<SharedString>,
 }
 
 impl TextPiece {
+    /// What it shows of a paragraph's text.
+    pub fn text<'a>(&'a self, paragraph: &'a str) -> &'a str {
+        match &self.shown {
+            Some(shown) => shown,
+            None => &paragraph[self.range.clone()],
+        }
+    }
+
     pub(super) fn new(x: Pixels, shaped: &ShapedLine, runs: Vec<TextRun>) -> Self {
         TextPiece {
             x,
@@ -54,6 +65,7 @@ impl TextPiece {
             },
             runs,
             baseline_shift: px(0.),
+            shown: None,
         }
     }
 
@@ -307,6 +319,16 @@ struct Segment {
     last_font: Font,
 }
 
+/// What a field shows, shaped.
+struct ShapedField {
+    /// Where the field is in the paragraph's text.
+    offset: usize,
+    text: SharedString,
+    shaped: ShapedLine,
+    runs: Vec<TextRun>,
+    style: TextStyle,
+}
+
 impl Context<'_> {
     pub(super) fn text_style(&self, paragraph: &Paragraph, run: &RunProps) -> TextStyle {
         let props = self.doc.effective_run_props(paragraph, run);
@@ -352,6 +374,7 @@ impl Context<'_> {
         &self,
         paragraph: &Paragraph,
         marker: Option<&str>,
+        fields: &[SharedString],
     ) -> ParagraphLayout {
         let props = self.doc.effective_paragraph_props(paragraph);
         let mut left = pt(props.indent_left.unwrap_or(0.0));
@@ -409,6 +432,11 @@ impl Context<'_> {
                 )
             })
             .collect();
+        let fields = self.shape_fields(paragraph, fields);
+        let field_at = |offset: usize| {
+            let index = fields.binary_search_by_key(&offset, |field| field.offset);
+            Some(&fields[index.ok()?])
+        };
         let image_at = |offset: usize| {
             images
                 .binary_search_by_key(&offset, |(at, _)| *at)
@@ -451,6 +479,13 @@ impl Context<'_> {
                 let advance = segment_xs[segment_char + 1] - segment_xs[segment_char];
                 segment_char += 1;
                 advance
+            } else if let Some(field) = field_at(offset) {
+                // Lines break around it as around the text it shows.
+                items.push(Item {
+                    ch: field.text.chars().next().unwrap_or(ch),
+                    advance: f32::from(field.shaped.width()),
+                });
+                continue;
             } else {
                 image_at(offset).map_or(0.0, |image| f32::from(image.width))
             };
@@ -564,6 +599,20 @@ impl Context<'_> {
                 pieces.push(piece);
             }
 
+            for field in &fields {
+                if byte_range.contains(&field.offset) {
+                    pieces.push(TextPiece {
+                        range: field.offset..field.offset + IMAGE_CHAR.len_utf8(),
+                        baseline_shift: field.style.baseline_shift,
+                        shown: Some(field.text.clone()),
+                        ..TextPiece::new(x_at(field.offset), &field.shaped, field.runs.clone())
+                    });
+                }
+            }
+            if !fields.is_empty() {
+                pieces.sort_by_key(|piece| piece.range.start);
+            }
+
             let line_images: Vec<PlacedImage> = images
                 .iter()
                 .filter(|(offset, _)| byte_range.contains(offset))
@@ -632,8 +681,9 @@ impl Context<'_> {
         for run in &paragraph.runs {
             let style = self.text_style(paragraph, &run.props);
             styles.push((offset, style.clone()));
-            // Images are drawn, not shaped.
-            if run.props.image.is_some() {
+            // Pictures are drawn, not shaped, and fields are shaped as what
+            // they show.
+            if run.props.is_object() {
                 offset += run.text.len();
                 continue;
             }
@@ -682,6 +732,26 @@ impl Context<'_> {
             styles.push((0, self.text_style(paragraph, &RunProps::default())));
         }
         (segments, styles)
+    }
+
+    /// What a paragraph's fields show, given the texts, shaped.
+    fn shape_fields(&self, paragraph: &Paragraph, texts: &[SharedString]) -> Vec<ShapedField> {
+        let fields = paragraph.fields().zip(texts);
+        let shaped = fields.map(|((offset, _), text)| {
+            let style = self.text_style(
+                paragraph,
+                &paragraph.props_at(offset + IMAGE_CHAR.len_utf8()),
+            );
+            let (shaped, runs) = self.shape_plain(text, &style);
+            ShapedField {
+                offset,
+                text: text.clone(),
+                shaped,
+                runs,
+                style,
+            }
+        });
+        shaped.collect()
     }
 
     /// Text in one style, each character in the font for its script, and

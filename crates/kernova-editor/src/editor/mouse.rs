@@ -101,22 +101,28 @@ impl Editor {
             cx.notify();
             return;
         }
-        let margin = self.page_margin_at(event.position);
-        if let Some((kind, page)) = margin {
+        let on = self.page_edge_at(event.position);
+        let editing = self.page_text.is_some();
+        if let Some((edge, page)) = on
+            && (editing || event.click_count == 2)
+        {
             // Double-clicking a header or footer edits it, as in Word; while
             // one is edited, a click goes to whichever is clicked.
-            if event.click_count == 2 || self.page_text.is_some() {
-                self.edit_page_text(kind, page, window, cx);
+            self.edit_page_text(edge, page, window, cx);
+        } else if editing {
+            // As in Word, only a double click goes back to the body.
+            if event.click_count < 2 {
                 return;
             }
-        } else if self.page_text.is_some() {
-            // A click in the body ends the editing and goes to the text.
             self.end_page_text_edit(window, cx);
         }
         let Some((pos, upstream)) = self.window_hit(event.position) else {
             return;
         };
         match event.click_count {
+            _ if editing != self.page_text.is_some() => {
+                self.move_head(pos, upstream, false, window, cx)
+            }
             0 | 1 => self.move_head(pos, upstream, event.modifiers.shift, window, cx),
             2 => {
                 let text = self.paragraph_text(pos.block);
