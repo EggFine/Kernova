@@ -10,6 +10,8 @@ anyhow = "1"
 gpui-kit.workspace = true
 # The local time, for when the documents in 文件's list were changed.
 jiff = "1"
+# The AI assistant: the services the user has a key to.
+kernova-ai.workspace = true
 kernova-document.workspace = true
 kernova-editor.workspace = true
 kernova-format.workspace = true
@@ -55,6 +57,7 @@ gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast
 # Reads PDF files for kernova-pdf: parsing, fonts, CMaps and decryption.
 hayro-interpret = "0.10"
 interprocess = "2.4"
+kernova-ai = { path = "crates/kernova-ai" }
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-drawing = { path = "crates/kernova-drawing" }

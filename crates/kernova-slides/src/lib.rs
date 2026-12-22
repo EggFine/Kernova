@@ -20,6 +20,7 @@
 //! presentation's text, for search and for AI tools.
 
 mod error;
+mod excerpt;
 mod history;
 mod id;
 mod origin;

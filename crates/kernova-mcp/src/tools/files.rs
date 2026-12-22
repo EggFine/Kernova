@@ -1,5 +1,5 @@
-//! The tools every kind of file has: undoing, writing a PDF, and opening
-//! and saving, which only `kernova mcp --headless` does.
+//! The tools every kind of file has: undoing and writing a PDF. Documents
+//! have opening and saving too, which only `kernova mcp --headless` does.
 
 use super::args::{Args, ToolError};
 use super::registry::{File, Hints, Prepared, Reach, Run, Tool};
@@ -13,11 +13,12 @@ pub(super) const IN_WINDOW: &str = "In the Kernova window the user opens and sav
 pub(super) struct Files<F>(PhantomData<F>);
 
 impl<F: File> Files<F> {
+    /// What every kind of file has.
     pub(super) const TOOLS: &'static [Tool<F>] = &[
         Tool {
             name: "export_pdf",
             title: "Export as PDF",
-            description: "Writes the document as a PDF file, with its pages, header, footer, tables and pictures as Kernova lays them out. The document itself does not change. Refuses to replace an existing file unless overwrite is true. Returns the file's path and page count.",
+            description: "Writes the open file as a PDF, its pages as Kernova lays them out to print: a document's with their header and footer, a workbook's sheets, a presentation's slides. The open file itself does not change. Refuses to replace an existing file unless overwrite is true. Returns the PDF's path and page count.",
             properties: || {
                 json!({
                     "path": { "type": "string", "description": "The PDF file to write, ending in .pdf. A relative path is taken from the directory kernova mcp runs in." },
@@ -39,6 +40,11 @@ impl<F: File> Files<F> {
             reach: Reach::OpenFile,
             run: Run::Any(|_| Ok(Prepared::Undo)),
         },
+    ];
+
+    /// Opening and saving without a window, which `kernova mcp --headless`
+    /// does for documents only so far.
+    pub(super) const HEADLESS: &'static [Tool<F>] = &[
         Tool {
             name: "open_document",
             title: "Open a file",

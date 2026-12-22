@@ -1,0 +1,15 @@
+[package]
+name = "kernova-ai"
+description = "Kernova's AI assistant without its window: the services it can ask with the user's own key, their streams, and the conversation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+serde_json.workspace = true
+# The HTTP client, with the system's certificates and proxy. rustls runs on
+# ring: ureq's own default, aws-lc, needs a C toolchain of its own to build.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider", "win-system-proxy"] }
