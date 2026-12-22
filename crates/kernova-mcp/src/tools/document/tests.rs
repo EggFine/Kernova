@@ -1128,3 +1128,109 @@ fn format_text_makes_and_removes_links() {
         .contains("not a full address")
     );
 }
+
+#[test]
+fn comments_are_written_answered_resolved_and_removed() {
+    let mut doc = doc("第一段有些文字。\n\n第二段。\n");
+    let first = ids(&doc)[0].clone();
+    let add = json!({ "id": first, "text": "有些", "comment": "哪些？\n说清楚" });
+    let (answer, _) = edit(&mut doc, "add_comment", add);
+    let id = answer["id"].as_str().unwrap().to_owned();
+    let reply = json!({ "reply_to": id, "comment": "全部" });
+    let (answer, _) = edit(&mut doc, "add_comment", reply);
+    let reply = answer["id"].as_str().unwrap().to_owned();
+    let whole = json!({ "id": ids(&doc)[1], "comment": "整段" });
+    edit(&mut doc, "add_comment", whole);
+
+    assert_eq!(texts(&doc), ["第一段有些文字。", "第二段。"], "as it was");
+    let answer = read(&doc, "get_comments", json!({}));
+    let one = &answer["comments"][0];
+    assert_eq!(one["id"], *id);
+    assert_eq!(one["author"], "AI 助手");
+    assert!(one["time"].is_string());
+    assert_eq!(one["comment"], "哪些？\n说清楚");
+    assert_eq!((&one["on"], &one["offset"]), (&json!("有些"), &json!(3)));
+    assert_eq!(one["paragraph"], *first);
+    assert_eq!(one["resolved"], false);
+    assert_eq!(one["replies"][0]["comment"], "全部");
+    assert_eq!(answer["comments"][1]["on"], "第二段。");
+    let paragraphs = read(&doc, "read_paragraphs", json!({}));
+    assert_eq!(paragraphs["paragraphs"][0]["comments"], json!([id]));
+
+    let resolve = json!({ "id": id, "resolved": true });
+    edit(&mut doc, "update_comment", resolve);
+    let open = read(&doc, "get_comments", json!({ "include_resolved": false }));
+    assert_eq!(open["comments"].as_array().unwrap().len(), 1);
+    let change = json!({ "id": reply, "comment": "一部分" });
+    edit(&mut doc, "update_comment", change);
+    let answer = read(&doc, "get_comments", json!({}));
+    assert_eq!(answer["comments"][0]["resolved"], true);
+    assert_eq!(answer["comments"][0]["replies"][0]["comment"], "一部分");
+
+    // An answer to a reply joins its thread.
+    edit(
+        &mut doc,
+        "add_comment",
+        json!({ "reply_to": reply, "comment": "好" }),
+    );
+    edit(&mut doc, "delete_comment", json!({ "id": reply }));
+    let answer = read(&doc, "get_comments", json!({}));
+    assert_eq!(answer["comments"][0]["replies"][0]["comment"], "好");
+    edit(&mut doc, "delete_comment", json!({ "id": id }));
+    let answer = read(&doc, "get_comments", json!({}));
+    assert_eq!(answer["comments"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn comment_calls_that_cannot_be_are_refused_with_what_to_do() {
+    let mut doc = doc("一段。\n");
+    let first = ids(&doc)[0].clone();
+    let refused = |doc: &Document, tool: &str, args: Value, said: &str| {
+        let refusal = refusal(doc, tool, args);
+        assert!(refusal.contains(said), "{refusal}");
+    };
+    refused(
+        &doc,
+        "add_comment",
+        json!({ "comment": "x" }),
+        "Say what to comment on",
+    );
+    refused(
+        &doc,
+        "add_comment",
+        json!({ "id": first, "comment": " " }),
+        "must say something",
+    );
+    let missing = json!({ "id": first, "text": "没有", "comment": "x" });
+    refused(&doc, "add_comment", missing, "is not in paragraph");
+    refused(
+        &doc,
+        "delete_comment",
+        json!({ "id": "s99" }),
+        "call get_comments",
+    );
+    let (answer, _) = edit(
+        &mut doc,
+        "add_comment",
+        json!({ "id": first, "comment": "一" }),
+    );
+    let id = answer["id"].clone();
+    let (answer, _) = edit(
+        &mut doc,
+        "add_comment",
+        json!({ "reply_to": id, "comment": "二" }),
+    );
+    let reply = answer["id"].clone();
+    let resolve = json!({ "id": reply, "resolved": true });
+    refused(&doc, "update_comment", resolve, "is a reply");
+    refused(
+        &doc,
+        "update_comment",
+        json!({ "id": id }),
+        "Nothing to change",
+    );
+    // A comment has paragraphs of its own, which cannot be commented on.
+    let own = doc.story(*doc.comments().keys().next().unwrap()).unwrap()[0].id;
+    let on = json!({ "id": own.to_string(), "comment": "x" });
+    refused(&doc, "add_comment", on, "Only the document's own text");
+}
