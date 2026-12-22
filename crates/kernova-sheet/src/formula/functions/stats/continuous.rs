@@ -469,9 +469,12 @@ pub(super) fn fisher(x: f64, first: f64, second: f64, part: Part) -> Res<Value> 
     if x == 0.0 && part == Part::Density {
         return at_start(first / 2.0, 1.0).map(Value::Number);
     }
-    let one = Dd::product(first, x);
-    let both = one + second;
-    let (share, rest) = (one / both, Dd::from(second) / both);
+    // Both made smaller where the first could be too big a number.
+    let scale = if x > 1e200 { 1e-100 } else { 1.0 };
+    let one = Dd::product(first, x * scale);
+    let other = Dd::product(second, scale);
+    let both = one + other;
+    let (share, rest) = (one / both, other / both);
     let (a, b) = (first / 2.0, second / 2.0);
     Ok(part
         .of(
@@ -589,12 +592,15 @@ pub(super) fn student(x: f64, freedom: f64) -> Tails {
     // The square of `x`, as a part of itself and the freedom, is beta
     // distributed.
     let square = Dd::product(x, x);
-    let (outer, inner) = if square.hi.is_finite() {
+    let (outer, inner) = if x.abs() < 1e150 {
         let both = square + freedom;
         let tails = beta_tails(freedom / 2.0, 0.5, Dd::from(freedom) / both, square / both);
         (tails.lower / 2.0, tails.upper / 2.0)
     } else {
-        (0.0, 0.5)
+        // So far out only the density's last power of `x` is left.
+        let power =
+            Dd::from(freedom).ln() * ((freedom + 1.0) / 2.0) - Dd::from(x.abs()).ln() * freedom;
+        (student_peak(freedom) / freedom * power.exp(), 0.5)
     };
     let tails = Tails {
         lower: outer,

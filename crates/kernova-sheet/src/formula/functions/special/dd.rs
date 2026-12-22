@@ -103,6 +103,17 @@ impl Dd {
         sum.scaled(2.0) + LN_2 * f64::from(two)
     }
 
+    /// The natural logarithm of the ratio of two positive numbers, also
+    /// where the ratio itself would be too big or too small a number.
+    pub fn ln_ratio(self, other: Dd) -> Dd {
+        let near = self.hi / other.hi;
+        if (1e-280..1e280).contains(&near) {
+            (self / other).ln()
+        } else {
+            self.ln() - other.ln()
+        }
+    }
+
     /// `e` to this power.
     pub fn exp(self) -> f64 {
         // The far part is a correction of a few units in the last place.

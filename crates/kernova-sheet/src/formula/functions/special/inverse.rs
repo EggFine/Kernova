@@ -28,9 +28,13 @@ pub(super) fn solve(start: f64, wanted: Tails, curve: impl Fn(f64) -> Curve) -> 
         } else {
             (at.tails.upper, wanted.upper, -1.0)
         };
+        if part == aim {
+            break;
+        }
         if part <= 0.0 || at.density <= 0.0 {
-            // Too far out: come back towards the middle.
-            x *= if lower { 4.0 } else { 0.25 };
+            // Too far out, or too far in, for Newton's method: walk towards
+            // the side the part wanted lies on.
+            x *= if lower == (part < aim) { 4.0 } else { 0.25 };
             if !(x > 0.0 && x.is_finite()) {
                 break;
             }

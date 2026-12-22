@@ -76,7 +76,7 @@ pub(crate) fn poisson_weight(a: f64, x: Dd) -> f64 {
     // C. Loader, "Fast and accurate computation of binomial
     // probabilities" (2000): Stirling's formula, with the far bigger rest
     // put as how much `a` deviates from `x`.
-    let deviance = (Dd::from(a) / x).ln() * a + (x - a);
+    let deviance = Dd::from(a).ln_ratio(x) * a + (x - a);
     (-deviance - stirling_error(a)).exp() / (2.0 * PI * a).sqrt()
 }
 
@@ -212,6 +212,10 @@ pub(crate) fn gamma_inverse(a: f64, parts: Tails) -> f64 {
         // chi-square" (1931).
         let z = super::normal::normal_inverse(parts);
         let cube = 1.0 - 1.0 / (9.0 * a) + z / (3.0 * a.sqrt());
+        if a > 1e30 {
+            // As good as exact, the spread being next to nothing.
+            return a * cube.powi(3);
+        }
         if cube > 0.2 { a * cube.powi(3) } else { small }
     };
     if start == 0.0 {

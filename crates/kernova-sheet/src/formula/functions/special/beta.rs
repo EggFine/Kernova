@@ -32,7 +32,7 @@ fn beta_weight(a: f64, b: f64, x: Dd, y: Dd) -> f64 {
     }
     // Loader's way, as for the binomial distribution; see `poisson_weight`.
     let n = Dd::sum(a, b);
-    let deviance = (Dd::from(a) / (n * x)).ln() * a + (Dd::from(b) / (n * y)).ln() * b;
+    let deviance = Dd::from(a).ln_ratio(n * x) * a + Dd::from(b).ln_ratio(n * y) * b;
     let n = n.value();
     let errors = stirling_error(n) - stirling_error(a) - stirling_error(b);
     (-deviance + errors).exp() * (b / (2.0 * PI * a * n)).sqrt()
@@ -125,7 +125,8 @@ fn by_fraction(a: f64, b: f64, x: Dd, y: Dd, below: f64) -> f64 {
     for i in 1..200_000 {
         let n = f64::from(i);
         let odd = a + 2.0 * n - 1.0;
-        let over = (a + n - 1.0) / odd * ((a + b + n - 1.0) / odd) * n * (b - n) * x * x;
+        // In an order that keeps a tiny `x` with a huge `b`.
+        let over = (a + n - 1.0) * ((a + b + n - 1.0) * x / odd) * (n * (b - n) * x / odd);
         let under =
             n + n * (b - n) * x / odd + (a + n) / (odd + 2.0) * (below + 1.0 + n * (1.0 + y));
         d = 1.0 / (under + over * d);
@@ -186,19 +187,23 @@ pub(crate) fn beta_inverse(a: f64, b: f64, parts: Tails) -> f64 {
 fn guess(a: f64, b: f64, parts: Tails) -> f64 {
     // Near 0 the lower part is x^a / (a B(a, b)), and near 1 likewise.
     let near = |a: f64, b: f64, part: f64| {
-        let log = libm::lgamma(a + 1.0) + libm::lgamma(b) - libm::lgamma(a + b);
-        libm::exp((libm::log(part) + log) / a)
+        let log = if b > 1e6 && b > a {
+            -a * libm::log(b + (a - 1.0) / 2.0)
+        } else {
+            libm::lgamma(b) - libm::lgamma(a + b)
+        };
+        libm::exp((libm::log(part) + libm::lgamma(a + 1.0) + log) / a)
     };
     let mean = a / (a + b);
     if parts.lower <= parts.upper {
         let x = near(a, b, parts.lower);
         if x < 0.1 * mean || a < 1.0 {
-            return x.min(1e10);
+            return x.min(1e300);
         }
     } else {
         let y = near(b, a, parts.upper);
         if y < 0.1 * (1.0 - mean) || b < 1.0 {
-            return 1.0 / y.clamp(1e-10, 1e300);
+            return 1.0 / y.clamp(1e-300, 1e300);
         }
     }
     // The logarithm of the odds is about normally distributed.

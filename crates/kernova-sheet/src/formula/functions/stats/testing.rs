@@ -40,7 +40,7 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
                 lower: alpha,
                 upper: 1.0 - alpha,
             };
-            Ok((student_inverse(parts, size - 1.0) * deviation / size.sqrt()).into())
+            Ok((student_inverse(parts, (size - 1.0).min(1e15)) * deviation / size.sqrt()).into())
         }),
     )
     .with(NEW),
@@ -131,6 +131,9 @@ pub(in crate::formula::functions) fn fisher_test(calc: &mut Calc, args: &[Val]) 
         }
         let (n, m) = ((a.len() - 1) as f64, (b.len() - 1) as f64);
         let ratio = first / second;
+        if !ratio.is_finite() {
+            return Err(CellError::Num);
+        }
         let upper = to_number(fisher(ratio, n, m, Part::Upper)?);
         let lower = to_number(fisher(ratio, n, m, Part::Lower)?);
         Ok(number(2.0 * upper.min(lower)))

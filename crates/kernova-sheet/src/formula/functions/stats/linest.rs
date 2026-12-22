@@ -163,6 +163,20 @@ fn sum(values: impl Iterator<Item = Dd>) -> Dd {
     values.fold(Dd::ZERO, |sum, value| sum + value)
 }
 
+/// The first of 32 digits that may be wrong for being rounded.
+const ROUNDED: f64 = 1e-28;
+
+/// `sum`, but 0 where what is left of the terms is only their rounding.
+fn settled(terms: impl Iterator<Item = Dd>) -> Dd {
+    let mut size = 0.0;
+    let total = sum(terms.inspect(|term| size += term.hi.abs()));
+    if total.hi.abs() <= ROUNDED * size {
+        Dd::ZERO
+    } else {
+        total
+    }
+}
+
 /// Turns a column of numbers into what they differ from their mean by.
 fn centred(values: &[f64], constant: bool) -> (Dd, Vec<Dd>) {
     let mean = if constant {
@@ -234,6 +248,12 @@ fn fit(known: &Known, constant: bool) -> Fit {
         order.push(column);
     }
     let used = order.len();
+    let size = known.ys.iter().fold(0.0, |size, y| y.abs().max(size));
+    for y in &mut ys[..used] {
+        if y.hi.abs() <= ROUNDED * size {
+            *y = Dd::ZERO;
+        }
+    }
     // `R` times the slopes, in the order taken, is the top of `ys`.
     let corner = |r: usize, c: usize| columns[order[c]][r];
     let mut slopes = vec![Dd::ZERO; columns.len()];
@@ -261,15 +281,17 @@ fn fit(known: &Known, constant: bool) -> Fit {
     let mut left = sum(ys[used..].iter().map(|y| *y * *y)).value();
     let freedom = (count - used).saturating_sub(usize::from(constant));
     // Nothing is left but the rounding of the numbers.
-    if freedom == 0 || left <= 1e-30 * known.ys.iter().map(|y| y * y).sum::<f64>() {
+    if freedom == 0 || left <= 1e-30 * size * size * count as f64 {
         left = 0.0;
     }
     Fit {
-        intercept: mean
-            - sum(slopes
+        intercept: settled(
+            slopes
                 .iter()
                 .zip(&means)
-                .map(|(slope, mean)| *slope * *mean)),
+                .map(|(slope, mean)| -(*slope * *mean))
+                .chain([mean]),
+        ),
         slopes,
         slope_errors,
         intercept_error: (at_zero.value() + 1.0 / count as f64).sqrt(),
@@ -383,12 +405,8 @@ fn trend(calc: &mut Calc, args: &[Val], exponential: bool) -> Res<Array> {
     let start = if constant { fit.intercept } else { Dd::ZERO };
     Array::build(size.0, size.1, |r, c| {
         let at = r * size.1 + c;
-        let y = start
-            + sum(fit
-                .slopes
-                .iter()
-                .zip(&new)
-                .map(|(slope, xs)| *slope * xs[at]));
+        let parts = fit.slopes.iter().zip(&new);
+        let y = settled(parts.map(|(slope, xs)| *slope * xs[at]).chain([start]));
         number(if exponential { y.exp() } else { y.value() })
     })
 }

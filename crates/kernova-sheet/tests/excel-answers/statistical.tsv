@@ -805,6 +805,105 @@ A1:B12:{1,133890;2,135000;3,135790;4,137300;5,138130;6,139100;7,139900;8,141120;
 -	TREND({1;2;4;9},{1,2;2,5;3,1;4,4},{5;7})	#REF!	docs
 -	TREND({1;2;4},{1;2;3},{"x";6})	#VALUE!	rule
 -	TREND({1;2;4},{1;2;3},{5,6;7,8})	{6.8333333333333333,8.3333333333333333;9.8333333333333333,11.333333333333333}	rule
+# 条件和带 A 的函数，各种情形
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,5)	2	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,"5")	2	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,">=0")	2	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,"5*")	2	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,"aB")	1	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,TRUE)	1	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,#N/A)	1	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,"")	2	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,"=")	1	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,"<>")	8	rule
+A1:A7:{5;"5";"5x";0;TRUE;#N/A;"Ab"} | A9:=""	COUNTIF(A1:A9,A8)	1	docs
+A1:A3:{"*";"~*";"x"}	COUNTIF(A1:A3,"~*")	1	rule
+A1:A3:{"abc";"ac";"abbc"}	COUNTIF(A1:A3,"a?c")	1	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	COUNTIF(A1:A4,{"apples";"peaches";"pears"})	{2;1;0}	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	COUNTIFS(A1:A4,"*es",B1:B4,"<=75",B1:B4,">32")	2	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	COUNTIFS(A1:A4,"apples",B1:B3,">50")	#VALUE!	docs
+A1:B4:{1,2;3,4;"x","y";"y","x"}	COUNTIFS(A1:B2,">1",A3:B4,"x")	1	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	COUNTIFS(A1:A4,"<>apples",B1:B4,"<>75")	1	rule
+A1:0 | B2:=""&"" | C3:FALSE	COUNTBLANK(A1:C3)	7	rule
+A1:A3:{"x";0;#N/A}	COUNTBLANK(A1:A3)	0	rule
+-	COUNTBLANK(A1)	1	rule
+A1:#N/A | B2:=1=2 | B3:=""	COUNTA(A1:B3,7,#N/A)	5	rule
+-	COUNTA({1,"",TRUE,#N/A})	4	rule
+A1:A3:{1;2;"3"}	COUNT(A1:A3,A1:A3)	4	rule
+-	COUNT(A1:A9)	0	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	AVERAGEIF(A1:A4,"apples",B1)	59	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	AVERAGEIF(A1:A4,"p*",B1:B2)	75	rule
+A1:A4:{0;"0x";5;0}	AVERAGEIF(A1:A4,A9)	0	docs
+A1:B3:{"x","a";"y",2;"x",TRUE}	AVERAGEIF(A1:A3,"x",B1:B3)	#DIV/0!	docs
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	AVERAGEIF(A1:A4,{"apples","peaches"},B1:B4)	{59,75}	rule
+A1:B3:{1,4;2,#N/A;3,8}	AVERAGEIF(A1:A3,"<>2",B1:B3)	6	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	AVERAGEIFS(B1:B4,A1:A4,"apples",B1:B4,">50")	86	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	AVERAGEIFS(B1:B4,A1:A3,"apples")	#VALUE!	docs
+A1:B3:{"x",4;"x","5";"y",2}	AVERAGEIFS(B1:B3,A1:A3,"x")	4	rule
+A1:B3:{1,4;1,#N/A;2,3}	AVERAGEIFS(B1:B3,A1:A3,1)	#N/A	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	MAXIFS(B1:B4,A1:A4,"apples",B1:B4,"<80")	32	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	MAXIFS(B1:B4,A1:A4,"<>apples")	75	rule
+A1:B3:{1,4;1,#N/A;2,3}	MAXIFS(B1:B3,A1:A3,1)	#N/A	rule
+A1:B3:{1,4;2,-3;3,"9"}	MAXIFS(B1:B3,A1:A3,">1")	-3	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	MINIFS(B1:B4,A1:A4,"apples",B1:B4,">40")	86	rule
+A1:B4:{"apples",32;"oranges",54;"peaches",75;"apples",86}	MINIFS(B1:B4,A1:A4,{"apples";"oranges"})	{32;54}	rule
+A1:B3:{1,4;2,9;3,"1"}	MINIFS(B1:B3,A1:A3,">1")	9	rule
+A1:B2:{1,1;2,1}	MINIFS(A1:A2,B1:B3,1)	#VALUE!	docs
+A1:A3:{"a";"b";TRUE}	MIN(A1:A3)	0	rule
+-	MIN({3,TRUE,"1"},4)	3	rule
+-	MIN("x")	#VALUE!	rule
+A1:A2:{1;2}	MIN(A1:A2,#N/A)	#N/A	rule
+-	MAXA({-3,"x"})	0	rule
+-	MAXA("7",3)	7	rule
+-	MAXA("x",3)	#VALUE!	rule
+-	MINA(3,TRUE)	1	rule
+-	MINA({-3,"x"})	-3	rule
+-	MINA("x",3)	#VALUE!	rule
+A1:A3:{1;#DIV/0!;3}	MINA(A1:A3)	#DIV/0!	rule
+A1:A6:{1;2;"x";TRUE;4;"5"}	VARA(A1:A8)	2.2666666666666667	rule
+-	VARA(TRUE,"5",1)	5.3333333333333333	rule
+-	VARA("x",1)	#VALUE!	rule
+-	VARA(A1:A3)	#DIV/0!	rule
+A1:A6:{1;2;"x";TRUE;4;"5"}	VARPA(A1:A8)	1.8888888888888889	rule
+-	VARPA(TRUE,"5",1)	3.5555555555555556	rule
+-	VARPA("x",1)	#VALUE!	rule
+-	VARPA(A1:A3)	#DIV/0!	rule
+A1:A6:{1;2;"x";TRUE;4;"5"}	STDEVA(A1:A8)	1.505545305418162	rule
+-	STDEVA(TRUE,"5",1)	2.3094010767585031	rule
+-	STDEVA("x",1)	#VALUE!	rule
+-	STDEVA(A1:A3)	#DIV/0!	rule
+A1:A6:{1;2;"x";TRUE;4;"5"}	STDEVPA(A1:A8)	1.3743685418725535	rule
+-	STDEVPA(TRUE,"5",1)	1.8856180831641267	rule
+-	STDEVPA("x",1)	#VALUE!	rule
+-	STDEVPA(A1:A3)	#DIV/0!	rule
+-	VARA(5)	#DIV/0!	rule
+-	VARPA(5)	0	rule
+-	STDEVA(5)	#DIV/0!	rule
+-	STDEVPA(5)	0	rule
+A1:A6:{1;2;"x";TRUE;4;"5"}	VAR.P(A1:A8)	1.5555555555555556	rule
+-	VAR.P(TRUE,"5",1)	3.5555555555555556	rule
+-	VAR.P("x",1)	#VALUE!	rule
+A1:A3:{"a";"b";TRUE}	VAR.P(A1:A3)	#DIV/0!	rule
+-	VAR.P(1000000000.1,1000000000.2,1000000000.4)	0.015555549727546728	math
+A1:A6:{1;2;"x";TRUE;4;"5"}	VAR.S(A1:A8)	2.3333333333333333	rule
+-	VAR.S(TRUE,"5",1)	5.3333333333333333	rule
+-	VAR.S("x",1)	#VALUE!	rule
+A1:A3:{"a";"b";TRUE}	VAR.S(A1:A3)	#DIV/0!	rule
+-	VAR.S(1000000000.1,1000000000.2,1000000000.4)	0.023333324591320093	math
+A1:A6:{1;2;"x";TRUE;4;"5"}	STDEV.P(A1:A8)	1.2472191289246471	rule
+-	STDEV.P(TRUE,"5",1)	1.8856180831641267	rule
+-	STDEV.P("x",1)	#VALUE!	rule
+A1:A3:{"a";"b";TRUE}	STDEV.P(A1:A3)	#DIV/0!	rule
+-	STDEV.P(1000000000.1,1000000000.2,1000000000.4)	0.12472188952844937	math
+A1:A6:{1;2;"x";TRUE;4;"5"}	STDEV.S(A1:A8)	1.5275252316519467	rule
+-	STDEV.S(TRUE,"5",1)	2.3094010767585031	rule
+-	STDEV.S("x",1)	#VALUE!	rule
+A1:A3:{"a";"b";TRUE}	STDEV.S(A1:A3)	#DIV/0!	rule
+-	STDEV.S(1000000000.1,1000000000.2,1000000000.4)	0.1527524945502367	math
+-	KURT({1,2,3,40})	3.9631931024230712	math
+-	T.INV.2T(0.999999999,1E10)	1.2533141019006886e-9	math
+-	CONFIDENCE.T(0.999999999,1,1E16)	1.253314101869356e-17	math
+-	LINEST({1;2;3},{1,2;2,4;3,6})	{0.5,0,0}	rule
 # FORECAST.ETS：微软只说明了用哪种模型，没有说明参数怎样估计，所以有误差的数据只能接近 Excel
 ?A1:B28:{42005,879;42036,1259;42064,1230;42095,1471;42125,1638;42156,1371;42186,1562;42217,1526;42248,1125;42278,1340;42309,830;42339,726;42370,917;42401,1028;42430,1449;42461,1225;42491,1437;42522,1637;42552,1345;42583,1148;42614,1075;42644,928;42675,852;42705,752;42736,989;42767,1304;42795,1192;42826,1265}	FORECAST.ETS(42856,B1:B28,A1:A28)	~1461.632054	excel；excelfunctions.net 的例子；Kernova 是 1452.3，季节长度检测和参数估计的办法微软没有公开
 -	FORECAST.ETS(4,{1,2,3},{1,2,3})	4	rule
@@ -836,7 +935,7 @@ A1:B3:{1,1;2,2;3,3}	FORECAST.ETS(4,A:A,B:B)	4	rule
 -	FORECAST.ETS.CONFINT(4,{1,2,3},{1,2,3},0)	#NUM!	docs
 -	FORECAST.ETS.CONFINT(2,{1,2,3},{1,2,3})	#NUM!	docs
 -	FORECAST.ETS.CONFINT(4,{1,2,3},{1,2})	#N/A	docs
--	FORECAST.ETS.CONFINT(4,{1,2,3},{1,2,3},"x")	#VALUE!	rule
+-	FORECAST.ETS.CONFINT("x",{1,2,3},{1,2,3})	#VALUE!	rule
 -	FORECAST.ETS.SEASONALITY({5,1,5,1,5,1,5,1},{1,2,3,4,5,6,7,8})	2	rule
 -	FORECAST.ETS.SEASONALITY({1,2,3,9,1,2,3,9,1,2,3,9},{1,2,3,4,5,6,7,8,9,10,11,12})	4	rule
 ?-	FORECAST.ETS.SEASONALITY({1,2,3,4,5,6,7,8},{1,2,3,4,5,6,7,8})	1	lo；没有季节性时返回 1 还是 0，微软没有说明

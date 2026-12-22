@@ -26,7 +26,7 @@ fn binomial(k: f64, n: f64, p: Dd, q: Dd) -> f64 {
     // Loader's way; see `poisson_weight`. The integral in `outwards` asks
     // for counts between the whole ones, where `rest` is rounded.
     let exact = Dd::sum(n, -k);
-    let deviance = (Dd::from(k) / (p * n)).ln() * k + (exact / (q * n)).ln() * exact;
+    let deviance = Dd::from(k).ln_ratio(p * n) * k + exact.ln_ratio(q * n) * exact;
     let errors = stirling_error(n) - stirling_error(k) - stirling_error(rest);
     (-deviance + errors).exp() * (n / (2.0 * PI * k * rest)).sqrt()
 }

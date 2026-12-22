@@ -3,8 +3,8 @@
 //! discrete distributions made of them.
 //!
 //! Everything here is right to 13 digits or more, the far tails included,
-//! for parameters from 1e-6 to 1e7 and beyond, and takes some microseconds
-//! at most however big its arguments. A tail is always worked out itself
+//! for parameters from 1e-6 to 1e7 and beyond, and takes some microseconds,
+//! or half a millisecond where the arguments are absurd. A tail is always worked out itself
 //! and never as what the other one leaves of 1, which is why functions
 //! give both as [`Tails`]. What an argument is worked out from, like the
 //! `x / 2` of a chi-squared distribution, is passed on as a [`Dd`] where
