@@ -38,9 +38,9 @@ impl Editor {
     /// page, holds a point in window coordinates, and its page.
     pub(super) fn page_margin_at(&self, at: Point<Pixels>) -> Option<(PageTextKind, usize)> {
         let layout = self.layout.as_ref()?;
-        let geometry = layout.geometry;
         let (page, Point { x, y }) = self.on_page(layout, self.to_content(at));
-        if page >= layout.page_count() || x < px(0.) || x > geometry.width {
+        let geometry = layout.pages[page].geometry;
+        if x < px(0.) || x > geometry.width {
             return None;
         }
         if y >= px(0.) && y < geometry.margin_top {
@@ -225,9 +225,9 @@ impl Editor {
     fn page_text_bounds(&self) -> Option<(PageTextKind, Bounds<Pixels>)> {
         let edit = self.page_text.as_ref()?;
         let layout = self.layout.as_ref()?;
-        let geometry = layout.geometry;
         let height = page_text_height();
         let page = edit.page.min(layout.page_count() - 1);
+        let geometry = layout.pages[page].geometry;
         let top = match edit.kind {
             PageTextKind::Header => geometry.header,
             PageTextKind::Footer => geometry.height - geometry.footer - height,

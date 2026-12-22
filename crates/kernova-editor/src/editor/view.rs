@@ -24,7 +24,8 @@ pub(crate) struct Frame {
     pub scroll: Point<Pixels>,
     /// The pages in view.
     pub pages: std::ops::Range<usize>,
-    pub page_left: Pixels,
+    /// Their top-left corners in the view, before scrolling.
+    pub corners: Vec<Point<Pixels>>,
     pub selection: Selection,
     pub composition: Option<(Position, Position)>,
     pub content_size: gpui_kit::Size<Pixels>,
@@ -103,40 +104,49 @@ impl Editor {
             .map_or(1, |page| page + 1)
     }
 
-    /// The height of a page in the view with the gap after it.
-    fn page_stride(&self, layout: &DocumentLayout) -> Pixels {
-        layout.geometry.height * self.zoom + PAGE_GAP
-    }
-
     /// Top of a page in content coordinates (before scrolling).
     fn page_top(&self, layout: &DocumentLayout, page: usize) -> Pixels {
-        PAGE_GAP + self.page_stride(layout) * page as f32
+        PAGE_GAP * (page + 1) as f32 + layout.page_top(page) * self.zoom
     }
 
-    /// Left of the pages in content coordinates.
-    fn page_left(&self, layout: &DocumentLayout) -> Pixels {
-        let free = self.viewport.size.width - layout.geometry.width * self.zoom;
-        if free > PAGE_GAP * 2. {
-            free / 2.
-        } else {
-            PAGE_GAP
-        }
+    /// Left of a page in content coordinates: pages are centred in the view,
+    /// or below the widest one if that does not fit.
+    fn page_left(&self, layout: &DocumentLayout, page: usize) -> Pixels {
+        let room = self
+            .viewport
+            .size
+            .width
+            .max(self.content_size(layout).width);
+        (room - layout.pages[page].geometry.width * self.zoom) / 2.
     }
 
     pub(super) fn content_size(&self, layout: &DocumentLayout) -> gpui_kit::Size<Pixels> {
+        let gaps = PAGE_GAP * (layout.page_count() + 1) as f32;
         gpui_kit::size(
-            layout.geometry.width * self.zoom + PAGE_GAP * 2.,
-            self.page_top(layout, layout.page_count()),
+            layout.width() * self.zoom + PAGE_GAP * 2.,
+            layout.height() * self.zoom + gaps,
         )
+    }
+
+    /// The last page that starts at or above a height in content
+    /// coordinates, or the first page.
+    fn page_at(&self, layout: &DocumentLayout, y: Pixels) -> usize {
+        let (mut page, mut end) = (0, layout.page_count());
+        while end - page > 1 {
+            let middle = page + (end - page) / 2;
+            if self.page_top(layout, middle) <= y {
+                page = middle;
+            } else {
+                end = middle;
+            }
+        }
+        page
     }
 
     /// The pages in view.
     fn visible_pages(&self, layout: &DocumentLayout) -> std::ops::Range<usize> {
-        let page_at = |y: Pixels| ((y - PAGE_GAP) / self.page_stride(layout)).floor().max(0.0);
-        let first = page_at(self.scroll.y) as usize;
-        let last = page_at(self.scroll.y + self.viewport.size.height) as usize;
-        let count = layout.page_count();
-        first.min(count - 1)..(last + 1).min(count)
+        let bottom = self.scroll.y + self.viewport.size.height;
+        self.page_at(layout, self.scroll.y)..self.page_at(layout, bottom) + 1
     }
 
     /// A point in window coordinates in content coordinates.
@@ -144,24 +154,33 @@ impl Editor {
         at - self.viewport.origin + self.scroll
     }
 
-    /// The page at the height of a point in content coordinates, or the
-    /// first page above it, and the point from that page's top-left corner,
-    /// at 100%. There may be no page as far down.
+    /// The page nearest to a point in content coordinates, or the one above
+    /// it if it is between two, and the point from that page's top-left
+    /// corner, at 100%.
     pub(super) fn on_page(
         &self,
         layout: &DocumentLayout,
         at: Point<Pixels>,
     ) -> (usize, Point<Pixels>) {
-        let page = ((at.y - PAGE_GAP) / self.page_stride(layout)).floor();
-        let page = page.max(0.0) as usize;
-        (page, self.page_point(layout, page, at))
+        let page = self.page_at(layout, at.y);
+        let corner = self.page_corner(layout, page);
+        (page, (at - corner) * (1.0 / self.zoom))
     }
 
-    /// A point in content coordinates from a page's top-left corner, at
-    /// 100%.
-    fn page_point(&self, layout: &DocumentLayout, page: usize, at: Point<Pixels>) -> Point<Pixels> {
-        let corner = point(self.page_left(layout), self.page_top(layout, page));
-        (at - corner) * (1.0 / self.zoom)
+    /// How far right of a page's left edge a point in window coordinates is,
+    /// at 100%, whichever page it is on.
+    pub(super) fn x_on_page(
+        &self,
+        layout: &DocumentLayout,
+        page: usize,
+        at: Point<Pixels>,
+    ) -> Pixels {
+        (self.to_content(at).x - self.page_left(layout, page)) / self.zoom
+    }
+
+    /// The top-left corner of a page in content coordinates.
+    fn page_corner(&self, layout: &DocumentLayout, page: usize) -> Point<Pixels> {
+        point(self.page_left(layout, page), self.page_top(layout, page))
     }
 
     /// A point on a page, from its top-left corner at 100%, in content
@@ -172,7 +191,7 @@ impl Editor {
         page: usize,
         at: Point<Pixels>,
     ) -> Point<Pixels> {
-        point(self.page_left(layout), self.page_top(layout, page)) + at * self.zoom
+        self.page_corner(layout, page) + at * self.zoom
     }
 
     /// The position under a point in content coordinates.
@@ -181,9 +200,8 @@ impl Editor {
         layout: &DocumentLayout,
         at: Point<Pixels>,
     ) -> Option<(Position, bool)> {
-        let (page, _) = self.on_page(layout, at);
-        let page = page.min(layout.page_count() - 1);
-        layout.hit(page, self.page_point(layout, page, at))
+        let (page, at) = self.on_page(layout, at);
+        layout.hit(page, at)
     }
 
     /// The position under a point in window coordinates.
@@ -306,6 +324,7 @@ impl Editor {
                         &self.doc,
                         &fonts,
                         window.text_system(),
+                        &layout.pages[page].geometry,
                         page,
                         layout.page_count(),
                     );
@@ -316,13 +335,16 @@ impl Editor {
         let marks = self
             .show_marks
             .then(|| self.marks_on(&layout, visible.clone()));
+        let corners = (visible.clone())
+            .map(|page| self.page_corner(&layout, page))
+            .collect();
         let matches = self.matches_on(&layout, visible.clone());
         Frame {
             zoom: self.zoom,
-            page_left: self.page_left(&layout),
             content_size: self.content_size(&layout),
             layout,
             scroll: self.scroll,
+            corners,
             pages: visible,
             selection: self.selection,
             composition,

@@ -3,7 +3,7 @@
 
 use super::pages::PlacedLine;
 use super::{BlockLayout, ParagraphLayout, pt};
-use gpui_kit::{Bounds, Pixels, point, px, size};
+use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 use kernova_document::{BlockId, CellRef, TableDef, TableId};
 use std::ops::Range;
 use std::rc::Rc;
@@ -17,8 +17,7 @@ const CELL_PADDING_VERTICAL_PT: f32 = 1.0;
 /// A table cell laid out on a page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellBox {
-    /// The cell's edges, from the top-left corner of the page's content
-    /// area.
+    /// The cell's edges, from the page's top-left corner.
     pub bounds: Bounds<Pixels>,
     pub table: TableId,
     pub row: usize,
@@ -214,29 +213,31 @@ impl TableLayout {
         at(rows.start)..at(rows.end)
     }
 
-    /// Adds the cells of `rows` to a page, the first row's top at `top`.
+    /// Adds the cells of `rows` to a page, with the first row's top-left
+    /// corner at `at`.
     /// `blocks` are the table's.
     pub fn place(
         &self,
         table: TableId,
         rows: Range<usize>,
-        top: Pixels,
+        at: Point<Pixels>,
         blocks: &[BlockLayout],
         lines: &mut Vec<PlacedLine>,
         cells: &mut Vec<CellBox>,
     ) {
         for cell in &self.cells[self.cells_in(rows.clone())] {
-            let top = top + sum_heights(&self.rows[rows.start..cell.row]);
+            let top = at.y + sum_heights(&self.rows[rows.start..cell.row]);
             let height = sum_heights(&self.rows[cell.rows(self.rows.len())]);
             let first_line = lines.len();
             let mut y = top + pt(CELL_PADDING_VERTICAL_PT);
             for block in &blocks[cell.blocks.clone()] {
                 y += block.paragraph.space_before;
-                y = place_lines(block.id, &block.paragraph, y, Some(cells.len()), lines);
+                let at = point(at.x, y);
+                y = place_lines(block.id, &block.paragraph, at, Some(cells.len()), lines);
                 y += block.paragraph.space_after;
             }
             cells.push(CellBox {
-                bounds: Bounds::new(point(cell.left, top), size(cell.width, height)),
+                bounds: Bounds::new(point(at.x + cell.left, top), size(cell.width, height)),
                 table,
                 row: cell.row,
                 column: cell.column,
@@ -251,12 +252,12 @@ impl TableLayout {
     }
 }
 
-/// Adds all of a paragraph's lines from `y` down, and returns where they
-/// end.
+/// Adds all of a paragraph's lines from `at` down, and returns the height
+/// they end at.
 fn place_lines(
     block: BlockId,
     paragraph: &Rc<ParagraphLayout>,
-    mut y: Pixels,
+    mut at: Point<Pixels>,
     cell: Option<usize>,
     lines: &mut Vec<PlacedLine>,
 ) -> Pixels {
@@ -265,12 +266,12 @@ fn place_lines(
             block,
             paragraph: paragraph.clone(),
             line: index,
-            y,
+            at,
             cell,
         });
-        y += line.height;
+        at.y += line.height;
     }
-    y
+    at.y
 }
 
 fn sum_heights(rows: &[TableRow]) -> Pixels {

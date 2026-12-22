@@ -193,8 +193,11 @@ impl Editor {
                 let Some(layout) = self.layout.as_ref() else {
                     return;
                 };
-                let (_, at) = self.on_page(layout, self.to_content(event.position));
-                let x = at.x.clamp(px(0.), layout.geometry.width);
+                // From the page the drag started on, wherever the pointer is.
+                let page = border.page.min(layout.page_count() - 1);
+                let width = layout.pages[page].geometry.width;
+                let x = self.x_on_page(layout, page, event.position);
+                let x = x.clamp(px(0.), width);
                 self.drag = Some(Drag::Column { border, x });
                 cx.notify();
             }

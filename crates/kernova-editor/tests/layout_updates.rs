@@ -250,7 +250,7 @@ fn assert_same_lines(updated: &[PlacedLine], fresh: &[PlacedLine]) {
     let places = |lines: &[PlacedLine]| -> Vec<_> {
         lines
             .iter()
-            .map(|line| (line.block, line.line, line.y, line.cell))
+            .map(|line| (line.block, line.line, line.at, line.cell))
             .collect()
     };
     assert_eq!(places(updated), places(fresh));
@@ -284,9 +284,15 @@ fn assert_same_lines(updated: &[PlacedLine], fresh: &[PlacedLine]) {
 
 /// Checks that two layouts of `doc` show the same and find the same places.
 fn assert_same(doc: &Document, updated: &DocumentLayout, fresh: &DocumentLayout) {
-    assert_eq!(updated.geometry, fresh.geometry);
     assert_eq!(updated.page_count(), fresh.page_count());
+    assert_eq!(
+        (updated.width(), updated.height()),
+        (fresh.width(), fresh.height())
+    );
     for (page, (a, b)) in updated.pages.iter().zip(&fresh.pages).enumerate() {
+        assert_eq!(a.geometry, b.geometry);
+        assert_eq!(a.regions, b.regions);
+        assert_eq!(updated.page_top(page), fresh.page_top(page));
         assert_eq!(a.cells, b.cells, "cells of page {page}");
         assert_same_lines(&a.lines, &b.lines);
         assert_eq!(a.repeated.len(), b.repeated.len(), "page {page}");

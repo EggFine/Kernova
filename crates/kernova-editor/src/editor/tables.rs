@@ -2,7 +2,7 @@
 
 use super::{EditKind, Editor, Selection, input::delete_selection};
 use crate::layout;
-use gpui_kit::{Context, Pixels, Point, Window, point, px};
+use gpui_kit::{Context, Pixels, Point, Window, px};
 use kernova_document::{CellRef, Paragraph, Position, TableDef, TableId, Tx};
 
 /// The cell the cursor is in, and its table's size.
@@ -67,11 +67,9 @@ impl Editor {
     /// edge of a cell within three pixels of it.
     pub(super) fn column_border_at(&self, at: Point<Pixels>) -> Option<ColumnBorder> {
         let layout = self.layout.as_ref()?;
-        let geometry = layout.geometry;
         let (page, at) = self.on_page(layout, self.to_content(at));
-        let at = at - point(geometry.margin_left, geometry.margin_top);
         let near = px(3.) / self.zoom;
-        let cells = &layout.pages.get(page)?.cells;
+        let cells = &layout.pages[page].cells;
         let cell = cells.iter().find(|cell| {
             at.y >= cell.bounds.top()
                 && at.y <= cell.bounds.bottom()
@@ -90,9 +88,9 @@ impl Editor {
             table: cell.table,
             column: cell.column + cell.column_span - 1,
             page,
-            x: geometry.margin_left + cell.bounds.right(),
-            top: geometry.margin_top + top,
-            bottom: geometry.margin_top + bottom,
+            x: cell.bounds.right(),
+            top,
+            bottom,
         })
     }
 

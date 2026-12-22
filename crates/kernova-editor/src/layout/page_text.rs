@@ -23,14 +23,15 @@ pub struct PageTextLine {
 
 /// The header and footer of page `page` (from 0) of `pages`, shaped, in
 /// the text of the Normal style at the size of Chinese Word's Header style.
+/// `geometry` is the page's.
 pub fn page_texts(
     doc: &Document,
     fonts: &FontBook,
     text_system: &WindowTextSystem,
+    geometry: &PageGeometry,
     page: usize,
     pages: usize,
 ) -> Vec<PageTextLine> {
-    let geometry = PageGeometry::new(doc.page());
     let context = Context {
         doc,
         fonts,
