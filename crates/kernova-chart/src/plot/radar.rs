@@ -117,35 +117,42 @@ pub(super) fn draw(layout: &mut Layout, drawing: &mut Drawing, filled: bool, plo
         drawing.shape(Part::Axis(index), path, Fill::None, line, effects);
     }
 
-    if let (Some((index, axis)), false) = (up_axis, up.deleted) {
-        let format = axis.format.clone().unwrap_or_else(|| {
-            let series = group.series.first();
-            series.map_or(String::new(), |series| series.values.format.clone())
-        });
-        for value in scale.ticks() {
-            let Some(share) = scale.share(value) else {
-                continue;
-            };
-            let text = layout.env.numerals.format(value, &format);
-            let block = Block::of(&text, &up_hand, f32::INFINITY, fonts);
-            let (x, y) = at(0, share);
-            let left = x - 4.0 - block.width;
-            let top = y - block.height / 2.0;
-            // On the page's own colour, or the web runs through it.
-            let at = Rect::new(left, top, block.width, block.height);
-            if let Some(paper) = layout.paper() {
-                let (part, behind) = (Part::Axis(index), Path::rect(ink_of(at).grow(1.0)));
-                drawing.shape(part, behind, paper, None, Effects::default());
+    // The numbers up the first spoke: under lines, but over what is filled.
+    let numbers = |layout: &Layout, drawing: &mut Drawing| {
+        if let (Some((index, axis)), false) = (up_axis, up.deleted) {
+            let format = axis.format.clone().unwrap_or_else(|| {
+                let series = group.series.first();
+                series.map_or(String::new(), |series| series.values.format.clone())
+            });
+            for value in scale.ticks() {
+                let Some(share) = scale.share(value) else {
+                    continue;
+                };
+                let text = layout.env.numerals.format(value, &format);
+                let block = Block::of(&text, &up_hand, f32::INFINITY, fonts);
+                let (x, y) = at(0, share);
+                let left = x - 4.0 - block.width;
+                let top = y - block.height / 2.0;
+                // On the page's own colour, or the web runs through it.
+                let at = Rect::new(left, top, block.width, block.height);
+                if let Some(paper) = layout.paper().filter(|_| !filled) {
+                    let (part, behind) = (Part::Axis(index), Path::rect(ink_of(at).grow(1.0)));
+                    drawing.shape(part, behind, paper, None, Effects::default());
+                }
+                block.place_at(
+                    Part::Axis(index),
+                    left,
+                    top,
+                    Flush::Right,
+                    &mut drawing.marks,
+                );
             }
-            block.place_at(
-                Part::Axis(index),
-                left,
-                top,
-                Flush::Right,
-                &mut drawing.marks,
-            );
         }
+    };
+    if !filled {
+        numbers(layout, drawing);
     }
+
     let spans = data::spans(group, Blanks::Zero);
     let mut dots = Vec::new();
     for (s, (series, spans)) in group.series.iter().zip(&spans).enumerate() {
@@ -183,6 +190,9 @@ pub(super) fn draw(layout: &mut Layout, drawing: &mut Drawing, filled: bool, plo
         }
     }
 
+    if filled {
+        numbers(layout, drawing);
+    }
     let part = names_axis.map_or(Part::PlotArea, |(index, _)| Part::Axis(index));
     for (i, block) in blocks.into_iter().enumerate() {
         let (cos, sin) = direction(i);

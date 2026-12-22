@@ -314,11 +314,11 @@ fn solid_columns_are_as_high_as_their_values() {
     // Their fronts are not at a slant.
     let front = |i: usize| {
         let marks = picture.marks.iter().filter(|mark| mark.part == point(0, i));
-        let rects = marks.filter_map(|mark| match &mark.ink {
+        let mut rects = marks.filter_map(|mark| match &mark.ink {
             Ink::Shape { path, shade, .. } if *shade == 0.0 => path.bounds(),
             _ => None,
         });
-        rects.last().unwrap()
+        rects.next_back().unwrap()
     };
     let values = [4.3, 2.5, 3.5, 4.5];
     let unit = front(0).height / values[0];

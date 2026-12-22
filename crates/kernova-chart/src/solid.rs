@@ -178,7 +178,9 @@ impl Frame for Stage {
     }
 
     fn drop(&self, ruler: &Ruler) -> f32 {
-        if Some(ruler.axis) == self.into && !self.space.is_level() {
+        // At the left it starts where the values do: below their lowest.
+        let beside = self.is_far(ruler, true) || self.space.is_level();
+        if Some(ruler.axis) == self.into && !beside {
             0.5
         } else {
             0.0
