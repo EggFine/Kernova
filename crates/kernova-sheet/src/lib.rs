@@ -24,6 +24,7 @@
 //! formats; [`csv`] reads and writes CSV.
 
 mod cell;
+mod cells;
 pub mod csv;
 mod error;
 pub mod format;
@@ -43,6 +44,7 @@ pub use cell::{
     BadAddress, Cell, CellContent, CellError, CellRange, CellRef, MAX_COLS, MAX_ROWS, Value,
     column_name, parse_column,
 };
+pub use cells::Cells;
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
 pub use input::{Input, parse_input, parse_number};
