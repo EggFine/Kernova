@@ -116,6 +116,13 @@ gpui_kit::assets::icon_assets!(
         // 视图's 冻结窗格 and 缩放到选定区域.
         Snowflake,
         Maximize2,
+        // 数据's 排序和筛选.
+        ArrowDownAZ,
+        ArrowDownZA,
+        ArrowUpDown,
+        Funnel,
+        FunnelX,
+        ListFilter,
     ]
 );
 

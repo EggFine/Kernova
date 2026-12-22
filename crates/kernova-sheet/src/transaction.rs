@@ -11,6 +11,7 @@ use crate::formula::{Expr, parse};
 use crate::input::{Input, parse_input};
 use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, SeriesType};
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
+use crate::{AutoFilter, ColumnFilter, SortOptions, sort_order};
 use crate::{
     Cell, CellContent, CellError, CellRange, CellRef, CellStyle, EditError, MAX_COLS, MAX_ROWS,
     PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
@@ -684,24 +685,26 @@ impl Tx<'_> {
                         (range.len() > 1).then_some(range)
                     })
                     .collect();
-                new.props.page.print_area = new.props.page.print_area.and_then(|area| {
-                    let (lo, hi) = if axis == Axis::Rows {
-                        (area.start.row, area.end.row)
+                new.props.page.print_area = new
+                    .props
+                    .page
+                    .print_area
+                    .and_then(|area| shift_range(area, &shift));
+                new.props.filter = new.props.filter.take().and_then(|mut filter| {
+                    filter.range = shift_range(filter.range, &shift)?;
+                    if axis == Axis::Rows {
+                        filter.hidden = filter
+                            .hidden
+                            .iter()
+                            .filter_map(|row| shift.one(*row))
+                            .collect();
                     } else {
-                        (area.start.col, area.end.col)
-                    };
-                    let (lo, hi) = shift.pair(lo, hi)?;
-                    Some(if axis == Axis::Rows {
-                        CellRange::new(
-                            CellRef::new(lo, area.start.col),
-                            CellRef::new(hi, area.end.col),
-                        )
-                    } else {
-                        CellRange::new(
-                            CellRef::new(area.start.row, lo),
-                            CellRef::new(area.end.row, hi),
-                        )
-                    })
+                        filter.columns = std::mem::take(&mut filter.columns)
+                            .into_iter()
+                            .filter_map(|(col, condition)| Some((shift.one(col)?, condition)))
+                            .collect();
+                    }
+                    Some(filter)
                 });
             }
             let own = new.props.name.clone();
@@ -1063,6 +1066,190 @@ impl Tx<'_> {
         let at = at.filter(|at| *at != CellRef::new(0, 0));
         self.update_props(sheet, |props| {
             props.frozen = at;
+            Ok(())
+        })
+    }
+
+    /// Sorts the lines of `range` as Excel's 排序 does: whole rows (or,
+    /// left to right, columns) of it, with their formats, the relative
+    /// references of their formulas moving as a copy moves them. The
+    /// rows a 筛选 hides follow their values.
+    pub fn sort(
+        &mut self,
+        sheet: SheetId,
+        range: CellRange,
+        options: &SortOptions,
+    ) -> Result<(), EditError> {
+        Tx::check_range(range)?;
+        if range.len() > MAX_DENSE {
+            return Err(EditError::Invalid("要排序的区域太大。"));
+        }
+        let by_cols = options.left_to_right;
+        let (first, last) = if by_cols {
+            (range.start.col, range.end.col)
+        } else {
+            (range.start.row, range.end.row)
+        };
+        let across = if by_cols {
+            (range.start.row, range.end.row)
+        } else {
+            (range.start.col, range.end.col)
+        };
+        let first = first + u32::from(options.header);
+        if options.keys.is_empty() || first > last {
+            return Ok(());
+        }
+        if options
+            .keys
+            .iter()
+            .any(|key| key.line < across.0 || key.line > across.1)
+        {
+            return Err(EditError::Invalid("排序依据不在要排序的区域里。"));
+        }
+        let place = |line: u32, other: u32| {
+            if by_cols {
+                CellRef::new(other, line)
+            } else {
+                CellRef::new(line, other)
+            }
+        };
+        let source = self.sheet(sheet)?;
+        if source.props.merges.iter().any(|m| m.intersects(&range)) {
+            return Err(EditError::Invalid(
+                "若要执行此操作，所有合并单元格需大小相同。",
+            ));
+        }
+        let values: Vec<Vec<Value>> = (first..=last)
+            .map(|line| {
+                options
+                    .keys
+                    .iter()
+                    .map(|key| {
+                        source
+                            .cell(place(line, key.line))
+                            .map_or(Value::Empty, |cell| cell.computed().clone())
+                    })
+                    .collect()
+            })
+            .collect();
+        let order = sort_order(&values, options);
+        let cells: Vec<Vec<Option<Cell>>> = (first..=last)
+            .map(|line| {
+                (across.0..=across.1)
+                    .map(|other| source.cells.get(&place(line, other)).cloned())
+                    .collect()
+            })
+            .collect();
+        for (new, &old) in order.iter().enumerate() {
+            if new == old {
+                continue;
+            }
+            let delta = new as i64 - old as i64;
+            let (rows, cols) = if by_cols { (0, delta) } else { (delta, 0) };
+            for (k, other) in (across.0..=across.1).enumerate() {
+                let cell = Tx::copied(cells[old][k].clone(), rows, cols);
+                self.set_cell(sheet, place(first + new as u32, other), cell)?;
+            }
+        }
+        let filtered = self
+            .sheet(sheet)?
+            .props
+            .filter
+            .as_ref()
+            .is_some_and(|filter| filter.range.intersects(&range));
+        if filtered && !by_cols {
+            self.reapply_filter(sheet)?;
+        }
+        Ok(())
+    }
+
+    /// Turns 筛选 on over `range`, its headings on its first row, or off
+    /// with `None`, showing again every row it hid.
+    pub fn set_auto_filter(
+        &mut self,
+        sheet: SheetId,
+        range: Option<CellRange>,
+    ) -> Result<(), EditError> {
+        if let Some(range) = range {
+            Tx::check_range(range)?;
+        }
+        self.update_props(sheet, |props| {
+            props.filter = range.map(AutoFilter::new);
+            Ok(())
+        })
+    }
+
+    /// Sets a column's condition of the sheet's 筛选, or takes it off
+    /// with `None`, and applies them all again.
+    pub fn filter_column(
+        &mut self,
+        sheet: SheetId,
+        col: u32,
+        condition: Option<ColumnFilter>,
+    ) -> Result<(), EditError> {
+        let mut filter = self.auto_filter(sheet)?;
+        if col < filter.range.start.col || col > filter.range.end.col {
+            return Err(EditError::Invalid("这一列不在筛选的区域里。"));
+        }
+        match condition {
+            Some(condition) => filter.columns.insert(col, condition),
+            None => filter.columns.remove(&col),
+        };
+        self.apply_filter(sheet, filter)
+    }
+
+    /// 清除: takes every condition off, showing every row again.
+    pub fn clear_filter(&mut self, sheet: SheetId) -> Result<(), EditError> {
+        let mut filter = self.auto_filter(sheet)?;
+        filter.columns.clear();
+        self.apply_filter(sheet, filter)
+    }
+
+    /// 重新应用: the conditions again over the cells as they are now,
+    /// the range grown over rows added right below it.
+    pub fn reapply_filter(&mut self, sheet: SheetId) -> Result<(), EditError> {
+        let filter = self.auto_filter(sheet)?;
+        self.apply_filter(sheet, filter)
+    }
+
+    fn auto_filter(&self, sheet: SheetId) -> Result<AutoFilter, EditError> {
+        self.sheet(sheet)?
+            .props
+            .filter
+            .clone()
+            .ok_or(EditError::Invalid("这张工作表没有筛选。"))
+    }
+
+    fn apply_filter(&mut self, sheet: SheetId, mut filter: AutoFilter) -> Result<(), EditError> {
+        let source = self.sheet(sheet)?;
+        let (from, to) = (filter.range.start.col, filter.range.end.col);
+        let filled = |row: u32| {
+            (from..=to).any(|col| {
+                source
+                    .cell(CellRef::new(row, col))
+                    .is_some_and(|cell| !matches!(cell.content, CellContent::Value(Value::Empty)))
+            })
+        };
+        let mut end = filter.range.end.row;
+        while end + 1 < MAX_ROWS && filled(end + 1) {
+            end += 1;
+        }
+        filter.range.end.row = end;
+        let top = filter.range.start.row;
+        filter.hidden = if filter.columns.is_empty() || end <= top {
+            Default::default()
+        } else {
+            (top + 1..=end)
+                .filter(|row| {
+                    !filter.columns.iter().all(|(col, condition)| {
+                        let at = CellRef::new(*row, *col);
+                        condition.matches(&self.wb.value(sheet, at), &self.wb.display(sheet, at))
+                    })
+                })
+                .collect()
+        };
+        self.update_props(sheet, |props| {
+            props.filter = Some(filter);
             Ok(())
         })
     }
@@ -1628,6 +1815,29 @@ impl Tx<'_> {
 /// Whether formula text is one Kernova evaluates (parses, and uses only
 /// functions it knows).
 /// Which way `to` reaches past `from`: `None` if it is `from` itself.
+/// A range after rows or columns went in or out; `None` where all of it
+/// went.
+fn shift_range(range: CellRange, shift: &Shift<'_>) -> Option<CellRange> {
+    let rows = shift.axis == Axis::Rows;
+    let (lo, hi) = if rows {
+        (range.start.row, range.end.row)
+    } else {
+        (range.start.col, range.end.col)
+    };
+    let (lo, hi) = shift.pair(lo, hi)?;
+    Some(if rows {
+        CellRange::new(
+            CellRef::new(lo, range.start.col),
+            CellRef::new(hi, range.end.col),
+        )
+    } else {
+        CellRange::new(
+            CellRef::new(range.start.row, lo),
+            CellRef::new(range.end.row, hi),
+        )
+    })
+}
+
 fn fill_direction(from: CellRange, to: CellRange) -> Result<Option<FillDirection>, EditError> {
     let same_cols = to.start.col == from.start.col && to.end.col == from.end.col;
     let same_rows = to.start.row == from.start.row && to.end.row == from.end.row;

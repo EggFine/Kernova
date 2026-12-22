@@ -1,6 +1,6 @@
 //! Worksheets.
 
-use crate::{Cell, CellRange, CellRef};
+use crate::{AutoFilter, Cell, CellRange, CellRef};
 use kernova_document::Color;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -195,6 +195,10 @@ pub struct SheetProps {
     /// 100%.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zoom: Option<u16>,
+    /// 筛选: the range with the buttons on its headings, its conditions
+    /// and the rows they hide.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<AutoFilter>,
 }
 
 /// A worksheet: its id, name and layout, and its cells, kept sparsely.
@@ -248,11 +252,22 @@ impl Sheet {
 
     /// A row's height in points.
     pub fn row_height(&self, row: u32) -> f64 {
+        if self.filtered_out(row) {
+            return 0.0;
+        }
         self.props
             .rows
             .get(&row)
             .copied()
             .unwrap_or(DEFAULT_ROW_HEIGHT)
+    }
+
+    /// Whether the sheet's 筛选 hides the row.
+    pub fn filtered_out(&self, row: u32) -> bool {
+        self.props
+            .filter
+            .as_ref()
+            .is_some_and(|filter| filter.hidden.contains(&row))
     }
 
     /// The merged range a cell is part of, if any.

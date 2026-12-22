@@ -360,6 +360,10 @@ impl<'a> SheetLayout<'a> {
         }
         let heights: HashMap<u32, f32> = (used.start.row..=used.end.row)
             .map(|r| {
+                // A row the 筛选 hides does not print, as in Excel.
+                if sheet.filtered_out(r) {
+                    return (r, 0.0);
+                }
                 let set = sheet.props().rows.get(&r).map(|h| *h as f32);
                 let height = set.unwrap_or_else(|| {
                     (kernova_sheet::DEFAULT_ROW_HEIGHT as f32)
@@ -470,6 +474,10 @@ impl<'a> SheetLayout<'a> {
             let Some((x, y, w, h)) = bounds(*at) else {
                 continue;
             };
+            // A hidden row or column draws no borders either.
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
             let sides = [
                 (style.borders.top, (x, y, x + w, y)),
                 (style.borders.bottom, (x, y + h, x + w, y + h)),

@@ -409,3 +409,88 @@ fn page_setup_print_areas_and_sheet_views_go_both_ways() {
     assert_eq!(page(first), wb.sheet(first).unwrap().props().page);
     assert_eq!(page(second), wb.sheet(second).unwrap().props().page);
 }
+
+#[test]
+fn filters_go_both_ways_with_the_rows_they_hide() {
+    use kernova_sheet::{ColumnFilter, Condition, FilterOp};
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    let rows = [
+        ["产品", "一月"],
+        ["苹果", "1200"],
+        ["香蕉", "860"],
+        ["橙子", "640"],
+        ["葡萄", "1530"],
+    ];
+    wb.edit(Origin::User, |tx| {
+        for (r, row) in rows.iter().enumerate() {
+            for (c, text) in row.iter().enumerate() {
+                tx.set_input(sheet, CellRef::new(r as u32, c as u32), text)?;
+            }
+        }
+        tx.set_row_height(sheet, 2, Some(30.0))?;
+        tx.set_auto_filter(sheet, Some("A1:B5".parse().unwrap()))?;
+        tx.filter_column(
+            sheet,
+            0,
+            Some(ColumnFilter::Values {
+                texts: ["苹果", "香蕉", "葡萄"].map(str::to_owned).into(),
+                blanks: true,
+            }),
+        )?;
+        tx.filter_column(
+            sheet,
+            1,
+            Some(ColumnFilter::Custom {
+                first: Condition {
+                    op: FilterOp::Less,
+                    value: "900".into(),
+                },
+                second: Some(Condition {
+                    op: FilterOp::Contains,
+                    value: "5".into(),
+                }),
+                and: false,
+            }),
+        )
+    })
+    .unwrap();
+    let filter = wb.sheets()[0].props().filter.clone().unwrap();
+    assert_eq!(filter.hidden.iter().copied().collect::<Vec<_>>(), [1, 3]);
+    let bytes = kernova_xlsx::export(&wb).unwrap();
+    let imported = kernova_xlsx::import(&bytes).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let props = imported.workbook.sheets()[0].props().clone();
+    assert_eq!(props.filter, Some(filter));
+    // The rows the filter hid keep their height to come back with.
+    assert_eq!(props.rows.get(&2), Some(&30.0));
+    assert_eq!(props.rows.get(&1), None);
+    // As Excel writes 包含 and 不等于, and a row it hid on its own.
+    let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="A1" t="inlineStr"><is><t>水果</t></is></c></row>
+        <row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>香蕉</t></is></c></row>
+        <row r="3"><c r="A3" t="inlineStr"><is><t>苹果</t></is></c></row>
+        <row r="9" hidden="1"/>
+        </sheetData><autoFilter ref="A1:A3"><filterColumn colId="0"><customFilters and="1">
+        <customFilter val="*果*"/><customFilter operator="notEqual" val="蕉"/></customFilters>
+        </filterColumn></autoFilter></worksheet>"#;
+    let read = kernova_xlsx::import(&one_sheet(sheet_xml)).unwrap();
+    let props = read.workbook.sheets()[0].props().clone();
+    let filter = props.filter.unwrap();
+    assert_eq!(
+        filter.columns.get(&0),
+        Some(&ColumnFilter::Custom {
+            first: Condition {
+                op: FilterOp::Contains,
+                value: "果".into(),
+            },
+            second: Some(Condition {
+                op: FilterOp::NotEqual,
+                value: "蕉".into(),
+            }),
+            and: true,
+        })
+    );
+    assert_eq!(filter.hidden.iter().copied().collect::<Vec<_>>(), [1]);
+    assert_eq!(props.rows.get(&8), Some(&0.0), "hidden outside the filter");
+}

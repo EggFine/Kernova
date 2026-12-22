@@ -32,6 +32,7 @@ mod history;
 mod input;
 mod series;
 mod sheet;
+mod sort;
 mod style;
 mod transaction;
 mod workbook;
@@ -47,6 +48,9 @@ pub use series::{DateUnit, FillDirection, PasteOptions, PasteWhat, Series, Serie
 pub use sheet::{
     DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, PageScale,
     PageSetup, Paper, Sheet, SheetId, SheetProps, is_valid_sheet_name, same_sheet_name,
+};
+pub use sort::{
+    AutoFilter, ColumnFilter, Condition, FilterOp, SortKey, SortOptions, compare_values, sort_order,
 };
 pub use style::{
     BorderKind, BorderLine, Borders, CellStyle, DEFAULT_FONT, DEFAULT_FONT_SIZE, HAlign, StyleId,

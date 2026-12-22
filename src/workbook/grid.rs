@@ -222,11 +222,14 @@ impl SheetGrid {
         let sheet = grid.delegate().current_sheet();
         let props = sheet.props();
         let default_row = row_pixels(kernova_sheet::DEFAULT_ROW_HEIGHT);
+        // The rows the 筛选 hides, over the heights the rows keep.
+        let filtered = props.filter.iter().flat_map(|filter| filter.hidden.iter());
         let rows = AxisSizes::uniform(kernova_sheet::MAX_ROWS, default_row).with(
             props
                 .rows
                 .iter()
-                .map(|(row, height)| (*row, row_pixels(*height))),
+                .map(|(row, height)| (*row, row_pixels(*height)))
+                .chain(filtered.map(|row| (*row, 0.))),
         );
         let default_col = column_pixels(kernova_sheet::DEFAULT_COLUMN_WIDTH);
         let cols = AxisSizes::uniform(kernova_sheet::MAX_COLS, default_col).with(

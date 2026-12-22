@@ -550,8 +550,59 @@ impl WorkbookWindow {
                     .item(command("取消隐藏", |this, window, cx| {
                         this.hide_lines(Axis::Rows, false, window, cx)
                     })),
-                GridHit::Cell(_) | GridHit::Corner => menu
-                    .item(command("插入… (Ctrl++)", |this, window, cx| {
+                GridHit::Cell(_) | GridHit::Corner => {
+                    let filter_menu = {
+                        let book = book.clone();
+                        move |menu: neo_ui::Menu, _: &mut Window, _: &mut App| {
+                            let command = |label: &'static str,
+                                           run: fn(
+                                &mut WorkbookWindow,
+                                &mut Window,
+                                &mut Context<WorkbookWindow>,
+                            )| {
+                                let book = book.clone();
+                                MenuItem::new(label).on_click(move |_, window, cx| {
+                                    let _ = book.update(cx, |this, cx| run(this, window, cx));
+                                })
+                            };
+                            menu.item(command(
+                                "按所选单元格的值筛选",
+                                |this, window, cx| this.filter_by_active_value(window, cx),
+                            ))
+                            .item(command("清除筛选", |this, window, cx| {
+                                this.clear_filter(window, cx)
+                            }))
+                            .item(command("重新应用", |this, window, cx| {
+                                this.reapply_filter(window, cx)
+                            }))
+                        }
+                    };
+                    let sort_menu = {
+                        let book = book.clone();
+                        move |menu: neo_ui::Menu, _: &mut Window, _: &mut App| {
+                            let command = |label: &'static str,
+                                           run: fn(
+                                &mut WorkbookWindow,
+                                &mut Window,
+                                &mut Context<WorkbookWindow>,
+                            )| {
+                                let book = book.clone();
+                                MenuItem::new(label).on_click(move |_, window, cx| {
+                                    let _ = book.update(cx, |this, cx| run(this, window, cx));
+                                })
+                            };
+                            menu.item(command("升序", |this, window, cx| {
+                                this.sort_quick(false, window, cx)
+                            }))
+                            .item(command("降序", |this, window, cx| {
+                                this.sort_quick(true, window, cx)
+                            }))
+                            .item(command("自定义排序…", |this, window, cx| {
+                                this.ask_sort(window, cx)
+                            }))
+                        }
+                    };
+                    menu.item(command("插入… (Ctrl++)", |this, window, cx| {
                         this.insert_cells(&InsertCells, window, cx)
                     }))
                     .item(command("删除… (Ctrl+-)", |this, window, cx| {
@@ -559,7 +610,11 @@ impl WorkbookWindow {
                     }))
                     .item(command("清除内容", |this, window, cx| {
                         this.clear_cells(super::ribbon::Clear::Contents, window, cx)
-                    })),
+                    }))
+                    .separator()
+                    .submenu("筛选", filter_menu)
+                    .submenu("排序", sort_menu)
+                }
             }
         };
         self.context_menu = Some(PointMenu::open(

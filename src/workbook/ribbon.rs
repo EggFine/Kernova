@@ -721,6 +721,8 @@ impl WorkbookWindow {
             self.page_layout_groups(cx)
         } else if self.home.tab == VIEW {
             self.view_groups(cx)
+        } else if self.home.tab == DATA {
+            self.data_groups(cx)
         } else {
             let style = self.active_style(cx);
             vec![
@@ -736,6 +738,7 @@ impl WorkbookWindow {
             .tab(RibbonTab::app("file", "文件"))
             .tab(RibbonTab::new(HOME, "开始"))
             .tab(RibbonTab::new(PAGE_LAYOUT, "页面布局"))
+            .tab(RibbonTab::new(DATA, "数据"))
             .tab(RibbonTab::new(VIEW, "视图"))
             .selected(self.home.tab)
             .collapsed(self.home.collapsed)
@@ -748,7 +751,7 @@ impl WorkbookWindow {
                 });
             })
             .on_select(cx.listener(|this, id: &SharedString, window, cx| {
-                this.home.tab = [PAGE_LAYOUT, VIEW]
+                this.home.tab = [PAGE_LAYOUT, DATA, VIEW]
                     .into_iter()
                     .find(|tab| *tab == id.as_ref())
                     .unwrap_or(HOME);
@@ -1403,12 +1406,13 @@ impl WorkbookWindow {
                     this.ask_go_to_special(window, cx)
                 }))
             });
+        let sort_filter = self.sort_filter_menu(cx);
         RibbonGroup::new("editing", "编辑")
             .icon(IconName::Eraser)
             .fold_order(5)
             .child(
                 ribbon_rows()
-                    .child(ribbon_row().child(fill))
+                    .child(ribbon_row().child(fill).child(sort_filter))
                     .child(ribbon_row().child(clear))
                     .child(ribbon_row().child(find)),
             )
@@ -1429,6 +1433,7 @@ impl WorkbookWindow {
 const HOME: &str = "home";
 const PAGE_LAYOUT: &str = "page-layout";
 const VIEW: &str = "view";
+const DATA: &str = "data";
 
 /// A small button: its id, icon, the name it is read by, and its tooltip.
 struct Tool {

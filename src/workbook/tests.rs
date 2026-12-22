@@ -1740,3 +1740,173 @@ async fn each_sheet_keeps_its_zoom_and_the_file_keeps_it_too(cx: &mut TestAppCon
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ----- 第 8 步: sorting and filtering ---------------------------------------
+
+fn column_a(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> Vec<String> {
+    ["A2", "A3", "A4", "A5", "A6"]
+        .iter()
+        .map(|a1| shown(book, a1, cx))
+        .collect()
+}
+
+/// What the status bar says at its left, where the filter's count goes.
+fn filter_said(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> Option<String> {
+    cx.update(|cx| book.read(cx).filter_status(cx))
+}
+
+#[gpui_kit::test]
+async fn the_data_tab_sorts_by_the_active_column_and_asks_about_data_next_to_it(
+    cx: &mut TestAppContext,
+) {
+    let dir = folder("sort", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    click_label(window, "数据", cx);
+    // Four fruits selected, 总计 next to them: Excel's 排序提醒 asks.
+    go_to(window, &book, "A1:E5", cx);
+    click_id(window, gpui_kit::ElementId::from("sort-down"), cx);
+    click_id(window, answer(1), cx);
+    assert_eq!(
+        column_a(&book, cx),
+        ["香蕉", "葡萄", "苹果", "橙子", "总计"]
+    );
+    // 合计 is a formula on its row, and went with the row.
+    assert_eq!(shown(&book, "E2", cx), "2790");
+    assert_eq!(formula_at(&book, "E2", cx), "SUM(B2:D2)");
+    press(window, "ctrl-z", cx);
+    assert_eq!(
+        column_a(&book, cx),
+        ["苹果", "香蕉", "橙子", "葡萄", "总计"]
+    );
+    // One cell sorts its current region, the headings left where they are.
+    go_to(window, &book, "C3", cx);
+    click_id(window, gpui_kit::ElementId::from("sort-up"), cx);
+    assert_eq!(
+        column_a(&book, cx),
+        ["橙子", "香蕉", "苹果", "葡萄", "总计"]
+    );
+    assert_eq!(shown(&book, "A1", cx), "产品");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn the_sort_dialog_takes_levels_and_asks_for_each_one(cx: &mut TestAppContext) {
+    let dir = folder("sort-dialog", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    click_label(window, "数据", cx);
+    go_to(window, &book, "B2", cx);
+    click_id(window, gpui_kit::ElementId::from("sort-dialog"), cx);
+    // 一月, 降序: 总计 is the biggest, then 葡萄.
+    let way = gpui_kit::ElementId::from((
+        gpui_kit::ElementId::NamedInteger("sort-order".into(), 0),
+        gpui_kit::SharedString::from("1"),
+    ));
+    click_id(window, way, cx);
+    // A second level with nothing to go by keeps the dialog open.
+    click_id(window, gpui_kit::ElementId::from("add-sort-level"), cx);
+    click_id(window, gpui_kit::ElementId::from("apply-sort"), cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("apply-sort").is_some(), "the dialog stays");
+    })
+    .expect("window is open");
+    assert_eq!(shown(&book, "A2", cx), "苹果", "nothing sorted yet");
+    click_id(window, gpui_kit::ElementId::from("remove-sort-level"), cx);
+    click_id(window, gpui_kit::ElementId::from("apply-sort"), cx);
+    assert_eq!(
+        column_a(&book, cx),
+        ["总计", "葡萄", "苹果", "香蕉", "橙子"]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_filter_hides_rows_by_value_and_by_condition(cx: &mut TestAppContext) {
+    let dir = folder("filter", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    let hidden = |cx: &mut TestAppContext| -> Vec<u32> {
+        cx.update(|cx| {
+            book.read(cx)
+                .sheet_grid(cx)
+                .current_sheet()
+                .props()
+                .filter
+                .as_ref()
+                .map(|filter| filter.hidden.iter().copied().collect())
+                .unwrap_or_default()
+        })
+    };
+    go_to(window, &book, "B3", cx);
+    press(window, "ctrl-shift-l", cx);
+    let range = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .filter
+            .as_ref()
+            .map(|filter| filter.range)
+    });
+    assert_eq!(range, Some(range_of("A1:E6")));
+    // Alt+↓ on 产品: only 苹果 and 葡萄 ticked.
+    go_to(window, &book, "A1", cx);
+    press(window, "alt-down", cx);
+    click_id(window, gpui_kit::ElementId::from("filter-all"), cx);
+    // The list in order: 总计, 橙子, 苹果, 葡萄, 香蕉.
+    for at in [2, 3] {
+        click_id(
+            window,
+            gpui_kit::ElementId::NamedInteger("filter-item".into(), at),
+            cx,
+        );
+    }
+    click_id(window, gpui_kit::ElementId::from("apply-filter"), cx);
+    assert_eq!(hidden(cx), [2, 3, 5]);
+    assert_eq!(
+        filter_said(&book, cx).as_deref(),
+        Some("在 5 条记录中找到 2 个")
+    );
+    // 一月 at least 1300 as well: 葡萄 alone.
+    go_to(window, &book, "B1", cx);
+    press(window, "alt-down", cx);
+    click_label(window, "自定义筛选", cx);
+    click_label(window, "第一个条件的值", cx);
+    type_text(window, "1300", cx);
+    cx.update(|cx| {
+        let first = book.read(cx).sheet_grid(cx).current_sheet().props().clone();
+        assert!(first.filter.is_some());
+    });
+    // 等于 1300 lets nothing through: the condition is 大于 by the list.
+    let face = gpui_kit::ElementId::from((
+        gpui_kit::ElementId::from("filter-first-op"),
+        gpui_kit::SharedString::from("select-face"),
+    ));
+    click_id(window, face, cx);
+    let list = gpui_kit::ElementId::from((
+        gpui_kit::ElementId::from("filter-first-op"),
+        gpui_kit::SharedString::from("select-list"),
+    ));
+    let greater = gpui_kit::ElementId::from((list, gpui_kit::SharedString::from("option-2")));
+    click_id(window, greater, cx);
+    click_id(window, gpui_kit::ElementId::from("apply-filter"), cx);
+    assert_eq!(hidden(cx), [1, 2, 3, 5]);
+    // 清除 shows every row; Ctrl+Z puts the conditions back.
+    click_label(window, "数据", cx);
+    click_id(window, gpui_kit::ElementId::from("clear-filter"), cx);
+    assert!(hidden(cx).is_empty());
+    assert_eq!(filter_said(&book, cx), None);
+    press(window, "ctrl-z", cx);
+    assert_eq!(hidden(cx), [1, 2, 3, 5]);
+    click_id(window, gpui_kit::ElementId::from("toggle-filter"), cx);
+    assert!(hidden(cx).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn range_of(a1: &str) -> CellRange {
+    a1.parse().unwrap()
+}

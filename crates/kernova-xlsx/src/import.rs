@@ -6,9 +6,9 @@ use kernova_ooxml::xml::Element;
 use kernova_ooxml::{Package, is_legacy_office, package::rel_type};
 use kernova_sheet::formula::{offset_text, parse};
 use kernova_sheet::{
-    BorderLine, Borders, Cell, CellContent, CellError, CellRange, CellRef, CellStyle, Color,
-    HAlign, Metadata, PageScale, Paper, SheetProps, StyleId, VAlign, Value, Workbook,
-    WorkbookBuilder, is_evaluable, parse_column,
+    AutoFilter, BorderLine, Borders, Cell, CellContent, CellError, CellRange, CellRef, CellStyle,
+    Color, ColumnFilter, Condition, FilterOp, HAlign, Metadata, PageScale, Paper, SheetProps,
+    StyleId, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable, parse_column,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -627,6 +627,86 @@ fn print_area(workbook: &Element, tab: usize) -> Option<CellRange> {
         .or_else(|| place.parse::<CellRef>().ok().map(CellRange::cell))
 }
 
+/// The sheet's `autoFilter`: its range and the conditions Kernova reads,
+/// by the column's index on the sheet. Conditions it cannot read (colour,
+/// top 10, dates) are left off, and say so.
+fn read_auto_filter(xml: &Element, warnings: &mut Warnings) -> Option<AutoFilter> {
+    let element = xml.child("x:autoFilter")?;
+    let reference = element.attr("ref")?;
+    let range = reference
+        .parse::<CellRange>()
+        .ok()
+        .or_else(|| reference.parse::<CellRef>().ok().map(CellRange::cell))?;
+    let mut filter = AutoFilter::new(range);
+    for column in element.children_named("x:filterColumn") {
+        let Some(id) = column.attr("colId").and_then(|v| v.parse::<u32>().ok()) else {
+            continue;
+        };
+        let col = range.start.col + id;
+        if col > range.end.col {
+            continue;
+        }
+        let condition = if let Some(filters) = column.child("x:filters") {
+            let blanks = filters
+                .attr("blank")
+                .is_some_and(|v| v == "1" || v == "true");
+            let texts = filters
+                .children_named("x:filter")
+                .filter_map(|f| f.attr("val").map(str::to_owned))
+                .collect();
+            if filters.child("x:dateGroupItem").is_some() {
+                warnings.add("filter-dates", "筛选中按日期分组的条件未导入。");
+            }
+            Some(ColumnFilter::Values { texts, blanks })
+        } else if let Some(custom) = column.child("x:customFilters") {
+            let and = custom.attr("and").is_some_and(|v| v == "1" || v == "true");
+            let mut conditions = custom
+                .children_named("x:customFilter")
+                .map(|c| condition_of(c.attr("operator"), c.attr("val").unwrap_or_default()));
+            conditions.next().map(|first| ColumnFilter::Custom {
+                first,
+                second: conditions.next(),
+                and,
+            })
+        } else {
+            warnings.add(
+                "filter-other",
+                "筛选中按颜色、前 10 项或动态条件筛选的列未导入，这些行照文件里的样子隐藏。",
+            );
+            None
+        };
+        if let Some(condition) = condition {
+            filter.columns.insert(col, condition);
+        }
+    }
+    Some(filter)
+}
+
+/// A `customFilter` as a condition: 等于 with `*`s at its ends is 开头是,
+/// 结尾是 or 包含, as Excel writes them.
+fn condition_of(operator: Option<&str>, val: &str) -> Condition {
+    let wild = |text: &str| text.contains(['*', '?', '~']);
+    let (starts, ends) = (val.starts_with('*'), val.ends_with('*'));
+    let inner = val.trim_start_matches('*').trim_end_matches('*');
+    let plain = !inner.is_empty() && !wild(inner);
+    let (op, value) = match operator.unwrap_or("equal") {
+        "notEqual" if starts && ends && plain => (FilterOp::NotContains, inner),
+        "notEqual" => (FilterOp::NotEqual, val),
+        "greaterThan" => (FilterOp::Greater, val),
+        "greaterThanOrEqual" => (FilterOp::GreaterOrEqual, val),
+        "lessThan" => (FilterOp::Less, val),
+        "lessThanOrEqual" => (FilterOp::LessOrEqual, val),
+        _ if starts && ends && plain => (FilterOp::Contains, inner),
+        _ if ends && plain => (FilterOp::BeginsWith, inner),
+        _ if starts && plain => (FilterOp::EndsWith, inner),
+        _ => (FilterOp::Equal, val),
+    };
+    Condition {
+        op,
+        value: value.to_owned(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_sheet(
     xml: &Element,
@@ -647,6 +727,7 @@ fn read_sheet(
         props.tab_color = Some(color);
     }
     read_page_setup(xml, &mut props);
+    let mut filter = read_auto_filter(xml, warnings);
     if let Some(view) = xml
         .child("x:sheetViews")
         .and_then(|v| v.child("x:sheetView"))
@@ -726,7 +807,15 @@ fn read_sheet(
                 .attr("customHeight")
                 .is_some_and(|v| v == "1" || v == "true");
             let hidden = row.attr("hidden").is_some_and(|v| v == "1" || v == "true");
-            if hidden {
+            // A row the 筛选 hid keeps its height, to come back with it.
+            let filtered = hidden
+                && filter.as_ref().is_some_and(|filter| {
+                    filter.is_filtering() && r > filter.range.start.row && r <= filter.range.end.row
+                });
+            if filtered && let Some(filter) = &mut filter {
+                filter.hidden.insert(r);
+            }
+            if hidden && !filtered {
                 props.rows.insert(r, 0.0);
             } else if custom
                 && let Some(height) = row.attr("ht").and_then(|v| v.parse::<f64>().ok())
@@ -872,7 +961,6 @@ fn read_sheet(
             "表格（套用表格格式）已作为普通单元格导入。",
         ),
         ("x:hyperlinks", "hyperlinks", "超链接未导入，只保留了文字。"),
-        ("x:autoFilter", "filter", "筛选未导入。"),
         ("x:sheetProtection", "protection", "工作表保护未导入。"),
     ] {
         if xml.child(name).is_some() {
@@ -880,6 +968,7 @@ fn read_sheet(
         }
     }
     let _ = parse_column;
+    props.filter = filter;
     Ok((props, cells))
 }
 

@@ -12,6 +12,7 @@ mod lines;
 mod paste;
 mod print;
 mod ribbon;
+mod sort;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -78,6 +79,7 @@ pub fn bind_keys(cx: &mut App) {
     paste::bind_keys(cx);
     find::bind_keys(cx);
     print::bind_keys(cx);
+    sort::bind_keys(cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -1038,11 +1040,12 @@ impl WorkbookWindow {
         let book = grid.delegate();
         let several = !selection.bounds().is_cell() || selection.ranges().len() > 1;
         let summary = several.then(|| book.summary(&selection));
-        let mode = match mode {
-            None => "就绪",
-            Some(EditMode::Enter) => "输入",
-            Some(EditMode::Edit) => "编辑",
-            Some(EditMode::Point) => "点",
+        let filtered = self.filter_status(cx);
+        let mode: SharedString = match mode {
+            None => filtered.map_or("就绪".into(), SharedString::from),
+            Some(EditMode::Enter) => "输入".into(),
+            Some(EditMode::Edit) => "编辑".into(),
+            Some(EditMode::Point) => "点".into(),
         };
         let roomy = window.viewport_size().width >= window.rem_size() * 40.;
         h_flex()
@@ -1130,10 +1133,13 @@ impl Render for WorkbookWindow {
             .print
             .backstage
             .map(|page| self.backstage_view(page, cx));
-        let root = Self::print_actions(
-            Self::find_actions(
-                Self::paste_actions(
-                    Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+        let root = Self::sort_actions(
+            Self::print_actions(
+                Self::find_actions(
+                    Self::paste_actions(
+                        Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                        cx,
+                    ),
                     cx,
                 ),
                 cx,

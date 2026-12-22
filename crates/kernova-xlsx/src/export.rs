@@ -9,8 +9,9 @@ use kernova_ooxml::PackageWriter;
 use kernova_ooxml::xml::Writer;
 use kernova_sheet::formula::parse;
 use kernova_sheet::{
-    BorderLine, Borders, CellContent, CellError, CellRange, CellStyle, Color, HAlign, PageScale,
-    Sheet, VAlign, Value, Workbook, column_name,
+    AutoFilter, BorderLine, Borders, CellContent, CellError, CellRange, CellStyle, Color,
+    ColumnFilter, Condition, FilterOp, HAlign, PageScale, Sheet, VAlign, Value, Workbook,
+    column_name,
 };
 use std::collections::HashMap;
 
@@ -191,6 +192,84 @@ fn app(workbook: &Workbook) -> String {
 }
 
 /// A sheet's name as a reference writes it, quoted where it has to be.
+/// `销售!$A$1:$D$5`, as Excel's defined names refer to a range.
+fn absolute_range(sheet: &str, range: CellRange) -> String {
+    let corner = |at: kernova_sheet::CellRef| format!("${}${}", column_name(at.col), at.row + 1);
+    format!(
+        "{}!{}:{}",
+        sheet_reference_name(sheet),
+        corner(range.start),
+        corner(range.end)
+    )
+}
+
+/// A 筛选 as the sheet's `autoFilter`, its columns by their place in it.
+fn write_auto_filter(w: &mut Writer, filter: &AutoFilter) {
+    let reference = format!("{}:{}", filter.range.start, filter.range.end);
+    if filter.columns.is_empty() {
+        w.empty("autoFilter", &[("ref", &reference)]);
+        return;
+    }
+    w.open("autoFilter", &[("ref", &reference)]);
+    for (col, condition) in &filter.columns {
+        let id = (col - filter.range.start.col).to_string();
+        w.open("filterColumn", &[("colId", &id)]);
+        match condition {
+            ColumnFilter::Values { texts, blanks } => {
+                let attrs: &[(&str, &str)] = if *blanks { &[("blank", "1")] } else { &[] };
+                if texts.is_empty() {
+                    w.empty("filters", attrs);
+                } else {
+                    w.open("filters", attrs);
+                    for text in texts {
+                        w.empty("filter", &[("val", text)]);
+                    }
+                    w.close("filters");
+                }
+            }
+            ColumnFilter::Custom { first, second, and } => {
+                let attrs: &[(&str, &str)] = if *and && second.is_some() {
+                    &[("and", "1")]
+                } else {
+                    &[]
+                };
+                w.open("customFilters", attrs);
+                for condition in std::iter::once(first).chain(second) {
+                    let (operator, val) = custom_filter(condition);
+                    let mut attrs = Vec::new();
+                    if let Some(operator) = operator {
+                        attrs.push(("operator", operator));
+                    }
+                    attrs.push(("val", val.as_str()));
+                    w.empty("customFilter", &attrs);
+                }
+                w.close("customFilters");
+            }
+        }
+        w.close("filterColumn");
+    }
+    w.close("autoFilter");
+}
+
+/// A condition as a `customFilter`: its operator (none for 等于) and its
+/// value, where 开头是, 结尾是 and 包含 are 等于 with `*`s, as Excel
+/// writes them.
+fn custom_filter(condition: &Condition) -> (Option<&'static str>, String) {
+    let value = &condition.value;
+    match condition.op {
+        FilterOp::Equal => (None, value.clone()),
+        FilterOp::NotEqual => (Some("notEqual"), value.clone()),
+        FilterOp::Greater => (Some("greaterThan"), value.clone()),
+        FilterOp::GreaterOrEqual => (Some("greaterThanOrEqual"), value.clone()),
+        FilterOp::Less => (Some("lessThan"), value.clone()),
+        FilterOp::LessOrEqual => (Some("lessThanOrEqual"), value.clone()),
+        FilterOp::BeginsWith => (None, format!("{value}*")),
+        FilterOp::EndsWith => (None, format!("*{value}")),
+        FilterOp::Contains => (None, format!("*{value}*")),
+        FilterOp::NotContains => (Some("notEqual"), format!("*{value}*")),
+    }
+}
+
 fn sheet_reference_name(name: &str) -> String {
     let plain = name
         .chars()
@@ -255,8 +334,30 @@ fn workbook_part(workbook: &Workbook) -> String {
             ))
         })
         .collect();
-    if !areas.is_empty() {
+    // The range of each sheet's 筛选, named as Excel names it.
+    let filters: Vec<(usize, String)> = workbook
+        .sheets()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, sheet)| {
+            let range = sheet.props().filter.as_ref()?.range;
+            Some((index, absolute_range(sheet.name(), range)))
+        })
+        .collect();
+    if !areas.is_empty() || !filters.is_empty() {
         w.open("definedNames", &[]);
+        for (index, range) in &filters {
+            let index = index.to_string();
+            w.text_element(
+                "definedName",
+                &[
+                    ("name", "_xlnm._FilterDatabase"),
+                    ("localSheetId", &index),
+                    ("hidden", "1"),
+                ],
+                range,
+            );
+        }
         for (index, area) in &areas {
             let index = index.to_string();
             w.text_element(
@@ -730,6 +831,8 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
     w.open("sheetData", &[]);
     let mut rows: Vec<u32> = sheet.cells().map(|(at, _)| at.row).collect();
     rows.extend(props.rows.keys().copied());
+    let filtered = props.filter.as_ref().map(|filter| &filter.hidden);
+    rows.extend(filtered.into_iter().flatten().copied());
     rows.sort_unstable();
     rows.dedup();
     let mut cells = sheet.cells().peekable();
@@ -743,6 +846,9 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
             if height == "0" {
                 attrs.push(("hidden", "1"));
             }
+        }
+        if sheet.filtered_out(row) && height.as_deref() != Some("0") {
+            attrs.push(("hidden", "1"));
         }
         let has_cells = cells.peek().is_some_and(|(at, _)| at.row == row);
         if !has_cells {
@@ -809,6 +915,9 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
         w.close("row");
     }
     w.close("sheetData");
+    if let Some(filter) = &props.filter {
+        write_auto_filter(&mut w, filter);
+    }
     if !props.merges.is_empty() {
         w.open("mergeCells", &[("count", &props.merges.len().to_string())]);
         for merge in &props.merges {
