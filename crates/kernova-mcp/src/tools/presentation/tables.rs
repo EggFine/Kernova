@@ -4,9 +4,7 @@ use super::measure::placed;
 use super::shapes::table_size;
 use super::text::{Written, check_length, paragraphs_like, picked};
 use super::*;
-use kernova_slides::{
-    DEFAULT_TABLE_STYLE, MAX_TABLE_SIZE, RunFormat, Table, TableCell, TableRow, TextBody,
-};
+use kernova_slides::{DEFAULT_TABLE_STYLE, MAX_TABLE_SIZE, Table, TableCell, TableRow, TextBody};
 use std::ops::RangeInclusive;
 
 /// The tools of this file.
@@ -181,7 +179,7 @@ fn set_slide_table_cells(args: &Args, open: &OpenPresentation) -> Result<Prepare
                 .map(Written::plain)
                 .collect();
             let cell = &mut table.rows[row].cells[column].text;
-            cell.paragraphs = paragraphs_like(&lines, cell, &RunFormat::default());
+            cell.paragraphs = paragraphs_like(&lines, cell);
             set += 1;
         }
     }
@@ -260,14 +258,10 @@ fn rebuilt(table: &Table, rows: &[Option<usize>], columns: &[Option<usize>]) -> 
                     },
                     _ => TableCell {
                         text: TextBody {
-                            paragraphs: paragraphs_like(
-                                &[Written::plain("")],
-                                &old.text,
-                                &RunFormat::default(),
-                            ),
+                            paragraphs: paragraphs_like(&[Written::plain("")], &old.text),
                             ..old.text.clone()
                         },
-                        fill: old.fill,
+                        fill: old.fill.clone(),
                         ..TableCell::default()
                     },
                 }
@@ -476,7 +470,7 @@ fn edit_slide_table(args: &Args, open: &OpenPresentation) -> Result<PreparedEdit
             let (down, across) = cells_of(args, table)?;
             let mut new = table.clone();
             for cell in picked(&mut new, &down, &across) {
-                cell.fill = color;
+                cell.fill = color.map(Fill::Solid);
             }
             new
         }

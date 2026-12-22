@@ -5,7 +5,7 @@ use super::measure::bounds;
 use super::text::all_placed;
 use super::*;
 use kernova_slides::{
-    Adjustment, Crop, Dash, LineEnd, Outline, PRESET_GEOMETRIES, Placeholder, Table, ZOrder,
+    Adjustment, Crop, Dash, LineEndKind, Outline, PRESET_GEOMETRIES, Placeholder, Table, ZOrder,
     is_preset_geometry,
 };
 use std::collections::HashMap;
@@ -123,13 +123,13 @@ const DASHES: &[(&str, Dash)] = &[
     ("system_dash_dot", Dash::SystemDashDot),
     ("system_dash_dot_dot", Dash::SystemDashDotDot),
 ];
-const ENDS: &[(&str, LineEnd)] = &[
-    ("none", LineEnd::None),
-    ("triangle", LineEnd::Triangle),
-    ("stealth", LineEnd::Stealth),
-    ("diamond", LineEnd::Diamond),
-    ("oval", LineEnd::Oval),
-    ("arrow", LineEnd::Arrow),
+const ENDS: &[(&str, LineEndKind)] = &[
+    ("none", LineEndKind::None),
+    ("triangle", LineEndKind::Triangle),
+    ("stealth", LineEndKind::Stealth),
+    ("diamond", LineEndKind::Diamond),
+    ("oval", LineEndKind::Oval),
+    ("arrow", LineEndKind::Arrow),
 ];
 
 fn words<T>(choices: &[(&'static str, T)]) -> Vec<&'static str> {
@@ -174,14 +174,14 @@ pub(super) fn look_inputs() -> Vec<(&'static str, Value)> {
 }
 
 /// Changes to a shape's fill and line; `None` leaves a property alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Look {
     fill: Option<Option<Color>>,
     color: Option<Option<Color>>,
     width: Option<i64>,
     dash: Option<Dash>,
-    start: Option<LineEnd>,
-    end: Option<LineEnd>,
+    start: Option<LineEndKind>,
+    end: Option<LineEndKind>,
 }
 
 impl Look {
@@ -199,7 +199,7 @@ impl Look {
         let lined = Look {
             fill: None,
             color: None,
-            ..look
+            ..look.clone()
         };
         if look.color == Some(None) && lined != Look::default() {
             return Err(ToolError::new(
@@ -215,11 +215,11 @@ impl Look {
 
     pub fn apply(&self, geometry: &mut Geometry) {
         if let Some(fill) = self.fill {
-            geometry.fill = fill;
+            geometry.fill = fill.into();
         }
         let line = Look {
             fill: None,
-            ..*self
+            ..self.clone()
         };
         match self.color {
             Some(None) => geometry.outline = None,
@@ -227,19 +227,19 @@ impl Look {
             _ => {
                 let outline = geometry.outline.get_or_insert_with(Outline::default);
                 if let Some(Some(color)) = self.color {
-                    outline.color = color;
+                    outline.ink = color.into();
                 }
                 if let Some(width) = self.width {
                     outline.width = width;
                 }
-                if let Some(dash) = self.dash {
-                    outline.dash = dash;
+                if let Some(dash) = &self.dash {
+                    outline.dash = dash.clone();
                 }
                 if let Some(start) = self.start {
-                    outline.head = start;
+                    outline.head.kind = start;
                 }
                 if let Some(end) = self.end {
-                    outline.tail = end;
+                    outline.tail.kind = end;
                 }
             }
         }
@@ -249,16 +249,16 @@ impl Look {
 /// A line by the names the tools take.
 pub(super) fn outline_info(outline: &Outline) -> serde_json::Map<String, Value> {
     let mut info = serde_json::Map::new();
-    info.insert("line_color".into(), json!(outline.color));
+    info.insert("line_color".into(), json!(outline.ink));
     info.insert("line_width_pt".into(), json!(points(outline.width)));
     if outline.dash != Dash::Solid {
         info.insert("line_dash".into(), json!(word(DASHES, &outline.dash)));
     }
-    if outline.head != LineEnd::None {
-        info.insert("line_start".into(), json!(word(ENDS, &outline.head)));
+    if outline.head.kind != LineEndKind::None {
+        info.insert("line_start".into(), json!(word(ENDS, &outline.head.kind)));
     }
-    if outline.tail != LineEnd::None {
-        info.insert("line_end".into(), json!(word(ENDS, &outline.tail)));
+    if outline.tail.kind != LineEndKind::None {
+        info.insert("line_end".into(), json!(word(ENDS, &outline.tail.kind)));
     }
     info
 }
