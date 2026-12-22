@@ -4,7 +4,6 @@
 use super::{EditorCommand, Small, group};
 use crate::workspace::{Find, Replace, Workspace};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -19,7 +18,8 @@ use neo_ui::ribbon::{
     RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup, RibbonSplitButton, ribbon_row,
     ribbon_rows,
 };
-use neo_ui::{Button, DropdownMenu as _, MenuItem, Popover};
+use neo_ui::{Button, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize};
+use std::rc::Rc;
 
 /// Chinese font sizes, as Chinese Word lists them first, in points.
 pub(in crate::workspace) const NAMED_SIZES: &[(&str, f32)] = &[
@@ -101,73 +101,51 @@ const STYLE_ORDER: &[&str] = &[
 /// How many styles the gallery's row shows; the rest are under 其他.
 const STYLES_SHOWN: usize = 3;
 
-#[derive(Clone)]
-pub(in crate::workspace) struct FontChoice {
-    title: SharedString,
-    family: SharedString,
-}
-
-/// The fonts the font lists offer: all of them, or only the Chinese ones.
-pub(in crate::workspace) fn font_choices(fonts: &FontBook, chinese: bool) -> Vec<FontChoice> {
+/// The fonts the font lists offer, all of them or only the Chinese ones:
+/// each its family, shown by its name (宋体 for SimSun).
+pub(in crate::workspace) fn font_options(
+    fonts: &FontBook,
+    chinese: bool,
+) -> Rc<[SelectOption<SharedString>]> {
     fonts
         .families()
         .into_iter()
         .filter(|family| !chinese || fonts::is_chinese_family(family))
-        .map(|family| FontChoice {
-            title: fonts::display_name(&family).to_owned().into(),
-            family,
+        .map(|family| {
+            let title = fonts::display_name(&family).to_owned();
+            SelectOption::new(family, title)
         })
         .collect()
 }
 
-/// The sizes the size lists offer: Chinese Word's named ones, then points.
-pub(in crate::workspace) fn size_choices() -> Vec<SizeChoice> {
+/// The sizes the size lists offer, Chinese Word's named ones then points,
+/// each by its place in the list: 12 points is in it twice, as 小四 and 12.
+pub(in crate::workspace) fn size_options() -> Rc<[SelectOption<usize>]> {
     NAMED_SIZES
         .iter()
-        .map(|(name, points)| SizeChoice {
-            title: (*name).into(),
-            points: *points,
-        })
-        .chain(POINT_SIZES.iter().map(|points| SizeChoice {
-            title: size_label(*points).into(),
-            points: *points,
-        }))
+        .map(|(name, _)| (*name).to_owned())
+        .chain(POINT_SIZES.iter().map(|points| size_label(*points)))
+        .enumerate()
+        .map(|(at, title)| SelectOption::new(at, title))
         .collect()
 }
 
-impl SelectItem for FontChoice {
-    type Value = SharedString;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &SharedString {
-        &self.family
-    }
-
-    fn matches(&self, query: &str) -> bool {
-        let query = query.to_lowercase();
-        self.title.to_lowercase().contains(&query) || self.family.to_lowercase().contains(&query)
+/// The points of the size lists' choice at `at`.
+pub(in crate::workspace) fn size_points(at: usize) -> Option<f32> {
+    match NAMED_SIZES.get(at) {
+        Some((_, points)) => Some(*points),
+        None => POINT_SIZES.get(at - NAMED_SIZES.len()).copied(),
     }
 }
 
-#[derive(Clone)]
-pub(in crate::workspace) struct SizeChoice {
-    title: SharedString,
-    points: f32,
-}
-
-impl SelectItem for SizeChoice {
-    type Value = f32;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &f32 {
-        &self.points
-    }
+/// The size lists' choice for `points`: `kept` while it is that size, so
+/// that a size picked by its number stays shown as one, else the first of
+/// that size.
+pub(in crate::workspace) fn size_choice(points: f32, kept: Option<usize>) -> Option<usize> {
+    kept.filter(|&at| size_points(at) == Some(points))
+        .or_else(|| {
+            (0..NAMED_SIZES.len() + POINT_SIZES.len()).find(|&at| size_points(at) == Some(points))
+        })
 }
 
 /// Which color palette is open.
@@ -180,8 +158,8 @@ pub(in crate::workspace) enum Palette {
 /// The font and size lists, kept in step with the formatting at the
 /// cursor, and which palette or picker is open.
 pub(in crate::workspace) struct FormatControls {
-    font: Entity<SelectState<SearchableVec<FontChoice>>>,
-    size: Entity<SelectState<Vec<SizeChoice>>>,
+    font_options: Rc<[SelectOption<SharedString>]>,
+    size_options: Rc<[SelectOption<usize>]>,
     pub(in crate::workspace) fonts: FontBook,
     open_palette: Option<Palette>,
     /// The colours the highlight's and the font colour's buttons apply:
@@ -192,28 +170,23 @@ pub(in crate::workspace) struct FormatControls {
     /// the table it would insert.
     pub(super) table_picker_open: bool,
     pub(super) table_size: (usize, usize),
-    /// The font family and size shown when they are not in their lists.
+    /// The font family and size at the cursor, shown by name when they are
+    /// not in their lists, and the size list's choice for that size.
     family_shown: SharedString,
     size_shown: f32,
-    _subscriptions: Vec<Subscription>,
+    size_chosen: Option<usize>,
+    /// Whether text is selected. The lists then show the formatting at the
+    /// cursor without choosing it, so that picking that same font or size
+    /// still applies it to the whole selection, which may hold others.
+    selecting: bool,
 }
 
 impl FormatControls {
-    pub(in crate::workspace) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    pub(in crate::workspace) fn new(window: &Window) -> Self {
         let fonts = FontBook::new(window.text_system().all_font_names());
-        let font_choices = font_choices(&fonts, false);
-        let size_choices = size_choices();
-        let font = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(font_choices), None, window, cx).searchable(true)
-        });
-        let size = cx.new(|cx| SelectState::new(size_choices, None, window, cx));
-        let subscriptions = vec![
-            cx.subscribe_in(&font, window, Workspace::on_font_chosen),
-            cx.subscribe_in(&size, window, Workspace::on_size_chosen),
-        ];
         FormatControls {
-            font,
-            size,
+            font_options: font_options(&fonts, false),
+            size_options: size_options(),
             fonts,
             open_palette: None,
             last_highlight: Some(Color::rgb(0xFF, 0xFF, 0x00)),
@@ -222,7 +195,8 @@ impl FormatControls {
             table_size: (0, 0),
             family_shown: SharedString::default(),
             size_shown: 0.0,
-            _subscriptions: subscriptions,
+            size_chosen: None,
+            selecting: false,
         }
     }
 }
@@ -275,47 +249,24 @@ pub(in crate::workspace) fn size_label(points: f32) -> String {
 
 impl Workspace {
     /// Shows the formatting at the cursor in the font and size lists.
-    pub(in crate::workspace) fn sync_format_controls(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let formatting = self.editor.read(cx).formatting();
+    pub(in crate::workspace) fn sync_format_controls(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let formatting = editor.formatting();
+        let selecting = !editor.selection().is_collapsed();
         let format = &mut self.format;
-        let family = if formatting.east_asian {
+        format.selecting = selecting;
+        format.family_shown = if formatting.east_asian {
             format
                 .fonts
                 .east_asian(formatting.font_family_east_asia.as_deref())
         } else {
             format.fonts.latin(formatting.font_family.as_deref())
         };
-        format.family_shown = family.clone();
-        format.font.update(cx, |state, cx| {
-            if state.selected_value() != Some(&family) {
-                state.set_selected_value(&family, window, cx);
-            }
-        });
-
-        let size = formatting.font_size;
-        format.size_shown = size;
-        format.size.update(cx, |state, cx| {
-            // A size picked by its number stays shown as one.
-            if state.selected_value() != Some(&size) {
-                state.set_selected_value(&size, window, cx);
-            }
-        });
+        format.size_shown = formatting.font_size;
+        format.size_chosen = size_choice(formatting.font_size, format.size_chosen);
     }
 
-    fn on_font_chosen(
-        &mut self,
-        _: &Entity<SelectState<SearchableVec<FontChoice>>>,
-        event: &SelectEvent<SearchableVec<FontChoice>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SelectEvent::Confirm(Some(family)) = event else {
-            return;
-        };
+    fn choose_font(&mut self, family: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let family = family.to_string();
         // As in Word: a Chinese font applies to Chinese and Latin text, any
         // other font to Latin text only.
@@ -328,18 +279,13 @@ impl Workspace {
         });
     }
 
-    fn on_size_chosen(
-        &mut self,
-        _: &Entity<SelectState<Vec<SizeChoice>>>,
-        event: &SelectEvent<Vec<SizeChoice>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SelectEvent::Confirm(Some(points)) = event else {
+    fn choose_size(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(points) = size_points(at) else {
             return;
         };
-        let points = *points;
+        self.format.size_chosen = Some(at);
         self.format_text(window, cx, move |props| props.font_size = Some(points));
+        cx.notify();
     }
 
     fn format_text(
@@ -483,20 +429,38 @@ impl Workspace {
             // A select fills its parent, so each sits in a box of its width.
             .child(
                 div().flex_none().w(rems(7.5)).child(
-                    neo_ui::select_compact(&self.format.font, cx)
-                        .id("font-family")
+                    Select::new("font-family", self.format.font_options.clone())
+                        .size(SelectSize::Compact)
+                        .searchable(true)
                         .menu_width(rems(15.))
-                        .placeholder(fonts::display_name(&self.format.family_shown).to_owned())
-                        .search_placeholder("搜索字体")
-                        .accessibility_label("字体"),
+                        .selected(
+                            (!self.format.selecting).then(|| self.format.family_shown.clone()),
+                        )
+                        .shown_text(fonts::display_name(&self.format.family_shown).to_owned())
+                        .accessibility_label("字体")
+                        .on_change(cx.listener(|this, family: &SharedString, window, cx| {
+                            this.choose_font(family, window, cx)
+                        })),
                 ),
             )
             .child(
                 div().flex_none().w(rems(4.5)).child(
-                    neo_ui::select_compact(&self.format.size, cx)
-                        .id("font-size")
-                        .placeholder(size_label(self.format.size_shown))
-                        .accessibility_label("字号"),
+                    Select::new("font-size", self.format.size_options.clone())
+                        .size(SelectSize::Compact)
+                        .selected(self.format.size_chosen.filter(|_| !self.format.selecting))
+                        .shown_text(
+                            self.format
+                                .size_chosen
+                                .and_then(|at| self.format.size_options.get(at))
+                                .map_or_else(
+                                    || size_label(self.format.size_shown).into(),
+                                    |option| option.label().clone(),
+                                ),
+                        )
+                        .accessibility_label("字号")
+                        .on_change(cx.listener(|this, at: &usize, window, cx| {
+                            this.choose_size(*at, window, cx)
+                        })),
                 ),
             )
             .child(self.small_button(

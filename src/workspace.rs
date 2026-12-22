@@ -20,9 +20,7 @@ mod ribbon;
 mod title_bar;
 
 use find_bar::FindBar;
-use gpui_kit::assets::IconName;
-use gpui_kit::base::{TestSupportExt as _, ValueMapping};
-use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -30,7 +28,7 @@ use kernova_document::{Document, Origin};
 use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
 use mcp::McpLink;
-use neo_ui::{Button, Toast};
+use neo_ui::{Button, Toast, ZoomControl};
 use ribbon::{FormatControls, RibbonState, ToggleRibbon};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -193,8 +191,6 @@ pub struct Workspace {
     last_bounds: Option<WindowBounds>,
     format: FormatControls,
     ribbon: RibbonState,
-    /// The zoom slider in the status bar, its value the zoom in per cent.
-    zoom_slider: Entity<SliderState>,
     find_bar: FindBar,
     /// Where the unsaved document is copied for after a crash.
     recovery: Option<Arc<crate::recovery::RecoverySession>>,
@@ -223,34 +219,11 @@ impl Workspace {
                 this.unsaved_edits = true;
                 this.update_title(window, cx);
             }
-            this.sync_format_controls(window, cx);
+            this.sync_format_controls(cx);
             this.sync_ribbon(cx);
-            this.sync_zoom_slider(window, cx);
             cx.notify();
         });
-        let format = FormatControls::new(window, cx);
-        let zoom_slider = cx.new(|_| {
-            SliderState::new()
-                .min(kernova_editor::MIN_ZOOM * 100.)
-                .max(kernova_editor::MAX_ZOOM * 100.)
-                .step(1.)
-                .mapping(ValueMapping::custom(zoom_to_fraction, fraction_to_zoom))
-                .default_value(100.)
-        });
-        let zoom_subscription = cx.subscribe_in(
-            &zoom_slider,
-            window,
-            |this, _, event: &SliderEvent, _, cx| {
-                let (SliderEvent::Change(SliderValue::Single(percent))
-                | SliderEvent::Release(SliderValue::Single(percent))) = event
-                else {
-                    return;
-                };
-                let zoom = percent / 100.;
-                this.editor
-                    .update(cx, |editor, cx| editor.set_zoom(zoom, cx));
-            },
-        );
+        let format = FormatControls::new(window);
         let find_bar = FindBar::new(window, cx);
         // The look follows the system from light to dark and back.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
@@ -296,7 +269,6 @@ impl Workspace {
             last_bounds: None,
             format,
             ribbon: RibbonState::new(),
-            zoom_slider,
             find_bar,
             recovery: live
                 .then(crate::recovery::RecoveryDir::for_user)
@@ -304,13 +276,7 @@ impl Workspace {
                 .and_then(|dir| dir.start_session().ok())
                 .map(Arc::new),
             unsaved_edits: false,
-            _subscriptions: vec![
-                subscription,
-                zoom_subscription,
-                appearance,
-                bounds,
-                quitting,
-            ],
+            _subscriptions: vec![subscription, appearance, bounds, quitting],
         };
         if live {
             cx.spawn_in(window, async move |this, cx| {
@@ -325,7 +291,7 @@ impl Workspace {
             cx.defer_in(window, Self::offer_recovery);
         }
         this.update_title(window, cx);
-        this.sync_format_controls(window, cx);
+        this.sync_format_controls(cx);
         if live {
             this.start_mcp(window, cx);
         }
@@ -846,7 +812,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title_bar = self.title_bar(window, cx);
+        let title_bar = self.title_bar(cx);
         v_flex()
             .key_context(CONTEXT)
             .size_full()
@@ -916,104 +882,51 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 impl Workspace {
-    /// Keeps the zoom slider where the editor's zoom is.
-    fn sync_zoom_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let percent = (self.editor.read(cx).zoom() * 100.).round();
-        self.zoom_slider.update(cx, |slider, cx| {
-            if slider.value() != SliderValue::Single(percent) {
-                slider.set_value(percent, window, cx);
-            }
-        });
-    }
-
     /// Zoom out, the slider, zoom in and the zoom level, at the right of the
-    /// status bar as in Word. The slider gives way when the window is narrow.
+    /// status bar as in Word; the level goes back to 100%. The slider gives
+    /// way when the window is narrow.
     fn zoom_controls(&self, roomy: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let zoom = self.editor.read(cx).zoom();
-        h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1()
-            .child(
-                Button::new("zoom-out")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Minus)
-                    .accessibility_label("缩小")
-                    .tooltip("缩小 (Ctrl+-)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.editor.update(cx, |editor, cx| {
-                            editor.zoom_out(&kernova_editor::actions::ZoomOut, window, cx)
-                        });
-                        this.focus_editor(window, cx);
-                    })),
+        use kernova_editor::actions::{ZoomIn, ZoomOut, ZoomReset};
+        let percent = self.editor.read(cx).zoom() * 100.;
+        ZoomControl::new("zoom", percent)
+            .range(
+                kernova_editor::MIN_ZOOM * 100.,
+                kernova_editor::MAX_ZOOM * 100.,
             )
-            .when(roomy, |row| {
-                row.child(
-                    div()
-                        .w(rems(6.))
-                        .child(neo_ui::slider(&self.zoom_slider).accessibility_label("缩放")),
-                )
-            })
-            .child(
-                Button::new("zoom-in")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Plus)
-                    .accessibility_label("放大")
-                    .tooltip("放大 (Ctrl+=)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.editor.update(cx, |editor, cx| {
-                            editor.zoom_in(&kernova_editor::actions::ZoomIn, window, cx)
-                        });
-                        this.focus_editor(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("zoom-reset")
-                    .ghost()
-                    .xsmall()
-                    .label(format!("{}%", (zoom * 100.0).round()))
-                    .accessibility_label("缩放级别")
-                    .tooltip("缩放到 100% (Ctrl+0)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.editor.update(cx, |editor, cx| {
-                            editor.zoom_reset(&kernova_editor::actions::ZoomReset, window, cx)
-                        });
-                        this.focus_editor(window, cx);
-                    })),
-            )
+            .centred_on(100.)
+            .slider_shown(roomy)
+            .shortcuts(Box::new(ZoomIn), Box::new(ZoomOut), Box::new(ZoomReset))
+            .on_change(cx.listener(|this, asked: &f32, window, cx| {
+                let by_key = window.last_input_was_keyboard();
+                let now = this.editor.read(cx).zoom() * 100.;
+                let percent = zoom_asked(now, *asked, by_key);
+                this.editor
+                    .update(cx, |editor, cx| editor.set_zoom(percent / 100., cx));
+                // A click leaves the caret in the document, as in Word; the
+                // keys stay on the control they move.
+                if !by_key {
+                    this.focus_editor(window, cx);
+                }
+            }))
     }
 }
 
-/// Where a zoom, in per cent, sits along the status bar's slider: as in
-/// Word, 100% in the middle, the least zoom at the left end and the most at
-/// the right, evenly on either side of the middle.
-pub(crate) fn zoom_to_fraction(percent: f32) -> f32 {
-    let (least, most) = (
-        kernova_editor::MIN_ZOOM * 100.,
-        kernova_editor::MAX_ZOOM * 100.,
-    );
-    if percent <= 100. {
-        0.5 * (percent - least) / (100. - least)
-    } else {
-        0.5 + 0.5 * (percent - 100.) / (most - 100.)
-    }
-    .clamp(0., 1.)
-}
+/// How far apart the zooms the editor keeps are, in per cent.
+const ZOOM_GRAIN: f32 = 5.;
 
-/// The zoom, in per cent, at a point along the slider: the inverse of
-/// [`zoom_to_fraction`].
-pub(crate) fn fraction_to_zoom(fraction: f32) -> f32 {
-    let (least, most) = (
-        kernova_editor::MIN_ZOOM * 100.,
-        kernova_editor::MAX_ZOOM * 100.,
-    );
-    let fraction = fraction.clamp(0., 1.);
-    if fraction <= 0.5 {
-        least + (100. - least) * fraction / 0.5
+/// The zoom, in per cent, to give the editor when the status bar asks for
+/// `asked` from `now`. The editor keeps zooms to the nearest 5%, so a key
+/// that moves the slider by 1% goes on to the next of those that way, rather
+/// than back to where it was.
+pub(crate) fn zoom_asked(now: f32, asked: f32, by_key: bool) -> f32 {
+    let kept = (asked / ZOOM_GRAIN).round() * ZOOM_GRAIN;
+    if !by_key || (kept - now).abs() > 0.01 || (asked - now).abs() < 0.01 {
+        return asked;
+    }
+    if asked > now {
+        ((now + 0.01) / ZOOM_GRAIN).ceil() * ZOOM_GRAIN
     } else {
-        100. + (most - 100.) * (fraction - 0.5) / 0.5
+        ((now - 0.01) / ZOOM_GRAIN).floor() * ZOOM_GRAIN
     }
 }
 

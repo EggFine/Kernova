@@ -73,6 +73,6 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # such as `{ path = "../../NeoMC/neo-ui/crates/ui" }`, and pin them again
 # once its commits are pushed. Do not run `cargo fmt --all`
 # while they point at a checkout: it formats path dependencies too.
-neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "a03e0b4" }
-neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "a03e0b4" }
-neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "a03e0b4" }
+neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "01185e9" }
+neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "01185e9" }
+neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "01185e9" }
