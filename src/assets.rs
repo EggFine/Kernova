@@ -154,6 +154,10 @@ gpui_kit::assets::icon_assets!(
         RotateCw,
         FlipVertical2,
         FlipHorizontal2,
+        // The presentation's 插入.
+        Shapes,
+        SquareDashedText,
+        Calendar,
     ]
 );
 

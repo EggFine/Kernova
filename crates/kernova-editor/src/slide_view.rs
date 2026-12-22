@@ -943,3 +943,59 @@ impl ScreenCanvas<'_> {
 fn hsla(color: Color) -> Hsla {
     crate::layout::to_hsla(color)
 }
+
+/// Draws a preset shape's outline filling `bounds`, as 插入's 形状 gallery
+/// shows it, with arrowheads at a line's start and end when `arrows` says
+/// so.
+pub fn paint_preset_icon(
+    preset: &str,
+    arrows: (bool, bool),
+    bounds: Bounds<Pixels>,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let geometry = kernova_slides::Geometry {
+        preset: preset.into(),
+        ..kernova_slides::Geometry::default()
+    };
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let outline = crate::slide_draw::preset_outline(&geometry, w, h);
+    let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
+    if let Some(path) = &outline.path {
+        let mut builder = PathBuilder::stroke(px(1.0));
+        for segment in &path.segments {
+            match *segment {
+                Segment::MoveTo(x, y) => builder.move_to(at(x, y)),
+                Segment::LineTo(x, y) => builder.line_to(at(x, y)),
+                Segment::CubicTo(x1, y1, x2, y2, x, y) => {
+                    builder.cubic_bezier_to(at(x, y), at(x1, y1), at(x2, y2))
+                }
+                Segment::Close => builder.close(),
+            }
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    }
+    let Some([start, after_start, end, before_end]) = outline.ends else {
+        return;
+    };
+    for (on, tip, from) in [(arrows.0, start, after_start), (arrows.1, end, before_end)] {
+        if !on {
+            continue;
+        }
+        let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+        let length = dx.hypot(dy).max(0.01);
+        let (ux, uy) = (dx / length, dy / length);
+        let (size, half) = (6.0, 3.0);
+        let base = (tip.0 - ux * size, tip.1 - uy * size);
+        let mut head = PathBuilder::fill();
+        head.move_to(at(tip.0, tip.1));
+        head.line_to(at(base.0 - uy * half, base.1 + ux * half));
+        head.line_to(at(base.0 + uy * half, base.1 - ux * half));
+        head.close();
+        if let Ok(path) = head.build() {
+            window.paint_path(path, color);
+        }
+    }
+}

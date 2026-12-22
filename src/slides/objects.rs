@@ -492,7 +492,7 @@ impl PresentationWindow {
             items,
             handles: !dragging,
             guides: preview.map(|p| p.guides.clone()).unwrap_or_default(),
-            marquee: preview.and_then(|p| p.marquee),
+            marquee: self.drawn_box().or_else(|| preview.and_then(|p| p.marquee)),
             // The slide is paper in either look, so the frames keep
             // PowerPoint's greys on it: a dark grey frame, white handles,
             // red guides.
@@ -504,7 +504,7 @@ impl PresentationWindow {
             },
             bounds: self.objects.bounds.clone(),
             width: slide_points(&self.presentation).0,
-            dragging: self.objects.drag.is_some(),
+            dragging: self.objects.drag.is_some() || self.is_drawing(),
             marks,
             selecting: self.is_selecting_text(),
         }
@@ -537,6 +537,11 @@ impl PresentationWindow {
                 return;
             }
             self.stop_editing(cx);
+        }
+        // With 文本框 or a shape chosen, a press starts drawing it.
+        if self.placing().is_some() {
+            self.drawing_down(at, cx);
+            return;
         }
         // A double click on a shape with text picks the word there.
         if let Hit::Item(key) = target
@@ -611,6 +616,18 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_drawing() {
+            if let Some(view) = self.view() {
+                let at = view.page(event.position);
+                let square = event.modifiers.shift;
+                if event.pressed_button != Some(MouseButton::Left) {
+                    self.drawing_up(at, square, window, cx);
+                } else {
+                    self.drawing_move(at, square, cx);
+                }
+            }
+            return;
+        }
         if self.is_selecting_text() {
             if event.pressed_button != Some(MouseButton::Left) {
                 self.text_release();
@@ -654,6 +671,12 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_drawing() {
+            if let Some(view) = self.view() {
+                self.drawing_up(view.page(position), modifiers.shift, window, cx);
+            }
+            return;
+        }
         if self.is_selecting_text() {
             self.text_release();
             cx.notify();

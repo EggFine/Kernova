@@ -1622,3 +1622,375 @@ async fn text_too_long_for_a_placeholder_shrinks_to_fit(cx: &mut TestAppContext)
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ----- 第 5 步: 插入 ------------------------------------------------------------
+
+use super::insert::{DateKind, Footers, Placing, SHAPES};
+
+fn shape_kinds(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .map(|shape| match &shape.kind {
+                kernova_slides::ShapeKind::Geometry(geometry) if geometry.text_box => {
+                    "text box".to_owned()
+                }
+                kernova_slides::ShapeKind::Geometry(geometry) => geometry.preset.clone(),
+                kernova_slides::ShapeKind::Picture(_) => "picture".to_owned(),
+                kernova_slides::ShapeKind::Table(table) => {
+                    format!("table {}x{}", table.rows.len(), table.columns.len())
+                }
+            })
+            .collect()
+    })
+}
+
+fn last_frame(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> Frame {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .last()
+            .map(|shape| shape.frame)
+            .expect("a shape")
+    })
+}
+
+#[gpui_kit::test]
+async fn shapes_and_text_boxes_are_drawn_with_the_pointer(cx: &mut TestAppContext) {
+    let (dir, window, shown) = boxes_window("draw", cx).await;
+    let before = shape_kinds(&shown, cx).len();
+    // 形状's 箭头：右, dragged out from (100, 400) to (300, 480).
+    let arrow = SHAPES
+        .iter()
+        .flat_map(|(_, choices)| choices.iter())
+        .find(|choice| choice.preset == "rightArrow")
+        .copied()
+        .expect("the right arrow");
+    act(window, &shown, cx, |this, window, cx| {
+        this.start_placing(Placing::Shape(arrow), window, cx)
+    });
+    let from = on_slide(&shown, 100.0, 400.0, cx);
+    let to = on_slide(&shown, 300.0, 480.0, cx);
+    let middle = on_slide(&shown, 200.0, 440.0, cx);
+    drag_through(window, from, &[middle, to], cx);
+    let kinds = shape_kinds(&shown, cx);
+    assert_eq!(kinds.len(), before + 1);
+    assert_eq!(kinds.last().map(String::as_str), Some("rightArrow"));
+    let frame = last_frame(&shown, cx);
+    assert!((pt(frame.x) - 100.0).abs() < 1.0 && (pt(frame.width) - 200.0).abs() < 1.0);
+    assert!((pt(frame.height) - 80.0).abs() < 1.0);
+    assert_eq!(selected(&shown, cx).len(), 1, "the new shape is selected");
+    cx.update(|cx| assert!(shown.read(cx).placing().is_none(), "one shape a pick"));
+    // Text typed in it is white on its blue, centred in its middle.
+    press(window, "enter", cx);
+    type_in(window, "下一步", cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let shape = this.presentation.slides()[this.current]
+            .shapes
+            .last()
+            .expect("the arrow");
+        let text = shape.text().expect("its text");
+        assert_eq!(text.anchor, Some(kernova_slides::VerticalAnchor::Middle));
+        let paragraph = &text.paragraphs[0];
+        assert_eq!(paragraph.alignment, Some(kernova_slides::Alignment::Center));
+        assert_eq!(paragraph.runs[0].text, "下一步");
+        assert_eq!(
+            paragraph.runs[0].format.color,
+            Some(Color::rgb(0xFF, 0xFF, 0xFF))
+        );
+    });
+    press(window, "escape", cx);
+    // 文本框, clicked: four inches wide, with the caret in it.
+    act(window, &shown, cx, |this, window, cx| {
+        this.start_placing(Placing::TextBox, window, cx)
+    });
+    click_at(window, on_slide(&shown, 500.0, 420.0, cx), cx);
+    assert_eq!(
+        shape_kinds(&shown, cx).last().map(String::as_str),
+        Some("text box")
+    );
+    assert!((pt(last_frame(&shown, cx).width) - 288.0).abs() < 1.0);
+    assert!(editing(&shown, cx));
+    type_in(window, "新的文本框", cx);
+    let text = cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .last()
+            .map(|shape| shape.plain_text())
+    });
+    assert_eq!(text.as_deref(), Some("新的文本框"));
+    // Esc stops a pick before anything is drawn.
+    press(window, "escape", cx);
+    act(window, &shown, cx, |this, window, cx| {
+        this.start_placing(Placing::TextBox, window, cx)
+    });
+    press(window, "escape", cx);
+    cx.update(|cx| assert!(shown.read(cx).placing().is_none()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn tables_and_pictures_go_in_the_middle_or_the_placeholder_selected(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("insert", cx).await;
+    focus_slide(window, &shown, cx);
+    // A title and content slide, nothing selected: the table goes in the
+    // slide's middle.
+    press(window, "ctrl-m", cx);
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(3, 4, window, cx)
+    });
+    assert_eq!(
+        shape_kinds(&shown, cx).last().map(String::as_str),
+        Some("table 3x4")
+    );
+    let (width, height) = cx.update(|cx| slide_points_of(&shown, cx));
+    let frame = last_frame(&shown, cx);
+    assert!((pt(frame.x) + pt(frame.width) / 2.0 - width / 2.0).abs() < 1.0);
+    assert!((pt(frame.y) + pt(frame.height) / 2.0 - height / 2.0).abs() < 1.0);
+    press(window, "ctrl-z", cx);
+    // With the empty content placeholder selected, the table takes its
+    // place, as wide as it.
+    let (id, content) = placeholder(&shown, PlaceholderKind::Object, cx);
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(vec![id], cx)
+    });
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(2, 2, window, cx)
+    });
+    let kinds = shape_kinds(&shown, cx);
+    assert!(kinds.contains(&"table 2x2".to_owned()));
+    let frame = cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .find(|shape| {
+                shape
+                    .placeholder
+                    .is_some_and(|p| p.kind == PlaceholderKind::Object)
+            })
+            .map(|shape| {
+                (
+                    shape.frame,
+                    matches!(shape.kind, kernova_slides::ShapeKind::Table(_)),
+                )
+            })
+    });
+    let (frame, is_table) = frame.expect("the placeholder");
+    assert!(is_table, "the placeholder is the table now");
+    assert_eq!((frame.x, frame.width), (content.x, content.width));
+    // Undone in one step, the empty placeholder is back.
+    press(window, "ctrl-z", cx);
+    assert!(placeholder(&shown, PlaceholderKind::Object, cx).0 == id);
+    // A picture goes into the placeholder selected, as large as fits it.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(vec![id], cx)
+    });
+    let bytes = gradient().bytes.to_vec();
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_picture_bytes(bytes.clone(), window, cx)
+    });
+    let picture = cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .find(|shape| matches!(shape.kind, kernova_slides::ShapeKind::Picture(_)))
+            .map(|shape| (shape.frame, shape.placeholder))
+    });
+    let (frame, holder) = picture.expect("a picture");
+    assert!(holder.is_some(), "it is the placeholder now");
+    assert!(frame.width <= content.width && frame.height <= content.height);
+    assert!(frame.height == content.height || frame.width == content.width);
+    // Without a placeholder it goes in the slide's middle; a file that is
+    // no picture is told, and nothing changes.
+    press(window, "ctrl-z", cx);
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    let count = shape_kinds(&shown, cx).len();
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_picture_bytes(b"not a picture".to_vec(), window, cx)
+    });
+    assert_eq!(shape_kinds(&shown, cx).len(), count);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn slide_points_of(shown: &Entity<PresentationWindow>, cx: &mut gpui_kit::App) -> (f32, f32) {
+    kernova_editor::slide_view::slide_points(&shown.read(cx).presentation)
+}
+
+#[gpui_kit::test]
+async fn footers_go_on_every_slide_but_the_title_and_come_off_again(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("footers", cx).await;
+    let footers = Footers {
+        date: Some(DateKind::Fixed("2027 年 1 月".into())),
+        number: true,
+        footer: Some("产品组".into()),
+        not_on_title: true,
+    };
+    act(window, &shown, cx, |this, window, cx| {
+        this.apply_footers(&footers, true, window, cx)
+    });
+    let kinds = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            shown
+                .read(cx)
+                .presentation
+                .slides()
+                .iter()
+                .map(|slide| {
+                    slide
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| shape.placeholder)
+                        .filter(|p| {
+                            matches!(
+                                p.kind,
+                                PlaceholderKind::Date
+                                    | PlaceholderKind::Footer
+                                    | PlaceholderKind::SlideNumber
+                            )
+                        })
+                        .count()
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let counts = kinds(&shown, cx);
+    assert_eq!(counts[0], 0, "not on the title slide");
+    assert!(counts[1..].iter().all(|count| *count == 3), "{counts:?}");
+    // The number is a field, which shows each slide's own number.
+    cx.update(|cx| {
+        let slide = &shown.read(cx).presentation.slides()[1];
+        let number = slide
+            .shapes
+            .iter()
+            .find(|shape| {
+                shape
+                    .placeholder
+                    .is_some_and(|p| p.kind == PlaceholderKind::SlideNumber)
+            })
+            .and_then(|shape| shape.text())
+            .and_then(|text| text.runs().next().and_then(|run| run.field.clone()));
+        assert_eq!(number.as_deref(), Some("slidenum"));
+    });
+    // PowerPoint's file keeps them: the date, footer and number
+    // placeholders, the number still a field, and the shapes 插入 drew.
+    let saved = dir.join("页脚.pptx");
+    cx.update(|cx| {
+        kernova_format::presentation::save(
+            &saved,
+            PresentationFormat::Pptx,
+            &shown.read(cx).presentation,
+        )
+    })
+    .expect("save as pptx");
+    let (_, read) = kernova_format::presentation::open(&saved).expect("open the pptx");
+    let slide = &read.presentation.slides()[1];
+    let read_kinds: Vec<PlaceholderKind> = slide
+        .shapes
+        .iter()
+        .filter_map(|shape| shape.placeholder.map(|p| p.kind))
+        .collect();
+    for kind in [
+        PlaceholderKind::Date,
+        PlaceholderKind::Footer,
+        PlaceholderKind::SlideNumber,
+    ] {
+        assert!(read_kinds.contains(&kind), "{kind:?} in {read_kinds:?}");
+    }
+    let field = slide
+        .shapes
+        .iter()
+        .find(|shape| {
+            shape
+                .placeholder
+                .is_some_and(|p| p.kind == PlaceholderKind::SlideNumber)
+        })
+        .and_then(|shape| shape.text())
+        .and_then(|text| text.runs().find_map(|run| run.field.clone()));
+    assert_eq!(field.as_deref(), Some("slidenum"));
+    // All of it is one step back.
+    press(window, "ctrl-z", cx);
+    assert!(kinds(&shown, cx).iter().all(|count| *count == 0));
+    press(window, "ctrl-y", cx);
+    // Turned off on this slide only, they go from it alone.
+    click_label(window, "幻灯片 3：三条产品线", cx);
+    let off = Footers {
+        date: None,
+        number: false,
+        footer: None,
+        not_on_title: true,
+    };
+    act(window, &shown, cx, |this, window, cx| {
+        this.apply_footers(&off, false, window, cx)
+    });
+    let counts = kinds(&shown, cx);
+    assert_eq!(counts[2], 0);
+    assert_eq!(counts[1], 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_link_goes_on_the_text_selected(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("link", cx).await;
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    focus_slide(window, &shown, cx);
+    click_at(window, middle_of(&shown, PlaceholderKind::Object, cx), cx);
+    press(window, "ctrl-home", cx);
+    for _ in 0..2 {
+        press(window, "shift-right", cx);
+    }
+    act(window, &shown, cx, |this, window, cx| {
+        assert_eq!(this.link_draft(), (Some("文档".to_owned()), None));
+        this.set_text_link(None, Some("https://kernova.dev".into()), window, cx)
+    });
+    let links = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        let (id, _) = placeholder(shown, PlaceholderKind::Object, cx);
+        cx.update(|cx| {
+            let this = shown.read(cx);
+            this.presentation.slides()[this.current]
+                .shape(id)
+                .and_then(|shape| shape.text())
+                .map(|text| {
+                    text.runs()
+                        .filter(|run| run.format.link.is_some())
+                        .map(|run| run.text.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    };
+    assert_eq!(links(&shown, cx), vec!["文档".to_owned()]);
+    act(window, &shown, cx, |this, _, _| {
+        assert_eq!(this.link_draft().1.as_deref(), Some("https://kernova.dev"));
+    });
+    // At the caret a link goes in as its text; and it comes off again.
+    press(window, "end", cx);
+    act(window, &shown, cx, |this, window, cx| {
+        this.set_text_link(
+            Some("官网".into()),
+            Some("https://kernova.dev".into()),
+            window,
+            cx,
+        )
+    });
+    assert_eq!(
+        links(&shown, cx),
+        vec!["文档".to_owned(), "官网".to_owned()]
+    );
+    press(window, "ctrl-home", cx);
+    press(window, "shift-right", cx);
+    press(window, "shift-right", cx);
+    act(window, &shown, cx, |this, window, cx| {
+        this.set_text_link(None, None, window, cx)
+    });
+    assert_eq!(links(&shown, cx), vec!["官网".to_owned()]);
+    let _ = std::fs::remove_dir_all(dir);
+}

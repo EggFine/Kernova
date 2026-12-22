@@ -5,6 +5,9 @@
 //! selected shapes) and 绘图's 排列 (the order, alignment and turning of the
 //! selected shapes). The other tabs come with the steps that need them.
 
+use super::insert::{
+    HeaderFooter, InsertLink, InsertPicture, InsertTableDialog, InsertTextBox, Placing, SHAPES,
+};
 use super::objects::{Align, PasteObjects, Turn};
 use super::operations::layout_name;
 use super::text_edit::{
@@ -29,6 +32,7 @@ use neo_ui::{
 use std::rc::Rc;
 
 const HOME: &str = "home";
+const INSERT: &str = "insert";
 
 /// A small picture of a layout: its placeholders as boxes on a slide, as
 /// PowerPoint's menu of layouts shows them.
@@ -103,6 +107,13 @@ pub(super) struct TextTools {
     /// What the font colour button applies: the colour used last,
     /// PowerPoint's red to begin with; `None` is 自动.
     last_color: Option<Hex>,
+    /// The tab shown: 开始 or 插入.
+    pub(super) tab: &'static str,
+    /// Whether 形状's gallery and 表格's grid are open, and how many rows
+    /// and columns the pointer is over in the grid.
+    pub(super) shapes_open: bool,
+    pub(super) table_open: bool,
+    pub(super) table_hover: Option<(usize, usize)>,
 }
 
 impl TextTools {
@@ -117,6 +128,10 @@ impl TextTools {
             color_open: false,
             color_recent: Vec::new(),
             last_color: Some(Hex::new(0xFF, 0x00, 0x00)),
+            tab: HOME,
+            shapes_open: false,
+            table_open: false,
+            table_hover: None,
         }
     }
 }
@@ -145,16 +160,26 @@ const LINE_SPACINGS: [f32; 6] = [1.0, 1.5, 2.0, 2.5, 3.0, 0.9];
 
 impl PresentationWindow {
     pub(super) fn ribbon(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let groups = vec![
-            self.clipboard_group(cx),
-            self.slides_group(cx),
-            self.font_group(cx),
-            self.paragraph_group(cx),
-            self.drawing_group(cx),
-        ];
+        let groups = if self.home.tab == INSERT {
+            self.insert_groups(cx)
+        } else {
+            vec![
+                self.clipboard_group(cx),
+                self.slides_group(cx),
+                self.font_group(cx),
+                self.paragraph_group(cx),
+                self.drawing_group(cx),
+            ]
+        };
         Ribbon::new("presentation-ribbon")
             .tab(RibbonTab::new(HOME, "开始"))
-            .selected(HOME)
+            .tab(RibbonTab::new(INSERT, "插入"))
+            .selected(self.home.tab)
+            .on_select(cx.listener(|this, id: &SharedString, window, cx| {
+                this.home.tab = if id.as_ref() == INSERT { INSERT } else { HOME };
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }))
             .collapsed(self.ribbon_collapsed)
             .collapse_shortcut("Ctrl+F1")
             .content_focus(&self.focus)
@@ -706,6 +731,272 @@ impl PresentationWindow {
             .child(ribbon_rows().child(first_row).child(second_row))
     }
 
+    /// 插入: 幻灯片, 表格, 图像, 插图, 链接 and 文本.
+    fn insert_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
+        let any = self.slide_count() > 0;
+        let large = |id: &'static str, icon: IconName, label: &'static str, tip: &'static str| {
+            Button::new(id)
+                .ghost()
+                .icon(icon)
+                .label(label)
+                .tooltip(tip)
+                .disabled(!any)
+        };
+        let new_slide = large(
+            "insert-new-slide",
+            IconName::SquarePlus,
+            "新建幻灯片",
+            "新建幻灯片 (Ctrl+M)",
+        )
+        .disabled(false)
+        .on_click(cx.listener(|this, _, window, cx| this.new_slide(&NewSlide, window, cx)));
+        let picture = large(
+            "insert-picture",
+            IconName::Image,
+            "图片",
+            "图片：从文件插入图片",
+        )
+        .on_click(
+            cx.listener(|this, _, window, cx| this.insert_picture(&InsertPicture, window, cx)),
+        );
+        let link = large("insert-link", IconName::Link, "链接", "链接 (Ctrl+K)")
+            .disabled(!self.can_format())
+            .on_click(cx.listener(|this, _, window, cx| this.insert_link(&InsertLink, window, cx)));
+        let placing = self.placing();
+        let text_box = large(
+            "insert-text-box",
+            IconName::SquareDashedText,
+            "文本框",
+            "文本框：在幻灯片上单击或拖出一个文本框",
+        )
+        .selected(placing == Some(Placing::TextBox))
+        .on_click(
+            cx.listener(|this, _, window, cx| this.insert_text_box(&InsertTextBox, window, cx)),
+        );
+        let shown = cx.entity().downgrade();
+        let footers = |id: &'static str, icon: IconName, label: &'static str| {
+            let shown = shown.clone();
+            Button::new(id)
+                .ghost()
+                .compact()
+                .icon(icon)
+                .label(label)
+                .tooltip(format!("{label}：日期、幻灯片编号和页脚"))
+                .disabled(!any)
+                .on_click(move |_, window, cx| {
+                    let _ =
+                        shown.update(cx, |this, cx| this.header_footer(&HeaderFooter, window, cx));
+                })
+        };
+        vec![
+            RibbonGroup::new("insert-slides", "幻灯片")
+                .icon(IconName::Presentation)
+                .fold_order(3)
+                .child(new_slide),
+            RibbonGroup::new("insert-tables", "表格")
+                .icon(IconName::Table)
+                .fold_order(2)
+                .child(self.table_button(cx)),
+            RibbonGroup::new("insert-images", "图像")
+                .icon(IconName::Image)
+                .fold_order(2)
+                .child(picture),
+            RibbonGroup::new("insert-illustrations", "插图")
+                .icon(IconName::Shapes)
+                .fold_order(2)
+                .child(self.shapes_button(cx)),
+            RibbonGroup::new("insert-links", "链接")
+                .icon(IconName::Link)
+                .fold_order(1)
+                .child(link),
+            RibbonGroup::new("insert-text", "文本")
+                .icon(IconName::Type)
+                .fold_order(1)
+                .child(text_box)
+                .child(
+                    ribbon_rows()
+                        .child(ribbon_row().child(footers(
+                            "header-footer",
+                            IconName::PanelBottom,
+                            "页眉和页脚",
+                        )))
+                        .child(ribbon_row().child(footers(
+                            "insert-date",
+                            IconName::Calendar,
+                            "日期和时间",
+                        )))
+                        .child(ribbon_row().child(footers(
+                            "insert-slide-number",
+                            IconName::Hash,
+                            "幻灯片编号",
+                        ))),
+                ),
+        ]
+    }
+
+    /// 表格: a grid to pick the rows and columns from, and 插入表格….
+    fn table_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const COLUMNS: usize = 10;
+        const ROWS: usize = 8;
+        let open = self.home.table_open;
+        let hover = self.home.table_hover;
+        let theme = cx.theme();
+        let (border, accent, muted, paper) = (
+            theme.border,
+            theme.primary,
+            theme.muted_foreground,
+            theme.background,
+        );
+        let caption = match hover {
+            Some((rows, columns)) => format!("{columns}x{rows} 表格"),
+            None => "插入表格".to_owned(),
+        };
+        let shown = cx.entity().downgrade();
+        let grid = (0..ROWS).map(|row| {
+            h_flex_row()
+                .gap_0p5()
+                .py_0()
+                .children((0..COLUMNS).map(|column| {
+                    let lit = hover.is_some_and(|(rows, columns)| row < rows && column < columns);
+                    let (on_hover, on_click) = (shown.clone(), shown.clone());
+                    div()
+                        .id(("table-cell", row * COLUMNS + column))
+                        .size(px(16.))
+                        .border_1()
+                        .border_color(if lit { accent } else { border })
+                        .bg(if lit { accent.opacity(0.25) } else { paper })
+                        .on_hover(move |hovered, _, cx| {
+                            if *hovered {
+                                let _ = on_hover.update(cx, |this, cx| {
+                                    this.hover_table(Some((row + 1, column + 1)), cx)
+                                });
+                            }
+                        })
+                        .on_click(move |_, window, cx| {
+                            let _ = on_click.update(cx, |this, cx| {
+                                this.insert_table(row + 1, column + 1, window, cx)
+                            });
+                        })
+                }))
+        });
+        let dialog = {
+            let shown = shown.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let _ = shown.update(cx, |this, cx| {
+                    this.insert_table_dialog(&InsertTableDialog, window, cx)
+                });
+            }
+        };
+        let panel = gpui_kit::component::v_flex()
+            .gap_1()
+            .child(div().text_sm().text_color(muted).child(caption))
+            .child(gpui_kit::component::v_flex().gap_0p5().children(grid))
+            .child(
+                Button::new("insert-table-dialog")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::Table)
+                    .label("插入表格…")
+                    .on_click(dialog),
+            );
+        let on_open_change = cx.listener(|this, open: &bool, _, cx| {
+            this.home.table_open = *open;
+            if !*open {
+                this.home.table_hover = None;
+            }
+            cx.notify();
+        });
+        Popover::new("insert-table-popover")
+            .open(open)
+            .on_open_change(on_open_change)
+            .trigger(
+                Button::new("insert-table")
+                    .ghost()
+                    .icon(IconName::Table)
+                    .label("表格")
+                    .caret()
+                    .tooltip("表格：选择行数和列数")
+                    .disabled(self.slide_count() == 0)
+                    .selected(open),
+            )
+            .p_2()
+            .child(panel)
+    }
+
+    /// 形状: PowerPoint's gallery of shapes, in its groups; a pick is drawn
+    /// on the slide with the pointer.
+    fn shapes_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.home.shapes_open;
+        let theme = cx.theme();
+        let (muted, ink) = (theme.muted_foreground, theme.foreground);
+        let shown = cx.entity().downgrade();
+        let mut index = 0usize;
+        let groups = SHAPES.iter().map(|(group, choices)| {
+            let buttons = choices.iter().map(|choice| {
+                let choice = *choice;
+                index += 1;
+                let shown = shown.clone();
+                Button::new(("shape-choice", index))
+                    .ghost()
+                    .compact()
+                    .tooltip(choice.name)
+                    .accessibility_label(choice.name)
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let inset = icon_box(choice.preset, bounds.dilate(px(-1.)));
+                                kernova_editor::slide_view::paint_preset_icon(
+                                    choice.preset,
+                                    choice.arrows,
+                                    inset,
+                                    ink,
+                                    window,
+                                );
+                            },
+                        )
+                        .size(px(18.)),
+                    )
+                    .on_click(move |_, window, cx| {
+                        let _ = shown.update(cx, |this, cx| {
+                            this.start_placing(Placing::Shape(choice), window, cx)
+                        });
+                    })
+            });
+            gpui_kit::component::v_flex()
+                .gap_0p5()
+                .child(div().text_xs().text_color(muted).child(*group))
+                .child(div().flex().flex_wrap().gap_0p5().children(buttons))
+        });
+        let on_open_change = cx.listener(|this, open: &bool, _, cx| {
+            this.home.shapes_open = *open;
+            cx.notify();
+        });
+        Popover::new("insert-shapes-popover")
+            .open(open)
+            .on_open_change(on_open_change)
+            .trigger(
+                Button::new("insert-shapes")
+                    .ghost()
+                    .icon(IconName::Shapes)
+                    .label("形状")
+                    .caret()
+                    .tooltip("形状：选一种形状，在幻灯片上单击或拖出来")
+                    .disabled(self.slide_count() == 0)
+                    .selected(open || matches!(self.placing(), Some(Placing::Shape(_)))),
+            )
+            .p_2()
+            .child(
+                gpui_kit::component::v_flex()
+                    .id("shape-gallery")
+                    .w(px(330.))
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .children(groups),
+            )
+    }
+
     /// 绘图's 排列, for the selected shapes: their order, then aligning
     /// and distributing them, then turning and mirroring them.
     fn drawing_group(&self, cx: &mut Context<Self>) -> RibbonGroup {
@@ -793,5 +1084,37 @@ fn align_icon(how: Align) -> IconName {
         Align::Bottom => IconName::AlignEndHorizontal,
         Align::Across => IconName::AlignHorizontalDistributeCenter,
         Align::Down => IconName::AlignVerticalDistributeCenter,
+    }
+}
+
+/// Where a shape's picture goes in its gallery button: arrows that point
+/// across get a wide box and those that point up or down a tall one, as
+/// in PowerPoint's gallery, so their shafts show.
+fn icon_box(preset: &str, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let wide = matches!(
+        preset,
+        "rightArrow"
+            | "leftArrow"
+            | "leftRightArrow"
+            | "notchedRightArrow"
+            | "homePlate"
+            | "chevron"
+    );
+    let tall = matches!(preset, "upArrow" | "downArrow" | "upDownArrow");
+    let size = bounds.size;
+    if wide {
+        let height = size.height * 0.6;
+        Bounds::new(
+            bounds.origin + point(px(0.), (size.height - height) / 2.),
+            gpui_kit::size(size.width, height),
+        )
+    } else if tall {
+        let width = size.width * 0.6;
+        Bounds::new(
+            bounds.origin + point((size.width - width) / 2., px(0.)),
+            gpui_kit::size(width, size.height),
+        )
+    } else {
+        bounds
     }
 }

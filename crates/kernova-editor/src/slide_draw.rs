@@ -183,6 +183,10 @@ impl ShapePathBuilder {
         self.segments.push(Segment::Close);
     }
 
+    pub(crate) fn push(&mut self, segment: Segment) {
+        self.segments.push(segment);
+    }
+
     /// The path, or `None` if it draws nothing: no line after its start,
     /// or a number that is not finite.
     pub(crate) fn finish(self) -> Option<ShapePath> {
@@ -703,19 +707,19 @@ impl TableLook {
 }
 
 /// What a shape's preset draws, in the shape's own coordinates.
-struct PresetOutline {
-    path: Option<ShapePath>,
+pub(crate) struct PresetOutline {
+    pub(crate) path: Option<ShapePath>,
     /// A line, which takes no fill.
-    open: bool,
+    pub(crate) open: bool,
     /// For a line, its start and end, where arrowheads go: each end and the
     /// point it comes from.
-    ends: Option<[(f32, f32); 4]>,
+    pub(crate) ends: Option<[(f32, f32); 4]>,
     /// Where text goes, before the insets.
-    text_rect: (f32, f32, f32, f32),
+    pub(crate) text_rect: (f32, f32, f32, f32),
 }
 
 /// The value of a preset's adjustment, in 1/100000, or its default.
-fn adjustment(geometry: &Geometry, name: &str, default: i32) -> f32 {
+pub(crate) fn adjustment(geometry: &Geometry, name: &str, default: i32) -> f32 {
     geometry
         .adjustments
         .iter()
@@ -724,7 +728,10 @@ fn adjustment(geometry: &Geometry, name: &str, default: i32) -> f32 {
         / 100_000.0
 }
 
-fn preset_outline(geometry: &Geometry, w: f32, h: f32) -> PresetOutline {
+pub(crate) fn preset_outline(geometry: &Geometry, w: f32, h: f32) -> PresetOutline {
+    if let Some(outline) = crate::slide_presets::outline(geometry, w, h) {
+        return outline;
+    }
     let whole = (0.0, 0.0, w, h);
     let closed = |path: Option<ShapePath>| PresetOutline {
         path,

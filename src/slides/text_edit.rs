@@ -498,18 +498,47 @@ impl PresentationWindow {
     /// Types `typed` over the selection, in the formatting the caret has
     /// (or what is pending there).
     fn type_text(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.first_typing();
         self.change_text(true, window, cx, |paragraphs, edit| {
             let (from, to) = edit.selection();
-            let format = edit
-                .pending
-                .take()
-                .unwrap_or_else(|| text_ops::format_at(paragraphs, from));
+            let empty = paragraphs.iter().all(|paragraph| paragraph.runs.is_empty());
+            let format = edit.pending.take().unwrap_or_else(|| {
+                if empty {
+                    first
+                } else {
+                    text_ops::format_at(paragraphs, from)
+                }
+            });
             let at = text_ops::delete(paragraphs, from, to);
             let end = text_ops::insert(paragraphs, at, typed, &format);
             edit.caret = end;
             edit.anchor = end;
             edit.goal = None;
         });
+    }
+
+    /// How the first text typed in an empty shape looks: white on a dark
+    /// fill, as PowerPoint's shapes write it, unless it is a placeholder
+    /// or a text box, whose text comes from the master.
+    fn first_typing(&self) -> RunFormat {
+        let Some(shape) = self.editing_shape().and_then(|id| self.shape_on_slide(id)) else {
+            return RunFormat::default();
+        };
+        let ShapeKind::Geometry(geometry) = &shape.kind else {
+            return RunFormat::default();
+        };
+        let dark = geometry.fill.is_some_and(|fill| {
+            0.299 * f32::from(fill.r) + 0.587 * f32::from(fill.g) + 0.114 * f32::from(fill.b)
+                < 150.0
+        });
+        if shape.placeholder.is_none() && !geometry.text_box && dark {
+            RunFormat {
+                color: Some(kernova_slides::Color::rgb(0xFF, 0xFF, 0xFF)),
+                ..RunFormat::default()
+            }
+        } else {
+            RunFormat::default()
+        }
     }
 
     fn delete_selection_or(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1397,9 +1426,17 @@ impl EntityInputHandler for PresentationWindow {
         }
         let start = edit.selection().0;
         let pending = edit.pending.clone();
+        let first = self.first_typing();
         self.change_text(true, window, cx, |paragraphs, edit| {
             let (from, to) = edit.selection();
-            let format = pending.unwrap_or_else(|| text_ops::format_at(paragraphs, from));
+            let empty = paragraphs.iter().all(|paragraph| paragraph.runs.is_empty());
+            let format = pending.unwrap_or_else(|| {
+                if empty {
+                    first
+                } else {
+                    text_ops::format_at(paragraphs, from)
+                }
+            });
             let at = text_ops::delete(paragraphs, from, to);
             let end = text_ops::insert(paragraphs, at, new_text, &format);
             edit.marked = (!new_text.is_empty()).then_some((at, end));
@@ -1453,5 +1490,64 @@ impl EntityInputHandler for PresentationWindow {
         }
         let text = self.edited_paragraphs()?.get(spot.0)?.text();
         Some(byte_to_utf16(&text, spot.1))
+    }
+}
+
+// ----- Links ---------------------------------------------------------------------
+
+impl PresentationWindow {
+    /// What 插入链接 starts from: the text selected, when it is in one
+    /// paragraph, and the link there. Without text edited, the selected
+    /// shapes' link, and no text, as their text is linked as it is.
+    pub(super) fn link_draft(&self) -> (Option<String>, Option<String>) {
+        if let (Some(edit), Some(paragraphs)) = (&self.text, self.edited_paragraphs()) {
+            let (from, to) = edit.selection();
+            let link = text_ops::formats_between(&paragraphs, from, to)
+                .into_iter()
+                .find_map(|format| format.link);
+            let text = (from.0 == to.0).then(|| text_ops::text_between(&paragraphs, from, to));
+            return (text, link);
+        }
+        let (_, formats, _) = self.current_format();
+        (None, formats.into_iter().find_map(|format| format.link))
+    }
+
+    /// Links the text selected to `address`, showing `text` in its place
+    /// when that is given and different; at the caret, puts in `text`
+    /// linked. `None` takes the link away. Without text edited, links all
+    /// the text of the selected shapes.
+    pub(super) fn set_text_link(
+        &mut self,
+        text: Option<String>,
+        address: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_editing() {
+            self.format_runs(window, cx, move |format| format.link = address.clone());
+            return;
+        }
+        self.change_text(false, window, cx, move |paragraphs, edit| {
+            let (from, to) = edit.selection();
+            let shown = text_ops::text_between(paragraphs, from, to);
+            let typed = text
+                .filter(|text| !text.is_empty() && *text != shown)
+                .or_else(|| (from == to).then(|| address.clone()).flatten());
+            match typed {
+                Some(typed) => {
+                    let mut format = text_ops::format_at(paragraphs, from);
+                    format.link = address.clone();
+                    let at = text_ops::delete(paragraphs, from, to);
+                    let end = text_ops::insert(paragraphs, at, &typed, &format);
+                    edit.anchor = at;
+                    edit.caret = end;
+                }
+                None => {
+                    text_ops::format_between(paragraphs, from, to, |format| {
+                        format.link = address.clone()
+                    });
+                }
+            }
+        });
     }
 }

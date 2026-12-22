@@ -6,6 +6,7 @@
 //! 打开, or Ctrl+O here, each in its own window, and are saved in the
 //! format they came in, or as `.knp` or `.pptx`.
 
+mod insert;
 mod notes;
 mod objects;
 mod operations;
@@ -110,6 +111,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     objects::bind_keys(cx, key);
     text_edit::bind_keys(cx, key);
+    insert::bind_keys(cx, key);
 }
 
 /// Whether a file holds a presentation: by its extension, or by its
@@ -295,6 +297,10 @@ pub struct PresentationWindow {
     objects: objects::Objects,
     /// The shape whose text is being edited, and where in it.
     text: Option<text_edit::TextEdit>,
+    /// What a press on the slide draws, once 文本框 or a shape is chosen,
+    /// and the box being drawn, from the press to the pointer.
+    placing: Option<insert::Placing>,
+    drawing: Option<(crate::frame_edit::Pt, crate::frame_edit::Pt)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -360,6 +366,8 @@ impl PresentationWindow {
             home,
             objects: objects::Objects::default(),
             text: None,
+            placing: None,
+            drawing: None,
             _subscriptions: vec![picked, appearance, typed],
         };
         this.show_slide(0, cx);
@@ -1119,7 +1127,10 @@ impl PresentationWindow {
         let area = self.area.clone();
         let overlay = self.objects_overlay(self.text_marks(window));
         let typing = self.is_editing().then(|| (self.focus.clone(), cx.entity()));
-        let context = if self.is_editing() {
+        let placing = self.placing().is_some();
+        let context = if placing {
+            "SlideView Placing"
+        } else if self.is_editing() {
             "SlideView Objects Text"
         } else if self.any_selected() {
             "SlideView Objects"
@@ -1141,6 +1152,7 @@ impl PresentationWindow {
                     .bg(work)
                     .overflow_scroll()
                     .track_scroll(&self.scroll)
+                    .when(placing, |area| area.cursor_crosshair())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1181,14 +1193,20 @@ impl PresentationWindow {
                 // Where the area is, for fitting the slide to it, and the
                 // wheel over it, taken before the area scrolls with it.
                 canvas(
-                    move |bounds, _, _| bounds,
-                    move |bounds, measured, window, _| {
+                    move |bounds, window, _| {
+                        (bounds, window.insert_hitbox(bounds, HitboxBehavior::Normal))
+                    },
+                    move |bounds, (measured, hitbox), window, _| {
                         if area.get() != measured {
                             area.set(measured);
                             window.refresh();
                         }
-                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
-                            if phase != DispatchPhase::Capture || !bounds.contains(&event.position)
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            // Not under a menu or a gallery open over the
+                            // area, which scrolls itself.
+                            if phase != DispatchPhase::Capture
+                                || !bounds.contains(&event.position)
+                                || !hitbox.is_hovered(window)
                             {
                                 return;
                             }
@@ -1385,6 +1403,12 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::nudge_up_little))
             .on_action(cx.listener(Self::nudge_down_little))
             .on_action(cx.listener(Self::edit_text))
+            .on_action(cx.listener(Self::insert_text_box))
+            .on_action(cx.listener(Self::insert_picture))
+            .on_action(cx.listener(Self::insert_table_dialog))
+            .on_action(cx.listener(Self::insert_link))
+            .on_action(cx.listener(Self::header_footer))
+            .on_action(cx.listener(Self::stop_placing))
             .on_action(cx.listener(Self::stop_editing_text))
             .on_action(cx.listener(Self::text_backspace))
             .on_action(cx.listener(Self::text_delete))
