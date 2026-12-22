@@ -2,16 +2,22 @@
 //! back, evaluation and reference adjustment.
 
 pub mod ast;
+mod clock;
 pub(crate) mod eval;
 pub mod functions;
 mod help;
+mod node;
 mod parse;
 pub(crate) mod refs;
 mod scan;
+mod text_value;
+mod value;
 
 pub use ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};
-pub use functions::{FUNCTIONS, is_known};
-pub use help::{Category, FunctionHelp, function_help, functions_in};
+#[doc(hidden)]
+pub use clock::fix_clock;
+pub use functions::{Category, FUNCTIONS, is_known};
+pub use help::{ArgumentHelp, FunctionHelp, function_help, functions_in};
 pub use parse::{ParseError, parse};
 pub use scan::{FoundReference, call_at_end, references_in};
 

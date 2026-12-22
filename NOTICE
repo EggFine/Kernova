@@ -15,5 +15,10 @@ Kernova uses neo-ui (https://github.com/EggFine/neo-ui), Copyright (C)
 2026 EggFine, under GPL-3.0-only, and third-party crates, each under its
 own license, which Cargo.lock lists.
 
+Parts of the worksheet functions are ported from IronCalc
+(https://github.com/ironcalc/IronCalc), Copyright 2023 EqualTo GmbH,
+2023 - Present IronCalc contributors and 2026 - Present IronCalc GmbH,
+under the MIT license; see licenses/IronCalc-MIT.txt.
+
 Kernova 以 GNU 通用公共许可证第 3 版（仅此版本）发布，见 LICENSE；不按
 GPL 开源时可以向 EggFine 购买商业授权，见 COMMERCIAL.md。

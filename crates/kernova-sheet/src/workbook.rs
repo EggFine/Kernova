@@ -175,6 +175,14 @@ impl Workbook {
         recalculate(&mut self.sheets, &self.names);
     }
 
+    /// What a formula gives as if it stood in a cell, without putting it
+    /// there: its values row by row, or `None` if Kernova cannot read or
+    /// evaluate it. Formulas in cells keep the values they have.
+    pub fn evaluate(&self, sheet: SheetId, at: CellRef, formula: &str) -> Option<Vec<Vec<Value>>> {
+        let index = self.sheet_index(sheet)?;
+        crate::formula::eval::evaluate(&self.sheets, &self.names, index, at, formula)
+    }
+
     /// The names the workbook defines, by name.
     pub fn names(&self) -> impl Iterator<Item = &DefinedName> {
         self.names.values()

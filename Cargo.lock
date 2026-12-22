@@ -4293,7 +4293,10 @@ dependencies = [
 name = "kernova-sheet"
 version = "0.2.0"
 dependencies = [
+ "encoding_rs",
+ "jiff 1.1.1",
  "kernova-document",
+ "libm",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

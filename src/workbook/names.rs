@@ -29,10 +29,10 @@ impl WorkbookWindow {
         } else {
             Area::Range(addr(range.start), addr(range.end))
         };
-        Expr::Ref(Reference {
-            sheet: Some(self.sheet_grid(cx).current_sheet().name().to_owned()),
+        Expr::Ref(Reference::new(
+            Some(self.sheet_grid(cx).current_sheet().name().to_owned()),
             area,
-        })
+        ))
         .to_text()
     }
 

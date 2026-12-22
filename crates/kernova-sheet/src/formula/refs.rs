@@ -129,32 +129,37 @@ fn same_sheet(a: &str, b: &str) -> bool {
 pub(crate) fn shift_formula(text: &str, own: &str, shift: &Shift<'_>) -> Option<String> {
     rewrite(text, |reference| {
         let target = reference.sheet.as_deref().unwrap_or(own);
-        if !same_sheet(target, shift.sheet) {
+        // One across several sheets stays where it is, as in Excel.
+        if reference.last.is_some() || !same_sheet(target, shift.sheet) {
             return Some(reference.clone());
         }
-        Some(Reference {
-            sheet: reference.sheet.clone(),
-            area: shift.area(reference.area)?,
-        })
+        Some(Reference::new(
+            reference.sheet.clone(),
+            shift.area(reference.area)?,
+        ))
     })
 }
 
 /// A formula after a sheet was renamed.
 pub(crate) fn rename_in_formula(text: &str, old: &str, new: &str) -> Option<String> {
-    rewrite(text, |reference| match &reference.sheet {
-        Some(name) if same_sheet(name, old) => Some(Reference {
-            sheet: Some(new.to_owned()),
+    let renamed = |name: &Option<String>| match name {
+        Some(name) if same_sheet(name, old) => Some(new.to_owned()),
+        other => other.clone(),
+    };
+    rewrite(text, |reference| {
+        Some(Reference {
+            sheet: renamed(&reference.sheet),
+            last: renamed(&reference.last),
             area: reference.area,
-        }),
-        _ => Some(reference.clone()),
+        })
     })
 }
 
 /// A formula after a sheet was deleted: references to it become `#REF!`.
 pub(crate) fn delete_sheet_in_formula(text: &str, deleted: &str) -> Option<String> {
-    rewrite(text, |reference| match &reference.sheet {
-        Some(name) if same_sheet(name, deleted) => None,
-        _ => Some(reference.clone()),
+    let gone = |name: &Option<String>| name.as_deref().is_some_and(|n| same_sheet(n, deleted));
+    rewrite(text, |reference| {
+        (!gone(&reference.sheet) && !gone(&reference.last)).then(|| reference.clone())
     })
 }
 
@@ -201,8 +206,8 @@ pub(crate) fn offset_formula(expr: &mut Expr, rows: i64, cols: i64) -> bool {
             ),
         };
         Some(Reference {
-            sheet: reference.sheet.clone(),
             area,
+            ..reference.clone()
         })
     })
 }
@@ -239,8 +244,8 @@ pub(crate) fn transpose_formula(expr: &mut Expr, at: (u32, u32), target: (u32, u
             other => other,
         };
         Some(Reference {
-            sheet: reference.sheet.clone(),
             area,
+            ..reference.clone()
         })
     })
 }
@@ -301,6 +306,9 @@ impl Move<'_> {
 /// with its sheet if the formula has left that sheet.
 pub(crate) fn move_formula(text: &str, was: &str, now: &str, mv: &Move<'_>) -> Option<String> {
     rewrite(text, |reference| {
+        if reference.last.is_some() {
+            return Some(reference.clone());
+        }
         let target = reference.sheet.as_deref().unwrap_or(was);
         let named = |sheet: &str| {
             if reference.sheet.is_none() && same_sheet(sheet, now) {
@@ -320,15 +328,12 @@ pub(crate) fn move_formula(text: &str, was: &str, now: &str, mv: &Move<'_>) -> O
                 } else {
                     Some(mv.to.to_owned())
                 };
-                return Some(Reference { sheet, area });
+                return Some(Reference::new(sheet, area));
             }
             if same_sheet(target, mv.to) && mv.in_destination(a) && mv.in_destination(b) {
                 return None;
             }
         }
-        Some(Reference {
-            sheet: named(target),
-            area: reference.area,
-        })
+        Some(Reference::new(named(target), reference.area))
     })
 }

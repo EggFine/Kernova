@@ -253,6 +253,25 @@ pub enum CellError {
     Num,
     Ref,
     Value,
+    /// A formula's array has no room to spread into (`#SPILL!`).
+    Spill,
+    /// A calculation the engine cannot give, such as an empty array or a
+    /// LAMBDA left uncalled (`#CALC!`).
+    Calc,
+    /// A resource Kernova may not reach, such as a web address the user
+    /// has not allowed (`#BLOCKED!`).
+    Blocked,
+    /// A service that did not answer (`#CONNECT!`).
+    Connect,
+    /// Data still being fetched (`#BUSY!`).
+    Busy,
+    /// Data still being fetched, as older files have it
+    /// (`#GETTING_DATA`).
+    GettingData,
+    /// A field a linked data type does not have (`#FIELD!`).
+    Field,
+    /// A data type Kernova does not know (`#UNKNOWN!`).
+    Unknown,
     /// The formula refers to itself, directly or through other cells.
     /// Kernova's own: Excel has no such value, and XLSX export writes the
     /// formula without a cached value.
@@ -260,6 +279,26 @@ pub enum CellError {
 }
 
 impl CellError {
+    /// Every error, longest names first where one starts another.
+    pub const ALL: [CellError; 16] = [
+        CellError::Div0,
+        CellError::Na,
+        CellError::Name,
+        CellError::Null,
+        CellError::Num,
+        CellError::Ref,
+        CellError::Value,
+        CellError::Spill,
+        CellError::Calc,
+        CellError::Blocked,
+        CellError::Connect,
+        CellError::Busy,
+        CellError::GettingData,
+        CellError::Field,
+        CellError::Unknown,
+        CellError::Circular,
+    ];
+
     /// The error as Excel shows it.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -270,6 +309,14 @@ impl CellError {
             CellError::Num => "#NUM!",
             CellError::Ref => "#REF!",
             CellError::Value => "#VALUE!",
+            CellError::Spill => "#SPILL!",
+            CellError::Calc => "#CALC!",
+            CellError::Blocked => "#BLOCKED!",
+            CellError::Connect => "#CONNECT!",
+            CellError::Busy => "#BUSY!",
+            CellError::GettingData => "#GETTING_DATA",
+            CellError::Field => "#FIELD!",
+            CellError::Unknown => "#UNKNOWN!",
             CellError::Circular => "#CIRC!",
         }
     }
@@ -277,18 +324,9 @@ impl CellError {
     /// Parses an error as Excel writes it, in either case.
     pub fn parse(text: &str) -> Option<CellError> {
         let upper = text.trim().to_ascii_uppercase();
-        [
-            CellError::Div0,
-            CellError::Na,
-            CellError::Name,
-            CellError::Null,
-            CellError::Num,
-            CellError::Ref,
-            CellError::Value,
-            CellError::Circular,
-        ]
-        .into_iter()
-        .find(|error| error.as_str() == upper)
+        CellError::ALL
+            .into_iter()
+            .find(|error| error.as_str() == upper)
     }
 }
 
