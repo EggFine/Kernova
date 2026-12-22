@@ -2560,6 +2560,31 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
     let mut first = vec![None; count];
     first[0] = blue;
     assert_eq!(backgrounds(&shown, cx), first);
+    // A theme colour, the first accent 40 % lighter, goes on the slide
+    // shown as the theme's, and changes with it.
+    click_id(window, "format-background", cx);
+    let grid =
+        gpui_kit::ElementId::from((gpui_kit::ElementId::from("background-colour-menu"), "theme"));
+    click_id(
+        window,
+        gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-34"))),
+        cx,
+    );
+    press(window, "escape", cx);
+    use kernova_slides::{ThemeColor, ThemeSlot};
+    let lighter = Color::theme(ThemeColor::lighter(ThemeSlot::Accent1, 0.4));
+    let solid = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        let current = cx.update(|cx| shown.read(cx).current);
+        match &backgrounds(shown, cx)[current] {
+            Some(kernova_slides::Fill::Solid(color)) => *color,
+            other => panic!("not a colour: {other:?}"),
+        }
+    };
+    assert_eq!(solid(&shown, cx), lighter);
+    let looked = solid(&shown, cx).to_hex();
+    click_id(window, "design-themes-1", cx);
+    assert_eq!(solid(&shown, cx), lighter);
+    assert_ne!(solid(&shown, cx).to_hex(), looked);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3669,11 +3694,23 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
         panic!("no gradient: {:?}", background(&shown, cx));
     };
     assert_eq!(preset.stops.len(), 2);
-    // Two near tints of the first accent, which dark text reads on.
-    assert_eq!(
-        preset.stops[1].color,
-        kernova_slides::tint(before.accent1(), 0.45)
-    );
+    // Two near tints of the first accent, which dark text reads on, and
+    // which change with the theme.
+    use kernova_slides::{ThemeColor, ThemeSlot};
+    let lighter = Color::theme(ThemeColor::lighter(ThemeSlot::Accent1, 0.55));
+    assert_eq!(preset.stops[1].color, lighter);
+    let looks = |theme: &kernova_slides::Theme| lighter.resolved(&theme.palette()).to_hex();
+    assert_eq!(preset.stops[1].color.to_hex(), looks(&before));
+    click_id(window, "design-themes-1", cx);
+    let Some(Fill::Gradient(followed)) = background(&shown, cx) else {
+        panic!("no gradient");
+    };
+    assert_eq!(followed.stops[1].color.to_hex(), looks(&theme(&shown, cx)));
+    assert_ne!(looks(&theme(&shown, cx)), looks(&before));
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    click_id(window, "format-background", cx);
+    click_label(window, "渐变", cx);
     click_id(window, "background-direction-0", cx);
     let Some(Fill::Gradient(turned)) = background(&shown, cx) else {
         panic!("no gradient");
@@ -3793,12 +3830,47 @@ async fn transitions_go_on_the_chosen_slides_and_the_show_plays_them_and_goes_on
         assert!(window.try_find("show-transition").is_some());
     })
     .expect("the show is open");
+    // The slide shown and the next are drawn ahead as pictures, for the
+    // next transition to move as whole pages.
+    let drawn = |cx: &mut TestAppContext| {
+        let mut drawn = cx.update(|cx| {
+            view.read(cx)
+                .pages
+                .drawn
+                .keys()
+                .copied()
+                .collect::<Vec<_>>()
+        });
+        drawn.sort();
+        drawn
+    };
     cx.executor()
-        .advance_clock(std::time::Duration::from_secs_f32(3.1));
+        .advance_clock(std::time::Duration::from_secs_f32(1.1));
+    settle_all(cx);
+    assert_eq!(drawn(cx), vec![0, 1]);
+    let page = cx.update(|cx| view.read(cx).pages.drawn[&1].bitmap.clone());
+    let place = cx.update(|cx| view.read(cx).drawn.get());
+    let scale = cx
+        .update_window(show, |_, window, _| window.scale_factor())
+        .unwrap();
+    assert_eq!(
+        (page.width(), page.height()),
+        (
+            (f32::from(place.size.width) * scale).round() as u32,
+            (f32::from(place.size.height) * scale).round() as u32
+        )
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs_f32(2.0));
     settle_all(cx);
     assert_eq!(show_at(&view, cx).0, Place::Slide(1));
     let playing = cx.update(|cx| view.read(cx).playing);
     assert_eq!(playing.map(|playing| playing.from), Some(Some(0)));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs_f32(1.1));
+    settle_all(cx);
+    let drawn = drawn(cx);
+    assert!(drawn.contains(&1) && drawn.contains(&2), "{drawn:?}");
     // Going back shows the slide at once.
     press(show, "left", cx);
     assert_eq!(show_at(&view, cx).0, Place::Slide(0));
@@ -3922,10 +3994,12 @@ async fn the_presenter_view_pages_the_show_shows_the_notes_and_ends_with_it(
     assert!(cx.update(|cx| panel.read(cx).timer.is_paused()));
     click_id(presenter, "presenter-pause", cx);
     assert!(!cx.update(|cx| panel.read(cx).timer.is_paused()));
-    // 放大文字 makes the notes larger.
+    // 放大文字 makes the notes larger, and the next show keeps the size.
     let size = cx.update(|cx| panel.read(cx).note_size);
     click_id(presenter, "presenter-notes-larger", cx);
     assert_eq!(cx.update(|cx| panel.read(cx).note_size), size + 1);
+    let kept = cx.update(|cx| crate::state::current(cx).slides.presenter_notes);
+    assert!(kept.is_some_and(|kept| kept > 20.0), "{kept:?}");
     // 结束放映 closes both, and the window shows the slide shown last.
     cx.update_window(presenter, |_, window: &mut Window, cx| {
         let at = window.find("presenter-end").bounds().center();

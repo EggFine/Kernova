@@ -1,6 +1,6 @@
 //! Worksheets.
 
-use crate::{AutoFilter, Cell, CellRange, CellRef};
+use crate::{AutoFilter, Cell, CellRange, CellRef, Cells};
 use kernova_theme::Color;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -207,8 +207,8 @@ pub struct SheetProps {
 pub struct Sheet {
     pub(crate) id: SheetId,
     pub(crate) props: SheetProps,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) cells: BTreeMap<CellRef, Cell>,
+    #[serde(default, skip_serializing_if = "Cells::is_empty")]
+    pub(crate) cells: Cells,
 }
 
 impl Sheet {
@@ -234,7 +234,7 @@ impl Sheet {
 
     /// The cells that hold something or have a style, row by row.
     pub fn cells(&self) -> impl Iterator<Item = (CellRef, &Cell)> {
-        self.cells.iter().map(|(at, cell)| (*at, cell))
+        self.cells.iter()
     }
 
     pub fn cell_count(&self) -> usize {
@@ -296,7 +296,7 @@ impl Sheet {
             });
         };
         for at in self.cells.keys() {
-            add(CellRange::cell(*at));
+            add(CellRange::cell(at));
         }
         for merge in &self.props.merges {
             add(*merge);

@@ -1,0 +1,865 @@
+# 数字格式：都用 TEXT 函数来核对，单元格里显示的走同一套代码。
+# 出处写 excel POI 的，是 Apache POI 测试用的工作簿里真 Excel 存下的结果；excel SheetJS 的，是 SheetJS 从真 Excel 里抄下来的。
+
+# 数字
+-	TEXT(1234.567,"$#,##0.00")	"$1,234.57"	docs
+-	TEXT(0.285,"0.0%")	"28.5%"	docs
+-	TEXT(4.34,"# ?/?")	"4 1/3"	docs
+-	TEXT(0.34,"# ?/?")	" 1/3"	docs
+-	TEXT(12200000,"0.00E+00")	"1.22E+07"	docs
+-	TEXT(1234567898,"[<=9999999]###-####;(###) ###-####")	"(123) 456-7898"	docs
+-	TEXT(1234,"0000000")	"0001234"	docs
+-	TEXT(12200000,"#,##0.00,,")	"12.20"	rule
+-	TEXT(123456789,"0!.0,""万""")	"12345.7万"	rule
+-	TEXT(2.675,"0.00")	"2.68"	rule
+-	TEXT(1.005,"0.00")	"1.01"	rule
+-	TEXT(-0.001,"0.00")	"0.00"	rule
+-	TEXT(-5,"0.00;(0.00)")	"(5.00)"	rule
+-	TEXT(-0.001,"0;(0)")	"(0)"	rule
+-	TEXT(0,"0;-0;""零""")	"零"	rule
+-	TEXT(0,"0;-0;;@")	""	rule
+-	TEXT(-5,"0;;")	""	rule
+-	TEXT(13800138000,"000-0000-0000")	"138-0013-8000"	rule
+-	TEXT(5,"_ ¥* #,##0.00_ ;_ ¥* -#,##0.00_ ;_ ¥* ""-""??_ ;_ @_ ")	" ¥5.00 "	rule
+-	TEXT(-1234.5,"""¥""#,##0.00;[Red]""¥""\-#,##0.00")	"¥-1,234.50"	rule
+-	TEXT(1234.5,"[$€-407] #,##0.00")	"€ 1,234.50"	rule
+-	TEXT(1234.5,"[$¥-804]#,##0.00")	"¥1,234.50"	rule
+-	TEXT(1E+300,"0.0E+0")	"1.0E+300"	rule
+-	TEXT(123456,"G/通用格式")	"123456"	rule
+-	TEXT(5,"General;-General")	"5"	rule
+-	TEXT(-5,"General;-General")	"-5"	rule
+-	TEXT({1,2;3,4},"0.0")	{"1.0","2.0";"3.0","4.0"}	rule
+? -	TEXT(-5,"""甲""")	"-甲"	rule SheetJS 的一条记录是 Excel 在文字前也加负号，另几条不加
+? -	TEXT(-5,"[>=90]""优秀"";[>=60]""及格"";""不及格""")	"-不及格"	rule 同上
+? -	TEXT(-5,"")	"-"	rule 同上
+
+# 条件和颜色
+-	TEXT(95,"[>=90]优秀;[>=60]及格;不及格")	"优秀"	rule
+-	TEXT(60,"[>=90]优秀;[>=60]及格;不及格")	"及格"	rule
+-	TEXT(59,"[>=90]优秀;[>=60]及格;不及格")	"不及格"	rule
+-	TEXT(5,"[红色]0;[蓝色]-0")	"5"	rule
+-	TEXT(-5,"[颜色10]0;[Color 3]-0")	"-5"	rule
+-	TEXT(-30,"[<-25]0;[>25]0;0")	"30"	excel
+-	TEXT(-3,"[<-25]0;[>25]0;0")	"-3"	excel
+-	TEXT(5,"[=5]""是"";""否""")	"是"	rule
+-	TEXT(6,"[<>5]""是"";""否""")	"是"	rule
+-	LEN(TEXT(5,"[>9]0;[<0]0"))	255	excel
+-	TEXT(5,"[foo]0")	#VALUE!	rule
+-	TEXT(5,"0;0;0;0;0")	#VALUE!	excel
+-	TEXT(5,"yyyy0")	#VALUE!	rule
+
+# 中文日期
+-	TEXT(45306,"yyyy年m月d日")	"2024年1月15日"	rule
+-	TEXT(45306,"yyyy""年""m""月""d""日"" aaaa")	"2024年1月15日 星期一"	rule
+-	TEXT(45306,"aaaa")	"星期一"	rule
+-	TEXT(45306,"aaa")	"一"	rule
+-	TEXT(45305,"""周""aaa")	"周日"	rule
+-	TEXT(45306,"dddd")	"Monday"	rule
+-	TEXT(45306,"mmm")	"Jan"	rule
+-	TEXT(45306,"[$-804]dddd")	"星期一"	rule
+-	TEXT(45306,"[$-804]mmmm")	"一月"	rule
+-	TEXT(45306,"[$-409]dddd, mmmm d, yyyy")	"Monday, January 15, 2024"	rule
+-	TEXT(45306,"[$-F800]dddd, mmmm dd, yyyy")	"2024年1月15日"	rule
+-	TEXT(45306.6,"上午/下午h""时""mm""分""")	"下午2时24分"	rule
+-	TEXT(45306.6,"[$-804]AM/PMh:mm")	"下午2:24"	rule
+-	TEXT(45306,"e/m/d")	"2024/1/15"	rule
+-	TEXT(45306,"bbbb")	"2567"	rule
+-	TEXT(45306,"[$-404]e/m/d")	"113/1/15"	rule
+-	TEXT(45306,"[$-411]ggge""年""m""月""d""日""")	"令和6年1月15日"	rule
+-	TEXT(-1,"yyyy/m/d")	#VALUE!	rule
+-	TEXT(2958466,"yyyy/m/d")	#VALUE!	rule
+-	TEXT(0,"yyyy/m/d")	"1900/1/0"	rule
+-	TEXT(60,"yyyy/m/d")	"1900/2/29"	rule
+-	TEXT(1.5,"[h]:mm:ss")	"36:00:00"	rule
+-	TEXT(0.999999,"h:mm:ss")	"0:00:00"	rule
+-	TEXT("2024/1/15","yyyy-mm-dd")	"2024-01-15"	rule
+? -	TEXT(45306.6,"[$-F400]h:mm:ss AM/PM")	"14:24:00"	rule 系统的时间写法，中文 Windows 缺省是 24 小时制
+? -	TEXT(45306,"[$-804]aaa")	"周一"	rule LibreOffice 是“一”
+
+# 中文数字
+-	TEXT(123,"[DBNum1]")	"一百二十三"	rule
+-	TEXT(123,"[DBNum1]General")	"一百二十三"	rule
+-	TEXT(123,"[DBNum2]General")	"壹佰贰拾叁"	rule
+-	TEXT(123,"[DBNum2]G/通用格式")	"壹佰贰拾叁"	rule
+-	TEXT(123.45,"[DBNum2]General")	"壹佰贰拾叁.肆伍"	rule
+-	TEXT(10,"[DBNum1]")	"一十"	rule
+-	TEXT(105,"[DBNum1]")	"一百〇五"	rule
+-	TEXT(10010,"[DBNum2]")	"壹万零壹拾"	rule
+-	TEXT(100000001,"[DBNum1]")	"一亿〇一"	rule
+-	TEXT(0,"[DBNum1]")	"〇"	rule
+-	TEXT(0,"[DBNum2]")	"零"	rule
+-	TEXT(-12,"[DBNum1]")	"-一十二"	rule
+-	TEXT(123,"[DBNum3]")	"１百２十３"	rule
+-	TEXT(56,"[dbnum2]0角0分")	"伍角陆分"	rule
+-	TEXT(45306,"[DBNum1][$-804]yyyy""年""m""月""d""日""")	"二〇二四年一月十五日"	rule
+-	TEXT(45306,"[DBNum1]yyyy年m月d日")	"二〇二四年一月十五日"	rule
+-	TEXT(45336,"[DBNum1]d")	"十四"	rule
+-	TEXT(45342,"[DBNum1]d")	"二十"	rule
+-	TEXT(45322,"[DBNum1]d")	"三十一"	rule
+-	TEXT(45306.6,"[DBNum1]h""时""mm""分""")	"十四时二十四分"	rule
+? -	TEXT(123,"[DBNum1]0")	"一二三"	rule LibreOffice 读成“一百二十三”
+? -	TEXT(45306,"[DBNum2]yyyy年m月d日")	"贰零贰肆年壹月壹拾伍日"	rule LibreOffice 的日是“拾伍”
+? -	TEXT(45306,"[DBNum1]mm")	"〇一"	rule 补的零怎么写没有核对过
+? -	TEXT(1E+12,"[DBNum1]")	"一兆"	lo 也可能是“一万亿”
+
+# 文本和逻辑值
+-	TEXT("abc","0.00")	"abc"	rule
+-	TEXT("abc","@")	"abc"	rule
+-	TEXT("abc","0;0;0;""前""@""后""")	"前abc后"	rule
+-	TEXT("abc",";;;")	""	rule
+-	TEXT(TRUE,"0.00")	"TRUE"	rule
+-	TEXT(TRUE,";;;-@-")	"-TRUE-"	excel POI
+-	TEXT("0.0245","00%")	"02%"	excel
+-	TEXT(3,"@")	"3"	rule
+
+# 真 Excel 的记录
+-	TEXT(12.344,"0.00")	"12.34"	excel POI
+-	TEXT(12.344,"0.0")	"12.3"	excel POI
+-	TEXT(12.3,"000.00")	"012.30"	excel POI
+-	TEXT(12.3,"£000.00")	"£012.30"	excel POI
+-	TEXT(12.3,"###.##")	"12.3"	excel POI
+-	TEXT(12.3,"#.##")	"12.3"	excel POI
+-	TEXT(12.3,"$###.##")	"$12.3"	excel POI
+-	TEXT(12.34,"$#.#")	"$12.3"	excel POI
+-	TEXT(12.3,"$###.00")	"$12.30"	excel POI
+-	TEXT(-12.3,"###.##")	"-12.3"	excel POI
+-	TEXT(-12.3,"#.##")	"-12.3"	excel POI
+-	TEXT(-12.3,"$###.##")	"-$12.3"	excel POI
+-	TEXT(-12.34,"$#.#")	"-$12.3"	excel POI
+-	TEXT(-12.3,"$###.00")	"-$12.30"	excel POI
+-	TEXT(12.3,"\a $#.00"" profit""")	"a $12.30 profit"	excel POI
+-	TEXT(12.3,"¥#.00"" after""")	"¥12.30 after"	excel POI
+-	TEXT(12.3,"""before ""¥#.00")	"before ¥12.30"	excel POI
+-	TEXT(-12.3,"\a $#.00"" profit""")	"-a $12.30 profit"	excel POI
+-	TEXT(-12.3,"¥#.00"" after""")	"-¥12.30 after"	excel POI
+-	TEXT(-12.3,"""before ""¥#.00")	"-before ¥12.30"	excel POI
+-	TEXT(1234567,"#,###")	"1,234,567"	excel POI
+-	TEXT(1234567,"#,##")	"1,234,567"	excel POI
+-	TEXT(1234567,"#,#")	"1,234,567"	excel POI
+-	TEXT(1234567,",#")	",1234567"	excel POI
+-	TEXT(1234567,"#,##.#")	"1,234,567."	excel POI
+-	TEXT(1234567,"0,000")	"1,234,567"	excel POI
+-	TEXT(1234567,"0,00")	"1,234,567"	excel POI
+-	TEXT(1234567,"0,0")	"1,234,567"	excel POI
+-	TEXT(1234567,",0")	",1234567"	excel POI
+-	TEXT(1234567,"0,00.0")	"1,234,567.0"	excel POI
+-	TEXT(12,"0,0")	"12"	excel POI
+-	TEXT(123,"0,00")	"123"	excel POI
+-	TEXT(1234,"0,000")	"1,234"	excel POI
+-	TEXT(12345,"0,0000")	"12,345"	excel POI
+-	TEXT(123456,"0,00000")	"123,456"	excel POI
+-	TEXT(1234567,"0,000000")	"1,234,567"	excel POI
+-	TEXT(1234567,"?,???")	"1,234,567"	excel POI
+-	TEXT(1234567,"?,????")	"1,234,567"	excel POI
+-	TEXT(1234567,"?,?????")	"1,234,567"	excel POI
+-	TEXT(1234567,"?,??????")	"1,234,567"	excel POI
+-	TEXT(1234567,"?,???????")	" 1,234,567"	excel POI
+-	TEXT(1234567,"?,????????")	"  1,234,567"	excel POI
+-	TEXT(1234567,"?,?????????")	"    1,234,567"	excel POI
+-	TEXT(12,"?,?")	"12"	excel POI
+-	TEXT(123,"?,??")	"123"	excel POI
+-	TEXT(1234,"?,???")	"1,234"	excel POI
+-	TEXT(12345,"?,????")	"12,345"	excel POI
+-	TEXT(123456,"?,?????")	"123,456"	excel POI
+-	TEXT(-1234567,"#,###")	"-1,234,567"	excel POI
+-	TEXT(-1234567,"#,##")	"-1,234,567"	excel POI
+-	TEXT(-1234567,"#,#")	"-1,234,567"	excel POI
+-	TEXT(-1234567,",#")	"-,1234567"	excel POI
+-	TEXT(-1234567,"#,##.#")	"-1,234,567."	excel POI
+-	TEXT(-1234567,",0")	"-,1234567"	excel POI
+-	TEXT(-1234567,"0,00.0")	"-1,234,567.0"	excel POI
+-	TEXT(1234567,"0,0000")	"1,234,567"	excel POI
+-	TEXT(1234567,"0,00000")	"1,234,567"	excel POI
+-	TEXT(1234567,"0,0000000")	"01,234,567"	excel POI
+-	TEXT(1234567,"0,00000000")	"001,234,567"	excel POI
+-	TEXT(1234567,"0,000000000")	"0,001,234,567"	excel POI
+-	TEXT(-1234567,"?,???????")	"- 1,234,567"	excel POI
+-	TEXT(-1234567,"?,????????")	"-  1,234,567"	excel POI
+-	TEXT(-1234567,"?,?????????")	"-    1,234,567"	excel POI
+-	TEXT(-12,"?,?")	"-12"	excel POI
+-	TEXT(-123,"?,??")	"-123"	excel POI
+-	TEXT(1234567,"0,")	"1235"	excel POI
+-	TEXT(1234567,"#,,")	"1"	excel POI
+-	TEXT(1234567,"0.#,")	"1234.6"	excel POI
+-	TEXT(1234567,"#,.#,")	"1.2"	excel POI
+-	TEXT(-1234567,"0,")	"-1235"	excel POI
+-	TEXT(-1234567,"#,,")	"-1"	excel POI
+-	TEXT(-1234567,"0.#,")	"-1234.6"	excel POI
+-	TEXT(-1234567,"#,.#,")	"-1.2"	excel POI
+-	TEXT(0.0123,"0.00%")	"1.23%"	excel POI
+-	TEXT(123.45,"0,0.00%")	"12,345.00%"	excel POI
+-	TEXT(123.45,"0,0.00%%")	"1,234,500.00%%"	excel POI
+-	TEXT(-0.0123,"0.00%")	"-1.23%"	excel POI
+-	TEXT(-123.45,"0,0.00%")	"-12,345.00%"	excel POI
+-	TEXT(-123.45,"0,0.00%%")	"-1,234,500.00%%"	excel POI
+-	TEXT(0.00035,"#,##0.00%")	"0.04%"	excel POI
+-	TEXT(1.1,"|?.?|")	"|1.1|"	excel POI
+-	TEXT(1.1,"|??.?|")	"| 1.1|"	excel POI
+-	TEXT(1.1,"|?.??|")	"|1.1 |"	excel POI
+-	TEXT(1.1,"|??.??|")	"| 1.1 |"	excel POI
+-	TEXT(-1.1,"|?.?|")	"-|1.1|"	excel POI
+-	TEXT(-1.1,"|??.?|")	"-| 1.1|"	excel POI
+-	TEXT(-1.1,"|?.??|")	"-|1.1 |"	excel POI
+-	TEXT(-1.1,"|??.??|")	"-| 1.1 |"	excel POI
+-	TEXT(23.75,"|#\:#/#|")	"|23:3/4|"	excel POI
+-	TEXT(-23.75,"|#\:#/#|")	"-|23:3/4|"	excel POI
+-	TEXT(23.75,"|#-#-#\:#/#|")	"|-2-3:3/4|"	excel POI
+-	TEXT(-23.75,"|#-#-#\:#/#|")	"-|-2-3:3/4|"	excel POI
+-	TEXT(23.75,"|#\:#=/=#|")	"|23:3=/=4|"	excel POI
+-	TEXT(-23.75,"|#\:#=/=#|")	"-|23:3=/=4|"	excel POI
+-	TEXT(23.75,"|#\:#=/=?|")	"|23:3=/=4|"	excel POI
+-	TEXT(-23.75,"|#\:#=/=?|")	"-|23:3=/=4|"	excel POI
+-	TEXT(23.75,"|#\:#=/=0|")	"|23:3=/=4|"	excel POI
+-	TEXT(-23.75,"|#\:#=/=0|")	"-|23:3=/=4|"	excel POI
+-	TEXT(23.75,"|#\:? ?=/=#|")	"|2:3 3=/=4|"	excel POI
+-	TEXT(-23.75,"|#\:? ?=/=#|")	"-|2:3 3=/=4|"	excel POI
+-	TEXT(23.75,"|#\:? ?=/=?|")	"|2:3 3=/=4|"	excel POI
+-	TEXT(-23.75,"|#\:? ?=/=?|")	"-|2:3 3=/=4|"	excel POI
+-	TEXT(23.75,"|#\:? ?#/#|")	"|2:3  3/4|"	excel POI
+-	TEXT(23.75,"|#\:? ?0#/000")	"|2:3  03/004"	excel POI
+-	TEXT(0.75,"|?\:?0=/=#|")	"|   3=/=4|"	excel POI
+-	TEXT(0,"|#\:? ?0#/000")	"|:0  00/001"	excel POI
+-	TEXT(3.75,"|#_#/#|")	"|15 /4|"	excel POI
+-	TEXT(-3.75,"|#_#/#|")	"-|15 /4|"	excel POI
+-	TEXT(3.75,"|#_#=/=#|")	"|15 =/=4|"	excel POI
+-	TEXT(-3.75,"|#_#=/=#|")	"-|15 =/=4|"	excel POI
+-	TEXT(3.75,"|#_#=/=?|")	"|15 =/=4|"	excel POI
+-	TEXT(-3.75,"|#_#=/=?|")	"-|15 =/=4|"	excel POI
+-	TEXT(3.75,"|#_#=/=0|")	"|15 =/=4|"	excel POI
+-	TEXT(-3.75,"|#_#=/=0|")	"-|15 =/=4|"	excel POI
+-	TEXT(3.75,"|#_?=/=#|")	"|15 =/=4|"	excel POI
+-	TEXT(-3.75,"|#_?=/=#|")	"-|15 =/=4|"	excel POI
+-	TEXT(3.75,"|#_?=/=?|")	"|15 =/=4|"	excel POI
+-	TEXT(-3.75,"|#_?=/=?|")	"-|15 =/=4|"	excel POI
+-	TEXT(0,"|#\:?=/=#|")	"|0      |"	excel POI
+-	TEXT(0,"|#\:?=/=?|")	"|0      |"	excel POI
+-	TEXT(0,"|#\:?=/=0|")	"|0      |"	excel POI
+-	TEXT(0,"|#\:0=/=#|")	"|0=/=1|"	excel POI
+-	TEXT(0,"|#\:0=/=?|")	"|0=/=1|"	excel POI
+-	TEXT(0,"|#\:0=/=0|")	"|0=/=1|"	excel POI
+-	TEXT(0,"|?\:#=/=#|")	"|0      |"	excel POI
+-	TEXT(0,"|?\:#=/=?|")	"|0      |"	excel POI
+-	TEXT(0,"|?\:#=/=0|")	"|0      |"	excel POI
+-	TEXT(0,"|?\:?=/=#|")	"|0      |"	excel POI
+-	TEXT(0,"|?\:?=/=?|")	"|0      |"	excel POI
+-	TEXT(0,"|?\:?=/=0|")	"|0      |"	excel POI
+-	TEXT(0,"|?\:0=/=#|")	"|0:0=/=1|"	excel POI
+-	TEXT(0,"|?\:0=/=?|")	"|0:0=/=1|"	excel POI
+-	TEXT(0,"|?\:0=/=0|")	"|0:0=/=1|"	excel POI
+-	TEXT(0,"|0\:#=/=#|")	"|0|"	excel POI
+-	TEXT(0,"|0\:#=/=?|")	"|0      |"	excel POI
+-	TEXT(0,"|0\:#=/=0|")	"|0|"	excel POI
+-	TEXT(0,"|0\:?=/=#|")	"|0      |"	excel POI
+-	TEXT(0,"|0\:?=/=?|")	"|0      |"	excel POI
+-	TEXT(0,"|0\:?=/=0|")	"|0      |"	excel POI
+-	TEXT(0,"|0\:0=/=#|")	"|0:0=/=1|"	excel POI
+-	TEXT(0,"|0\:0=/=?|")	"|0:0=/=1|"	excel POI
+-	TEXT(0,"|0\:0=/=0|")	"|0:0=/=1|"	excel POI
+-	TEXT(0.75,"|#\:?=/=#|")	"| 3=/=4|"	excel POI
+-	TEXT(0.75,"|#\:?=/=?|")	"| 3=/=4|"	excel POI
+-	TEXT(0.75,"|#\:?=/=0|")	"| 3=/=4|"	excel POI
+-	TEXT(0.75,"|#\:0=/=#|")	"|3=/=4|"	excel POI
+-	TEXT(0.75,"|#\:0=/=?|")	"|3=/=4|"	excel POI
+-	TEXT(0.75,"|#\:0=/=0|")	"|3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:#=/=#|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:#=/=?|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:#=/=0|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:?=/=#|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:?=/=?|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:?=/=0|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:0=/=#|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:0=/=?|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|?\:0=/=0|")	"|  3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:#=/=#|")	"|0:3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:#=/=?|")	"|0:3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:#=/=0|")	"|0:3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:?=/=#|")	"|0:3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:?=/=?|")	"|0:3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:?=/=0|")	"|0:3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:0=/=#|")	"|0:3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:0=/=?|")	"|0:3=/=4|"	excel POI
+-	TEXT(0.75,"|0\:0=/=0|")	"|0:3=/=4|"	excel POI
+-	TEXT(314159,"#,##0.00")	"314,159.00"	excel POI
+-	TEXT(314159,"$000,000,000")	"$000,314,159"	excel POI
+-	TEXT(1,"[<10]#"" Wow""")	"1 Wow"	excel POI
+-	TEXT(10,"[<10]#"" Wow""")	"10"	excel POI
+-	TEXT(10,"[>10]#"" Big""")	"10"	excel POI
+-	TEXT(11,"[>10]#"" Big""")	"11 Big"	excel POI
+-	TEXT(1,"[<=10]#"" Wow""")	"1 Wow"	excel POI
+-	TEXT(10,"[<=10]#"" Wow""")	"10 Wow"	excel POI
+-	TEXT(10,"[>=10]#"" Big""")	"10 Big"	excel POI
+-	TEXT(11,"[>=10]#"" Big""")	"11 Big"	excel POI
+-	TEXT(1,"[=10]#"" Wow""")	"1"	excel POI
+-	TEXT(10,"[=10]#"" Wow""")	"10 Wow"	excel POI
+-	TEXT(1,"[<>10]#"" Wow""")	"1 Wow"	excel POI
+-	TEXT(10,"[<>10]#"" Wow""")	"10"	excel POI
+-	TEXT(-11,"[<-10]#"" Wow""")	"-11 Wow"	excel POI
+-	TEXT(-10,"[<-10]#"" Wow""")	"-10"	excel POI
+-	TEXT(-10,"[>-10]#"" Big""")	"-10"	excel POI
+-	TEXT(-9,"[>-10]#"" Big""")	"-9 Big"	excel POI
+-	TEXT(-11,"[<=-10]#"" Wow""")	"-11 Wow"	excel POI
+-	TEXT(-10,"[<=-10]#"" Wow""")	"-10 Wow"	excel POI
+-	TEXT(-10,"[>=-10]#"" Big""")	"-10 Big"	excel POI
+-	TEXT(-9,"[>=-10]#"" Big""")	"-9 Big"	excel POI
+-	TEXT(-11,"[=-10]#"" Wow""")	"-11"	excel POI
+-	TEXT(-10,"[=-10]#"" Wow""")	"-10 Wow"	excel POI
+-	TEXT(-11,"[<>-10]#"" Wow""")	"-11 Wow"	excel POI
+-	TEXT(-10,"[<>-10]#"" Wow""")	"-10"	excel POI
+-	TEXT(1,"[< 10]#"" Wow""")	"1 Wow"	excel POI
+-	TEXT(10,"[< 10]#"" Wow""")	"10"	excel POI
+-	TEXT(1,"[<      10]#"" Wow""")	"1 Wow"	excel POI
+-	TEXT(10,"[<      10]#"" Wow""")	"10"	excel POI
+-	TEXT(-11,"[< -10]#"" Wow""")	"-11 Wow"	excel POI
+-	TEXT(-10,"[< -10]#"" Wow""")	"-10"	excel POI
+-	TEXT(-11,"[<      -10]#"" Wow""")	"-11 Wow"	excel POI
+-	TEXT(-10,"[<      -10]#"" Wow""")	"-10"	excel POI
+-	TEXT(1,"General")	"1"	excel POI
+-	TEXT(12,"General")	"12"	excel POI
+-	TEXT(3.14159,"[h]:m:s.000")	"75:23:53.376"	excel POI
+-	TEXT(3.14159,"[m]:s.000")	"4523:53.376"	excel POI
+-	TEXT(3.14159,"[s].000")	"271433.376"	excel POI
+-	TEXT(3.14159,"[hh]:mm:ss.0")	"75:23:53.4"	excel POI
+-	TEXT(3.14159,"[mm]:ss.0")	"4523:53.4"	excel POI
+-	TEXT(3.14159,"[ss].000")	"271433.376"	excel POI
+-	TEXT(3.14159,"s:m"" @ hour ""[hh]")	"53:23 @ hour 75"	excel POI
+-	TEXT(3.14159,"s"" secs and ""[m]"" mins""")	"53 secs and 4523 mins"	excel POI
+-	TEXT(3.14159,"""It was ""[h]"" [yes, ""h""] hours and ""mm:ss")	"It was 75 [yes, 75] hours and 23:53"	excel POI
+-	TEXT(3.14159,"[s]"" [yes, ""ss""] seconds""")	"271433 [yes, 271433] seconds"	excel POI
+-	TEXT(0.08546296296296296,"[h]:m:s.000")	"2:3:4.000"	excel POI
+-	TEXT(0.08546296296296296,"[m]:s.000")	"123:4.000"	excel POI
+-	TEXT(0.08546296296296296,"[s].000")	"7384.000"	excel POI
+-	TEXT(0.08546296296296296,"[hh]:mm:ss.0")	"02:03:04.0"	excel POI
+-	TEXT(0.08546296296296296,"[mm]:ss.0")	"123:04.0"	excel POI
+-	TEXT(0.08546296296296296,"[ss].000")	"7384.000"	excel POI
+-	TEXT(0.08546296296296296,"s:m"" @ hour ""[hh]")	"4:3 @ hour 02"	excel POI
+-	TEXT(0.08546296296296296,"s"" secs and ""[m]"" mins""")	"4 secs and 123 mins"	excel POI
+-	TEXT(0.08546296296296296,"""It was ""[h]"" [yes, ""h""] hours and ""mm:ss")	"It was 2 [yes, 2] hours and 03:04"	excel POI
+-	TEXT(0.08546296296296296,"[s]"" [yes, ""ss""] seconds""")	"7384 [yes, 7384] seconds"	excel POI
+-	TEXT(19278.607951388887,"d-m-y")	"11-10-52"	excel POI
+-	TEXT(19278.607951388887,"dd-mm-yy")	"11-10-52"	excel POI
+-	TEXT(19278.607951388887,"ddd-mmm-yyy")	"Sat-Oct-1952"	excel POI
+-	TEXT(19278.607951388887,"dddd-mmmm-yyyy")	"Saturday-October-1952"	excel POI
+-	TEXT(19278.607951388887,"D-M-Y")	"11-10-52"	excel POI
+-	TEXT(19278.607951388887,"DD-MM-YY")	"11-10-52"	excel POI
+-	TEXT(19278.607951388887,"DDD-MMM-YYY")	"Sat-Oct-1952"	excel POI
+-	TEXT(19278.607951388887,"DDDD-MMMM-YYYY")	"Saturday-October-1952"	excel POI
+-	TEXT(19278.607951388887,"h:m:s")	"14:35:27"	excel POI
+-	TEXT(19278.607951388887,"hh:mm:ss a/p")	"02:35:27 p"	excel POI
+-	TEXT(19278.607951388887,"h:m:s.000 A/P")	"2:35:27.000 P"	excel POI
+-	TEXT(19278.607951388887,"hh:mm:ss.000 am/pm")	"02:35:27.000 PM"	excel POI
+-	TEXT(19278.607951388887,"d-m-y h:m:s")	"11-10-52 14:35:27"	excel POI
+-	TEXT(19278.607951388887,"H:M:S")	"14:35:27"	excel POI
+-	TEXT(19278.607951388887,"HH:MM:SS A/P")	"02:35:27 P"	excel POI
+-	TEXT(19278.607951388887,"H:M:S.00 a/p")	"2:35:27.00 p"	excel POI
+-	TEXT(19278.607951388887,"HH:MM:SS.000 AM/PM")	"02:35:27.000 PM"	excel POI
+-	TEXT(19278.607951388887,"dddd-mmmm-yyyy H:M:S am/pm")	"Saturday-October-1952 2:35:27 PM"	excel POI
+-	TEXT(37653.1702084375,"d-m-y")	"1-2-03"	excel POI
+-	TEXT(37653.1702084375,"dd-mm-yy")	"01-02-03"	excel POI
+-	TEXT(37653.1702084375,"ddd-mmm-yyy")	"Sat-Feb-2003"	excel POI
+-	TEXT(37653.1702084375,"dddd-mmmm-yyyy")	"Saturday-February-2003"	excel POI
+-	TEXT(37653.1702084375,"D-M-Y")	"1-2-03"	excel POI
+-	TEXT(37653.1702084375,"DD-MM-YY")	"01-02-03"	excel POI
+-	TEXT(37653.1702084375,"DDD-MMM-YYY")	"Sat-Feb-2003"	excel POI
+-	TEXT(37653.1702084375,"DDDD-MMMM-YYYY")	"Saturday-February-2003"	excel POI
+-	TEXT(37653.1702084375,"h:m:s")	"4:5:6"	excel POI
+-	TEXT(37653.1702084375,"hh:mm:ss a/p")	"04:05:06 a"	excel POI
+-	TEXT(37653.1702084375,"h:m:s.00 A/P")	"4:5:6.01 A"	excel POI
+-	TEXT(37653.1702084375,"hh:mm:ss.000 am/pm")	"04:05:06.009 AM"	excel POI
+-	TEXT(37653.1702084375,"H:M:S")	"4:5:6"	excel POI
+-	TEXT(37653.1702084375,"HH:MM:SS A/P")	"04:05:06 A"	excel POI
+-	TEXT(37653.1702084375,"H:M:S.00 a/p")	"4:5:6.01 a"	excel POI
+-	TEXT(37653.1702084375,"HH:MM:SS.000 AM/PM")	"04:05:06.009 AM"	excel POI
+-	TEXT(37653.1702084375,"dddd-mmmm-yyyy H:M:S am/pm")	"Saturday-February-2003 4:5:6 AM"	excel POI
+-	TEXT(37653.1702084375,"h:m:s.00")	"4:5:6.01"	excel POI
+-	TEXT(45658,"dd-mm-yyyy")	"01-01-2025"	excel POI
+-	TEXT(19278.607951388887,"h:m")	"14:35"	excel POI
+-	TEXT(19278.607951388887,"d \d\a\y\s h")	"11 days 14"	excel POI
+-	TEXT(19278.607951388887,"d ""days"" h")	"11 days 14"	excel POI
+-	TEXT(19278.607951388887,"d \d\a\y\s h a/p")	"11 days 2 p"	excel POI
+-	TEXT(19278.607951388887,"d ""days"" h am/pm")	"11 days 2 PM"	excel POI
+-	TEXT(1,"yyyy-mm-dd hh:mm:ss.000")	"1900-01-01 00:00:00.000"	excel POI
+-	TEXT(1.5,"yyyy-mm-dd hh:mm:ss.000")	"1900-01-01 12:00:00.000"	excel POI
+-	TEXT(1.0032134017094,"yyyy-mm-dd hh:mm:ss.00")	"1900-01-01 00:04:37.64"	excel POI
+-	TEXT(1.0032134017094,"yyyy-mm-dd hh:mm:ss.0")	"1900-01-01 00:04:37.6"	excel POI
+-	TEXT(1.0032134017094,"yyyy-mm-dd hh:mm:ss")	"1900-01-01 00:04:38"	excel POI
+-	TEXT(1.00000478703703,"yyyy-mm-dd hh:mm:ss.00")	"1900-01-01 00:00:00.41"	excel POI
+-	TEXT(1.00000478703703,"yyyy-mm-dd hh:mm:ss.0")	"1900-01-01 00:00:00.4"	excel POI
+-	TEXT(1.00000478703703,"yyyy-mm-dd hh:mm:ss")	"1900-01-01 00:00:00"	excel POI
+-	TEXT(123456.789,"|#,e-#|")	"|1e5|"	excel POI
+-	TEXT(123456.789,"|#e-#,|")	"|1e5|"	excel POI
+-	TEXT(123456.789,"|#%e-#|")	"|1%e5|"	excel POI
+-	TEXT(123456.789,"|#e-#%|")	"|1e5%|"	excel POI
+-	TEXT(123456.789,"|#|e-|#|")	"|1|e|5|"	excel POI
+-	TEXT(123456.789,"|#.#|e-|#|")	"|1.2|e|5|"	excel POI
+-	TEXT(123456.789,"|####.####|e-|#|")	"|12.3457|e|4|"	excel POI
+-	TEXT(123456.789,"|#######.####|e-|#|")	"|123456.789|e|0|"	excel POI
+-	TEXT(123456.789,"|#,######.####|e-|#|")	"|123,456.789|e|0|"	excel POI
+-	TEXT(123456.789,"|0|e-|0|")	"|1|e|5|"	excel POI
+-	TEXT(123456.789,"|0.0|e-|0|")	"|1.2|e|5|"	excel POI
+-	TEXT(123456.789,"|0000.0000|e-|0|")	"|0012.3457|e|4|"	excel POI
+-	TEXT(123456.789,"|0000000.0000|e-|0|")	"|0123456.7890|e|0|"	excel POI
+-	TEXT(123456.789,"|0,000000.0000|e-|0|")	"|0,123,456.7890|e|0|"	excel POI
+-	TEXT(123456.789,"|?|e-|?|")	"|1|e|5|"	excel POI
+-	TEXT(123456.789,"|?.?|e-|?|")	"|1.2|e|5|"	excel POI
+-	TEXT(123456.789,"|????.????|e-|?|")	"|  12.3457|e|4|"	excel POI
+-	TEXT(123456.789,"|???????.????|e-|?|")	"| 123456.789 |e|0|"	excel POI
+-	TEXT(123456.789,"|?,??????.????|e-|?|")	"|  123,456.789 |e|0|"	excel POI
+-	TEXT(123456.789,"|#,e+#|")	"|1e+5|"	excel POI
+-	TEXT(123456.789,"|#e+#,|")	"|1e+5|"	excel POI
+-	TEXT(123456.789,"|#%e+#|")	"|1%e+5|"	excel POI
+-	TEXT(123456.789,"|#e+#%|")	"|1e+5%|"	excel POI
+-	TEXT(123456.789,"|#|e+|#|")	"|1|e|+5|"	excel POI
+-	TEXT(123456.789,"|#.#|e+|#|")	"|1.2|e|+5|"	excel POI
+-	TEXT(123456.789,"|####.####|e+|#|")	"|12.3457|e|+4|"	excel POI
+-	TEXT(123456.789,"|#######.####|e+|#|")	"|123456.789|e|+0|"	excel POI
+-	TEXT(123456.789,"|#,######.####|e+|#|")	"|123,456.789|e|+0|"	excel POI
+-	TEXT(123456.789,"|0|e+|0|")	"|1|e|+5|"	excel POI
+-	TEXT(123456.789,"|0.0|e+|0|")	"|1.2|e|+5|"	excel POI
+-	TEXT(123456.789,"|0000.0000|e+|0|")	"|0012.3457|e|+4|"	excel POI
+-	TEXT(123456.789,"|0000000.0000|e+|0|")	"|0123456.7890|e|+0|"	excel POI
+-	TEXT(123456.789,"|0,000000.0000|e+|0|")	"|0,123,456.7890|e|+0|"	excel POI
+-	TEXT(123456.789,"|?|e+|?|")	"|1|e|+5|"	excel POI
+-	TEXT(123456.789,"|?.?|e+|?|")	"|1.2|e|+5|"	excel POI
+-	TEXT(123456.789,"|????.????|e+|?|")	"|  12.3457|e|+4|"	excel POI
+-	TEXT(123456.789,"|???????.????|e+|?|")	"| 123456.789 |e|+0|"	excel POI
+-	TEXT(123456.789,"|?,??????.????|e+|?|")	"|  123,456.789 |e|+0|"	excel POI
+-	TEXT(123456.789,"|#.#|E-|#|")	"|1.2|E|5|"	excel POI
+-	TEXT(123456.789,"|#.#|E+|#|")	"|1.2|E|+5|"	excel POI
+-	TEXT(0.000123456789,"|#.####|e+|#|")	"|1.2346|e|-4|"	excel POI
+-	TEXT(0.000123456789,"|##.####|e+|#|")	"|1.2346|e|-4|"	excel POI
+-	TEXT(0.000123456789,"|###.####|e+|#|")	"|123.4568|e|-6|"	excel POI
+-	TEXT(0.000123456789,"|#####.####|e+|#|")	"|12.3457|e|-5|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|#####|")	"|1.2|e|+142|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|0|")	"|1.2|e|+142|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|000|")	"|1.2|e|+142|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|0000|")	"|1.2|e|+0142|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|00000|")	"|1.2|e|+00142|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|?|")	"|1.2|e|+142|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|???|")	"|1.2|e|+142|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|????|")	"|1.2|e|+ 142|"	excel POI
+-	TEXT(1.2345678E+142,"|#.#|e+|?????|")	"|1.2|e|+  142|"	excel POI
+-	TEXT(1.2345678E-142,"|#.#|e+|000,00|")	"|1.2|e|-00142|"	excel POI
+-	TEXT(3.14159,"#,##0.00e+00")	"3.14e+00"	excel POI
+-	TEXT(1,"# ?/2")	"1    "	excel SheetJS
+-	TEXT(-123.456,"# ?/10")	"-123 5/10"	excel SheetJS
+-	TEXT(-12345.67891,"# ??/16")	"-12345 11/16"	excel SheetJS
+-	TEXT(1234.567,"# ??/??")	"1234 55/97"	excel SheetJS
+-	TEXT(-1234.5678,"# ?/4")	"-1234 2/4"	excel SheetJS
+-	TEXT(-1234.5678,"# ?/10")	"-1234 6/10"	excel SheetJS
+-	TEXT(1,"# ??/16")	"1      "	excel SheetJS
+-	TEXT(1,"# ??/100")	"1       "	excel SheetJS
+-	TEXT(123.45,"# ?/10")	"123 5/10"	excel SheetJS
+-	TEXT(12345.6789,"# ?/?")	"12345 2/3"	excel SheetJS
+-	TEXT(0.3,"# ?/?")	" 2/7"	excel SheetJS
+-	TEXT(-1.2,"# ?/?")	"-1 1/5"	excel SheetJS
+-	TEXT(-12345.67891,"??/??")	"-1000000/81"	excel SheetJS
+-	TEXT(-12.34,"# ?/2")	"-12 1/2"	excel SheetJS
+-	TEXT(1,"# ?/10")	"1     "	excel SheetJS
+-	TEXT(-12345.67891,"# ???/???")	"-12345 573/844"	excel SheetJS
+-	TEXT(123.45,"# ???/???")	"123   9/20 "	excel SheetJS
+-	TEXT(-12.34,"??/??")	"-617/50"	excel SheetJS
+-	TEXT(0.123251512342345,"# ??/?????????")	"  480894/3901729"	excel SheetJS
+-	TEXT(-1.2,"??/??")	"- 6/5 "	excel SheetJS
+-	TEXT(12345.6789,"# ??/100")	"12345 68/100"	excel SheetJS
+-	TEXT(1,"# ?/8")	"1    "	excel SheetJS
+-	TEXT(-1.2,"# ??/100")	"-1 20/100"	excel SheetJS
+-	TEXT(-12345.67891,"# ??/??")	"-12345 55/81"	excel SheetJS
+-	TEXT(1,"??/??")	" 1/1 "	excel SheetJS
+-	TEXT(12.3,"# ??/100")	"12 30/100"	excel SheetJS
+-	TEXT(1234.567,"# ??/16")	"1234  9/16"	excel SheetJS
+-	TEXT(-12345.67891,"# ?/4")	"-12345 3/4"	excel SheetJS
+-	TEXT(123.45,"??/??")	"2469/20"	excel SheetJS
+-	TEXT(1234.567,"??/??")	"119753/97"	excel SheetJS
+-	TEXT(1,"# ???/???")	"1        "	excel SheetJS
+-	TEXT(-123.456,"# ?/?")	"-123 1/2"	excel SheetJS
+-	TEXT(12345.6789,"# ?/2")	"12345 1/2"	excel SheetJS
+-	TEXT(-12.34,"# ?/?")	"-12 1/3"	excel SheetJS
+-	TEXT(123.45,"# ?/2")	"123 1/2"	excel SheetJS
+-	TEXT(-123.456,"# ??/100")	"-123 46/100"	excel SheetJS
+-	TEXT(12345.6789,"# ?/10")	"12345 7/10"	excel SheetJS
+-	TEXT(123.45,"# ?/8")	"123 4/8"	excel SheetJS
+-	TEXT(123.45,"# ??/100")	"123 45/100"	excel SheetJS
+-	TEXT(1234.567,"# ?/8")	"1234 5/8"	excel SheetJS
+-	TEXT(-1234.5678,"# ??/??")	"-1234 46/81"	excel SheetJS
+-	TEXT(1234.567,"# ?/4")	"1234 2/4"	excel SheetJS
+-	TEXT(12.3,"# ??/??")	"12  3/10"	excel SheetJS
+-	TEXT(12.3,"# ?/?")	"12 1/3"	excel SheetJS
+-	TEXT(1234.567,"# ?/10")	"1234 6/10"	excel SheetJS
+-	TEXT(12345678,"General")	"12345678"	excel SheetJS
+-	TEXT(12300000000,"General")	"12300000000"	excel SheetJS
+-	TEXT(123.4,"General")	"123.4"	excel SheetJS
+-	TEXT(123456789120,"General")	"1.23457E+11"	excel SheetJS
+-	TEXT(1234567,"General")	"1234567"	excel SheetJS
+-	TEXT(12345678.91234,"General")	"12345678.91"	excel SheetJS
+-	TEXT(1.2345678912E-13,"General")	"1.23457E-13"	excel SheetJS
+-	TEXT(1.23456789123456E-12,"General")	"1.23457E-12"	excel SheetJS
+-	TEXT(1.2345E-05,"General")	"0.000012345"	excel SheetJS
+-	TEXT(0.01234567,"General")	"0.01234567"	excel SheetJS
+-	TEXT(12345678000000,"General")	"1.23457E+13"	excel SheetJS
+-	TEXT(1234567.8912345,"General")	"1234567.891"	excel SheetJS
+-	TEXT(1234560000,"General")	"1234560000"	excel SheetJS
+-	TEXT(1.234567891E-11,"General")	"1.23457E-11"	excel SheetJS
+-	TEXT(1.23456E-09,"General")	"1.23456E-09"	excel SheetJS
+-	TEXT(0.0123456789,"General")	"0.012345679"	excel SheetJS
+-	TEXT(1.234567891E-05,"General")	"1.23457E-05"	excel SheetJS
+-	TEXT(1.234567E-09,"General")	"1.23457E-09"	excel SheetJS
+-	TEXT(1.234E-12,"General")	"1.234E-12"	excel SheetJS
+-	TEXT(12345678912345.6,"General")	"1.23457E+13"	excel SheetJS
+-	TEXT(12345000000000,"General")	"1.2345E+13"	excel SheetJS
+-	TEXT(1.23456789123E-13,"General")	"1.23457E-13"	excel SheetJS
+-	TEXT(-1.234567E-10,"General")	"-1.23457E-10"	excel SheetJS
+-	TEXT(-0.001234567,"General")	"-0.001234567"	excel SheetJS
+-	TEXT(1.234567,"General")	"1.234567"	excel SheetJS
+-	TEXT(1.23456789123456E-11,"General")	"1.23457E-11"	excel SheetJS
+-	TEXT(12340000000000,"General")	"1.234E+13"	excel SheetJS
+-	TEXT(1234567.891,"General")	"1234567.891"	excel SheetJS
+-	TEXT(12345678912,"General")	"12345678912"	excel SheetJS
+-	TEXT(1.23456789123E-06,"General")	"1.23457E-06"	excel SheetJS
+-	TEXT(120000000000,"General")	"1.2E+11"	excel SheetJS
+-	TEXT(1.23456789123E-05,"General")	"1.23457E-05"	excel SheetJS
+-	TEXT(1.23456789123456E-09,"General")	"1.23457E-09"	excel SheetJS
+-	TEXT(123450000,"General")	"123450000"	excel SheetJS
+-	TEXT(123456789,"#,###.00")	"123,456,789.00"	excel SheetJS
+-	TEXT(1234567890,"#,##0.0")	"1,234,567,890.0"	excel SheetJS
+-	TEXT(1234567890,"#.0000,")	"1234567.8900"	excel SheetJS
+-	TEXT(1.2345,"#,###.00")	"1.23"	excel SheetJS
+-	TEXT(4321,"#.0000,,,")	".0000"	excel SheetJS
+-	TEXT(12345678901,"#,###.00")	"12,345,678,901.00"	excel SheetJS
+-	TEXT(123.456,"#,###.00")	"123.46"	excel SheetJS
+-	TEXT(12345678901,"###,##0")	"12,345,678,901"	excel SheetJS
+-	TEXT(4321234,"###,###")	"4,321,234"	excel SheetJS
+-	TEXT(1234,"#,###.00")	"1,234.00"	excel SheetJS
+-	TEXT(12345,"#.0000,,")	".0123"	excel SheetJS
+-	TEXT(12.345,"#.0000,,")	".0000"	excel SheetJS
+-	TEXT(1.2345,"#.0000,,")	".0000"	excel SheetJS
+-	TEXT(12345678,"###,###")	"12,345,678"	excel SheetJS
+-	TEXT(4321,"#,###.00")	"4,321.00"	excel SheetJS
+-	TEXT(4321234,"#.0000,")	"4321.2340"	excel SheetJS
+-	TEXT(1.2345,"###,##0")	"1"	excel SheetJS
+-	TEXT(123456,"#.0000,")	"123.4560"	excel SheetJS
+-	TEXT(4321,"#.0000,,")	".0043"	excel SheetJS
+-	TEXT(1234567,"#,##0.0")	"1,234,567.0"	excel SheetJS
+-	TEXT(12.345,"###,###")	"12"	excel SheetJS
+-	TEXT(0.99,"#.0000,")	".0010"	excel SheetJS
+-	TEXT(12345,"#.0000,")	"12.3450"	excel SheetJS
+-	TEXT(1234567,"###,###")	"1,234,567"	excel SheetJS
+-	TEXT(1234567,"###,##0")	"1,234,567"	excel SheetJS
+-	TEXT(1.23457E-06,"###0.0E+0")	"123.5E-8"	excel SheetJS
+-	TEXT(1.23457E-11,"####0.0E+0")	"12345.7E-15"	excel SheetJS
+-	TEXT(1.23456789E+26,"##0.0E+0")	"123.5E+24"	excel SheetJS
+-	TEXT(1.23456789E+27,"#0.0E+0")	"12.3E+26"	excel SheetJS
+-	TEXT(1.23456789E+31,"###0.0E+0")	"1234.6E+28"	excel SheetJS
+-	TEXT(123456789000,"####0.0E+0")	"12.3E+10"	excel SheetJS
+-	TEXT(1.23456789E+25,"##0.0E+0")	"12.3E+24"	excel SheetJS
+-	TEXT(123456789,"###0.0E+0")	"1.2E+8"	excel SheetJS
+-	TEXT(1.23456789E+23,"#0.0E+0")	"12.3E+22"	excel SheetJS
+-	TEXT(123456.789,"#0.0E+0")	"12.3E+4"	excel SheetJS
+-	TEXT(1.23456789E+20,"#0.0E+0")	"1.2E+20"	excel SheetJS
+-	TEXT(123.456789,"#0.0E+0")	"1.2E+2"	excel SheetJS
+-	TEXT(1.23457E-11,"##0.0E+0")	"12.3E-12"	excel SheetJS
+-	TEXT(12345678.9,"#0.0E+0")	"12.3E+6"	excel SheetJS
+-	TEXT(1.23457E-13,"##0.0E+0")	"123.5E-15"	excel SheetJS
+-	TEXT(1.23457E-09,"####0.0E+0")	"12.3E-10"	excel SheetJS
+-	TEXT(1.23457E-07,"####0.0E+0")	"1234.6E-10"	excel SheetJS
+-	TEXT(1.23456789E+26,"#0.0E+0")	"1.2E+26"	excel SheetJS
+-	TEXT(1.23456789E+22,"#0.0E+0")	"1.2E+22"	excel SheetJS
+-	TEXT(1.23457E-11,"#0.0E+0")	"12.3E-12"	excel SheetJS
+-	TEXT(0.123456789,"###0.0E+0")	"1234.6E-4"	excel SheetJS
+-	TEXT(12345678900000,"####0.0E+0")	"1234.6E+10"	excel SheetJS
+-	TEXT(123456.789,"####0.0E+0")	"1.2E+5"	excel SheetJS
+-	TEXT(12345.6789,"#0.0E+0")	"1.2E+4"	excel SheetJS
+-	TEXT(0.000123457,"####0.0E+0")	"12.3E-5"	excel SheetJS
+-	TEXT(1.23457E-11,"###0.0E+0")	"12.3E-12"	excel SheetJS
+-	TEXT(1234567890,"#0.0E+0")	"12.3E+8"	excel SheetJS
+-	TEXT(12345678.9,"##0.0E+0")	"12.3E+6"	excel SheetJS
+-	TEXT(12345678900,"####0.0E+0")	"1.2E+10"	excel SheetJS
+-	TEXT(1.23457E-05,"####0.0E+0")	"1.2E-5"	excel SheetJS
+-	TEXT(1.23456789E+30,"###0.0E+0")	"123.5E+28"	excel SheetJS
+-	TEXT(1.23456789E+24,"##0.0E+0")	"1.2E+24"	excel SheetJS
+-	TEXT(1.23456789E+17,"#0.0E+0")	"12.3E+16"	excel SheetJS
+-	TEXT(1.23456789E+21,"#0.0E+0")	"12.3E+20"	excel SheetJS
+-	TEXT(1234567890000,"##0.0E+0")	"1.2E+12"	excel SheetJS
+-	TEXT(2932130,"y")	"27"	excel SheetJS
+-	TEXT(698710,"d")	"31"	excel SheetJS
+-	TEXT(537770,"y")	"72"	excel SheetJS
+-	TEXT(2444490,"dd")	"12"	excel SheetJS
+-	TEXT(2566400,"dddd")	"Wednesday"	excel SheetJS
+-	TEXT(2875350,"mm")	"06"	excel SheetJS
+-	TEXT(1353880,"m")	"10"	excel SheetJS
+-	TEXT(2176890,"mmmm")	"February"	excel SheetJS
+-	TEXT(2732200,"m")	"7"	excel SheetJS
+-	TEXT(1588550,"mm")	"04"	excel SheetJS
+-	TEXT(1245890,"yyy")	"5311"	excel SheetJS
+-	TEXT(1650850,"mmmm")	"November"	excel SheetJS
+-	TEXT(2658280,"yy")	"78"	excel SheetJS
+-	TEXT(1462360,"dddd")	"Wednesday"	excel SheetJS
+-	TEXT(1776850,"mmm")	"Nov"	excel SheetJS
+-	TEXT(1974030,"mmmmm")	"S"	excel SheetJS
+-	TEXT(2260680,"yyy")	"8089"	excel SheetJS
+-	TEXT(105130,"mmmmm")	"O"	excel SheetJS
+-	TEXT(1578560,"yyyy")	"6221"	excel SheetJS
+-	TEXT(1850290,"ddd")	"Sun"	excel SheetJS
+-	TEXT(2293470,"yyyy")	"8179"	excel SheetJS
+-	TEXT(314990,"d")	"30"	excel SheetJS
+-	TEXT(1848510,"ddd")	"Fri"	excel SheetJS
+-	TEXT(1422390,"yy")	"94"	excel SheetJS
+-	TEXT(1742990,"dd")	"21"	excel SheetJS
+-	TEXT(60070,"mmm")	"Jun"	excel SheetJS
+-	TEXT(0.000618,"hhmm")	"0000"	excel SheetJS
+-	TEXT(0.127493,"[mm]")	"183"	excel SheetJS
+-	TEXT(0.609884,"HH")	"14"	excel SheetJS
+-	TEXT(0.242591,"h")	"5"	excel SheetJS
+-	TEXT(0.35861,"ss.000")	"23.904"	excel SheetJS
+-	TEXT(0.630858,"hhmm")	"1508"	excel SheetJS
+-	TEXT(0.236488,"ss")	"33"	excel SheetJS
+-	TEXT(0.795976,"[h]")	"19"	excel SheetJS
+-	TEXT(0.579973,"hm")	"1355"	excel SheetJS
+-	TEXT(0.005671,"s")	"10"	excel SheetJS
+-	TEXT(0.676999,"[m]")	"974"	excel SheetJS
+-	TEXT(0.09538,"HH")	"02"	excel SheetJS
+-	TEXT(0.894137,"ss")	"33"	excel SheetJS
+-	TEXT(0.355259,"hm")	"831"	excel SheetJS
+-	TEXT(0.606595,"ss.0")	"29.8"	excel SheetJS
+-	TEXT(0.371897,"[ss]")	"32132"	excel SheetJS
+-	TEXT(0.07639,"[hh]")	"01"	excel SheetJS
+-	TEXT(0.248849,"ss.0")	"20.6"	excel SheetJS
+-	TEXT(0.772911,"ss.00")	"59.51"	excel SheetJS
+-	TEXT(0.182627,"[ss]")	"15779"	excel SheetJS
+-	TEXT(0.82713,"[hh]")	"19"	excel SheetJS
+-	TEXT(0.580701,"[mm]")	"836"	excel SheetJS
+-	TEXT(0.747983,"ss.000")	"05.731"	excel SheetJS
+-	TEXT(0.494895,"[s]")	"42759"	excel SheetJS
+-	TEXT(0.90624,"[h]")	"21"	excel SheetJS
+-	TEXT(0.134246,"ss.00")	"18.85"	excel SheetJS
+-	TEXT(0.149173,"h")	"3"	excel SheetJS
+-	TEXT(0.826766,"[s]")	"71433"	excel SheetJS
+-	TEXT(0.528787,"s")	"27"	excel SheetJS
+-	TEXT(0.251949,"[m]")	"362"	excel SheetJS
+-	TEXT(1,"""foo"";""bar"";""baz"";""qux""")	"foo"	excel SheetJS
+-	TEXT(-1,"""foo"";""bar"";""baz"";""qux""")	"bar"	excel SheetJS
+-	TEXT(0,"""foo"";""bar"";""baz"";""qux""")	"baz"	excel SheetJS
+-	TEXT(1,"""foo"";""bar"";""baz""")	"foo"	excel SheetJS
+-	TEXT(-1,"""foo"";""bar"";""baz""")	"bar"	excel SheetJS
+-	TEXT(0,"""foo"";""bar"";""baz""")	"baz"	excel SheetJS
+-	TEXT(1,"""foo"";""bar"";@")	"foo"	excel SheetJS
+-	TEXT(-1,"""foo"";""bar"";@")	"bar"	excel SheetJS
+-	TEXT(0,"""foo"";""bar"";@")	"foo"	excel SheetJS
+-	TEXT(1,"""foo"";""bar""")	"foo"	excel SheetJS
+-	TEXT(-1,"""foo"";""bar""")	"bar"	excel SheetJS
+-	TEXT(0,"""foo"";""bar""")	"foo"	excel SheetJS
+-	TEXT(1,"@@")	"1"	excel SheetJS
+-	TEXT(-1,"@@")	"-1"	excel SheetJS
+-	TEXT(0,"@@")	"0"	excel SheetJS
+-	TEXT(1,"[Blue]General")	"1"	excel SheetJS
+-	TEXT(-1,"[Blue]General")	"-1"	excel SheetJS
+-	TEXT(0,"[Blue]General")	"0"	excel SheetJS
+-	TEXT(1,"r")	"r"	excel SheetJS
+-	TEXT(0,"r")	"r"	excel SheetJS
+-	TEXT(1,"((;@")	"(("	excel SheetJS
+-	TEXT(0,"((;@")	"(("	excel SheetJS
+-	TEXT(1,"\r")	"r"	excel SheetJS
+-	TEXT(0,"\r")	"r"	excel SheetJS
+-	TEXT(1,"_($* #,##0_);_($* (#,##0);_($* ""-""_);_(@_)")	" $1 "	excel SheetJS
+-	TEXT(-1,"_($* #,##0_);_($* (#,##0);_($* ""-""_);_(@_)")	" $(1)"	excel SheetJS
+-	TEXT(0,"_($* #,##0_);_($* (#,##0);_($* ""-""_);_(@_)")	" $- "	excel SheetJS
+-	TEXT(0,"#0.#")	"0."	excel SheetJS
+-	TEXT(1,"#0.#")	"1."	excel SheetJS
+-	TEXT(12,"#0.#")	"12."	excel SheetJS
+-	TEXT(12.34,"#0.#")	"12.3"	excel SheetJS
+-	TEXT(-1.23,"#0.#")	"-1.2"	excel SheetJS
+-	TEXT(1,"#,##0.0")	"1.0"	excel SheetJS
+-	TEXT(-1,"#,##0.0")	"-1.0"	excel SheetJS
+-	TEXT(0,"#,##0.0")	"0.0"	excel SheetJS
+-	TEXT(1,"#,##0.00")	"1.00"	excel SheetJS
+-	TEXT(-1,"#,##0.00")	"-1.00"	excel SheetJS
+-	TEXT(0,"#,##0.00")	"0.00"	excel SheetJS
+-	TEXT(1,"#,##0.000")	"1.000"	excel SheetJS
+-	TEXT(-1,"#,##0.000")	"-1.000"	excel SheetJS
+-	TEXT(0,"#,##0.000")	"0.000"	excel SheetJS
+-	TEXT(1,"#,##0.0000")	"1.0000"	excel SheetJS
+-	TEXT(-1,"#,##0.0000")	"-1.0000"	excel SheetJS
+-	TEXT(0,"#,##0.0000")	"0.0000"	excel SheetJS
+-	TEXT(1000000,"#,##0.00000")	"1,000,000.00000"	excel SheetJS
+-	TEXT(1000000,"#,##0.000000")	"1,000,000.000000"	excel SheetJS
+-	TEXT(1000000,"#,##0.0000000")	"1,000,000.0000000"	excel SheetJS
+-	TEXT(1000000,"#,##0.00000000")	"1,000,000.00000000"	excel SheetJS
+-	TEXT(1000000,"#,##0.000000000")	"1,000,000.000000000"	excel SheetJS
+-	TEXT(1,"#,###")	"1"	excel SheetJS
+-	TEXT(-1,"#,###")	"-1"	excel SheetJS
+-	TEXT(0,"#,###")	""	excel SheetJS
+-	TEXT(12345.6789,"#,###")	"12,346"	excel SheetJS
+-	TEXT(1,"#.##")	"1."	excel SheetJS
+-	TEXT(-1,"#.##")	"-1."	excel SheetJS
+-	TEXT(0,"#.##")	"."	excel SheetJS
+-	TEXT(1.1,"0;0")	"1"	excel SheetJS
+-	TEXT(-1.1,"0;0")	"1"	excel SheetJS
+-	TEXT(0,"0;0")	"0"	excel SheetJS
+-	TEXT(1,"0.0")	"1.0"	excel SheetJS
+-	TEXT(-1,"0.0")	"-1.0"	excel SheetJS
+-	TEXT(0,"0.0")	"0.0"	excel SheetJS
+-	TEXT(1.0001,"0.00")	"1.00"	excel SheetJS
+-	TEXT(-1,"0.00")	"-1.00"	excel SheetJS
+-	TEXT(0,"0.00")	"0.00"	excel SheetJS
+-	TEXT(1,"0.000")	"1.000"	excel SheetJS
+-	TEXT(-1,"0.000")	"-1.000"	excel SheetJS
+-	TEXT(0,"0.000")	"0.000"	excel SheetJS
+-	TEXT(1,"0.0000")	"1.0000"	excel SheetJS
+-	TEXT(-1,"0.0000")	"-1.0000"	excel SheetJS
+-	TEXT(0,"0.0000")	"0.0000"	excel SheetJS
+-	TEXT(0.7,"hh:mm AM/PM")	"04:48 PM"	excel SheetJS
+-	TEXT(0.7,"hh:mm:ss.000")	"16:48:00.000"	excel SheetJS
+-	TEXT(0.70707,"hh:mm:ss.000")	"16:58:10.848"	excel SheetJS
+-	TEXT(0.70707,"hh.000")	"16.848"	excel SheetJS
+-	TEXT(0.70707,"hh .00")	"16 .85"	excel SheetJS
+-	TEXT(0.70707,"hh  .0")	"16  .8"	excel SheetJS
+-	TEXT(0.70707,"hh .00 .000")	"16 .84 .848"	excel SheetJS
+-	TEXT(0.7,"A/P")	"P"	excel SheetJS
+-	TEXT(0.7,"e")	"1900"	excel SheetJS
+-	TEXT(0.7,"123")	"123"	excel SheetJS
+-	TEXT(0,"123")	"123"	excel SheetJS
+-	TEXT(1,"0.##")	"1."	excel SheetJS
+-	TEXT(-1,"0.##")	"-1."	excel SheetJS
+-	TEXT(0,"0.##")	"0."	excel SheetJS
+-	TEXT(1.1,"0.##")	"1.1"	excel SheetJS
+-	TEXT(-1.2,"0.##")	"-1.2"	excel SheetJS
+-	TEXT(1000000000000.01,"0.##")	"1000000000000.01"	excel SheetJS
+-	TEXT(-1000.01,"0.##")	"-1000.01"	excel SheetJS
+-	TEXT(0.1,"0.##")	"0.1"	excel SheetJS
+-	TEXT(1.007,"0.##")	"1.01"	excel SheetJS
+-	TEXT(-1.008,"0.##")	"-1.01"	excel SheetJS
+-	TEXT(1.2345,"** #,###,#00,000.00,**")	" 00,000.00"	excel SheetJS
+-	TEXT(12.345,"** #,###,#00,000.00,**")	" 00,000.01"	excel SheetJS
+-	TEXT(123.45,"** #,###,#00,000.00,**")	" 00,000.12"	excel SheetJS
+-	TEXT(1234.56,"** #,###,#00,000.00,**")	" 00,001.23"	excel SheetJS
+-	TEXT(12345.67,"** #,###,#00,000.00,**")	" 00,012.35"	excel SheetJS
+-	TEXT(123456.78,"** #,###,#00,000.00,**")	" 00,123.46"	excel SheetJS
+-	TEXT(1234567.89,"** #,###,#00,000.00,**")	" 01,234.57"	excel SheetJS
+-	TEXT(12345681.9,"** #,###,#00,000.00,**")	" 12,345.68"	excel SheetJS
+-	TEXT(123456822,"** #,###,#00,000.00,**")	" 123,456.82"	excel SheetJS
+-	TEXT(1234568223,"** #,###,#00,000.00,**")	" 1,234,568.22"	excel SheetJS
+-	TEXT(12345682233,"** #,###,#00,000.00,**")	" 12,345,682.23"	excel SheetJS
+-	TEXT(123456822333,"** #,###,#00,000.00,**")	" 123,456,822.33"	excel SheetJS
+-	TEXT(1234568223333,"** #,###,#00,000.00,**")	" 1,234,568,223.33"	excel SheetJS
+-	TEXT(12345682233333,"** #,###,#00,000.00,**")	" 12,345,682,233.33"	excel SheetJS
+-	TEXT(123456822333333,"** #,###,#00,000.00,**")	" 123,456,822,333.33"	excel SheetJS
+-	TEXT(1234568223333330.0,"** #,###,#00,000.00,**")	" 1,234,568,223,333.33"	excel SheetJS
+-	TEXT(1.23456822333333E+16,"** #,###,#00,000.00,**")	" 12,345,682,233,333.30"	excel SheetJS
+-	TEXT(1.23456822333333E+18,"** #,###,#00,000.00,**")	" 1,234,568,223,333,330.00"	excel SheetJS
+-	TEXT(1.23456822333333E+19,"** #,###,#00,000.00,**")	" 12,345,682,233,333,300.00"	excel SheetJS
+-	TEXT(1.23456822333333E+20,"** #,###,#00,000.00,**")	" 123,456,822,333,333,000.00"	excel SheetJS
+-	TEXT(1.23456822333333E+21,"** #,###,#00,000.00,**")	" 1,234,568,223,333,330,000.00"	excel SheetJS
+-	TEXT(12345,"00,000.00,")	"00,012.35"	excel SheetJS
+-	TEXT(12345,"00,000.00")	"12,345.00"	excel SheetJS
+-	TEXT(12345,"000#0#0#0##00##00##0#########")	"0000000000012345"	excel SheetJS
+-	TEXT(1,"##0.0E+0")	"1.0E+0"	excel SheetJS
+-	TEXT(12,"##0.0E+0")	"12.0E+0"	excel SheetJS
+-	TEXT(123,"##0.0E+0")	"123.0E+0"	excel SheetJS
+-	TEXT(1234,"##0.0E+0")	"1.2E+3"	excel SheetJS
+-	TEXT(12345,"##0.0E+0")	"12.3E+3"	excel SheetJS
+-	TEXT(123456,"##0.0E+0")	"123.5E+3"	excel SheetJS
+-	TEXT(1234567,"##0.0E+0")	"1.2E+6"	excel SheetJS
+-	TEXT(12345678,"##0.0E+0")	"12.3E+6"	excel SheetJS
+-	TEXT(123456789,"##0.0E+0")	"123.5E+6"	excel SheetJS
+-	TEXT(12.3456789,"0#######0.##0##0######00######0")	"012.3456789000"	excel SheetJS
+-	TEXT(123456789,"0#######0.##0##0######00######0")	"123456789.00000"	excel SheetJS
+-	TEXT(0.00101,"###\###\##0.00")	"##0.00"	excel SheetJS
+-	TEXT(0.0101,"###\###\##0.00")	"##0.01"	excel SheetJS
+-	TEXT(0.101,"###\###\##0.00")	"##0.10"	excel SheetJS
+-	TEXT(1.01,"###\###\##0.00")	"##1.01"	excel SheetJS
+-	TEXT(10.1,"###\###\##0.00")	"##10.10"	excel SheetJS
+-	TEXT(101,"###\###\##0.00")	"#1#01.00"	excel SheetJS
+-	TEXT(1010,"###\###\##0.00")	"#10#10.00"	excel SheetJS
+-	TEXT(10100,"###\###\##0.00")	"1#01#00.00"	excel SheetJS
+-	TEXT(101000,"###\###\##0.00")	"10#10#00.00"	excel SheetJS
+-	TEXT(1010000,"###\###\##0.00")	"101#00#00.00"	excel SheetJS
+-	TEXT(10100000,"###\###\##0.00")	"1010#00#00.00"	excel SheetJS
+-	TEXT(101000000,"###\###\##0.00")	"10100#00#00.00"	excel SheetJS
+-	TEXT(123456789.01,"###\###\##0.00")	"12345#67#89.01"	excel SheetJS
+-	TEXT(0.00101,"###\\###\\##\0.00")	"\\0.00"	excel SheetJS
+-	TEXT(0.0101,"###\\###\\##\0.00")	"\\0.01"	excel SheetJS
+-	TEXT(0.101,"###\\###\\##\0.00")	"\\0.10"	excel SheetJS
+-	TEXT(1.01,"###\\###\\##\0.00")	"\\10.01"	excel SheetJS
+-	TEXT(10.1,"###\\###\\##\0.00")	"\\100.10"	excel SheetJS
+-	TEXT(101,"###\\###\\##\0.00")	"\1\010.00"	excel SheetJS
+-	TEXT(1010,"###\\###\\##\0.00")	"\10\100.00"	excel SheetJS
+-	TEXT(10100,"###\\###\\##\0.00")	"\101\000.00"	excel SheetJS
+-	TEXT(101000,"###\\###\\##\0.00")	"1\010\000.00"	excel SheetJS
+-	TEXT(1010000,"###\\###\\##\0.00")	"10\100\000.00"	excel SheetJS
+-	TEXT(10100000,"###\\###\\##\0.00")	"101\000\000.00"	excel SheetJS
+-	TEXT(101000000,"###\\###\\##\0.00")	"1010\000\000.00"	excel SheetJS
+-	TEXT(123456789.01,"###\\###\\##\0.00")	"1234\567\890.01"	excel SheetJS
+-	TEXT(12345,"0.0#")	"12345.0"	excel SheetJS
+-	TEXT(1234.5,"0.0#")	"1234.5"	excel SheetJS
+-	TEXT(123.45,"0.0#")	"123.45"	excel SheetJS
+-	TEXT(12.345,"0.0#")	"12.35"	excel SheetJS
+-	TEXT(1.2345,"0.0#")	"1.23"	excel SheetJS
+-	TEXT(0.12345,"0.0#")	"0.12"	excel SheetJS
+-	TEXT(0.012345,"0.0#")	"0.01"	excel SheetJS
+-	TEXT(0.0012345,"0.0#")	"0.0"	excel SheetJS
+-	TEXT(0.00012345,"0.0#")	"0.0"	excel SheetJS
+-	TEXT(15.04,"0.0#")	"15.04"	excel SheetJS
+-	TEXT(15.06,"0.0#")	"15.06"	excel SheetJS
+-	TEXT(12345.6789,"###\\###\\##\0")	"\123\460"	excel SheetJS
+-	TEXT(941051630,"00000-0000")	"94105-1630"	excel SheetJS
+-	TEXT(12345.6789,"00000-0000")	"00001-2346"	excel SheetJS
+-	TEXT(123456789,"000-00-0000")	"123-45-6789"	excel SheetJS
+-	TEXT(941051630,"00000\-0000")	"94105-1630"	excel SheetJS
+-	TEXT(123456789,"000\-00\-0000")	"123-45-6789"	excel SheetJS
+-	TEXT(12.3456789,"??/??")	"1000/81"	excel SheetJS
+-	TEXT(1E-05,"??/??")	" 0/1 "	excel SheetJS
+-	TEXT(12.3456789,"# ??/??")	"12 28/81"	excel SheetJS
+-	TEXT(12.3456789,"#??/??")	"1000/81"	excel SheetJS
+-	TEXT(12.3456789,"#0#00??/??")	"01000/81"	excel SheetJS
+-	TEXT(8675309,"[<=9999999]###-####;(###) ###-####")	"867-5309"	excel SheetJS
+-	TEXT(2813308004,"[<=9999999]###-####;(###) ###-####")	"(281) 330-8004"	excel SheetJS
+-	TEXT(2018675309,"[<=9999999]###-####;(###) ###-####")	"(201) 867-5309"	excel SheetJS
+-	TEXT(8675309,"[<=9999999]###\-####;(###) ###\-####")	"867-5309"	excel SheetJS
+-	TEXT(2813308004,"[<=9999999]###\-####;(###) ###\-####")	"(281) 330-8004"	excel SheetJS
+-	TEXT(50,"[Red][<-25]General;[Blue][>25]General;[Green]General;[Yellow]General")	"50"	excel SheetJS
+-	TEXT(26,"[Red][<-25]General;[Blue][>25]General;[Green]General;[Yellow]General")	"26"	excel SheetJS
+-	TEXT(25,"[Red][<-25]General;[Blue][>25]General;[Green]General;[Yellow]General")	"25"	excel SheetJS
+-	TEXT(1,"[Red][<-25]General;[Blue][>25]General;[Green]General;[Yellow]General")	"1"	excel SheetJS
+-	TEXT(0,"[Red][<-25]General;[Blue][>25]General;[Green]General;[Yellow]General")	"0"	excel SheetJS
+-	TEXT(-1,"[Red][<-25]General;[Blue][>25]General;[Green]General;[Yellow]General")	"-1"	excel SheetJS
+-	TEXT(50,"[Red][<=-25]General;[Blue][>=25]General;[Green]General;[Yellow]General")	"50"	excel SheetJS
+-	TEXT(26,"[Red][<=-25]General;[Blue][>=25]General;[Green]General;[Yellow]General")	"26"	excel SheetJS
+-	TEXT(25,"[Red][<=-25]General;[Blue][>=25]General;[Green]General;[Yellow]General")	"25"	excel SheetJS
+-	TEXT(1,"[Red][<=-25]General;[Blue][>=25]General;[Green]General;[Yellow]General")	"1"	excel SheetJS
+-	TEXT(0,"[Red][<=-25]General;[Blue][>=25]General;[Green]General;[Yellow]General")	"0"	excel SheetJS
+-	TEXT(-1,"[Red][<=-25]General;[Blue][>=25]General;[Green]General;[Yellow]General")	"-1"	excel SheetJS
+-	TEXT(50,"[Red]General ;[Blue]General\ ;[Green]Generalp;[Yellow]General'")	"50 "	excel SheetJS
+-	TEXT(0,"[Red]General ;[Blue]General\ ;[Green]Generalp;[Yellow]General'")	"0p"	excel SheetJS
+-	TEXT(50,"[Red][=50]General;[Blue]000")	"50"	excel SheetJS
+-	TEXT(51,"[Red][=50]General;[Blue]000")	"051"	excel SheetJS
+-	TEXT(49,"[Red][=50]General;[Blue]000")	"049"	excel SheetJS
+-	TEXT(50,"[Red][<>50]General;[Blue]000")	"050"	excel SheetJS
+-	TEXT(51,"[Red][<>50]General;[Blue]000")	"51"	excel SheetJS
+-	TEXT(49,"[Red][<>50]General;[Blue]000")	"49"	excel SheetJS
+-	TEXT(1,"b")	"43"	excel SheetJS
+-	TEXT(1000,"b")	"45"	excel SheetJS
+-	TEXT(10000,"b")	"70"	excel SheetJS
+-	TEXT(12345,"#0#######")	"012345"	excel SheetJS
+-	TEXT(12345.4321,"#0#######")	"012345"	excel SheetJS
+-	TEXT(12345.6789,"#0#######")	"012346"	excel SheetJS
+-	TEXT(-51968287,"""Rs.""#,##0.00")	"-Rs.51,968,287.00"	excel SheetJS
+-	TEXT(2000000,"""Rs.""#,##0.00")	"Rs.2,000,000.00"	excel SheetJS
+-	TEXT(3.14159,"$#.00")	"$3.14"	excel SheetJS
+-	TEXT(-3.14159,"$#.00")	"-$3.14"	excel SheetJS
+-	TEXT(-3.14159,"""This is a "".00""test""000")	"-This is a 3.14test159"	excel SheetJS
+-	TEXT(3.14159,"""This is a "".00""test""000")	"This is a 3.14test159"	excel SheetJS
+-	TEXT(3.14159,"[$INR]\ #,##0.00")	"INR 3.14"	excel SheetJS
+-	TEXT(-3.14159,"[$INR]\ #,##0.00")	"-INR 3.14"	excel SheetJS
+-	TEXT(3.14159,"[$₹-4009]\ #,##0.00")	"₹ 3.14"	excel SheetJS
+-	TEXT(-3.14159,"[$₹-4009]\ #,##0.00")	"-₹ 3.14"	excel SheetJS
+-	TEXT(3.14159,"[$£-809]#,##0.0000;\-[$£-809]#,##0.0000")	"£3.1416"	excel SheetJS
+-	TEXT(-3.14159,"[$£-809]#,##0.0000;\-[$£-809]#,##0.0000")	"-£3.1416"	excel SheetJS
+-	TEXT(3.14159,"""-""0.00")	"-3.14"	excel SheetJS
+-	TEXT(-3.14159,"""-""0.00")	"--3.14"	excel SheetJS
+-	TEXT(12345,"[$-409]mmm\-yy")	"Oct-33"	excel SheetJS
+-	TEXT(3.141592654,"""£""#.####;-""£""#.####")	"£3.1416"	excel SheetJS
+-	TEXT(-3.141592654,"""£""#.####;-""£""#.####")	"-£3.1416"	excel SheetJS
+-	TEXT(2.9999999999999996,"[h]:mm:ss;@")	"72:00:00"	excel SheetJS
+-	TEXT(0.5,"hh:mm:ss AM/PM")	"12:00:00 PM"	excel SheetJS
+-	TEXT(0.5,"hh:mm:ss am/pm")	"12:00:00 PM"	excel SheetJS
+-	TEXT(0.5,"hh:mm:ss AM/P")	"12:00:00 A1/P"	excel SheetJS
+-	TEXT(0.5,"hh:mm:ss am/p")	"12:00:00 a1/p"	excel SheetJS

@@ -11,7 +11,9 @@
 use crate::cell::{MAX_COLS, MAX_ROWS};
 use crate::formula::refs::{Axis, Move, Shift};
 use crate::formula::{Area, Template};
+use crate::meet::meet_changes;
 use crate::{CellRange, CellRef, SheetId};
+use kernova_document::Side;
 use serde::{Deserialize, Serialize};
 
 /// An edit that moved cells.
@@ -91,12 +93,67 @@ impl Change {
         }
     }
 
-    fn shift(&self) -> Option<Shift<'static>> {
+    /// The change that takes this one back.
+    pub fn inverted(&self) -> Change {
+        match self {
+            Change::Shift {
+                sheet,
+                rows,
+                at,
+                count,
+            } => Change::Shift {
+                sheet: *sheet,
+                rows: *rows,
+                at: *at,
+                count: -count,
+            },
+            Change::Move {
+                from,
+                range,
+                to,
+                at,
+            } => Change::Move {
+                from: *to,
+                range: CellRange::new(
+                    *at,
+                    CellRef::new(at.row + range.rows() - 1, at.col + range.cols() - 1),
+                ),
+                to: *from,
+                at: range.start,
+            },
+            Change::Sort {
+                sheet,
+                range,
+                rows,
+                places,
+            } => {
+                let mut back = vec![0; places.len()];
+                for (old, new) in places.iter().enumerate() {
+                    back[*new as usize] = old as u32;
+                }
+                Change::Sort {
+                    sheet: *sheet,
+                    range: *range,
+                    rows: *rows,
+                    places: back,
+                }
+            }
+        }
+    }
+
+    /// The sheet it is on, and the one a cut goes to: the same otherwise.
+    pub fn sheets(&self) -> (SheetId, SheetId) {
+        match *self {
+            Change::Shift { sheet, .. } | Change::Sort { sheet, .. } => (sheet, sheet),
+            Change::Move { from, to, .. } => (from, to),
+        }
+    }
+
+    fn shift(&self) -> Option<Shift> {
         match *self {
             Change::Shift {
                 rows, at, count, ..
             } => Some(Shift {
-                sheet: "",
                 axis: if rows { Axis::Rows } else { Axis::Cols },
                 at,
                 count,
@@ -105,11 +162,9 @@ impl Change {
         }
     }
 
-    fn block(&self) -> Option<Move<'static>> {
+    fn block(&self) -> Option<Move> {
         match *self {
             Change::Move { range, at, .. } => Some(Move {
-                from: "",
-                to: "",
                 top: range.start.row,
                 left: range.start.col,
                 bottom: range.end.row,
@@ -122,7 +177,7 @@ impl Change {
     }
 
     /// The range a cut and paste wrote over.
-    fn landed(&self) -> Option<(SheetId, CellRange)> {
+    pub(crate) fn landed(&self) -> Option<(SheetId, CellRange)> {
         match *self {
             Change::Move { range, to, at, .. } => Some((
                 to,
@@ -347,6 +402,32 @@ impl Change {
     }
 }
 
+/// Puts a change at the end of a trail, or, where it takes back one that is
+/// there, takes that one out, whatever was moved since.
+pub(crate) fn unwind(trail: &mut Vec<Change>, change: Change) {
+    let mut undo = change.clone();
+    // Those after it, as they are without it, the last first.
+    let mut later = Vec::new();
+    for index in (0..trail.len()).rev() {
+        let back = trail[index].inverted();
+        if back == undo {
+            trail.truncate(index);
+            trail.extend(later.into_iter().rev());
+            return;
+        }
+        // The same change, made before this one.
+        let Ok((back, before)) = meet_changes(&back, &undo, Side::A) else {
+            break;
+        };
+        let ([back], [before]) = (back.as_slice(), before.as_slice()) else {
+            break;
+        };
+        later.push(back.inverted());
+        undo = before.clone();
+    }
+    trail.push(change);
+}
+
 /// Something a file sets on a group of cells, such as a conditional format,
 /// with its formulas. Those are written for the group's top left corner:
 /// the relative references move with each cell.
@@ -554,6 +635,39 @@ mod tests {
             (B, vec!["D1:D2".into()])
         );
         assert_eq!(write(&after[1]), "Other!$A7>Other!B6");
+    }
+
+    #[test]
+    fn what_is_taken_back_leaves_the_trail_wherever_it_is() {
+        let rows = |at: u32, count: i64| Change::Shift {
+            sheet: A,
+            rows: true,
+            at,
+            count,
+        };
+        let cut = Change::Move {
+            from: A,
+            range: range("A20:B21"),
+            to: B,
+            at: at("A1"),
+        };
+        // Rows 5 and 6 went, then a row came in above and a range was cut.
+        let mut trail = vec![rows(4, -2), rows(0, 1), cut.clone()];
+        // They come back, one row further down by now.
+        unwind(&mut trail, rows(5, 2));
+        let cut_before = Change::Move {
+            from: A,
+            range: range("A22:B23"),
+            to: B,
+            at: at("A1"),
+        };
+        assert_eq!(trail, [rows(0, 1), cut_before]);
+        // The last one, and one that takes nothing back.
+        let last = trail[1].inverted();
+        unwind(&mut trail, last);
+        assert_eq!(trail, [rows(0, 1)]);
+        unwind(&mut trail, rows(8, -1));
+        assert_eq!(trail, [rows(0, 1), rows(8, -1)]);
     }
 
     #[test]

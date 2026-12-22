@@ -1,0 +1,77 @@
+# 数据库函数。前几题是微软说明页里果园的例子：A1:F3 是条件，A5:E11 是数据
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DAVERAGE(A5:E11,"Yield",A1:B2)	12	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DAVERAGE(A5:E11,3,A5:E11)	13	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DCOUNT(A5:E11,"Age",A1:F2)	1	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DCOUNTA(A5:E11,"Profit",A1:F2)	1	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DGET(A5:E11,"Yield",A1:A3)	#NUM!	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DGET(A5:E11,"Yield",A1:F2)	10	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DMAX(A5:E11,"Profit",A1:F3)	96	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DMIN(A5:E11,"Profit",A1:F3)	75	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DPRODUCT(A5:E11,"Yield",A1:F3)	800	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSTDEV(A5:E11,"Yield",A1:A3)	2.9664793948382652	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSTDEVP(A5:E11,"Yield",A1:A3)	2.6532998322843199	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DVAR(A5:E11,"Yield",A1:A3)	8.8	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DVARP(A5:E11,"Yield",A1:A3)	7.04	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSUM(A5:E11,"Profit",A1:A2)	225	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSUM(A5:E11,"Profit",A1:F3)	248	docs
+# 字段：名称不分大小写，或第几列；留空只有计数可以
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSUM(A5:E11,"PROFIT",A1:A2)	225	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSUM(A5:E11,5,A1:A2)	225	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSUM(A5:E11,E5,A1:A2)	225	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSUM(A5:E11,6,A1:A2)	#VALUE!	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSUM(A5:E11,0,A1:A2)	#VALUE!	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSUM(A5:E11,"没有",A1:A2)	#VALUE!	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DCOUNT(A5:E11,,A1:A2)	3	docs
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DCOUNTA(A5:E11,,A1:A2)	3	docs
+? A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DGET(A5:E11,"Yield",H1:H2)	#NUM!	rule 条件整个是空白时当作没有条件，微软没有写明
+# 条件的写法
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:甲	DSUM(A5:B11,"数",D1:D2)	6	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:甲	DCOUNT(A5:B11,"数",D1:D2)	2	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:甲	DCOUNTA(A5:B11,"数",D1:D2)	3	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:甲	DGET(A5:B11,"数",D1:D2)	#NUM!	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:乙	DGET(A5:B11,"数",D1:D2)	3	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:丁	DGET(A5:B11,"数",D1:D2)	#VALUE!	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:丙	DGET(A5:B11,"数",D1:D2)	TRUE	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:丁	DSUM(A5:B11,"数",D1:D2)	0	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:丁	DMAX(A5:B11,"数",D1:D2)	0	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:丁	DPRODUCT(A5:B11,"数",D1:D2)	0	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:丁	DAVERAGE(A5:B11,"数",D1:D2)	#DIV/0!	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:丁	DVARP(A5:B11,"数",D1:D2)	#DIV/0!	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:乙	DVAR(A5:B11,"数",D1:D2)	#DIV/0!	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:类 | D2:乙	DSTDEVP(A5:B11,"数",D1:D2)	0	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:数 | D2:>2	DCOUNT(A5:B11,"数",D1:D2)	2	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:数 | D2:<>3	DCOUNTA(A5:B11,"类",D1:D2)	5	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:数 | D2:3	DGET(A5:B11,"类",D1:D2)	"乙"	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:数 | D3:3	DCOUNTA(A5:B11,"类",D1:D3)	6	rule
+A5:B10:{"类","数";"甲",1;"甲","x";"乙",3;"甲",5;"丙",TRUE} | A11:甲 | D1:数 | E1:数 | D2:>=1 | E2:<5	DSUM(A5:B11,"数",D1:E2)	4	rule
+A5:A9:{"名";"apple";"applet";"pineapple";"APPLE"} | D1:名 | D2:apple	DCOUNTA(A5:A9,"名",D1:D2)	3	docs
+A5:A9:{"名";"apple";"applet";"pineapple";"APPLE"} | D1:名 | D2:="=apple"	DCOUNTA(A5:A9,"名",D1:D2)	2	docs
+A5:A9:{"名";"apple";"applet";"pineapple";"APPLE"} | D1:名 | D2:*apple	DCOUNTA(A5:A9,"名",D1:D2)	4	rule
+A5:A9:{"名";"apple";"applet";"pineapple";"APPLE"} | D1:名 | D2:="=*apple"	DCOUNTA(A5:A9,"名",D1:D2)	3	rule
+A5:A9:{"名";"apple";"applet";"pineapple";"APPLE"} | D1:名 | D2:<>apple	DCOUNTA(A5:A9,"名",D1:D2)	2	rule
+A5:A9:{"名";"apple";"applet";"pineapple";"APPLE"} | D1:名 | D2:appl??	DCOUNTA(A5:A9,"名",D1:D2)	1	rule
+A5:A9:{"名";"apple";"applet";"pineapple";"APPLE"} | D1:名 | D2:>b	DCOUNTA(A5:A9,"名",D1:D2)	1	rule
+A5:A8:{"名";"a*b";"axb";"a"} | D1:名 | D2:a~*b	DCOUNTA(A5:A8,"名",D1:D2)	1	rule
+A5:B8:{"名","n";"a",1;"",2;"c",3} | A7: | D1:名 | D2:="="	DSUM(A5:B8,"n",D1:D2)	2	docs
+A5:A6:{"名";"a"} | A8:c | B5:B8:{"n";1;2;3} | D1:名 | D2:<>	DSUM(A5:B8,"n",D1:D2)	4	docs
+# 公式条件：标题不是字段名，公式对着第一条记录写
+A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45} | D1:高于平均 | D2:=E6>AVERAGE($E$6:$E$11)	DSUM(A5:E11,"Profit",D1:D2)	306	docs
+A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45} | D2:=B6>C6	DCOUNTA(A5:E11,"Tree",D1:D2)	1	docs
+A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45} | D1:Tree | D2:Apple | E2:=E6>50	DSUM(A5:E11,"Profit",D1:E2)	180	docs
+A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45} | D1:Tree | D2:Apple | E3:=E6>100	DCOUNTA(A5:E11,"Tree",D1:E3)	4	docs
+# 错误
+A5:B7:{"类","数";"甲",1;"乙",#N/A} | D1:类 | D2:甲	DSUM(A5:B7,"数",D1:D2)	1	rule
+A5:B7:{"类","数";"甲",1;"乙",#N/A} | D1:类	DSUM(A5:B7,"数",D1:D2)	#N/A	rule
+A5:B7:{"类","数";"甲",1;"乙",#N/A} | D1:类	DCOUNT(A5:B7,"数",D1:D2)	1	rule
+A5:B7:{"类","数";"甲",1;"乙",#N/A} | D1:类	DCOUNTA(A5:B7,"数",D1:D2)	2	rule
+A5:B7:{"类","数";"甲",1000000001;"乙",1000000002} | D1:类	DVAR(A5:B7,"数",D1:D2)	0.5	math
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DAVERAGE(#N/A,1,A1:A2)	#N/A	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DAVERAGE(A5:E11,#N/A,A1:A2)	#N/A	rule
+? A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DMIN({1,2;3,4},1,A1:A2)	#VALUE!	rule 数据要在单元格里；Excel 不让输入这样的常量，算出来的数组得 #VALUE!
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DMIN(B5,"Height",A1:A2)	0	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSTDEVP(A5:E11,"Age",A1:A2)	4.4969125210773472	math
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DSTDEV(A5:E11,"Age",A1:A2)	5.507570547286102	math
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DPRODUCT(A5:E11,"Age",A1:A3)	259200	math
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DMAX(A5:E11,"Height",A1:A2)	18	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DMIN(A5:E11,"Height",A1:A2)	8	rule
+A1:F1:{"Tree","Height","Age","Yield","Profit","Height"} | A2:="=Apple" | B2:>10 | F2:<16 | A3:="=Pear" | A5:E11:{"Tree","Height","Age","Yield","Profit";"Apple",18,20,14,105;"Pear",12,12,10,96;"Cherry",13,14,9,105;"Apple",14,15,10,75;"Pear",9,8,8,77;"Apple",8,9,6,45}	DVARP(A5:E11,"Height",A1:A2)	16.888888888888889	math

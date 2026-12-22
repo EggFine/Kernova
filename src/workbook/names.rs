@@ -15,7 +15,7 @@ use neo_ui::{Button, Dialog, DialogFooter, Input, field, fields};
 actions!(kernova_workbook_names, [NameManager]);
 
 impl WorkbookWindow {
-    /// The selection as a defined name refers to it: `'销售'!$B$2:$B$5`.
+    /// The selection as a defined name refers to it: `销售!$B$2:$B$5`.
     pub(super) fn selection_reference(&self, cx: &App) -> String {
         let range = to_cell_range(self.grid.read(cx).selection().last());
         let addr = |at: kernova_sheet::CellRef| Addr {
@@ -29,10 +29,10 @@ impl WorkbookWindow {
         } else {
             Area::Range(addr(range.start), addr(range.end))
         };
-        Expr::Ref(Reference {
-            sheet: Some(self.sheet_grid(cx).current_sheet().name().to_owned()),
+        Expr::Ref(Reference::new(
+            Some(self.sheet_grid(cx).current_sheet().name().to_owned()),
             area,
-        })
+        ))
         .to_text()
     }
 

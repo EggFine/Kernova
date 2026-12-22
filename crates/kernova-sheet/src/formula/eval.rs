@@ -1,277 +1,374 @@
-//! Evaluating formulas: a full recalculation with memoisation and cycle
-//! detection.
+//! Evaluating formulas.
+//!
+//! A formula is calculated by [`Calc::eval`], which goes down its
+//! [`Node`]s. When it reads a cell whose own formula has yet to be
+//! calculated, the read is noted in `missing`, the rest of the calculation
+//! comes to nothing, and [`Calc::settle`] calculates what is missing and
+//! then the formula again. So no chain of references, however long, uses
+//! the stack, and what is read is always final.
 
-use super::ast::{BinaryOp, Expr, Reference, UnaryOp};
+use super::ast::{BinaryOp, UnaryOp};
+use super::functions::{Args, Call, Func, Indexes};
+use super::node::{Names, Node, SheetRef, compile};
 use super::parse::parse;
-use crate::cell::MAX_COLS;
+use super::value::{
+    Array, Lambda, MAX_ARRAY, Param, Res, Scope, Stack, Val, compare, number, to_number, to_text,
+    zip_arrays,
+};
 use crate::format::round15;
-use crate::input::parse_number;
-use crate::{Cell, CellContent, CellError, CellRange, CellRef, DefinedName, Sheet, Value};
+use crate::{
+    Cell, CellContent, CellError, CellRange, CellRef, CellStyle, DefinedName, Sheet, Value,
+};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
+use std::sync::Arc;
 
-/// Evaluation nested deeper than this is put off and resumed from the
-/// deepest cell, so long chains of references never exhaust the stack.
-const MAX_DEPTH: usize = 160;
+/// LAMBDAs that call themselves deeper than this are `#NUM!`.
+const MAX_CALLS: usize = 1024;
 
-/// What evaluating an expression gives: a value, or cells it refers to.
-#[derive(Clone, Debug)]
-pub(crate) enum Val {
-    V(Value),
-    Area(usize, CellRange),
+/// The parsed formula of a cell, if Kernova can evaluate it.
+pub(crate) fn evaluable(text: &str) -> Option<super::Expr> {
+    parse(text).ok().filter(super::Expr::is_supported)
 }
 
-impl From<Value> for Val {
-    fn from(value: Value) -> Self {
-        Val::V(value)
+/// What the formulas of a workbook are looked up in.
+pub(crate) struct Book<'a> {
+    /// The workbook's styles, by the ids cells have, for what CELL says of
+    /// a cell's look.
+    pub styles: &'a [CellStyle],
+    /// The places of the sheets, by name in lower case.
+    pub sheets: HashMap<String, usize>,
+    /// The workbook's defined names, by the name in upper case; `None` for
+    /// one Kernova cannot evaluate.
+    pub defined: HashMap<Arc<str>, Option<Arc<Node>>>,
+    /// The date and time as a serial number, the same for every formula of
+    /// one recalculation.
+    pub now: f64,
+}
+
+impl<'a> Book<'a> {
+    pub fn new(
+        sheets: &[Sheet],
+        defined: &BTreeMap<String, DefinedName>,
+        styles: &'a [CellStyle],
+    ) -> Book<'a> {
+        let sheets: HashMap<String, usize> = sheets
+            .iter()
+            .enumerate()
+            .map(|(i, sheet)| (sheet.name().to_lowercase(), i))
+            .collect();
+        let names = Names {
+            sheets: &sheets,
+            defined: &|name| defined.contains_key(name),
+        };
+        let defined = defined
+            .iter()
+            .map(|(key, name)| {
+                let node = parse(&name.refers_to)
+                    .ok()
+                    .and_then(|expr| compile(&expr, CellRef::new(0, 0), &names))
+                    .map(Arc::new);
+                (Arc::from(key.as_str()), node)
+            })
+            .collect();
+        Book {
+            styles,
+            sheets,
+            defined,
+            now: super::clock::now(),
+        }
+    }
+
+    pub fn compile(&self, text: &str, own: CellRef) -> Option<Node> {
+        let names = Names {
+            sheets: &self.sheets,
+            defined: &|name| self.defined.contains_key(name),
+        };
+        compile(&parse(text).ok()?, own, &names)
     }
 }
 
-pub(crate) fn err(error: CellError) -> Val {
-    Val::V(Value::Error(error))
+/// How far a formula's calculation has got.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum State {
+    Todo,
+    /// Being calculated. `index` counts formulas in the order they were
+    /// started; `low` is the first of them this one's value goes back to.
+    Open {
+        index: u32,
+    },
+    /// Calculated, but from the value of one still open: if the two turn
+    /// out to go round in a circle, the value does not stand.
+    Held {
+        low: u32,
+    },
+    Done,
 }
 
-enum State {
-    Busy,
-    Done(Value),
+/// A formula to calculate.
+struct Job {
+    sheet: usize,
+    at: CellRef,
+    node: Arc<Node>,
+    state: State,
+    value: Value,
 }
 
 /// One recalculation of a workbook.
 pub(crate) struct Calc<'a> {
     pub(crate) sheets: &'a [Sheet],
-    names: HashMap<String, usize>,
-    /// The workbook's defined names, by the name in upper case, parsed;
-    /// `None` for one that does not parse.
-    defined: HashMap<String, Option<Rc<Expr>>>,
-    /// The names being evaluated, to catch one that refers to itself.
-    naming: Vec<String>,
-    exprs: HashMap<(usize, CellRef), Option<Rc<Expr>>>,
-    state: HashMap<(usize, CellRef), State>,
+    pub(crate) book: &'a Book<'a>,
+    /// The sheet and cell of the formula being calculated.
+    pub(crate) sheet: usize,
+    pub(crate) own: CellRef,
+    /// The names LET and LAMBDA give where the calculation is.
+    pub(crate) scope: Scope,
+    jobs: Vec<Job>,
+    /// The jobs, by sheet and cell.
+    work: HashMap<(usize, CellRef), u32>,
+    /// Formulas to calculate before the one at hand; the calculation comes
+    /// to nothing once there are any.
+    missing: Vec<u32>,
+    /// The earliest open formula the calculation has read, by its index.
+    low: u32,
+    /// Formulas started and not yet done, in the order they were started.
+    open: Vec<u32>,
+    started: u32,
     /// Per sheet, the last row and column that hold a cell.
-    pub(crate) used: Vec<Option<(u32, u32)>>,
-    depth: usize,
-    aborted: bool,
-    deferred: Vec<(usize, CellRef)>,
+    used: Vec<Option<(u32, u32)>>,
+    /// Defined names being evaluated, to catch one that refers to itself.
+    naming: Vec<Arc<str>>,
+    calls: usize,
+    random: u64,
+    /// Big ranges read as arrays, which formulas down a column often share.
+    arrays: HashMap<(usize, CellRange), Arc<Array>>,
+    arrays_held: usize,
+    /// Where values are in the arrays that are searched over and over.
+    pub(crate) indexes: Indexes,
 }
 
-/// The parsed formula of a cell, if Kernova can evaluate it.
-pub(crate) fn evaluable(text: &str) -> Option<Expr> {
-    parse(text).ok().filter(Expr::is_supported)
-}
+/// Ranges with fewer cells than this are not worth keeping as arrays.
+const WORTH_KEEPING: usize = 64;
+/// How many values of ranges are kept as arrays at most.
+const MAX_KEPT: usize = 4_000_000;
 
 impl<'a> Calc<'a> {
-    pub(crate) fn new(sheets: &'a [Sheet], defined: &BTreeMap<String, DefinedName>) -> Self {
-        let defined = defined
-            .iter()
-            .map(|(key, name)| (key.clone(), parse(&name.refers_to).ok().map(Rc::new)))
-            .collect();
-        let names = sheets
-            .iter()
-            .enumerate()
-            .map(|(i, sheet)| (sheet.name().to_lowercase(), i))
-            .collect();
-        let used = sheets
-            .iter()
-            .map(|sheet| {
-                let mut bounds: Option<(u32, u32)> = None;
-                for at in sheet.cells.keys() {
-                    let (r, c) = bounds.unwrap_or((0, 0));
-                    bounds = Some((r.max(at.row), c.max(at.col)));
-                }
-                bounds
-            })
-            .collect();
+    pub(crate) fn new(sheets: &'a [Sheet], book: &'a Book<'a>) -> Self {
+        let used = sheets.iter().map(|sheet| sheet.cells.last()).collect();
         Calc {
             sheets,
-            names,
-            defined,
-            naming: Vec::new(),
-            exprs: HashMap::new(),
-            state: HashMap::new(),
+            book,
+            sheet: 0,
+            own: CellRef::new(0, 0),
+            scope: Scope::default(),
+            jobs: Vec::new(),
+            work: HashMap::new(),
+            missing: Vec::new(),
+            low: u32::MAX,
+            open: Vec::new(),
+            started: 0,
             used,
-            depth: 0,
-            aborted: false,
-            deferred: Vec::new(),
+            naming: Vec::new(),
+            calls: 0,
+            random: super::clock::seed(),
+            arrays: HashMap::new(),
+            arrays_held: 0,
+            indexes: Indexes::default(),
         }
     }
 
     /// Calculates every formula Kernova can evaluate and returns the new
     /// cached values.
     pub(crate) fn run(mut self) -> Vec<(usize, CellRef, Value)> {
-        let sheets = self.sheets;
-        let mut formulas = Vec::new();
-        for (s, sheet) in sheets.iter().enumerate() {
+        for (s, sheet) in self.sheets.iter().enumerate() {
             for (at, cell) in &sheet.cells {
-                if let CellContent::Formula { text, .. } = &cell.content {
-                    if let Some(expr) = evaluable(text) {
-                        self.exprs.insert((s, *at), Some(Rc::new(expr)));
-                        formulas.push((s, *at));
-                    } else {
-                        self.exprs.insert((s, *at), None);
-                    }
+                if let CellContent::Formula { text, .. } = &cell.content
+                    && let Some(node) = self.book.compile(text, at)
+                {
+                    self.work.insert((s, at), self.jobs.len() as u32);
+                    self.jobs.push(Job {
+                        sheet: s,
+                        at,
+                        node: Arc::new(node),
+                        state: State::Todo,
+                        value: Value::Empty,
+                    });
                 }
             }
         }
-        for &(s, at) in &formulas {
-            self.root(s, at);
+        for job in 0..self.jobs.len() as u32 {
+            self.settle(job);
         }
-        formulas
+        self.jobs
             .into_iter()
-            .map(|(s, at)| {
-                let value = match self.state.remove(&(s, at)) {
-                    Some(State::Done(value)) => value,
-                    _ => Value::Error(CellError::Circular),
-                };
-                (s, at, value)
-            })
+            .map(|job| (job.sheet, job.at, job.value))
             .collect()
     }
 
-    fn root(&mut self, s: usize, at: CellRef) {
-        loop {
-            self.aborted = false;
-            self.cell_value(s, at);
-            if !self.aborted {
-                return;
+    /// Calculates a formula, and before it every formula it reads.
+    ///
+    /// Formulas that go round in a circle are found as Tarjan's algorithm
+    /// finds the strongly connected parts of a graph: every one of them is
+    /// `#CIRC!`, whichever the calculation starts from.
+    fn settle(&mut self, job: u32) {
+        let mut todo = vec![job];
+        while let Some(&job) = todo.last() {
+            let i = job as usize;
+            let index = match self.jobs[i].state {
+                State::Done | State::Held { .. } => {
+                    todo.pop();
+                    continue;
+                }
+                State::Open { index } => index,
+                State::Todo => {
+                    let index = self.started;
+                    self.started += 1;
+                    self.jobs[i].state = State::Open { index };
+                    self.open.push(job);
+                    index
+                }
+            };
+            self.low = u32::MAX;
+            let value = self.calculate(i);
+            if self.stopped() {
+                todo.append(&mut self.missing);
+                continue;
             }
-            // Evaluate from the deepest cell put off upwards.
-            while let Some(&(ds, dat)) = self.deferred.last() {
-                self.aborted = false;
-                self.cell_value(ds, dat);
-                if !self.aborted {
-                    self.deferred.pop();
+            todo.pop();
+            let read_itself = self.low <= index;
+            let low = self.low.min(index);
+            self.jobs[i].value = value;
+            if low < index {
+                self.jobs[i].state = State::Held { low };
+                continue;
+            }
+            // Everything started since goes back to this one and no
+            // further: a circle, or this one alone.
+            let alone = self.open.last() == Some(&job) && !read_itself;
+            while let Some(member) = self.open.pop() {
+                let part = &mut self.jobs[member as usize];
+                part.state = State::Done;
+                if !alone {
+                    part.value = Value::Error(CellError::Circular);
+                }
+                if member == job {
+                    break;
                 }
             }
         }
     }
 
-    pub(crate) fn sheet_index(&self, reference: &Reference, current: usize) -> Option<usize> {
-        match &reference.sheet {
-            None => Some(current),
-            Some(name) => self.names.get(&name.to_lowercase()).copied(),
+    /// Everything a formula in a cell gives, from the values the cells
+    /// have.
+    fn whole(mut self, node: &Node, sheet: usize, own: CellRef) -> Vec<Vec<Value>> {
+        self.sheet = sheet;
+        self.own = own;
+        let result = self.eval(node);
+        match self.settled(result) {
+            Val::Array(array) => (0..array.rows())
+                .map(|r| {
+                    (0..array.cols())
+                        .map(|c| finish(array.get(r, c).clone()))
+                        .collect()
+                })
+                .collect(),
+            other => vec![vec![finish(self.single(other))]],
         }
     }
 
-    /// The value of a cell, calculating its formula if need be.
-    pub(crate) fn cell_value(&mut self, s: usize, at: CellRef) -> Value {
-        let sheets = self.sheets;
-        let Some(cell) = sheets.get(s).and_then(|sheet| sheet.cells.get(&at)) else {
-            return Value::Empty;
-        };
-        let cached = match &cell.content {
-            CellContent::Value(value) => return value.clone(),
-            CellContent::Formula { cached, .. } => cached,
-        };
-        match self.state.get(&(s, at)) {
-            Some(State::Done(value)) => return value.clone(),
-            Some(State::Busy) => return Value::Error(CellError::Circular),
-            None => {}
-        }
-        let expr = match self.exprs.get(&(s, at)) {
-            Some(Some(expr)) => expr.clone(),
-            // A formula Kernova cannot evaluate keeps the file's value.
-            _ => return cached.clone(),
-        };
-        if self.aborted {
-            return Value::Empty;
-        }
-        if self.depth >= MAX_DEPTH {
-            self.aborted = true;
-            self.deferred.push((s, at));
-            return Value::Empty;
-        }
-        self.state.insert((s, at), State::Busy);
-        self.depth += 1;
-        let result = self.eval(&expr, s);
-        let value = self.scalar(result, s);
-        self.depth -= 1;
-        if self.aborted {
-            self.state.remove(&(s, at));
-            return Value::Empty;
-        }
-        let value = finish(value);
-        self.state.insert((s, at), State::Done(value.clone()));
+    fn calculate(&mut self, job: usize) -> Value {
+        let node = self.jobs[job].node.clone();
+        self.sheet = self.jobs[job].sheet;
+        self.own = self.jobs[job].at;
+        self.scope = Scope::default();
+        self.calls = 0;
+        self.naming.clear();
+        let result = self.eval(&node);
+        finish(self.single(result))
+    }
+
+    /// Whether the calculation has come to nothing, because a formula it
+    /// reads must be calculated first. Whatever it gives is not used.
+    pub(crate) fn stopped(&self) -> bool {
+        !self.missing.is_empty()
+    }
+
+    /// The value of a cell.
+    pub(crate) fn cell(&mut self, sheet: usize, at: CellRef) -> Value {
+        let mut value = Value::Empty;
+        self.read(sheet, CellRange::cell(at), &mut |_, v| value = v.clone());
         value
     }
 
-    pub(crate) fn eval(&mut self, expr: &Expr, s: usize) -> Val {
-        if self.aborted {
-            return Val::V(Value::Empty);
-        }
-        match expr {
-            Expr::Number(n) => Value::Number(*n).into(),
-            Expr::Text(text) => Value::Text(text.clone()).into(),
-            Expr::Bool(b) => Value::Bool(*b).into(),
-            Expr::Error(error) => err(*error),
-            Expr::Missing => Value::Empty.into(),
-            Expr::Name(name) => {
-                let key = name.to_uppercase();
-                match self.defined.get(&key).cloned().flatten() {
-                    Some(expr) if !self.naming.contains(&key) => {
-                        self.naming.push(key);
-                        let value = self.eval(&expr, s);
-                        self.naming.pop();
-                        value
+    /// Calls `f` on the cells of a range that hold something, row by row.
+    pub(crate) fn read(
+        &mut self,
+        sheet: usize,
+        range: CellRange,
+        f: &mut dyn FnMut(CellRef, &Value),
+    ) {
+        let Some(data) = self.sheets.get(sheet) else {
+            return;
+        };
+        let circular = Value::Error(CellError::Circular);
+        let mut visit = |at: CellRef, cell: &Cell| {
+            let value = match &cell.content {
+                CellContent::Value(Value::Empty) => return,
+                CellContent::Value(value) => value,
+                CellContent::Formula { cached, .. } => match self.work.get(&(sheet, at)) {
+                    None => cached,
+                    Some(&job) => {
+                        let done = &self.jobs[job as usize];
+                        match done.state {
+                            State::Done => &done.value,
+                            State::Todo => {
+                                self.missing.push(job);
+                                return;
+                            }
+                            State::Open { index } => {
+                                self.low = self.low.min(index);
+                                &circular
+                            }
+                            State::Held { low } => {
+                                self.low = self.low.min(low);
+                                &circular
+                            }
+                        }
                     }
-                    _ => err(CellError::Name),
-                }
+                },
+            };
+            if self.missing.is_empty() {
+                f(at, value);
             }
-            Expr::Ref(reference) => match self.sheet_index(reference, s) {
-                Some(index) => {
-                    let (r0, c0, r1, c1) = reference.area.bounds();
-                    Val::Area(
-                        index,
-                        CellRange::new(CellRef::new(r0, c0), CellRef::new(r1, c1)),
-                    )
-                }
-                None => err(CellError::Ref),
-            },
-            Expr::Paren(inner) => self.eval(inner, s),
-            Expr::Unary(op, inner) => {
-                let value = self.eval_scalar(inner, s);
-                match to_number(&value) {
-                    Ok(n) => num(if *op == UnaryOp::Neg { -n } else { n }),
-                    Err(error) => err(error),
-                }
+        };
+        if range.start == range.end {
+            if let Some(cell) = data.cells.get(&range.start) {
+                visit(range.start, cell);
             }
-            Expr::Percent(inner) => {
-                let value = self.eval_scalar(inner, s);
-                match to_number(&value) {
-                    Ok(n) => num(n / 100.0),
-                    Err(error) => err(error),
-                }
-            }
-            Expr::Binary(op, a, b) => {
-                let left = self.eval_scalar(a, s);
-                let right = self.eval_scalar(b, s);
-                binary(*op, &left, &right).into()
-            }
-            Expr::Call(name, args) => self.call(name, args, s),
+            return;
+        }
+        let Some((last_row, last_col)) = self.used[sheet] else {
+            return;
+        };
+        let (left, right) = (range.start.col, range.end.col.min(last_col));
+        let last = CellRef::new(range.end.row.min(last_row), right);
+        if range.start.row > last.row || left > right {
+            return;
+        }
+        for (at, cell) in data.cells.range(CellRange::new(range.start, last)) {
+            visit(at, cell);
         }
     }
 
-    /// Evaluates to a single value: a reference to one cell gives that
-    /// cell's value; a reference to more than one gives `#VALUE!`.
-    pub(crate) fn eval_scalar(&mut self, expr: &Expr, s: usize) -> Value {
-        let val = self.eval(expr, s);
-        self.scalar(val, s)
-    }
-
-    pub(crate) fn scalar(&mut self, val: Val, _s: usize) -> Value {
-        match val {
-            Val::V(value) => value,
-            Val::Area(sheet, range) if range.start == range.end => {
-                self.cell_value(sheet, range.start)
-            }
-            Val::Area(..) => Value::Error(CellError::Value),
-        }
+    /// The last row and column a sheet uses, if it uses any.
+    pub(crate) fn used(&self, sheet: usize) -> Option<(u32, u32)> {
+        self.used.get(sheet).copied().flatten()
     }
 
     /// The range clipped to the cells its sheet uses, or `None` if none of
     /// them is in it.
     pub(crate) fn clip(&self, sheet: usize, range: CellRange) -> Option<CellRange> {
-        let (rows, cols) = self.used.get(sheet).copied().flatten()?;
+        let (rows, cols) = self.used(sheet)?;
         if range.start.row > rows || range.start.col > cols {
             return None;
         }
@@ -281,79 +378,727 @@ impl<'a> Calc<'a> {
         })
     }
 
-    /// The cells of a range that hold something, row by row, with their
-    /// values.
-    pub(crate) fn area_values(&mut self, sheet: usize, range: CellRange) -> Vec<(CellRef, Value)> {
-        let sheets = self.sheets;
-        let Some(data) = sheets.get(sheet) else {
-            return Vec::new();
+    /// The values of a range as an array: the cells in use held one by
+    /// one, the rest empty.
+    pub(crate) fn load(&mut self, sheet: usize, range: CellRange) -> Res<Arc<Array>> {
+        let size = (range.rows() as usize, range.cols() as usize);
+        let Some(clipped) = self.clip(sheet, range) else {
+            return Ok(Arc::new(Array::with_rest(
+                size,
+                (0, 0),
+                Vec::new(),
+                Value::Empty,
+            )));
         };
-        let places: Vec<CellRef> = data
-            .cells
-            .range(CellRef::new(range.start.row, 0)..=CellRef::new(range.end.row, MAX_COLS - 1))
-            .map(|(at, _)| *at)
-            .filter(|at| (range.start.col..=range.end.col).contains(&at.col))
-            .collect();
-        places
-            .into_iter()
-            .map(|at| (at, self.cell_value(sheet, at)))
-            .collect()
+        let held = (clipped.rows() as usize, clipped.cols() as usize);
+        let count = held.0 as u64 * held.1 as u64;
+        if count > MAX_ARRAY {
+            return Err(CellError::Num);
+        }
+        let keep = count as usize >= WORTH_KEEPING;
+        if keep && let Some(array) = self.arrays.get(&(sheet, range)) {
+            return Ok(array.clone());
+        }
+        let low = std::mem::replace(&mut self.low, u32::MAX);
+        let mut data = vec![Value::Empty; count as usize];
+        let start = range.start;
+        self.read(sheet, clipped, &mut |at, value| {
+            let r = (at.row - start.row) as usize;
+            let c = (at.col - start.col) as usize;
+            data[r * held.1 + c] = value.clone();
+        });
+        let array = Arc::new(Array::with_rest(size, held, data, Value::Empty));
+        // Only what is final is kept.
+        if keep
+            && self.missing.is_empty()
+            && self.low == u32::MAX
+            && self.arrays_held + count as usize <= MAX_KEPT
+        {
+            self.arrays_held += count as usize;
+            self.arrays.insert((sheet, range), array.clone());
+        }
+        self.low = self.low.min(low);
+        Ok(array)
     }
 
-    /// The values of a range as a grid, clipped to the cells its sheet
-    /// uses; `(rows, cols)` give the range's full size.
-    pub(crate) fn grid(&mut self, sheet: usize, range: CellRange) -> Grid {
-        let rows = range.rows() as usize;
-        let cols = range.cols() as usize;
-        let mut grid = Grid {
-            rows,
-            cols,
-            cells: HashMap::new(),
+    /// A value as an array. An error is that error, and a missing argument
+    /// one empty value.
+    pub(crate) fn array(&mut self, val: &Val) -> Res<Arc<Array>> {
+        match val {
+            Val::V(Value::Error(error)) => Err(*error),
+            Val::V(value) => Ok(Arc::new(Array::single(value.clone()))),
+            Val::Missing => Ok(Arc::new(Array::single(Value::Empty))),
+            Val::Area(sheet, range) => self.load(*sheet, *range),
+            Val::Array(array) => Ok(array.clone()),
+            Val::Areas(_) => Err(CellError::Value),
+            Val::Stack(stack) => self.looked_up(stack).map(Arc::new),
+            Val::Lambda(_) => Err(CellError::Calc),
+        }
+    }
+
+    /// The top left value of each reference in a grid of them.
+    fn looked_up(&mut self, stack: &Stack) -> Res<Array> {
+        if !stack.has_references() {
+            return Err(CellError::Calc);
+        }
+        let values = stack.vals.iter().map(|val| self.single(val.clone()));
+        Array::new(stack.rows, stack.cols, values.collect())
+    }
+
+    /// A single value where one is meant: of an array or a range, the top
+    /// left one.
+    pub(crate) fn single(&mut self, val: Val) -> Value {
+        match val {
+            Val::V(value) => value,
+            Val::Missing => Value::Empty,
+            Val::Area(sheet, range) => self.cell(sheet, range.start),
+            Val::Array(array) => match Arc::try_unwrap(array) {
+                Ok(array) => array.into_first(),
+                Err(array) => array.get(0, 0).clone(),
+            },
+            Val::Areas(_) => Value::Error(CellError::Value),
+            Val::Stack(stack) => match stack.vals.first() {
+                Some(first) => self.single(first.clone()),
+                None => Value::Error(CellError::Calc),
+            },
+            Val::Lambda(_) => Value::Error(CellError::Calc),
+        }
+    }
+
+    /// A reference to one cell as its value, one to more as an array, and
+    /// anything else as it is.
+    pub(crate) fn settled(&mut self, val: Val) -> Val {
+        match val {
+            Val::Area(sheet, range) if range.start == range.end => {
+                Val::V(self.cell(sheet, range.start))
+            }
+            Val::Area(sheet, range) => self.load(sheet, range).map_or_else(Val::err, Val::Array),
+            Val::Areas(_) => Val::err(CellError::Value),
+            Val::Stack(stack) => self.looked_up(&stack).into(),
+            Val::Lambda(_) => Val::err(CellError::Calc),
+            Val::Array(array) if array.len() == 1 => Val::V(array.get(0, 0).clone()),
+            other => other,
+        }
+    }
+
+    pub(crate) fn eval(&mut self, node: &Node) -> Val {
+        if self.stopped() {
+            return Val::V(Value::Empty);
+        }
+        match node {
+            Node::Value(value) => Val::V(value.clone()),
+            Node::Array(array) => Val::Array(array.clone()),
+            Node::Missing => Val::Missing,
+            Node::Ref(area) => match area.sheet {
+                SheetRef::Own => Val::Area(self.sheet, area.range(self.own)),
+                SheetRef::One(sheet) => Val::Area(sheet, area.range(self.own)),
+                SheetRef::Span(..) => Val::Areas(area.areas(self.sheet, self.own).collect()),
+                SheetRef::None => Val::err(CellError::Ref),
+            },
+            Node::Local(name) => match self.scope.get(name) {
+                Some(val) => val.clone(),
+                None => Val::err(CellError::Name),
+            },
+            Node::Defined(name) => self.defined(name),
+            Node::Function(func) => Val::Lambda(Arc::new(Lambda::Built(func))),
+            Node::Unary(op, e) => {
+                let val = self.eval(e);
+                match op {
+                    // Changes no value, but makes values of a reference, which is
+                    // how arrays are given to functions that refuse ranges.
+                    UnaryOp::Plus => self.settled(val),
+                    UnaryOp::At => self.lined_up(val),
+                    UnaryOp::Neg => self.each(val, |value| match to_number(value) {
+                        Ok(n) => number(-n),
+                        Err(error) => Value::Error(error),
+                    }),
+                }
+            }
+            Node::Percent(e) => {
+                let val = self.eval(e);
+                self.each(val, |value| match to_number(value) {
+                    Ok(n) => number(n / 100.0),
+                    Err(error) => Value::Error(error),
+                })
+            }
+            Node::Spilled(e) => {
+                let _ = self.eval(e);
+                Val::err(CellError::Ref)
+            }
+            Node::Binary(op, a, b) => {
+                let left = self.eval(a);
+                let right = self.eval(b);
+                self.binary(*op, left, right)
+            }
+            Node::Last(op, a, b) => {
+                let left = self.eval(a);
+                let left = self.settled(left);
+                let right = self.eval(b);
+                let right = self.settled(right);
+                // What is left of two numbers alike in their first 15
+                // digits is only the error of binary fractions.
+                if let (Val::V(Value::Number(x)), Val::V(Value::Number(y))) = (&left, &right) {
+                    let y = if *op == BinaryOp::Add { -*y } else { *y };
+                    if x.signum() == y.signum() && *x != y && round15(*x) == round15(y) {
+                        return Val::V(Value::Number(0.0));
+                    }
+                }
+                self.binary(*op, left, right)
+            }
+            Node::Call(func, args) => self.call(func, args),
+            Node::Apply(function, args) => {
+                let function = self.eval(function);
+                let args = args.iter().map(|arg| self.eval(arg)).collect();
+                self.apply(&function, args)
+            }
+            Node::Let(given, body) => {
+                let before = self.scope.clone();
+                for (name, value) in given {
+                    let value = self.eval(value);
+                    self.scope = self.scope.with(name.clone(), value);
+                }
+                let result = self.eval(body);
+                self.scope = before;
+                result
+            }
+            Node::Lambda(params, body) => Val::Lambda(Arc::new(Lambda::Made {
+                params: params.clone(),
+                body: body.clone(),
+                scope: self.scope.clone(),
+            })),
+        }
+    }
+
+    fn defined(&mut self, name: &Arc<str>) -> Val {
+        let node = match self.book.defined.get(name) {
+            Some(Some(node)) if !self.naming.contains(name) => node.clone(),
+            _ => return Val::err(CellError::Name),
         };
-        if let Some(clipped) = self.clip(sheet, range) {
-            for (at, value) in self.area_values(sheet, clipped) {
-                grid.cells.insert(
-                    (
-                        (at.row - range.start.row) as usize,
-                        (at.col - range.start.col) as usize,
-                    ),
-                    value,
-                );
+        self.naming.push(name.clone());
+        let before = std::mem::take(&mut self.scope);
+        let result = self.eval(&node);
+        self.scope = before;
+        self.naming.pop();
+        result
+    }
+
+    /// Each value put through `f`.
+    pub(crate) fn each(&mut self, val: Val, f: impl Fn(&Value) -> Value) -> Val {
+        match self.settled(val) {
+            Val::V(value) => Val::V(f(&value)),
+            Val::Missing => Val::V(f(&Value::Empty)),
+            Val::Array(array) => Val::from(array.map(f)),
+            other => other,
+        }
+    }
+
+    /// `@`: the one cell of a range in the formula's own row or column, or
+    /// an array's top left value.
+    fn lined_up(&mut self, val: Val) -> Val {
+        match val {
+            Val::Area(sheet, range) if range.start != range.end => {
+                let (row, col) = (self.own.row, self.own.col);
+                let in_rows = (range.start.row..=range.end.row).contains(&row);
+                let in_cols = (range.start.col..=range.end.col).contains(&col);
+                let at = if range.cols() == 1 && in_rows {
+                    CellRef::new(row, range.start.col)
+                } else if range.rows() == 1 && in_cols {
+                    CellRef::new(range.start.row, col)
+                } else {
+                    return Val::err(CellError::Value);
+                };
+                Val::Area(sheet, CellRange::cell(at))
+            }
+            Val::Array(array) => Val::V(array.get(0, 0).clone()),
+            other => other,
+        }
+    }
+
+    fn binary(&mut self, op: BinaryOp, left: Val, right: Val) -> Val {
+        if matches!(op, BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersect) {
+            return join_references(op, left, right);
+        }
+        let left = self.settled(left);
+        let right = self.settled(right);
+        match (&left, &right) {
+            (Val::V(a), Val::V(b)) => Val::V(binary(op, a, b)),
+            (Val::Array(_), _) | (_, Val::Array(_)) => {
+                let (a, b) = match (self.array(&whole(left)), self.array(&whole(right))) {
+                    (Ok(a), Ok(b)) => (a, b),
+                    // An error on one side is the error of every place.
+                    (Ok(a), Err(error)) | (Err(error), Ok(a)) => {
+                        return Val::from(a.map(|value| match value {
+                            Value::Error(own) => Value::Error(*own),
+                            _ => Value::Error(error),
+                        }));
+                    }
+                    (Err(error), Err(_)) => return Val::err(error),
+                };
+                Val::from(zip_arrays(&[&a, &b], |v| binary(op, v[0], v[1])))
+            }
+            _ => {
+                let value = |val| match val {
+                    Val::V(value) => value,
+                    _ => Value::Empty,
+                };
+                Val::V(binary(op, &value(left), &value(right)))
             }
         }
-        grid
-    }
-}
-
-/// A range's values by place, empty where nothing is kept.
-pub(crate) struct Grid {
-    pub rows: usize,
-    pub cols: usize,
-    pub cells: HashMap<(usize, usize), Value>,
-}
-
-impl Grid {
-    pub fn get(&self, row: usize, col: usize) -> Value {
-        self.cells.get(&(row, col)).cloned().unwrap_or(Value::Empty)
     }
 
-    /// The last row that holds something, plus one.
-    pub fn used_rows(&self) -> usize {
-        self.cells.keys().map(|(r, _)| r + 1).max().unwrap_or(0)
-    }
-
-    pub fn used_cols(&self) -> usize {
-        self.cells.keys().map(|(_, c)| c + 1).max().unwrap_or(0)
-    }
-
-    pub fn from_value(value: Value) -> Grid {
-        let mut cells = HashMap::new();
-        cells.insert((0, 0), value);
-        Grid {
-            rows: 1,
-            cols: 1,
-            cells,
+    pub(crate) fn call(&mut self, func: &'static Func, args: &[Node]) -> Val {
+        if !func.takes(args.len()) {
+            // Excel refuses such a formula; Kernova shows #VALUE!.
+            return Val::err(CellError::Value);
         }
+        if let Call::Lazy(f) = func.call {
+            return f(self, args);
+        }
+        let vals: Vec<Val> = args.iter().map(|arg| self.eval(arg)).collect();
+        if self.stopped() {
+            return Val::V(Value::Empty);
+        }
+        self.call_with(func, vals)
+    }
+
+    /// Calls a function with arguments already worked out.
+    pub(crate) fn call_with(&mut self, func: &'static Func, mut vals: Vec<Val>) -> Val {
+        match func.call {
+            Call::Lazy(f) => {
+                // The arguments go in as names, for the function to look
+                // at when it wants to.
+                let before = self.scope.clone();
+                let nodes: Vec<Node> = vals
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, val)| {
+                        let name: Arc<str> = format!(" {i}").into();
+                        self.scope = self.scope.with(name.clone(), val);
+                        Node::Local(name)
+                    })
+                    .collect();
+                let result = f(self, &nodes);
+                self.scope = before;
+                result
+            }
+            Call::Each(_) | Call::EachIn(_) => {
+                for val in &mut vals {
+                    if func.no_ranges() && val.is_reference() && val.is_many() {
+                        return Val::err(CellError::Value);
+                    }
+                    let given = std::mem::replace(val, Val::Missing);
+                    *val = self.settled(given);
+                }
+                if self.stopped() {
+                    return Val::V(Value::Empty);
+                }
+                self.lift(&vals, &|_| true, &mut |calc, vals| {
+                    let mut missing = 0u64;
+                    let values: Vec<Value> = vals
+                        .iter()
+                        .enumerate()
+                        .map(|(i, val)| match val {
+                            Val::V(value) => value.clone(),
+                            _ => {
+                                missing |= 1 << i.min(63);
+                                Value::Empty
+                            }
+                        })
+                        .collect();
+                    let args = Args::new(&values, missing);
+                    let result = match func.call {
+                        Call::Each(f) => f(&args),
+                        Call::EachIn(f) => f(calc, &args),
+                        _ => Err(CellError::Value),
+                    };
+                    Val::V(result.map_or_else(Value::Error, finite))
+                })
+            }
+            Call::Mixed(pattern, f) => {
+                let single = |i: usize| pattern_at(pattern, i) == b'v';
+                for (i, val) in vals.iter_mut().enumerate() {
+                    if single(i) {
+                        if func.no_ranges() && val.is_reference() && val.is_many() {
+                            return Val::err(CellError::Value);
+                        }
+                        let given = std::mem::replace(val, Val::Missing);
+                        *val = self.settled(given);
+                    }
+                }
+                if self.stopped() {
+                    return Val::V(Value::Empty);
+                }
+                let each = func.takes_each_reference();
+                if each || func.gives_references() {
+                    return self
+                        .lift_references(&vals, &single, each, &mut |calc, vals| f(calc, vals));
+                }
+                self.lift(&vals, &single, &mut |calc, vals| f(calc, vals))
+            }
+        }
+    }
+
+    /// Calls `f` once, or where an argument that should be one value
+    /// (`single`) is an array, once for each of its places.
+    fn lift(
+        &mut self,
+        vals: &[Val],
+        single: &dyn Fn(usize) -> bool,
+        f: &mut dyn FnMut(&mut Self, &[Val]) -> Val,
+    ) -> Val {
+        let arrays: Vec<(usize, Arc<Array>)> = vals
+            .iter()
+            .enumerate()
+            .filter_map(|(i, val)| match val {
+                Val::Array(array) if single(i) => Some((i, array.clone())),
+                _ => None,
+            })
+            .collect();
+        if arrays.is_empty() {
+            return f(self, vals);
+        }
+        let mut now = vals.to_vec();
+        let borrowed: Vec<&Array> = arrays.iter().map(|(_, array)| &**array).collect();
+        Val::from(zip_arrays(&borrowed, |values| {
+            for ((i, _), value) in arrays.iter().zip(values) {
+                now[*i] = Val::V((*value).clone());
+            }
+            let result = f(self, &now);
+            self.single(result)
+        }))
+    }
+
+    /// The same for the functions that give or take references: where `f`
+    /// gives them, such as OFFSET for an array of rows, they are kept as a
+    /// grid, and with `each_reference` such a grid is gone through as an
+    /// array of single values is.
+    fn lift_references(
+        &mut self,
+        vals: &[Val],
+        single: &dyn Fn(usize) -> bool,
+        each_reference: bool,
+        f: &mut dyn FnMut(&mut Self, &[Val]) -> Val,
+    ) -> Val {
+        // A grid goes through the zip as the numbers of its places.
+        let mut arrays: Vec<(usize, Arc<Array>)> = Vec::new();
+        for (i, val) in vals.iter().enumerate() {
+            match val {
+                Val::Array(array) if single(i) => arrays.push((i, array.clone())),
+                Val::Stack(stack) if each_reference && stack.has_references() => {
+                    let place = |r, c| Value::Number((r * stack.cols + c) as f64);
+                    match Array::build(stack.rows, stack.cols, place) {
+                        Ok(places) => arrays.push((i, Arc::new(places))),
+                        Err(error) => return Val::err(error),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if arrays.is_empty() {
+            return f(self, vals);
+        }
+        let mut now = vals.to_vec();
+        let borrowed: Vec<&Array> = arrays.iter().map(|(_, array)| &**array).collect();
+        let mut results: Vec<Val> = Vec::new();
+        let places = zip_arrays(&borrowed, |values| {
+            for ((i, _), value) in arrays.iter().zip(values) {
+                now[*i] = match (&vals[*i], value) {
+                    (Val::Stack(stack), Value::Number(place)) => {
+                        stack.vals.get(*place as usize).cloned()
+                    }
+                    _ => None,
+                }
+                .unwrap_or_else(|| Val::V((*value).clone()));
+            }
+            results.push(f(self, &now));
+            Value::Number((results.len() - 1) as f64)
+        });
+        let places = match places {
+            Ok(places) => places,
+            Err(error) => return Val::err(error),
+        };
+        let result = |place: &Value| match place {
+            Value::Number(place) => results
+                .get(*place as usize)
+                .cloned()
+                .unwrap_or(Val::Missing),
+            other => Val::V(other.clone()),
+        };
+        if places.rest_count() == 0 && results.iter().any(Val::is_reference) {
+            return Val::Stack(Arc::new(Stack {
+                rows: places.rows(),
+                cols: places.cols(),
+                vals: places.held_values().iter().map(result).collect(),
+            }));
+        }
+        places.map(|place| self.single(result(place))).into()
+    }
+
+    /// Calls what should be a function with arguments.
+    pub(crate) fn apply(&mut self, function: &Val, args: Vec<Val>) -> Val {
+        if self.stopped() {
+            return Val::V(Value::Empty);
+        }
+        let lambda = match function {
+            Val::Lambda(lambda) => lambda.clone(),
+            Val::V(Value::Error(error)) => return Val::err(*error),
+            _ => return Val::err(CellError::Value),
+        };
+        self.apply_lambda(&lambda, args)
+    }
+
+    pub(crate) fn apply_lambda(&mut self, lambda: &Lambda, args: Vec<Val>) -> Val {
+        match lambda {
+            Lambda::Built(func) => {
+                if !func.takes(args.len()) {
+                    return Val::err(CellError::Value);
+                }
+                self.call_with(func, args)
+            }
+            Lambda::Made {
+                params,
+                body,
+                scope,
+            } => {
+                let needed = params.iter().filter(|param| !param.optional).count();
+                if args.len() > params.len() || args.len() < needed {
+                    return Val::err(CellError::Value);
+                }
+                if self.calls >= MAX_CALLS {
+                    return Val::err(CellError::Num);
+                }
+                let mut args = args.into_iter();
+                let mut inner = scope.clone();
+                for Param { name, .. } in params.iter() {
+                    inner = inner.with(name.clone(), args.next().unwrap_or(Val::Missing));
+                }
+                // A LAMBDA with a name may call itself by it.
+                let naming = std::mem::take(&mut self.naming);
+                let before = std::mem::replace(&mut self.scope, inner);
+                self.calls += 1;
+                let result = self.eval(body);
+                self.calls -= 1;
+                self.scope = before;
+                self.naming = naming;
+                result
+            }
+        }
+    }
+
+    /// A number from 0 up to but not 1, by the splitmix64 generator.
+    pub(crate) fn random(&mut self) -> f64 {
+        self.random = self.random.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.random;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Goes through every value of the arguments: what cells and arrays
+    /// hold, passing over empty cells, and what is given directly.
+    pub(crate) fn go_through(
+        &mut self,
+        vals: &[Val],
+        f: &mut dyn FnMut(Item) -> Res<()>,
+    ) -> Res<()> {
+        let mut result = Ok(());
+        for val in vals {
+            match val {
+                Val::V(value) => f(Item::Given(value))?,
+                Val::Missing => f(Item::Given(&Value::Empty))?,
+                Val::Lambda(_) => return Err(CellError::Calc),
+                Val::Stack(stack) => {
+                    for value in self.looked_up(stack)?.held_values() {
+                        f(Item::Held(value))?;
+                    }
+                }
+                Val::Array(array) => {
+                    for value in array.held_values() {
+                        f(Item::Held(value))?;
+                    }
+                    if !array.rest().is_empty() {
+                        for _ in 0..array.rest_count() {
+                            f(Item::Held(array.rest()))?;
+                        }
+                    }
+                }
+                Val::Area(..) | Val::Areas(_) => {
+                    let one;
+                    let areas: &[(usize, CellRange)] = match val {
+                        Val::Area(sheet, range) => {
+                            one = [(*sheet, *range)];
+                            &one
+                        }
+                        Val::Areas(areas) => areas,
+                        _ => &[],
+                    };
+                    for (sheet, range) in areas {
+                        self.read(*sheet, *range, &mut |_, value| {
+                            if result.is_ok() {
+                                result = f(Item::Held(value));
+                            }
+                        });
+                        result?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The numbers of the arguments, as SUM takes them: only numbers among
+    /// cells and arrays, and what is given directly taken as a number.
+    pub(crate) fn numbers(&mut self, vals: &[Val]) -> Res<Vec<f64>> {
+        let mut numbers = Vec::new();
+        self.go_through(vals, &mut |item| {
+            match item {
+                Item::Held(Value::Number(n)) => numbers.push(*n),
+                Item::Held(Value::Error(error)) => return Err(*error),
+                Item::Held(_) => {}
+                Item::Given(value) => numbers.push(to_number(value)?),
+            }
+            Ok(())
+        })?;
+        Ok(numbers)
+    }
+
+    /// The numbers of the arguments as AVERAGEA and the like take them:
+    /// text among cells counts as 0, and TRUE as 1.
+    pub(crate) fn numbers_a(&mut self, vals: &[Val]) -> Res<Vec<f64>> {
+        let mut numbers = Vec::new();
+        self.go_through(vals, &mut |item| {
+            match item {
+                Item::Held(Value::Text(_)) => numbers.push(0.0),
+                Item::Held(value) if value.is_empty() => {}
+                Item::Held(value) | Item::Given(value) => numbers.push(to_number(value)?),
+            }
+            Ok(())
+        })?;
+        Ok(numbers)
+    }
+
+    /// The pairs of numbers two arrays hold at the same places, leaving out
+    /// places where either is not a number; `#N/A` if they are not of one
+    /// size.
+    pub(crate) fn pairs(&mut self, a: &Val, b: &Val) -> Res<(Vec<f64>, Vec<f64>)> {
+        let a = self.array(a)?;
+        let b = self.array(b)?;
+        if a.len() != b.len() {
+            return Err(CellError::Na);
+        }
+        let mut pairs = (Vec::new(), Vec::new());
+        let count = a.held_values().len().max(b.held_values().len());
+        let all = a.held().1 == a.cols() && b.held().1 == b.cols() && a.cols() == b.cols();
+        for i in 0..if all { count } else { a.len() } {
+            match (a.nth(i), b.nth(i)) {
+                (Value::Error(error), _) | (_, Value::Error(error)) => return Err(*error),
+                (Value::Number(x), Value::Number(y)) => {
+                    pairs.0.push(*x);
+                    pairs.1.push(*y);
+                }
+                _ => {}
+            }
+        }
+        Ok(pairs)
+    }
+}
+
+/// A value found while going through arguments.
+pub(crate) enum Item<'v> {
+    /// In a cell or an array.
+    Held(&'v Value),
+    /// Given directly as an argument.
+    Given(&'v Value),
+}
+
+/// How a function takes its argument at `i`: `v` for one value, `r` for
+/// whatever is given. The part of the pattern after `|` repeats.
+fn pattern_at(pattern: &str, i: usize) -> u8 {
+    let (fixed, repeated) = pattern.split_once('|').unwrap_or((pattern, ""));
+    let (fixed, repeated) = (fixed.as_bytes(), repeated.as_bytes());
+    if i < fixed.len() {
+        fixed[i]
+    } else if repeated.is_empty() {
+        fixed.last().copied().unwrap_or(b'r')
+    } else {
+        repeated[(i - fixed.len()) % repeated.len()]
+    }
+}
+
+/// An error as an array of that one error, so that it goes with the places
+/// of another array.
+fn whole(val: Val) -> Val {
+    match val {
+        Val::Missing => Val::V(Value::Empty),
+        other => other,
+    }
+}
+
+fn finite(value: Value) -> Value {
+    match value {
+        Value::Number(n) => number(n),
+        other => other,
+    }
+}
+
+/// `:`, `,` and a space between references.
+fn join_references(op: BinaryOp, left: Val, right: Val) -> Val {
+    let areas = |val: &Val| -> Res<Vec<(usize, CellRange)>> {
+        match val {
+            Val::Area(sheet, range) => Ok(vec![(*sheet, *range)]),
+            Val::Areas(areas) => Ok(areas.to_vec()),
+            Val::V(Value::Error(error)) => Err(*error),
+            _ => Err(CellError::Value),
+        }
+    };
+    let (a, b) = match (areas(&left), areas(&right)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(error), _) | (_, Err(error)) => return Val::err(error),
+    };
+    let joined: Vec<(usize, CellRange)> = match op {
+        BinaryOp::Range => {
+            let sheet = a[0].0;
+            if a.iter().chain(&b).any(|(s, _)| *s != sheet) {
+                return Val::err(CellError::Value);
+            }
+            let mut all = a[0].1;
+            for (_, range) in a.iter().chain(&b) {
+                all.start.row = all.start.row.min(range.start.row);
+                all.start.col = all.start.col.min(range.start.col);
+                all.end.row = all.end.row.max(range.end.row);
+                all.end.col = all.end.col.max(range.end.col);
+            }
+            vec![(sheet, all)]
+        }
+        BinaryOp::Union => a.into_iter().chain(b).collect(),
+        _ => {
+            let mut shared = Vec::new();
+            for (sheet, x) in &a {
+                for (other, y) in &b {
+                    if sheet == other && x.intersects(y) {
+                        shared.push((
+                            *sheet,
+                            CellRange {
+                                start: CellRef::new(
+                                    x.start.row.max(y.start.row),
+                                    x.start.col.max(y.start.col),
+                                ),
+                                end: CellRef::new(
+                                    x.end.row.min(y.end.row),
+                                    x.end.col.min(y.end.col),
+                                ),
+                            },
+                        ));
+                    }
+                }
+            }
+            shared
+        }
+    };
+    match joined[..] {
+        [] => Val::err(CellError::Null),
+        [(sheet, range)] => Val::Area(sheet, range),
+        _ => Val::Areas(joined.into()),
     }
 }
 
@@ -362,99 +1107,7 @@ impl Grid {
 fn finish(value: Value) -> Value {
     match value {
         Value::Empty => Value::Number(0.0),
-        Value::Number(n) if !n.is_finite() => Value::Error(CellError::Num),
-        // No negative zero.
-        Value::Number(0.0) => Value::Number(0.0),
-        other => other,
-    }
-}
-
-pub(crate) fn num(n: f64) -> Val {
-    if n.is_finite() {
-        Val::V(Value::Number(n))
-    } else {
-        err(CellError::Num)
-    }
-}
-
-/// A value as a number, as arithmetic takes it.
-pub(crate) fn to_number(value: &Value) -> Result<f64, CellError> {
-    match value {
-        Value::Number(n) => Ok(*n),
-        Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-        Value::Empty => Ok(0.0),
-        Value::Text(text) => parse_number(text).map(|(n, _)| n).ok_or(CellError::Value),
-        Value::Error(error) => Err(*error),
-    }
-}
-
-/// A number as text in a formula, with up to 15 significant digits.
-pub(crate) fn number_to_text(n: f64) -> String {
-    let n = round15(n);
-    if n == 0.0 {
-        return "0".into();
-    }
-    let abs = n.abs();
-    if !(1e-15..1e15).contains(&abs) {
-        return crate::format::scientific(n, 14);
-    }
-    let text = format!("{n}");
-    if text.contains('e') {
-        crate::format::scientific(n, 14)
-    } else {
-        text
-    }
-}
-
-pub(crate) fn to_text(value: &Value) -> Result<String, CellError> {
-    match value {
-        Value::Number(n) => Ok(number_to_text(*n)),
-        Value::Text(text) => Ok(text.clone()),
-        Value::Bool(true) => Ok("TRUE".into()),
-        Value::Bool(false) => Ok("FALSE".into()),
-        Value::Empty => Ok(String::new()),
-        Value::Error(error) => Err(*error),
-    }
-}
-
-pub(crate) fn to_bool(value: &Value) -> Result<bool, CellError> {
-    match value {
-        Value::Bool(b) => Ok(*b),
-        Value::Number(n) => Ok(*n != 0.0),
-        Value::Empty => Ok(false),
-        Value::Text(text) if text.eq_ignore_ascii_case("true") => Ok(true),
-        Value::Text(text) if text.eq_ignore_ascii_case("false") => Ok(false),
-        Value::Text(_) => Err(CellError::Value),
-        Value::Error(error) => Err(*error),
-    }
-}
-
-/// Excel's order of values: numbers, then text (ignoring case), then
-/// logical values. An empty cell compares as 0, empty text or FALSE,
-/// whichever the other side is.
-pub(crate) fn compare(a: &Value, b: &Value) -> Ordering {
-    let rank = |v: &Value| match v {
-        Value::Number(_) | Value::Empty => 0,
-        Value::Text(_) => 1,
-        Value::Bool(_) => 2,
-        Value::Error(_) => 3,
-    };
-    let (a, b) = match (a, b) {
-        (Value::Empty, Value::Text(_)) => (&Value::Text(String::new()), b),
-        (Value::Text(_), Value::Empty) => (a, &Value::Text(String::new())),
-        (Value::Empty, Value::Bool(_)) => (&Value::Bool(false), b),
-        (Value::Bool(_), Value::Empty) => (a, &Value::Bool(false)),
-        _ => (a, b),
-    };
-    match (a, b) {
-        (Value::Text(x), Value::Text(y)) => x.to_lowercase().cmp(&y.to_lowercase()),
-        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
-        _ if rank(a) == 0 && rank(b) == 0 => {
-            let x = to_number(a).unwrap_or(0.0);
-            let y = to_number(b).unwrap_or(0.0);
-            x.partial_cmp(&y).unwrap_or(Ordering::Equal)
-        }
-        _ => rank(a).cmp(&rank(b)),
+        other => finite(other),
     }
 }
 
@@ -465,7 +1118,7 @@ pub(crate) fn binary(op: BinaryOp, left: &Value, right: &Value) -> Value {
     if let Value::Error(error) = right {
         return Value::Error(*error);
     }
-    let arithmetic = |f: fn(f64, f64) -> Result<f64, CellError>| -> Value {
+    let arithmetic = |f: fn(f64, f64) -> Res<f64>| -> Value {
         let x = match to_number(left) {
             Ok(x) => x,
             Err(error) => return Value::Error(error),
@@ -474,11 +1127,7 @@ pub(crate) fn binary(op: BinaryOp, left: &Value, right: &Value) -> Value {
             Ok(y) => y,
             Err(error) => return Value::Error(error),
         };
-        match f(x, y) {
-            Ok(n) if n.is_finite() => Value::Number(n),
-            Ok(_) => Value::Error(CellError::Num),
-            Err(error) => Value::Error(error),
-        }
+        f(x, y).map_or_else(Value::Error, number)
     };
     match op {
         BinaryOp::Add => arithmetic(|x, y| Ok(x + y)),
@@ -496,6 +1145,7 @@ pub(crate) fn binary(op: BinaryOp, left: &Value, right: &Value) -> Value {
             (Ok(a), Ok(b)) => Value::Text(a + &b),
             (Err(error), _) | (_, Err(error)) => Value::Error(error),
         },
+        BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersect => Value::Error(CellError::Value),
         _ => {
             let ordering = compare(left, right);
             Value::Bool(match op {
@@ -510,17 +1160,21 @@ pub(crate) fn binary(op: BinaryOp, left: &Value, right: &Value) -> Value {
     }
 }
 
-pub(crate) fn power(x: f64, y: f64) -> Result<f64, CellError> {
+pub(crate) fn power(x: f64, y: f64) -> Res<f64> {
     if x == 0.0 && y == 0.0 {
         return Err(CellError::Num);
     }
     if x == 0.0 && y < 0.0 {
         return Err(CellError::Div0);
     }
-    if x < 0.0 && y.fract() != 0.0 {
-        return Err(CellError::Num);
-    }
-    let result = x.powf(y);
+    let result = if x < 0.0 && y.fract() != 0.0 {
+        if !is_odd_root(y) {
+            return Err(CellError::Num);
+        }
+        -(-x).powf(y)
+    } else {
+        x.powf(y)
+    };
     if result.is_finite() {
         Ok(result)
     } else {
@@ -528,16 +1182,45 @@ pub(crate) fn power(x: f64, y: f64) -> Result<f64, CellError> {
     }
 }
 
+/// Whether an exponent is 1/3, −1/5 and so on, to as many digits as an
+/// `f64` has: Excel gives −2 for `(-8)^(1/3)`, though not 4 for
+/// `(-8)^(2/3)`.
+fn is_odd_root(y: f64) -> bool {
+    let root = 1.0 / y;
+    let whole = root.round();
+    whole % 2.0 != 0.0 && (root - whole).abs() <= whole.abs() * 4e-15
+}
+
+/// What a formula gives in a cell of a sheet, by the values the cells have.
+pub(crate) fn evaluate(
+    sheets: &[Sheet],
+    defined: &BTreeMap<String, DefinedName>,
+    styles: &[CellStyle],
+    (sheet, own): (usize, CellRef),
+    formula: &str,
+) -> Option<Vec<Vec<Value>>> {
+    let book = Book::new(sheets, defined, styles);
+    let node = book.compile(formula, own)?;
+    Some(Calc::new(sheets, &book).whole(&node, sheet, own))
+}
+
 /// Recalculates a workbook's sheets in place.
-pub(crate) fn recalculate(sheets: &mut [Sheet], defined: &BTreeMap<String, DefinedName>) {
-    let results = Calc::new(sheets, defined).run();
+pub(crate) fn recalculate(
+    sheets: &mut [Sheet],
+    defined: &BTreeMap<String, DefinedName>,
+    styles: &[CellStyle],
+) {
+    let book = Book::new(sheets, defined, styles);
+    let results = Calc::new(sheets, &book).run();
     for (s, at, value) in results {
-        if let Some(Cell {
-            content: CellContent::Formula { cached, .. },
-            ..
-        }) = sheets[s].cells.get_mut(&at)
-        {
-            *cached = value;
+        // Only what changes is written, so that copies go on sharing the rest.
+        let cells = &mut sheets[s].cells;
+        if cells.get(&at).is_some_and(|cell| *cell.computed() != value) {
+            cells.update(&at, |cell| {
+                if let CellContent::Formula { cached, .. } = &mut cell.content {
+                    *cached = value;
+                }
+            });
         }
     }
 }
