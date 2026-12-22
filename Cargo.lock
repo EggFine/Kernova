@@ -4219,6 +4219,7 @@ dependencies = [
  "gpui-kit",
  "jiff 1.1.1",
  "kernova-ai",
+ "kernova-chart",
  "kernova-document",
  "kernova-editor",
  "kernova-format",

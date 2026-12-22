@@ -49,9 +49,14 @@ pub(crate) struct SheetGrid {
     /// Why the last paste the grid asked for could not be made, for the
     /// window to say.
     pub(super) problem: Option<String>,
+    /// Set by a paste of what lies over cells, or of a picture, for the
+    /// window to put it over the sheet.
+    pub(super) objects_pasted: bool,
     /// Set by a change the grid did not make itself (paste, clear), for the
     /// window to refresh it.
     pub(super) changed: bool,
+    /// How often anything has changed, for what is kept of its looks.
+    changes: u64,
     functions: Vec<SharedString>,
 }
 
@@ -71,7 +76,9 @@ impl SheetGrid {
             copied: None,
             pasted: None,
             problem: None,
+            objects_pasted: false,
             changed: false,
+            changes: 0,
             functions: Vec::new(),
         };
         grid.rebuild_looks();
@@ -232,6 +239,13 @@ impl SheetGrid {
             self.sheet = shown_sheet(&self.workbook, self.workbook.active());
         }
         self.changed = true;
+        self.changes += 1;
+    }
+
+    /// Another number after every change: values that change by themselves,
+    /// such as `NOW()`, do so when anything is edited.
+    pub(super) fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// What a formula being typed may complete to: the functions, then
@@ -826,6 +840,11 @@ impl GridDelegate for SheetGrid {
         _: &mut Window,
         cx: &mut Context<DataGrid<Self>>,
     ) {
+        if super::objects::on_clipboard(cx) {
+            self.objects_pasted = true;
+            cx.notify();
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };

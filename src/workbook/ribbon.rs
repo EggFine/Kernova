@@ -793,11 +793,12 @@ impl WorkbookWindow {
     }
 
     fn clipboard_group(&self, cx: &mut Context<Self>) -> RibbonGroup {
-        let grid = self.grid.clone();
+        // To the cells, or to the objects selected over them.
+        let sheet = cx.entity();
         let send = move |action: Box<dyn Action>| {
-            let grid = grid.clone();
+            let sheet = sheet.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                let focus = grid.focus_handle(cx);
+                let focus = sheet.read(cx).sheet_focus(cx);
                 window.focus(&focus, cx);
                 focus.dispatch_action(action.as_ref(), window, cx);
             }
