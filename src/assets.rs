@@ -8,6 +8,13 @@ gpui_kit::assets::icon_assets!(
     EditingIcons,
     [
         Bold,
+        ArrowDown,
+        ArrowDownLeft,
+        ArrowDownRight,
+        ArrowRight,
+        ArrowUp,
+        ArrowUpLeft,
+        ArrowUpRight,
         Ellipsis,
         LineStyle,
         MoveRight,
@@ -178,11 +185,23 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+/// Kernova's own icons, for what Lucide has no icon for.
+const OWN_ICONS: [(&str, &[u8]); 1] = [(
+    LINE_WEIGHT,
+    br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M4 4.5h16" stroke-width="1"/><path d="M4 10.5h16" stroke-width="2.5"/><path d="M4 18h16" stroke-width="4.5"/></svg>"#,
+)];
+
+/// 粗细: three lines, thin to thick.
+pub const LINE_WEIGHT: &str = "icons/kernova/line-weight.svg";
+
 /// The assets Kernova registers with the application.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = OWN_ICONS.iter().find(|(own, _)| *own == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
         match EditingIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => gpui_kit::assets::Assets.load(path),
@@ -192,6 +211,13 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(EditingIcons.list(path)?);
+        paths.extend(
+            OWN_ICONS
+                .iter()
+                .map(|(own, _)| *own)
+                .filter(|own| own.starts_with(path))
+                .map(SharedString::from),
+        );
         paths.sort();
         paths.dedup();
         Ok(paths)

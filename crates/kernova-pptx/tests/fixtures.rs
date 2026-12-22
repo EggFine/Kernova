@@ -188,7 +188,12 @@ fn python_pptx_sample() {
     assert_eq!(shapes[7].plain_text(), "A1\t\t\n\tC2");
 
     assert!(slides[3].hidden);
-    assert_eq!(slides[3].background, Some(Color::rgb(0x20, 0x40, 0x60)));
+    assert_eq!(
+        slides[3].background,
+        Some(kernova_slides::Background::Solid(Color::rgb(
+            0x20, 0x40, 0x60
+        )))
+    );
 
     // It all survives Kernova's own round trip.
     let bytes = kernova_pptx::export(&pres).unwrap();
@@ -239,7 +244,12 @@ fn libreoffice_resaved() {
     );
     assert_eq!(slides[0].notes, "开场白\nSecond line");
     assert!(slides[3].hidden);
-    assert_eq!(slides[3].background, Some(Color::rgb(0x20, 0x40, 0x60)));
+    assert_eq!(
+        slides[3].background,
+        Some(kernova_slides::Background::Solid(Color::rgb(
+            0x20, 0x40, 0x60
+        )))
+    );
     let body = geometry(&slides[1].shapes[1]);
     let runs = &body.text.paragraphs[2].runs;
     assert_eq!(runs[0].format.bold, Some(true));

@@ -26,6 +26,7 @@ mod presentation;
 mod shape;
 mod slide;
 mod text;
+mod theme;
 mod transaction;
 
 pub use error::EditError;
@@ -45,6 +46,11 @@ pub use slide::{Layout, PlaceholderTemplate, Slide, SlideProps};
 pub use text::{
     Bullet, MAX_FONT_SIZE, MAX_LEVEL, MAX_NUMBER_START, MIN_FONT_SIZE, NUMBER_SCHEMES, RunFormat,
     Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,
+};
+pub use theme::{
+    BAND_TINT, Background, BackgroundPicture, DEFAULT_THEME_NAME, FontPair, Gradient, GradientStop,
+    LIGHT_BAND_TINT, LINE_SHADE, MAX_GRADIENT_STOPS, Recolor, Theme, ThemeColors, ThemeFonts,
+    shade, tint,
 };
 pub use transaction::{Step, Transaction, Tx, ZOrder};
 

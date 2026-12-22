@@ -396,7 +396,12 @@ pub fn cell_defaults(
     let ShapeKind::Table(table) = &shape.kind else {
         return None;
     };
-    Some(crate::slide_draw::cell_defaults(table, row, format))
+    Some(crate::slide_draw::cell_defaults(
+        presentation.theme(),
+        table,
+        row,
+        format,
+    ))
 }
 
 /// Text laid out by the painter, as the places between its characters.
@@ -512,7 +517,11 @@ pub fn shape_defaults(
     let slide = presentation.slides().get(index)?;
     let shape = slide.shapes.iter().find(|each| each.id == shape)?;
     Some(crate::slide_draw::shape_defaults(
-        slide, shape, level, format,
+        presentation.theme(),
+        slide,
+        shape,
+        level,
+        format,
     ))
 }
 
@@ -802,6 +811,32 @@ impl Canvas for ScreenCanvas<'_> {
     fn fill_path(&mut self, path: &ShapePath, color: Color) {
         if let Some(path) = self.build(PathBuilder::fill(), path) {
             self.window.paint_path(path, hsla(color));
+        }
+    }
+
+    /// The screen draws a gradient from its first colour to its last:
+    /// DrawingML's angle runs clockwise from left to right, the screen's
+    /// from the top.
+    fn fill_gradient(
+        &mut self,
+        path: &ShapePath,
+        gradient: &kernova_slides::Gradient,
+        _: (f32, f32),
+    ) {
+        let (Some(first), Some(last)) = (gradient.stops.first(), gradient.stops.last()) else {
+            return;
+        };
+        if let Some(path) = self.build(PathBuilder::fill(), path) {
+            let angle = (gradient.angle + 90.0).rem_euclid(360.0);
+            let turned = self.current.turn_degrees();
+            self.window.paint_path(
+                path,
+                gpui_kit::linear_gradient(
+                    (angle + turned).rem_euclid(360.0),
+                    gpui_kit::linear_color_stop(hsla(first.color), first.position),
+                    gpui_kit::linear_color_stop(hsla(last.color), last.position),
+                ),
+            );
         }
     }
 
