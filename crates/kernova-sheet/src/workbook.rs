@@ -10,6 +10,7 @@ use crate::{
 use kernova_document::{Metadata, SourceFile};
 use kernova_theme::Theme;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 /// A Kernova workbook.
@@ -271,6 +272,52 @@ impl Workbook {
             .into_iter()
             .flat_map(|index| self.engine.spills().on(index))
             .map(|(_, spill)| spill.range)
+    }
+
+    /// Everything a sheet shows, row by row: the cells that hold something,
+    /// with the values of their formulas, and what formulas have spilled.
+    pub fn filled(&self, sheet: SheetId) -> impl Iterator<Item = (CellRef, Cow<'_, Value>)> + '_ {
+        let index = self.sheet_index(sheet);
+        let cells = index
+            .into_iter()
+            .flat_map(|index| self.sheets[index].cells())
+            .map(|(at, cell)| (at, cell.computed()))
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(at, value)| (at, Cow::Borrowed(value)));
+        let mut spilled: Vec<(CellRef, Cow<'_, Value>)> = index
+            .into_iter()
+            .flat_map(|index| self.engine.spills().on(index))
+            .flat_map(|(from, spill)| {
+                let cells = spill.range.iter().filter(move |at| *at != from);
+                cells.map(|at| (at, Cow::Owned(spill.value(at))))
+            })
+            .collect();
+        spilled.sort_unstable_by_key(|(at, _)| *at);
+        let (mut cells, mut spilled) = (cells.peekable(), spilled.into_iter().peekable());
+        std::iter::from_fn(move || match (cells.peek(), spilled.peek()) {
+            (Some((a, _)), Some((b, _))) if b < a => spilled.next(),
+            (Some(_), _) => cells.next(),
+            (None, _) => spilled.next(),
+        })
+    }
+
+    /// The smallest range with everything on a sheet in it, merged cells and
+    /// what formulas have spilled included.
+    pub fn used_range(&self, sheet: SheetId) -> Option<CellRange> {
+        let cells = self.sheet(sheet)?.used_range();
+        self.spills(sheet).fold(cells, |used, spill| {
+            let used = used.unwrap_or(spill);
+            Some(CellRange::new(
+                CellRef::new(
+                    used.start.row.min(spill.start.row),
+                    used.start.col.min(spill.start.col),
+                ),
+                CellRef::new(
+                    used.end.row.max(spill.end.row),
+                    used.end.col.max(spill.end.col),
+                ),
+            ))
+        })
     }
 
     /// Recalculates every formula, as Ctrl+Alt+F9 does in Excel. Edits

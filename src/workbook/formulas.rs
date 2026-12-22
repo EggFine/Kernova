@@ -226,7 +226,7 @@ impl WorkbookWindow {
         )
     }
 
-    /// 公式's groups: 函数库 and 公式审核.
+    /// 公式's groups: 函数库, 定义的名称, 公式审核 and 计算.
     pub(super) fn formula_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
         let shown = self.sheet_grid(cx).show_formulas;
         let book = cx.entity().downgrade();
@@ -363,7 +363,7 @@ impl WorkbookWindow {
                     ),
                 ),
             );
-        vec![functions, names, auditing]
+        vec![functions, names, auditing, self.calculation_group(cx)]
     }
 
     fn insert_function_action(

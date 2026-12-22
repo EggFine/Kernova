@@ -4,9 +4,9 @@
 
 use gpui_kit::*;
 use kernova_sheet::{
-    BorderKind, BorderLine, CellContent, CellRange, CellRef, CellStyle, Color, EditError, HAlign,
-    History, Origin, PasteOptions, PasteWhat, Sheet, SheetId, Transaction, Tx, VAlign, Value,
-    Workbook,
+    BorderKind, BorderLine, Calculation, CellContent, CellRange, CellRef, CellStyle, Color,
+    EditError, HAlign, History, Origin, PasteOptions, PasteWhat, Sheet, SheetId, Transaction, Tx,
+    VAlign, Value, Workbook,
 };
 use neo_ui::grid::{
     AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
@@ -57,6 +57,9 @@ pub(crate) struct SheetGrid {
     /// window to refresh it.
     pub(super) changed: bool,
     functions: Vec<SharedString>,
+    /// The array that the active cell is part of, outlined in this colour.
+    pub(super) spill: Option<CellRange>,
+    pub(super) spill_colour: Hsla,
 }
 
 impl SheetGrid {
@@ -78,10 +81,23 @@ impl SheetGrid {
             problem: None,
             changed: false,
             functions: Vec::new(),
+            spill: None,
+            spill_colour: Hsla::default(),
         };
         grid.rebuild_looks();
         grid.rebuild_completions();
         grid
+    }
+
+    /// The formula, with its `=`, whose value spilled over a cell shows
+    /// there; `None` for its own cell and for cells of their own.
+    pub(super) fn spilled_formula(&self, at: CellRef) -> Option<String> {
+        let spill = self.workbook.spill_at(self.sheet, at)?;
+        if spill.start == at {
+            return None;
+        }
+        let from = self.current_sheet().cell(spill.start)?;
+        Some(format!("={}", from.formula_text()?))
     }
 
     pub(super) fn current_sheet(&self) -> &Sheet {
@@ -160,6 +176,14 @@ impl SheetGrid {
         self.saved = self.undo_ids.last().copied();
     }
 
+    /// Changes 计算选项, which is no edit to undo but goes into the file.
+    pub(super) fn set_calculation(&mut self, options: Calculation) {
+        if options != self.workbook.calculation() {
+            self.workbook.set_calculation(options);
+            self.mark_modified();
+        }
+    }
+
     /// Marks the workbook unsaved, as a recovered one is, until it is
     /// saved: no edit reaches this mark.
     pub(super) fn mark_modified(&mut self) {
@@ -216,6 +240,9 @@ impl SheetGrid {
     /// opens, as Excel saves it.
     pub(super) fn workbook_to_save(&self) -> Workbook {
         let mut workbook = self.workbook.clone();
+        if workbook.is_stale() && workbook.calculation().before_saving {
+            workbook.recalculate();
+        }
         let active = (workbook.active() != self.sheet).then_some(self.sheet);
         let _ = workbook.edit(Origin::User, |tx| {
             if let Some(sheet) = active {
@@ -286,11 +313,11 @@ impl SheetGrid {
     /// something, and the sum and count of the numbers.
     pub(super) fn summary(&self, selection: &GridSelection) -> Summary {
         let mut summary = Summary::default();
-        for (at, cell) in self.current_sheet().cells() {
+        for (at, value) in self.workbook.filled(self.sheet) {
             if !selection.contains(to_cell(at)) {
                 continue;
             }
-            match cell.computed() {
+            match &*value {
                 Value::Empty => {}
                 Value::Number(n) => {
                     summary.count += 1;
@@ -556,8 +583,8 @@ impl SheetGrid {
         let sheet = self.current_sheet();
         let merges = &sheet.props().merges;
         let mut widest: Option<f32> = None;
-        for (at, cell) in sheet.cells() {
-            if at.col != col || cell.is_blank() {
+        for (at, _) in self.workbook.filled(self.sheet) {
+            if at.col != col {
                 continue;
             }
             if rows.as_ref().is_some_and(|rows| !rows.contains(&at.row)) {
@@ -569,7 +596,7 @@ impl SheetGrid {
             {
                 continue;
             }
-            let style = self.workbook.style(cell.style);
+            let style = self.workbook.cell_style(self.sheet, at);
             let text = self.workbook.display(self.sheet, at);
             let width = text
                 .split('\n')
@@ -619,6 +646,24 @@ fn stroke(line: Option<BorderLine>) -> Option<BorderStroke> {
         },
         color: line.color.map(colour),
     })
+}
+
+/// Draws a thin line round an array, on the edges `at` has of it.
+fn outline(borders: &mut CellBorders, spill: CellRange, at: CellRef, colour: Hsla) {
+    let line = Some(BorderStroke {
+        style: BorderStyle::Thin,
+        color: Some(colour),
+    });
+    for (side, on) in [
+        (&mut borders.top, at.row == spill.start.row),
+        (&mut borders.bottom, at.row == spill.end.row),
+        (&mut borders.left, at.col == spill.start.col),
+        (&mut borders.right, at.col == spill.end.col),
+    ] {
+        if on {
+            *side = line;
+        }
+    }
 }
 
 /// How the grid draws a style. The font is named only where the style
@@ -676,35 +721,46 @@ fn too_many(range: GridRange) -> bool {
 
 impl GridDelegate for SheetGrid {
     fn cell(&self, at: GridCell, _: &App) -> Option<CellView> {
-        let cell = self.current_sheet().cell(to_ref(at))?;
-        let kind = match cell.computed() {
+        let place = to_ref(at);
+        let cell = self.current_sheet().cell(place);
+        let value = self.workbook.value(self.sheet, place);
+        let outlined = self.spill.filter(|spill| spill.contains(place));
+        if cell.is_none() && value.is_empty() && outlined.is_none() {
+            return None;
+        }
+        let kind = match &value {
             Value::Number(_) => CellKind::Number,
             Value::Bool(_) => CellKind::Logical,
             Value::Error(_) => CellKind::Error,
             Value::Empty | Value::Text(_) => CellKind::Text,
         };
         // 显示公式: formulas as they were typed, values unformatted.
-        let (text, kind) = match &cell.content {
-            CellContent::Formula { text, .. } if self.show_formulas => {
+        let (text, kind) = match cell.map(|cell| &cell.content) {
+            Some(CellContent::Formula { text, .. }) if self.show_formulas => {
                 (format!("={text}"), CellKind::Text)
             }
-            CellContent::Value(value) if self.show_formulas => (value.display(), kind),
-            _ => (self.workbook.display(self.sheet, to_ref(at)), kind),
+            _ if self.show_formulas => (value.display(), kind),
+            _ => (self.workbook.display(self.sheet, place), kind),
         };
         let mut view = CellView::text(text).kind(kind);
-        view.look = self.looks.get(cell.style.0 as usize).cloned().flatten();
+        view.look = cell.and_then(|cell| self.looks.get(cell.style.0 as usize)?.clone());
+        if let Some(spill) = outlined {
+            let mut look = view.look.as_deref().cloned().unwrap_or_default();
+            outline(&mut look.borders, spill, place, self.spill_colour);
+            view.look = Some(Arc::new(look));
+        }
         Some(view)
     }
 
     /// A formula with its `=`; a value as Excel's General format writes it,
-    /// whatever format it is shown in.
+    /// whatever format it is shown in. A cell that a formula has spilled
+    /// over shows that formula.
     fn edit_text(&self, at: GridCell, _: &App) -> SharedString {
-        let Some(cell) = self.current_sheet().cell(to_ref(at)) else {
-            return SharedString::default();
-        };
-        match &cell.content {
-            CellContent::Formula { text, .. } => format!("={text}").into(),
-            CellContent::Value(value) => value.display().into(),
+        let at = to_ref(at);
+        match self.current_sheet().cell(at).map(|cell| &cell.content) {
+            Some(CellContent::Formula { text, .. }) => format!("={text}").into(),
+            Some(CellContent::Value(value)) if !value.is_empty() => value.display().into(),
+            _ => self.spilled_formula(at).unwrap_or_default().into(),
         }
     }
 
@@ -714,6 +770,15 @@ impl GridDelegate for SheetGrid {
         _: &mut Window,
         _: &mut Context<DataGrid<Self>>,
     ) -> Result<(), SharedString> {
+        // The formula that a cell's value is spilled from is shown there but
+        // is not its own: left as it is, nothing changes.
+        if !commit.to_selection
+            && self
+                .spilled_formula(to_ref(commit.cell))
+                .is_some_and(|formula| formula == *commit.text)
+        {
+            return Ok(());
+        }
         let sheet = self.sheet;
         let cells: Vec<GridCell> = if commit.to_selection {
             cells_of(&commit.ranges).collect()
@@ -730,7 +795,7 @@ impl GridDelegate for SheetGrid {
     }
 
     fn used_range(&self, _: &App) -> Option<GridRange> {
-        self.current_sheet().used_range().map(to_range)
+        self.workbook.used_range(self.sheet).map(to_range)
     }
 
     fn copy(
@@ -757,8 +822,7 @@ impl GridDelegate for SheetGrid {
                             Some(cell) if cell.formula_text().is_some() => {
                                 self.edit_text(at, cx).to_string()
                             }
-                            Some(_) => self.workbook.display(self.sheet, to_ref(at)),
-                            None => String::new(),
+                            _ => self.workbook.display(self.sheet, to_ref(at)),
                         }
                     })
                     .collect()
@@ -840,8 +904,8 @@ impl GridDelegate for SheetGrid {
         let sheet = self.current_sheet();
         let props = sheet.props();
         let mut tallest = row_pixels(kernova_sheet::DEFAULT_ROW_HEIGHT);
-        for (at, cell) in sheet.cells() {
-            if at.row != row || cell.is_blank() {
+        for (at, _) in self.workbook.filled(self.sheet) {
+            if at.row != row {
                 continue;
             }
             if props
@@ -851,7 +915,7 @@ impl GridDelegate for SheetGrid {
             {
                 continue;
             }
-            let style = self.workbook.style(cell.style);
+            let style = self.workbook.cell_style(self.sheet, at);
             let size = text_size(style);
             let text = self.workbook.display(self.sheet, at);
             let lines = if style.wrap {

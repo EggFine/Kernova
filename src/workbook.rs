@@ -7,6 +7,7 @@
 //! `.csv`.
 
 mod autosave;
+mod calculation;
 mod find;
 mod formulas;
 mod functions;
@@ -86,6 +87,7 @@ pub fn bind_keys(cx: &mut App) {
     find::bind_keys(cx);
     print::bind_keys(cx);
     sort::bind_keys(cx);
+    calculation::bind_keys(cx);
     formulas::bind_keys(cx);
     names::bind_keys(cx);
 }
@@ -194,6 +196,8 @@ pub struct WorkbookWindow {
     /// The tab being renamed.
     renaming: Option<u64>,
     bar_expanded: bool,
+    /// The formula found going round in a circle, to say so once.
+    circle: Option<(SheetId, kernova_sheet::CellRef)>,
     /// A CSV file the user agreed to keep only one sheet's values in.
     csv_agreed: Option<PathBuf>,
     /// A file the user agreed to save without macros.
@@ -242,6 +246,7 @@ impl WorkbookWindow {
             if let Some(problem) = problem {
                 this.notify(Toast::error(problem), window, cx);
             }
+            this.warn_of_circles(window, cx);
             this.update_title(window, cx);
             cx.notify();
         });
@@ -268,6 +273,7 @@ impl WorkbookWindow {
             views: HashMap::new(),
             renaming: None,
             bar_expanded: false,
+            circle: None,
             csv_agreed: None,
             macros_agreed: None,
             home: ribbon::HomeTab::new(window),
@@ -1214,6 +1220,7 @@ impl WorkbookWindow {
                     .child(mode)
                     .test_support(),
             )
+            .children(self.calculation_status(cx))
             .child(div().flex_1())
             .when(self.busy, |row| {
                 row.child(div().flex_shrink_0().child("正在处理…"))
@@ -1269,6 +1276,7 @@ impl WorkbookWindow {
 
 impl Render for WorkbookWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.outline_spill(cx);
         let title_bar = self.title_bar(cx);
         let ribbon = self.ribbon(window, cx);
         let formula_bar = self.formula_bar(cx);
@@ -1298,6 +1306,7 @@ impl Render for WorkbookWindow {
             ),
             cx,
         );
+        let root = Self::calculation_actions(root, cx);
         root.key_context(CONTEXT)
             .size_full()
             .bg(cx.theme().background)

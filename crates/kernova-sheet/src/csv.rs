@@ -146,9 +146,9 @@ pub fn import_csv(bytes: &[u8], name: &str) -> Result<Workbook, CsvError> {
 /// Writes a sheet's shown values as CSV, comma separated with CRLF line
 /// ends, from A1 to the last used cell. `None` if there is no such sheet.
 pub fn export_csv(workbook: &Workbook, sheet: SheetId) -> Option<String> {
-    let data = workbook.sheet(sheet)?;
+    workbook.sheet(sheet)?;
     let mut out = String::new();
-    let Some(used) = data.used_range() else {
+    let Some(used) = workbook.used_range(sheet) else {
         return Some(out);
     };
     for row in 0..=used.end.row {
