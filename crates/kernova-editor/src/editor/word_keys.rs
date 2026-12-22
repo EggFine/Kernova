@@ -3,8 +3,10 @@
 //! from page to page by Ctrl+PageDown and Ctrl+PageUp, and where the cursor
 //! goes on a right-click, so that the menu acts on it.
 
-use super::{EditKind, Editor, INDENT_CHARACTERS, Selection, character_width, links};
+use super::paragraphs::{INDENT_CHARACTERS, character_width};
+use super::{EditKind, Editor, Selection};
 use crate::actions::*;
+use crate::links;
 use gpui_kit::{Bounds, ClipboardItem, Context, Pixels, Point, Window};
 use kernova_document::{BlockId, LineSpacing};
 

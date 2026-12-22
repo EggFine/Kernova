@@ -2205,3 +2205,58 @@ async fn a_mouse_wheel_scrolls_the_sheet_with_motion_on(cx: &mut TestAppContext)
         "the sheet scrolled: {before:?} then {after:?}"
     );
 }
+
+#[gpui_kit::test]
+async fn an_unsaved_workbook_is_copied_and_offered_back_after_a_crash(cx: &mut TestAppContext) {
+    use crate::recovery::{Autosave, RecoveryDir};
+    let dir = folder("recover", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path.clone(), cx);
+    let recovery = dir.join("recovery");
+    let kept = recovery.clone();
+    act_book(window, &book, cx, move |this, _, _| {
+        this.autosave = Autosave::start(Some(RecoveryDir::at(kept)));
+    });
+    go_to(window, &book, "A2", cx);
+    type_cell(window, "香蕉", cx);
+    act_book(window, &book, cx, |this, _, cx| this.autosave(cx));
+    act_book(window, &book, cx, |this, _, _| {
+        if let Some(autosave) = this.autosave.take() {
+            autosave.abandon();
+        }
+    });
+    let (second, other) = open_book(cx).await;
+    let kept = recovery.clone();
+    act_book(second, &other, cx, move |this, window, cx| {
+        this.autosave = Autosave::start(Some(RecoveryDir::at(kept)));
+        this.offer_recovery(window, cx);
+    });
+    cx.update_window(second, |_, window: &mut Window, cx| {
+        let at = window.find_by_label("恢复").bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(second, cx);
+    assert_eq!(shown(&other, "A2", cx), "香蕉");
+    cx.update(|cx| {
+        let this = other.read(cx);
+        assert!(this.is_modified(cx), "a recovered workbook is unsaved");
+        assert_eq!(this.file.as_ref().map(|file| file.path.clone()), Some(path));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn act_book(
+    window: AnyWindowHandle,
+    book: &Entity<WorkbookWindow>,
+    cx: &mut TestAppContext,
+    f: impl FnOnce(&mut WorkbookWindow, &mut Window, &mut gpui_kit::Context<WorkbookWindow>),
+) {
+    cx.update_window(window, |_, window, cx| {
+        book.update(cx, |this, cx| f(this, window, cx))
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
