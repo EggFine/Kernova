@@ -7,7 +7,7 @@
 use crate::attributes::{
     Attribute, Change, ColumnAttribute, ListAttribute, MetaAttribute, ParagraphAttribute,
     RowAttribute, RunAttribute, SectionAttribute, SettingsAttribute, StyleAttribute,
-    TableAttribute, make,
+    TableAttribute, ThemeAttribute, make,
 };
 use crate::{
     Block, BlockContent, BlockId, Document, EditError, ImageData, ImageId, LineId, ListDef, ListId,
@@ -98,8 +98,9 @@ pub enum Setting {
     Paragraph(BlockId, Change<ParagraphAttribute>),
     Section(SectionId, Change<SectionAttribute>),
     Document(Change<SettingsAttribute>),
+    Theme(Box<Change<ThemeAttribute>>),
     Meta(Change<MetaAttribute>),
-    Style(StyleId, Change<StyleAttribute>),
+    Style(StyleId, Box<Change<StyleAttribute>>),
     List(ListId, Change<ListAttribute>),
     Table(TableId, Change<TableAttribute>),
     Row(TableId, LineId, Change<RowAttribute>),
@@ -111,6 +112,7 @@ pub enum Setting {
 
 /// Something the document keeps apart from its blocks, which they name.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "a step keeps it in a box")]
 pub enum Part {
     Style(Style),
     List(ListId, ListDef),
@@ -181,8 +183,9 @@ impl Setting {
             Setting::Paragraph(id, change) => Setting::Paragraph(id, change.inverted()),
             Setting::Section(id, change) => Setting::Section(id, change.inverted()),
             Setting::Document(change) => Setting::Document(change.inverted()),
+            Setting::Theme(change) => Setting::Theme(Box::new(change.inverted())),
             Setting::Meta(change) => Setting::Meta(change.inverted()),
-            Setting::Style(id, change) => Setting::Style(id, change.inverted()),
+            Setting::Style(id, change) => Setting::Style(id, Box::new(change.inverted())),
             Setting::List(id, change) => Setting::List(id, change.inverted()),
             Setting::Table(id, change) => Setting::Table(id, change.inverted()),
             Setting::Row(id, row, change) => Setting::Row(id, row, change.inverted()),
@@ -324,6 +327,7 @@ impl Document {
                 table.delete_lines(*after, lines)?;
             }
         }
+        self.resolve_colors_of(step);
         Ok(())
     }
 
@@ -369,6 +373,7 @@ impl Document {
                 .section_mut(*id)
                 .is_some_and(|section| make(change, section)),
             Setting::Document(change) => make(change, self.settings_mut()),
+            Setting::Theme(change) => make(change, self.theme_mut()),
             Setting::Meta(change) => make(change, self.meta_mut()),
             Setting::Style(id, change) => self
                 .styles_mut()

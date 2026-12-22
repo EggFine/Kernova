@@ -142,7 +142,7 @@ fn insert_paragraphs(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, T
     let join = after.and_then(|id| doc.paragraph(id)).and_then(|p| p.list);
     Ok(PreparedEdit::new(move |tx| {
         let warnings = parsed.warnings.clone();
-        let mut paragraphs = adopt(tx, parsed, join)?;
+        let mut paragraphs = adopt(tx, parsed, join, after)?;
         if let Some(cell) = cell {
             for paragraph in &mut paragraphs {
                 paragraph.cell = Some(cell);
@@ -167,7 +167,7 @@ fn replace_paragraph(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, T
     let starts_with_table = parsed.starts_with_table();
     Ok(PreparedEdit::new(move |tx| {
         let warnings = parsed.warnings.clone();
-        let mut paragraphs = adopt(tx, parsed, target.list)?;
+        let mut paragraphs = adopt(tx, parsed, target.list, Some(id))?;
         if let Some(cell) = target.cell {
             for paragraph in &mut paragraphs {
                 paragraph.cell = Some(cell);

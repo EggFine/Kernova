@@ -54,7 +54,7 @@ impl Undoable for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Rng, random_document, random_edit};
+    use crate::testing::{Rng, looks_right, random_document, random_edit};
     use crate::{Origin, Paragraph, Position, Range, RequestId, RequestState, StyleId, Tx};
     use std::collections::HashMap;
 
@@ -282,7 +282,7 @@ mod tests {
                     }
                     None => drop(states.insert(history.revision(), doc.clone())),
                 }
-                assert!(is_settled(&doc), "{}", context());
+                assert!(is_settled(&doc) && looks_right(&doc), "{}", context());
             }
         }
         assert!(

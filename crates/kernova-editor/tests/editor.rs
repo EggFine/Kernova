@@ -961,7 +961,10 @@ fn headers_hold_tables_and_pictures(cx: &mut TestAppContext) {
     cx.simulate_input("右");
     let texts = page_texts(&editor, cx);
     assert_eq!(texts.len(), 1);
-    assert!(texts[0].contains("#") && texts[0].contains("左|右"), "{texts:?}");
+    assert!(
+        texts[0].contains("#") && texts[0].contains("左|右"),
+        "{texts:?}"
+    );
     // The body has none of it.
     editor.read_with(cx, |editor, _| {
         assert_eq!(editor.document().plain_text(), "正文");

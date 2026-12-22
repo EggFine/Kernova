@@ -11,6 +11,7 @@ use crate::{
     Section, SectionId, SectionStart, Settings, StoryId, Style, StyleId, StyleKind, TableColumn,
     TableDef, TableRow, VerticalAlign,
 };
+use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
 use std::mem::discriminant;
 
 /// What a setting was, and what it became.
@@ -213,6 +214,16 @@ attributes! {
     MarginLeft(f32) = margins.left;
     HeaderDistance(f32) = margins.header;
     FooterDistance(f32) = margins.footer;
+}
+
+attributes! {
+    /// A part of the theme. Few of them are ever held, and boxed as they are.
+    #[allow(clippy::large_enum_variant)]
+    ThemeAttribute of Theme, all Theme { name, colors, fonts: ThemeFonts { heading, body } } =>
+    Name(String) = name;
+    Colors(ThemeColors) = colors;
+    HeadingFonts(FontPair) = fonts.heading;
+    BodyFonts(FontPair) = fonts.body;
 }
 
 attributes! {

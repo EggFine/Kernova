@@ -6,7 +6,7 @@ use crate::story::{END, SavedStory};
 use crate::{
     AreaGrid, BlockId, CellRef, EditError, ImageData, ImageId, LineId, ListDef, ListId,
     MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, Section, SectionId,
-    Settings, StoryId, StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId,
+    Settings, StoryId, StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId, Theme,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -128,6 +128,8 @@ pub struct Document {
     /// The other sections, which paragraphs name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sections: BTreeMap<SectionId, Section>,
+    #[serde(skip_serializing_if = "Theme::is_default")]
+    theme: Theme,
     styles: Styles,
     lists: BTreeMap<ListId, ListDef>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -183,6 +185,11 @@ impl Document {
     /// them in order.
     pub fn sections(&self) -> &BTreeMap<SectionId, Section> {
         &self.sections
+    }
+
+    /// The colors and fonts the document's own may follow.
+    pub fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     /// What holds for the document as a whole.
@@ -403,13 +410,15 @@ impl Document {
     }
 
     /// Character formatting of a run after applying the paragraph style and
-    /// the run's character style.
+    /// the run's character style, with the fonts' names where it follows the
+    /// theme's.
     pub fn effective_run_props(&self, paragraph: &Paragraph, run: &RunProps) -> RunProps {
         let mut props = self.styles.resolve_paragraph(&paragraph.style).run;
         if let Some(style) = &run.style {
             props.merge(&self.styles.resolve_character(style));
         }
         props.merge(run);
+        props.resolve_fonts(&self.theme.fonts);
         props
     }
 
@@ -659,6 +668,10 @@ impl Document {
         }
     }
 
+    pub(crate) fn theme_mut(&mut self) -> &mut Theme {
+        &mut self.theme
+    }
+
     pub(crate) fn settings_mut(&mut self) -> &mut Settings {
         &mut self.settings
     }
@@ -669,6 +682,11 @@ impl Document {
 
     pub(crate) fn styles_mut(&mut self) -> &mut Styles {
         &mut self.styles
+    }
+
+    /// Every block, to change its content. The ids must stay.
+    pub(crate) fn all_blocks_mut(&mut self) -> &mut [Block] {
+        self.blocks.all_mut()
     }
 
     pub(crate) fn lists_mut(&mut self) -> &mut BTreeMap<ListId, ListDef> {
@@ -724,6 +742,7 @@ impl PartialEq for Document {
             && self.last_section == other.last_section
             && self.settings == other.settings
             && self.sections == other.sections
+            && self.theme == other.theme
             && self.styles == other.styles
             && self.lists == other.lists
             && self.images == other.images
@@ -755,6 +774,7 @@ pub struct DocumentBuilder {
     pub last_section: Section,
     pub sections: BTreeMap<SectionId, Section>,
     pub settings: Settings,
+    pub theme: Theme,
     pub styles: Styles,
     pub lists: BTreeMap<ListId, ListDef>,
     pub images: BTreeMap<ImageId, ImageData>,
@@ -890,6 +910,7 @@ impl DocumentBuilder {
             last_section,
             settings: self.settings,
             sections,
+            theme: self.theme,
             styles,
             lists,
             images,
@@ -898,6 +919,7 @@ impl DocumentBuilder {
             ids: Ids::default(),
         };
         document.count_ids();
+        document.resolve_colors();
         document
     }
 }
@@ -1004,6 +1026,8 @@ struct DocumentData {
     #[serde(default)]
     header_footer: OldHeaderFooter,
     #[serde(default)]
+    theme: Theme,
+    #[serde(default)]
     styles: Styles,
     #[serde(default)]
     lists: BTreeMap<ListId, ListDef>,
@@ -1054,6 +1078,7 @@ impl TryFrom<DocumentData> for Document {
             last_section: data.last_section,
             settings: data.settings,
             sections: data.sections,
+            theme: data.theme,
             styles,
             lists: data.lists,
             images: data.images,
@@ -1063,6 +1088,7 @@ impl TryFrom<DocumentData> for Document {
         };
         document.count_ids();
         data.header_footer.put_into(&mut document);
+        document.resolve_colors();
         for (_, paragraph) in document.all_paragraphs() {
             document
                 .validate_paragraph(paragraph)

@@ -1,0 +1,110 @@
+//! Whole slides drawn into pictures, as slide transitions use them, with the
+//! platform's real text system.
+
+use gpui_kit::{SvgRenderer, TextSystem, WindowTextSystem, px, size};
+use kernova_drawing::Bitmap;
+use kernova_editor::drawing::page::SlideDrawing;
+use kernova_editor::fonts::FontBook;
+use kernova_editor::slide_view::SlidePictures;
+use kernova_slides::{
+    Background, Color, Crop, Frame, Geometry, ImageData, Layout, Origin, Picture, Presentation,
+    RunFormat, Shape, ShapeId, ShapeKind, TextBody, TextParagraph, TextRun,
+};
+use std::sync::Arc;
+
+const EMU: i64 = 12_700;
+
+fn dot(bitmap: &Bitmap, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * bitmap.width() + x) * 4) as usize;
+    bitmap.dots()[at..at + 4].try_into().unwrap()
+}
+
+/// A picture file of two halves, red on the left and blue on the right.
+fn halves() -> Vec<u8> {
+    let dots = (0..32).flat_map(|at| match at % 8 {
+        0..4 => [200, 0, 0, 255],
+        _ => [0, 0, 200, 255],
+    });
+    let bitmap = Bitmap::new(8, 4, dots.collect()).unwrap();
+    kernova_drawing::raster::png(&bitmap).unwrap()
+}
+
+#[test]
+fn a_slide_is_drawn_whole_on_another_thread() {
+    let text_system = WindowTextSystem::new(Arc::new(TextSystem::new(
+        gpui_kit::platform::current_text_system(),
+    )));
+    let fonts = FontBook::new(text_system.all_font_names());
+    let mut presentation = Presentation::new();
+    let shape = |frame, kind| Shape::new(ShapeId(0), "Shape", frame, kind);
+    presentation
+        .edit(Origin::User, |tx| {
+            let image = tx.add_image(ImageData::from_bytes(halves()).unwrap())?;
+            let slide = tx.add_slide(0, Layout::Blank)?;
+            let green = Background::Solid(Color::rgb(10, 60, 30));
+            tx.set_background(slide, Some(green))?;
+            let filled = Geometry {
+                preset: "ellipse".into(),
+                fill: Some(Color::rgb(250, 240, 20)),
+                text: TextBody {
+                    paragraphs: vec![TextParagraph {
+                        runs: vec![TextRun {
+                            format: RunFormat {
+                                size: Some(40.0),
+                                color: Some(Color::BLACK),
+                                ..RunFormat::default()
+                            },
+                            ..TextRun::new("HHHH")
+                        }],
+                        ..TextParagraph::default()
+                    }],
+                    ..TextBody::default()
+                },
+                ..Geometry::default()
+            };
+            let frame = Frame::new(100 * EMU, 100 * EMU, 200 * EMU, 100 * EMU);
+            tx.add_shape(slide, shape(frame, ShapeKind::Geometry(filled)))?;
+            // Upside down, so blue is on the left.
+            let frame = Frame {
+                rotation: 180.0,
+                ..Frame::new(400 * EMU, 100 * EMU, 80 * EMU, 40 * EMU)
+            };
+            let picture = Picture {
+                image,
+                crop: Crop::default(),
+            };
+            tx.add_shape(slide, shape(frame, ShapeKind::Picture(picture)))?;
+            Ok(())
+        })
+        .unwrap();
+    let pictures = SlidePictures::new(&presentation);
+    let (width, height) = kernova_editor::slide_view::slide_points(&presentation);
+    // Half a pixel to a point, two dots to a pixel: a dot to each point.
+    let page = (size(px(width / 2.0), px(height / 2.0)), 2.0);
+    let svg = SvgRenderer::new(Arc::new(()));
+    let drawing =
+        SlideDrawing::new(&presentation, 0, page, &fonts, &pictures, &text_system, svg).unwrap();
+    let image = std::thread::spawn(move || drawing.draw())
+        .join()
+        .unwrap()
+        .unwrap();
+    let bitmap = &image.bitmap;
+    assert_eq!(
+        (bitmap.width(), bitmap.height()),
+        (width as u32, height as u32)
+    );
+    assert_eq!(dot(bitmap, 5, 5), [10, 60, 30, 255]);
+    assert_eq!(dot(bitmap, 200, 185), [250, 240, 20, 255]);
+    let [r, _, b, _] = dot(bitmap, 410, 120);
+    assert!(b > 150 && r < 50, "blue on the left");
+    let [r, _, b, _] = dot(bitmap, 470, 120);
+    assert!(r > 150 && b < 50, "red on the right");
+    // Letters, inside the ellipse and nowhere else.
+    let dark = |x: u32, y: u32| dot(bitmap, x, y)[0] < 40 && dot(bitmap, x, y)[1] < 40;
+    let letters = (100..300).any(|x| (100..200).any(|y| dark(x, y)));
+    assert!(letters, "the text shows");
+    // The window takes the same picture, blue first.
+    let bytes = image.image.as_bytes(0).unwrap();
+    assert_eq!(bytes[..4], [30, 60, 10, 255]);
+    assert!(image.png().unwrap().starts_with(b"\x89PNG"));
+}

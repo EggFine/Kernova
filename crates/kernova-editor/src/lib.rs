@@ -7,11 +7,13 @@
 //! - [`layout`] lays paragraphs out into lines and pages.
 //! - [`Editor`] holds the document, selection and undo history and handles
 //!   commands; its element paints the pages.
+//! - [`drawing`] draws shapes in windows and in PDFs.
 //! - [`pdf`] writes documents as PDF, and [`slides_pdf`] presentations,
 //!   with [`text_box`] laying out the text of their shapes and cells.
 
 pub mod actions;
 pub mod breaking;
+pub mod drawing;
 mod editor;
 mod element;
 pub mod fonts;
@@ -22,7 +24,6 @@ mod paint_text;
 pub mod pdf;
 pub mod sheet_pdf;
 mod slide_draw;
-mod slide_presets;
 pub mod slide_view;
 pub mod slides_pdf;
 pub mod slides_print;
@@ -31,7 +32,7 @@ pub mod text_box;
 pub use editor::{
     CaseChange, CopiedFormat, Editor, EditorEvent, Formatting, MAX_FONT_SIZE, MAX_ZOOM,
     MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings, PageTextPlace, SearchStatus, Selection,
-    TableCommand, TablePlace, change_case, next_case, next_font_size,
+    TableCommand, TablePlace, change_case, count_words, next_case, next_font_size,
 };
 
 /// Registers the editor's key bindings. Call once at startup.

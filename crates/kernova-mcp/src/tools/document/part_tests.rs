@@ -1,0 +1,245 @@
+//! What the assistant may do when only a part of the document was brought
+//! along: every tool, tried on what is outside.
+
+use super::part::{DocumentPart, OUTSIDE};
+use super::*;
+use crate::tools::{Prepared, Reach, prepare, tools_for};
+use kernova_document::{
+    Origin, PageEdge, PageKind, Paragraph, Position, SectionId, SectionStart, StoryKind,
+};
+
+fn letter() -> Document {
+    let markdown =
+        "# 标题\n\n第一段\n\n第二段\n\n第三段\n\n| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |\n\n尾巴";
+    let mut doc = kernova_markdown::import(markdown).document;
+    doc.edit(Origin::User, |tx| {
+        let header = vec![Paragraph::with_text("机密")];
+        tx.add_page_story(SectionId::LAST, PageEdge::Header, PageKind::Usual, header)?;
+        tx.add_story(StoryKind::Comment, vec![Paragraph::with_text("批注")])
+            .map(drop)
+    })
+    .unwrap();
+    doc
+}
+
+fn at(doc: &Document, text: &str) -> BlockId {
+    doc.paragraphs()
+        .find(|(_, paragraph)| paragraph.text() == text)
+        .map(|(id, _)| id)
+        .expect(text)
+}
+
+fn whole(doc: &Document, first: &str, last: &str) -> Range {
+    Range::new(
+        Position::new(at(doc, first), 0),
+        Position::new(at(doc, last), last.len()),
+    )
+}
+
+/// Runs a tool as the window does for the part.
+fn run(
+    doc: &mut Document,
+    part: &mut DocumentPart,
+    tool: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let excerpt = part.excerpt(doc).ok_or(super::part::GONE)?;
+    let open = Open::new(&excerpt, Range::collapsed(excerpt.start()));
+    let edit = match prepare(tool, &args, &open).map_err(|error| error.message().to_owned())? {
+        Prepared::Read(answer) => return Ok(answer),
+        Prepared::Edit(edit) => edit,
+        _ => panic!("{tool}"),
+    };
+    let before = doc.clone();
+    let mut outside = false;
+    let answer = doc
+        .edit(Origin::Ai, |tx| {
+            let answer = edit.apply(tx)?;
+            outside = !part.holds(&before, tx.doc());
+            match outside {
+                true => Err(EditError::Mismatch),
+                false => Ok(answer),
+            }
+        })
+        .map_err(|error| match outside {
+            true => OUTSIDE.to_owned(),
+            false => error.to_string(),
+        })?;
+    part.grow(&before, doc);
+    Ok(answer.0)
+}
+
+#[test]
+fn a_selection_is_the_paragraphs_it_touches() {
+    let doc = letter();
+    let texts = |selection| {
+        let part = DocumentPart::selected(&doc, selection);
+        doc.paragraphs()
+            .filter(|(id, _)| part.contains(*id))
+            .map(|(_, paragraph)| paragraph.text())
+            .collect::<Vec<_>>()
+    };
+    let (one, two, three) = (at(&doc, "第一段"), at(&doc, "第二段"), at(&doc, "第三段"));
+    let range = |from, to| Range::new(from, to);
+    let word = range(Position::new(two, 0), Position::new(two, 3));
+    assert_eq!(texts(word), ["第二段"]);
+    // Drawn upwards, and with the start of the next line or the end of the
+    // one before.
+    let up = range(Position::new(three, 0), Position::new(one, 9));
+    assert_eq!(texts(up), ["第二段"]);
+    let caret = Range::collapsed(Position::new(two, 9));
+    assert_eq!(texts(caret), ["第二段"]);
+}
+
+#[test]
+fn nothing_outside_the_part_can_be_read() {
+    let mut doc = letter();
+    let mut part = DocumentPart::selected(&doc, whole(&doc, "第二段", "第二段"));
+    let before = doc.clone();
+    let reads = tools_for::<Document>()
+        .filter(|tool| tool.reach() == Reach::OpenFile && tool.is_read())
+        .map(Tool::name);
+    for tool in reads {
+        let args = match tool {
+            "search" => json!({ "query": "段" }),
+            "read_table" => json!({ "table": "t1" }),
+            _ => json!({}),
+        };
+        let answer = match run(&mut doc, &mut part, tool, args) {
+            Ok(answer) => answer.to_string(),
+            Err(refusal) => refusal,
+        };
+        for other in ["标题", "第一段", "第三段", "甲", "尾巴", "机密", "批注"] {
+            assert!(!answer.contains(other), "{tool}: {answer}");
+        }
+    }
+    let first = at(&doc, "第一段").to_string();
+    for (tool, args) in [
+        ("read_paragraphs", json!({ "from": first })),
+        ("replace_paragraph", json!({ "id": first, "markdown": "x" })),
+        ("delete_paragraphs", json!({ "ids": [first] })),
+        ("replace_text", json!({ "find": "第一段", "replace": "x" })),
+    ] {
+        assert!(run(&mut doc, &mut part, tool, args).is_err(), "{tool}");
+    }
+    assert_eq!(
+        serde_json::to_string(&doc).unwrap(),
+        serde_json::to_string(&before).unwrap()
+    );
+}
+
+#[test]
+fn an_edit_that_reaches_past_the_part_is_undone() {
+    let mut doc = letter();
+    let mut part = DocumentPart::selected(&doc, whole(&doc, "丙", "丙"));
+    let before = serde_json::to_string(&doc).unwrap();
+    let other = at(&doc, "丁").to_string();
+    for (tool, args) in [
+        ("set_page_setup", json!({ "orientation": "landscape" })),
+        ("set_header_footer", json!({ "footer": "页脚" })),
+        ("set_page_numbering", json!({ "first": 3 })),
+        (
+            "insert_paragraphs",
+            json!({ "after": "start", "markdown": "开头" }),
+        ),
+        (
+            "edit_table",
+            json!({ "table": "t1", "action": "insert_rows", "at": 1 }),
+        ),
+        ("edit_table", json!({ "table": "t1", "action": "delete" })),
+        (
+            "replace_paragraph",
+            json!({ "id": other, "markdown": "改了" }),
+        ),
+    ] {
+        let refused = run(&mut doc, &mut part, tool, args.clone()).unwrap_err();
+        assert_eq!(refused, OUTSIDE, "{tool} {args}");
+        assert_eq!(serde_json::to_string(&doc).unwrap(), before, "{tool}");
+    }
+}
+
+#[test]
+fn a_part_does_not_change_which_section_the_rest_is_in() {
+    let mut doc = letter();
+    let second = at(&doc, "第二段");
+    let start = Position::new(at(&doc, "第三段"), 0);
+    doc.edit(Origin::User, |tx| {
+        tx.insert_section_break(start, SectionStart::NextPage)
+    })
+    .unwrap();
+    // The section ends with the second paragraph, which was brought along.
+    let mut part = DocumentPart::selected(&doc, whole(&doc, "第二段", "第二段"));
+    let id = second.to_string();
+    let before = doc.clone();
+    for (tool, args) in [
+        ("insert_section_break", json!({ "before": id })),
+        ("remove_section_break", json!({ "section": 1 })),
+        (
+            "set_page_setup",
+            json!({ "section": 1, "orientation": "landscape" }),
+        ),
+    ] {
+        run(&mut doc, &mut part, tool, args).unwrap_err();
+        assert_eq!(doc, before, "{tool}");
+    }
+    // Its words can change, and it still ends the section.
+    let args = json!({ "id": id, "markdown": "新的第二段" });
+    run(&mut doc, &mut part, "replace_paragraph", args).unwrap();
+    assert_eq!(doc.section_spans(), before.section_spans());
+    assert!(doc.section_end(doc.section_spans()[0].id) == Some(second));
+}
+
+#[test]
+fn the_part_grows_with_what_is_added_to_it() {
+    let mut doc = letter();
+    let mut part = DocumentPart::selected(&doc, whole(&doc, "第二段", "第二段"));
+    let id = at(&doc, "第二段").to_string();
+    run(
+        &mut doc,
+        &mut part,
+        "replace_paragraph",
+        json!({ "id": id, "markdown": "新的第二段\n\n又一段" }),
+    )
+    .unwrap();
+    // Without a place: after the part, not at the end of the document.
+    run(
+        &mut doc,
+        &mut part,
+        "insert_paragraphs",
+        json!({ "markdown": "再一段" }),
+    )
+    .unwrap();
+    let added = at(&doc, "又一段").to_string();
+    run(
+        &mut doc,
+        &mut part,
+        "delete_paragraphs",
+        json!({ "ids": [added] }),
+    )
+    .unwrap();
+    let texts: Vec<String> = doc.paragraphs().map(|(_, p)| p.text()).collect();
+    assert_eq!(
+        texts[..5],
+        ["标题", "第一段", "新的第二段", "再一段", "第三段"]
+    );
+    assert_eq!(part.count(&doc), 2);
+}
+
+#[test]
+fn an_edit_of_a_text_beside_the_body_reaches_past_the_part() {
+    let doc = letter();
+    let part = DocumentPart::selected(&doc, whole(&doc, "第二段", "第二段"));
+    let (comment, _) = doc.stories().next().unwrap();
+    let words = Position::new(doc.story(comment).unwrap()[0].id, 0);
+    let mut typed = doc.clone();
+    typed
+        .edit(Origin::Ai, |tx| tx.insert_text(words, "改"))
+        .unwrap();
+    assert!(!part.holds(&doc, &typed));
+    let mut removed = doc.clone();
+    removed
+        .edit(Origin::Ai, |tx| tx.remove_story(comment))
+        .unwrap();
+    assert!(!part.holds(&doc, &removed));
+    assert!(part.holds(&doc, &doc.clone()));
+}

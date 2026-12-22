@@ -247,6 +247,7 @@ Kernova 采用双重授权：开源许可证是 [GPL-3.0-only](LICENSE)，也可
 | `kernova-document` | 文档模型：段落、样式、列表、页面设置；所有修改都通过可撤销的事务完成，并记录来源（用户、AI、MCP） |
 | `kernova-format` | 自有格式 `.knd`、`.kns`、`.knp`，以及按扩展名或内容打开、保存文档、表格和演示文稿 |
 | `kernova-history` | 三种文件共用的撤销和重做：谁改的、为哪次请求改的、现在和存盘时是不是一样 |
+| `kernova-theme` | 三种文件共用的颜色和主题：十二种颜色和深浅、两套字体、颜色菜单里那几行 |
 | `kernova-ooxml` | DOCX、XLSX、PPTX 共用的 Office Open XML 读写：zip 包、关系、XML |
 | `kernova-docx` | DOCX 导入导出，兼容中文版 Word 和 WPS |
 | `kernova-sheet` | 表格模型：工作簿、工作表、单元格、样式、公式计算，可撤销的修改，CSV |

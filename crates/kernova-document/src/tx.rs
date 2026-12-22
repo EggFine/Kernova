@@ -12,7 +12,7 @@ use crate::{
     Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, Field,
     IMAGE_CHAR, ImageData, ImageId, InlineImage, ListAttribute, ListDef, ListId, ListRef,
     MetaAttribute, Metadata, Paragraph, ParagraphAttribute, Position, Range, Run, RunProps,
-    StoryId, Style, StyleAttribute, StyleId, StyleKind, TableId,
+    StoryId, Style, StyleAttribute, StyleId, StyleKind, TableId, Theme, ThemeAttribute,
 };
 use std::collections::BTreeSet;
 
@@ -408,6 +408,12 @@ impl<'a> Tx<'a> {
         self.insert_runs(tail, last.runs)
     }
 
+    /// Changes the theme. What follows it, colors and fonts, follows.
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), EditError> {
+        let changes = ThemeAttribute::changes(self.doc.theme(), &theme);
+        self.set_all(changes, |change| Setting::Theme(Box::new(change)))
+    }
+
     pub fn set_meta(&mut self, meta: Metadata) -> Result<(), EditError> {
         let changes = MetaAttribute::changes(self.doc.meta(), &meta);
         self.set_all(changes, Setting::Meta)
@@ -450,7 +456,9 @@ impl<'a> Tx<'a> {
             None => self.push(Step::Add(Box::new(Part::Style(style)))),
             Some(old) => {
                 let changes = StyleAttribute::changes(&old, &style);
-                self.set_all(changes, |change| Setting::Style(style.id.clone(), change))
+                self.set_all(changes, |change| {
+                    Setting::Style(style.id.clone(), Box::new(change))
+                })
             }
         }
     }

@@ -8,16 +8,18 @@ mod headers;
 mod markdown;
 mod page;
 mod paragraphs;
+pub(super) mod part;
 mod pictures;
 mod read;
 mod tables;
-mod text;
 
 use super::args::{Args, ToolError};
 use super::files::Files;
 use super::registry::{self, File, Hints, Open, Reach, Run, Tool};
+use super::text::{self, round2};
 use kernova_document::{
-    Alignment, BlockId, CellRef, Document, EditError, Paragraph, Range, TableId, Tx, find_in_text,
+    Alignment, BlockId, CellRef, Document, EditError, Origin, Paragraph, Range, TableId, Tx,
+    find_in_text,
 };
 use serde_json::{Value, json};
 use std::ops::Range as Bytes;
@@ -36,7 +38,12 @@ impl File for Document {
         page::TOOLS,
         headers::TOOLS,
         Files::<Self>::TOOLS,
+        Files::<Self>::HEADLESS,
     ];
+
+    fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {
+        Ok(self.edit(Origin::Ai, |tx| edit.apply(tx))?.0)
+    }
 }
 
 type OpenDocument<'a> = Open<'a, Document>;
@@ -230,11 +237,6 @@ fn cm(points: f32) -> f64 {
     round2(points / POINTS_PER_CM)
 }
 
-/// A number to two decimals.
-fn round2(value: f32) -> f64 {
-    (f64::from(value) * 100.0).round() / 100.0
-}
-
 /// One character of `paragraph` in points, the unit indents are counted in
 /// as Chinese Word counts them: the font size of the paragraph's style.
 fn character_width(doc: &Document, paragraph: &Paragraph) -> f32 {
@@ -247,5 +249,7 @@ fn id_strings(ids: &[BlockId]) -> Vec<String> {
     ids.iter().map(BlockId::to_string).collect()
 }
 
+#[cfg(test)]
+mod part_tests;
 #[cfg(test)]
 mod tests;

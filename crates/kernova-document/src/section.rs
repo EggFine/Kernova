@@ -211,6 +211,14 @@ impl Document {
             .unwrap_or(SectionId::LAST)
     }
 
+    /// The paper and margins of the pages a block of the body is on, or
+    /// those of the last section for one that is not in the body.
+    pub fn page_of(&self, block: BlockId) -> &PageSetup {
+        let section = self.index_of(block).map(|index| self.section_of(index));
+        let section = section.and_then(|id| self.section(id));
+        section.map_or(self.page(), |section| &section.page)
+    }
+
     /// The header or footer the pages of a kind show in the section at
     /// `index` of `spans`: its own, or that of the last one before with one.
     pub fn page_story(

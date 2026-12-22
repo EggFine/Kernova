@@ -1,6 +1,6 @@
 use super::*;
 use crate::Document;
-use crate::testing::{Rng, random_document, random_edit};
+use crate::testing::{Rng, looks_right, random_document, random_edit};
 use kernova_history::Undoable;
 
 const PRIORITIES: [Priority; 4] = [
@@ -104,6 +104,7 @@ fn check_both_orders(doc: &Document, a: &Transaction, b: &Transaction, priority:
     assert_eq!(other.settle().unwrap(), steps);
     assert!(one == other);
     assert!(is_sound(&one), "unsound:{}\n{}", show(&one), context());
+    assert!(looks_right(&one) && looks_right(&other), "{}", context());
 
     // Back the way it came.
     for step in steps.iter().rev() {
@@ -113,6 +114,7 @@ fn check_both_orders(doc: &Document, a: &Transaction, b: &Transaction, priority:
         .unwrap_or_else(|error| panic!("{error} {}", context()));
     one.apply(&a.inverted()).unwrap();
     assert_eq!(&one, doc);
+    assert!(looks_right(&one), "{}", context());
 }
 
 fn check_random(seeds: std::ops::Range<u64>, count: usize) {

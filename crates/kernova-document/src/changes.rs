@@ -35,6 +35,9 @@ pub struct Changes {
     /// Whether a section began or ended elsewhere, or its pages changed: the
     /// paper, the margins, or which header or footer they show.
     pub sections: bool,
+    /// Whether the theme changed. Anything may look different then, so every
+    /// block and style is among those changed.
+    pub theme: bool,
     /// Stories beside the body that were added, changed or removed.
     pub stories: BTreeSet<StoryId>,
 }
@@ -52,6 +55,7 @@ impl Changes {
         self.lists.extend(later.lists);
         self.styles.extend(later.styles);
         self.sections |= later.sections;
+        self.theme |= later.theme;
         self.stories.extend(later.stories);
     }
 }
@@ -77,6 +81,7 @@ impl Transaction {
                         changes.sections |= matches!(change.new, ParagraphAttribute::Section(_));
                     }
                     Setting::Section(..) | Setting::Document(_) => changes.sections = true,
+                    Setting::Theme(_) => changes.theme = true,
                     Setting::Meta(_) => {}
                     Setting::Style(id, _) => drop(changes.styles.insert(id.clone())),
                     Setting::List(id, _) => drop(changes.lists.insert(*id)),
@@ -106,6 +111,12 @@ impl Transaction {
             }
         }
         self.rearranged(after, &mut changes);
+        if changes.theme {
+            changes.stories.extend(after.stories().map(|(id, _)| id));
+            let styles = after.styles().iter().map(|style| style.id.clone());
+            changes.styles.extend(styles);
+            written = (0..after.blocks().len()).collect();
+        }
         // What is still there and changed only in place, at the end.
         for index in written {
             if index >= after.blocks().len() {
@@ -271,6 +282,7 @@ mod tests {
                 }
             }
             let changes = all.changes(&doc);
+            assert!(changes.theme || before.theme() == doc.theme());
             check(&before, &changes, &doc);
             check(&doc, &all.inverted().changes(&before), &before);
             let sections = |doc: &Document| {

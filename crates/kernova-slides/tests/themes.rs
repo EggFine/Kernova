@@ -91,9 +91,10 @@ fn a_new_theme_recolours_what_followed_the_old_one_and_undoes_in_one_step() {
     // The inserted shape's accent fill and its darker outline follow the
     // new accent; a colour of one's own stays.
     let recoloured = geometry(&pres, shape);
-    assert_eq!(recoloured.fill, Some(next.accent1()));
+    assert_eq!(recoloured.fill, geometry(&before, shape).fill);
+    assert_eq!(recoloured.fill.map(Color::fixed), Some(next.accent1()));
     assert_eq!(
-        recoloured.outline.map(|line| line.color),
+        recoloured.outline.map(|line| line.color.fixed()),
         Some(shade(next.accent1(), LINE_SHADE))
     );
     assert_eq!(geometry(&pres, own).fill, Some(hex(0x12_3456)));
