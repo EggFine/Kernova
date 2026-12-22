@@ -501,9 +501,10 @@ impl WorkbookWindow {
             .into_any_element()
     }
 
-    /// The settings 打印 and 导出 share: what to print, the print area,
-    /// and the active sheet's orientation, paper and scale.
-    fn print_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The settings 打印 and 导出 share, in groups with a heading each:
+    /// what to print, the print area, and the active sheet's orientation,
+    /// paper and scale. `export` words them for 导出.
+    fn print_settings(&self, export: bool, cx: &mut Context<Self>) -> AnyElement {
         let page = self.page_setup(cx);
         let choice = CHOICES
             .iter()
@@ -513,54 +514,59 @@ impl WorkbookWindow {
         let paper = Paper::ALL.iter().position(|paper| *paper == page.paper);
         let muted = cx.theme().muted_foreground;
         let label = |text: &'static str| div().text_sm().text_color(muted).child(text);
-        v_flex()
-            .gap_2()
-            .items_start()
-            .child(div().text_size(HEADING).child("设置"))
-            .child(
-                CHOICES
-                    .iter()
-                    .fold(Segmented::new("print-what"), |choices, (_, label)| {
-                        choices.child(*label)
+        let group = |heading: &'static str| v_flex().gap_2().items_start().child(label(heading));
+        let what = group(if export {
+            "导出哪些内容"
+        } else {
+            "打印哪些内容"
+        })
+        .child(
+            CHOICES
+                .iter()
+                .fold(Segmented::new("print-what"), |choices, (_, label)| {
+                    choices.child(if export {
+                        label.replacen("打印", "导出", 1)
+                    } else {
+                        (*label).to_owned()
                     })
-                    .selected_index(choice)
-                    .on_click(cx.listener(|this, at: &usize, _, cx| {
-                        this.print.choice = CHOICES[*at].0;
-                        cx.notify();
+                })
+                .selected_index(choice)
+                .on_click(cx.listener(|this, at: &usize, _, cx| {
+                    this.print.choice = CHOICES[*at].0;
+                    cx.notify();
+                })),
+        )
+        .child(
+            Checkbox::new("ignore-print-area")
+                .label("忽略打印区域")
+                .checked(self.print.ignore_print_area)
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.print.ignore_print_area = *on;
+                    cx.notify();
+                })),
+        );
+        let orientation = group("方向").child(
+            Segmented::new("print-orientation")
+                .child("纵向")
+                .child("横向")
+                .selected_index(usize::from(page.landscape))
+                .on_click(cx.listener(|this, at: &usize, window, cx| {
+                    let landscape = *at == 1;
+                    this.set_page(window, cx, |page| page.landscape = landscape);
+                })),
+        );
+        let paper = group("纸张").child(
+            div().w(rems(18.)).child(
+                Select::new("print-paper", self.print.paper_options.clone())
+                    .selected(paper)
+                    .accessibility_label("纸张")
+                    .on_change(cx.listener(|this, at: &usize, window, cx| {
+                        let paper = Paper::ALL[*at];
+                        this.set_page(window, cx, |page| page.paper = paper);
                     })),
-            )
-            .child(
-                Checkbox::new("ignore-print-area")
-                    .label("忽略打印区域")
-                    .checked(self.print.ignore_print_area)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                        this.print.ignore_print_area = *on;
-                        cx.notify();
-                    })),
-            )
-            .child(label("以下设置用于当前工作表"))
-            .child(
-                Segmented::new("print-orientation")
-                    .child("纵向")
-                    .child("横向")
-                    .selected_index(usize::from(page.landscape))
-                    .on_click(cx.listener(|this, at: &usize, window, cx| {
-                        let landscape = *at == 1;
-                        this.set_page(window, cx, |page| page.landscape = landscape);
-                    })),
-            )
-            .child(
-                div().w(rems(18.)).child(
-                    Select::new("print-paper", self.print.paper_options.clone())
-                        .size(SelectSize::Compact)
-                        .selected(paper)
-                        .accessibility_label("纸张大小")
-                        .on_change(cx.listener(|this, at: &usize, window, cx| {
-                            let paper = Paper::ALL[*at];
-                            this.set_page(window, cx, |page| page.paper = paper);
-                        })),
-                ),
-            )
+            ),
+        );
+        let scale = group("缩放")
             .child(
                 FITS.iter()
                     .fold(Segmented::new("print-fit"), |choices, (_, label)| {
@@ -573,12 +579,21 @@ impl WorkbookWindow {
                         this.set_page(window, cx, |page| page.scale = scale);
                     })),
             )
-            .when(fit.is_none(), |settings| {
-                settings.child(label(match page.scale {
+            .when(fit.is_none(), |group| {
+                group.child(label(match page.scale {
                     PageScale::Percent(_) => "自定义缩放：见“页面布局”的缩放比例",
                     PageScale::FitTo { .. } => "自定义缩放：见“页面布局”的宽度和高度",
                 }))
-            })
+            });
+        v_flex()
+            .gap_5()
+            .items_start()
+            .child(div().text_size(HEADING).child("设置"))
+            .child(what)
+            .child(orientation)
+            .child(paper)
+            .child(scale)
+            .child(label("方向、纸张和缩放只改当前工作表。"))
             .into_any_element()
     }
 
@@ -586,7 +601,7 @@ impl WorkbookWindow {
     fn print_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         v_flex()
-            .gap_4()
+            .gap_5()
             .max_w(rems(44.))
             .items_start()
             .child(
@@ -597,7 +612,7 @@ impl WorkbookWindow {
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.print_now(window, cx))),
             )
-            .child(self.print_settings(cx))
+            .child(self.print_settings(false, cx))
             .child(div().text_color(muted).child(
                 "Kernova 先把工作簿生成 PDF，再用系统的 PDF 阅读器打开。在阅读器的打印对话框里选择打印机、份数和页码范围。",
             ))
@@ -608,19 +623,23 @@ impl WorkbookWindow {
     fn export_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         v_flex()
-            .gap_4()
+            .gap_5()
             .max_w(rems(44.))
             .items_start()
-            .child(div().text_size(HEADING).child("创建 PDF 文档"))
             .child(
                 v_flex()
-                    .gap_1()
-                    .text_color(muted)
-                    .child("· 保留格式、边框和合并的单元格")
-                    .child("· 内容不容易被改动")
-                    .child("· 在任何设备上看起来都一样"),
+                    .gap_2()
+                    .child(div().text_size(HEADING).child("创建 PDF 文档"))
+                    .child(crate::start::bullet_list(
+                        &[
+                            "保留格式、边框和合并的单元格",
+                            "内容不容易被改动",
+                            "在任何设备上看起来都一样",
+                        ],
+                        muted,
+                    )),
             )
-            .child(self.print_settings(cx))
+            .child(self.print_settings(true, cx))
             .child(
                 Button::new("export-pdf")
                     .primary()

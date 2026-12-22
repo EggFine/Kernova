@@ -237,6 +237,22 @@ pub(crate) fn look_at(paths: Vec<PathBuf>) -> Vec<RecentShown> {
 /// the pointer is over the row.
 const RECENT_ROW: &str = "recent-row";
 
+/// A short list of points, each after a round dot, in `color`: what 导出
+/// says a PDF keeps, in the backstage of every kind of window.
+pub(crate) fn bullet_list(points: &[&'static str], color: Hsla) -> AnyElement {
+    v_flex()
+        .gap_1()
+        .text_color(color)
+        .children(points.iter().map(|point| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color))
+                .child(*point)
+        }))
+        .into_any_element()
+}
+
 /// A file in the list: its kind's icon, its name and folder, when it was
 /// changed or that it is gone, and a button that takes it out of the list.
 /// The button is the grey of secondary text (`colors` is that grey and the

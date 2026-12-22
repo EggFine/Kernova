@@ -2616,6 +2616,10 @@ async fn ctrl_p_prints_the_slides_chosen_as_slides_notes_or_handouts(cx: &mut Te
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find("export-pdf").is_some());
         assert!(window.try_find("print-error").is_none());
+        // In its own words, beside the same preview.
+        assert!(window.try_find("print-preview").is_some());
+        assert_eq!(window.find("print-hidden").label(), Some("包含隐藏幻灯片"));
+        assert_eq!(window.find("print-layout").label(), Some("每页放什么"));
     })
     .expect("window is open");
     let _ = std::fs::remove_dir_all(dir);

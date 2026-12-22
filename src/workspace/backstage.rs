@@ -392,14 +392,18 @@ impl Workspace {
             .gap_4()
             .max_w(rems(36.))
             .items_start()
-            .child(div().text_size(HEADING).child("创建 PDF 文档"))
             .child(
                 v_flex()
-                    .gap_1()
-                    .text_color(muted)
-                    .child("· 保留版式、字体和图片")
-                    .child("· 内容不容易被改动")
-                    .child("· 在任何设备上看起来都一样"),
+                    .gap_2()
+                    .child(div().text_size(HEADING).child("创建 PDF 文档"))
+                    .child(crate::start::bullet_list(
+                        &[
+                            "保留版式、字体和图片",
+                            "内容不容易被改动",
+                            "在任何设备上看起来都一样",
+                        ],
+                        muted,
+                    )),
             )
             .child(
                 Button::new("export-pdf")
