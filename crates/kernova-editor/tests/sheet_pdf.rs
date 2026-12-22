@@ -87,6 +87,22 @@ fn prints_values_as_shown() {
 }
 
 #[test]
+fn prints_what_formulas_spill() {
+    let (text_system, fonts) = text_system();
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    wb.edit(Origin::User, |tx| {
+        tx.set_input(sheet, at("A1"), "=SEQUENCE(2,2)*111")
+    })
+    .unwrap();
+    let pdf = export_workbook_pdf(&wb, &fonts, &text_system).unwrap();
+    let text = pdf_text(&pdf.bytes);
+    for expected in ["111", "222", "333", "444"] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
+}
+
+#[test]
 fn pages_go_down_then_over() {
     let (text_system, fonts) = text_system();
     let mut wb = Workbook::new();

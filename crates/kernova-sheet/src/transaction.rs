@@ -1152,6 +1152,32 @@ impl Tx<'_> {
         cell
     }
 
+    /// The cells of a range as a copy of them has them: what a formula has
+    /// spilled is a value, unless the formula goes along (and `values` are
+    /// not all that does).
+    fn copies(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        values: bool,
+    ) -> Result<Vec<(CellRef, Option<Cell>)>, EditError> {
+        let source = self.sheet(sheet)?;
+        let copy = |at: CellRef| {
+            let cell = source.cells.get(&at).cloned();
+            let spill = self.wb.spill_at(sheet, at);
+            let spilled = spill
+                .is_some_and(|spill| spill.start != at && (values || !range.contains(spill.start)));
+            if !spilled {
+                return cell;
+            }
+            Some(Cell {
+                content: CellContent::Value(self.wb.value(sheet, at)),
+                style: cell.map(|cell| cell.style).unwrap_or_default(),
+            })
+        };
+        Ok(range.iter().map(|at| (at, copy(at))).collect())
+    }
+
     /// Copies a range to another place, top left at `to`, possibly on
     /// another sheet: content, styles and merges, with relative references
     /// moved as Excel's paste does. Empty cells overwrite.
@@ -1172,10 +1198,7 @@ impl Tx<'_> {
         let rows = i64::from(to.row) - i64::from(from.start.row);
         let cols = i64::from(to.col) - i64::from(from.start.col);
         let source = self.sheet(from_sheet)?;
-        let cells: Vec<(CellRef, Option<Cell>)> = from
-            .iter()
-            .map(|at| (at, source.cells.get(&at).cloned()))
-            .collect();
+        let cells = self.copies(from_sheet, from, false)?;
         let merges: Vec<CellRange> = source
             .props
             .merges
@@ -1453,10 +1476,7 @@ impl Tx<'_> {
         Tx::check(end)?;
         let pasted = CellRange::new(to.start, end);
         let source = self.sheet(from_sheet)?;
-        let cells: Vec<(CellRef, Option<Cell>)> = from
-            .iter()
-            .map(|at| (at, source.cells.get(&at).cloned()))
-            .collect();
+        let cells = self.copies(from_sheet, from, options.what == PasteWhat::Values)?;
         let merges: Vec<CellRange> = source
             .props
             .merges

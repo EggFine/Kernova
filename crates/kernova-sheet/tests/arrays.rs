@@ -1,6 +1,8 @@
 //! Array formulas entered with Ctrl+Shift+Enter, beside those that spill.
 
-use kernova_sheet::{CellRange, CellRef, EditError, Origin, SheetId, Tx, Workbook};
+use kernova_sheet::{
+    CellRange, CellRef, EditError, Origin, PasteOptions, PasteWhat, SheetId, Tx, Workbook,
+};
 
 fn at(text: &str) -> CellRef {
     text.parse().unwrap()
@@ -115,6 +117,40 @@ fn without_its_cells_it_spills_as_any_other() {
         .unwrap();
     assert_eq!(book.shown("C1:D3"), "1,1;2,2;#N/A,#N/A");
     assert_eq!(book.0.array_at(book.1, at("D3")), Some(over("C1:D3")));
+}
+
+#[test]
+fn what_is_spilled_is_pasted_as_values() {
+    let mut book = Book::new(&[("A1", "=SEQUENCE(3)*2"), ("C9", "x")]);
+    let mut paste = |from: &str, to: &str, what| {
+        let options = PasteOptions {
+            what,
+            ..PasteOptions::default()
+        };
+        book.edit(|tx, sheet| {
+            tx.paste(sheet, over(from), sheet, over(to), options)
+                .map(|_| ())
+        })
+        .unwrap();
+        let start = over(to).start;
+        let end = start.offset(2, 0).unwrap();
+        let shown = book.shown(&CellRange::new(start, end).to_string());
+        let cell = book.0.sheet(book.1).unwrap().cell(start);
+        let formula = cell.and_then(|cell| cell.formula_text());
+        (shown, formula.map(str::to_owned))
+    };
+    assert_eq!(
+        paste("A1:A3", "C1", PasteWhat::Values),
+        ("2;4;6".into(), None)
+    );
+    let formula = Some("SEQUENCE(3)*2".to_owned());
+    assert_eq!(
+        paste("A1:A3", "D1", PasteWhat::All),
+        ("2;4;6".into(), formula)
+    );
+    // Some of the cells, without the formula.
+    assert_eq!(paste("A2:A3", "E1", PasteWhat::All), ("4;6;".into(), None));
+    assert_eq!(paste("A2", "F1", PasteWhat::Formulas), ("4;;".into(), None));
 }
 
 #[test]

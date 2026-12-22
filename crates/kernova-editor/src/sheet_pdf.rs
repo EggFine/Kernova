@@ -90,7 +90,7 @@ fn printed<'a>(workbook: &'a Workbook, options: &PrintOptions) -> Vec<(&'a Sheet
     let area = |sheet: &Sheet| -> Option<CellRange> {
         match sheet.props().page.print_area {
             Some(area) if !options.ignore_print_area => Some(area),
-            _ => sheet.used_range(),
+            _ => workbook.used_range(sheet.id()),
         }
     };
     match &options.what {
@@ -281,27 +281,23 @@ impl<'a> SheetLayout<'a> {
             .collect();
         let mut texts = HashMap::new();
         let mut grown: HashMap<u32, f32> = HashMap::new();
-        for (at, cell) in sheet.cells() {
-            let value = cell.computed();
-            if value.is_empty() {
-                continue;
-            }
+        for (at, value) in workbook.filled(sheet.id()) {
             let merge = sheet.merge_at(at);
             if merge.is_some_and(|m| m.start != at) {
                 continue;
             }
-            let style = workbook.style(cell.style);
+            let style = workbook.cell_style(sheet.id(), at);
             let shown = workbook.display(sheet.id(), at);
             if shown.is_empty() {
                 continue;
             }
-            let number = matches!(value, Value::Number(_));
+            let number = matches!(*value, Value::Number(_));
             let align = match style.h_align {
                 HAlign::Left | HAlign::Fill => Alignment::Left,
                 HAlign::Center | HAlign::CenterAcross => Alignment::Center,
                 HAlign::Right => Alignment::Right,
                 HAlign::Justify => Alignment::Justify,
-                HAlign::General => match value {
+                HAlign::General => match *value {
                     Value::Number(_) => Alignment::Right,
                     Value::Bool(_) | Value::Error(_) => Alignment::Center,
                     _ => Alignment::Left,
@@ -498,10 +494,9 @@ impl<'a> SheetLayout<'a> {
             }
         }
         surface.set_stroke(None);
-        for (at, _) in &cells {
-            let Some(text) = self.texts.get(at) else {
-                continue;
-            };
+        let mut texts: Vec<_> = self.texts.iter().filter(|(at, _)| in_page(at)).collect();
+        texts.sort_unstable_by_key(|(at, _)| **at);
+        for (at, text) in texts {
             let Some((x, y, w, h)) = bounds(*at) else {
                 continue;
             };
@@ -512,9 +507,9 @@ impl<'a> SheetLayout<'a> {
                 while c <= c1
                     && clip_w - 2.0 * PAD < text.text.width
                     && self
-                        .sheet
-                        .cell(CellRef::new(at.row, c))
-                        .is_none_or(|cell| cell.computed().is_empty())
+                        .workbook
+                        .value(self.sheet.id(), CellRef::new(at.row, c))
+                        .is_empty()
                     && self.sheet.merge_at(CellRef::new(at.row, c)).is_none()
                 {
                     clip_w += self.width(c);
