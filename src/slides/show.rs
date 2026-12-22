@@ -184,9 +184,10 @@ pub(super) struct Playing {
 }
 
 impl Playing {
-    /// How far it has got, from 0 to 1.
-    fn progress(&self) -> f32 {
-        (self.started.elapsed().as_secs_f32() / self.seconds.max(0.01)).clamp(0.0, 1.0)
+    /// How far it has got by `now`, from 0 to 1.
+    fn progress(&self, now: Instant) -> f32 {
+        let past = now.saturating_duration_since(self.started);
+        (past.as_secs_f32() / self.seconds.max(0.01)).clamp(0.0, 1.0)
     }
 }
 
@@ -334,7 +335,7 @@ impl SlideShow {
                     _ => None,
                 },
                 effect: transition.effect,
-                started: Instant::now(),
+                started: cx.background_executor().now(),
                 seconds,
             });
         }
@@ -574,9 +575,11 @@ impl SlideShow {
 
 impl Render for SlideShow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The clock its timers go by, which a test can hold still.
+        let now = cx.background_executor().now();
         if self
             .playing
-            .is_some_and(|playing| playing.progress() >= 1.0)
+            .is_some_and(|playing| playing.progress(now) >= 1.0)
         {
             self.playing = None;
         }
@@ -616,7 +619,7 @@ impl Render for SlideShow {
                 };
                 transition_screen(
                     playing.effect,
-                    playing.progress(),
+                    playing.progress(now),
                     slide,
                     playing.from,
                     index,

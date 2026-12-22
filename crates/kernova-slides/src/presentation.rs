@@ -1,10 +1,11 @@
 //! The presentation: its slides, its pictures and its size.
 
-use crate::shape::{Frame, Shape, ShapeKind, image_of};
+use crate::shape::{Shape, ShapeKind};
 use crate::slide::Slide;
 use crate::{EditError, FileOrigin, ShapeId, SlideId, Theme};
 use kernova_document::{ImageData, ImageId, Metadata, SourceFile};
 use kernova_drawing::style::Fill;
+use kernova_shapes::{Frame, image_of};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

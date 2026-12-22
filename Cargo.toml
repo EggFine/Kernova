@@ -69,6 +69,7 @@ kernova-ooxml = { path = "crates/kernova-ooxml" }
 kernova-pdf = { path = "crates/kernova-pdf" }
 kernova-pptx = { path = "crates/kernova-pptx" }
 kernova-sheet = { path = "crates/kernova-sheet" }
+kernova-shapes = { path = "crates/kernova-shapes" }
 kernova-slides = { path = "crates/kernova-slides" }
 kernova-theme = { path = "crates/kernova-theme" }
 kernova-xlsx = { path = "crates/kernova-xlsx" }
