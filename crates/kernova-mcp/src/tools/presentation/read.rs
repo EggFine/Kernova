@@ -207,13 +207,19 @@ pub(super) fn slide_info(slide: &Slide, index: usize) -> Value {
     if slide.hidden {
         entry["hidden"] = json!(true);
     }
-    match &slide.background {
-        None => {}
-        Some(Background::Solid(color)) => entry["background"] = json!(color),
-        Some(Background::Gradient(gradient)) => entry["background"] = json!(gradient),
-        Some(Background::Picture(_)) => entry["background"] = json!("picture"),
+    if let Some(background) = &slide.background {
+        entry["background"] = fill_info(background);
     }
     entry
+}
+
+/// What fills something: a colour as it is written elsewhere, or what else
+/// it is.
+fn fill_info(fill: &Fill) -> Value {
+    match fill {
+        Fill::Picture(_) => json!("picture"),
+        fill => json!(fill),
+    }
 }
 
 fn read_slides(args: &Args, open: &OpenPresentation) -> Result<Value, ToolError> {
@@ -372,8 +378,8 @@ fn describe(presentation: &Presentation, shape: &Shape, how: &Reading) -> Value 
                 entry.insert("shape".into(), json!(geometry.preset));
             }
             if how.formatting {
-                if let Some(fill) = geometry.fill {
-                    entry.insert("fill".into(), json!(fill));
+                if !geometry.fill.is_none() {
+                    entry.insert("fill".into(), fill_info(&geometry.fill));
                 }
                 if let Some(outline) = &geometry.outline {
                     entry.extend(outline_info(outline));
@@ -526,8 +532,8 @@ fn describe_table(entry: &mut Map<String, Value>, table: &Table, how: &Reading) 
                             "column_span": cell.column_span,
                         }));
                     }
-                    if let Some(fill) = cell.fill {
-                        fills.push(json!({ "row": r, "column": c, "color": fill }));
+                    if let Some(fill) = &cell.fill {
+                        fills.push(json!({ "row": r, "column": c, "color": fill_info(fill) }));
                     }
                     json!(how.cut(&cell.text.plain_text(), MAX_CELL_CHARS))
                 })

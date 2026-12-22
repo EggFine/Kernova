@@ -27,6 +27,9 @@ pub enum Shade {
     LightenLess,
     Darken,
     DarkenLess,
+    /// Lighter by so many percent, darker below zero: the sides of bodies,
+    /// which files do not say.
+    Percent(i8),
 }
 
 /// One path of a shape: its parts are drawn one after another, each filled

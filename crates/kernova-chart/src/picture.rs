@@ -4,7 +4,7 @@
 use kernova_drawing::canvas::{Canvas, Font, TextSize};
 use kernova_drawing::geometry::{Drawn, Shade, ShapePath};
 use kernova_drawing::style::{Effects, Fill, Outline, ShapeStyle};
-use kernova_drawing::{Affine, Color, Path, Rect, Scene, draw_shape};
+use kernova_drawing::{Affine, Color, Path, Rect, Rgba, Scene, draw_shape};
 
 /// A part of a chart, as one clicks on it. Series, groups and axes are by
 /// their index in the chart.
@@ -64,7 +64,8 @@ pub enum Ink {
         /// What a gradient or a picture fills: the path's own box when
         /// `None`.
         whole: Option<Rect>,
-        /// How much lighter (above zero) or darker a side of a body is.
+        /// How much lighter (above zero) or darker a side of a body is, as
+        /// a share of the way to white or black.
         shade: f32,
     },
     /// One line of text, its baseline starting at the origin of `place`.
@@ -159,18 +160,10 @@ impl Mark {
                 let drawn = Drawn {
                     paths: vec![ShapePath {
                         path: path.transformed(Affine::translate(-whole.x, -whole.y)),
-                        shade: if !filled {
-                            Shade::None
-                        } else if *shade >= 0.3 {
-                            Shade::Lighten
-                        } else if *shade > 0.0 {
-                            Shade::LightenLess
-                        } else if *shade <= -0.3 {
-                            Shade::Darken
-                        } else if *shade < 0.0 {
-                            Shade::DarkenLess
+                        shade: if filled {
+                            Shade::Percent((shade * 100.0).round() as i8)
                         } else {
-                            Shade::Normal
+                            Shade::None
                         },
                         outlined: true,
                     }],
@@ -198,7 +191,7 @@ impl Mark {
                 ..
             } => {
                 canvas.push_transform(*place);
-                canvas.text(text, font, color.resolve(scene.palette), 0.0, 0.0);
+                canvas.text(text, font, Rgba::of(*color, scene.palette), 0.0, 0.0);
                 canvas.pop();
             }
         }

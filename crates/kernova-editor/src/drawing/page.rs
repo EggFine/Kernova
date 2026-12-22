@@ -219,6 +219,14 @@ impl SlideCanvas for SlideRecorder<'_> {
         }
     }
 
+    fn dots(&mut self, image: ImageId) -> Option<Arc<Bitmap>> {
+        let picture = LateFile {
+            file: self.pictures.file(image)?,
+            svg: self.svg.clone(),
+        };
+        picture.read()
+    }
+
     fn text(&mut self, text: &TextBox, x: f32, y: f32) {
         let scale = self.text_scale;
         let place = self.recording.place();

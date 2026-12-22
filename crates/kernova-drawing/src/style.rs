@@ -4,8 +4,13 @@
 //! Lengths are in EMU, 12 700 to the point, as files hold them; shares are
 //! from 0 to 1 and angles in degrees, clockwise.
 
-use crate::color::Color;
+mod saved;
+mod surface;
+
+use kernova_theme::{Color, Share};
 use serde::{Deserialize, Serialize};
+
+pub use surface::MAX_STOPS;
 
 /// EMU in a point.
 pub const EMU_PER_POINT: f32 = 12_700.0;
@@ -46,11 +51,12 @@ impl Insets {
 /// A picture in the document the shape is in, by its number there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PictureId(pub u32);
+pub struct PictureId(pub u64);
 
 /// What the inside of a shape, or the ink of a line, is made of.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// In a file a plain fill is its colour alone.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Fill {
     #[default]
     None,
@@ -82,7 +88,7 @@ pub struct Gradient {
     pub stops: Vec<Stop>,
     pub shape: GradientShape,
     /// Whether it turns with the shape, rather than staying upright.
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub turns: bool,
 }
 
@@ -90,8 +96,13 @@ fn yes() -> bool {
     true
 }
 
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
 impl Gradient {
-    /// From one colour to another in the direction `angle`.
+    /// From one colour to another in the direction `angle`, in degrees
+    /// clockwise: 0 goes from left to right and 90 from the top down.
     pub fn linear(from: Color, to: Color, angle: f32) -> Self {
         Gradient {
             stops: vec![
@@ -222,20 +233,39 @@ patterns! {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureFill {
+    #[serde(rename = "image")]
     pub picture: PictureId,
     /// What is cut off the picture's sides first.
     #[serde(default, skip_serializing_if = "Insets::is_none")]
     pub crop: Insets,
+    #[serde(default, skip_serializing_if = "is_default")]
     pub mode: PictureMode,
-    #[serde(default = "opaque")]
+    #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
     pub alpha: f32,
     /// Whether it turns with the shape.
-    #[serde(default = "yes")]
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub turns: bool,
 }
 
 fn opaque() -> f32 {
     1.0
+}
+
+fn is_opaque(alpha: &f32) -> bool {
+    *alpha == 1.0
+}
+
+impl From<PictureId> for PictureFill {
+    /// The whole picture over the whole shape.
+    fn from(picture: PictureId) -> Self {
+        PictureFill {
+            picture,
+            crop: Insets::default(),
+            mode: PictureMode::default(),
+            alpha: 1.0,
+            turns: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -253,6 +283,28 @@ pub enum PictureMode {
         mirror: Mirror,
         align: Corner,
     },
+}
+
+impl Default for PictureMode {
+    fn default() -> Self {
+        PictureMode::Stretch {
+            into: Insets::default(),
+        }
+    }
+}
+
+impl PictureMode {
+    /// Copies at the picture's own size, from the shape's top left corner.
+    pub fn tiled() -> Self {
+        PictureMode::Tile {
+            x: 0,
+            y: 0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            mirror: Mirror::None,
+            align: Corner::TopLeft,
+        }
+    }
 }
 
 /// Which way every other copy of a tiled picture is turned over.
@@ -304,6 +356,7 @@ impl Corner {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Outline {
+    #[serde(rename = "color")]
     pub ink: Fill,
     /// In EMU; 12 700 is one point.
     pub width: i64,
@@ -343,7 +396,7 @@ impl Outline {
             dash: Dash::Solid,
             compound: Compound::Single,
             cap: Cap::Flat,
-            join: Join::Round,
+            join: Join::default(),
             head: LineEnd::default(),
             tail: LineEnd::default(),
         }
@@ -437,24 +490,29 @@ pub enum Cap {
     Round,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Join {
-    #[default]
     Round,
     Bevel,
     /// Pointed, up to a limit in half line widths.
     Miter(f32),
 }
 
+impl Default for Join {
+    /// Pointed, as the lines of the Office theme are.
+    fn default() -> Self {
+        Join::Miter(8.0)
+    }
+}
+
 /// What a line's end looks like.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+///
+/// In a file an end of the usual size is its kind alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LineEnd {
     pub kind: LineEndKind,
-    #[serde(skip_serializing_if = "is_default")]
     pub width: EndSize,
-    #[serde(skip_serializing_if = "is_default")]
     pub length: EndSize,
 }
 
@@ -538,7 +596,8 @@ pub struct Shadow {
     pub skew_y: f32,
     /// The point that scaling and slanting leave where it is.
     pub align: Corner,
-    /// Whether it falls the same way however the shape is turned.
+    /// Whether it turns with the shape, rather than falling the same way
+    /// however that is turned.
     pub turns: bool,
 }
 
@@ -546,7 +605,7 @@ impl Default for Shadow {
     /// PowerPoint's 偏移：右下.
     fn default() -> Self {
         Shadow {
-            color: Color::BLACK.alpha(0.4),
+            color: Color::BLACK.with_alpha(Share::of(0.4)),
             blur: 50_800,
             distance: 38_100,
             direction: 45.0,
@@ -574,7 +633,7 @@ impl Default for InnerShadow {
     /// PowerPoint's 内部：左上.
     fn default() -> Self {
         InnerShadow {
-            color: Color::BLACK.alpha(0.5),
+            color: Color::BLACK.with_alpha(Share::of(0.5)),
             blur: 63_500,
             distance: 50_800,
             direction: 225.0,

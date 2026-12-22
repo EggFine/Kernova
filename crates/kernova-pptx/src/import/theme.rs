@@ -199,6 +199,11 @@ impl ColorContext<'_> {
         parent.elements().find_map(|child| self.resolve(child))
     }
 
+    /// What a slot of the theme, such as `tx1`, looks like on the slide.
+    pub fn slot(&self, name: &str) -> Option<Color> {
+        self.theme.colors.get(self.map.slot(name)).copied()
+    }
+
     /// A colour element (`a:srgbClr`, `a:schemeClr` and so on) with its
     /// modifiers applied. `None` for what is not a colour, or a scheme
     /// colour the theme lacks.
@@ -211,7 +216,7 @@ impl ColorContext<'_> {
                     if name == "phClr" {
                         self.placeholder
                     } else {
-                        self.theme.colors.get(self.map.slot(name)).copied()
+                        self.slot(name)
                     }
                 }
                 "a:sysClr" => element

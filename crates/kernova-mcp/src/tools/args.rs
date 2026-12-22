@@ -165,7 +165,7 @@ impl<'a> Args<'a> {
     }
 
     /// One of a few words, each with what it stands for.
-    pub(crate) fn choice<T: Copy>(
+    pub(crate) fn choice<T: Clone>(
         &self,
         name: &str,
         choices: &[(&str, T)],
@@ -176,7 +176,7 @@ impl<'a> Args<'a> {
         choices
             .iter()
             .find(|(word, _)| *word == written)
-            .map(|(_, choice)| Some(*choice))
+            .map(|(_, choice)| Some(choice.clone()))
             .ok_or_else(|| {
                 let words: Vec<String> = choices
                     .iter()

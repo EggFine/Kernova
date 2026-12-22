@@ -3,10 +3,10 @@
 #![allow(dead_code)]
 
 use kernova_slides::{
-    Alignment, Bullet, Color, Crop, Dash, Frame, Geometry, ImageData, Layout, LineEnd, Metadata,
-    Outline, Picture, Placeholder, PlaceholderKind, Presentation, RunFormat, Shape, ShapeId,
-    ShapeKind, Slide, SlideId, SlideSize, Spacing, Table, TextBody, TextParagraph, TextRun,
-    VerticalAlign, VerticalAnchor,
+    Alignment, Bullet, Color, Crop, Dash, Frame, Geometry, ImageData, Layout, LineEndKind,
+    Metadata, Outline, Picture, Placeholder, PlaceholderKind, Presentation, RunFormat, Shape,
+    ShapeId, ShapeKind, Slide, SlideId, SlideSize, Spacing, Table, TextBody, TextParagraph,
+    TextRun, VerticalAlign, VerticalAnchor,
 };
 use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
@@ -14,6 +14,15 @@ use zip::write::SimpleFileOptions;
 pub const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 pub const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 pub const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// A line of text in a colour of its own.
+fn colored(text: &str, color: Color) -> TextBody {
+    let mut body = TextBody::from_text(text);
+    for run in body.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+        run.format.color = Some(color);
+    }
+    body
+}
 
 /// Builds a ZIP package from part names and contents.
 pub fn package(parts: &[(&str, &[u8])]) -> Vec<u8> {
@@ -215,9 +224,7 @@ pub fn full_presentation() -> Presentation {
 
     // 3. Shapes, a picture and a table, on a coloured, hidden slide.
     let mut slide = Slide::new(SlideId(0), Layout::Blank);
-    slide.background = Some(kernova_slides::Background::Solid(Color::rgb(
-        0x20, 0x40, 0x60,
-    )));
+    slide.background = Some(Color::rgb(0x20, 0x40, 0x60).into());
     slide.hidden = true;
     slide.shapes.push(geometry(
         "Rounded 1",
@@ -232,18 +239,16 @@ pub fn full_presentation() -> Presentation {
                 name: "adj".into(),
                 value: 25_000,
             }],
-            fill: Some(Color::rgb(0x11, 0x22, 0x33)),
+            fill: Color::rgb(0x11, 0x22, 0x33).into(),
             outline: Some(Outline {
-                color: Color::rgb(0xFF, 0, 0),
-                width: 25_400,
                 dash: Dash::Dash,
-                ..Outline::default()
+                ..Outline::new(Color::rgb(0xFF, 0, 0), 25_400)
             }),
             text: TextBody {
                 anchor: Some(VerticalAnchor::Middle),
-                ..TextBody::from_text("圆角")
+                ..colored("圆角", Color::rgb(0xFF, 0xFF, 0xCC))
             },
-            text_box: false,
+            ..Geometry::default()
         },
     ));
     slide.shapes.push(geometry(
@@ -255,11 +260,9 @@ pub fn full_presentation() -> Presentation {
         Geometry {
             preset: "straightConnector1".into(),
             outline: Some(Outline {
-                color: Color::BLACK,
-                width: 12_700,
-                dash: Dash::Solid,
-                head: LineEnd::Oval,
-                tail: LineEnd::Triangle,
+                head: LineEndKind::Oval.into(),
+                tail: LineEndKind::Triangle.into(),
+                ..Outline::new(Color::BLACK, 12_700)
             }),
             ..Geometry::default()
         },
@@ -296,8 +299,8 @@ pub fn full_presentation() -> Presentation {
     let mut table = Table::new(3, 3, 3_657_600, 1_111_250);
     table.rows[0].cells[0].text = TextBody::from_text("A1");
     table.rows[0].cells[0].column_span = 2;
-    table.rows[0].cells[2].text = TextBody::from_text("C1");
-    table.rows[0].cells[2].fill = Some(Color::rgb(0xFF, 0xEE, 0x00));
+    table.rows[0].cells[2].text = colored("C1", Color::rgb(0x33, 0x33, 0x00));
+    table.rows[0].cells[2].fill = Some(Color::rgb(0xFF, 0xEE, 0x00).into());
     table.rows[1].cells[0].row_span = 2;
     table.rows[1].cells[0].column_span = 2;
     table.rows[1].cells[0].text = TextBody {

@@ -8,6 +8,8 @@ use crate::model::{Chart, LegendSide, Place, TextLook, Title, Words, no_line};
 use crate::numerals::Numerals;
 use crate::picture::{Ink, Mark, Part, Picture, kept};
 use crate::plot;
+use crate::solid;
+use crate::taken::Taken;
 use crate::text::{Block, Flush, Hand};
 use kernova_drawing::canvas::Fonts;
 use kernova_drawing::style::{Effects, Fill, Outline};
@@ -98,6 +100,8 @@ pub(crate) struct Layout<'a> {
     pub width: f32,
     pub height: f32,
     pub marks: Vec<Mark>,
+    /// What labels keep clear of.
+    pub taken: Taken,
 }
 
 impl Chart {
@@ -116,6 +120,7 @@ impl Chart {
             width: size(width),
             height: size(height),
             marks: Vec::new(),
+            taken: Taken::default(),
         };
         let plot = layout.run();
         Picture {
@@ -144,7 +149,7 @@ impl<'a> Layout<'a> {
         } else {
             Path::rect(edge)
         };
-        let paper = Fill::Solid(Color::theme(ThemeSlot::Light1));
+        let paper = Fill::Solid(Color::theme(ThemeSlot::Background1));
         self.shape(
             Part::Area,
             path,
@@ -164,9 +169,10 @@ impl<'a> Layout<'a> {
         if let Some(title) = &chart.title {
             self.chart_title(title, &mut room, &mut over);
         }
-        let rulers = Rulers::of(self);
+        let mut rulers = Rulers::of(self);
+        solid::settle(self, &mut rulers, room);
         if let Some(wanted) = &chart.legend {
-            let entries = legend::entries(self, wanted);
+            let entries = legend::entries(self, &rulers, wanted);
             legend::place(self, wanted, entries, &mut room, &mut over);
         }
 
@@ -175,6 +181,8 @@ impl<'a> Layout<'a> {
             self.plot_background(plot);
             plot::draw(self, &rulers, plot);
             plot
+        } else if let Some(group) = solid::leader(chart) {
+            solid::draw(self, rulers, group, room)
         } else {
             axes::draw(self, rulers, room)
         };
@@ -202,6 +210,21 @@ impl<'a> Layout<'a> {
             length(place.width, self.width, own.width),
             length(place.height, self.height, own.height),
         )
+    }
+
+    /// What is behind the plot, where that is one colour.
+    pub fn paper(&self) -> Option<Fill> {
+        let paper = Fill::Solid(Color::theme(ThemeSlot::Background1));
+        let own = self
+            .chart
+            .plot_area
+            .fill
+            .clone()
+            .filter(|fill| !fill.is_none());
+        let fill = own
+            .or_else(|| self.chart.area.fill.clone())
+            .unwrap_or(paper);
+        (fill.color().is_some() && fill.is_opaque()).then_some(fill)
     }
 
     pub fn plot_background(&mut self, plot: Rect) {
@@ -261,7 +284,7 @@ impl<'a> Layout<'a> {
         auto: impl FnOnce() -> String,
     ) -> Block {
         let fonts = (self.env.family, self.env.east_asian);
-        let color = Color::theme(ThemeSlot::Dark1);
+        let color = Color::theme(ThemeSlot::Text1);
         let words = match &title.words {
             Words::Typed(runs) => {
                 return Block::of_runs(runs, text, fonts, size, color, room, self.env.fonts);
@@ -279,7 +302,7 @@ impl<'a> Layout<'a> {
             &look.over(&self.chart.text),
             (self.env.family, self.env.east_asian),
             10.0,
-            Color::theme(ThemeSlot::Dark1),
+            Color::theme(ThemeSlot::Text1),
         )
     }
 
