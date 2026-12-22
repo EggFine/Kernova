@@ -93,6 +93,9 @@ pub struct BoxParagraph {
     pub space_after: f32,
     /// The style an empty paragraph's line takes its height from.
     pub end_style: BoxStyle,
+    /// Distance between default tab stops, in points: an inch, as in
+    /// PowerPoint and Excel.
+    pub tab_interval: f32,
 }
 
 impl Default for BoxParagraph {
@@ -107,6 +110,7 @@ impl Default for BoxParagraph {
             space_before: 0.0,
             space_after: 0.0,
             end_style: BoxStyle::default(),
+            tab_interval: TAB_INTERVAL_PT,
         }
     }
 }
@@ -496,7 +500,7 @@ fn layout_paragraph(
         first: available(first_start),
         rest: available(margin),
         first_offset: f32::from(first_start - margin),
-        tab_interval: TAB_INTERVAL_PT * PX_PER_PT,
+        tab_interval: paragraph.tab_interval.max(1.0) * PX_PER_PT,
     };
     let broken = breaking::break_lines(&items, widths);
     let line_count = broken.len();

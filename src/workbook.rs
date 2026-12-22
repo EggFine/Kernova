@@ -100,10 +100,10 @@ pub fn is_workbook(path: &Path) -> bool {
 }
 
 /// Opens a file in a window of its kind: a workbook in a workbook window,
-/// anything else in a document window.
+/// a presentation in a presentation window, anything else in a document
+/// window.
 pub fn open_file(path: PathBuf, cx: &mut App) {
-    if is_workbook(&path) {
-        open_workbook(path, cx);
+    if crate::slides::open_in_own_window(&path, cx) {
         return;
     }
     let opening = workspace::open_window(cx);

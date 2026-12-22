@@ -1,0 +1,1144 @@
+//! A presentation's window, as PowerPoint's normal view lays one out: the
+//! title bar with save, undo and redo, the slide pane of thumbnails at the
+//! left, the slide shown in the middle, fitted to the window until zoomed,
+//! and a status bar with the slide's number and the zoom. Presentations
+//! open from the command line, from a document or workbook window's 文件 →
+//! 打开, or Ctrl+O here, each in its own window, and are saved in the
+//! format they came in, or as `.knp` or `.pptx`.
+
+#[cfg(test)]
+mod tests;
+
+use crate::workspace::{self, system_mode};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use kernova_editor::fonts::FontBook;
+use kernova_editor::layout::PX_PER_PT;
+use kernova_editor::slide_view::{SlidePictures, paint_slide, slide_points};
+use kernova_format::{FileKind, PresentationFormat};
+use kernova_slides::{History, Layout, Origin, Presentation};
+use neo_ui::chrome::Titlebar;
+use neo_ui::{Button, ThumbnailDelegate, ThumbnailEvent, ThumbnailList, Toast, ZoomControl};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+actions!(
+    kernova_presentation,
+    [
+        NewPresentation,
+        OpenFile,
+        SavePresentation,
+        SavePresentationAs,
+        ClosePresentation,
+        UndoEdit,
+        RedoEdit,
+        NextSlide,
+        PreviousSlide,
+        FirstSlide,
+        LastSlide
+    ]
+);
+
+const CONTEXT: &str = "Presentation";
+/// The slide shown, when it has the focus.
+const SLIDE_CONTEXT: &str = "SlideView";
+
+/// The zoom the slide is drawn at, from 10% to 400%, as in PowerPoint.
+const LEAST_ZOOM: f32 = 10.;
+const MOST_ZOOM: f32 = 400.;
+/// The space around the slide when it is fitted to the window.
+const FIT_MARGIN: f32 = 24.;
+/// How wide the slide pane is.
+const PANE_WIDTH: f32 = 196.;
+
+pub fn bind_keys(cx: &mut App) {
+    let key = |mac: &'static str, other: &'static str| {
+        if cfg!(target_os = "macos") {
+            mac
+        } else {
+            other
+        }
+    };
+    cx.bind_keys([
+        // Ctrl+N makes another blank presentation, as in PowerPoint.
+        KeyBinding::new(key("cmd-n", "ctrl-n"), NewPresentation, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-o", "ctrl-o"), OpenFile, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-o", "ctrl-f12"), OpenFile, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-s", "ctrl-s"), SavePresentation, Some(CONTEXT)),
+        // PowerPoint's, as Word's: F12 saves as, Shift+F12 saves.
+        KeyBinding::new(key("cmd-shift-s", "f12"), SavePresentationAs, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-s", "shift-f12"), SavePresentation, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-w", "ctrl-w"), ClosePresentation, Some(CONTEXT)),
+        KeyBinding::new("ctrl-f4", ClosePresentation, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-z", "ctrl-z"), UndoEdit, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-shift-z", "ctrl-y"), RedoEdit, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-y", "ctrl-shift-z"), RedoEdit, Some(CONTEXT)),
+        // On the slide shown, these page through the slides, as in
+        // PowerPoint's normal view with nothing selected.
+        KeyBinding::new("pagedown", NextSlide, Some(SLIDE_CONTEXT)),
+        KeyBinding::new("down", NextSlide, Some(SLIDE_CONTEXT)),
+        KeyBinding::new("right", NextSlide, Some(SLIDE_CONTEXT)),
+        KeyBinding::new("pageup", PreviousSlide, Some(SLIDE_CONTEXT)),
+        KeyBinding::new("up", PreviousSlide, Some(SLIDE_CONTEXT)),
+        KeyBinding::new("left", PreviousSlide, Some(SLIDE_CONTEXT)),
+        KeyBinding::new("home", FirstSlide, Some(SLIDE_CONTEXT)),
+        KeyBinding::new("end", LastSlide, Some(SLIDE_CONTEXT)),
+    ]);
+}
+
+/// Whether a file holds a presentation: by its extension, or by its
+/// content when the extension is not one Kernova knows.
+pub fn is_presentation(path: &Path) -> bool {
+    let kind = FileKind::from_path(path).or_else(|| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| FileKind::detect(path, &bytes))
+    });
+    kind == Some(FileKind::Presentation)
+}
+
+/// Opens a workbook or a presentation in a window of its kind, and says
+/// whether it did; anything else is for a document window.
+pub fn open_in_own_window(path: &Path, cx: &mut App) -> bool {
+    if crate::workbook::is_workbook(path) {
+        crate::workbook::open_workbook(path.to_owned(), cx);
+        true
+    } else if is_presentation(path) {
+        open_presentation(path.to_owned(), cx);
+        true
+    } else {
+        false
+    }
+}
+
+/// Opens a presentation from a file in a window of its own.
+pub fn open_presentation(path: PathBuf, cx: &mut App) {
+    let opening = open_window(cx);
+    cx.spawn(async move |cx| {
+        let (window, shown) = opening.await?;
+        window.update(cx, |_, window, cx| {
+            shown.update(cx, |shown, cx| shown.load(path, window, cx));
+        })?;
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Opens a window with a blank presentation: one title slide, as
+/// PowerPoint's blank presentation has.
+pub fn open_window(
+    cx: &mut App,
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<PresentationWindow>)>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(760.)), cx)),
+        titlebar: Some(workspace::titlebar_options()),
+        app_owns_titlebar_drag: true,
+        window_min_size: Some(size(px(480.), px(320.))),
+        app_id: Some("kernova".into()),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| PresentationWindow::new(window, cx))
+    })
+}
+
+/// A blank presentation: one title slide.
+pub(crate) fn blank() -> Presentation {
+    let mut presentation = Presentation::new();
+    let _ = presentation.edit(Origin::System, |tx| tx.add_slide(0, Layout::Title));
+    presentation
+}
+
+/// The file a presentation came from or was saved to.
+#[derive(Clone, Debug)]
+struct SlidesFile {
+    path: PathBuf,
+    format: PresentationFormat,
+    /// What could not be imported, which saving over the file would lose;
+    /// empty once the user agreed to that or saved elsewhere.
+    dropped: Vec<String>,
+}
+
+/// What the slide pane asks about the slides.
+struct SlideThumbs {
+    presentation: Rc<Presentation>,
+    fonts: Rc<FontBook>,
+    pictures: Rc<SlidePictures>,
+}
+
+impl ThumbnailDelegate for SlideThumbs {
+    fn count(&self, _: &App) -> usize {
+        self.presentation.slides().len()
+    }
+
+    fn key(&self, ix: usize, _: &App) -> u64 {
+        self.presentation.slides()[ix].id.0
+    }
+
+    fn aspect_ratio(&self, _: &App) -> f32 {
+        let (width, height) = slide_points(&self.presentation);
+        width / height
+    }
+
+    fn render(&self, ix: usize, _: Size<Pixels>, _: &mut Window, _: &mut App) -> AnyElement {
+        let (presentation, fonts, pictures) = (
+            self.presentation.clone(),
+            self.fonts.clone(),
+            self.pictures.clone(),
+        );
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                paint_slide(&presentation, ix, bounds, &fonts, &pictures, window, cx)
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+
+    fn label(&self, ix: usize, _: &App) -> SharedString {
+        slide_label(&self.presentation, ix).into()
+    }
+
+    fn dimmed(&self, ix: usize, _: &App) -> bool {
+        self.presentation.slides()[ix].hidden
+    }
+}
+
+/// What a screen reader calls a slide: "幻灯片 3：结果", as PowerPoint's
+/// slide pane says it.
+fn slide_label(presentation: &Presentation, ix: usize) -> String {
+    let number = ix + 1;
+    match presentation.slides()[ix]
+        .title()
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty())
+    {
+        Some(title) => format!("幻灯片 {number}：{title}"),
+        None => format!("幻灯片 {number}"),
+    }
+}
+
+pub struct PresentationWindow {
+    presentation: Rc<Presentation>,
+    history: History,
+    /// How many edits away from the file the presentation is: up with each
+    /// edit and redo, down with each undo.
+    changes: i64,
+    saved_changes: i64,
+    file: Option<SlidesFile>,
+    busy: bool,
+    /// Set once the user agreed to close, so the next close goes through.
+    closing: bool,
+    /// The slide shown, by its place.
+    current: usize,
+    thumbnails: Entity<ThumbnailList<SlideThumbs>>,
+    fonts: Rc<FontBook>,
+    pictures: Rc<SlidePictures>,
+    /// The zoom in percent, and whether it follows the window's size, as
+    /// PowerPoint's 适应窗口大小 does until the zoom is changed.
+    zoom: f32,
+    fit: bool,
+    /// Where the slide area was last drawn.
+    area: Rc<Cell<Bounds<Pixels>>>,
+    /// How far the wheel has turned towards the next slide, in lines.
+    wheel: Rc<Cell<f32>>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl PresentationWindow {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let presentation = Rc::new(blank());
+        let fonts = Rc::new(FontBook::new(window.text_system().all_font_names()));
+        let pictures = Rc::new(SlidePictures::new(&presentation));
+        let thumbs = SlideThumbs {
+            presentation: presentation.clone(),
+            fonts: fonts.clone(),
+            pictures: pictures.clone(),
+        };
+        let thumbnails = cx.new(|cx| {
+            ThumbnailList::new(thumbs, window, cx)
+                .reorderable(false)
+                .accessibility_label("幻灯片")
+        });
+        let picked = cx.subscribe_in(&thumbnails, window, Self::thumbnail_event);
+        // The look follows the system from light to dark and back.
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            let mode = system_mode(window.appearance());
+            if neo_look::chosen(cx).mode() != mode {
+                neo_look::choose(neo_look::chosen(cx).with_mode(mode), cx);
+                cx.refresh_windows();
+            }
+        });
+        let shown = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            shown
+                .update(cx, |this, cx| this.should_close(window, cx))
+                .unwrap_or(true)
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        #[cfg(test)]
+        tests::OPENED.with(|opened| opened.borrow_mut().push(cx.entity().downgrade()));
+        let mut this = PresentationWindow {
+            presentation,
+            history: History::new(100),
+            changes: 0,
+            saved_changes: 0,
+            file: None,
+            busy: false,
+            closing: false,
+            current: 0,
+            thumbnails,
+            fonts,
+            pictures,
+            zoom: 100.,
+            fit: true,
+            area: Rc::default(),
+            wheel: Rc::default(),
+            focus,
+            scroll: ScrollHandle::new(),
+            _subscriptions: vec![picked, appearance],
+        };
+        this.show_slide(0, cx);
+        this.update_title(window, cx);
+        this
+    }
+
+    fn is_modified(&self) -> bool {
+        self.changes != self.saved_changes
+    }
+
+    fn display_name(&self) -> String {
+        self.file
+            .as_ref()
+            .and_then(|file| file.path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未命名演示文稿".to_owned())
+    }
+
+    fn update_title(&self, window: &mut Window, _: &App) {
+        let modified = if self.is_modified() { "*" } else { "" };
+        window.set_window_title(&format!("{}{} - Kernova", self.display_name(), modified));
+    }
+
+    fn notify(&self, toast: Toast, window: &mut Window, cx: &mut App) {
+        window.push_notification(toast, cx);
+    }
+
+    /// Puts a presentation in the window, as opened: the first slide shown,
+    /// nothing to undo.
+    fn replace(&mut self, presentation: Presentation, cx: &mut Context<Self>) {
+        self.presentation = Rc::new(presentation);
+        self.history.clear();
+        self.changes = 0;
+        self.saved_changes = 0;
+        self.refresh_slides(cx);
+        self.current = usize::MAX;
+        self.show_slide(0, cx);
+    }
+
+    /// Hands the presentation as it is now to the slide pane.
+    fn refresh_slides(&mut self, cx: &mut Context<Self>) {
+        let mut pictures = (*self.pictures).clone();
+        pictures.update(&self.presentation);
+        self.pictures = Rc::new(pictures);
+        let (presentation, pictures) = (self.presentation.clone(), self.pictures.clone());
+        self.thumbnails.update(cx, |list, cx| {
+            let thumbs = list.delegate_mut();
+            thumbs.presentation = presentation;
+            thumbs.pictures = pictures;
+            list.refresh(cx);
+        });
+    }
+
+    // ----- Slides ------------------------------------------------------------
+
+    fn slide_count(&self) -> usize {
+        self.presentation.slides().len()
+    }
+
+    /// Shows the slide at `index`, kept within the slides, and chooses it
+    /// in the slide pane.
+    fn show_slide(&mut self, index: usize, cx: &mut Context<Self>) {
+        let count = self.slide_count();
+        let index = index.min(count.saturating_sub(1));
+        let changed = index != self.current;
+        self.current = index;
+        let key = self
+            .presentation
+            .slides()
+            .get(index)
+            .map(|slide| slide.id.0);
+        self.thumbnails.update(cx, |list, cx| {
+            let (chosen, active) = list.selection();
+            if active != key || chosen.len() != usize::from(key.is_some()) {
+                list.set_selection(key, key, cx);
+            }
+        });
+        if changed {
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        cx.notify();
+    }
+
+    fn thumbnail_event(
+        &mut self,
+        list: &Entity<ThumbnailList<SlideThumbs>>,
+        event: &ThumbnailEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ThumbnailEvent::SelectionChanged => {
+                let active = list.read(cx).selection().1;
+                if let Some(index) = active.and_then(|key| self.index_of(key)) {
+                    self.current = index;
+                    cx.notify();
+                }
+            }
+            ThumbnailEvent::Activated(key) => {
+                if let Some(index) = self.index_of(*key) {
+                    self.show_slide(index, cx);
+                    window.focus(&self.focus, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn index_of(&self, key: u64) -> Option<usize> {
+        self.presentation
+            .slides()
+            .iter()
+            .position(|slide| slide.id.0 == key)
+    }
+
+    fn next_slide(&mut self, _: &NextSlide, _: &mut Window, cx: &mut Context<Self>) {
+        if self.current + 1 < self.slide_count() {
+            self.show_slide(self.current + 1, cx);
+        }
+    }
+
+    fn previous_slide(&mut self, _: &PreviousSlide, _: &mut Window, cx: &mut Context<Self>) {
+        if self.current > 0 {
+            self.show_slide(self.current - 1, cx);
+        }
+    }
+
+    fn first_slide(&mut self, _: &FirstSlide, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_slide(0, cx);
+    }
+
+    fn last_slide(&mut self, _: &LastSlide, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_slide(self.slide_count().saturating_sub(1), cx);
+    }
+
+    // ----- Zoom --------------------------------------------------------------
+
+    /// The zoom that fits the slide in the slide area, with room around it.
+    fn fitted_zoom(&self) -> f32 {
+        let area = self.area.get().size;
+        let (width, height) = slide_points(&self.presentation);
+        let (room_x, room_y) = (
+            f32::from(area.width) - 2. * FIT_MARGIN,
+            f32::from(area.height) - 2. * FIT_MARGIN,
+        );
+        if room_x <= 0. || room_y <= 0. || width <= 0. || height <= 0. {
+            return 100.;
+        }
+        let fitted = (room_x / (width * PX_PER_PT)).min(room_y / (height * PX_PER_PT)) * 100.;
+        fitted.clamp(LEAST_ZOOM, MOST_ZOOM)
+    }
+
+    /// The zoom the slide is drawn at now.
+    fn shown_zoom(&self) -> f32 {
+        if self.fit {
+            self.fitted_zoom()
+        } else {
+            self.zoom
+        }
+    }
+
+    fn set_zoom(&mut self, percent: f32, cx: &mut Context<Self>) {
+        self.zoom = percent.clamp(LEAST_ZOOM, MOST_ZOOM).round();
+        self.fit = false;
+        cx.notify();
+    }
+
+    /// PowerPoint's 适应窗口大小: the slide follows the window's size again.
+    fn fit_to_window(&mut self, cx: &mut Context<Self>) {
+        self.fit = true;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// The wheel over the slide: with Ctrl it zooms, by 10% a notch; with
+    /// the slide fitted it pages through the slides, a slide a notch, as
+    /// PowerPoint does.
+    fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+        let lines = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 40.,
+            ScrollDelta::Pages(pages) => pages.y * 3.,
+        };
+        if event.modifiers.secondary(cx) {
+            let percent = ((self.shown_zoom() + lines * 10.) / 5.).round() * 5.;
+            self.set_zoom(percent, cx);
+            return true;
+        }
+        if !self.fit {
+            return false;
+        }
+        let turned = self.wheel.get() - lines;
+        if turned >= 1. {
+            self.wheel.set(0.);
+            if self.current + 1 < self.slide_count() {
+                self.show_slide(self.current + 1, cx);
+            }
+        } else if turned <= -1. {
+            self.wheel.set(0.);
+            if self.current > 0 {
+                self.show_slide(self.current - 1, cx);
+            }
+        } else {
+            self.wheel.set(turned);
+        }
+        true
+    }
+
+    // ----- Editing -----------------------------------------------------------
+
+    fn undo(&mut self, _: &UndoEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let presentation = Rc::make_mut(&mut self.presentation);
+        if let Ok(Some(_)) = self.history.undo(presentation) {
+            self.changes -= 1;
+            self.after_history(window, cx);
+        }
+    }
+
+    fn redo(&mut self, _: &RedoEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let presentation = Rc::make_mut(&mut self.presentation);
+        if let Ok(Some(_)) = self.history.redo(presentation) {
+            self.changes += 1;
+            self.after_history(window, cx);
+        }
+    }
+
+    fn after_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_slides(cx);
+        self.show_slide(self.current, cx);
+        self.update_title(window, cx);
+    }
+
+    // ----- Opening -----------------------------------------------------------
+
+    fn new_presentation(&mut self, _: &NewPresentation, _: &mut Window, cx: &mut Context<Self>) {
+        open_window(cx).detach_and_log_err(cx);
+    }
+
+    /// Ctrl+O: a file from a folder, opened in a window of its kind.
+    fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("打开".into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            if let Some(path) = paths.into_iter().next() {
+                let _ = cx.update(|_, cx| crate::workbook::open_file(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Reads a presentation into this window.
+    pub(crate) fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let task = cx.background_spawn({
+            let path = path.clone();
+            async move { kernova_format::presentation::open(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok((format, imported)) => {
+                        crate::state::update(cx, |state| state.recent.add(&path));
+                        this.file = Some(SlidesFile {
+                            path,
+                            format,
+                            dropped: imported.warnings.clone(),
+                        });
+                        this.replace(imported.presentation, cx);
+                        this.fit_to_window(cx);
+                        this.update_title(window, cx);
+                        window.focus(&this.focus, cx);
+                        if !imported.warnings.is_empty() {
+                            this.notify(
+                                Toast::warning(imported.warnings.join("\n"))
+                                    .title("部分内容未能完整导入"),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => this.notify(
+                        Toast::error(error.to_string()).title("无法打开文件"),
+                        window,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ----- Saving ------------------------------------------------------------
+
+    fn save_presentation(
+        &mut self,
+        _: &SavePresentation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save(false, window, cx);
+    }
+
+    fn save_presentation_as(
+        &mut self,
+        _: &SavePresentationAs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_save_path(false, window, cx);
+    }
+
+    /// Saves to the presentation's file, or asks for one; `then_close`
+    /// closes the window once it is saved.
+    fn save(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.file.clone() {
+            Some(file) => self.write(file, then_close, window, cx),
+            None => self.choose_save_path(then_close, window, cx),
+        }
+    }
+
+    fn choose_save_path(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (directory, name) = match &self.file {
+            Some(file) => (
+                file.path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(workspace::default_directory),
+                self.display_name(),
+            ),
+            None => (
+                workspace::default_directory(),
+                "未命名演示文稿.knp".to_owned(),
+            ),
+        };
+        let path = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut path))) = path.await else {
+                return;
+            };
+            let format = PresentationFormat::from_path(&path).unwrap_or_else(|| {
+                path.set_extension(PresentationFormat::Native.extension());
+                PresentationFormat::Native
+            });
+            let _ = this.update_in(cx, |this, window, cx| {
+                let file = SlidesFile {
+                    path,
+                    format,
+                    dropped: Vec::new(),
+                };
+                this.write(file, then_close, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Saves to `file`, first asking whether to where saving over the file
+    /// it came from loses what could not be imported from it.
+    fn write(
+        &mut self,
+        file: SlidesFile,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let lost = self
+            .file
+            .as_ref()
+            .filter(|current| {
+                !current.dropped.is_empty() && workspace::same_file(&current.path, &file.path)
+            })
+            .map(|current| current.dropped.clone());
+        let Some(lost) = lost else {
+            self.write_now(file, then_close, window, cx);
+            return;
+        };
+        let mut detail = vec!["打开这个文件时，以下内容没有导入 Kernova：".to_owned()];
+        detail.extend(lost.iter().map(|line| format!("· {line}")));
+        detail.push("保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。".into());
+        let shown = cx.entity().downgrade();
+        let asked = detail.into_iter().fold(
+            neo_ui::Question::new(format!("覆盖“{name}”会丢失其中未能导入的内容")),
+            |asked, line| asked.detail(line),
+        );
+        asked
+            .primary("另存为…")
+            .danger("仍然覆盖")
+            .answer("取消")
+            .escape(2)
+            .w(px(440.))
+            .ask(window, cx, move |answer, window, cx| {
+                let _ = shown.update(cx, |this, cx| match answer {
+                    0 => this.choose_save_path(then_close, window, cx),
+                    1 => {
+                        let mut file = file.clone();
+                        file.dropped.clear();
+                        if let Some(current) = this.file.as_mut() {
+                            current.dropped.clear();
+                        }
+                        this.write_now(file, then_close, window, cx)
+                    }
+                    _ => {}
+                });
+            });
+    }
+
+    fn write_now(
+        &mut self,
+        mut file: SlidesFile,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        file.dropped.clear();
+        let presentation = self.presentation.clone();
+        let changes = self.changes;
+        self.busy = true;
+        cx.notify();
+        let task = cx.background_spawn({
+            let path = file.path.clone();
+            let presentation = (*presentation).clone();
+            async move { kernova_format::presentation::save(&path, file.format, &presentation) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        crate::state::update(cx, |state| state.recent.add(&file.path));
+                        let format = file.format;
+                        this.file = Some(file);
+                        this.saved_changes = changes;
+                        this.update_title(window, cx);
+                        if format == PresentationFormat::Pptx {
+                            this.notify(
+                                Toast::info(
+                                    "已保存为“PowerPoint 演示文稿”格式。Kernova 演示文稿的个别设置可能无法保留，如需完整保留，请另存为 .knp 文件。",
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
+                        if then_close {
+                            this.closing = true;
+                            window.remove_window();
+                        }
+                    }
+                    Err(error) => this.notify(
+                        Toast::error(error.to_string()).title("保存失败"),
+                        window,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ----- Closing -----------------------------------------------------------
+
+    fn close_presentation(
+        &mut self,
+        _: &ClosePresentation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing || !self.is_modified() {
+            return true;
+        }
+        let shown = cx.entity().downgrade();
+        neo_ui::Question::new(format!("是否保存对“{}”的更改？", self.display_name()))
+            .detail("如果不保存，所做的更改将会丢失。")
+            .primary("保存")
+            .answer("不保存")
+            .answer("取消")
+            .escape(2)
+            .w(px(440.))
+            .ask(window, cx, move |answer, window, cx| {
+                let _ = shown.update(cx, |this, cx| match answer {
+                    0 => this.save(true, window, cx),
+                    1 => {
+                        this.closing = true;
+                        window.remove_window();
+                    }
+                    _ => {}
+                });
+            });
+        false
+    }
+}
+
+impl PresentationWindow {
+    fn title_bar(&self, cx: &mut Context<Self>) -> Titlebar {
+        let theme = cx.theme();
+        let (foreground, muted, primary) =
+            (theme.foreground, theme.muted_foreground, theme.primary);
+        let (modified, can_undo, can_redo) = (
+            self.is_modified(),
+            self.history.can_undo(),
+            self.history.can_redo(),
+        );
+        let name = div()
+            .id("presentation-title")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .min_w_0()
+            .gap_1()
+            .text_sm()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(foreground)
+                    .child(self.display_name()),
+            )
+            .when(modified, |row| {
+                row.child(div().flex_shrink_0().text_color(muted).child("· 已修改"))
+            });
+        let mark = gpui_kit::component::Icon::new(IconName::Presentation)
+            .size_5()
+            .text_color(primary);
+        let save = Button::new("quick-save")
+            .ghost()
+            .icon(IconName::Save)
+            .accessibility_label("保存")
+            .tooltip("保存 (Ctrl+S)")
+            .disabled(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.save_presentation(&SavePresentation, window, cx)
+            }));
+        let undo = Button::new("undo")
+            .ghost()
+            .icon(IconName::Undo2)
+            .accessibility_label("撤销")
+            .tooltip("撤销 (Ctrl+Z)")
+            .disabled(!can_undo)
+            .on_click(cx.listener(|this, _, window, cx| this.undo(&UndoEdit, window, cx)));
+        let redo = Button::new("redo")
+            .ghost()
+            .icon(IconName::Redo2)
+            .accessibility_label("重做")
+            .tooltip("重做 (Ctrl+Y)")
+            .disabled(!can_redo)
+            .on_click(cx.listener(|this, _, window, cx| this.redo(&RedoEdit, window, cx)));
+        let titlebar = Titlebar::new("Kernova", mark)
+            .navigation(false)
+            .mode_toggle(false)
+            .push_left(save)
+            .push_left(undo)
+            .push_left(redo)
+            .center(name);
+        if !cfg!(target_os = "linux") {
+            return titlebar;
+        }
+        let shown = cx.entity().downgrade();
+        titlebar
+            .on_minimize(|window, _| window.minimize_window())
+            .on_maximize(|window, _| window.zoom_window())
+            .on_close(move |window, cx| {
+                let close = shown
+                    .update(cx, |this, cx| this.should_close(window, cx))
+                    .unwrap_or(true);
+                if close {
+                    window.remove_window();
+                }
+            })
+    }
+
+    /// The slide pane: the slides' thumbnails, down the left.
+    fn slide_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("slide-pane")
+            .flex_shrink_0()
+            .w(px(PANE_WIDTH))
+            .h_full()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(self.thumbnails.clone())
+            .test_support()
+            .into_any_element()
+    }
+
+    /// The slide shown, on the grey of PowerPoint's work area: centred while
+    /// it fits, scrolled once it is larger than the window.
+    fn slide_area(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (work, border, muted) = (theme.muted, theme.border, theme.muted_foreground);
+        let zoom = self.shown_zoom();
+        let (width, height) = slide_points(&self.presentation);
+        let scale = zoom / 100. * PX_PER_PT;
+        let slide_size = size(px(width * scale), px(height * scale));
+        let shown_area = self.area.get().size;
+        let room = size(
+            shown_area.width.max(slide_size.width + px(2. * FIT_MARGIN)),
+            shown_area
+                .height
+                .max(slide_size.height + px(2. * FIT_MARGIN)),
+        );
+        let current = self.current;
+        let slide = (current < self.slide_count()).then(|| {
+            let (presentation, fonts, pictures) = (
+                self.presentation.clone(),
+                self.fonts.clone(),
+                self.pictures.clone(),
+            );
+            div()
+                .id("slide")
+                .flex_shrink_0()
+                .w(slide_size.width)
+                .h(slide_size.height)
+                .border_1()
+                .border_color(border)
+                .shadow_md()
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            paint_slide(
+                                &presentation,
+                                current,
+                                bounds,
+                                &fonts,
+                                &pictures,
+                                window,
+                                cx,
+                            )
+                        },
+                    )
+                    .size_full(),
+                )
+                .test_support()
+        });
+        let shown = cx.entity().downgrade();
+        let area = self.area.clone();
+        div()
+            .id("slide-area-frame")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("slide-area")
+                    .key_context(SLIDE_CONTEXT)
+                    .track_focus(&self.focus)
+                    .size_full()
+                    .bg(work)
+                    .overflow_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+                    )
+                    .child(
+                        // As large as the area, or as the slide with room
+                        // around it once it is larger: centred while it
+                        // fits, scrolled from its corner once it does not.
+                        div()
+                            .w(room.width)
+                            .h(room.height)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p(px(FIT_MARGIN))
+                            .map(|centre| match slide {
+                                Some(slide) => centre.child(slide),
+                                None => centre.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child("演示文稿中没有幻灯片"),
+                                ),
+                            }),
+                    )
+                    .test_support(),
+            )
+            .child(
+                // Where the area is, for fitting the slide to it, and the
+                // wheel over it, taken before the area scrolls with it.
+                canvas(
+                    move |bounds, _, _| bounds,
+                    move |bounds, measured, window, _| {
+                        if area.get() != measured {
+                            area.set(measured);
+                            window.refresh();
+                        }
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                            if phase != DispatchPhase::Capture || !bounds.contains(&event.position)
+                            {
+                                return;
+                            }
+                            let taken = shown
+                                .update(cx, |this, cx| this.wheel(event, cx))
+                                .unwrap_or(false);
+                            if taken {
+                                cx.stop_propagation();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    /// Where the slide shown is, as PowerPoint's status bar says it.
+    fn place_text(&self) -> SharedString {
+        let count = self.slide_count();
+        if count == 0 {
+            "没有幻灯片".into()
+        } else {
+            format!("幻灯片 第 {} 张，共 {} 张", self.current + 1, count).into()
+        }
+    }
+
+    /// PowerPoint's status bar: the slide's number at the left, the zoom at
+    /// the right.
+    fn status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let place = self.place_text();
+        let roomy = window.viewport_size().width >= window.rem_size() * 40.;
+        h_flex()
+            .id("status-bar")
+            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
+            .px_3()
+            .py_0p5()
+            .gap_3()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .id("status-place")
+                    .flex_shrink_0()
+                    .child(place)
+                    .test_support(),
+            )
+            .child(div().flex_1())
+            .when(self.busy, |row| {
+                row.child(div().flex_shrink_0().child("正在处理…"))
+            })
+            .child(
+                ZoomControl::new("zoom", self.shown_zoom().round())
+                    .range(LEAST_ZOOM, MOST_ZOOM)
+                    .centred_on(100.)
+                    .slider_shown(roomy)
+                    .on_change(cx.listener(|this, asked: &f32, window, cx| {
+                        let by_key = window.last_input_was_keyboard();
+                        this.set_zoom(*asked, cx);
+                        if !by_key {
+                            window.focus(&this.focus, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("fit-slide")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Maximize)
+                    .accessibility_label("适应窗口大小")
+                    .tooltip("使幻灯片适应当前窗口")
+                    .selected(self.fit)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.fit_to_window(cx);
+                        window.focus(&this.focus, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for PresentationWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title_bar = self.title_bar(cx);
+        let pane = self.slide_pane(cx);
+        let area = self.slide_area(cx);
+        let status = self.status_bar(window, cx);
+        v_flex()
+            .key_context(CONTEXT)
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .on_action(cx.listener(Self::new_presentation))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::save_presentation))
+            .on_action(cx.listener(Self::save_presentation_as))
+            .on_action(cx.listener(Self::close_presentation))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::next_slide))
+            .on_action(cx.listener(Self::previous_slide))
+            .on_action(cx.listener(Self::first_slide))
+            .on_action(cx.listener(Self::last_slide))
+            .child(title_bar)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(pane)
+                    .child(area),
+            )
+            .child(status)
+    }
+}

@@ -454,6 +454,18 @@ impl WorkbookWindow {
                     workspace::open_window(cx).detach_and_log_err(cx);
                 })),
             )
+            .child(
+                tile(
+                    "new-presentation",
+                    IconName::Presentation,
+                    "空白演示文稿",
+                    "在新窗口中新建空白演示文稿",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_backstage(window, cx);
+                    crate::slides::open_window(cx).detach_and_log_err(cx);
+                })),
+            )
             .into_any_element()
     }
 

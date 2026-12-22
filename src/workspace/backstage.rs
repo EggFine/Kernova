@@ -386,6 +386,20 @@ impl Workspace {
                         crate::workbook::open_window(cx).detach_and_log_err(cx);
                     })),
             )
+            .child(
+                Button::new("new-presentation")
+                    .outline()
+                    .icon(IconName::Presentation)
+                    .label("空白演示文稿")
+                    .tooltip("在新窗口中新建空白演示文稿")
+                    .h(rems(7.))
+                    .w(rems(10.))
+                    .flex_col()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_backstage(window, cx);
+                        crate::slides::open_window(cx).detach_and_log_err(cx);
+                    })),
+            )
     }
 
     /// 打开: the documents used lately, and 浏览.

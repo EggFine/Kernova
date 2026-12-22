@@ -20,6 +20,8 @@ pub mod links;
 pub mod numbering;
 pub mod pdf;
 pub mod sheet_pdf;
+mod slide_draw;
+pub mod slide_view;
 pub mod slides_pdf;
 pub mod text_box;
 

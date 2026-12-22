@@ -422,11 +422,11 @@ impl Workspace {
         self.confirm_discard(AfterSave::NewDocument, window, cx);
     }
 
-    /// Opens a file, asking first about unsaved changes. A workbook opens
-    /// in a window of its own, leaving the document as it is.
+    /// Opens a file, asking first about unsaved changes. A workbook or a
+    /// presentation opens in a window of its own, leaving the document as
+    /// it is.
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::workbook::is_workbook(&path) {
-            crate::workbook::open_workbook(path, cx);
+        if crate::slides::open_in_own_window(&path, cx) {
             return;
         }
         self.confirm_discard(AfterSave::Open(Some(path)), window, cx);
@@ -447,9 +447,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if crate::workbook::is_workbook(&path) {
-                    crate::workbook::open_workbook(path, cx);
-                } else {
+                if !crate::slides::open_in_own_window(&path, cx) {
                     this.load(path, window, cx)
                 }
             });

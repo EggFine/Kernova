@@ -96,6 +96,8 @@ gpui_kit::assets::icon_assets!(
         FileX,
         // The workbook window's mark and 新建's blank workbook.
         FileSpreadsheet,
+        Presentation,
+        Maximize,
         // The workbook's 开始: alignment, wrapping, fill, borders, number
         // formats and clearing.
         AlignVerticalJustifyStart,

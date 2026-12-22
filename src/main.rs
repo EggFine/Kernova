@@ -5,6 +5,7 @@
 
 mod assets;
 mod recovery;
+mod slides;
 mod state;
 mod workbook;
 mod workspace;
@@ -49,6 +50,7 @@ fn main() {
             kernova_editor::init(cx);
             workspace::bind_keys(cx);
             workbook::bind_keys(cx);
+            slides::bind_keys(cx);
             // The documents used lately and where the window was.
             cx.set_global(state::StateStore::for_user());
             cx.on_window_closed(|cx, _| {
@@ -58,10 +60,12 @@ fn main() {
             })
             .detach();
 
-            // A workbook opens in a workbook window, anything else in a
-            // document window.
-            if let Some(book) = path.as_ref().filter(|path| workbook::is_workbook(path)) {
-                workbook::open_workbook(book.clone(), cx);
+            // A workbook opens in a workbook window, a presentation in a
+            // presentation window, anything else in a document window.
+            if path
+                .as_ref()
+                .is_some_and(|path| slides::open_in_own_window(path, cx))
+            {
                 return;
             }
             let opening = workspace::open_window(cx);
