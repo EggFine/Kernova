@@ -38,6 +38,7 @@ mod text;
 mod web;
 
 pub(crate) use args::Args;
+pub(crate) use search::Indexes;
 
 use super::eval::Calc;
 use super::node::Node;
@@ -160,6 +161,31 @@ impl Func {
 
     pub fn no_ranges(&self) -> bool {
         self.traits & NO_RANGES != 0
+    }
+
+    /// Whether it gives references that may differ for each place of an
+    /// array it is called with.
+    pub fn gives_references(&self) -> bool {
+        matches!(self.name, "INDEX" | "INDIRECT" | "OFFSET" | "XLOOKUP")
+    }
+
+    /// Whether it takes several references one by one, giving a result for
+    /// each: `SUBTOTAL(103,OFFSET(A2,ROW(A2:A9)-2,0))` is an array. Others
+    /// take the values of all of them.
+    pub fn takes_each_reference(&self) -> bool {
+        const NAMES: [&str; 10] = [
+            "AVERAGEIF",
+            "AVERAGEIFS",
+            "COUNTBLANK",
+            "COUNTIF",
+            "COUNTIFS",
+            "MAXIFS",
+            "MINIFS",
+            "SUBTOTAL",
+            "SUMIF",
+            "SUMIFS",
+        ];
+        self.category == Category::Database || NAMES.contains(&self.name)
     }
 
     pub const fn with(mut self, traits: u16) -> Func {

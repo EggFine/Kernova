@@ -1,21 +1,98 @@
 //! Finding a value in a row or a column, as MATCH, VLOOKUP and XLOOKUP do.
 
 use super::criteria::Pattern;
-use crate::Value;
-use crate::formula::value::{Array, compare, sort_order};
+use crate::format::round15;
+use crate::formula::value::{Array, Res, compare, folded, sort_order};
+use crate::{CellError, Value};
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// A value by which others are told to be the same: text whatever its
+/// case, numbers by 15 digits, and an empty cell only like another.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Key {
+    Empty,
+    Number(u64),
+    Text(String),
+    Bool(bool),
+    Error(CellError),
+}
+
+impl Key {
+    pub fn new(value: &Value) -> Key {
+        match value {
+            Value::Empty => Key::Empty,
+            // Adding 0 makes one of the two zeros.
+            Value::Number(n) => Key::Number((round15(*n) + 0.0).to_bits()),
+            Value::Text(text) => Key::Text(folded(text).collect()),
+            Value::Bool(b) => Key::Bool(*b),
+            Value::Error(error) => Key::Error(*error),
+        }
+    }
+}
+
+/// Where each value of a line is first and last, for the lines that are
+/// searched again and again, as by formulas filled down a column.
+#[derive(Default)]
+pub(crate) struct Indexes(HashMap<(usize, bool, usize), Index>);
+
+struct Index {
+    /// Kept so that no other array takes its place in memory.
+    _array: Arc<Array>,
+    searches: u32,
+    places: HashMap<Key, (usize, usize)>,
+}
+
+/// Lines shorter than this are as quick to go through.
+const WORTH_AN_INDEX: usize = 64;
+/// Searches of a line before it gets an index.
+const SEARCHES: u32 = 3;
+/// Lines kept at a time.
+const MOST_INDEXES: usize = 32;
+
+impl Indexes {
+    /// The first and the last place of a value among those a line holds
+    /// one by one; `None` if there is no index for the line.
+    fn places(&mut self, needle: &Value, line: Line) -> Option<Option<(usize, usize)>> {
+        // An array nothing else holds is gone after this search.
+        if line.held() < WORTH_AN_INDEX || Arc::strong_count(line.array) < 2 {
+            return None;
+        }
+        let key = (Arc::as_ptr(line.array) as usize, line.across, line.at);
+        if self.0.len() >= MOST_INDEXES && !self.0.contains_key(&key) {
+            self.0.clear();
+        }
+        let index = self.0.entry(key).or_insert_with(|| Index {
+            _array: line.array.clone(),
+            searches: 0,
+            places: HashMap::new(),
+        });
+        index.searches = index.searches.saturating_add(1);
+        if index.searches < SEARCHES {
+            return None;
+        }
+        if index.searches == SEARCHES {
+            for i in 0..line.held() {
+                let place = index.places.entry(Key::new(line.get(i)));
+                place.or_insert((i, i)).1 = i;
+            }
+        }
+        Some(index.places.get(&Key::new(needle)).copied())
+    }
+}
 
 /// One row or column of an array.
 #[derive(Clone, Copy)]
 pub(crate) struct Line<'a> {
-    array: &'a Array,
+    array: &'a Arc<Array>,
     /// Along a row, or down a column.
     across: bool,
     at: usize,
 }
 
 impl<'a> Line<'a> {
-    pub fn row(array: &'a Array, row: usize) -> Self {
+    pub fn row(array: &'a Arc<Array>, row: usize) -> Self {
         Line {
             array,
             across: true,
@@ -23,7 +100,7 @@ impl<'a> Line<'a> {
         }
     }
 
-    pub fn column(array: &'a Array, col: usize) -> Self {
+    pub fn column(array: &'a Arc<Array>, col: usize) -> Self {
         Line {
             array,
             across: false,
@@ -32,7 +109,7 @@ impl<'a> Line<'a> {
     }
 
     /// An array of one row or one column as a line, `None` for a grid.
-    pub fn of(array: &'a Array) -> Option<Self> {
+    pub fn of(array: &'a Arc<Array>) -> Option<Self> {
         if array.cols() == 1 {
             Some(Line::column(array, 0))
         } else if array.rows() == 1 {
@@ -80,6 +157,22 @@ impl<'a> Line<'a> {
     }
 }
 
+/// The first value of a line that is the same as `needle`, or the last.
+fn find_same(indexes: &mut Indexes, needle: &Value, line: Line, backwards: bool) -> Option<usize> {
+    let same = |value: &Value| same_kind(value, needle) && sort_order(value, needle).is_eq();
+    let Some(places) = indexes.places(needle, line) else {
+        return line.first(backwards, same);
+    };
+    let held = line.held();
+    let past = held < line.len() && same(line.get(held));
+    match (places, backwards) {
+        (_, true) if past => Some(line.len() - 1),
+        (Some((_, last)), true) => Some(last),
+        (Some((first, _)), false) => Some(first),
+        (None, _) => past.then_some(held),
+    }
+}
+
 /// Whether two values are of a kind that Excel compares when it looks for
 /// one among the other: numbers with numbers, text with text.
 fn same_kind(a: &Value, b: &Value) -> bool {
@@ -88,7 +181,7 @@ fn same_kind(a: &Value, b: &Value) -> bool {
 
 /// Where a value equal to `needle` is first, as MATCH and VLOOKUP find an
 /// exact one: text may have `*` and `?` in it.
-pub(crate) fn find_exact(needle: &Value, line: Line) -> Option<usize> {
+pub(crate) fn find_exact(indexes: &mut Indexes, needle: &Value, line: Line) -> Option<usize> {
     match needle {
         Value::Text(text) if text.contains(['*', '?', '~']) => {
             let pattern = Pattern::new(text);
@@ -98,24 +191,16 @@ pub(crate) fn find_exact(needle: &Value, line: Line) -> Option<usize> {
             )
         }
         // An empty cell looked for stands for 0.
-        Value::Empty => find_exact(&Value::Number(0.0), line),
-        _ => line.first(false, |value| {
-            same_kind(value, needle) && compare(value, needle).is_eq()
-        }),
+        Value::Empty => find_same(indexes, &Value::Number(0.0), line, false),
+        _ => find_same(indexes, needle, line, false),
     }
 }
 
-/// The last value not past `needle` in sorted data, by halving the data as
-/// Excel does. `down` is for data sorted downwards. Values of another kind
-/// are passed over.
-pub(crate) fn find_sorted(needle: &Value, line: Line, down: bool) -> Option<usize> {
+/// The last value not above `needle` in data sorted upwards, by halving the
+/// data as Excel does. Values of another kind are passed over.
+pub(crate) fn find_sorted(needle: &Value, line: Line) -> Option<usize> {
     let zero = Value::Number(0.0);
     let needle = if needle.is_empty() { &zero } else { needle };
-    let past = if down {
-        Ordering::Less
-    } else {
-        Ordering::Greater
-    };
     let (mut low, mut high) = (0, line.held().min(line.len()));
     let mut found = None;
     while low < high {
@@ -125,11 +210,32 @@ pub(crate) fn find_sorted(needle: &Value, line: Line, down: bool) -> Option<usiz
             high = middle;
             continue;
         };
-        if compare(line.get(at), needle) == past {
+        if compare(line.get(at), needle).is_gt() {
             high = middle;
         } else {
             found = Some(at);
             low = at + 1;
+        }
+    }
+    found
+}
+
+/// The last value not below `needle` in data sorted downwards, or the first
+/// equal to it. Excel goes from the front here and stops at the first value
+/// that is below, so data sorted upwards has none.
+pub(crate) fn find_sorted_down(needle: &Value, line: Line) -> Option<usize> {
+    let zero = Value::Number(0.0);
+    let needle = if needle.is_empty() { &zero } else { needle };
+    let mut found = None;
+    for i in 0..line.held().min(line.len()) {
+        let value = line.get(i);
+        if !same_kind(value, needle) {
+            continue;
+        }
+        match compare(value, needle) {
+            Ordering::Less => break,
+            Ordering::Equal => return Some(i),
+            Ordering::Greater => found = Some(i),
         }
     }
     found
@@ -158,17 +264,28 @@ pub(crate) enum Way {
     },
 }
 
+/// Whether text fits a regular expression.
+pub(crate) type Fits = Box<dyn Fn(&str) -> bool>;
+
+/// A regular expression made ready, for [`Matching::Regex`].
+///
+/// The engine is that of the REGEX functions, which the text functions
+/// have yet to bring; until then every pattern is `#VALUE!`, as one that
+/// cannot be read is in Excel.
+pub(crate) fn regex(_pattern: &str) -> Res<Fits> {
+    Err(CellError::Value)
+}
+
 /// Where XLOOKUP and XMATCH find `needle`. `regex` tells whether text fits
 /// the pattern, for [`Matching::Regex`].
 pub(crate) fn find_new(
+    indexes: &mut Indexes,
     needle: &Value,
     line: Line,
     matching: Matching,
     way: Way,
     regex: &dyn Fn(&str) -> bool,
 ) -> Option<usize> {
-    let equal =
-        |value: &Value| same_kind(value, needle) && sort_order(value, needle) == Ordering::Equal;
     let backwards = way == Way::Backwards;
     match matching {
         Matching::Wildcard => match needle {
@@ -179,7 +296,7 @@ pub(crate) fn find_new(
                     |value| matches!(value, Value::Text(text) if pattern.matches(text)),
                 )
             }
-            _ => line.first(backwards, equal),
+            _ => find_same(indexes, needle, line, backwards),
         },
         Matching::Regex => line.first(
             backwards,
@@ -189,7 +306,7 @@ pub(crate) fn find_new(
             if let Way::Halving { down } = way {
                 return halve(needle, line, matching, down);
             }
-            if let Some(at) = line.first(backwards, equal) {
+            if let Some(at) = find_same(indexes, needle, line, backwards) {
                 return Some(at);
             }
             if matching == Matching::Exact {
@@ -201,10 +318,11 @@ pub(crate) fn find_new(
                 Ordering::Greater
             };
             // The nearest on that side; of several alike, the first met.
+            // Errors are near to nothing.
             let mut best: Option<usize> = None;
             let mut consider = |i: usize| {
                 let value = line.get(i);
-                if value.is_empty() || sort_order(value, needle) != side {
+                if is_nothing(value) || sort_order(value, needle) != side {
                     return;
                 }
                 if best.is_none_or(|best| sort_order(line.get(best), value) == side) {
@@ -226,6 +344,10 @@ fn halve(needle: &Value, line: Line, matching: Matching, down: bool) -> Option<u
     // The first place whose value is not before `needle` in the data's
     // order.
     let (mut low, mut high) = (0, line.held().min(line.len()));
+    // Empty cells below the data are no part of it.
+    while high > 0 && line.get(high - 1).is_empty() {
+        high -= 1;
+    }
     let before = if down {
         Ordering::Greater
     } else {
@@ -250,48 +372,111 @@ fn halve(needle: &Value, line: Line, matching: Matching, down: bool) -> Option<u
         (Matching::Larger, false) | (Matching::Smaller, true) => after,
         _ => None,
     }
+    .filter(|&at| !is_nothing(line.get(at)))
+}
+
+/// Whether a value is never the next one to another.
+fn is_nothing(value: &Value) -> bool {
+    matches!(value, Value::Empty | Value::Error(_))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn numbers(values: &[f64]) -> Array {
-        Array::column(values.iter().map(|n| Value::Number(*n)).collect()).unwrap()
+    fn numbers(values: &[f64]) -> Arc<Array> {
+        Arc::new(Array::column(values.iter().map(|n| Value::Number(*n)).collect()).unwrap())
     }
 
     #[test]
     fn halving_finds_the_last_not_past() {
         let up = numbers(&[1., 3., 3., 5.]);
         let line = Line::of(&up).unwrap();
-        let find = |x: f64| find_sorted(&Value::Number(x), line, false);
+        let find = |x: f64| find_sorted(&Value::Number(x), line);
         assert_eq!(find(0.), None);
         assert_eq!(find(3.), Some(2));
         assert_eq!(find(4.), Some(2));
         assert_eq!(find(9.), Some(3));
-        let down = numbers(&[5., 3., 1.]);
+        let down = numbers(&[5., 3., 3., 1.]);
         let line = Line::of(&down).unwrap();
-        assert_eq!(find_sorted(&Value::Number(4.), line, true), Some(0));
-        assert_eq!(find_sorted(&Value::Number(6.), line, true), None);
+        let find = |x: f64| find_sorted_down(&Value::Number(x), line);
+        assert_eq!(find(4.), Some(0));
+        assert_eq!(find(3.), Some(1));
+        assert_eq!(find(0.), Some(3));
+        assert_eq!(find(6.), None);
     }
 
     #[test]
     fn the_nearest_on_a_side_is_found_in_any_order() {
         let mixed = numbers(&[10., 30., 20.]);
         let line = Line::of(&mixed).unwrap();
-        let find =
-            |x: f64, matching, way| find_new(&Value::Number(x), line, matching, way, &|_| false);
+        let mut indexes = Indexes::default();
+        let mut find = |x: f64, matching, way| {
+            find_new(
+                &mut indexes,
+                &Value::Number(x),
+                line,
+                matching,
+                way,
+                &|_| false,
+            )
+        };
         assert_eq!(find(25., Matching::Smaller, Way::Forwards), Some(2));
         assert_eq!(find(25., Matching::Larger, Way::Forwards), Some(1));
         assert_eq!(find(25., Matching::Exact, Way::Forwards), None);
         let up = numbers(&[10., 20., 30.]);
         let line = Line::of(&up).unwrap();
         let halving = Way::Halving { down: false };
-        let find =
-            |x: f64, matching| find_new(&Value::Number(x), line, matching, halving, &|_| false);
+        let mut find = |x: f64, matching| {
+            find_new(
+                &mut indexes,
+                &Value::Number(x),
+                line,
+                matching,
+                halving,
+                &|_| false,
+            )
+        };
         assert_eq!(find(25., Matching::Smaller), Some(1));
         assert_eq!(find(25., Matching::Larger), Some(2));
         assert_eq!(find(20., Matching::Exact), Some(1));
         assert_eq!(find(5., Matching::Smaller), None);
+    }
+
+    #[test]
+    fn an_index_finds_the_same_places() {
+        let values = (0..200).map(|i| match i % 7 {
+            0 => Value::Text(format!("K{}", i % 40)),
+            1 => Value::Empty,
+            2 => Value::Bool(i % 2 == 0),
+            _ => Value::Number(f64::from(i % 13)),
+        });
+        let array = Arc::new(Array::with_rest(
+            (500, 1),
+            (200, 1),
+            values.collect(),
+            Value::Number(99.0),
+        ));
+        let line = Line::of(&array).unwrap();
+        let needles = [
+            Value::Text("k7".into()),
+            Value::Text("none".into()),
+            Value::Bool(true),
+            Value::Number(5.0),
+            Value::Number(99.0),
+            Value::Number(-1.0),
+        ];
+        let kept = array.clone();
+        let mut indexes = Indexes::default();
+        for _ in 0..SEARCHES {
+            for needle in &needles {
+                for backwards in [false, true] {
+                    let slow = find_same(&mut Indexes::default(), needle, line, backwards);
+                    let quick = find_same(&mut indexes, needle, line, backwards);
+                    assert_eq!(slow, quick, "{needle:?}");
+                }
+            }
+        }
+        assert!(!indexes.0.is_empty() && kept.len() == 500);
     }
 }
