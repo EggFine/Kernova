@@ -9,7 +9,7 @@ use crate::{
     Alignment, CellRef, Color, Comment, CommentMark, Field, InlineImage, LineSpacing, ListDef,
     ListKind, ListRef, Margins, Metadata, NumberFormat, PageSetup, PageStories, Paragraph,
     ParagraphProps, RunProps, Section, SectionId, SectionStart, Settings, Stamp, StoryId, Style,
-    StyleId, StyleKind, TableColumn, TableDef, TableRow, VerticalAlign,
+    StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow, VerticalAlign,
 };
 use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
 use std::mem::discriminant;
@@ -190,7 +190,7 @@ attributes! {
 attributes! {
     /// A setting of a style.
     StyleAttribute of Style, all Style {
-        id: _, name, kind, based_on, next, outline_level, paragraph, run,
+        id: _, name, kind, based_on, next, outline_level, listing, paragraph, run,
     } =>
     Name(String) = name;
     /// Edits leave it as it is, but two people may each add a style of the
@@ -199,6 +199,7 @@ attributes! {
     BasedOn(Option<StyleId>) = based_on;
     Next(Option<StyleId>) = next;
     OutlineLevel(Option<u8>) = outline_level;
+    Listing(Option<StyleListing>) = listing;
     @in Paragraph(ParagraphPropsAttribute) = paragraph;
     @in Run(RunAttribute) = run;
 }

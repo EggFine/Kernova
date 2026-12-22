@@ -80,7 +80,7 @@ pub use step::{Lines, Part, Setting, Step, Stretch};
 pub use story::{StoryId, StoryKind};
 pub use style::{
     Alignment, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style, StyleKind,
-    Styles, VerticalAlign,
+    StyleListing, Styles, VerticalAlign,
 };
 pub use table::{
     Area, AreaGrid, CellMerge, CellRef, LineId, MAX_TABLE_SIZE, TableColumn, TableDef, TableId,

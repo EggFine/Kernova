@@ -1076,25 +1076,18 @@ fn write_style(w: &mut Writer, doc: &Document, style: &Style, names: &mut HashSe
     {
         w.empty("w:next", &[("w:val", next.id.as_str())]);
     }
-    let priority = match style.id.as_str() {
-        "Title" => Some("10"),
-        "Quote" => Some("29"),
-        "Hyperlink" | "Header" | "Footer" | "CommentText" | "CommentReference" => Some("99"),
-        id if id.starts_with("Heading") && is_builtin => Some("9"),
-        _ => None,
-    };
-    if let Some(priority) = priority {
-        w.empty("w:uiPriority", &[("w:val", priority)]);
+    let listing = style.listing();
+    if listing.priority > 0 {
+        w.empty("w:uiPriority", &[("w:val", &listing.priority.to_string())]);
     }
-    let of_comments = [StyleId::COMMENT_TEXT, COMMENT_REFERENCE].contains(&style.id);
-    if of_comments {
-        w.empty("w:semiHidden", &[]);
-    }
-    let on_use = [StyleId::HYPERLINK, StyleId::HEADER, StyleId::FOOTER];
-    if of_comments || on_use.contains(&style.id) {
-        w.empty("w:unhideWhenUsed", &[]);
-    } else {
-        w.empty("w:qFormat", &[]);
+    for (name, is_on) in [
+        ("w:semiHidden", listing.hidden),
+        ("w:unhideWhenUsed", listing.until_used),
+        ("w:qFormat", listing.quick),
+    ] {
+        if is_on {
+            w.empty(name, &[]);
+        }
     }
     if style.kind == StyleKind::Paragraph {
         write_paragraph_props(

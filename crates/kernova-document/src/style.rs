@@ -241,10 +241,55 @@ pub struct Style {
     /// Outline level of headings: 0 for Heading 1, 1 for Heading 2, and so on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline_level: Option<u8>,
+    /// Where lists of styles show it, if that is not as is usual for its id;
+    /// see [`Style::listing`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listing: Option<StyleListing>,
     #[serde(default, skip_serializing_if = "ParagraphProps::is_empty")]
     pub paragraph: ParagraphProps,
     #[serde(default, skip_serializing_if = "RunProps::is_empty")]
     pub run: RunProps,
+}
+
+/// Where the lists of styles show a style, as Word files say it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StyleListing {
+    /// Whether it is among the quick styles, those the gallery shows.
+    pub quick: bool,
+    /// Its place in the order that is recommended: lower ones come first.
+    pub priority: u8,
+    /// Whether the lists leave it out.
+    pub hidden: bool,
+    /// Whether they show it from when it is used.
+    pub until_used: bool,
+}
+
+impl StyleListing {
+    /// The listing Word gives the built-in style of an id, and quick for any
+    /// other.
+    pub fn usual(id: &StyleId) -> Self {
+        let quick = |priority| StyleListing {
+            quick: true,
+            priority,
+            ..StyleListing::default()
+        };
+        let not_quick = |hidden| StyleListing {
+            quick: false,
+            priority: 99,
+            hidden,
+            until_used: true,
+        };
+        match id.as_str() {
+            "Title" => quick(10),
+            "Quote" => quick(29),
+            "CodeBlock" | "InlineCode" => quick(35),
+            "Hyperlink" | "Header" | "Footer" | "HorizontalRule" => not_quick(false),
+            "CommentText" | "CommentReference" => not_quick(true),
+            id if id.starts_with("Heading") => quick(9),
+            _ => quick(0),
+        }
+    }
 }
 
 impl Style {
@@ -256,9 +301,16 @@ impl Style {
             based_on: Some(StyleId::NORMAL),
             next: None,
             outline_level: None,
+            listing: None,
             paragraph: ParagraphProps::default(),
             run: RunProps::default(),
         }
+    }
+
+    /// Where the lists of styles show it.
+    pub fn listing(&self) -> StyleListing {
+        self.listing
+            .unwrap_or_else(|| StyleListing::usual(&self.id))
     }
 
     pub fn character(id: StyleId, name: impl Into<String>) -> Self {

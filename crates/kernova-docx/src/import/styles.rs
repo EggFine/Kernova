@@ -6,11 +6,13 @@
 //! model's built-in ids by name, and every reference is rewritten through
 //! that map. Other styles keep their ids.
 
-use super::props::{NumPr, RawParagraph, RawRun};
+use super::props::{NumPr, RawParagraph, RawRun, on_off};
 use super::theme::ThemeFonts;
 use crate::vocab::builtin_for_name;
 use crate::xml::Element;
-use kernova_document::{LineSpacing, ParagraphProps, RunProps, Style, StyleId, StyleKind, Styles};
+use kernova_document::{
+    LineSpacing, ParagraphProps, RunProps, Style, StyleId, StyleKind, StyleListing, Styles,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Word's own fallbacks when neither the styles nor the document defaults
@@ -25,6 +27,7 @@ struct RawStyle {
     name: String,
     based_on: Option<String>,
     next: Option<String>,
+    listing: StyleListing,
     paragraph: RawParagraph,
     run: RawRun,
 }
@@ -56,6 +59,16 @@ impl RawStyle {
             name: value("w:name").unwrap_or_else(|| id.clone()),
             based_on: value("w:basedOn"),
             next: value("w:next"),
+            listing: {
+                let is_on = |name: &str| element.child(name).and_then(on_off) == Some(true);
+                let priority = value("w:uiPriority").and_then(|value| value.parse::<u32>().ok());
+                StyleListing {
+                    quick: is_on("w:qFormat"),
+                    priority: priority.unwrap_or_default().min(99) as u8,
+                    hidden: is_on("w:semiHidden"),
+                    until_used: is_on("w:unhideWhenUsed"),
+                }
+            },
             paragraph: element
                 .child("w:pPr")
                 .map(RawParagraph::parse)
@@ -220,6 +233,8 @@ impl StyleSheet {
             .map(|style| (ids[&style.id].clone(), style.kind))
             .collect();
 
+        // A file that says of no style that it is quick says nothing of it.
+        let has_listings = raw.iter().any(|style| style.listing.quick);
         let builtin = Styles::builtin();
         let mut imported = Styles::empty();
         let mut numbering = HashMap::new();
@@ -274,6 +289,8 @@ impl StyleSheet {
                     StyleKind::Paragraph => outline_level,
                     StyleKind::Character => None,
                 },
+                listing: (has_listings && style.listing != StyleListing::usual(&id))
+                    .then_some(style.listing),
                 paragraph: ParagraphProps::default(),
                 run: style.run.props.clone(),
             };

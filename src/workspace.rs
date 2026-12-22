@@ -19,6 +19,7 @@ mod page_numbers;
 mod page_setup;
 mod paragraph;
 mod ribbon;
+mod style_names;
 mod title_bar;
 
 pub(crate) use ribbon::font_options;
