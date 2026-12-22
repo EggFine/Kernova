@@ -4,10 +4,11 @@
 
 use super::arrays::PART_OF_ARRAY;
 use gpui_kit::*;
+use kernova_editor::breaking::is_east_asian;
 use kernova_sheet::{
     BorderKind, BorderLine, Calculation, CellContent, CellRange, CellRef, CellStyle, Color,
-    EditError, HAlign, History, Origin, PasteOptions, PasteWhat, Sheet, SheetId, Transaction, Tx,
-    VAlign, Value, Workbook,
+    EditError, HAlign, History, Origin, PasteOptions, PasteWhat, Sheet, SheetId, Theme,
+    Transaction, Tx, VAlign, Value, Workbook,
 };
 use neo_ui::grid::{
     AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
@@ -32,7 +33,9 @@ pub(crate) struct SheetGrid {
     /// The sheet the grid shows.
     pub(super) sheet: SheetId,
     /// Each style's look, by `StyleId`; `None` for the default style.
-    looks: Vec<Option<Arc<CellLook>>>,
+    looks: Vec<Option<Looks>>,
+    /// The theme they were made for.
+    themed: Theme,
     /// Ids that mirror the history's undo and redo stacks, to tell whether
     /// the workbook is as it was saved.
     undo_ids: Vec<u64>,
@@ -78,6 +81,7 @@ impl SheetGrid {
             history: History::new(UNDO_LIMIT),
             sheet,
             looks: Vec::new(),
+            themed: Theme::default(),
             undo_ids: Vec::new(),
             redo_ids: Vec::new(),
             next_id: 0,
@@ -227,7 +231,8 @@ impl SheetGrid {
 
     fn after_change(&mut self) {
         self.values_changed();
-        if self.looks.len() != self.workbook.styles().len() {
+        if self.looks.len() != self.workbook.styles().len() || self.themed != *self.workbook.theme()
+        {
             self.rebuild_looks();
         }
         self.rebuild_completions();
@@ -260,8 +265,9 @@ impl SheetGrid {
             .workbook
             .styles()
             .iter()
-            .map(|style| (!style.is_default()).then(|| Arc::new(look_of(style))))
+            .map(|style| (!style.is_default()).then(|| Looks::of(&self.workbook, style)))
             .collect();
+        self.themed = self.workbook.theme().clone();
     }
 
     /// The workbook to save: as it is, with the sheet shown as the one that
@@ -549,6 +555,9 @@ const LINE_HEIGHT: f32 = 1.25;
 /// and a pixel or so, so that a number never turns into #s.
 pub(super) const FIT_ROOM: f32 = 2. * CELL_PAD + 3.;
 
+/// How many of the texts that look widest are laid out to fit a column.
+const MEASURED: usize = 12;
+
 /// A style's text size in logical pixels.
 fn text_size(style: &CellStyle) -> f32 {
     style
@@ -556,12 +565,24 @@ fn text_size(style: &CellStyle) -> f32 {
         .map_or(GRID_TEXT, |points| points * 96. / 72.)
 }
 
-/// The run a style's text is drawn in: its font, or the window's.
-fn text_run(window: &Window, len: usize, style: &CellStyle) -> TextRun {
-    let family: SharedString = style.font.clone().map_or_else(
-        || window.text_style().font_family.clone(),
-        SharedString::from,
-    );
+/// The font a style's text is drawn in, `None` for the window's. One of
+/// the theme's is two fonts: text with Chinese in it takes the second, as
+/// a cell is drawn in one.
+fn family_of(workbook: &Workbook, style: &CellStyle, chinese: bool) -> Option<SharedString> {
+    style.font.as_ref()?;
+    let (latin, other) = workbook.fonts_of(style);
+    let other = other.filter(|name| chinese && !name.is_empty());
+    Some(other.unwrap_or(latin).to_owned().into())
+}
+
+fn has_chinese(text: &str) -> bool {
+    text.chars().any(is_east_asian)
+}
+
+/// The run a style's text is drawn in.
+fn text_run(window: &Window, workbook: &Workbook, text: &str, style: &CellStyle) -> TextRun {
+    let family = family_of(workbook, style, has_chinese(text));
+    let family = family.unwrap_or_else(|| window.text_style().font_family.clone());
     let mut font = gpui_kit::font(family);
     if style.bold {
         font.weight = FontWeight::BOLD;
@@ -570,7 +591,7 @@ fn text_run(window: &Window, len: usize, style: &CellStyle) -> TextRun {
         font.style = FontStyle::Italic;
     }
     TextRun {
-        len,
+        len: text.len(),
         font,
         color: Hsla::default(),
         background_color: None,
@@ -579,11 +600,49 @@ fn text_run(window: &Window, len: usize, style: &CellStyle) -> TextRun {
     }
 }
 
+/// About how wide texts are, letter by letter, to find the widest of many
+/// without laying each of them out.
+#[derive(Default)]
+pub(super) struct Widths {
+    /// By font, weight and slope, how wide a character is at size 1.
+    letters: HashMap<(Option<SharedString>, bool, bool, char), f32>,
+}
+
+impl Widths {
+    pub fn about(
+        &mut self,
+        window: &mut Window,
+        workbook: &Workbook,
+        text: &str,
+        style: &CellStyle,
+    ) -> f32 {
+        let family = family_of(workbook, style, has_chinese(text));
+        let mut width = 0.;
+        for letter in text.chars() {
+            let key = (family.clone(), style.bold, style.italic, letter);
+            width += *self.letters.entry(key).or_insert_with(|| {
+                let alone = CellStyle {
+                    font: family.as_ref().map(|name| name.to_string()),
+                    font_size: Some(72.),
+                    ..style.clone()
+                };
+                text_width(window, workbook, letter.encode_utf8(&mut [0; 4]), &alone) / 96.
+            });
+        }
+        width * text_size(style)
+    }
+}
+
 /// How wide `text` is on one line in a style's font, in logical pixels at
 /// 100%.
-pub(super) fn text_width(window: &mut Window, text: &str, style: &CellStyle) -> f32 {
+pub(super) fn text_width(
+    window: &mut Window,
+    workbook: &Workbook,
+    text: &str,
+    style: &CellStyle,
+) -> f32 {
     let line = text.replace(['\n', '\r'], " ");
-    let run = text_run(window, line.len(), style);
+    let run = text_run(window, workbook, &line, style);
     f32::from(
         window
             .text_system()
@@ -595,11 +654,12 @@ pub(super) fn text_width(window: &mut Window, text: &str, style: &CellStyle) -> 
 /// How many lines `text` takes wrapped to `room` pixels.
 pub(super) fn wrapped_lines(
     window: &mut Window,
+    workbook: &Workbook,
     text: &str,
     style: &CellStyle,
     room: f32,
 ) -> usize {
-    let run = text_run(window, text.len(), style);
+    let run = text_run(window, workbook, text, style);
     window
         .text_system()
         .shape_text(
@@ -627,16 +687,15 @@ impl SheetGrid {
         rows: Option<std::ops::RangeInclusive<u32>>,
         window: &mut Window,
     ) -> Option<f32> {
-        let sheet = self.current_sheet();
-        let merges = &sheet.props().merges;
-        let mut widest: Option<f32> = None;
-        for (at, _) in self.workbook.filled(self.sheet) {
-            if at.col != col {
-                continue;
-            }
-            if rows.as_ref().is_some_and(|rows| !rows.contains(&at.row)) {
-                continue;
-            }
+        let merges = &self.current_sheet().props().merges;
+        let (first, last) = rows.map_or((0, kernova_sheet::MAX_ROWS - 1), |rows| {
+            (*rows.start(), *rows.end())
+        });
+        let range = CellRange::new(CellRef::new(first, col), CellRef::new(last, col));
+        let mut widths = Widths::default();
+        // The few that look widest are laid out to find out.
+        let mut wide: Vec<(f32, CellRef, String)> = Vec::new();
+        for (at, _) in self.workbook.filled_in(self.sheet, range) {
             if merges
                 .iter()
                 .any(|merge| merge.contains(at) && merge.start.col != merge.end.col)
@@ -644,14 +703,22 @@ impl SheetGrid {
                 continue;
             }
             let style = self.workbook.cell_style(self.sheet, at);
-            let text = self.workbook.display(self.sheet, at);
-            let width = text
-                .split('\n')
-                .map(|line| text_width(window, line, style))
-                .fold(0., f32::max);
-            widest = Some(widest.map_or(width, |widest| widest.max(width)));
+            for line in self.workbook.display(self.sheet, at).split('\n') {
+                let about = widths.about(window, &self.workbook, line, style);
+                if wide.len() == MEASURED && wide[MEASURED - 1].0 >= about {
+                    continue;
+                }
+                let place = wide.partition_point(|(width, ..)| *width >= about);
+                wide.insert(place, (about, at, line.to_owned()));
+                wide.truncate(MEASURED);
+            }
         }
-        widest
+        wide.iter()
+            .map(|(_, at, line)| {
+                let style = self.workbook.cell_style(self.sheet, *at);
+                text_width(window, &self.workbook, line, style)
+            })
+            .reduce(f32::max)
     }
 }
 
@@ -715,9 +782,40 @@ fn outline(borders: &mut CellBorders, spill: CellRange, at: CellRef, colour: Hsl
 
 /// How the grid draws a style. The font is named only where the style
 /// names one, so that cells without fall back on the grid's.
+/// How the cells of a style look.
+struct Looks {
+    look: Arc<CellLook>,
+    /// Text with Chinese in it, where its font is another.
+    chinese: Option<Arc<CellLook>>,
+}
+
+impl Looks {
+    fn of(workbook: &Workbook, style: &CellStyle) -> Looks {
+        let font = family_of(workbook, style, false);
+        let other = family_of(workbook, style, true).filter(|other| Some(other) != font.as_ref());
+        let look = |font| {
+            Arc::new(CellLook {
+                font,
+                ..look_of(style)
+            })
+        };
+        Looks {
+            chinese: other.map(|other| look(Some(other))),
+            look: look(font),
+        }
+    }
+
+    fn for_text(&self, text: &str) -> Arc<CellLook> {
+        match &self.chinese {
+            Some(chinese) if has_chinese(text) => chinese.clone(),
+            _ => self.look.clone(),
+        }
+    }
+}
+
 fn look_of(style: &CellStyle) -> CellLook {
     CellLook {
-        font: style.font.clone().map(SharedString::from),
+        font: None,
         size: style.font_size.map(|points| px(points * 96. / 72.)),
         bold: style.bold,
         italic: style.italic,
@@ -790,8 +888,10 @@ impl GridDelegate for SheetGrid {
             _ if self.show_formulas => (value.display(), kind),
             _ => (self.workbook.display(self.sheet, place), kind),
         };
+        let looks = cell.and_then(|cell| self.looks.get(cell.style.0 as usize)?.as_ref());
+        let look = looks.map(|looks| looks.for_text(&text));
         let mut view = CellView::text(text).kind(kind);
-        view.look = cell.and_then(|cell| self.looks.get(cell.style.0 as usize)?.clone());
+        view.look = look;
         if let Some(spill) = outlined {
             let mut look = view.look.as_deref().cloned().unwrap_or_default();
             outline(&mut look.borders, spill, place, self.spill_colour);
@@ -969,10 +1069,9 @@ impl GridDelegate for SheetGrid {
         let sheet = self.current_sheet();
         let props = sheet.props();
         let mut tallest = row_pixels(kernova_sheet::DEFAULT_ROW_HEIGHT);
-        for (at, _) in self.workbook.filled(self.sheet) {
-            if at.row != row {
-                continue;
-            }
+        let last = CellRef::new(row, kernova_sheet::MAX_COLS - 1);
+        let whole = CellRange::new(CellRef::new(row, 0), last);
+        for (at, _) in self.workbook.filled_in(self.sheet, whole) {
             if props
                 .merges
                 .iter()
@@ -991,7 +1090,7 @@ impl GridDelegate for SheetGrid {
                         .copied()
                         .unwrap_or(kernova_sheet::DEFAULT_COLUMN_WIDTH),
                 ) - 2. * CELL_PAD;
-                wrapped_lines(window, &text, style, room.max(1.))
+                wrapped_lines(window, &self.workbook, &text, style, room.max(1.))
             } else {
                 1
             };

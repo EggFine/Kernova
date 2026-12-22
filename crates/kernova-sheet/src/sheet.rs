@@ -237,6 +237,11 @@ impl Sheet {
         self.cells.iter()
     }
 
+    /// Those of a range, row by row.
+    pub fn cells_in(&self, range: CellRange) -> impl Iterator<Item = (CellRef, &Cell)> {
+        self.cells.range(range)
+    }
+
     pub fn cell_count(&self) -> usize {
         self.cells.len()
     }

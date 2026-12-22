@@ -177,12 +177,13 @@ impl WorkbookWindow {
         // down: the hint goes under the lines it takes, about.
         let zoom = grid.zoom();
         let style = self.active_style(cx);
+        let workbook = &grid.delegate().workbook;
         let lines = |cell: Bounds<Pixels>, window: &mut Window| -> f32 {
             let at_100 = f32::from(cell.size.width) / zoom;
-            let widest = super::grid::text_width(window, &text, &style);
+            let widest = super::grid::text_width(window, workbook, &text, &style);
             let room = (f32::from(sheet.right() - cell.left()) / zoom).max(at_100);
             let width = (widest + 10.).max(at_100).min(room) - 14.;
-            super::grid::wrapped_lines(window, &text, &style, width.max(1.)).max(1) as f32
+            super::grid::wrapped_lines(window, workbook, &text, &style, width.max(1.)).max(1) as f32
         };
         let at = match (edit.surface(), cell) {
             (Some(neo_ui::grid::EditSurface::Cell), Some(cell)) => {

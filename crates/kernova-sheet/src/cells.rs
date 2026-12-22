@@ -373,6 +373,34 @@ impl Cells {
             .filter_map(|(at, cell)| Some((at, cell.formula_text()?)))
     }
 
+    /// How many cells hold a formula.
+    pub(crate) fn formula_count(&self) -> usize {
+        self.blocks.iter().map(|block| block.held.formulas).sum()
+    }
+
+    /// As [`formula_cells`](Cells::formula_cells), of a range.
+    pub(crate) fn formula_cells_in(
+        &self,
+        range: CellRange,
+    ) -> impl Iterator<Item = (CellRef, &Cell)> {
+        let from = (self.blocks).partition_point(|block| block.last() < range.start.row);
+        let blocks = self.blocks[from..].iter();
+        blocks
+            .take_while(move |block| block.first() <= range.end.row)
+            .filter(|block| block.held.formulas > 0)
+            .flat_map(move |block| {
+                block.held.rows.iter().flat_map(move |line| {
+                    let row = block.start + line.row;
+                    let inside = (range.start.row..=range.end.row).contains(&row);
+                    let cells = line.cells.iter().filter(move |_| inside);
+                    cells
+                        .filter(|(_, cell)| is_formula(cell))
+                        .map(move |(col, cell)| (CellRef::new(row, *col), cell))
+                        .filter(move |(at, _)| range.contains(*at))
+                })
+            })
+    }
+
     pub(crate) fn formula_cells(&self) -> impl Iterator<Item = (CellRef, &Cell)> {
         let blocks = self.blocks.iter().filter(|block| block.held.formulas > 0);
         blocks.flat_map(|block| {

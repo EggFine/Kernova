@@ -1,7 +1,7 @@
 //! How long recalculation takes. Run with
 //! `cargo test --release -p kernova-sheet --test timing -- --ignored --nocapture --test-threads 1`.
 
-use kernova_sheet::{CellRange, CellRef, Origin, SheetId, Workbook};
+use kernova_sheet::{CellRange, CellRef, Origin, SheetId, SortKey, SortOptions, Workbook};
 use std::time::Instant;
 
 fn at(text: &str) -> CellRef {
@@ -233,5 +233,44 @@ fn rows_put_into_a_million_cells() {
         "used range {used:?}: {:.2} ms",
         start.elapsed().as_secs_f64() * 1000.0
     );
+    println!("everything: {:.1} ms", everything(&mut wb));
+}
+
+#[test]
+#[ignore = "takes a while; for reading, with --nocapture"]
+fn a_million_cells_sorted() {
+    let mut wb = Workbook::new();
+    let sheet = wb.active();
+    let words = ["北京", "上海", "广州", "深圳", "成都", "杭州", "武汉"];
+    wb.edit(Origin::User, |tx| {
+        for row in 0..100_000u32 {
+            let mixed = row.wrapping_mul(2_654_435_761) >> 7;
+            for col in 0..10u32 {
+                let text = match col {
+                    0 => words[(mixed % 7) as usize].to_owned(),
+                    1 => format!("客户 {}", mixed % 5000),
+                    2 => format!("=D{0}*E{0}", row + 1),
+                    _ => (mixed % (100 * col)).to_string(),
+                };
+                tx.set_input(sheet, CellRef::new(row, col), &text)?;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let range: CellRange = "A1:J100000".parse().unwrap();
+    for (what, line, descending) in [("numbers", 4, false), ("text", 1, true)] {
+        let options = SortOptions {
+            keys: vec![SortKey { line, descending }],
+            ..SortOptions::default()
+        };
+        let start = Instant::now();
+        let edit = wb.edit(Origin::User, |tx| tx.sort(sheet, range, &options));
+        let sorted = start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        wb.apply(&edit.unwrap().1.inverted()).unwrap();
+        let back = start.elapsed().as_secs_f64() * 1000.0;
+        println!("sorted by {what}: {sorted:.1} ms, back {back:.1} ms");
+    }
     println!("everything: {:.1} ms", everything(&mut wb));
 }

@@ -442,11 +442,13 @@ impl WorkbookWindow {
             if now <= 0.0 {
                 continue;
             }
-            let mut widest = 0f32;
-            for (at, cell) in sheet.cells() {
-                if at.col != col || !rows.contains(&at.row) {
-                    continue;
-                }
+            let cells = CellRange::new(
+                CellRef::new(*rows.start(), col),
+                CellRef::new(*rows.end(), col),
+            );
+            let mut letters = grid::Widths::default();
+            let mut widest = (0f32, String::new(), CellStyle::default());
+            for (_, cell) in sheet.cells_in(cells) {
                 if !matches!(cell.computed(), Value::Number(_)) {
                     continue;
                 }
@@ -454,8 +456,13 @@ impl WorkbookWindow {
                 f(&mut style);
                 let text =
                     kernova_sheet::format::format_value(cell.computed(), style.format_code());
-                widest = widest.max(grid::text_width(window, &text, &style));
+                let about = letters.about(window, &book.workbook, &text, &style);
+                if about > widest.0 {
+                    widest = (about, text, style);
+                }
             }
+            let (_, text, style) = &widest;
+            let widest = grid::text_width(window, &book.workbook, text, style);
             let needed = (widest + FIT_ROOM).ceil();
             if widest > 0. && needed > column_pixels(now) {
                 let chars = column_chars(needed).min(MAX_COLUMN_WIDTH);

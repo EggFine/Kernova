@@ -343,9 +343,9 @@ pub(super) fn special_cells(
         } else {
             cells.extend(
                 sheet
-                    .cells()
+                    .cells_in(range)
                     .map(|(at, _)| at)
-                    .filter(|at| range.contains(*at) && picked(*at)),
+                    .filter(|at| picked(*at)),
             );
         }
     }

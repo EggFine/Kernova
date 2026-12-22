@@ -2601,6 +2601,67 @@ async fn a_circle_is_said_and_can_be_iterated(cx: &mut TestAppContext) {
     assert!(modified(&book, cx));
 }
 
+#[gpui_kit::test]
+async fn colours_picked_from_the_theme_change_with_it(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "字", cx);
+    go_to(window, &book, "B2", cx);
+    click_label(window, "填充颜色选项", cx);
+    click_label(window, "着色 1，淡色 80%", cx);
+    let fill = |cx: &mut TestAppContext| style_at(&book, "B2", cx).fill.expect("a fill");
+    let first = fill(cx);
+    let theme = first.theme_color().expect("a colour of the theme");
+    assert_eq!(theme.slot, kernova_sheet::ThemeSlot::Accent1);
+    // The button does the same again, and says so.
+    go_to(window, &book, "B3", cx);
+    click_label(window, "填充颜色", cx);
+    assert_eq!(style_at(&book, "B3", cx).fill, Some(first));
+    // With another theme it is another colour, in the grid too.
+    let looked = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let grid = book.read(cx).grid.read(cx);
+            let at = super::grid::to_cell("B2".parse().unwrap());
+            grid.delegate()
+                .cell(at, cx)
+                .and_then(|view| view.look.as_ref()?.fill)
+        })
+    };
+    let before = looked(cx);
+    act_book(window, &book, cx, |book, _, cx| {
+        book.grid.update(cx, |grid, cx| {
+            let mut theme = kernova_sheet::Theme::default();
+            theme.colors.accents[0] = kernova_sheet::Color::rgb(0xC0, 0x10, 0x10);
+            theme.fonts.body.latin = "Georgia".to_owned();
+            theme.fonts.body.east_asian = "宋体".to_owned();
+            let sheet = grid.delegate().sheet;
+            grid.delegate_mut()
+                .edit(|tx| {
+                    tx.set_theme(theme)?;
+                    tx.update_style(sheet, range("B2:B3"), |style| {
+                        style.font = Some(kernova_sheet::ThemeFonts::BODY_LATIN.to_owned());
+                    })
+                })
+                .unwrap();
+            cx.notify();
+        })
+    });
+    assert_ne!(fill(cx).to_hex(), first.to_hex());
+    assert_ne!(looked(cx), before);
+    // One of the theme's fonts is two: Chinese has its own.
+    let font = |a1: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let grid = book.read(cx).grid.read(cx);
+            let at = super::grid::to_cell(a1.parse().unwrap());
+            let look = grid.delegate().cell(at, cx).and_then(|view| view.look);
+            look.and_then(|look| look.font.clone())
+                .map(|name| name.to_string())
+        })
+    };
+    assert_eq!(font("B2", cx).as_deref(), Some("宋体"));
+    assert_eq!(font("B3", cx).as_deref(), Some("Georgia"));
+}
+
 // ----- A big sheet -------------------------------------------------------------
 
 /// How long things take in a sheet of a million cells: run in release with
@@ -2728,6 +2789,15 @@ async fn a_million_cells_in_the_window(cx: &mut TestAppContext) {
         book.restyle(window, cx, |style| style.bold = true)
     });
     go_to(window, &book, "C5", cx);
+    timed("one number", cx, &|book, _, cx| {
+        book.grid.update(cx, |grid, cx| {
+            let sheet = grid.delegate().sheet;
+            let at = CellRef::new(4, 2);
+            let grid = grid.delegate_mut();
+            grid.edit(|tx| tx.set_input(sheet, at, "77")).unwrap();
+            cx.notify();
+        })
+    });
     let start = Instant::now();
     type_cell(window, "12345", cx);
     println!("typing a number: {:.1} ms", ms(start));

@@ -81,7 +81,7 @@ pub fn compare_values(a: &Value, b: &Value, descending: bool, case_sensitive: bo
         ra.cmp(&rb)
     } else {
         match (a, b) {
-            (Value::Number(x), Value::Number(y)) => x.total_cmp(y),
+            (Value::Number(x), Value::Number(y)) => (x + 0.0).total_cmp(&(y + 0.0)),
             (Value::Text(x), Value::Text(y)) => compare_text(x, y, case_sensitive),
             (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
             _ => Ordering::Equal,
@@ -94,34 +94,13 @@ pub fn compare_values(a: &Value, b: &Value, descending: bool, case_sensitive: bo
 /// the old index of each line, in the new order. Equal lines keep their
 /// order, as in Excel.
 pub fn sort_order(lines: &[Vec<Value>], options: &SortOptions) -> Vec<usize> {
-    // Where the characters of texts go is looked up once.
-    let keys: Vec<(&Value, Vec<u32>)> = lines
-        .iter()
-        .flatten()
-        .map(|value| match value {
-            Value::Text(text) => (value, value::text_places(text)),
-            _ => (value, Vec::new()),
-        })
-        .collect();
+    let keys: Vec<Key> = lines.iter().flatten().map(Key::of).collect();
     let levels = lines.first().map_or(0, Vec::len);
     let mut order: Vec<usize> = (0..lines.len()).collect();
     order.sort_by(|&a, &b| {
         for (index, key) in options.keys.iter().enumerate() {
             let (x, y) = (&keys[a * levels + index], &keys[b * levels + index]);
-            let order = match (x, y) {
-                ((Value::Text(a), x), (Value::Text(b), y)) => {
-                    let mut order = x.cmp(y);
-                    if order == Ordering::Equal && options.case_sensitive {
-                        order = lower_case_first(a, b);
-                    }
-                    if key.descending {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                }
-                _ => compare_values(x.0, y.0, key.descending, options.case_sensitive),
-            };
+            let order = x.compare(y, key.descending, options.case_sensitive);
             if order != Ordering::Equal {
                 return order;
             }
@@ -129,6 +108,58 @@ pub fn sort_order(lines: &[Vec<Value>], options: &SortOptions) -> Vec<usize> {
         Ordering::Equal
     });
     order
+}
+
+/// A value made ready to be compared with many others, as
+/// [`compare_values`] does.
+struct Key<'a> {
+    rank: u8,
+    /// Numbers of their order that decide between most values: of a text,
+    /// where its first two characters go.
+    head: u64,
+    places: Vec<u32>,
+    text: &'a str,
+}
+
+impl<'a> Key<'a> {
+    fn of(value: &'a Value) -> Key<'a> {
+        let (mut places, mut text) = (Vec::new(), "");
+        let head = match value {
+            Value::Number(n) => {
+                // The bits of numbers go as the numbers, but for the sign.
+                let bits = (n + 0.0).to_bits() as i64;
+                let bits = bits ^ (((bits >> 63) as u64) >> 1) as i64;
+                (bits as u64) ^ (1 << 63)
+            }
+            Value::Text(own) => {
+                (places, text) = (value::text_places(own), own);
+                let place = |at: usize| places.get(at).map_or(0, |place| u64::from(*place) + 1);
+                place(0) << 32 | place(1)
+            }
+            Value::Bool(b) => u64::from(*b),
+            Value::Error(_) | Value::Empty => 0,
+        };
+        Key {
+            rank: rank(value),
+            head,
+            places,
+            text,
+        }
+    }
+
+    fn compare(&self, other: &Key, descending: bool, case_sensitive: bool) -> Ordering {
+        if self.rank == 4 || other.rank == 4 {
+            return self.rank.cmp(&other.rank);
+        }
+        let mut order = (self.rank, self.head).cmp(&(other.rank, other.head));
+        if order == Ordering::Equal && self.rank == 1 {
+            order = self.places.cmp(&other.places);
+            if order == Ordering::Equal && case_sensitive {
+                order = lower_case_first(self.text, other.text);
+            }
+        }
+        if descending { order.reverse() } else { order }
+    }
 }
 
 /// What a condition of 自定义自动筛选 compares with.
@@ -419,6 +450,27 @@ mod tests {
         let mut values: Vec<Value> = lines.concat();
         values.sort_by(|a, b| compare_values(a, b, false, false));
         assert_eq!(values, up.map(text));
+    }
+
+    #[test]
+    fn keys_go_as_values_do() {
+        let mut values: Vec<Value> = [
+            "", "a", "A", "ab", "aB", "Ab", "阿", "阿b", "张", "zz", "é", "a\0", "啊",
+        ]
+        .map(text)
+        .into();
+        values.extend([0., -0., 1., -1., 1e300, -1e300, 5e-324, -5e-324, 0.1].map(Value::Number));
+        values.extend([Value::Bool(true), Value::Bool(false), Value::Empty]);
+        values.push(Value::Error(crate::CellError::Na));
+        for (a, b) in values
+            .iter()
+            .flat_map(|a| values.iter().map(move |b| (a, b)))
+        {
+            for (down, case) in [(false, false), (false, true), (true, false), (true, true)] {
+                let keyed = Key::of(a).compare(&Key::of(b), down, case);
+                assert_eq!(keyed, compare_values(a, b, down, case), "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]

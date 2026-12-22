@@ -246,6 +246,20 @@ impl Engine {
             .collect();
         cells.sort_unstable();
         cells.dedup();
+        // Where most formulas have been sorted, going through all of them
+        // in order is faster than looking for each.
+        let sorted = |change: &Change| match change {
+            Change::Sort { sheet, range, .. } if !manual => {
+                let cells = |sheet: usize| &parts.sheets[sheet].cells;
+                let all: usize = (0..parts.sheets.len())
+                    .map(|i| cells(i).formula_count())
+                    .sum();
+                let here = places.get(&sheet.0).map(|&sheet| cells(sheet));
+                here.is_some_and(|cells| 2 * cells.formula_cells_in(*range).count() > all)
+            }
+            _ => false,
+        };
+        let shifted = shifted || changes.moves.iter().any(sorted);
         if shifted || !changes.sheets.is_empty() || (self.circular && !manual) {
             if manual {
                 self.load(parts);
@@ -293,12 +307,12 @@ impl Engine {
                     continue;
                 };
                 stirred.push((sheet, range));
-                for (at, cell) in parts.sheets[sheet].cells.range(range) {
-                    loaded.uses(sheet, at);
-                    if cell.formula_text().is_some() {
-                        cells.push((sheet, at.col, at.row));
-                    }
+                let there = &parts.sheets[sheet].cells;
+                if let Some(bounds) = there.bounds() {
+                    loaded.uses(sheet, bounds.end);
                 }
+                let formulas = there.formula_cells_in(range);
+                cells.extend(formulas.map(|(at, _)| (sheet, at.col, at.row)));
                 cells.extend(loaded.groups.cells_in(sheet, range));
             }
         }

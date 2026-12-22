@@ -237,16 +237,16 @@ struct SheetLayout<'a> {
     texts: HashMap<CellRef, CellText>,
 }
 
-fn box_style(style: &CellStyle) -> BoxStyle {
+fn box_style(workbook: &Workbook, style: &CellStyle) -> BoxStyle {
+    let (latin, other) = workbook.fonts_of(style);
+    let other = other.filter(|name| !name.is_empty());
     BoxStyle {
         size: style.font_size.unwrap_or(DEFAULT_FONT_SIZE),
-        font: Some(
-            style
-                .font
-                .clone()
-                .unwrap_or_else(|| kernova_sheet::DEFAULT_FONT.into()),
-        ),
-        font_east_asian: style.font.clone(),
+        font: Some(latin.to_owned()),
+        font_east_asian: style
+            .font
+            .is_some()
+            .then(|| other.unwrap_or(latin).to_owned()),
         bold: style.bold,
         italic: style.italic,
         underline: style.underline,
@@ -310,7 +310,7 @@ impl<'a> SheetLayout<'a> {
                 None => widths.get(&at.col).copied().unwrap_or(0.0),
             };
             let inner = (width - 2.0 * PAD).max(1.0);
-            let boxed = box_style(style);
+            let boxed = box_style(workbook, style);
             let mut text = layout_text_box(
                 &[paragraph(&shown, &boxed, align)],
                 inner,
