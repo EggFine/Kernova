@@ -5,6 +5,7 @@ use crate::canvas::{Bitmap, Canvas, Font, Paint, Stroke};
 use crate::color::Rgba;
 use crate::path::{Path, Segment};
 use crate::style::{Cap, Join};
+use std::sync::Arc;
 use tiny_skia as sk;
 
 /// The most dots a picture made here may have.
@@ -128,6 +129,106 @@ impl<'a> RasterCanvas<'a> {
     }
 }
 
+/// A picture drawn less than half as large as it is, halved until it is
+/// not, or dots between those drawn would be lost; `None` for any other
+/// paint. `scale` is how many dots a unit of the paint's coordinates has.
+fn smaller(paint: &Paint, scale: f32) -> Option<Paint> {
+    let Paint::Picture {
+        bitmap,
+        place,
+        tiled,
+        smooth: true,
+        alpha,
+    } = paint
+    else {
+        return None;
+    };
+    let mut place = *place;
+    let mut halved: Option<Bitmap> = None;
+    while place.uniform_scale() * scale < 0.5 {
+        let from = halved.as_ref().unwrap_or(bitmap);
+        // Halves of odd sizes would not repeat where they should.
+        let odd = !(from.width() | from.height()).is_multiple_of(2);
+        if from.width().min(from.height()) < 2 || *tiled && odd {
+            break;
+        }
+        halved = Some(from.halved());
+        place = place.then(Affine::scale(2.0, 2.0));
+    }
+    Some(Paint::Picture {
+        bitmap: Arc::new(halved?),
+        place,
+        tiled: *tiled,
+        smooth: true,
+        alpha: *alpha,
+    })
+}
+
+/// The outline of a line drawn along a path, to clip or fill by the
+/// non-zero rule; `scale` is how many dots a point has.
+pub fn stroked(path: &Path, stroke: &Stroke, scale: f32) -> Option<Path> {
+    let line = skia_stroke(stroke);
+    let path = skia_path(path)?;
+    let dashed = match &line.dash {
+        Some(dash) => path.dash(dash, scale)?,
+        None => path,
+    };
+    let outline = dashed.stroke(&line, scale)?;
+    let mut segments = Vec::new();
+    let mut at = sk::Point::zero();
+    for segment in outline.segments() {
+        match segment {
+            sk::PathSegment::MoveTo(p) => {
+                segments.push(Segment::MoveTo(p.x, p.y));
+                at = p;
+            }
+            sk::PathSegment::LineTo(p) => {
+                segments.push(Segment::LineTo(p.x, p.y));
+                at = p;
+            }
+            sk::PathSegment::QuadTo(q, p) => {
+                let toward = |a: f32, b: f32| a + (b - a) * 2.0 / 3.0;
+                segments.push(Segment::CubicTo(
+                    toward(at.x, q.x),
+                    toward(at.y, q.y),
+                    toward(p.x, q.x),
+                    toward(p.y, q.y),
+                    p.x,
+                    p.y,
+                ));
+                at = p;
+            }
+            sk::PathSegment::CubicTo(a, b, p) => {
+                segments.push(Segment::CubicTo(a.x, a.y, b.x, b.y, p.x, p.y));
+                at = p;
+            }
+            sk::PathSegment::Close => segments.push(Segment::Close),
+        }
+    }
+    Some(Path { segments })
+}
+
+fn skia_stroke(stroke: &Stroke) -> sk::Stroke {
+    let (line_join, miter_limit) = match stroke.join {
+        Join::Round => (sk::LineJoin::Round, 4.0),
+        Join::Bevel => (sk::LineJoin::Bevel, 4.0),
+        Join::Miter(limit) => (sk::LineJoin::Miter, limit.max(1.0)),
+    };
+    sk::Stroke {
+        width: stroke.width,
+        miter_limit,
+        line_cap: match stroke.cap {
+            Cap::Flat => sk::LineCap::Butt,
+            Cap::Square => sk::LineCap::Square,
+            Cap::Round => sk::LineCap::Round,
+        },
+        line_join,
+        dash: (!stroke.dashes.is_empty())
+            .then(|| sk::StrokeDash::new(stroke.dashes.clone(), 0.0))
+            .flatten(),
+    }
+}
+
 /// The bitmap as a PNG file.
 pub fn png(bitmap: &Bitmap) -> Option<Vec<u8>> {
     sk::PixmapRef::from_bytes(bitmap.dots(), bitmap.width(), bitmap.height())?
@@ -224,6 +325,8 @@ impl Canvas for RasterCanvas<'_> {
     }
 
     fn fill(&mut self, path: &Path, paint: &Paint) {
+        let finer = smaller(paint, self.density());
+        let paint = finer.as_ref().unwrap_or(paint);
         let (Some(path), Some(paint)) = (skia_path(path), self.paint(paint)) else {
             return;
         };
@@ -241,27 +344,12 @@ impl Canvas for RasterCanvas<'_> {
     }
 
     fn stroke(&mut self, path: &Path, stroke: &Stroke, paint: &Paint) {
+        let finer = smaller(paint, self.density());
+        let paint = finer.as_ref().unwrap_or(paint);
         let (Some(path), Some(paint)) = (skia_path(path), self.paint(paint)) else {
             return;
         };
-        let (line_join, miter_limit) = match stroke.join {
-            Join::Round => (sk::LineJoin::Round, 4.0),
-            Join::Bevel => (sk::LineJoin::Bevel, 4.0),
-            Join::Miter(limit) => (sk::LineJoin::Miter, limit.max(1.0)),
-        };
-        let line = sk::Stroke {
-            width: stroke.width,
-            miter_limit,
-            line_cap: match stroke.cap {
-                Cap::Flat => sk::LineCap::Butt,
-                Cap::Square => sk::LineCap::Square,
-                Cap::Round => sk::LineCap::Round,
-            },
-            line_join,
-            dash: (!stroke.dashes.is_empty())
-                .then(|| sk::StrokeDash::new(stroke.dashes.clone(), 0.0))
-                .flatten(),
-        };
+        let line = skia_stroke(stroke);
         let transform = skia_transform(self.transform());
         let reach = line.width * line.miter_limit * self.density() + 1.0;
         if !touches(&path, transform, reach, &self.pixmap) {

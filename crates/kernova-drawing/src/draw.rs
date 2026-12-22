@@ -3,8 +3,9 @@
 use crate::affine::Affine;
 use crate::canvas::{Bitmap, Canvas, Paint};
 use crate::color::{Color, Palette, Rgba};
-use crate::effects::{EffectCache, Subject, draw_with_effects, look_key};
+use crate::effects::{Subject, draw_with_effects, look_key};
 use crate::geometry::{Drawn, Shade, ShapePath};
+use crate::kept::PictureCache;
 use crate::line;
 use crate::path::{Path, Rect};
 use crate::pattern;
@@ -12,6 +13,7 @@ use crate::style::{
     Fill, Gradient, GradientShape, Insets, Mirror, PictureFill, PictureId, PictureMode, ShapeStyle,
     points,
 };
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 /// Where the pictures that fill shapes come from.
@@ -44,9 +46,9 @@ impl Pictures for NoPictures {
 pub struct Scene<'a> {
     pub palette: &'a Palette,
     pub pictures: &'a dyn Pictures,
-    /// Keeps the pictures effects make, so that a shape that has not
-    /// changed is not blurred again.
-    pub effects: Option<&'a EffectCache>,
+    /// Keeps the pictures that effects, patterns and gradients make, so
+    /// that they are not made again for a shape that has not changed.
+    pub kept: Option<&'a PictureCache>,
 }
 
 /// Draws a shape `size` points large through `place`, which takes its own
@@ -77,7 +79,7 @@ pub fn draw_shape(
     let subject = Subject {
         bounds: &bounds,
         draw: &|canvas| draw_body(canvas, drawn, size, style, scene),
-        key: match scene.effects {
+        key: match scene.kept {
             Some(_) => look_key(&(&drawn.paths, size, &style.fill, &style.outline)),
             None => 0,
         },
@@ -157,9 +159,12 @@ pub fn paint_of(
         Fill::Solid(solid) => Some(Paint::Solid(color(solid))),
         Fill::Gradient(gradient) => gradient_paint(gradient, whole, density, outline, scene),
         Fill::Pattern(hatch) => {
-            let tile = hatch.pattern.tile(color(&hatch.ink), color(&hatch.paper))?;
+            let (ink, paper) = (color(&hatch.ink), color(&hatch.paper));
+            let bitmap = kept(scene, &("pattern", hatch.pattern, ink, paper), || {
+                hatch.pattern.tile(ink, paper)
+            })?;
             Some(Paint::Picture {
-                bitmap: Arc::new(tile),
+                bitmap,
                 place: Affine::translate(whole.x, whole.y)
                     .then(Affine::scale(pattern::DOT, pattern::DOT)),
                 tiled: true,
@@ -168,6 +173,18 @@ pub fn paint_of(
             })
         }
         Fill::Picture(picture) => picture_paint(picture, whole, scene),
+    }
+}
+
+/// A picture as the scene keeps it, made if it does not have it yet.
+fn kept(
+    scene: &Scene,
+    look: &impl std::fmt::Debug,
+    make: impl FnOnce() -> Option<Bitmap>,
+) -> Option<Arc<Bitmap>> {
+    match scene.kept {
+        Some(cache) => cache.bitmap(look_key(look), make),
+        None => make().map(Arc::new),
     }
 }
 
@@ -188,6 +205,23 @@ fn gradient_paint(
         return stops.first().map(|(_, color)| Paint::Solid(*color));
     }
     let (cx, cy) = whole.center();
+    let dotted = |outline: Option<&Path>, along: &dyn Fn(f32, f32) -> f32| {
+        // Colours run smoothly enough that a few hundred dots will do.
+        let dots = |length: f32| (length * density).ceil().clamp(2.0, 512.0) as u32;
+        let size = (dots(whole.width), dots(whole.height));
+        let look = (gradient.shape, &stops, whole, size, outline);
+        let bitmap = kept(scene, &look, || dotted_gradient(size, &stops, along))?;
+        Some(Paint::Picture {
+            place: Affine::translate(whole.x, whole.y).then(Affine::scale(
+                whole.width / size.0 as f32,
+                whole.height / size.1 as f32,
+            )),
+            bitmap,
+            tiled: false,
+            smooth: true,
+            alpha: 1.0,
+        })
+    };
     match gradient.shape {
         GradientShape::Linear { angle, scaled } => {
             let angle = if scaled && whole.width > 0.0 && whole.height > 0.0 {
@@ -222,7 +256,7 @@ fn gradient_paint(
                 stops,
             })
         }
-        GradientShape::Circle { focus } => dotted_gradient(whole, density, &stops, |x, y| {
+        GradientShape::Circle { focus } => dotted(None, &|x, y| {
             let (nx, ny) = nearest_in(&focus, x, y);
             let corner = |x: f32, y: f32| {
                 let (nx, ny) = nearest_in(&focus, x, y);
@@ -234,7 +268,7 @@ fn gradient_paint(
                 .max(corner(1.0, 1.0));
             ((x - nx) * whole.width).hypot((y - ny) * whole.height) / most.max(1e-6)
         }),
-        GradientShape::Rectangle { focus } => dotted_gradient(whole, density, &stops, |x, y| {
+        GradientShape::Rectangle { focus } => dotted(None, &|x, y| {
             let side = |at: f32, low: f32, high: f32| {
                 if at < low {
                     (low - at) / low.max(1e-6)
@@ -253,12 +287,13 @@ fn gradient_paint(
                 (focus.left + 1.0 - focus.right) / 2.0,
                 (focus.top + 1.0 - focus.bottom) / 2.0,
             );
-            let reaches = outline
-                .map(|path| reaches(path, whole, middle))
-                .unwrap_or_default();
-            dotted_gradient(whole, density, &stops, move |x, y| {
+            let found = OnceCell::new();
+            dotted(outline, &|x, y| {
                 let dx = (x - middle.0) * whole.width;
                 let dy = (y - middle.1) * whole.height;
+                let reaches = found.get_or_init(|| {
+                    outline.map_or_else(Vec::new, |path| reaches(path, whole, middle))
+                });
                 let count = reaches.len();
                 if count == 0 {
                     return (2.0 * (x - middle.0).abs().max((y - middle.1).abs())).min(1.0);
@@ -321,14 +356,10 @@ fn reaches(path: &Path, whole: Rect, middle: (f32, f32)) -> Vec<f32> {
 /// A gradient made dot by dot: `along` says how far a place is, both as
 /// shares of the box.
 fn dotted_gradient(
-    whole: Rect,
-    density: f32,
+    (width, height): (u32, u32),
     stops: &[(f32, Rgba)],
-    along: impl Fn(f32, f32) -> f32,
-) -> Option<Paint> {
-    // Colours run smoothly enough that a few hundred dots will do.
-    let dots = |length: f32| (length * density).ceil().clamp(2.0, 512.0) as u32;
-    let (width, height) = (dots(whole.width), dots(whole.height));
+    along: &dyn Fn(f32, f32) -> f32,
+) -> Option<Bitmap> {
     let mut picture = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {
@@ -340,17 +371,7 @@ fn dotted_gradient(
             picture.extend_from_slice(&[color.r, color.g, color.b, color.a]);
         }
     }
-    let bitmap = Bitmap::from_straight(width, height, picture)?;
-    Some(Paint::Picture {
-        place: Affine::translate(whole.x, whole.y).then(Affine::scale(
-            whole.width / width as f32,
-            whole.height / height as f32,
-        )),
-        bitmap: Arc::new(bitmap),
-        tiled: false,
-        smooth: true,
-        alpha: 1.0,
-    })
+    Bitmap::from_straight(width, height, picture)
 }
 
 /// The colour `at` a place along sorted stops.
@@ -409,7 +430,7 @@ fn picture_paint(fill: &PictureFill, whole: Rect, scene: &Scene) -> Option<Paint
             }
             let bitmap = match mirror {
                 Mirror::None => bitmap,
-                _ => Arc::new(mirrored(&bitmap, mirror)?),
+                _ => kept(scene, &(&bitmap, mirror), || mirrored(&bitmap, mirror))?,
             };
             let (across, down) = align.shares();
             Some(Paint::Picture {

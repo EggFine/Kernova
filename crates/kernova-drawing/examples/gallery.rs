@@ -41,7 +41,7 @@ fn main() {
         let scene = Scene {
             palette: &palette,
             pictures: &NoPictures,
-            effects: None,
+            kept: None,
         };
         let mut canvas = RasterCanvas::new(
             (COLUMNS as f32 * CELL.0 * DENSITY) as u32,

@@ -304,7 +304,7 @@ fn main() {
     let scene = Scene {
         palette: &palette,
         pictures: &NoPictures,
-        effects: None,
+        kept: None,
     };
     let charts = charts(&phrases);
     let (width, height, gap) = (360.0, 216.0, 12.0);

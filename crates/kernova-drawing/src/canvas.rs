@@ -60,6 +60,29 @@ impl Bitmap {
         self
     }
 
+    /// Half as wide and high, each dot the four's average: for drawing it
+    /// much smaller than it is.
+    pub fn halved(&self) -> Bitmap {
+        let (wide, high) = (self.width as usize, self.height as usize);
+        let (width, height) = (wide.div_ceil(2), high.div_ceil(2));
+        let mut dots = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            let rows = [y * 2, (y * 2 + 1).min(high - 1)].map(|row| row * wide);
+            for x in 0..width {
+                let columns = [x * 2, (x * 2 + 1).min(wide - 1)];
+                for channel in 0..4 {
+                    let sum: u32 = rows
+                        .iter()
+                        .flat_map(|row| columns.map(|column| (row + column) * 4 + channel))
+                        .map(|at| u32::from(self.dots[at]))
+                        .sum();
+                    dots.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        Bitmap::new(width as u32, height as u32, dots).unwrap_or_else(|| self.clone())
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }

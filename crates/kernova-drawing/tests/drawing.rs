@@ -32,13 +32,13 @@ fn photo() -> Photo {
 
 /// Draws `name` 60 by 40 points large at (20, 20) on a clear picture 100 by
 /// 80, a dot a point.
-fn picture(name: &str, rotation: f64, style: &ShapeStyle, cache: Option<&EffectCache>) -> Bitmap {
+fn picture(name: &str, rotation: f64, style: &ShapeStyle, cache: Option<&PictureCache>) -> Bitmap {
     let photo = photo();
     let palette = Palette::default();
     let scene = Scene {
         palette: &palette,
         pictures: &photo,
-        effects: cache,
+        kept: cache,
     };
     let pt = 12_700;
     let mut frame = Frame::new(20 * pt, 20 * pt, 60 * pt, 40 * pt);
@@ -175,7 +175,7 @@ fn soft_edges_fade_inwards_and_leave_the_middle() {
 
 #[test]
 fn a_kept_effect_looks_as_when_it_was_made() {
-    let cache = EffectCache::default();
+    let cache = PictureCache::default();
     let mut style = filled(red());
     style.effects.glow = Some(Glow {
         color: Color::rgb(0, 0, 255).alpha(0.5),
@@ -223,7 +223,7 @@ fn nothing_breaks_on_shapes_without_size_or_sense() {
     let scene = Scene {
         palette: &palette,
         pictures: &NoPictures,
-        effects: None,
+        kept: None,
     };
     for size in [
         (0.0, 0.0),

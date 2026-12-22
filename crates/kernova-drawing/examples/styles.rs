@@ -117,11 +117,11 @@ fn main() {
         } else {
             Palette::default()
         };
-        let cache = EffectCache::default();
+        let cache = PictureCache::default();
         let scene = Scene {
             palette: &palette,
             pictures: &photo,
-            effects: Some(&cache),
+            kept: Some(&cache),
         };
         let look = if dark { "dark" } else { "light" };
         let line = Outline::new(Color::theme(ThemeSlot::Dark1), 9_525);

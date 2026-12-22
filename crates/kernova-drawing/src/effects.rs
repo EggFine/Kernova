@@ -8,10 +8,9 @@ use crate::draw::Scene;
 use crate::path::Rect;
 use crate::raster::RasterCanvas;
 use crate::style::{self, Corner, Effects};
-use std::collections::HashMap;
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The most dots across an effect's picture; larger shapes are made more
 /// coarsely, which a blur does not show.
@@ -23,53 +22,6 @@ const FURTHEST: f32 = 1600.0;
 
 fn points(emu: i64) -> f32 {
     style::points(emu).clamp(-FURTHEST, FURTHEST)
-}
-
-/// The pictures of effects already made.
-#[derive(Default)]
-pub struct EffectCache {
-    made: Mutex<Made>,
-}
-
-#[derive(Default)]
-struct Made {
-    pictures: HashMap<u64, (Arc<Layers>, u64)>,
-    clock: u64,
-    dots: usize,
-}
-
-/// How many dots of effects are kept, 16 bytes of memory to four of them.
-const KEPT_DOTS: usize = 48_000_000;
-
-impl EffectCache {
-    fn get(&self, key: u64, make: impl FnOnce() -> Layers) -> Arc<Layers> {
-        if let Ok(mut made) = self.made.lock() {
-            made.clock += 1;
-            let now = made.clock;
-            if let Some((layers, used)) = made.pictures.get_mut(&key) {
-                *used = now;
-                return layers.clone();
-            }
-        }
-        // Made without the lock, so that other shapes need not wait.
-        let layers = Arc::new(make());
-        if let Ok(mut made) = self.made.lock() {
-            made.dots += layers.dots();
-            let now = made.clock;
-            made.pictures.insert(key, (layers.clone(), now));
-            while made.dots > KEPT_DOTS && made.pictures.len() > 1 {
-                let oldest = made
-                    .pictures
-                    .iter()
-                    .min_by_key(|(_, (_, used))| *used)
-                    .map(|(key, _)| *key);
-                if let Some((layers, _)) = oldest.and_then(|key| made.pictures.remove(&key)) {
-                    made.dots -= layers.dots();
-                }
-            }
-        }
-        layers
-    }
 }
 
 /// The pictures an effect makes, and where they go on the canvas: under
@@ -122,11 +74,11 @@ pub fn draw_with_effects(
     } else {
         let density = canvas.density().clamp(0.05, 16.0);
         let make = || make(subject, turned, density, effects, scene);
-        match scene.effects {
+        match scene.kept {
             Some(cache) => {
                 let palette = scene.palette;
                 let look = (subject.key, turned, density, effects, palette);
-                cache.get(look_key(&look), make)
+                cache.get(look_key(&look), Layers::dots, make)
             }
             None => Arc::new(make()),
         }

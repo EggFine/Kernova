@@ -2,217 +2,55 @@
 //! to, or the screen.
 //!
 //! [`SlidePainter`] draws the slide's background, then its shapes from
-//! back to front, turned and mirrored as their frames say: preset
-//! geometries (the rectangles, rounded rectangles, ellipses, lines,
-//! connectors, triangles and diamonds drawn as themselves, other presets as
-//! their rectangle) with their fill and outline, pictures with their crop,
-//! and tables as grids of cells. Text is laid out by [`crate::text_box`].
-//! Formatting a presentation leaves unset is what Kernova's slide master
-//! gives, which is PowerPoint's: titles in 44 point, body text in 28, 24
-//! and 20 point by level with round bullets.
+//! back to front, turned and mirrored as their frames say: shapes with
+//! their fill and outline as `kernova-drawing` draws them, pictures with
+//! their crop, and tables as grids of cells. Text is laid out by
+//! [`crate::text_box`]. Formatting a presentation leaves unset is what
+//! Kernova's slide master gives, which is PowerPoint's: titles in 44 point,
+//! body text in 28, 24 and 20 point by level with round bullets.
 //!
-//! What it draws goes to a [`Canvas`], in points from the slide's top left
-//! corner, with y going down.
+//! What it draws goes to a [`SlideCanvas`], in points from the slide's top
+//! left corner, with y going down.
 
 use crate::fonts::FontBook;
 use crate::text_box::{BoxParagraph, BoxRun, BoxSpacing, BoxStyle, TextBox, layout_text_box};
 use gpui_kit::WindowTextSystem;
+use kernova_drawing::canvas::{Canvas, Paint, Stroke};
+use kernova_drawing::geometry::Drawn;
+use kernova_drawing::style::{self, Fill, Join, LineEndKind, ShapeStyle};
+use kernova_drawing::{
+    Affine, NoPictures, Palette, Path, PictureCache, Rect, Rgba, Scene, draw_shape, presets,
+};
 use kernova_slides::{
-    Alignment, BAND_TINT, Background, Bullet, Color, Crop, Dash, Frame, Geometry, Gradient,
-    ImageId, LIGHT_BAND_TINT, Layout, LineEnd, Outline, Picture, PlaceholderKind, Presentation,
-    RunFormat, Shape, ShapeId, ShapeKind, Slide, Spacing, Table, TextBody, TextParagraph, Theme,
-    ThemeFonts, VerticalAlign, VerticalAnchor, tint,
+    Alignment, BAND_TINT, Background, Bullet, Color, Crop, Dash, Frame, Geometry, ImageId,
+    LIGHT_BAND_TINT, Layout, LineEnd, Outline, Picture, PlaceholderKind, Presentation, RunFormat,
+    Shape, ShapeId, ShapeKind, Slide, Spacing, Table, TextBody, TextParagraph, Theme, ThemeFonts,
+    VerticalAlign, VerticalAnchor, tint,
 };
 use std::collections::HashMap;
 
-/// Points per EMU.
-const PT_PER_EMU: f32 = 1.0 / 12_700.0;
 /// A text body's insets, PowerPoint's defaults: 0.1 inch at the sides and
 /// 0.05 inch above and below.
 pub(crate) const INSET_X: f32 = 7.2;
 pub(crate) const INSET_Y: f32 = 3.6;
 /// The table style "No Style, Table Grid": thin black lines, no fills.
 const TABLE_GRID: &str = "{5940675A-B579-460E-94D1-54222C63F5DA}";
+/// How pointed corners get, in line widths, before they are cut off: what
+/// Office's themes have.
+const MITER: f32 = 8.0;
 
 /// A length in EMU, in points.
 pub(crate) fn emu(value: i64) -> f32 {
-    value as f32 * PT_PER_EMU
+    style::points(value)
 }
 
-/// An affine transform `[a, b, c, d, e, f]`: `x' = a x + c y + e`,
-/// `y' = b x + d y + f`, in points with y going down.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Affine(pub(crate) [f32; 6]);
+/// Where a slide is drawn: a canvas for its shapes, and what a slide has
+/// besides them.
+pub(crate) trait SlideCanvas {
+    /// Where shapes, backgrounds and tables are drawn, and what is pushed
+    /// for all of it.
+    fn canvas(&mut self) -> &mut dyn Canvas;
 
-impl Affine {
-    pub(crate) fn translate(x: f32, y: f32) -> Self {
-        Affine([1.0, 0.0, 0.0, 1.0, x, y])
-    }
-
-    pub(crate) fn scale(x: f32, y: f32) -> Self {
-        Affine([x, 0.0, 0.0, y, 0.0, 0.0])
-    }
-
-    /// Clockwise, as seen on the page.
-    pub(crate) fn rotate(degrees: f32) -> Self {
-        let (sin, cos) = degrees.to_radians().sin_cos();
-        Affine([cos, sin, -sin, cos, 0.0, 0.0])
-    }
-
-    /// `self` after `other`.
-    pub(crate) fn then(self, other: Affine) -> Affine {
-        let [a, b, c, d, e, f] = self.0;
-        let [p, q, r, s, t, u] = other.0;
-        Affine([
-            a * p + c * q,
-            b * p + d * q,
-            a * r + c * s,
-            b * r + d * s,
-            a * t + c * u + e,
-            b * t + d * u + f,
-        ])
-    }
-
-    /// Where `(x, y)` goes.
-    pub(crate) fn apply(self, x: f32, y: f32) -> (f32, f32) {
-        let [a, b, c, d, e, f] = self.0;
-        (a * x + c * y + e, b * x + d * y + f)
-    }
-
-    /// How much lengths grow, on average over directions: the square root
-    /// of the determinant's size.
-    pub(crate) fn uniform_scale(self) -> f32 {
-        let [a, b, c, d, _, _] = self.0;
-        (a * d - b * c).abs().sqrt()
-    }
-
-    /// How far it turns the x axis, in degrees clockwise.
-    pub(crate) fn turn_degrees(self) -> f32 {
-        let [a, b, ..] = self.0;
-        b.atan2(a).to_degrees()
-    }
-
-    /// Whether it only moves and scales, keeping the axes and their
-    /// directions: no turn, no mirror.
-    pub(crate) fn is_upright(self) -> bool {
-        let [a, b, c, d, _, _] = self.0;
-        b.abs() < 1e-4 && c.abs() < 1e-4 && a > 0.0 && d > 0.0
-    }
-}
-
-/// A shape's frame in points, and the transforms from its own
-/// coordinates, `(0, 0)` to `(width, height)`, to the slide's.
-struct Placed {
-    width: f32,
-    height: f32,
-    /// For what the shape draws: turned and mirrored.
-    shape: Affine,
-    /// For its text, which mirroring does not turn backwards: turned, and
-    /// upside down when mirrored top to bottom, as PowerPoint draws it.
-    text: Affine,
-}
-
-impl Placed {
-    fn new(frame: &Frame) -> Self {
-        let (width, height) = (emu(frame.width).max(0.0), emu(frame.height).max(0.0));
-        let centre = Affine::translate(emu(frame.x) + width / 2.0, emu(frame.y) + height / 2.0);
-        let to_corner = Affine::translate(-width / 2.0, -height / 2.0);
-        let rotation = if frame.rotation.is_finite() {
-            frame.rotation as f32
-        } else {
-            0.0
-        };
-        let flip = Affine::scale(
-            if frame.flip_h { -1.0 } else { 1.0 },
-            if frame.flip_v { -1.0 } else { 1.0 },
-        );
-        let shape = centre
-            .then(Affine::rotate(rotation))
-            .then(flip)
-            .then(to_corner);
-        let text_turn = rotation + if frame.flip_v { 180.0 } else { 0.0 };
-        let text = centre.then(Affine::rotate(text_turn)).then(to_corner);
-        Placed {
-            width,
-            height,
-            shape,
-            text,
-        }
-    }
-}
-
-/// One piece of a [`ShapePath`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Segment {
-    MoveTo(f32, f32),
-    LineTo(f32, f32),
-    /// To the last two numbers, with the first four as control points.
-    CubicTo(f32, f32, f32, f32, f32, f32),
-    Close,
-}
-
-/// An outline to fill or stroke, in a shape's own points.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ShapePath {
-    pub(crate) segments: Vec<Segment>,
-}
-
-/// Builds a [`ShapePath`], as krilla's path builder does.
-#[derive(Default)]
-pub(crate) struct ShapePathBuilder {
-    segments: Vec<Segment>,
-}
-
-impl ShapePath {
-    pub(crate) fn builder() -> ShapePathBuilder {
-        ShapePathBuilder::default()
-    }
-}
-
-impl ShapePathBuilder {
-    pub(crate) fn move_to(&mut self, x: f32, y: f32) {
-        self.segments.push(Segment::MoveTo(x, y));
-    }
-
-    pub(crate) fn line_to(&mut self, x: f32, y: f32) {
-        self.segments.push(Segment::LineTo(x, y));
-    }
-
-    pub(crate) fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.segments.push(Segment::CubicTo(x1, y1, x2, y2, x, y));
-    }
-
-    pub(crate) fn close(&mut self) {
-        self.segments.push(Segment::Close);
-    }
-
-    pub(crate) fn push(&mut self, segment: Segment) {
-        self.segments.push(segment);
-    }
-
-    /// The path, or `None` if it draws nothing: no line after its start,
-    /// or a number that is not finite.
-    pub(crate) fn finish(self) -> Option<ShapePath> {
-        let finite = self.segments.iter().all(|segment| match *segment {
-            Segment::MoveTo(x, y) | Segment::LineTo(x, y) => x.is_finite() && y.is_finite(),
-            Segment::CubicTo(a, b, c, d, e, f) => [a, b, c, d, e, f].iter().all(|n| n.is_finite()),
-            Segment::Close => true,
-        });
-        let draws = self
-            .segments
-            .iter()
-            .any(|segment| matches!(segment, Segment::LineTo(..) | Segment::CubicTo(..)));
-        (finite && draws && matches!(self.segments.first(), Some(Segment::MoveTo(..)))).then_some(
-            ShapePath {
-                segments: self.segments,
-            },
-        )
-    }
-}
-
-/// Where a slide is drawn. Lengths are in points, in the coordinates the
-/// pushed transforms make.
-pub(crate) trait Canvas {
     /// How many times larger than its size in points text is laid out for
     /// this canvas: 1 for a PDF, which scales it itself; the screen lays it
     /// out at the size it is shown.
@@ -220,40 +58,16 @@ pub(crate) trait Canvas {
         1.0
     }
 
-    /// Draws in the coordinates `transform` makes of the present ones,
-    /// until the matching [`Canvas::pop_transform`].
-    fn push_transform(&mut self, transform: Affine);
-
-    fn pop_transform(&mut self);
-
-    fn fill_path(&mut self, path: &ShapePath, color: Color);
-
-    /// Fills a path with a linear gradient laid across `(width, height)`,
-    /// the box the path fills. A canvas that draws no gradients fills it
-    /// with the gradient's middle colour.
-    fn fill_gradient(&mut self, path: &ShapePath, gradient: &Gradient, size: (f32, f32)) {
-        let _ = size;
-        self.fill_path(path, gradient.color_at(0.5));
-    }
-
-    fn stroke_path(&mut self, path: &ShapePath, outline: &Outline);
-
-    /// Draws a picture whose whole is `(x, y, width, height)`, of which
-    /// only `(0, 0) .. shown` shows when `clipped`, as a cropped picture.
-    fn picture(
-        &mut self,
-        image: ImageId,
-        shown: (f32, f32),
-        whole: (f32, f32, f32, f32),
-        clipped: bool,
-    );
+    /// Draws a picture whose whole is `whole`, of which only `(0, 0) ..
+    /// shown` shows when `clipped`, as a cropped picture.
+    fn picture(&mut self, image: ImageId, shown: (f32, f32), whole: Rect, clipped: bool);
 
     /// Draws laid out text with its box's top left corner at `(x, y)`. The
-    /// text was laid out [`Canvas::text_scale`] times larger.
+    /// text was laid out [`SlideCanvas::text_scale`] times larger.
     fn text(&mut self, text: &TextBox, x: f32, y: f32);
 }
 
-/// Draws slides of a presentation on a [`Canvas`].
+/// Draws slides of a presentation on a [`SlideCanvas`].
 pub(crate) struct SlidePainter<'a> {
     pub(crate) presentation: &'a Presentation,
     pub(crate) fonts: &'a FontBook,
@@ -268,6 +82,103 @@ pub(crate) struct SlidePainter<'a> {
     /// The shape whose text is being edited: its prompt gives way to the
     /// caret.
     pub(crate) editing: Option<ShapeId>,
+    /// Keeps the pictures made of shapes from one drawing to the next.
+    pub(crate) kept: Option<&'a PictureCache>,
+}
+
+/// A colour of a slide, to draw with.
+pub(crate) fn rgba(color: Color) -> Rgba {
+    Rgba::rgb(color.r, color.g, color.b)
+}
+
+fn drawn_color(color: Color) -> kernova_drawing::Color {
+    kernova_drawing::Color::rgb(color.r, color.g, color.b)
+}
+
+/// A theme's twelve colours, for what names them.
+pub(crate) fn palette(theme: &Theme) -> Palette {
+    Palette(theme.colors.slots().map(|(_, color)| rgba(color)))
+}
+
+/// Where a shape is, for `kernova-drawing`.
+pub(crate) fn place(frame: &Frame) -> kernova_drawing::Frame {
+    kernova_drawing::Frame {
+        x: frame.x,
+        y: frame.y,
+        width: frame.width,
+        height: frame.height,
+        rotation: frame.rotation,
+        flip_h: frame.flip_h,
+        flip_v: frame.flip_v,
+    }
+}
+
+/// What a shape's preset draws at a size, with its adjustments; a preset
+/// Kernova does not know is drawn as its rectangle.
+pub(crate) fn drawn(geometry: &Geometry, (width, height): (f32, f32)) -> Drawn {
+    let adjustments = geometry
+        .adjustments
+        .iter()
+        .map(|adjustment| (adjustment.name.as_str(), adjustment.value));
+    presets::preset(&geometry.preset)
+        .or_else(|| presets::preset("rect"))
+        .map(|definition| definition.draw(width, height, adjustments))
+        .unwrap_or_default()
+}
+
+/// A shape's fill and outline, for `kernova-drawing`.
+fn shape_style(geometry: &Geometry) -> ShapeStyle {
+    ShapeStyle {
+        fill: geometry
+            .fill
+            .map_or(Fill::None, |color| Fill::Solid(drawn_color(color))),
+        outline: geometry.outline.as_ref().map(drawn_outline),
+        ..ShapeStyle::default()
+    }
+}
+
+fn drawn_outline(outline: &Outline) -> style::Outline {
+    let end = |end: LineEnd| {
+        style::LineEnd::from(match end {
+            LineEnd::None => LineEndKind::None,
+            LineEnd::Triangle => LineEndKind::Triangle,
+            LineEnd::Stealth => LineEndKind::Stealth,
+            LineEnd::Diamond => LineEndKind::Diamond,
+            LineEnd::Oval => LineEndKind::Oval,
+            LineEnd::Arrow => LineEndKind::Arrow,
+        })
+    };
+    style::Outline {
+        dash: match outline.dash {
+            Dash::Solid => style::Dash::Solid,
+            Dash::Dot => style::Dash::Dot,
+            Dash::Dash => style::Dash::Dash,
+            Dash::LongDash => style::Dash::LongDash,
+            Dash::DashDot => style::Dash::DashDot,
+            Dash::LongDashDot => style::Dash::LongDashDot,
+            Dash::LongDashDotDot => style::Dash::LongDashDotDot,
+            Dash::SystemDash => style::Dash::SystemDash,
+            Dash::SystemDot => style::Dash::SystemDot,
+            Dash::SystemDashDot => style::Dash::SystemDashDot,
+            Dash::SystemDashDotDot => style::Dash::SystemDashDotDot,
+        },
+        join: Join::Miter(MITER),
+        head: end(outline.head),
+        tail: end(outline.tail),
+        ..style::Outline::new(drawn_color(outline.color), outline.width)
+    }
+}
+
+/// Strokes a box with a plain or dashed line.
+fn stroke_box(canvas: &mut dyn Canvas, at: Rect, outline: &Outline) {
+    let line = drawn_outline(outline);
+    let width = kernova_drawing::line::width(&line);
+    let stroke = Stroke {
+        join: line.join,
+        dashes: line.dash.lengths().iter().map(|l| l * width).collect(),
+        ..Stroke::new(width)
+    };
+    canvas.stroke(&Path::rect(at), &stroke, &rgba(outline.color).into());
 }
 
 /// Laid out text, and where it goes: the box's top left corner at `(x, y)`
@@ -288,28 +199,38 @@ const MAX_TILES: f32 = 1024.0;
 /// size from the top left, over the theme's background colour.
 pub(crate) fn draw_background(
     presentation: &Presentation,
-    canvas: &mut impl Canvas,
+    canvas: &mut impl SlideCanvas,
     background: &Background,
     (width, height): (f32, f32),
 ) {
-    let Some(path) = rect_path(0.0, 0.0, width, height) else {
-        return;
-    };
+    let whole = Rect::new(0.0, 0.0, width, height);
+    let path = Path::rect(whole);
     match background {
-        Background::Solid(color) => canvas.fill_path(&path, *color),
-        Background::Gradient(gradient) => canvas.fill_gradient(&path, gradient, (width, height)),
+        Background::Solid(color) => canvas.canvas().fill(&path, &rgba(*color).into()),
+        Background::Gradient(gradient) => {
+            // Through the slide's middle at the gradient's angle, long
+            // enough for its ends to reach the corners.
+            let (sin, cos) = gradient.angle.to_radians().sin_cos();
+            let reach = (width * cos.abs() + height * sin.abs()) / 2.0;
+            let (cx, cy) = whole.center();
+            let stops = gradient.stops.iter();
+            let paint = Paint::Linear {
+                from: (cx - cos * reach, cy - sin * reach),
+                to: (cx + cos * reach, cy + sin * reach),
+                stops: stops
+                    .map(|stop| (stop.position.clamp(0.0, 1.0), rgba(stop.color)))
+                    .collect(),
+            };
+            canvas.canvas().fill(&path, &paint);
+        }
         Background::Picture(picture) => {
-            canvas.fill_path(&path, presentation.theme().background_color());
+            let paper = rgba(presentation.theme().background_color());
+            canvas.canvas().fill(&path, &paper.into());
             let Some(image) = presentation.image(picture.image) else {
                 return;
             };
             if !picture.tile {
-                canvas.picture(
-                    picture.image,
-                    (width, height),
-                    (0.0, 0.0, width, height),
-                    false,
-                );
+                canvas.picture(picture.image, (width, height), whole, false);
                 return;
             }
             // At its own size, 96 pixels to the inch.
@@ -330,9 +251,9 @@ pub(crate) fn draw_background(
                 let mut x = 0.0;
                 while x < width {
                     let shown = ((width - x).min(w), (height - y).min(h));
-                    canvas.push_transform(Affine::translate(x, y));
-                    canvas.picture(picture.image, shown, (0.0, 0.0, w, h), true);
-                    canvas.pop_transform();
+                    canvas.canvas().push_transform(Affine::translate(x, y));
+                    canvas.picture(picture.image, shown, Rect::new(0.0, 0.0, w, h), true);
+                    canvas.canvas().pop();
                     x += w;
                 }
                 y += h;
@@ -372,7 +293,7 @@ impl SlidePainter<'_> {
     /// height)` points large: the slide's size.
     pub(crate) fn slide(
         &self,
-        canvas: &mut impl Canvas,
+        canvas: &mut impl SlideCanvas,
         slide: &Slide,
         number: usize,
         (width, height): (f32, f32),
@@ -384,7 +305,7 @@ impl SlidePainter<'_> {
 
     /// Draws `slide`'s shapes, from the back to the front, without its
     /// background: as a printed page draws what it adds over its slides.
-    pub(crate) fn shapes(&self, canvas: &mut impl Canvas, slide: &Slide, number: usize) {
+    pub(crate) fn shapes(&self, canvas: &mut impl SlideCanvas, slide: &Slide, number: usize) {
         for shape in &slide.shapes {
             let moved = self
                 .moved
@@ -406,62 +327,61 @@ impl SlidePainter<'_> {
 
     fn geometry(
         &self,
-        canvas: &mut impl Canvas,
+        canvas: &mut impl SlideCanvas,
         slide: &Slide,
         shape: &Shape,
         geometry: &Geometry,
         number: usize,
     ) {
-        let placed = Placed::new(&shape.frame);
-        let outline = preset_outline(geometry, placed.width, placed.height);
-        canvas.push_transform(placed.shape);
-        if let Some(path) = &outline.path {
-            if let Some(color) = geometry.fill.filter(|_| !outline.open) {
-                canvas.fill_path(path, color);
-            }
-            if let Some(line) = &geometry.outline {
-                canvas.stroke_path(path, line);
-            }
-        }
-        if let (Some(line), Some(points)) = (&geometry.outline, &outline.ends) {
-            line_ends(canvas, line, points);
-        }
-        canvas.pop_transform();
+        let frame = place(&shape.frame);
+        let look = drawn(geometry, frame.size());
+        let scene = Scene {
+            palette: &palette(self.presentation.theme()),
+            pictures: &NoPictures,
+            kept: self.kept,
+        };
+        draw_shape(
+            canvas.canvas(),
+            &look,
+            frame.size(),
+            frame.transform(),
+            &shape_style(geometry),
+            &scene,
+        );
 
         let editing = self.editing == Some(shape.id);
         if geometry.text.is_empty() && !editing {
             if self.prompts
                 && let Some(placeholder) = shape.placeholder
             {
-                self.prompt(canvas, slide, shape, placeholder.kind, &placed, number);
+                self.prompt(canvas, slide, shape, placeholder.kind, number);
             }
             return;
         }
         if let Some(text) = self.shape_text(canvas.text_scale(), slide, shape, number) {
-            canvas.push_transform(text.transform);
+            canvas.canvas().push_transform(text.transform);
             canvas.text(&text.laid, text.x, text.y);
-            canvas.pop_transform();
+            canvas.canvas().pop();
         }
     }
 
     /// An empty placeholder: its dashed outline, and its prompt in grey.
     fn prompt(
         &self,
-        canvas: &mut impl Canvas,
+        canvas: &mut impl SlideCanvas,
         slide: &Slide,
         shape: &Shape,
         kind: PlaceholderKind,
-        placed: &Placed,
         number: usize,
     ) {
         let grey = Color::rgb(0x8C, 0x8C, 0x8C);
-        if let Some(path) = rect_path(0.0, 0.0, placed.width, placed.height) {
-            canvas.push_transform(placed.shape);
-            let mut dashed = Outline::new(Color::rgb(0xA6, 0xA6, 0xA6), 9_525);
-            dashed.dash = Dash::Dash;
-            canvas.stroke_path(&path, &dashed);
-            canvas.pop_transform();
-        }
+        let frame = place(&shape.frame);
+        let (width, height) = frame.size();
+        let mut dashed = Outline::new(Color::rgb(0xA6, 0xA6, 0xA6), 9_525);
+        dashed.dash = Dash::Dash;
+        canvas.canvas().push_transform(frame.transform());
+        stroke_box(canvas.canvas(), Rect::new(0.0, 0.0, width, height), &dashed);
+        canvas.canvas().pop();
         let Some(said) = prompt(kind) else {
             return;
         };
@@ -483,9 +403,9 @@ impl SlidePainter<'_> {
             text.paragraphs = vec![paragraph];
         }
         if let Some(text) = self.shape_text(canvas.text_scale(), slide, &shown, number) {
-            canvas.push_transform(text.transform);
+            canvas.canvas().push_transform(text.transform);
             canvas.text(&text.laid, text.x, text.y);
-            canvas.pop_transform();
+            canvas.canvas().pop();
         }
     }
 
@@ -502,20 +422,19 @@ impl SlidePainter<'_> {
         let ShapeKind::Geometry(geometry) = &shape.kind else {
             return None;
         };
-        let placed = Placed::new(&shape.frame);
-        let outline = preset_outline(geometry, placed.width, placed.height);
+        let frame = place(&shape.frame);
+        let area = drawn(geometry, frame.size()).text;
         let defaults = TextDefaults::for_shape(self.presentation.theme(), slide, shape);
-        let (x, y, width, height) = outline.text_rect;
         let shrink = shape.placeholder.is_some_and(|p| shrinks(p.kind));
         Some(self.place_text(
             &geometry.text,
             &defaults,
-            placed.text,
+            frame.text_transform(),
             (
-                x + INSET_X,
-                y + INSET_Y,
-                width - 2.0 * INSET_X,
-                height - 2.0 * INSET_Y,
+                area.x + INSET_X,
+                area.y + INSET_Y,
+                area.width - 2.0 * INSET_X,
+                area.height - 2.0 * INSET_Y,
             ),
             number,
             scale,
@@ -587,11 +506,12 @@ impl SlidePainter<'_> {
         )
     }
 
-    fn picture(&self, canvas: &mut impl Canvas, shape: &Shape, picture: &Picture) {
+    fn picture(&self, canvas: &mut impl SlideCanvas, shape: &Shape, picture: &Picture) {
         if self.presentation.image(picture.image).is_none() {
             return;
         }
-        let placed = Placed::new(&shape.frame);
+        let frame = place(&shape.frame);
+        let size = frame.size();
         let Crop {
             left,
             top,
@@ -601,18 +521,18 @@ impl SlidePainter<'_> {
         let (left, top) = (left as f32, top as f32);
         let shown_x = (1.0 - left - right as f32).max(0.001);
         let shown_y = (1.0 - top - bottom as f32).max(0.001);
-        let (width, height) = (placed.width / shown_x, placed.height / shown_y);
+        let (width, height) = (size.0 / shown_x, size.1 / shown_y);
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return;
         }
-        canvas.push_transform(placed.shape);
+        canvas.canvas().push_transform(frame.transform());
         canvas.picture(
             picture.image,
-            (placed.width, placed.height),
-            (-left * width, -top * height, width, height),
+            size,
+            Rect::new(-left * width, -top * height, width, height),
             !picture.crop.is_none(),
         );
-        canvas.pop_transform();
+        canvas.canvas().pop();
     }
 
     /// Where a table's rows, columns and cells lie, and its cells' text
@@ -668,9 +588,10 @@ impl SlidePainter<'_> {
         }
     }
 
-    fn table(&self, canvas: &mut impl Canvas, shape: &Shape, table: &Table, number: usize) {
+    fn table(&self, canvas: &mut impl SlideCanvas, shape: &Shape, table: &Table, number: usize) {
         let grid = self.table_grid(canvas.text_scale(), shape, table, number);
-        canvas.push_transform(Affine::translate(grid.origin.0, grid.origin.1));
+        let (left, top) = grid.origin;
+        canvas.canvas().push_transform(Affine::translate(left, top));
         let cells: Vec<(usize, usize, &kernova_slides::TableCell)> = table
             .rows
             .iter()
@@ -687,17 +608,14 @@ impl SlidePainter<'_> {
         for &(r, c, cell) in &cells {
             if let Some(color) = cell.fill.or_else(|| grid.look.fill(r)) {
                 let (x, y, w, h) = grid.bounds(r, c, cell);
-                if let Some(path) = rect_path(x, y, w, h) {
-                    canvas.fill_path(&path, color);
-                }
+                let cell = Path::rect(Rect::new(x, y, w, h));
+                canvas.canvas().fill(&cell, &rgba(color).into());
             }
         }
         if let Some(line) = &grid.look.lines {
             for &(r, c, cell) in &cells {
                 let (x, y, w, h) = grid.bounds(r, c, cell);
-                if let Some(path) = rect_path(x, y, w, h) {
-                    canvas.stroke_path(&path, line);
-                }
+                stroke_box(canvas.canvas(), Rect::new(x, y, w, h), line);
             }
         }
         for &(r, c, cell) in &cells {
@@ -707,7 +625,7 @@ impl SlidePainter<'_> {
             let (x, y) = grid.text_at(r, c, cell, text);
             canvas.text(text, x, y);
         }
-        canvas.pop_transform();
+        canvas.canvas().pop();
     }
 
     /// A table cell's text laid out for a canvas whose text scale is
@@ -897,253 +815,6 @@ impl TableLook {
     }
 }
 
-/// What a shape's preset draws, in the shape's own coordinates.
-pub(crate) struct PresetOutline {
-    pub(crate) path: Option<ShapePath>,
-    /// A line, which takes no fill.
-    pub(crate) open: bool,
-    /// For a line, its start and end, where arrowheads go: each end and the
-    /// point it comes from.
-    pub(crate) ends: Option<[(f32, f32); 4]>,
-    /// Where text goes, before the insets.
-    pub(crate) text_rect: (f32, f32, f32, f32),
-}
-
-/// The value of a preset's adjustment, in 1/100000, or its default.
-pub(crate) fn adjustment(geometry: &Geometry, name: &str, default: i32) -> f32 {
-    geometry
-        .adjustments
-        .iter()
-        .find(|adjustment| adjustment.name == name)
-        .map_or(default, |adjustment| adjustment.value) as f32
-        / 100_000.0
-}
-
-pub(crate) fn preset_outline(geometry: &Geometry, w: f32, h: f32) -> PresetOutline {
-    if let Some(outline) = crate::slide_presets::outline(geometry, w, h) {
-        return outline;
-    }
-    let whole = (0.0, 0.0, w, h);
-    let closed = |path: Option<ShapePath>| PresetOutline {
-        path,
-        open: false,
-        ends: None,
-        text_rect: whole,
-    };
-    let polyline = |points: &[(f32, f32)]| {
-        let mut builder = ShapePath::builder();
-        builder.move_to(points[0].0, points[0].1);
-        for &(x, y) in &points[1..] {
-            builder.line_to(x, y);
-        }
-        builder.finish()
-    };
-    let line = |points: &[(f32, f32)]| {
-        let n = points.len();
-        PresetOutline {
-            path: polyline(points),
-            open: true,
-            ends: Some([points[0], points[1], points[n - 1], points[n - 2]]),
-            text_rect: whole,
-        }
-    };
-    let polygon = |points: &[(f32, f32)]| {
-        let mut builder = ShapePath::builder();
-        builder.move_to(points[0].0, points[0].1);
-        for &(x, y) in &points[1..] {
-            builder.line_to(x, y);
-        }
-        builder.close();
-        builder.finish()
-    };
-    match geometry.preset.as_str() {
-        "roundRect" | "flowChartAlternateProcess" => {
-            let radius = adjustment(geometry, "adj", 16_667).clamp(0.0, 0.5) * w.min(h);
-            closed(round_rect_path(w, h, radius))
-        }
-        "ellipse" | "flowChartConnector" => {
-            // Text goes in the rectangle inside the ellipse.
-            let inset = (1.0 - std::f32::consts::FRAC_1_SQRT_2) / 2.0;
-            PresetOutline {
-                text_rect: (
-                    inset * w,
-                    inset * h,
-                    w * (1.0 - 2.0 * inset),
-                    h * (1.0 - 2.0 * inset),
-                ),
-                ..closed(ellipse_path(w, h))
-            }
-        }
-        "triangle" | "flowChartExtract" => {
-            let apex = adjustment(geometry, "adj", 50_000).clamp(0.0, 1.0) * w;
-            PresetOutline {
-                text_rect: (w / 4.0, h / 2.0, w / 2.0, h / 2.0),
-                ..closed(polygon(&[(apex, 0.0), (w, h), (0.0, h)]))
-            }
-        }
-        "rtTriangle" => closed(polygon(&[(0.0, h), (0.0, 0.0), (w, h)])),
-        "diamond" | "flowChartDecision" => PresetOutline {
-            text_rect: (w / 4.0, h / 4.0, w / 2.0, h / 2.0),
-            ..closed(polygon(&[
-                (w / 2.0, 0.0),
-                (w, h / 2.0),
-                (w / 2.0, h),
-                (0.0, h / 2.0),
-            ]))
-        },
-        "line" | "straightConnector1" => line(&[(0.0, 0.0), (w, h)]),
-        "lineInv" => line(&[(0.0, h), (w, 0.0)]),
-        "bentConnector2" => line(&[(0.0, 0.0), (w, 0.0), (w, h)]),
-        "bentConnector3" => {
-            let x = adjustment(geometry, "adj1", 50_000) * w;
-            line(&[(0.0, 0.0), (x, 0.0), (x, h), (w, h)])
-        }
-        preset if preset.contains("Connector") => line(&[(0.0, 0.0), (w, h)]),
-        _ => closed(rect_path(0.0, 0.0, w, h)),
-    }
-}
-
-pub(crate) fn rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<ShapePath> {
-    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
-        return None;
-    }
-    let (w, h) = (w.max(0.01), h.max(0.01));
-    let mut builder = ShapePath::builder();
-    builder.move_to(x, y);
-    builder.line_to(x + w, y);
-    builder.line_to(x + w, y + h);
-    builder.line_to(x, y + h);
-    builder.close();
-    builder.finish()
-}
-
-/// How far a cubic Bézier's control points sit along the tangents to draw
-/// a quarter circle.
-const KAPPA: f32 = 0.552_284_8;
-
-fn ellipse_path(w: f32, h: f32) -> Option<ShapePath> {
-    let (rx, ry) = (w / 2.0, h / 2.0);
-    let (kx, ky) = (rx * KAPPA, ry * KAPPA);
-    let mut builder = ShapePath::builder();
-    builder.move_to(w, ry);
-    builder.cubic_to(w, ry + ky, rx + kx, h, rx, h);
-    builder.cubic_to(rx - kx, h, 0.0, ry + ky, 0.0, ry);
-    builder.cubic_to(0.0, ry - ky, rx - kx, 0.0, rx, 0.0);
-    builder.cubic_to(rx + kx, 0.0, w, ry - ky, w, ry);
-    builder.close();
-    builder.finish()
-}
-
-fn round_rect_path(w: f32, h: f32, r: f32) -> Option<ShapePath> {
-    if r <= 0.0 {
-        return rect_path(0.0, 0.0, w, h);
-    }
-    let k = r * KAPPA;
-    let mut builder = ShapePath::builder();
-    builder.move_to(r, 0.0);
-    builder.line_to(w - r, 0.0);
-    builder.cubic_to(w - r + k, 0.0, w, r - k, w, r);
-    builder.line_to(w, h - r);
-    builder.cubic_to(w, h - r + k, w - r + k, h, w - r, h);
-    builder.line_to(r, h);
-    builder.cubic_to(r - k, h, 0.0, h - r + k, 0.0, h - r);
-    builder.line_to(0.0, r);
-    builder.cubic_to(0.0, r - k, r - k, 0.0, r, 0.0);
-    builder.close();
-    builder.finish()
-}
-
-/// The dashes and gaps of a line, in multiples of its width.
-pub(crate) fn dash_pattern(dash: Dash) -> &'static [f32] {
-    match dash {
-        Dash::Solid => &[],
-        Dash::Dot | Dash::SystemDot => &[1.0, 1.0],
-        Dash::Dash => &[4.0, 3.0],
-        Dash::LongDash => &[8.0, 3.0],
-        Dash::DashDot => &[4.0, 3.0, 1.0, 3.0],
-        Dash::LongDashDot => &[8.0, 3.0, 1.0, 3.0],
-        Dash::LongDashDotDot => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
-        Dash::SystemDash => &[3.0, 1.0],
-        Dash::SystemDashDot => &[3.0, 1.0, 1.0, 1.0],
-        Dash::SystemDashDotDot => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-    }
-}
-
-/// A line's width in points: one of no width is drawn as thin as can be
-/// seen.
-pub(crate) fn line_width(outline: &Outline) -> f32 {
-    emu(outline.width).max(0.25)
-}
-
-/// Arrowheads and other ends of a line: `[start, after start, end, before
-/// end]`.
-fn line_ends(canvas: &mut impl Canvas, outline: &Outline, points: &[(f32, f32); 4]) {
-    let width = emu(outline.width).max(0.75);
-    for (end, tip, from) in [
-        (outline.head, points[0], points[1]),
-        (outline.tail, points[2], points[3]),
-    ] {
-        if end == LineEnd::None {
-            continue;
-        }
-        let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
-        let length = (dx * dx + dy * dy).sqrt();
-        if length < 0.01 {
-            continue;
-        }
-        // Along the line towards its tip, and across it.
-        let (ux, uy) = (dx / length, dy / length);
-        let (vx, vy) = (-uy, ux);
-        let size = width * 3.0;
-        let at = |along: f32, across: f32| {
-            (
-                tip.0 + ux * along + vx * across,
-                tip.1 + uy * along + vy * across,
-            )
-        };
-        let mut builder = ShapePath::builder();
-        let points: Vec<(f32, f32)> = match end {
-            LineEnd::Triangle | LineEnd::Arrow => {
-                vec![at(0.0, 0.0), at(-size, size / 2.0), at(-size, -size / 2.0)]
-            }
-            LineEnd::Stealth => vec![
-                at(0.0, 0.0),
-                at(-size, size / 2.0),
-                at(-size * 0.6, 0.0),
-                at(-size, -size / 2.0),
-            ],
-            LineEnd::Diamond => vec![
-                at(size / 2.0, 0.0),
-                at(0.0, size / 2.0),
-                at(-size / 2.0, 0.0),
-                at(0.0, -size / 2.0),
-            ],
-            LineEnd::Oval => {
-                let r = size / 2.0;
-                let k = r * KAPPA;
-                let (cx, cy) = tip;
-                builder.move_to(cx + r, cy);
-                builder.cubic_to(cx + r, cy + k, cx + k, cy + r, cx, cy + r);
-                builder.cubic_to(cx - k, cy + r, cx - r, cy + k, cx - r, cy);
-                builder.cubic_to(cx - r, cy - k, cx - k, cy - r, cx, cy - r);
-                builder.cubic_to(cx + k, cy - r, cx + r, cy - k, cx + r, cy);
-                Vec::new()
-            }
-            LineEnd::None => Vec::new(),
-        };
-        if let Some((first, rest)) = points.split_first() {
-            builder.move_to(first.0, first.1);
-            for point in rest {
-                builder.line_to(point.0, point.1);
-            }
-        }
-        builder.close();
-        if let Some(path) = builder.finish() {
-            canvas.fill_path(&path, outline.color);
-        }
-    }
-}
-
 /// What a run of a shape's text shows as once the master fills in what it
 /// leaves unset, at a paragraph's `level`; and the alignment and anchor a
 /// paragraph and the text box leave unset get.
@@ -1328,6 +999,7 @@ fn box_style(format: &RunFormat, defaults: &TextDefaults, level: u8) -> BoxStyle
         color: format
             .color
             .unwrap_or(if link { defaults.link } else { defaults.color }),
+        opacity: 1.0,
         vertical_align: format.vertical_align.unwrap_or(VerticalAlign::Baseline),
     }
 }
@@ -1668,31 +1340,38 @@ mod tests {
         assert_eq!(symbol_bullet("■", None), "■");
     }
 
-    /// What a background asks a canvas to draw.
+    /// What a slide asks a canvas to draw.
     #[derive(Default)]
     struct Recorder {
-        fills: Vec<Color>,
-        gradients: Vec<(Gradient, (f32, f32))>,
+        fills: Vec<(Path, Paint)>,
+        strokes: Vec<(Path, Stroke)>,
         pictures: Vec<((f32, f32), bool)>,
+        places: Vec<Affine>,
     }
 
     impl Canvas for Recorder {
-        fn push_transform(&mut self, _: Affine) {}
-        fn pop_transform(&mut self) {}
-        fn fill_path(&mut self, _: &ShapePath, color: Color) {
-            self.fills.push(color);
+        fn density(&self) -> f32 {
+            1.0
         }
-        fn fill_gradient(&mut self, _: &ShapePath, gradient: &Gradient, size: (f32, f32)) {
-            self.gradients.push((gradient.clone(), size));
+        fn push_transform(&mut self, transform: Affine) {
+            self.places.push(transform);
         }
-        fn stroke_path(&mut self, _: &ShapePath, _: &Outline) {}
-        fn picture(
-            &mut self,
-            _: ImageId,
-            shown: (f32, f32),
-            _: (f32, f32, f32, f32),
-            clipped: bool,
-        ) {
+        fn push_clip(&mut self, _: &Path) {}
+        fn pop(&mut self) {}
+        fn fill(&mut self, path: &Path, paint: &Paint) {
+            self.fills.push((path.clone(), paint.clone()));
+        }
+        fn stroke(&mut self, path: &Path, stroke: &Stroke, _: &Paint) {
+            self.strokes.push((path.clone(), stroke.clone()));
+        }
+        fn text(&mut self, _: &str, _: &kernova_drawing::canvas::Font, _: Rgba, _: f32, _: f32) {}
+    }
+
+    impl SlideCanvas for Recorder {
+        fn canvas(&mut self) -> &mut dyn Canvas {
+            self
+        }
+        fn picture(&mut self, _: ImageId, shown: (f32, f32), _: Rect, clipped: bool) {
             self.pictures.push((shown, clipped));
         }
         fn text(&mut self, _: &TextBox, _: f32, _: f32) {}
@@ -1709,7 +1388,7 @@ mod tests {
 
     #[test]
     fn backgrounds_fill_tile_and_stretch() {
-        use kernova_slides::{BackgroundPicture, ImageData, Origin};
+        use kernova_slides::{BackgroundPicture, Gradient, ImageData, Origin};
         let mut presentation = Presentation::new();
         let (image, big) = presentation
             .edit(Origin::User, |tx| {
@@ -1723,14 +1402,20 @@ mod tests {
         let size = (200.0, 100.0);
 
         let mut canvas = Recorder::default();
-        let gradient = Gradient::two(Color::BLACK, Color::rgb(0xFF, 0xFF, 0xFF), 45.0);
+        let gradient = Gradient::two(Color::BLACK, Color::rgb(0xFF, 0xFF, 0xFF), 90.0);
         draw_background(
             &presentation,
             &mut canvas,
-            &Background::Gradient(gradient.clone()),
+            &Background::Gradient(gradient),
             size,
         );
-        assert_eq!(canvas.gradients, vec![(gradient, size)]);
+        let Paint::Linear { from, to, stops } = &canvas.fills[0].1 else {
+            panic!("not a gradient: {:?}", canvas.fills);
+        };
+        // Straight down the middle, from edge to edge.
+        assert!((from.0 - 100.0).abs() < 1e-3 && from.1.abs() < 1e-3);
+        assert!((to.0 - 100.0).abs() < 1e-3 && (to.1 - 100.0).abs() < 1e-3);
+        assert_eq!(stops[..], [(0.0, Rgba::BLACK), (1.0, Rgba::WHITE)]);
 
         // Stretched: one picture over the whole slide, on the theme's white.
         let mut canvas = Recorder::default();
@@ -1741,7 +1426,8 @@ mod tests {
             &Background::Picture(stretched),
             size,
         );
-        assert_eq!(canvas.fills, vec![Color::rgb(0xFF, 0xFF, 0xFF)]);
+        assert_eq!(canvas.fills.len(), 1);
+        assert_eq!(canvas.fills[0].1, Paint::Solid(Rgba::WHITE));
         assert_eq!(canvas.pictures, vec![(size, false)]);
 
         // Tiled at 72 by 48 points: three across and three down, the last
@@ -1775,24 +1461,59 @@ mod tests {
         assert!(canvas.pictures.len() <= 1100, "{}", canvas.pictures.len());
     }
 
+    /// The one drawing of shapes is `kernova-drawing`'s: a slide only says
+    /// what its shapes are.
     #[test]
-    fn transforms_turn_clockwise_and_compose() {
-        let turn = Affine::rotate(90.0);
-        let [a, b, c, d, _, _] = turn.0;
-        // (1, 0) goes to (0, 1): down the page, clockwise.
-        assert!((a - 0.0).abs() < 1e-6 && (b - 1.0).abs() < 1e-6);
-        assert!((c + 1.0).abs() < 1e-6 && (d - 0.0).abs() < 1e-6);
-        let moved = Affine::translate(10.0, 20.0).then(Affine::scale(2.0, 3.0));
-        assert_eq!(moved.0, [2.0, 0.0, 0.0, 3.0, 10.0, 20.0]);
-        // A shape mirrored left to right keeps its frame.
+    fn a_shape_is_drawn_as_its_preset_in_its_frame() {
+        let mut outline = Outline::new(Color::rgb(1, 2, 3), 12_700 * 2);
+        outline.dash = Dash::Dot;
+        outline.tail = LineEnd::Triangle;
+        let geometry = Geometry {
+            preset: "roundRect".into(),
+            fill: Some(Color::rgb(9, 8, 7)),
+            outline: Some(outline),
+            ..Geometry::default()
+        };
         let frame = Frame {
             flip_h: true,
-            ..Frame::new(0, 0, 12_700 * 10, 12_700 * 20)
+            ..Frame::new(12_700 * 5, 0, 12_700 * 60, 12_700 * 30)
         };
-        let placed = Placed::new(&frame);
-        let [a, _, _, d, e, f] = placed.shape.0;
-        assert_eq!((a, d, e, f), (-1.0, 1.0, 10.0, 0.0));
+        let placed = place(&frame);
+        assert_eq!(placed.transform().0, [-1.0, 0.0, 0.0, 1.0, 65.0, 0.0]);
         // Its text is not mirrored.
-        assert_eq!(placed.text.0, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(placed.text_transform().0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
+        let look = drawn(&geometry, placed.size());
+        let mut canvas = Recorder::default();
+        let scene = Scene {
+            palette: &Palette::default(),
+            pictures: &NoPictures,
+            kept: None,
+        };
+        let style = shape_style(&geometry);
+        let through = placed.transform();
+        draw_shape(&mut canvas, &look, placed.size(), through, &style, &scene);
+        assert_eq!(canvas.places, [through]);
+        assert_eq!(canvas.fills[0].1, Paint::Solid(Rgba::rgb(9, 8, 7)));
+        // Dots a line's width long, three apart, and no arrowhead: the line
+        // has no ends.
+        let (_, stroke) = &canvas.strokes[0];
+        assert_eq!(canvas.fills.len(), 1);
+        assert_eq!((stroke.width, stroke.join), (2.0, Join::Miter(MITER)));
+        assert_eq!(stroke.dashes, [2.0, 6.0]);
+    }
+
+    #[test]
+    fn a_preset_nobody_knows_is_its_rectangle() {
+        let geometry = Geometry {
+            preset: "noSuchShape".into(),
+            ..Geometry::default()
+        };
+        let look = drawn(&geometry, (40.0, 20.0));
+        let bounds = look.bounds().unwrap();
+        assert_eq!((bounds.width, bounds.height), (40.0, 20.0));
+        // And every preset a presentation may have is one Kernova draws.
+        for name in kernova_slides::PRESET_GEOMETRIES {
+            assert!(presets::preset(name).is_some(), "{name}");
+        }
     }
 }

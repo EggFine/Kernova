@@ -13,6 +13,8 @@ gpui-kit.workspace = true
 # Turns BMP and TIFF pictures into pixels for PDFs, which cannot hold them.
 image = { version = "0.25", default-features = false, features = ["bmp", "tiff"] }
 kernova-document.workspace = true
+# Shapes and charts: their geometry, fills, outlines and effects.
+kernova-drawing.workspace = true
 # Workbooks, for writing them as PDF.
 kernova-sheet.workspace = true
 # Presentations, for writing them as PDF.

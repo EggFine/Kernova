@@ -4227,6 +4227,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "kernova-document",
+ "kernova-drawing",
  "kernova-pdf",
  "kernova-pptx",
  "kernova-sheet",

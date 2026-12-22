@@ -49,7 +49,7 @@ fn main() {
     let scene = Scene {
         palette: &palette,
         pictures: &NoPictures,
-        effects: None,
+        kept: None,
     };
     let columns = 3.min(kinds.len().max(1));
     let (width, height) = (360.0, 216.0);
