@@ -8,6 +8,7 @@
 use super::frames;
 use super::{Patch, replace_ids};
 use crate::PptxError;
+use crate::import::cards::Card;
 use crate::import::shapes::ShapeSource;
 use crate::import::{Read, import};
 use kernova_ooxml::edit::{Editor, key};
@@ -170,7 +171,7 @@ impl<'a> Origins<'a> {
             was.image(was.slides()[slide].shapes[place].image()?)
         });
         let now = now.image(image);
-        was.is_some_and(|was| now.is_some_and(|now| was.bytes == now.bytes))
+        was.is_some_and(|was| now.is_some_and(|now| shows_same(was, now)))
     }
 
     /// The part of the file being saved that has this picture.
@@ -185,6 +186,11 @@ impl<'a> Origins<'a> {
             .0;
         read.image_parts.get(id).map(String::as_str)
     }
+}
+
+/// Whether two pictures are the same, or cards for the same kind of thing.
+pub(super) fn shows_same(was: &ImageData, now: &ImageData) -> bool {
+    was.bytes == now.bytes || Card::of(&was.bytes).is_some_and(|card| Card::of(&now.bytes) == Some(card))
 }
 
 /// The place of the element that is a shape: the one the model read, or

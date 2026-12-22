@@ -165,7 +165,7 @@ impl<'p> Pictures<'p> {
             .borrow_mut()
             .entry((was, now))
             .or_insert_with(|| match (self.was.get(&was), self.now.get(&now)) {
-                (Some(was), Some(now)) => was.bytes == now.bytes,
+                (Some(was), Some(now)) => copies::shows_same(was, now),
                 _ => false,
             })
     }

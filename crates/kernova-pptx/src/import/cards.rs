@@ -16,6 +16,41 @@ pub(crate) enum Card {
     Picture,
 }
 
+impl Card {
+    /// What a picture says it is a card for, in its own data: that holds
+    /// whatever size it was drawn for, and in Kernova's own files.
+    pub fn of(picture: &[u8]) -> Option<Card> {
+        // Behind the signature, the header and the palette.
+        let start = 8 + (12 + 13) + (12 + PALETTE.as_flattened().len());
+        let chunk = picture.get(start..)?;
+        let length = u32::from_be_bytes(*chunk.first_chunk()?) as usize;
+        let text = chunk.get(8..)?.get(..length)?;
+        let name = text.strip_prefix(MARK).filter(|_| &chunk[4..8] == b"tEXt")?;
+        CARDS.into_iter().find(|card| card.name().as_bytes() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Card::Chart => "chart",
+            Card::Diagram => "diagram",
+            Card::Object => "object",
+            Card::Ink => "ink",
+            Card::Picture => "picture",
+        }
+    }
+}
+
+const CARDS: [Card; 5] = [
+    Card::Chart,
+    Card::Diagram,
+    Card::Object,
+    Card::Ink,
+    Card::Picture,
+];
+
+/// What stands before the name in the text a card has in its data.
+const MARK: &[u8] = b"Comment\0Kernova card: ";
+
 /// The colours of a card, by the numbers its pixels have.
 const PALETTE: [[u8; 3]; 4] = [
     [0xF2, 0xF2, 0xF2],
@@ -140,11 +175,11 @@ pub(crate) fn draw(card: Card, (width, height): (u32, u32)) -> Vec<u8> {
             canvas.fill(x(16.0), y(6.0), x(19.0) - x(16.0), y(9.0) - y(6.0), INK);
         }
     }
-    png(width, height, &canvas.pixels)
+    png(width, height, &canvas.pixels, card)
 }
 
 /// A PNG file of pixels numbered by [`PALETTE`], two bits each.
-fn png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+fn png(width: u32, height: u32, pixels: &[u8], card: Card) -> Vec<u8> {
     let mut rows = Vec::with_capacity((width as usize / 4 + 2) * height as usize);
     for row in pixels.chunks(width as usize) {
         rows.push(0);
@@ -175,6 +210,7 @@ fn png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     header.extend([2, 3, 0, 0, 0]);
     chunk(b"IHDR", &header);
     chunk(b"PLTE", PALETTE.as_flattened());
+    chunk(b"tEXt", &[MARK, card.name().as_bytes()].concat());
     chunk(b"IDAT", &packed);
     chunk(b"IEND", &[]);
     out
@@ -190,12 +226,14 @@ mod tests {
         assert_eq!(size(9525 * 400, 9525 * 200), (400, 200));
         assert_eq!(size(9525 * 6400, 9525 * 640), (640, 64));
         assert_eq!(size(0, 0), (320, 240));
-        for card in [Card::Chart, Card::Diagram, Card::Object, Card::Ink, Card::Picture] {
+        for card in CARDS {
             for wanted in [(400, 300), (640, 8), (8, 8), (9, 333)] {
                 let bytes = draw(card, wanted);
                 let data = ImageData::from_bytes(bytes).unwrap();
                 assert_eq!((data.width, data.height), wanted);
                 assert!(data.bytes.len() < 2500, "{}", data.bytes.len());
+                assert_eq!(Card::of(&data.bytes), Some(card));
+                assert_eq!(Card::of(&data.bytes[..90]), None);
             }
         }
     }

@@ -335,6 +335,14 @@ pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
     Ok((format, imported))
 }
 
+/// What there is to tell about a file that was saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Saved {
+    /// The file was digitally signed. The signature was for what it said
+    /// before, so it is not in it any more.
+    pub signature_removed: bool,
+}
+
 /// What a spreadsheet or presentation file is called, if the bytes are one.
 fn not_a_document(bytes: &[u8]) -> Option<&'static str> {
     match native::sniff(bytes) {

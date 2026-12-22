@@ -109,7 +109,8 @@ impl FileKind {
         }
     }
 
-    pub(crate) fn has_macros(self) -> bool {
+    /// Whether a file of the kind may hold macros.
+    pub fn has_macros(self) -> bool {
         matches!(self, FileKind::MacroPresentation | FileKind::MacroShow)
     }
 }

@@ -888,6 +888,25 @@ impl Render for Workspace {
     }
 }
 
+/// What to say when a file opens that holds more than shows here, or that
+/// shows otherwise than in Office.
+pub(crate) fn told_on_opening(kept: &[String], otherwise: &[String]) -> Option<Toast> {
+    let mut lines = Vec::new();
+    if !kept.is_empty() {
+        lines.push(format!(
+            "这里还不显示：{}。保存时会原样留在文件里。",
+            kept.join("、")
+        ));
+    }
+    lines.extend_from_slice(otherwise);
+    let title = if kept.is_empty() {
+        "有些内容和原来的样子不同"
+    } else {
+        "有些内容这里还看不到"
+    };
+    (!lines.is_empty()).then(|| Toast::info(lines.join("\n")).title(title))
+}
+
 /// Whether two paths name the same file, which need not exist yet.
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {

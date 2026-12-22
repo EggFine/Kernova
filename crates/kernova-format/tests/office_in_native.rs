@@ -1,10 +1,14 @@
-//! What an Excel file holds besides the workbook survives a stay in a
-//! `.kns` file.
+//! What an Excel or PowerPoint file holds besides what Kernova shows
+//! survives a stay in a `.kns` or `.knp` file.
 
-use kernova_format::native::{export_workbook, export_workbook_copy, import_workbook};
+use kernova_format::native::{
+    export_presentation, export_presentation_copy, export_workbook, export_workbook_copy,
+    import_presentation, import_workbook,
+};
 use kernova_format::workbook::{WorkbookFormat, export, import};
 use kernova_ooxml::xml::parse;
 use kernova_sheet::{CellRange, CellRef, Origin, Tx, Workbook};
+use kernova_slides::{Frame, Presentation, Shape, ShapeKind};
 use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
 
@@ -212,4 +216,202 @@ fn only_a_workbook_older_versions_refuse_asks_for_a_newer_one() {
     let workbook = open(&rich());
     assert!(!workbook.styles()[0].is_default());
     assert_eq!(version(&workbook), 2);
+}
+
+// ----- Presentations -----------------------------------------------------------
+
+/// The deck with a bit of everything that `kernova-pptx` tests with.
+fn deck() -> Vec<u8> {
+    let text = include_str!("../../kernova-pptx/tests/fixtures/rich.txt").replace("\r\n", "\n");
+    let parts: Vec<(String, Vec<u8>)> = format!("\n{text}")
+        .split("\n### ")
+        .skip(1)
+        .map(|section| {
+            let (name, body) = section.split_once('\n').unwrap();
+            let body = body.trim_end();
+            let is_hex = [".png", ".xlsx", ".mp4", ".m4a"]
+                .iter()
+                .any(|end| name.ends_with(end));
+            let bytes = if is_hex {
+                let hex = |at| u8::from_str_radix(&body[at..at + 2], 16).unwrap();
+                (0..body.len()).step_by(2).map(hex).collect()
+            } else {
+                body.as_bytes().to_vec()
+            };
+            (name.to_owned(), bytes)
+        })
+        .collect();
+    pack(&parts)
+}
+
+fn open_deck(bytes: &[u8]) -> Presentation {
+    kernova_pptx::import(bytes).unwrap().presentation
+}
+
+fn pptx(presentation: &Presentation) -> Vec<u8> {
+    kernova_pptx::export(presentation).unwrap()
+}
+
+fn through_knp(presentation: &Presentation) -> Presentation {
+    let (again, warnings) =
+        import_presentation(&export_presentation(presentation).unwrap()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(again, presentation.without_unused());
+    again
+}
+
+fn named<'p>(presentation: &'p Presentation, name: &str) -> &'p Shape {
+    let mut shapes = presentation.slides().iter().flat_map(|slide| &slide.shapes);
+    shapes.find(|shape| shape.name == name).unwrap()
+}
+
+fn part(package: &[u8], name: &str) -> String {
+    let parts = unpack(package);
+    let (_, bytes) = parts.iter().find(|(known, _)| known == name).unwrap();
+    String::from_utf8(bytes.clone()).unwrap()
+}
+
+const CHART_SLIDE: &str = "ppt/slides/slide3.xml";
+
+#[test]
+fn a_powerpoint_file_comes_out_of_a_knp_as_it_went_in() {
+    let source = deck();
+    let again = through_knp(&open_deck(&source));
+    assert_eq!(pptx(&again), source);
+    let again = through_knp(&again);
+    assert_eq!(pptx(&again), source);
+}
+
+/// The picture that stands for a chart is drawn for the size the chart had
+/// when its file was read; what it stands for is what counts.
+#[test]
+fn a_chart_made_larger_is_still_a_chart_after_the_stay() {
+    let mut presentation = open_deck(&deck());
+    let (chart, title) = (
+        named(&presentation, "图表 3").id,
+        presentation.slides()[2].shapes[0].id,
+    );
+    let edit = |presentation: &mut Presentation, frame, text: &str| {
+        presentation
+            .edit(kernova_slides::Origin::User, |tx| {
+                tx.set_frame(chart, frame)?;
+                tx.set_text(title, text)
+            })
+            .unwrap();
+    };
+    let frame = Frame::new(500_000, 1_500_000, 3_000_000, 4_500_000);
+    edit(&mut presentation, frame, "图表和图示，改过");
+    let direct = pptx(&presentation);
+    for copy in [
+        export_presentation(&presentation).unwrap(),
+        export_presentation_copy(&presentation).unwrap(),
+    ] {
+        let mut again = import_presentation(&copy).unwrap().0;
+        assert_eq!(part(&pptx(&again), CHART_SLIDE), part(&direct, CHART_SLIDE));
+        edit(&mut again, Frame::new(0, 0, 6_000_000, 2_000_000), "又改");
+        let slide = part(&pptx(&again), CHART_SLIDE);
+        assert!(slide.contains("<c:chart ") && slide.contains("又改"), "{slide}");
+        assert!(slide.contains("cx=\"6000000\" cy=\"2000000\""));
+        assert!(slide.contains("p14:prism"));
+    }
+}
+
+/// The copy for after a crash is made without writing the PowerPoint file,
+/// as long as that is all there is to take along.
+#[test]
+fn a_recovery_copy_goes_on_where_the_presentation_was() {
+    let source = deck();
+    let mut presentation = open_deck(&source);
+    let ids: Vec<_> = presentation.slides().iter().map(|slide| slide.id).collect();
+    presentation
+        .edit(kernova_slides::Origin::User, |tx| {
+            tx.delete_slide(ids[1])?;
+            tx.move_slide(ids[4], 0)?;
+            tx.duplicate_slide(ids[2])
+        })
+        .unwrap();
+    let copy = import_presentation(&export_presentation_copy(&presentation).unwrap());
+    let copy = copy.unwrap().0;
+    assert_eq!(copy.source().unwrap().bytes(), source);
+    assert_eq!(pptx(&copy), pptx(&presentation));
+
+    // A chart from elsewhere is in the copy as well.
+    let other = open_deck(&source);
+    let mut chart = named(&other, "图表 3").clone();
+    let card = other.images()[&chart.image().unwrap()].clone();
+    presentation
+        .edit(kernova_slides::Origin::User, |tx| {
+            let image = tx.add_image(card)?;
+            if let ShapeKind::Picture(picture) = &mut chart.kind {
+                picture.image = image;
+            }
+            tx.add_shape(ids[0], chart.clone())
+        })
+        .unwrap();
+    let copy = import_presentation(&export_presentation_copy(&presentation).unwrap());
+    let slide = part(&pptx(&copy.unwrap().0), "ppt/slides/slide1.xml");
+    assert!(slide.contains("<c:chart "), "{slide}");
+}
+
+#[test]
+fn deleted_text_does_not_hide_in_the_knp() {
+    let mut presentation = open_deck(&deck());
+    let slide = presentation.slides()[1].id;
+    presentation
+        .edit(kernova_slides::Origin::User, |tx| tx.delete_slide(slide))
+        .unwrap();
+    let package = unpack(&export_presentation(&presentation).unwrap());
+    let (_, office) = package
+        .iter()
+        .find(|(name, _)| name == "office/presentation.pptx")
+        .unwrap();
+    for (name, bytes) in package.iter().cloned().chain(unpack(office)) {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("第二条"), "{name}");
+    }
+}
+
+#[test]
+fn a_damaged_note_about_the_powerpoint_file_is_left_alone() {
+    let presentation = open_deck(&deck());
+    let slides = |shapes: &str| {
+        let counts = presentation.slides().iter().map(|slide| slide.shapes.len());
+        let slides: Vec<String> = counts
+            .map(|count| format!("{{\"from\":99,\"shapes\":[{}]}}", vec![shapes; count].join(",")))
+            .collect();
+        format!("{{\"slides\":[{}]}}", slides.join(","))
+    };
+    for (notes, restored) in [
+        ("nonsense".to_owned(), false),
+        ("{}".to_owned(), false),
+        (r#"{"slides":[{"from":1,"shapes":[1]}]}"#.to_owned(), false),
+        (slides("4000000000"), true),
+        (slides("0"), true),
+        (slides("1"), true),
+    ] {
+        let mut parts = unpack(&export_presentation(&presentation).unwrap());
+        for (name, bytes) in &mut parts {
+            if name == "office/presentation.json" {
+                *bytes = notes.as_bytes().to_vec();
+            }
+        }
+        let again = import_presentation(&pack(&parts)).unwrap().0;
+        assert_eq!(again.source().is_some(), restored, "{notes}");
+        assert_eq!(again, presentation);
+        // Nothing of this stops either file from being written.
+        let _ = kernova_pptx::export(&again);
+        export_presentation(&again).unwrap();
+    }
+}
+
+#[test]
+fn a_presentation_made_in_kernova_takes_no_office_file() {
+    let mut presentation = Presentation::new();
+    presentation
+        .edit(kernova_slides::Origin::User, |tx| {
+            tx.add_slide(0, kernova_slides::Layout::Title)
+        })
+        .unwrap();
+    let package = unpack(&export_presentation(&presentation).unwrap());
+    assert!(package.iter().all(|(name, _)| !name.starts_with("office/")));
 }

@@ -186,9 +186,8 @@ impl RecoverySession {
         presentation: &Presentation,
         info: &RecoveryInfo,
     ) -> io::Result<()> {
-        kernova_format::presentation::save(
+        kernova_format::presentation::save_copy(
             &self.dir.path(&self.id, CopyKind::Presentation.extension()),
-            PresentationFormat::Native,
             presentation,
         )
         .map_err(io::Error::other)?;
