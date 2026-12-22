@@ -3599,12 +3599,47 @@ async fn transitions_go_on_the_chosen_slides_and_the_show_plays_them_and_goes_on
         assert!(window.try_find("show-transition").is_some());
     })
     .expect("the show is open");
+    // The slide shown and the next are drawn ahead as pictures, for the
+    // next transition to move as whole pages.
+    let drawn = |cx: &mut TestAppContext| {
+        let mut drawn = cx.update(|cx| {
+            view.read(cx)
+                .pages
+                .drawn
+                .keys()
+                .copied()
+                .collect::<Vec<_>>()
+        });
+        drawn.sort();
+        drawn
+    };
     cx.executor()
-        .advance_clock(std::time::Duration::from_secs_f32(3.1));
+        .advance_clock(std::time::Duration::from_secs_f32(1.1));
+    settle_all(cx);
+    assert_eq!(drawn(cx), vec![0, 1]);
+    let page = cx.update(|cx| view.read(cx).pages.drawn[&1].bitmap.clone());
+    let place = cx.update(|cx| view.read(cx).drawn.get());
+    let scale = cx
+        .update_window(show, |_, window, _| window.scale_factor())
+        .unwrap();
+    assert_eq!(
+        (page.width(), page.height()),
+        (
+            (f32::from(place.size.width) * scale).round() as u32,
+            (f32::from(place.size.height) * scale).round() as u32
+        )
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs_f32(2.0));
     settle_all(cx);
     assert_eq!(show_at(&view, cx).0, Place::Slide(1));
     let playing = cx.update(|cx| view.read(cx).playing);
     assert_eq!(playing.map(|playing| playing.from), Some(Some(0)));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs_f32(1.1));
+    settle_all(cx);
+    let drawn = drawn(cx);
+    assert!(drawn.contains(&1) && drawn.contains(&2), "{drawn:?}");
     // Going back shows the slide at once.
     press(show, "left", cx);
     assert_eq!(show_at(&view, cx).0, Place::Slide(0));
