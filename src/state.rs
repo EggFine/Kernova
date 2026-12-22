@@ -1,6 +1,7 @@
 //! What Kernova remembers from one run to the next: the documents used
 //! lately, for the 打开 page of the backstage, where the window was, the
-//! look chosen in 设置 and what 检查更新 last found.
+//! look chosen in 设置, what 检查更新 last found and which AI service was
+//! chosen. The keys to those are in the system's credential store, not here.
 //!
 //! It is one JSON file in the user's application data, beside the recovery
 //! copies. A file that is missing or cannot be read is a fresh start; one
@@ -138,6 +139,8 @@ pub struct AppState {
     pub look: Option<crate::settings::SavedLook>,
     /// 检查更新.
     pub updates: crate::settings::UpdatePrefs,
+    /// The AI assistant's service and model. Its keys are not here.
+    pub ai: crate::assistant::AiPrefs,
 }
 
 /// The file the state is kept in, and the state as last read or changed.
