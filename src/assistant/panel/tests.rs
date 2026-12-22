@@ -12,7 +12,9 @@ use gpui_kit::{
     Window,
 };
 use kernova_ai::{Address, ErrorKind, Service};
-use kernova_document::{Alignment, BlockId, Document, Origin, PageText, Paragraph, Position};
+use kernova_document::{
+    BlockId, Document, Origin, PageEdge, PageKind, Paragraph, Position, SectionId,
+};
 use kernova_editor::Editor;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -202,9 +204,8 @@ fn closed_desk(cx: &mut TestAppContext) -> Desk {
     let mut document = builder.build();
     document
         .edit(Origin::User, |tx| {
-            let mut texts = tx.doc().header_footer().clone();
-            texts.header = Some(PageText::from_template("机密", Alignment::Right));
-            tx.set_header_footer(texts)
+            let header = vec![Paragraph::with_text("机密")];
+            tx.add_page_story(SectionId::LAST, PageEdge::Header, PageKind::Usual, header)
         })
         .expect("a header");
     editor.update(cx, |editor, cx| editor.set_document(document, cx));

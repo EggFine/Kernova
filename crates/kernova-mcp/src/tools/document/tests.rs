@@ -87,9 +87,13 @@ fn get_document_gives_the_outline_and_styles() {
     assert_eq!(answer["file"], "报告.knd");
     assert_eq!(answer["paragraphs"], 4);
     assert_eq!(answer["characters"], 12);
-    assert_eq!(answer["page"]["paper"], "A4");
-    assert_eq!(answer["page"]["margins_cm"]["top"], 2.54);
     let ids = ids(&doc);
+    let sections = answer["sections"].as_array().unwrap();
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0]["page"]["paper"], "A4");
+    assert_eq!(sections[0]["page"]["margins_cm"]["top"], 2.54);
+    assert_eq!(sections[0]["first_paragraph"], json!(ids[0]));
+    assert_eq!(sections[0]["last_paragraph"], json!(ids[3]));
     assert_eq!(
         answer["outline"],
         json!([
@@ -410,7 +414,53 @@ fn format_text_formats_a_match_or_the_paragraph() {
             .all(|run| run.props.font_size == Some(14.0))
     );
     assert!(refusal(&doc, "format_text", json!({ "id": id, "color": "red" })).contains("#RRGGBB"));
+    for refused in [
+        "accent7",
+        "accent1 lighter",
+        "accent1 lighter 140%",
+        "text1 brighter 5%",
+    ] {
+        let refused = refusal(&doc, "format_text", json!({ "id": id, "color": refused }));
+        assert!(refused.contains("accent1"), "{refused}");
+    }
     assert!(refusal(&doc, "format_text", json!({ "id": id })).contains("Nothing to change"));
+}
+
+#[test]
+fn text_takes_the_themes_colours_and_a_highlight() {
+    use kernova_document::{ThemeColor, ThemeSlot};
+    let mut doc = doc("请注意这一句。\n");
+    let id = doc.blocks()[0].id.to_string();
+    for (asked, color) in [
+        ("accent1", ThemeColor::from(ThemeSlot::Accent1)),
+        (
+            "text2 lighter 40%",
+            ThemeColor::lighter(ThemeSlot::Text2, 0.4),
+        ),
+        (
+            "Accent 6 darker 25 %",
+            ThemeColor::darker(ThemeSlot::Accent6, 0.25),
+        ),
+    ] {
+        edit(&mut doc, "format_text", json!({ "id": id, "color": asked }));
+        let run = &doc.blocks()[0].as_paragraph().unwrap().runs[0];
+        let shown = run.props.color.unwrap();
+        assert_eq!(shown.theme_color(), Some(color), "{asked}");
+    }
+    let light = json!({ "id": id, "text": "注意", "highlight": "#FFFF00" });
+    edit(&mut doc, "format_text", light);
+    let highlighted = |doc: &Document| -> String {
+        let runs = doc.blocks()[0].as_paragraph().unwrap().runs.iter();
+        let lit = runs.filter(|run| run.props.highlight.is_some());
+        lit.map(|run| run.text.as_str()).collect()
+    };
+    assert_eq!(highlighted(&doc), "注意");
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "highlight": "" }),
+    );
+    assert_eq!(highlighted(&doc), "");
 }
 
 #[test]
@@ -479,12 +529,13 @@ fn set_page_setup_changes_paper_orientation_and_margins() {
         "set_page_setup",
         json!({ "paper": "a3", "orientation": "landscape", "margin_left_cm": 2 }),
     );
-    assert_eq!(answer["paper"], "A3");
-    assert_eq!(answer["orientation"], "landscape");
-    assert_eq!(answer["width_cm"], 42.0);
-    assert_eq!(answer["margins_cm"]["left"], 2.0);
+    let page = &answer["sections"][0]["page"];
+    assert_eq!(page["paper"], "A3");
+    assert_eq!(page["orientation"], "landscape");
+    assert_eq!(page["width_cm"], 42.0);
+    assert_eq!(page["margins_cm"]["left"], 2.0);
     // Turning the page moved Word's 2.54 cm top margin to the right.
-    assert_eq!(answer["margins_cm"]["right"], 2.54);
+    assert_eq!(page["margins_cm"]["right"], 2.54);
     assert!(doc.page().is_landscape());
 
     assert!(refusal(&doc, "set_page_setup", json!({})).contains("Nothing to change"));
@@ -698,31 +749,220 @@ fn markdown_starting_with_a_table_replaces_a_paragraph() {
 #[test]
 fn headers_and_footers_are_set_and_reported() {
     let mut doc = doc("正文");
-    let (answer, _) = edit(
+    let set = |doc: &mut Document, args: Value| edit(doc, "set_header_footer", args).0;
+    let answer = set(
         &mut doc,
-        "set_header_footer",
         json!({ "footer": "第 {page} 页，共 {pages} 页", "different_first_page": true }),
     );
-    assert_eq!(answer["footer"]["text"], "第 {page} 页，共 {pages} 页");
-    assert_eq!(answer["footer"]["alignment"], "center");
-    assert_eq!(answer["header"], Value::Null);
-    edit(
+    let texts = &answer["sections"][0]["header_footer"];
+    assert_eq!(
+        texts["usual"]["footer"]["text"],
+        "第 {page} 页，共 {pages} 页"
+    );
+    assert_eq!(texts["usual"]["footer"]["alignment"], "center");
+    assert_eq!(texts["usual"]["header"], Value::Null);
+    // The cover shows nothing.
+    assert_eq!(texts["first"], json!({}));
+    set(
         &mut doc,
-        "set_header_footer",
-        json!({ "header": "报告", "header_alignment": "right" }),
+        json!({ "header": "报告\n初稿", "header_alignment": "right" }),
     );
     let overview = read(&doc, "get_document", json!({}));
-    assert_eq!(overview["header_footer"]["header"]["alignment"], "right");
-    assert_eq!(overview["header_footer"]["different_first_page"], true);
-    let footer = doc.header_footer().footer.as_ref().unwrap();
-    assert_eq!(footer.render(2, 5), "第 2 页，共 5 页");
+    let header = &overview["sections"][0]["header_footer"]["usual"]["header"];
+    assert_eq!(header["alignment"], "right");
+    assert_eq!(header["text"], "报告\n初稿");
+
+    // Its paragraphs take the tools for paragraphs and characters.
+    let ids: Vec<String> = serde_json::from_value(header["paragraphs"].clone()).unwrap();
+    assert_eq!(ids.len(), 2);
+    let lines = read(&doc, "read_paragraphs", json!({ "from": ids[0] }));
+    assert_eq!(lines["total"], 2);
+    assert_eq!(lines["paragraphs"][1]["text"], "初稿");
     edit(
         &mut doc,
-        "set_header_footer",
-        json!({ "header": "", "footer": "" }),
+        "format_text",
+        json!({ "text": "报告", "id": ids[0], "bold": true }),
     );
-    assert!(doc.header_footer().is_empty());
-    assert!(refusal(&doc, "set_header_footer", json!({})).contains("Nothing to change"));
+    edit(&mut doc, "delete_paragraphs", json!({ "ids": [ids[1]] }));
+    let refused = refusal(&doc, "delete_paragraphs", json!({ "ids": [ids[0]] }));
+    assert!(refused.contains("header or footer keeps"), "{refused}");
+    // Other text keeps the look, the alignment and the first paragraph's id.
+    let answer = set(
+        &mut doc,
+        json!({ "header": "年报 {section}/{section_pages}" }),
+    );
+    let header = &answer["sections"][0]["header_footer"]["usual"]["header"];
+    assert_eq!(header["text"], "年报 {section}/{section_pages}");
+    assert_eq!(header["alignment"], "right");
+    assert_eq!(header["paragraphs"], json!([ids[0]]));
+    let id: kernova_document::BlockId = ids[0].parse().unwrap();
+    let paragraph = doc.paragraph(id).unwrap();
+    assert!(
+        paragraph
+            .runs
+            .iter()
+            .all(|run| run.props.bold == Some(true))
+    );
+    assert_eq!(paragraph.fields().count(), 2);
+
+    set(&mut doc, json!({ "header": "", "footer": "" }));
+    let overview = read(&doc, "get_document", json!({}));
+    let texts = &overview["sections"][0]["header_footer"];
+    assert_eq!(texts, &json!({ "first": {} }));
+    let refused = refusal(&doc, "set_header_footer", json!({}));
+    assert!(refused.contains("Nothing to change"));
+}
+
+#[test]
+fn sections_have_pages_headers_and_numbers_of_their_own() {
+    let mut doc = doc("封面\n\n宽表\n\n正文\n");
+    let ids = ids(&doc);
+    let set = |doc: &mut Document, tool: &str, args: Value| edit(doc, tool, args).0;
+    set(&mut doc, "set_header_footer", json!({ "header": "年报" }));
+    let start = "insert_section_break";
+    let answer = set(&mut doc, start, json!({ "before": ids[1] }));
+    assert_eq!(answer["new_section"], 2);
+    let answer = set(
+        &mut doc,
+        start,
+        json!({ "before": ids[2], "starts": "odd_page" }),
+    );
+    assert_eq!(answer["new_section"], 3);
+    assert_eq!(answer["sections"][2]["starts"], "odd_page");
+    assert_eq!(texts(&doc), ["封面", "宽表", "正文"]);
+    assert!(refusal(&doc, start, json!({ "before": ids[2] })).contains("starts at"));
+
+    // The one between turns, and nothing else does.
+    let answer = set(
+        &mut doc,
+        "set_page_setup",
+        json!({ "section": 2, "orientation": "landscape", "starts": "even_page" }),
+    );
+    let turned = |answer: &Value| {
+        let sections = answer["sections"].as_array().unwrap();
+        let of = sections
+            .iter()
+            .map(|s| s["page"]["orientation"] == "landscape");
+        of.collect::<Vec<_>>()
+    };
+    assert_eq!(turned(&answer), [false, true, false]);
+    assert_eq!(answer["sections"][1]["starts"], "even_page");
+    // All of them get a margin, and keep how they are turned.
+    let answer = set(&mut doc, "set_page_setup", json!({ "margin_left_cm": 2 }));
+    assert_eq!(turned(&answer), [false, true, false]);
+    assert_eq!(answer["sections"][1]["page"]["margins_cm"]["left"], 2.0);
+
+    // The header of the first is that of the others until they have theirs.
+    let header = |answer: &Value, section: usize| {
+        let header = &answer["sections"][section]["header_footer"]["usual"]["header"];
+        let same = header["same_as_previous"] == true;
+        (header["text"].as_str().unwrap_or_default().to_owned(), same)
+    };
+    assert_eq!(header(&answer, 2), ("年报".into(), true));
+    let answer = set(
+        &mut doc,
+        "set_header_footer",
+        json!({ "section": 2, "header": "附表" }),
+    );
+    let headers = [0, 1, 2].map(|section| header(&answer, section));
+    assert_eq!(
+        headers,
+        [
+            ("年报".into(), false),
+            ("附表".into(), false),
+            ("附表".into(), true)
+        ]
+    );
+    // None is something of its own as well.
+    let answer = set(
+        &mut doc,
+        "set_header_footer",
+        json!({ "section": 3, "header": "" }),
+    );
+    assert_eq!(header(&answer, 2), (String::new(), false));
+    let answer = set(
+        &mut doc,
+        "set_header_footer",
+        json!({ "section": 3, "same_as_previous": true }),
+    );
+    assert_eq!(header(&answer, 2), ("附表".into(), true));
+    // Text for the even pages makes them different.
+    let answer = set(
+        &mut doc,
+        "set_header_footer",
+        json!({ "pages": "even", "footer": "{page}" }),
+    );
+    assert_eq!(answer["different_even_pages"], true);
+    let even = &answer["sections"][2]["header_footer"]["even"]["footer"];
+    assert_eq!(even["text"], "{page}");
+
+    let numbering = "set_page_numbering";
+    let answer = set(
+        &mut doc,
+        numbering,
+        json!({ "first": 1, "format": "lowerRoman" }),
+    );
+    assert_eq!(answer["sections"][0]["first_page_number"], 1);
+    assert_eq!(answer["sections"][2]["first_page_number"], Value::Null);
+    assert_eq!(answer["sections"][2]["page_number_format"], "lowerRoman");
+    let answer = set(
+        &mut doc,
+        numbering,
+        json!({ "section": 3, "first": 1, "format": "decimal" }),
+    );
+    assert_eq!(answer["sections"][2]["first_page_number"], 1);
+    assert_eq!(answer["sections"][2]["page_number_format"], Value::Null);
+    let answer = set(
+        &mut doc,
+        numbering,
+        json!({ "section": 3, "continues": true }),
+    );
+    assert_eq!(answer["sections"][2]["first_page_number"], Value::Null);
+
+    // Joined, the text has the pages of the section after it.
+    let answer = set(&mut doc, "remove_section_break", json!({ "section": 1 }));
+    assert_eq!(turned(&answer), [true, false]);
+    assert_eq!(answer["sections"][0]["first_paragraph"], json!(ids[0]));
+    let refused = refusal(&doc, "remove_section_break", json!({ "section": 2 }));
+    assert!(refused.contains("last section"));
+    for (tool, args) in [
+        ("set_page_setup", json!({ "section": 3, "paper": "A4" })),
+        (
+            "set_page_setup",
+            json!({ "section": 1, "starts": "odd_page" }),
+        ),
+        ("set_page_setup", json!({ "starts": "odd_page" })),
+        ("set_header_footer", json!({ "same_as_previous": true })),
+        (numbering, json!({ "first": 1, "continues": true })),
+        (numbering, json!({ "format": "klingon" })),
+        (numbering, json!({})),
+    ] {
+        refusal(&doc, tool, args);
+    }
+}
+
+#[test]
+fn page_numbers_go_into_text() {
+    let mut doc = doc("共页\n\n**第**");
+    let ids = ids(&doc);
+    let field = |doc: &mut Document, args: Value| edit(doc, "insert_field", args).0;
+    let answer = field(
+        &mut doc,
+        json!({ "id": ids[0], "after": "共", "shows": "pages" }),
+    );
+    assert_eq!(answer["text"], "共{pages}页");
+    let answer = field(&mut doc, json!({ "id": ids[1], "shows": "page" }));
+    assert_eq!(answer["text"], "第{page}");
+    let runs = &doc.blocks()[1].as_paragraph().unwrap().runs;
+    assert!(runs.iter().all(|run| run.props.bold == Some(true)));
+    let described = read(&doc, "read_paragraphs", json!({}));
+    assert_eq!(described["paragraphs"][0]["fields"], json!(["pages"]));
+    let refused = refusal(
+        &doc,
+        "insert_field",
+        json!({ "id": ids[0], "shows": "date" }),
+    );
+    assert!(refused.contains("section_pages"), "{refused}");
 }
 
 #[test]

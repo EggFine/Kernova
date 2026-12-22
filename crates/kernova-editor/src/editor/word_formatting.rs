@@ -458,13 +458,7 @@ impl Editor {
             _ => (target.anchor, target.head),
         };
         let mut text = String::new();
-        let Some(first) = self.doc.index_of(start.block) else {
-            return text;
-        };
-        let Some(last) = self.doc.index_of(end.block) else {
-            return text;
-        };
-        for block in &self.doc.blocks()[first..=last] {
+        for block in self.blocks_between(start.block, end.block) {
             if let Some(paragraph) = block.as_paragraph() {
                 let full = paragraph.text();
                 let from = if block.id == start.block {

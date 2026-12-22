@@ -157,8 +157,8 @@ pub struct Slide {
     pub advance: Advance,
 }
 
-/// The properties of a slide apart from its shapes, which
-/// [`Step::SetSlideProps`](crate::Step::SetSlideProps) changes together.
+/// The properties of a slide apart from its shapes, as they are changed
+/// together.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlideProps {
     pub layout: Layout,

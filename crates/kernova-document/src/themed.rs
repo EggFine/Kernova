@@ -7,7 +7,7 @@
 
 use crate::attributes::{StyleAttribute, ThemeAttribute};
 use crate::step::{Part, Setting, Step};
-use crate::{Block, Document, Paragraph, Style, StyleId, ThemeFonts};
+use crate::{Block, Document, Paragraph, Section, Settings, Style, StyleId, ThemeFonts};
 use kernova_theme::Palette;
 
 impl Paragraph {
@@ -95,18 +95,28 @@ impl Document {
     }
 
     /// The oldest version of Kernova's file format that can hold the
-    /// document whole: 1, or 2 for texts beside the body, a theme, and colors
-    /// and fonts that follow it.
+    /// document whole: 1, or 2 for texts beside the body, sections, what is
+    /// set for headers and footers, fields, a theme, and colors and fonts
+    /// that follow it.
     pub fn format_version(&self) -> u32 {
         let text = self
             .all_paragraphs()
             .flat_map(|(_, paragraph)| &paragraph.runs);
         let styles = self.styles().iter().map(|style: &Style| &style.run);
         let mut props = text.map(|run| &run.props).chain(styles);
+        // The paper and margins are all version 1 has of a section.
+        let last = Section {
+            page: *self.page(),
+            ..Section::default()
+        };
         let is_new = self.stories().next().is_some()
+            || !self.sections().is_empty()
+            || *self.last_section() != last
+            || *self.settings() != Settings::default()
             || !self.theme().is_default()
             || props.any(|props| {
-                props.colors().any(|color| !color.is_plain())
+                props.field.is_some()
+                    || props.colors().any(|color| !color.is_plain())
                     || props.fonts().any(|font| ThemeFonts::is_theme_font(font))
             });
         if is_new { 2 } else { 1 }

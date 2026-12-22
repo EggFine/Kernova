@@ -10,14 +10,20 @@ use crate::package::{Package, Relationships, rel_type};
 use kernova_document::ImageData;
 use std::collections::HashMap;
 
+/// The part a part's picture relationship `id` points to, which identifies the
+/// picture however many relationships share it.
+pub(crate) fn picture_part<'r>(rels: &'r Relationships, id: &str) -> Option<&'r str> {
+    let rel = rels.by_id(id.trim())?;
+    (!rel.external && rel.kind.ends_with(rel_type::IMAGE)).then_some(rel.target.as_str())
+}
+
 /// The most picture data a document may unpack to, in bytes. Pictures past
 /// it are left out with a warning.
 pub(crate) const MAX_PICTURE_BYTES: u64 = 512 * 1024 * 1024;
 
-/// The pictures of one part, read as they are shown.
+/// The pictures of a package, read as they are shown.
 pub(crate) struct Pictures<'p, 'b> {
-    package: &'p mut Package<'b>,
-    rels: &'p Relationships,
+    pub package: &'p mut Package<'b>,
     /// Each part read so far, by part name; `None` for one that is missing
     /// or not a picture.
     parts: HashMap<String, Option<ImageData>>,
@@ -29,14 +35,13 @@ pub(crate) struct Pictures<'p, 'b> {
 }
 
 impl<'p, 'b> Pictures<'p, 'b> {
-    pub fn new(package: &'p mut Package<'b>, rels: &'p Relationships) -> Self {
-        Pictures::with_limit(package, rels, MAX_PICTURE_BYTES)
+    pub fn new(package: &'p mut Package<'b>) -> Self {
+        Pictures::with_limit(package, MAX_PICTURE_BYTES)
     }
 
-    pub fn with_limit(package: &'p mut Package<'b>, rels: &'p Relationships, limit: u64) -> Self {
+    pub fn with_limit(package: &'p mut Package<'b>, limit: u64) -> Self {
         Pictures {
             package,
-            rels,
             parts: HashMap::new(),
             total: 0,
             limit,
@@ -44,19 +49,17 @@ impl<'p, 'b> Pictures<'p, 'b> {
         }
     }
 
-    /// The part the picture relationship `id` points to, which identifies
-    /// the picture however many relationships share it.
-    pub fn part(&self, id: &str) -> Option<&'p str> {
-        let rel = self.rels.by_id(id.trim())?;
-        (!rel.external && rel.kind.ends_with(rel_type::IMAGE)).then_some(rel.target.as_str())
-    }
-
-    /// The picture related as `id`, read the first time it is asked for.
-    /// `None` if there is no such picture, it cannot be read, or the
+    /// The picture a part relates to as `id`, read the first time it is asked
+    /// for. `None` if there is no such picture, it cannot be read, or the
     /// pictures read so far already reach the limit.
-    pub fn get(&mut self, id: &str, warnings: &mut Warnings) -> Option<ImageData> {
+    pub fn get(
+        &mut self,
+        rels: &Relationships,
+        id: &str,
+        warnings: &mut Warnings,
+    ) -> Option<ImageData> {
         self.over_limit = false;
-        let part = self.part(id)?;
+        let part = picture_part(rels, id)?;
         if let Some(read) = self.parts.get(part) {
             return read.clone();
         }
@@ -119,17 +122,17 @@ mod tests {
         let rels = package.relationships("word/document.xml").unwrap();
         let mut warnings = Warnings::default();
         // Room for one picture of 89 bytes, not two.
-        let mut pictures = Pictures::with_limit(&mut package, &rels, 150);
-        assert!(pictures.get("rId1", &mut warnings).is_some());
+        let mut pictures = Pictures::with_limit(&mut package, 150);
+        assert!(pictures.get(&rels, "rId1", &mut warnings).is_some());
         assert_eq!(pictures.total, 89);
         // Another relationship to the same part reads nothing more.
-        assert!(pictures.get("rId2", &mut warnings).is_some());
+        assert!(pictures.get(&rels, "rId2", &mut warnings).is_some());
         assert_eq!(pictures.total, 89);
-        assert_eq!(pictures.part("rId1"), pictures.part("rId2"));
+        assert_eq!(picture_part(&rels, "rId1"), picture_part(&rels, "rId2"));
         assert!(warnings.into_messages().is_empty());
 
         let mut warnings = Warnings::default();
-        assert!(pictures.get("rId3", &mut warnings).is_none());
+        assert!(pictures.get(&rels, "rId3", &mut warnings).is_none());
         assert!(pictures.over_limit());
         assert_eq!(pictures.total, 89);
         assert_eq!(
@@ -139,8 +142,8 @@ mod tests {
         // Neither a missing relationship nor one that is not a picture
         // reads anything.
         let mut warnings = Warnings::default();
-        assert!(pictures.get("rId4", &mut warnings).is_none());
-        assert!(pictures.get("rId9", &mut warnings).is_none());
+        assert!(pictures.get(&rels, "rId4", &mut warnings).is_none());
+        assert!(pictures.get(&rels, "rId9", &mut warnings).is_none());
         assert!(!pictures.over_limit());
         assert!(warnings.into_messages().is_empty());
     }

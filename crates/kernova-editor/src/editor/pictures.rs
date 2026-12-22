@@ -35,7 +35,7 @@ impl Editor {
     /// Inserts a picture in place of the selection, at its natural size made
     /// smaller to fit between the margins.
     pub fn insert_picture(&mut self, data: ImageData, window: &mut Window, cx: &mut Context<Self>) {
-        let max_width = self.doc.page().content_width();
+        let max_width = self.text_width();
         self.edit(EditKind::Other, window, cx, |tx, selection| {
             let at = delete_selection(tx, selection)?;
             let image = InlineImage::fitting(ImageId(0), &data, max_width);

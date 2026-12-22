@@ -1,7 +1,7 @@
 //! Paragraphs written and read as Markdown, through `kernova-markdown`.
 
 use kernova_document::{
-    Document, EditError, ImageData, ImageId, ListDef, ListId, ListRef, Paragraph, StyleId,
+    BlockId, Document, EditError, ImageData, ImageId, ListDef, ListId, ListRef, Paragraph, StyleId,
     StyleKind, Styles, TableDef, TableId, Tx,
 };
 use std::collections::BTreeMap;
@@ -83,12 +83,13 @@ pub(crate) fn to_markdown(doc: &Document, paragraph: &Paragraph) -> String {
 /// use that the document lacks, and defines their lists and tables. The
 /// first list joins `join`, the list the paragraphs go next to, if both are
 /// the same kind. Tables, whose Markdown gives no widths, are as wide as the
-/// text between the margins. Returns the paragraphs as the document can
+/// text between the margins of the page `beside` is on. Returns the paragraphs as the document can
 /// hold them.
 pub(crate) fn adopt(
     tx: &mut Tx<'_>,
     parsed: Parsed,
     join: Option<ListRef>,
+    beside: Option<BlockId>,
 ) -> Result<Vec<Paragraph>, EditError> {
     let builtin = Styles::builtin();
     let mut lists: BTreeMap<ListId, ListId> = BTreeMap::new();
@@ -113,7 +114,8 @@ pub(crate) fn adopt(
         };
         images.insert(id, target);
     }
-    let width = tx.doc().page().content_width();
+    let page = beside.map_or(tx.doc().page(), |id| tx.doc().page_of(id));
+    let width = page.content_width();
     let mut tables: BTreeMap<TableId, TableId> = BTreeMap::new();
     for (id, mut table) in parsed.tables {
         let scale = width / table.width();
@@ -209,7 +211,9 @@ mod tests {
         let join = doc.paragraphs().next().and_then(|(_, p)| p.list);
 
         let parsed = parse("- joined\n\n## Heading\n\n1. new list\n", &doc);
-        let (paragraphs, _) = doc.edit(Origin::Mcp, |tx| adopt(tx, parsed, join)).unwrap();
+        let (paragraphs, _) = doc
+            .edit(Origin::Mcp, |tx| adopt(tx, parsed, join, None))
+            .unwrap();
         assert_eq!(paragraphs[0].list, Some(ListRef { list, level: 0 }));
         assert_eq!(paragraphs[1].style, StyleId::heading(2));
         assert!(doc.styles().contains(&StyleId::heading(2)));

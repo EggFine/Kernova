@@ -4,8 +4,11 @@ mod common;
 
 use common::{assert_well_formed, part, unzip};
 use kernova_document::{
-    Alignment, Color, Document, LineSpacing, ListDef, ListRef, Margins, Metadata, PageSetup,
-    Paragraph, ParagraphProps, Run, RunProps, Style, StyleId, StyleKind, Styles, VerticalAlign,
+    Alignment, Block, CellRef, Color, Document, Field, FieldKind, IMAGE_CHAR, ImageData,
+    ImageFormat, InlineImage, LineSpacing, ListDef, ListRef, Margins, Metadata, NumberFormat,
+    PageEdge, PageKind, PageSetup, PageStories, Paragraph, ParagraphProps, Run, RunProps, Section,
+    SectionId, SectionStart, StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId,
+    VerticalAlign,
 };
 
 fn bold() -> RunProps {
@@ -34,7 +37,7 @@ fn full_document() -> Document {
         keywords: Some("docx, 测试".into()),
         description: Some("A description\nover two lines".into()),
     };
-    builder.page = PageSetup {
+    builder.last_section.page = PageSetup {
         width: 792.0,
         height: 612.0,
         margins: Margins {
@@ -124,6 +127,7 @@ fn full_document() -> Document {
                     highlight: Some(Color::rgb(0xF2, 0xF2, 0xF2)),
                     link: None,
                     image: None,
+                    field: None,
                 },
             ))
             .with_run(Run::styled(
@@ -423,7 +427,7 @@ fn invalid_characters_and_odd_values_still_make_valid_xml() {
     odd.based_on = Some(StyleId::new("Missing"));
     odd.next = Some(StyleId::INLINE_CODE);
     builder.styles.insert(odd);
-    builder.page.width = -1.0;
+    builder.last_section.page.width = -1.0;
     let doc = builder.build();
     let bytes = kernova_docx::export(&doc).unwrap();
     for (name, xml) in unzip(&bytes) {
@@ -566,32 +570,231 @@ fn tables_round_trip() {
     assert!(xml.contains("<w:tblHeader/>"), "{xml}");
 }
 
-#[test]
-fn headers_and_footers_round_trip() {
-    use kernova_document::{Alignment, HeaderFooter, Origin, PageText};
-    let mut doc = Document::new();
-    let header_footer = HeaderFooter {
-        header: Some(PageText::from_template("年度报告", Alignment::Right)),
-        footer: Some(PageText::from_template(
-            "第 {page} 页，共 {pages} 页",
-            Alignment::Center,
-        )),
-        different_first_page: true,
+/// The paragraphs of a text, with ids that differ from file to file made
+/// the same.
+fn paragraphs(blocks: &[Block]) -> Vec<Paragraph> {
+    let mut paragraphs: Vec<Paragraph> = blocks
+        .iter()
+        .filter_map(|block| block.as_paragraph().cloned())
+        .collect();
+    let mut tables = Vec::new();
+    for paragraph in &mut paragraphs {
+        if let Some(cell) = &mut paragraph.cell {
+            if !tables.contains(&cell.table) {
+                tables.push(cell.table);
+            }
+            let index = tables.iter().position(|table| *table == cell.table);
+            cell.table = TableId(index.unwrap() as u64);
+        }
+        paragraph.section = paragraph.section.map(|_| SectionId(1));
+    }
+    paragraphs
+}
+
+/// A section with the texts it names in place of their ids.
+type SectionTexts = (Section, Vec<(PageEdge, PageKind, Vec<Paragraph>)>);
+
+fn sections(doc: &Document) -> Vec<SectionTexts> {
+    let sections = doc.section_spans().into_iter().map(|span| {
+        let section = doc.section(span.id).unwrap();
+        let mut texts = Vec::new();
+        for edge in [PageEdge::Header, PageEdge::Footer] {
+            for kind in [PageKind::Usual, PageKind::First, PageKind::Even] {
+                if let Some(story) = section.stories(edge).get(kind) {
+                    texts.push((edge, kind, paragraphs(doc.story(story).unwrap())));
+                }
+            }
+        }
+        let settings = Section {
+            headers: PageStories::default(),
+            footers: PageStories::default(),
+            ..section.clone()
+        };
+        (settings, texts)
+    });
+    sections.collect()
+}
+
+/// Sections of every kind, with headers and footers that hold all that text
+/// can: pictures, tables, links, lists and fields.
+fn sectioned_document() -> Document {
+    let mut builder = Document::builder();
+    let header = StyleId::HEADER;
+    for edge in [PageEdge::Header, PageEdge::Footer] {
+        builder.styles.insert(Styles::page_text(edge));
+    }
+    // The start of a picture of 4 by 2 pixels.
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+    let picture = builder.add_image(ImageData::new(ImageFormat::Png, png));
+    let picture = RunProps {
+        image: Some(InlineImage {
+            image: picture,
+            width: 60.0,
+            height: 20.0,
+        }),
+        ..RunProps::default()
     };
-    doc.edit(Origin::User, |tx| {
-        tx.set_header_footer(header_footer.clone())
-    })
-    .unwrap();
+    let link = RunProps {
+        link: Some("https://example.com/页眉".into()),
+        ..RunProps::default()
+    };
+    let list = builder.add_list(ListDef::ordered(1));
+    let table = builder.add_table(TableDef::new(1, 2, 200.0));
+    let cell = |column: u64| CellRef {
+        table,
+        row: 0,
+        column,
+    };
+    let columns: Vec<u64> = builder.tables[&table]
+        .columns
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    let row = builder.tables[&table].rows[0].id;
+    let in_cell = |column: usize, text: &str| Paragraph {
+        cell: Some(CellRef {
+            row,
+            ..cell(columns[column])
+        }),
+        ..Paragraph::with_text(text)
+    };
+    let rich = builder.add_story(
+        StoryKind::Header,
+        vec![
+            Paragraph::with_text("标志 ")
+                .with_style(header.clone())
+                .with_run(Run::styled(IMAGE_CHAR.to_string(), picture))
+                .with_run(Run::styled("网站", link)),
+            in_cell(0, "左"),
+            in_cell(1, "右"),
+            Paragraph::with_text("条目").with_list(ListRef { list, level: 0 }),
+        ],
+    );
+    let field = |kind, format| {
+        Run::styled(
+            IMAGE_CHAR.to_string(),
+            RunProps {
+                field: Some(Field { kind, format }),
+                bold: Some(true),
+                ..RunProps::default()
+            },
+        )
+    };
+    let mut numbers = Paragraph::with_text("第 ").with_style(StyleId::FOOTER);
+    for (index, format) in NumberFormat::ALL.into_iter().enumerate() {
+        let kinds = [
+            FieldKind::PageNumber,
+            FieldKind::PageCount,
+            FieldKind::SectionPageCount,
+            FieldKind::SectionNumber,
+        ];
+        numbers = numbers
+            .with_run(field(kinds[index % 4], Some(format)))
+            .with_run(Run::new("，"));
+    }
+    numbers = numbers.with_run(field(FieldKind::PageNumber, None));
+    let footer = builder.add_story(StoryKind::Footer, vec![numbers]);
+    let texts = ["首页", "偶数页", "第二节"].map(|text| {
+        let text = Paragraph::with_text(text).with_style(header.clone());
+        builder.add_story(StoryKind::Header, vec![text])
+    });
+    builder.settings.different_even_pages = true;
+    // Whole twips, as the file has them.
+    let a4 = PageSetup {
+        width: 595.3,
+        height: 841.9,
+        ..PageSetup::a4()
+    };
+    builder.last_section.page = a4;
+    let cover = builder.add_section(Section {
+        page: a4,
+        different_first_page: true,
+        page_number_format: NumberFormat::LowerRoman,
+        first_page_number: Some(0),
+        headers: PageStories {
+            usual: Some(rich),
+            first: Some(texts[0]),
+            even: Some(texts[1]),
+        },
+        footers: PageStories {
+            usual: Some(footer),
+            ..PageStories::default()
+        },
+        ..Section::default()
+    });
+    let mut wide = a4.rotated();
+    wide.margins.left = 36.0;
+    let wide = builder.add_section(Section {
+        page: wide,
+        start: SectionStart::OddPage,
+        headers: PageStories {
+            usual: Some(texts[2]),
+            ..PageStories::default()
+        },
+        ..Section::default()
+    });
+    let end = |text: &str, section| Paragraph {
+        section: Some(section),
+        ..Paragraph::with_text(text)
+    };
+    builder.push(Paragraph::with_text("封面"));
+    builder.push(end("封面结束", cover));
+    builder.push(end("横页", wide));
+    builder.push(Paragraph::with_text("正文第 ").with_run(field(FieldKind::PageNumber, None)));
+    builder.last_section.start = SectionStart::Continuous;
+    builder.build()
+}
+
+#[test]
+fn sections_with_their_headers_round_trip() {
+    let doc = sectioned_document();
+    assert_eq!(sections(&doc).len(), 3);
     let bytes = kernova_docx::export(&doc).unwrap();
-    for name in ["word/header1.xml", "word/footer2.xml", "word/document.xml"] {
-        let xml = part(&bytes, name).unwrap_or_else(|| panic!("no {name}"));
-        assert_well_formed(name, &xml);
+    for (name, xml) in unzip(&bytes) {
+        if !name.ends_with(".png") {
+            assert_well_formed(&name, &xml);
+        }
     }
     let document = part(&bytes, "word/document.xml").unwrap();
-    assert!(document.contains("<w:titlePg/>"), "{document}");
+    for written in [
+        "<w:titlePg/>",
+        r#"<w:pgNumType w:fmt="lowerRoman" w:start="0"/>"#,
+        r#"<w:type w:val="oddPage"/>"#,
+        r#"w:orient="landscape""#,
+    ] {
+        assert!(document.contains(written), "{written} in {document}");
+    }
+    // What the settings of a section hold is in the order Word wants.
+    let first =
+        &document[document.find("<w:sectPr>").unwrap()..document.find("</w:sectPr>").unwrap()];
+    let order = [
+        "w:headerReference",
+        "w:footerReference",
+        "w:pgSz",
+        "w:pgMar",
+        "w:pgNumType",
+        "w:titlePg",
+    ];
+    let places: Vec<usize> = order.iter().map(|name| first.find(name).unwrap()).collect();
+    assert!(places.is_sorted(), "{first}");
+    let rels = part(&bytes, "word/_rels/header1.xml.rels").unwrap();
+    assert!(rels.contains("media/image1.png") && rels.contains("https://example.com/"));
+
     let imported = kernova_docx::import(&bytes).unwrap();
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
-    assert_eq!(imported.document.header_footer(), &header_footer);
+    let back = imported.document;
+    assert_eq!(back.settings(), doc.settings());
+    let (was, is) = (sections(&doc), sections(&back));
+    assert_eq!(is.len(), was.len());
+    for (is, was) in is.iter().zip(&was) {
+        assert_eq!(is.0, was.0);
+        assert_eq!(is.1, was.1);
+    }
+    assert_eq!(paragraphs(back.blocks()), paragraphs(doc.blocks()));
+    // Another round changes nothing more.
+    let again = kernova_docx::import(&kernova_docx::export(&back).unwrap()).unwrap();
+    assert_eq!(again.document, back);
 }
 
 #[test]

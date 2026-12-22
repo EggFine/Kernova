@@ -1,0 +1,157 @@
+//! Texts beside the body, laid out where they show: headers and footers.
+
+use super::fields::FieldValues;
+use super::sections::PAGE_KINDS;
+use super::update::Source;
+use super::{DocumentLayout, PageGeometry};
+use crate::fonts::FontBook;
+use gpui_kit::{Pixels, Point, SharedString, WindowTextSystem, point, px};
+use kernova_document::{Block, Changes, Document, PageEdge, Paragraph, StoryId};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// The most layouts of headers and footers that are kept.
+const MOST_KEPT: usize = 256;
+
+/// A header or footer on a page.
+#[derive(Clone, Debug)]
+pub struct PageStory {
+    pub story: StoryId,
+    pub edge: PageEdge,
+    /// Where its top-left corner is on the page.
+    pub at: Point<Pixels>,
+    /// Its text, on a page of its own that is as wide and as tall as it is.
+    pub layout: Rc<DocumentLayout>,
+}
+
+/// Stories as they were laid out: each for a width and for what its fields
+/// show.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Stories(RefCell<HashMap<Shown, Rc<DocumentLayout>>>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Shown {
+    story: StoryId,
+    /// The bits of the width.
+    width: u32,
+    fields: Vec<SharedString>,
+}
+
+impl Stories {
+    /// Forgets those that a change touched.
+    pub fn forget(&mut self, changes: &Changes) {
+        let kept = self.0.get_mut();
+        if !changes.styles.is_empty() || !changes.lists.is_empty() {
+            kept.clear();
+        }
+        kept.retain(|shown, layout| {
+            !changes.stories.contains(&shown.story)
+                && !changes
+                    .tables
+                    .iter()
+                    .any(|table| layout.tables.contains_key(table))
+        });
+    }
+
+    /// A story laid out for a page with these values.
+    pub fn get(
+        &self,
+        story: StoryId,
+        geometry: &PageGeometry,
+        values: FieldValues,
+        source: (&Document, &FontBook, &WindowTextSystem),
+    ) -> Option<Rc<DocumentLayout>> {
+        let (doc, fonts, text_system) = source;
+        let blocks = doc.story(story)?;
+        let paragraphs = blocks.iter().filter_map(Block::as_paragraph);
+        let shown = Shown {
+            story,
+            width: f32::from(geometry.content_width).to_bits(),
+            fields: paragraphs
+                .flat_map(|paragraph: &Paragraph| values.texts(paragraph))
+                .collect(),
+        };
+        if let Some(layout) = self.0.borrow().get(&shown) {
+            return Some(layout.clone());
+        }
+        let source = Source {
+            doc,
+            fonts,
+            text_system,
+        };
+        let layout = Rc::new(source.story(blocks, geometry, values));
+        let mut kept = self.0.borrow_mut();
+        if kept.len() >= MOST_KEPT {
+            kept.clear();
+        }
+        kept.insert(shown, layout.clone());
+        Some(layout)
+    }
+}
+
+impl DocumentLayout {
+    /// The header and the footer of a page. `doc` is the document this is
+    /// the layout of.
+    pub fn page_stories(
+        &self,
+        page: usize,
+        doc: &Document,
+        fonts: &FontBook,
+        text_system: &WindowTextSystem,
+    ) -> Vec<PageStory> {
+        let sheet = self.sheets[page];
+        let section = &self.sections[sheet.section];
+        let edges = section.edges(sheet.kind);
+        let geometry = &section.geometry;
+        let mut stories = Vec::new();
+        for edge in [PageEdge::Header, PageEdge::Footer] {
+            let Some(story) = edges.get(edge) else {
+                continue;
+            };
+            let values = self.field_values(page);
+            let source = (doc, fonts, text_system);
+            let Some(layout) = self.stories.get(story, geometry, values, source) else {
+                continue;
+            };
+            let top = match edge {
+                PageEdge::Header => geometry.header,
+                PageEdge::Footer => geometry.height - geometry.footer - layout.height(),
+            };
+            stories.push(PageStory {
+                story,
+                edge,
+                at: point(geometry.margin_left, top),
+                layout,
+            });
+        }
+        stories
+    }
+
+    /// Whether any page has a header or a footer.
+    pub fn has_page_stories(&self) -> bool {
+        self.sections.iter().any(|section| {
+            PAGE_KINDS.iter().any(|kind| {
+                let edges = section.edges(*kind);
+                edges.header.is_some() || edges.footer.is_some()
+            })
+        })
+    }
+
+    /// The height a story takes at a page's edge.
+    pub(super) fn story_height(
+        &self,
+        story: StoryId,
+        geometry: &PageGeometry,
+        source: Source<'_>,
+    ) -> Pixels {
+        let Source {
+            doc,
+            fonts,
+            text_system,
+        } = source;
+        let source = (doc, fonts, text_system);
+        let layout = (self.stories).get(story, geometry, FieldValues::SAMPLE, source);
+        layout.map_or(px(0.), |layout| layout.height())
+    }
+}

@@ -1,15 +1,15 @@
 //! The ribbon, the title bar's quick commands and the status bar, driven as
 //! a person drives them, and the rules behind their menus.
 
-use super::insert::{PageNumberAt, with_page_number, without_page_numbers};
+use super::RibbonTabId;
 use super::layout::MARGIN_PRESETS;
-use crate::workspace::{Workspace, zoom_asked};
+use crate::workspace::{EditPageSetup, Workspace, zoom_asked};
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Focusable as _, MouseButton, Role,
     SharedString, TestAppContext, Window, WindowBounds, WindowOptions, px, size,
 };
-use kernova_document::{Alignment, HeaderFooter, PagePart, PageSetup, PageText};
+use kernova_document::{Alignment, Color, PageEdge, PageKind, PageSetup, ThemeColor, ThemeSlot};
 use neo_look::{Look, Motion};
 
 // ----- The rules ------------------------------------------------------------
@@ -78,48 +78,6 @@ fn centimetres_show_and_read_as_words_page_setup_has_them() {
     assert_eq!(points_from_cm(2.54), 72.0);
     assert_eq!(points_from_cm(1.5), 42.55);
     assert_eq!(points_from_cm(1.75), 49.6);
-}
-
-#[::core::prelude::v1::test]
-fn page_numbers_go_in_the_header_or_footer_and_come_out_again() {
-    let titled = HeaderFooter {
-        header: Some(PageText::from_template("年度报告", Alignment::Left)),
-        footer: Some(PageText::from_template(
-            "第 {page} 页，共 {pages} 页",
-            Alignment::Center,
-        )),
-        different_first_page: false,
-    };
-    let top = with_page_number(titled.clone(), PageNumberAt::Top);
-    assert_eq!(
-        top.header.as_ref().map(|text| text.parts.clone()),
-        Some(vec![PagePart::PageNumber])
-    );
-    assert_eq!(
-        top.header.as_ref().map(|text| text.alignment),
-        Some(Alignment::Center)
-    );
-    assert_eq!(top.footer, titled.footer, "the footer is left alone");
-
-    let bottom = with_page_number(HeaderFooter::default(), PageNumberAt::Bottom);
-    assert!(bottom.header.is_none());
-    assert_eq!(
-        bottom.footer.as_ref().map(|text| text.render(3, 9)),
-        Some("3".into())
-    );
-
-    // 删除页码 takes the numbers out and keeps the rest of the text.
-    let removed = without_page_numbers(titled);
-    assert_eq!(
-        removed.header.as_ref().map(|text| text.render(1, 1)),
-        Some("年度报告".into())
-    );
-    assert_eq!(
-        removed.footer.as_ref().map(|text| text.render(2, 5)),
-        Some("第  页，共 5 页".into())
-    );
-    // A header that showed only the number goes.
-    assert!(without_page_numbers(bottom).is_empty());
 }
 
 #[::core::prelude::v1::test]
@@ -406,7 +364,18 @@ async fn every_button_on_every_tab_is_named(cx: &mut TestAppContext) {
     })
     .expect("window is open");
     settle(window, cx);
-    for tab in ["home", "insert", "layout", "view", "table-layout"] {
+    let tabs = [
+        "home",
+        "insert",
+        "layout",
+        "view",
+        "table-layout",
+        "page-text",
+    ];
+    for tab in tabs {
+        if tab == "page-text" {
+            edit_header(&workspace, window, cx);
+        }
         cx.update_window(window, |_, window, cx| {
             window.click(format!("ribbon-tab-{tab}"), cx)
         })
@@ -492,6 +461,181 @@ async fn the_quick_commands_and_the_status_bar_zoom(cx: &mut TestAppContext) {
         .expect("window is open");
     settle(window, cx);
     cx.update(|cx| assert_eq!(workspace.read(cx).editor.read(cx).zoom(), 1.0));
+}
+
+fn edit_header(workspace: &Entity<Workspace>, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.edit_page_text(PageEdge::Header, window, cx)
+        });
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+fn click(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| window.click(id, cx))
+        .expect("window is open");
+    settle(window, cx);
+}
+
+/// Clicks what is called `label`, such as an item of a menu.
+fn click_label(label: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| {
+        let found = window.find_all_by_label(label).into_iter().next();
+        let at = found.expect("it shows").bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+#[gpui_kit::test]
+async fn the_header_tab_comes_and_goes_with_the_header(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    click("ribbon-tab-layout", window, cx);
+    let tab = |cx: &mut TestAppContext| cx.update(|cx| workspace.read(cx).ribbon.tab);
+    edit_header(&workspace, window, cx);
+    assert_eq!(tab(cx), RibbonTabId::PageText);
+    // What its buttons do is done to the header.
+    click("field-page", window, cx);
+    click("different-first-page", window, cx);
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        let place = editor.page_text_place().expect("a header is edited");
+        assert_eq!(
+            (place.edge, place.kind),
+            (PageEdge::Header, PageKind::First)
+        );
+        assert!(editor.section().headers.usual.is_some());
+    });
+    click("different-first-page", window, cx);
+    cx.update(|cx| assert!(workspace.read(cx).editor.read(cx).has_page_numbers()));
+    click("go-to-footer", window, cx);
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        let edge = editor.page_text_place().map(|place| place.edge);
+        assert_eq!(edge, Some(PageEdge::Footer));
+    });
+    // Another tab stays while the header is edited on, and closing it goes
+    // back to the one before.
+    click("ribbon-tab-home", window, cx);
+    click("bold", window, cx);
+    assert_eq!(tab(cx), RibbonTabId::Home);
+    click("ribbon-tab-page-text", window, cx);
+    click("close-page-text", window, cx);
+    assert_eq!(tab(cx), RibbonTabId::Layout);
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find("ribbon-tab-page-text").is_none());
+        let editor = workspace.read(cx).editor.read(cx).focus_handle(cx);
+        assert!(editor.is_focused(window));
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn a_header_is_as_far_from_the_edge_as_typed(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    edit_header(&workspace, window, cx);
+    let header = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let position = &workspace.read(cx).ribbon.position;
+            (position.header.clone(), workspace.read(cx).editor.clone())
+        })
+    };
+    let (input, editor) = header(cx);
+    cx.update(|cx| assert_eq!(input.read(cx).value(), "1.5"));
+    let type_distance = |typed: &str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_value(typed.to_owned(), window, cx);
+                input.focus(window, cx);
+            });
+            window.press("enter", cx);
+        })
+        .expect("window is open");
+        settle(window, cx);
+        cx.update(|cx| {
+            let margins = editor.read(cx).page_settings().page.margins;
+            (margins.header, input.read(cx).value().to_string())
+        })
+    };
+    assert_eq!(type_distance("2", cx), (56.7, "2".into()));
+    // What is no distance goes back.
+    assert_eq!(type_distance("很远", cx), (56.7, "2".into()));
+    cx.update_window(window, |_, window, cx| {
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
+async fn breaks_and_page_numbers_come_from_their_menus(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "封面", window, cx);
+    })
+    .expect("window is open");
+    click("ribbon-tab-layout", window, cx);
+    click("breaks", window, cx);
+    cx.update_window(window, |_, window, _| {
+        let labels = menu_labels(window);
+        let shown = ["分页符", "下一页", "连续", "偶数页", "奇数页"];
+        let mut found = shown
+            .iter()
+            .map(|s| labels.iter().any(|l| l.starts_with(s)));
+        assert!(found.all(|found| found), "{labels:?}");
+    })
+    .expect("window is open");
+    let next_page = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, _| {
+            let mut labels = menu_labels(window).into_iter();
+            labels.find(|label| label.starts_with("下一页"))
+        })
+        .expect("window is open")
+        .expect("the menu has it")
+    };
+    let label = next_page(cx);
+    click_label(&label, window, cx);
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        assert_eq!(editor.document().section_spans().len(), 2);
+        assert_eq!(editor.current_page(), 2);
+    });
+
+    // 页面设置 is for the section the cursor is in.
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.edit_page_setup(&EditPageSetup, window, cx)
+        });
+    })
+    .expect("window is open");
+    settle(window, cx);
+    click_label("横向", window, cx);
+    click("apply-page-setup", window, cx);
+    cx.update(|cx| {
+        let doc = workspace.read(cx).editor.read(cx).document();
+        let sections = doc.section_spans().into_iter();
+        let turned = sections.map(|span| doc.section(span.id).unwrap().page.is_landscape());
+        assert_eq!(turned.collect::<Vec<_>>(), [false, true]);
+    });
+
+    // 页码格式 is, too.
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |this, cx| this.format_page_numbers(window, cx));
+    })
+    .expect("window is open");
+    settle(window, cx);
+    click_label("起始页码", window, cx);
+    click("apply-page-numbers", window, cx);
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        assert_eq!(editor.section().first_page_number, Some(1));
+        let first = editor.document().section_spans()[0].id;
+        let first = editor.document().section(first).unwrap();
+        assert_eq!(first.first_page_number, None);
+    });
 }
 
 #[gpui_kit::test]
@@ -802,10 +946,120 @@ async fn the_colour_buttons_apply_the_colour_used_last(cx: &mut TestAppContext) 
     })
     .expect("window is open");
     settle(window, cx);
-    cx.update_window(window, |_, window, _| {
-        assert!(window.try_find("text-color-clear").is_some());
+    // The first accent 40% lighter is kept as the theme's.
+    cx.update_window(window, |_, window, cx| {
+        window.click(swatch("text-color-menu", "theme", 34), cx);
     })
     .expect("window is open");
+    settle(window, cx);
+    let lighter = Color::theme(ThemeColor::lighter(ThemeSlot::Accent1, 0.4));
+    cx.update(|cx| {
+        let color = workspace.read(cx).editor.read(cx).formatting().color;
+        assert_eq!(color, Some(lighter));
+        assert_eq!(
+            color.map(crate::colours::name),
+            Some("着色 1，淡色 40%".into())
+        );
+    });
+    // The menu closed, and the body now applies that one.
+    cx.update_window(window, |_, window, cx| {
+        assert!(
+            window
+                .try_find(swatch("text-color-menu", "theme", 0))
+                .is_none()
+        );
+        window.press("ctrl-z", cx);
+        window.click("text-color", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let color = workspace.read(cx).editor.read(cx).formatting().color;
+        assert_eq!(color, Some(lighter));
+    });
+}
+
+/// The id of a swatch in a part of a colour menu.
+fn swatch(menu: &'static str, part: &'static str, place: usize) -> ElementId {
+    let grid = ElementId::from((ElementId::from(menu), part));
+    (grid, SharedString::from(format!("swatch-{place}"))).into()
+}
+
+#[gpui_kit::test]
+async fn text_is_highlighted_in_words_fifteen_colours(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    let highlight = |cx: &mut TestAppContext| {
+        cx.update(|cx| workspace.read(cx).editor.read(cx).formatting().highlight)
+    };
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "重点", window, cx);
+        window.press("ctrl-a", cx);
+        window.click("highlight-arrow", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let place = |place: usize| {
+            let grid = ElementId::from("highlight-colors");
+            ElementId::from((grid, SharedString::from(format!("swatch-{place}"))))
+        };
+        assert!(window.try_find(place(15)).is_none());
+        assert_eq!(window.find(place(2)).label(), Some("青绿"));
+        window.click(place(2), cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    assert_eq!(highlight(cx), Some(Color::rgb(0, 0xFF, 0xFF)));
+    cx.update_window(window, |_, window, cx| window.click("highlight-arrow", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| window.click("highlight-clear", cx))
+        .expect("window is open");
+    settle(window, cx);
+    assert_eq!(highlight(cx), None);
+}
+
+#[gpui_kit::test]
+async fn the_font_dialog_has_the_themes_colours(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    let step = |act: &dyn Fn(&mut Window, &mut gpui_kit::App), cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| act(window, cx))
+            .expect("window is open");
+        settle(window, cx);
+    };
+    step(
+        &|window, cx| {
+            type_in(&workspace, "标题", window, cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-d", cx);
+        },
+        cx,
+    );
+    step(
+        &|window, cx| {
+            assert_eq!(window.find("font-color").label(), Some("字体颜色，自动"));
+            window.click("font-color", cx);
+        },
+        cx,
+    );
+    step(
+        &|window, cx| window.click(swatch("font-dialog-color-menu", "theme", 5), cx),
+        cx,
+    );
+    step(
+        &|window, cx| {
+            assert_eq!(window.find("font-color").label(), Some("字体颜色，着色 2"));
+            window.click("apply-font", cx);
+        },
+        cx,
+    );
+    cx.update(|cx| {
+        let workspace = workspace.read(cx);
+        let color = workspace.editor.read(cx).formatting().color;
+        assert_eq!(color, Some(Color::theme(ThemeSlot::Accent2)));
+        // The ribbon's menu has it among those used lately.
+        assert_eq!(workspace.format.recent_colors.len(), 1);
+    });
 }
 
 #[gpui_kit::test]

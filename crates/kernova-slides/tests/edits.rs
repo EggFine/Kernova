@@ -504,7 +504,7 @@ fn steps_invert_exactly() {
     for step in &tx.steps {
         assert_eq!(&step.inverted().inverted(), step);
     }
-    assert!(matches!(tx.steps[0], Step::ReplaceSlides { .. }));
+    assert!(matches!(tx.steps[0], Step::Slides(_)));
     assert_eq!(tx.written_slides(), [SlideId(1)]);
     let inverse = tx.inverted();
     pres.apply(&inverse).unwrap();

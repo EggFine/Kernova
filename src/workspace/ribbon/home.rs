@@ -2,9 +2,10 @@
 //! font and size lists and the colour palettes they need.
 
 use super::{EditorCommand, Small, group};
+use crate::colours;
 use crate::workspace::{Find, Replace, Workspace};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{
@@ -13,12 +14,17 @@ use kernova_document::{
 use kernova_editor::actions as editor_actions;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_editor::layout::to_hsla;
+use kernova_editor::legible::legible;
 use kernova_editor::{CaseChange, Formatting};
+use neo_look::Hex;
 use neo_ui::ribbon::{
     RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup, RibbonSplitButton, ribbon_row,
     ribbon_rows,
 };
-use neo_ui::{Button, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize};
+use neo_ui::{
+    Button, ColourMenu, ColourSwatches, DropdownMenu as _, MenuItem, Popover, Select, SelectOption,
+    SelectSize,
+};
 use std::rc::Rc;
 
 /// Chinese font sizes, as Chinese Word lists them first, in points.
@@ -43,26 +49,6 @@ pub(in crate::workspace) const NAMED_SIZES: &[(&str, f32)] = &[
 pub(in crate::workspace) const POINT_SIZES: &[f32] = &[
     5.0, 5.5, 6.5, 7.5, 8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0,
     28.0, 36.0, 48.0, 72.0,
-];
-
-/// Word's standard text colors. They are document colors, not interface
-/// colors, so they stay the same in every theme.
-pub(in crate::workspace) const TEXT_COLORS: &[(&str, Color)] = &[
-    ("深红", Color::rgb(0xC0, 0x00, 0x00)),
-    ("红色", Color::rgb(0xFF, 0x00, 0x00)),
-    ("橙色", Color::rgb(0xFF, 0xC0, 0x00)),
-    ("黄色", Color::rgb(0xFF, 0xFF, 0x00)),
-    ("浅绿", Color::rgb(0x92, 0xD0, 0x50)),
-    ("绿色", Color::rgb(0x00, 0xB0, 0x50)),
-    ("浅蓝", Color::rgb(0x00, 0xB0, 0xF0)),
-    ("蓝色", Color::rgb(0x00, 0x70, 0xC0)),
-    ("深蓝", Color::rgb(0x00, 0x20, 0x60)),
-    ("紫色", Color::rgb(0x70, 0x30, 0xA0)),
-    ("黑色", Color::rgb(0x00, 0x00, 0x00)),
-    ("深灰", Color::rgb(0x40, 0x40, 0x40)),
-    ("灰色", Color::rgb(0x80, 0x80, 0x80)),
-    ("浅灰", Color::rgb(0xBF, 0xBF, 0xBF)),
-    ("白色", Color::rgb(0xFF, 0xFF, 0xFF)),
 ];
 
 /// Word's highlight colors.
@@ -165,6 +151,8 @@ pub(in crate::workspace) struct FormatControls {
     /// those used last, Word's yellow and red to begin with.
     last_highlight: Option<Color>,
     last_text_color: Option<Color>,
+    /// The font colours used lately, the latest first.
+    pub(in crate::workspace) recent_colors: Vec<Hex>,
     /// Whether the insert-table grid is open, and the rows and columns of
     /// the table it would insert.
     pub(super) table_picker_open: bool,
@@ -198,6 +186,7 @@ impl FormatControls {
             open_palette: None,
             last_highlight: Some(Color::rgb(0xFF, 0xFF, 0x00)),
             last_text_color: Some(Color::rgb(0xFF, 0x00, 0x00)),
+            recent_colors: Vec::new(),
             table_picker_open: false,
             table_size: (0, 0),
             family_shown: SharedString::default(),
@@ -316,7 +305,12 @@ impl Workspace {
         self.format.open_palette = None;
         // The button's body applies the colour used last, as in Word.
         match palette {
-            Palette::TextColor => self.format.last_text_color = color,
+            Palette::TextColor => {
+                self.format.last_text_color = color;
+                if let Some(color) = color {
+                    ColourMenu::remember(&mut self.format.recent_colors, colours::to_hex(color));
+                }
+            }
             Palette::Highlight => self.format.last_highlight = color,
         }
         self.format_text(window, cx, move |props| match palette {
@@ -571,8 +565,8 @@ impl Workspace {
             second_row = second_row.child(self.small_button(small, on, command, cx));
         }
         let second_row = second_row
-            .child(self.palette(Palette::Highlight, cx))
-            .child(self.palette(Palette::TextColor, cx));
+            .child(self.highlight_button(formatting.highlight, cx))
+            .child(self.text_color_button(formatting.color, cx));
         group("font", "字体", IconName::Type)
             .fold_order(2)
             .launcher(
@@ -749,23 +743,30 @@ impl Workspace {
     ) -> RibbonGroup {
         let editor = self.editor.read(cx);
         let doc = editor.document();
-        let foreground = cx.theme().foreground;
+        let theme = cx.theme();
+        let foreground = theme.foreground;
+        // What the gallery stands on in the ribbon, opened, and chosen.
+        let grounds = [theme.background, theme.popover, theme.accent];
         let items: Vec<RibbonGalleryItem> = style_choices(doc)
             .into_iter()
             .map(|(id, title)| {
                 // Each style shows in its own font, size and colour, as
-                // Word's gallery shows them. Black shows in the theme's text
-                // colour, so that it reads on a dark ribbon too.
+                // Word's gallery shows them: black in the window's text
+                // colour, and any other so that it can be read there.
                 let run = doc.styles().resolve_paragraph(&id).run;
                 let family = self.format.fonts.latin(run.font_family.as_deref());
                 let size = run
                     .font_size
                     .unwrap_or(kernova_editor::layout::DEFAULT_FONT_SIZE_PT);
                 let pixels = (size * 96.0 / 72.0).min(20.0);
-                let color = run
-                    .color
-                    .filter(|color| *color != Color::BLACK)
-                    .map_or(foreground, to_hsla);
+                let color =
+                    run.color
+                        .filter(|color| *color != Color::BLACK)
+                        .map_or(foreground, |color| {
+                            grounds
+                                .iter()
+                                .fold(to_hsla(color), |color, ground| legible(color, *ground))
+                        });
                 let (bold, italic) = (run.bold == Some(true), run.italic == Some(true));
                 RibbonGalleryItem::new(SharedString::from(id.as_str().to_owned()), title).preview(
                     move |_, _| {
@@ -893,86 +894,108 @@ impl Workspace {
             })
     }
 
-    /// The highlight or font colour split button: its body applies the
-    /// colour used last, its arrow opens the palette.
-    fn palette(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (id, icon, label, clear, colors, last) = match palette {
-            Palette::TextColor => (
-                "text-color",
-                IconName::Baseline,
-                "字体颜色",
-                "自动",
-                TEXT_COLORS,
-                self.format.last_text_color,
-            ),
-            Palette::Highlight => (
-                "highlight",
-                IconName::Highlighter,
-                "文本突出显示颜色",
-                "无颜色",
-                HIGHLIGHT_COLORS,
-                self.format.last_highlight,
-            ),
+    /// The font colour's split button: its body applies the colour used
+    /// last, its arrow opens Word's menu of the theme's colours, the
+    /// standard ones and those used lately.
+    fn text_color_button(&self, now: Option<Color>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (palette, last) = (Palette::TextColor, self.format.last_text_color);
+        let colors = self.editor.read(cx).document().theme().palette();
+        let shown = cx.entity().downgrade();
+        let menu = colours::menu(
+            "text-color-menu",
+            "字体颜色",
+            colors,
+            now,
+            &self.format.recent_colors,
+        )
+        .automatic("自动")
+        .on_pick(move |hex, _, window, cx| {
+            let color = hex.map(|hex| colours::picked(&colors, hex));
+            let _ = shown.update(cx, |this, cx| {
+                this.apply_color(palette, color, window, cx);
+            });
+        });
+        let last_name = last.map_or("自动".into(), colours::name);
+        let button = RibbonSplitButton::new("text-color", IconName::Baseline, "字体颜色")
+            .tooltip(format!("字体颜色：{last_name}"))
+            .arrow_label("字体颜色选项…");
+        self.color_button(button, palette, last, menu.into_any_element(), cx)
+    }
+
+    /// The highlight's split button, with Word's fifteen colours for it.
+    fn highlight_button(&self, now: Option<Color>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (palette, last) = (Palette::Highlight, self.format.last_highlight);
+        let named = |hex: Hex| {
+            let mut colors = HIGHLIGHT_COLORS.iter();
+            let known = colors.find(|(_, color)| colours::to_hex(*color) == hex);
+            known.map(|(name, color)| (SharedString::from(*name), *color))
         };
+        let label = "文本突出显示颜色";
+        let shown = cx.entity().downgrade();
+        let swatches = ColourSwatches::new(
+            "highlight-colors",
+            HIGHLIGHT_COLORS
+                .iter()
+                .map(|(_, color)| colours::to_hex(*color)),
+            5,
+        )
+        .selected(now.map(colours::to_hex))
+        .named(move |hex| named(hex).map(|(name, _)| name).unwrap_or_default())
+        .accessibility_label(label)
+        .on_pick(move |hex, window, cx| {
+            let color = named(hex).map(|(_, color)| color);
+            let _ = shown.update(cx, |this, cx| {
+                this.apply_color(palette, color, window, cx);
+            });
+        });
+        let menu = v_flex().gap_1().child(swatches).child(
+            Button::new("highlight-clear")
+                .ghost()
+                .small()
+                .w_full()
+                .label("无颜色")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.apply_color(palette, None, window, cx)
+                })),
+        );
+        let last_name = last.and_then(|color| named(colours::to_hex(color)));
+        let last_name = last_name.map_or("无颜色".into(), |(name, _)| name);
+        let button = RibbonSplitButton::new("highlight", IconName::Highlighter, label)
+            .tooltip(format!("{label}：{last_name}"))
+            .arrow_label(format!("{label}选项…"));
+        self.color_button(button, palette, last, menu.into_any_element(), cx)
+    }
+
+    /// A colour's split button with what it does: its body applies `last`,
+    /// and its arrow opens `menu`.
+    fn color_button(
+        &self,
+        button: RibbonSplitButton,
+        palette: Palette,
+        last: Option<Color>,
+        menu: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> RibbonSplitButton {
         let open = self.format.open_palette == Some(palette);
-        let theme = cx.theme();
-        let swatches: Vec<Button> = colors
-            .iter()
-            .enumerate()
-            .map(|(ix, (name, color))| {
-                let color = *color;
-                Button::new(ElementId::NamedInteger(id.into(), ix as u64))
-                    .ghost()
-                    .xsmall()
-                    .tooltip(*name)
-                    .accessibility_label(*name)
-                    .child(
-                        div()
-                            .size_4()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(to_hsla(color)),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_color(palette, Some(color), window, cx)
-                    }))
-            })
-            .collect();
-        let content = v_flex()
-            .gap_1()
-            .child(
-                Button::new(SharedString::from(format!("{id}-clear")))
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .label(clear)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_color(palette, None, window, cx)
-                    })),
-            )
-            .child(h_flex().flex_wrap().w(rems(9.5)).children(swatches))
-            .into_any_element();
         let on_open_change = cx.listener(move |this, open: &bool, _, cx| {
             this.format.open_palette = open.then_some(palette);
             cx.notify();
         });
-        let last_name = colors
-            .iter()
-            .find(|(_, color)| Some(*color) == last)
-            .map_or(clear, |(name, _)| *name);
-        RibbonSplitButton::new(id, icon, label)
-            .tooltip(format!("{label}：{last_name}"))
-            .arrow_label(format!("{label}选项…"))
+        let id = match palette {
+            Palette::TextColor => "text-color-popover",
+            Palette::Highlight => "highlight-popover",
+        };
+        button
             .on_click(
                 cx.listener(move |this, _, window, cx| this.apply_color(palette, last, window, cx)),
             )
             .with_arrow(move |arrow| {
-                Popover::new(SharedString::from(format!("{id}-palette")))
+                Popover::new(id)
                     .open(open)
                     .on_open_change(on_open_change)
                     .trigger(arrow.selected(open))
-                    .child(content)
+                    .p_2()
+                    .child(menu)
                     .into_any_element()
             })
     }

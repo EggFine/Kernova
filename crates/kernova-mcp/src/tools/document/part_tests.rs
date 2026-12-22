@@ -4,16 +4,17 @@
 use super::part::{DocumentPart, OUTSIDE};
 use super::*;
 use crate::tools::{Prepared, Reach, prepare, tools_for};
-use kernova_document::{Origin, PageText, Paragraph, Position, StoryKind};
+use kernova_document::{
+    Origin, PageEdge, PageKind, Paragraph, Position, SectionId, SectionStart, StoryKind,
+};
 
 fn letter() -> Document {
     let markdown =
         "# 标题\n\n第一段\n\n第二段\n\n第三段\n\n| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |\n\n尾巴";
     let mut doc = kernova_markdown::import(markdown).document;
     doc.edit(Origin::User, |tx| {
-        let mut texts = tx.doc().header_footer().clone();
-        texts.header = Some(PageText::from_template("机密", Alignment::Right));
-        tx.set_header_footer(texts)?;
+        let header = vec![Paragraph::with_text("机密")];
+        tx.add_page_story(SectionId::LAST, PageEdge::Header, PageKind::Usual, header)?;
         tx.add_story(StoryKind::Comment, vec![Paragraph::with_text("批注")])
             .map(drop)
     })
@@ -136,6 +137,7 @@ fn an_edit_that_reaches_past_the_part_is_undone() {
     for (tool, args) in [
         ("set_page_setup", json!({ "orientation": "landscape" })),
         ("set_header_footer", json!({ "footer": "页脚" })),
+        ("set_page_numbering", json!({ "first": 3 })),
         (
             "insert_paragraphs",
             json!({ "after": "start", "markdown": "开头" }),
@@ -154,6 +156,37 @@ fn an_edit_that_reaches_past_the_part_is_undone() {
         assert_eq!(refused, OUTSIDE, "{tool} {args}");
         assert_eq!(serde_json::to_string(&doc).unwrap(), before, "{tool}");
     }
+}
+
+#[test]
+fn a_part_does_not_change_which_section_the_rest_is_in() {
+    let mut doc = letter();
+    let second = at(&doc, "第二段");
+    let start = Position::new(at(&doc, "第三段"), 0);
+    doc.edit(Origin::User, |tx| {
+        tx.insert_section_break(start, SectionStart::NextPage)
+    })
+    .unwrap();
+    // The section ends with the second paragraph, which was brought along.
+    let mut part = DocumentPart::selected(&doc, whole(&doc, "第二段", "第二段"));
+    let id = second.to_string();
+    let before = doc.clone();
+    for (tool, args) in [
+        ("insert_section_break", json!({ "before": id })),
+        ("remove_section_break", json!({ "section": 1 })),
+        (
+            "set_page_setup",
+            json!({ "section": 1, "orientation": "landscape" }),
+        ),
+    ] {
+        run(&mut doc, &mut part, tool, args).unwrap_err();
+        assert_eq!(doc, before, "{tool}");
+    }
+    // Its words can change, and it still ends the section.
+    let args = json!({ "id": id, "markdown": "新的第二段" });
+    run(&mut doc, &mut part, "replace_paragraph", args).unwrap();
+    assert_eq!(doc.section_spans(), before.section_spans());
+    assert!(doc.section_end(doc.section_spans()[0].id) == Some(second));
 }
 
 #[test]
