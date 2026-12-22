@@ -400,13 +400,25 @@ fn typing_in_a_long_document_fills_only_the_pages_around() {
         .skip(half)
         .find(|(_, p)| p.cell.is_none() && p.list.is_none() && p.len() > 120)
         .unwrap();
+    let lines = |layout: &DocumentLayout| {
+        let lines = layout.pages.iter().flat_map(|page| &page.lines);
+        lines.filter(|line| line.block == id).count()
+    };
+    let mut without_more_lines = 0;
     for _ in 0..40 {
+        let before = lines(&layout);
         let relaid = update(&mut doc, &mut layout, &system, |tx| {
             tx.insert_text(Position::new(id, 0), "字").map(drop)
         });
         assert_eq!(relaid.paragraphs, 1);
-        assert!(relaid.pages <= 8, "{relaid:?} of {pages}");
+        // A line more can move all the text after it, but one more
+        // character in a line moves nothing.
+        if lines(&layout) == before {
+            without_more_lines += 1;
+            assert!(relaid.pages <= 3, "{relaid:?} of {pages}");
+        }
     }
+    assert!(without_more_lines > 30);
     let fresh = DocumentLayout::new(&doc, &system.1, &system.0);
     assert_same(&doc, &layout, &fresh);
 
