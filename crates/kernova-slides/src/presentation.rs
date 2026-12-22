@@ -323,6 +323,15 @@ impl Presentation {
         }
     }
 
+    /// An empty presentation that gives out the ids this one would.
+    pub(crate) fn numbered_alike(&self) -> Presentation {
+        Presentation {
+            next_slide_id: self.next_slide_id,
+            next_shape_id: self.next_shape_id,
+            ..Presentation::new()
+        }
+    }
+
     pub(crate) fn alloc_slide_id(&mut self) -> SlideId {
         let id = SlideId(self.next_slide_id);
         self.next_slide_id += 1;
