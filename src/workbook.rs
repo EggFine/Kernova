@@ -6,6 +6,7 @@
 //! and are saved in the format they came in, or as `.kns`, `.xlsx` or
 //! `.csv`.
 
+mod find;
 mod grid;
 mod lines;
 mod paste;
@@ -74,6 +75,7 @@ pub fn bind_keys(cx: &mut App) {
     ribbon::bind_keys(cx);
     lines::bind_keys(cx);
     paste::bind_keys(cx);
+    find::bind_keys(cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -163,6 +165,7 @@ pub struct WorkbookWindow {
     home: ribbon::HomeTab,
     /// The right-click menu, while it is open.
     context_menu: Option<neo_ui::PointMenu>,
+    find: find::FindBar,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -181,6 +184,9 @@ impl WorkbookWindow {
                     SheetGrid::push_shape(grid, cx);
                     grid.refresh(cx);
                 });
+                if this.find.is_open() {
+                    this.refresh_found(cx);
+                }
             }
             let (pasted, problem) = grid.update(cx, |grid, _| {
                 let book = grid.delegate_mut();
@@ -224,6 +230,7 @@ impl WorkbookWindow {
             csv_agreed: None,
             home: ribbon::HomeTab::new(window),
             context_menu: None,
+            find: find::FindBar::new(window, cx),
             _subscriptions: vec![heard, changed, typed, appearance],
         };
         this.update_title(window, cx);
@@ -1106,8 +1113,12 @@ impl Render for WorkbookWindow {
         let formula_bar = self.formula_bar(cx);
         let tabs = self.sheet_tabs(cx);
         let status = self.status_bar(window, cx);
-        let root = Self::paste_actions(
-            Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+        let find_bar = self.find_bar(cx);
+        let root = Self::find_actions(
+            Self::paste_actions(
+                Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                cx,
+            ),
             cx,
         );
         root.key_context(CONTEXT)
@@ -1131,6 +1142,7 @@ impl Render for WorkbookWindow {
             .child(title_bar)
             .child(ribbon)
             .child(formula_bar)
+            .children(find_bar)
             .child(
                 div()
                     .id("sheet-area")

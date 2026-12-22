@@ -1372,3 +1372,153 @@ async fn ctrl_d_and_ctrl_r_fill_and_the_series_dialog_counts_on(cx: &mut TestApp
     press(window, "ctrl-z", cx);
     assert_eq!(shown(&book, "E3", cx), "");
 }
+
+// ----- 第 5 步: finding, replacing and going to ----------------------------
+
+/// Types into whatever has the focus, such as the find bar's field.
+fn type_text(window: AnyWindowHandle, text: &str, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
+        .expect("window is open");
+    settle(window, cx);
+}
+
+fn active(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> CellRef {
+    cx.update(|cx| super::grid::to_ref(book.read(cx).grid.read(cx).selection().active()))
+}
+
+#[gpui_kit::test]
+async fn ctrl_f_finds_cells_steps_round_and_lists_them_all(cx: &mut TestAppContext) {
+    let dir = folder("find", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    go_to(window, &book, "A1", cx);
+    press(window, "ctrl-f", cx);
+    type_text(window, "sum", cx);
+    // 公式 looks at what was typed: eight totals say SUM.
+    assert_eq!(cx.update(|cx| book.read(cx).find.found.len()), 8);
+    press(window, "enter", cx);
+    assert_eq!(active(&book, cx), "E2".parse().unwrap());
+    press(window, "enter", cx);
+    assert_eq!(active(&book, cx), "E3".parse().unwrap());
+    press(window, "shift-enter", cx);
+    press(window, "shift-enter", cx);
+    assert_eq!(
+        active(&book, cx),
+        "E6".parse().unwrap(),
+        "back round to the last"
+    );
+    click_id(window, gpui_kit::ElementId::from("find-all"), cx);
+    assert_eq!(
+        cx.update(|cx| book.read(cx).find.listed.as_ref().map(Vec::len)),
+        Some(8)
+    );
+    // 单元格匹配 and 值: only a cell that shows exactly 苹果.
+    cx.update_window(window, |_, window, cx| {
+        book.update(cx, |this, cx| {
+            this.find
+                .query
+                .update(cx, |query, cx| query.set_value("苹果", window, cx));
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+    click_id(window, gpui_kit::ElementId::from("whole-cell"), cx);
+    assert_eq!(cx.update(|cx| book.read(cx).find.found.len()), 1);
+    // 工作簿 looks on every sheet: 全年销售额 on 汇总.
+    cx.update_window(window, |_, window, cx| {
+        book.update(cx, |this, cx| {
+            this.find
+                .query
+                .update(cx, |query, cx| query.set_value("全年", window, cx));
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+    click_id(window, gpui_kit::ElementId::from("whole-cell"), cx);
+    assert_eq!(cx.update(|cx| book.read(cx).find.found.len()), 0);
+    click_label(window, "工作簿", cx);
+    click_id(window, gpui_kit::ElementId::from("next-found"), cx);
+    assert_eq!(sheet_name(&book, cx), "汇总");
+    assert_eq!(active(&book, cx), "A1".parse().unwrap());
+    press(window, "escape", cx);
+    assert!(!cx.update(|cx| book.read(cx).find.is_open()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn replace_all_changes_every_match_in_one_undo(cx: &mut TestAppContext) {
+    let dir = folder("replace", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    press(window, "ctrl-h", cx);
+    type_text(window, "SUM", cx);
+    cx.update_window(window, |_, window, cx| {
+        book.update(cx, |this, cx| {
+            this.find
+                .replacement
+                .update(cx, |input, cx| input.set_value("MAX", window, cx));
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+    click_id(window, gpui_kit::ElementId::from("replace-all"), cx);
+    assert_eq!(formula_at(&book, "E2", cx), "MAX(B2:D2)");
+    assert_eq!(shown(&book, "E2", cx), "1480");
+    assert_eq!(cx.update(|cx| book.read(cx).find.found.len()), 0);
+    press(window, "ctrl-z", cx);
+    assert_eq!(formula_at(&book, "E2", cx), "SUM(B2:D2)");
+    // 替换 changes the active cell when it matches, then goes on.
+    go_to(window, &book, "E2", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.replace_one(window, cx)
+    });
+    assert_eq!(formula_at(&book, "E2", cx), "MAX(B2:D2)");
+    assert_eq!(formula_at(&book, "E3", cx), "SUM(B3:D3)");
+    assert_eq!(active(&book, cx), "E3".parse().unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn go_to_and_go_to_special_select_cells(cx: &mut TestAppContext) {
+    use super::find::Special;
+    let dir = folder("go-to", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    press(window, "f5", cx);
+    type_text(window, "汇总!B1", cx);
+    click_id(window, gpui_kit::ElementId::from("apply-go-to"), cx);
+    assert_eq!(sheet_name(&book, cx), "汇总");
+    assert_eq!(active(&book, cx), "B1".parse().unwrap());
+    // A reference that is no place keeps the dialog open.
+    press(window, "ctrl-g", cx);
+    type_text(window, "不存在!A1", cx);
+    click_id(window, gpui_kit::ElementId::from("apply-go-to"), cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("apply-go-to").is_some());
+    })
+    .expect("window is open");
+    click_id(window, gpui_kit::ElementId::from("cancel-go-to"), cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.go_to_reference("销售!A1", window, cx)
+            .expect("a place")
+    });
+    command(window, &book, cx, |this, window, cx| {
+        this.go_to_special(Special::Formulas, window, cx)
+    });
+    let mut ranges: Vec<CellRange> = cx.update(|cx| {
+        book.read(cx)
+            .grid
+            .read(cx)
+            .selection()
+            .ranges()
+            .iter()
+            .map(|range| super::grid::to_cell_range(*range))
+            .collect()
+    });
+    ranges.sort_by_key(|range| (range.start, range.end));
+    assert_eq!(ranges, [range("E2:E5"), range("B6:E6"), range("B8:B9")]);
+    let _ = std::fs::remove_dir_all(dir);
+}

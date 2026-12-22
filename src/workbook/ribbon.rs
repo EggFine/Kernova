@@ -4,6 +4,7 @@
 //! show the formatting of the active cell, as Excel's do.
 
 use super::WorkbookWindow;
+use super::find::FindMode;
 use super::grid::{MOST_CELLS, to_cell_range, to_ref};
 use super::paste::Fill;
 use gpui_kit::assets::IconName;
@@ -1347,13 +1348,46 @@ impl WorkbookWindow {
                     .separator()
                     .item(series)
             });
+        let book = cx.entity().downgrade();
+        let find = Button::new("find-select")
+            .ghost()
+            .compact()
+            .icon(IconName::Search)
+            .label("查找和选择")
+            .tooltip("查找、替换和定位")
+            .dropdown_menu(move |menu, _, _| {
+                let item = |label: &'static str,
+                            run: fn(
+                    &mut WorkbookWindow,
+                    &mut Window,
+                    &mut Context<WorkbookWindow>,
+                )| {
+                    let book = book.clone();
+                    MenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = book.update(cx, |this, cx| run(this, window, cx));
+                    })
+                };
+                menu.item(item("查找… (Ctrl+F)", |this, window, cx| {
+                    this.open_find(FindMode::Find, window, cx)
+                }))
+                .item(item("替换… (Ctrl+H)", |this, window, cx| {
+                    this.open_find(FindMode::Replace, window, cx)
+                }))
+                .item(item("转到… (Ctrl+G)", |this, window, cx| {
+                    this.ask_go_to(window, cx)
+                }))
+                .item(item("定位条件…", |this, window, cx| {
+                    this.ask_go_to_special(window, cx)
+                }))
+            });
         RibbonGroup::new("editing", "编辑")
             .icon(IconName::Eraser)
             .fold_order(5)
             .child(
                 ribbon_rows()
                     .child(ribbon_row().child(fill))
-                    .child(ribbon_row().child(clear)),
+                    .child(ribbon_row().child(clear))
+                    .child(ribbon_row().child(find)),
             )
     }
 
