@@ -258,6 +258,29 @@ impl Color {
         self.theme
     }
 
+    /// The colour with its lightness times one number and then another added,
+    /// each from 0 to 1, on top of what was done to it before: what
+    /// DrawingML's `lumMod` and `lumOff` do. One of the theme's stays the
+    /// theme's.
+    pub fn lit(self, times: f64, more: f64) -> Self {
+        let (hue, saturation, lightness) = to_hsl(fractions(self));
+        let lightness = (lightness * times + more).clamp(0.0, 1.0);
+        let looks = from_hsl(hue, saturation, lightness);
+        let [r, g, b] = looks.map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let theme = self.theme.map(|theme| ThemeColor {
+            lum_mod: Share::of(theme.lum_mod.fraction() * times),
+            lum_off: Share::of(theme.lum_off.fraction() * times + more),
+            ..theme
+        });
+        Color {
+            r,
+            g,
+            b,
+            theme,
+            ..self
+        }
+    }
+
     /// The fixed colour that looks as this one does now.
     pub fn fixed(self) -> Self {
         Color {
@@ -526,6 +549,25 @@ mod tests {
         let white = Color::theme(ThemeSlot::Light1);
         assert_eq!(white.resolved(&colors.palette(false)).to_hex(), "FFFFFF");
         assert_eq!(white.resolved(&colors.palette(true)).to_hex(), "FFFFFF");
+    }
+
+    #[test]
+    fn a_color_can_be_lit_more_than_once() {
+        let accent = Color::theme(ThemeSlot::Accent1);
+        let lighter = accent.lit(0.6, 0.4);
+        assert_eq!(
+            lighter,
+            Color::theme(ThemeColor::lighter(ThemeSlot::Accent1, 0.4))
+        );
+        assert_eq!(lighter.to_hex(), "8FAADC");
+        let darker = lighter.lit(0.5, 0.0).theme_color().unwrap();
+        assert_eq!(
+            (darker.lum_mod, darker.lum_off),
+            (Share(30_000), Share(20_000))
+        );
+        let fixed = Color::rgb(0x44, 0x72, 0xC4).with_alpha(Share(50_000));
+        assert_eq!(fixed.lit(0.6, 0.4).to_hex(), "8FAADC");
+        assert_eq!(fixed.lit(0.6, 0.4).alpha(), Share(50_000));
     }
 
     #[test]

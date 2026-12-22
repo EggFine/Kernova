@@ -268,9 +268,9 @@ pub(super) fn draw_lines(layout: &Layout, drawing: &mut Drawing, lines: &Lines, 
                 (Part::DownBars(index), &bars.down)
             };
             let paper = if rises {
-                kernova_drawing::Color::theme(kernova_drawing::ThemeSlot::Light1)
+                kernova_drawing::Color::theme(kernova_drawing::ThemeSlot::Background1)
             } else {
-                kernova_drawing::Color::theme(kernova_drawing::ThemeSlot::Dark1).lum(0.65, 0.35)
+                kernova_drawing::Color::theme(kernova_drawing::ThemeSlot::Text1).lit(0.65, 0.35)
             };
             let fill = look.fill.clone().unwrap_or_else(|| paper.into());
             let line = look::rule(look, 0.65);

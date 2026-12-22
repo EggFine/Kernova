@@ -202,7 +202,7 @@ impl New {
             .map(|shape| (shape.id, shape.is_title()))
             .collect();
         let write = |tx: &mut Tx<'_>, shape: ShapeId, written: &[Written]| {
-            let paragraphs = paragraphs_like(written, &TextBody::default(), &RunFormat::default());
+            let paragraphs = paragraphs_like(written, &TextBody::default());
             tx.set_paragraphs(shape, paragraphs)
         };
         if let Some(title) = &self.title
@@ -220,7 +220,7 @@ impl New {
             tx.set_notes(id, &self.notes)?;
         }
         if let Some(color) = self.background {
-            tx.set_background(id, Some(Background::Solid(color)))?;
+            tx.set_background(id, Some(color.into()))?;
         }
         Ok(())
     }
@@ -464,7 +464,7 @@ fn set_slide_properties(args: &Args, open: &OpenPresentation) -> Result<Prepared
                     tx.apply_layout(*id, layout)?;
                 }
                 if let Some(background) = background {
-                    tx.set_background(*id, background.map(Background::Solid))?;
+                    tx.set_background(*id, background.map(Fill::Solid))?;
                 }
                 if let Some(hidden) = hidden {
                     tx.set_hidden(*id, hidden)?;

@@ -172,19 +172,14 @@ fn theme_colours_fonts_and_styles_are_resolved() {
     let imported = kernova_pptx::import(&bytes).unwrap();
     let pres = imported.presentation;
     let slide = &pres.slides()[0];
-    assert_eq!(
-        slide.background,
-        Some(kernova_slides::Background::Solid(Color::rgb(
-            0xEE, 0xEE, 0xEE
-        )))
-    );
+    assert_eq!(slide.background, Some(Color::rgb(0xEE, 0xEE, 0xEE).into()));
     let ShapeKind::Geometry(styled) = &slide.shapes[0].kind else {
         panic!()
     };
-    assert_eq!(styled.fill, Some(Color::rgb(0x55, 0, 0)));
-    let outline = styled.outline.unwrap();
+    assert_eq!(styled.fill.color(), Some(Color::rgb(0x55, 0, 0)));
+    let outline = styled.outline.as_ref().unwrap();
     assert_eq!(
-        (outline.color, outline.width),
+        (outline.color().unwrap(), outline.width),
         (Color::rgb(0, 0xAA, 0), 2222)
     );
     let runs = &styled.text.paragraphs[0].runs;
@@ -198,14 +193,14 @@ fn theme_colours_fonts_and_styles_are_resolved() {
         panic!()
     };
     assert_eq!(line.preset, "straightConnector1");
-    assert_eq!(line.fill, None);
-    let outline = line.outline.unwrap();
+    assert!(line.fill.is_none());
+    let outline = line.outline.as_ref().unwrap();
     assert_eq!(
-        (outline.color, outline.width),
+        (outline.color().unwrap(), outline.width),
         (Color::rgb(0, 0xAA, 0), 5000)
     );
     assert_eq!(outline.dash, kernova_slides::Dash::SystemDot);
-    assert_eq!(outline.tail, kernova_slides::LineEnd::Stealth);
+    assert_eq!(outline.tail, kernova_slides::LineEndKind::Stealth.into());
 }
 
 /// The package with the master's `p:cSld` starting with a background.

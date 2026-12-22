@@ -3,7 +3,7 @@
 
 use super::measure::{placed, text_box_height};
 use super::shapes::{Look, SHAPES, look_inputs, preset, resize, table_size};
-use super::text::{first_format, paragraphs_input, paragraphs_like, paragraphs_of};
+use super::text::{paragraphs_input, paragraphs_like, paragraphs_of};
 use super::*;
 use kernova_slides::{
     Alignment, Crop, ImageData, Picture, Placeholder, PlaceholderKind, Table, TextBody,
@@ -152,7 +152,7 @@ fn add_slide_shape(args: &Args, open: &OpenPresentation) -> Result<PreparedEdit,
     let shape = match preset {
         None => {
             let text = TextBody {
-                paragraphs: paragraphs_like(&written, &TextBody::default(), &Default::default()),
+                paragraphs: paragraphs_like(&written, &TextBody::default()),
                 ..TextBody::default()
             };
             let width = place.width.unwrap_or(TEXT_BOX_WIDTH);
@@ -208,7 +208,6 @@ fn add_slide_shape(args: &Args, open: &OpenPresentation) -> Result<PreparedEdit,
             if let ShapeKind::Geometry(geometry) = &mut shape.kind {
                 look.apply(geometry);
             }
-            let first = first_format(&shape);
             if let ShapeKind::Geometry(geometry) = &mut shape.kind
                 && !line
             {
@@ -224,7 +223,7 @@ fn add_slide_shape(args: &Args, open: &OpenPresentation) -> Result<PreparedEdit,
                 geometry.text.paragraphs = if written.is_empty() {
                     centered.paragraphs
                 } else {
-                    paragraphs_like(&written, &centered, &first)
+                    paragraphs_like(&written, &centered)
                 };
             }
             shape

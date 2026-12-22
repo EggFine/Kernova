@@ -4,8 +4,8 @@ use crate::tools::{Prepared, prepare, tools_for};
 use kernova_format::PresentationFormat;
 use kernova_format::presentation::{export, import};
 use kernova_slides::{
-    Bullet, Dash, History, Layout, LineEnd, RunFormat, SlideSize, TextBody, TextParagraph, TextRun,
-    VerticalAnchor,
+    Bullet, Dash, History, Layout, LineEndKind, RunFormat, SlideSize, TextBody, TextParagraph,
+    TextRun, VerticalAnchor,
 };
 use std::collections::BTreeMap;
 
@@ -483,7 +483,7 @@ fn set_slide_properties_changes_layouts_and_notes() {
         presentation
             .slides()
             .iter()
-            .all(|slide| slide.background == Color::from_hex("222222").map(Background::Solid))
+            .all(|slide| slide.background == Color::from_hex("222222").map(Fill::Solid))
     );
     edit(
         &mut presentation,
@@ -605,10 +605,9 @@ fn add_slide_shape_adds_text_boxes_shapes_and_lines() {
     assert_eq!(look.preset, "roundRect");
     // White text in the middle of the usual blue.
     assert_eq!(look.text.anchor, Some(VerticalAnchor::Middle));
-    assert_eq!(
-        look.text.paragraphs[0].runs[0].format.color,
-        Color::from_hex("FFFFFF")
-    );
+    assert_eq!(look.text.paragraphs[0].runs[0].format.color, None);
+    let ink = round.text_color(presentation.theme());
+    assert_eq!(ink.map(Color::to_hex).as_deref(), Some("FFFFFF"));
 
     let answer = edit(
         &mut presentation,
@@ -618,8 +617,8 @@ fn add_slide_shape_adds_text_boxes_shapes_and_lines() {
     let line = shape(&presentation, &added(&answer));
     assert!(line.frame.flip_h && !line.frame.flip_v);
     assert_eq!((cm(line.frame.x), cm(line.frame.width)), (4.0, 6.0));
-    let outline = geometry(line).unwrap().outline.unwrap();
-    assert_eq!(outline.tail, LineEnd::Triangle);
+    let outline = geometry(line).unwrap().outline.as_ref().unwrap();
+    assert_eq!(outline.tail.kind, LineEndKind::Triangle);
     assert_eq!(outline.width, 38_100);
     assert!(geometry(line).unwrap().fill.is_none());
 
@@ -832,8 +831,8 @@ fn format_shapes_changes_fill_line_form_crop_and_name() {
         json!({ "shapes": [id], "fill": "", "line_width_pt": 4, "line_dash": "dot", "shape": "roundRect", "adjustments": { "adj": 50000 }, "name": "框" }),
     );
     let look = geometry(shape(&presentation, &id)).unwrap();
-    assert_eq!(look.fill, None);
-    assert_eq!(look.outline.unwrap().dash, Dash::Dot);
+    assert!(look.fill.is_none());
+    assert_eq!(look.outline.as_ref().unwrap().dash, Dash::Dot);
     assert_eq!(look.adjustments[0].value, 50000);
     edit(
         &mut presentation,
@@ -1031,7 +1030,7 @@ fn text_set_like_a_link_is_no_link() {
         }],
         ..TextBody::default()
     };
-    let new = super::text::paragraphs_like(&[Written::plain("新")], &old, &RunFormat::default());
+    let new = super::text::paragraphs_like(&[Written::plain("新")], &old);
     assert_eq!(new[0].runs[0].format.bold, Some(true));
     assert_eq!(new[0].runs[0].format.link, None);
 }

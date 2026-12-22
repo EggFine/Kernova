@@ -10,8 +10,8 @@ use crate::numerals::general;
 use crate::picture::Part;
 use crate::stats;
 use crate::text::{Block, Flush, Hand};
-use kernova_drawing::Path;
 use kernova_drawing::style::{Cap, Dash, Fill, Outline};
+use kernova_drawing::{Path, Rect};
 
 pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, plane: &Plane) {
     let group = drawing.group;
@@ -184,6 +184,22 @@ fn trendline(
             said.push_str(&format!("R² = {}", number(r_squared)));
         }
     }
+    // The line's places, for its label to be by.
+    let trodden: Vec<(f32, f32)> = path
+        .flatten(1.0)
+        .into_iter()
+        .flat_map(|(points, _)| {
+            let between = |pair: &[(f32, f32)]| {
+                let (a, b) = (pair[0], pair[1]);
+                std::array::from_fn::<_, 12, _>(|i| {
+                    let share = i as f32 / 11.0;
+                    (a.0 + (b.0 - a.0) * share, a.1 + (b.1 - a.1) * share)
+                })
+            };
+            points.windows(2).flat_map(between).collect::<Vec<_>>()
+        })
+        .collect();
+    let start = trodden.first().copied().unwrap_or_default();
     let part = Part::Trendline(drawing.at(s), index);
     let line = trend_line(layout, group, series, trend);
     drawing.shape(part, path, Fill::None, line, trend.look.effects.clone());
@@ -193,12 +209,42 @@ fn trendline(
         let hand = Hand::new(&look, fonts, 10.0, soft_text(0.65));
         let block = Block::of(&said, &hand, f32::INFINITY, layout.env.fonts);
         let plot = plane.plot;
-        // Above the line's end, inside the plot.
-        let left = (x - block.width).clamp(plot.x, (plot.right() - block.width).max(plot.x));
-        let top =
-            (y - block.height - 6.0).clamp(plot.y, (plot.bottom() - block.height).max(plot.y));
-        let at = kernova_drawing::Rect::new(left, top, block.width, block.height);
-        let at = layout.set_place(trend.label_place, at);
+        let place = |(x, y): (f32, f32), far: f32| {
+            let left = (x - block.width).clamp(plot.x, (plot.right() - block.width).max(plot.x));
+            let far = if far < 0.0 { far - block.height } else { far };
+            let top = (y + far).clamp(plot.y, (plot.bottom() - block.height).max(plot.y));
+            Rect::new(left, top, block.width, block.height)
+        };
+        // Above the line's end, inside the plot; or, where something is
+        // there, wherever along the line there is nothing.
+        let own = place((x, y), -6.0);
+        let at = if trend.label_place.is_some() {
+            layout.set_place(trend.label_place, own)
+        } else {
+            let mut taken = layout.taken.clone();
+            taken.add(&drawing.marks);
+            let along = |share: f32| {
+                let x = x + (start.0 - x) * share;
+                let near =
+                    |a: &&(f32, f32), b: &&(f32, f32)| (a.0 - x).abs().total_cmp(&(b.0 - x).abs());
+                trodden.iter().min_by(near).copied().unwrap_or((x, y))
+            };
+            let mut best = (own, taken.under(own.grow(1.0)));
+            for (row, far) in [-6.0, 6.0, -16.0, 16.0, -28.0, 28.0, -44.0, 44.0]
+                .into_iter()
+                .enumerate()
+            {
+                for step in 0..=16 {
+                    let at = place(along(step as f32 / 16.0), far);
+                    // The further away, the less it seems to belong.
+                    let cost = taken.under(at.grow(1.0)) + 0.01 * row as f32;
+                    if cost < best.1 - 0.02 {
+                        best = (at, cost);
+                    }
+                }
+            }
+            best.0
+        };
         let part = Part::TrendlineLabel(drawing.at(s), index);
         push_look(&mut drawing.marks, part, at.grow(2.0), &Default::default());
         block.place_at(part, at.x, at.y, Flush::Left, &mut drawing.marks);

@@ -6,7 +6,7 @@
 //! and drawn as Office draws it by itself.
 
 use kernova_drawing::style::{Effects, Fill, Outline};
-use kernova_drawing::{Color, ThemeSlot};
+use kernova_drawing::{Color, Share, ThemeSlot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -48,6 +48,9 @@ pub struct Chart {
     /// How the plot is turned, for charts in three dimensions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<View>,
+    /// What stands around a chart in three dimensions.
+    #[serde(skip_serializing_if = "is_default")]
+    pub walls: Walls,
     #[serde(skip_serializing_if = "is_default")]
     pub rounded_corners: bool,
     /// Whether dates count from 1904 rather than 1900.
@@ -557,6 +560,9 @@ pub enum Body {
     Cylinder,
     Cone,
     Pyramid,
+    /// Cut off where its value ends, on the way to the end of the axis.
+    ConeToMax,
+    PyramidToMax,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -580,7 +586,6 @@ pub struct Bars {
     /// One series behind another, on an axis of their own.
     #[serde(skip_serializing_if = "is_default")]
     pub deep: bool,
-    #[serde(skip_serializing_if = "is_default")]
     pub gap_depth: f32,
 }
 
@@ -599,7 +604,7 @@ impl Default for Bars {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Lines {
     pub grouping: Grouping,
@@ -618,6 +623,22 @@ pub struct Lines {
     /// Ribbons in three dimensions.
     #[serde(skip_serializing_if = "is_default")]
     pub deep: bool,
+    /// The room between ribbons, as a share of one's width.
+    pub gap_depth: f32,
+}
+
+impl Default for Lines {
+    fn default() -> Self {
+        Lines {
+            grouping: Grouping::Standard,
+            drop_lines: None,
+            high_low_lines: None,
+            up_down_bars: None,
+            stock: false,
+            deep: false,
+            gap_depth: 1.5,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -640,7 +661,7 @@ impl Default for UpDownBars {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Areas {
     pub grouping: Grouping,
@@ -649,6 +670,19 @@ pub struct Areas {
     /// In three dimensions, one behind another when not stacked.
     #[serde(skip_serializing_if = "is_default")]
     pub deep: bool,
+    /// The room between them, as a share of one's depth.
+    pub gap_depth: f32,
+}
+
+impl Default for Areas {
+    fn default() -> Self {
+        Areas {
+            grouping: Grouping::Standard,
+            drop_lines: None,
+            deep: false,
+            gap_depth: 1.5,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -743,6 +777,13 @@ pub struct Surface {
     pub contour: bool,
     /// Lines only.
     pub wireframe: bool,
+    /// Its bands in one colour from light to dark, rather than in the
+    /// colours series take in turn.
+    #[serde(skip_serializing_if = "is_default")]
+    pub graded: bool,
+    /// How its bands look, from the lowest, where they say so themselves.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<Look>,
 }
 
 /// Where a treemap writes the names of its branches.
@@ -820,9 +861,11 @@ pub struct View {
     /// The upright axis upright and square to the other two, however it is
     /// turned.
     pub right_angles: bool,
-    /// In degrees; for a view without right angles.
+    /// For a view without right angles, as files have it: twice the angle
+    /// the chart is seen in, in degrees.
     pub perspective: f32,
-    /// The plot's height as a share of its width; by itself when `None`.
+    /// The plot's height as a share of its width; what fills its room when
+    /// `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
     /// Its depth as a share of its width.
@@ -840,6 +883,18 @@ impl Default for View {
             depth: 1.0,
         }
     }
+}
+
+/// The planes a chart in three dimensions stands on and in front of.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Walls {
+    #[serde(skip_serializing_if = "is_default")]
+    pub floor: Look,
+    #[serde(skip_serializing_if = "is_default")]
+    pub side: Look,
+    #[serde(skip_serializing_if = "is_default")]
+    pub back: Look,
 }
 
 // ----- Axes ----------------------------------------------------------------
@@ -1276,6 +1331,6 @@ pub struct ErrorBars {
 /// The text colour of a theme, `share` as strong: what quiet lines and
 /// text are drawn in. Seen through rather than lightened, it is the grey
 /// Office's chart styles have on a white page, and as quiet on a dark one.
-pub fn soft_text(share: f32) -> Color {
-    Color::theme(ThemeSlot::Dark1).alpha(share)
+pub fn soft_text(share: f64) -> Color {
+    Color::theme(ThemeSlot::Text1).with_alpha(Share::of(share))
 }
