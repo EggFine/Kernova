@@ -492,16 +492,27 @@ impl PresentationWindow {
         }
     }
 
-    /// The one shape selected, if it is an empty placeholder that takes
-    /// `kind`: its placeholder, id and frame.
+    /// The empty placeholder that takes `kind` a table or picture goes
+    /// into, as PowerPoint fills one: the one shape selected, if it is such
+    /// a placeholder, or with nothing selected the slide's first: its
+    /// placeholder, id and frame.
     fn selected_placeholder(&self, kind: PlaceholderKind) -> Option<(Placeholder, ShapeId, Frame)> {
-        let [id] = self.selected_shapes()[..] else {
-            return None;
+        let found = |shape: &Shape| {
+            empty_placeholder_for(shape, kind)
+                .then(|| shape.placeholder.map(|p| (p, shape.id, shape.frame)))
+                .flatten()
         };
-        let shape = self.shape_on_slide(id)?;
-        empty_placeholder_for(shape, kind)
-            .then(|| shape.placeholder.map(|p| (p, id, shape.frame)))
-            .flatten()
+        match self.selected_shapes()[..] {
+            [id] => found(self.shape_on_slide(id)?),
+            [] => self
+                .presentation
+                .slides()
+                .get(self.current)?
+                .shapes
+                .iter()
+                .find_map(found),
+            _ => None,
+        }
     }
 
     // ----- 表格 ------------------------------------------------------------------

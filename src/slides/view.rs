@@ -325,8 +325,10 @@ impl PresentationWindow {
             return None;
         }
         let theme = cx.theme();
-        let grid_colour = theme.muted_foreground.opacity(0.16);
-        let guide_colour = theme.muted_foreground.opacity(0.85);
+        // A mid grey, the same in light and dark: the lines lie on the
+        // slide, whose colours are the presentation's, not the window's.
+        let grid_colour = hsla(0., 0., 0.45, 0.28);
+        let guide_colour = hsla(0., 0., 0.35, 0.9);
         let label_ground = theme.popover;
         let label_ink = theme.popover_foreground;
         let (width, height) = slide_points(&self.presentation);

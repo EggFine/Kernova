@@ -1762,12 +1762,31 @@ async fn shapes_and_text_boxes_are_drawn_with_the_pointer(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-async fn tables_and_pictures_go_in_the_middle_or_the_placeholder_selected(cx: &mut TestAppContext) {
+async fn tables_and_pictures_go_in_the_empty_placeholder_or_the_middle(cx: &mut TestAppContext) {
     let (dir, window, shown) = sample_window("insert", cx).await;
     focus_slide(window, &shown, cx);
-    // A title and content slide, nothing selected: the table goes in the
-    // slide's middle.
+    // A title and content slide, nothing selected: the table fills its
+    // empty content placeholder, as in PowerPoint; a second, with no empty
+    // placeholder left, goes in the slide's middle.
     press(window, "ctrl-m", cx);
+    let (_, content) = placeholder(&shown, PlaceholderKind::Object, cx);
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(3, 4, window, cx)
+    });
+    let filled = cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .any(|shape| {
+                shape.placeholder.is_some()
+                    && matches!(shape.kind, kernova_slides::ShapeKind::Table(_))
+            })
+    });
+    assert!(filled, "the content placeholder is the table now");
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
     act(window, &shown, cx, |this, window, cx| {
         this.insert_table(3, 4, window, cx)
     });
@@ -1777,8 +1796,10 @@ async fn tables_and_pictures_go_in_the_middle_or_the_placeholder_selected(cx: &m
     );
     let (width, height) = cx.update(|cx| slide_points_of(&shown, cx));
     let frame = last_frame(&shown, cx);
+    assert_ne!(frame.x, content.x);
     assert!((pt(frame.x) + pt(frame.width) / 2.0 - width / 2.0).abs() < 1.0);
     assert!((pt(frame.y) + pt(frame.height) / 2.0 - height / 2.0).abs() < 1.0);
+    press(window, "ctrl-z", cx);
     press(window, "ctrl-z", cx);
     // With the empty content placeholder selected, the table takes its
     // place, as wide as it.
@@ -2833,4 +2854,196 @@ fn place_of(found: &super::find::Found, this: &PresentationWindow) -> usize {
     this.presentation
         .slide_index(found.slide)
         .unwrap_or(usize::MAX)
+}
+
+// ----- 收尾: the nine steps in one go -------------------------------------------
+
+/// What a reopened presentation holds, to hold against what was saved.
+fn summary(presentation: &Presentation) -> Vec<String> {
+    let mut lines = vec![format!(
+        "size {}x{}",
+        presentation.slide_size().width,
+        presentation.slide_size().height
+    )];
+    for slide in presentation.slides() {
+        let kinds: Vec<String> = slide
+            .shapes
+            .iter()
+            .map(|shape| match &shape.kind {
+                kernova_slides::ShapeKind::Table(table) => {
+                    format!("table {}x{}", table.rows.len(), table.columns.len())
+                }
+                kernova_slides::ShapeKind::Picture(_) => "picture".to_owned(),
+                kernova_slides::ShapeKind::Geometry(_) => shape
+                    .text()
+                    .map(|text| text.plain_text())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| "shape".to_owned()),
+            })
+            .collect();
+        lines.push(format!(
+            "{} | hidden {} | notes {:?} | background {:?} | {}",
+            slide.title().unwrap_or_default(),
+            slide.hidden,
+            slide.notes,
+            slide.background,
+            kinds.join(", ")
+        ));
+    }
+    lines
+}
+
+#[gpui_kit::test]
+async fn a_new_deck_through_the_nine_steps_saves_and_reopens_as_knp_and_pptx(
+    cx: &mut TestAppContext,
+) {
+    use super::insert::Footers;
+    use super::view::{SorterDrag, ViewMode};
+    let dir = folder("walk", cx);
+    let (window, shown) = open_slides(cx).await;
+    focus_slide(window, &shown, cx);
+    // 1-2: the title slide, two more, words and notes.
+    let ids = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let this = shown.read(cx);
+            let slide = &this.presentation.slides()[this.current];
+            (
+                slide.id,
+                slide.shapes.iter().map(|s| s.id).collect::<Vec<_>>(),
+            )
+        })
+    };
+    let (_, shapes) = ids(&shown, cx);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.try_edit(window, cx, |tx| {
+            tx.set_text(shapes[0], "Kernova 演示")?;
+            tx.set_text(shapes[1], "2027 年计划")
+        });
+    });
+    press(window, "ctrl-m", cx);
+    let (goals, shapes) = ids(&shown, cx);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.try_edit(window, cx, |tx| {
+            tx.set_text(shapes[0], "目标")?;
+            tx.set_paragraphs(
+                shapes[1],
+                vec![
+                    paragraph("文档", 0),
+                    paragraph("表格", 0),
+                    paragraph("排序筛选", 1),
+                ],
+            )?;
+            tx.set_notes(goals, "慢慢讲，留时间提问")
+        });
+    });
+    press(window, "ctrl-m", cx);
+    let (numbers, shapes) = ids(&shown, cx);
+    // 5: a table into the empty placeholder, a box with words, numbers.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(3, 4, window, cx)
+    });
+    act(window, &shown, cx, move |this, window, cx| {
+        this.try_edit(window, cx, |tx| {
+            tx.set_text(shapes[0], "数字")?;
+            tx.add_shape(
+                numbers,
+                geometry(
+                    "rect",
+                    inches(7.5, 4.5, 2.0, 1.0),
+                    Some(Color::rgb(0x44, 0x72, 0xC4)),
+                    "Memo",
+                ),
+            )
+            .map(|_| ())
+        });
+    });
+    let footers = Footers {
+        date: None,
+        number: true,
+        footer: Some("产品组".into()),
+        not_on_title: true,
+    };
+    act(window, &shown, cx, |this, window, cx| {
+        this.apply_footers(&footers, true, window, cx)
+    });
+    // 6: 4:3 with the content fitted, and a background on every slide.
+    act(window, &shown, cx, |this, window, cx| {
+        this.choose_slide_size(SlideSize::STANDARD, window, cx)
+    });
+    click_id(window, answer(0), cx);
+    let everyone: Vec<_> = cx.update(|cx| {
+        shown
+            .read(cx)
+            .presentation
+            .slides()
+            .iter()
+            .map(|s| s.id)
+            .collect()
+    });
+    act(window, &shown, cx, move |this, window, cx| {
+        this.set_backgrounds(everyone, Some(Color::rgb(0xDA, 0xE3, 0xF3)), window, cx)
+    });
+    // 7: the goals slide hidden from the show.
+    act(window, &shown, cx, move |this, window, cx| {
+        this.try_edit(window, cx, |tx| tx.set_hidden(goals, true));
+    });
+    // 9: in 幻灯片浏览 the numbers go before the goals; 全部替换 Memo.
+    click_id(window, "ribbon-tab-view", cx);
+    click_id(window, "view-sorter", cx);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.sorter_drop(
+            &SorterDrag {
+                keys: vec![numbers.0],
+            },
+            1,
+            window,
+            cx,
+        )
+    });
+    press(window, "enter", cx);
+    assert_eq!(mode(&shown, cx), ViewMode::Normal);
+    press(window, "ctrl-h", cx);
+    act(window, &shown, cx, |this, window, cx| {
+        let query = this.find.query.clone();
+        query.update(cx, |input, cx| input.set_value("Memo", window, cx));
+        let replacement = this.find.replacement.clone();
+        replacement.update(cx, |input, cx| input.set_value("Note", window, cx));
+    });
+    click_id(window, "replace-all", cx);
+    press(window, "escape", cx);
+    let made = cx.update(|cx| summary(&shown.read(cx).presentation));
+    assert_eq!(made.len(), 4, "{made:#?}");
+    assert!(made[0].starts_with("size 9144000x6858000"), "{made:#?}");
+    assert!(made[2].starts_with("数字 | hidden false"), "{made:#?}");
+    assert!(
+        made[2].contains("table 3x4") && made[2].contains("Note"),
+        "{made:#?}"
+    );
+    assert!(made[3].starts_with("目标 | hidden true"), "{made:#?}");
+    // Saved as .knp and as .pptx, both open again the same.
+    let knp = dir.join("演示.knp");
+    press(window, "ctrl-s", cx);
+    cx.simulate_new_path_selection(|_| Some(knp.clone()));
+    settle(window, cx);
+    let pptx = dir.join("演示.pptx");
+    press(window, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(pptx.clone()));
+    settle(window, cx);
+    for path in [&knp, &pptx] {
+        let (again_window, again) = open_slides(cx).await;
+        load(again_window, &again, path.clone(), cx);
+        let reopened = cx.update(|cx| summary(&again.read(cx).presentation));
+        assert_eq!(reopened, made, "{}", path.display());
+    }
+    if let Some(keep) = std::env::var_os("KERNOVA_WALK_DIR") {
+        let keep = PathBuf::from(keep);
+        let _ = std::fs::create_dir_all(&keep);
+        for path in [&knp, &pptx] {
+            let _ = std::fs::copy(path, keep.join(path.file_name().expect("a name")));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
