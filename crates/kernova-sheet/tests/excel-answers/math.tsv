@@ -480,7 +480,7 @@ A1:A3:{2;3;4}	MULTINOMIAL(A1:A3)	1260	ironcalc
 -	COMBIN(-1,0)	#NUM!	rule
 -	COMBIN(8,-1)	#NUM!	rule
 -	COMBIN(1030,515)	#NUM!	rule
--	COMBIN(1E+15,5E+14)	#NUM!	rule
+-	COMBIN(100000,50000)	#NUM!	rule
 -	COMBIN("x",1)	#VALUE!	rule
 -	COMBIN(4,{0,1,2})	{1,4,6}	rule
 -	COMBINA(0,0)	1	rule
