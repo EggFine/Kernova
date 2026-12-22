@@ -191,7 +191,7 @@ fn read_cells_takes_columns_rows_other_sheets_and_names() {
     assert_eq!(columns["range"], "B1:C4");
     let row = read(&workbook, "read_cells", json!({ "range": "1:1" }));
     assert_eq!(row["range"], "A1:D1");
-    let other = read(&workbook, "read_cells", json!({ "range": "汇总!A1:B2" }));
+    let other = read(&workbook, "read_cells", json!({ "range": "'汇总'!A1:B2" }));
     assert_eq!(other["sheet"], "汇总");
     let by_id = read(&workbook, "read_cells", json!({ "sheet": "ws2" }));
     assert_eq!(by_id["sheet"], "汇总");
@@ -451,9 +451,9 @@ fn set_cells_tells_of_errors_anywhere_and_unknown_functions() {
     let answer = edit(
         &mut workbook,
         "set_cells",
-        json!({ "cell": "F1", "rows": [["=CUBEVALUE(1,A1:A2)"]] }),
+        json!({ "cell": "F1", "rows": [["=STOCKHISTORY(1,A1:A2,B1:B2)"]] }),
     );
-    assert_eq!(answer["unknown_functions"], json!(["CUBEVALUE"]));
+    assert_eq!(answer["unknown_functions"], json!(["STOCKHISTORY"]));
     assert!(
         answer["known_functions"]
             .as_str()
@@ -479,7 +479,7 @@ fn set_cells_refuses_what_it_cannot_set() {
     let message = refusal(
         &workbook,
         "set_cells",
-        json!({ "cell": "A5", "rows": [["=SUM(表1[金额])"]] }),
+        json!({ "cell": "A5", "rows": [["=SUM(表1[数量])"]] }),
     );
     assert!(message.contains("table references"), "{message}");
     let long = format!("=1{}", "+1".repeat(4000));
@@ -1461,7 +1461,7 @@ fn no_argument_breaks_a_tool() {
         json!("D4:A1"),
         json!("A1,,B2"),
         json!("''!A1"),
-        json!("销售!A1"),
+        json!("'销售'!A1"),
         json!("销售"),
         json!("汇总"),
         json!("=1/0"),
