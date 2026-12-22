@@ -7,6 +7,7 @@ mod characters;
 mod markdown;
 mod page;
 mod paragraphs;
+pub(super) mod part;
 mod pictures;
 mod read;
 mod tables;
@@ -237,5 +238,7 @@ fn id_strings(ids: &[BlockId]) -> Vec<String> {
     ids.iter().map(BlockId::to_string).collect()
 }
 
+#[cfg(test)]
+mod part_tests;
 #[cfg(test)]
 mod tests;

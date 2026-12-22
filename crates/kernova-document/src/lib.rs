@@ -18,6 +18,7 @@
 pub mod base64;
 mod document;
 mod error;
+mod excerpt;
 mod header_footer;
 mod history;
 mod id;
