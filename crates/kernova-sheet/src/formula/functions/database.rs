@@ -9,6 +9,9 @@ use crate::formula::value::{Array, Res, Val, compare_text, number, to_bool, to_t
 use crate::{CellError, CellRef, Value};
 use std::sync::Arc;
 
+/// How many criteria formulas may stand on each other.
+const MOST_CRITERIA: usize = 4;
+
 /// The arguments every one of them takes.
 const ARGS: &str = "database 数据列表，第一行是各列的标题|field 要计算哪一列：带引号的列标题，或从 1 开始的列号|criteria 条件区域：第一行是列标题，下面写条件；同一行的条件要同时满足，不同行满足一行即可";
 /// The same where the field may be left out between commas.
@@ -220,14 +223,22 @@ fn formula(
 
 /// What a criteria formula says of the record `down` rows below the first.
 fn holds(calc: &mut Calc, node: &Node, sheet: usize, at: CellRef, down: usize) -> bool {
-    let Some(at) = at.offset(down as i64, 0) else {
+    let Some(own) = at.offset(down as i64, 0) else {
         return false;
     };
+    // Criteria may stand on others, but not on themselves.
+    if calc.criteria.contains(&(sheet, at)) || calc.criteria.len() >= MOST_CRITERIA {
+        return false;
+    }
+    calc.criteria.push((sheet, at));
+    // What this one reads, the formula itself does not tell.
+    calc.reads_elsewhere = true;
     let before = (calc.sheet, calc.own, std::mem::take(&mut calc.scope));
-    (calc.sheet, calc.own) = (sheet, at);
+    (calc.sheet, calc.own) = (sheet, own);
     let result = calc.eval(node);
     let result = calc.single(result);
     (calc.sheet, calc.own, calc.scope) = before;
+    calc.criteria.pop();
     to_bool(&result).unwrap_or(false)
 }
 

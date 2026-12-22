@@ -86,8 +86,14 @@ fn formula(random: &mut Random, sheets: &[String]) -> String {
     let mut a = || one(random, sheets);
     let (x, y) = (a(), a());
     let (many1, many2) = (many(random, sheets), many(random, sheets));
+    // Whole rows and columns take these a while.
+    let mut block = || {
+        let range = range(random);
+        on_sheet(random, sheets, format!("{}:{}", range.start, range.end))
+    };
+    let (block1, block2) = (block(), block());
     let n = random.below(5) + 1;
-    match random.below(34) {
+    match random.below(46) {
         0..=5 => format!("={x}+{y}"),
         6 => format!("=IF({x}>{y},{x},{n})"),
         7..=9 => format!("=SUM({many1})"),
@@ -114,6 +120,18 @@ fn formula(random: &mut Random, sheets: &[String]) -> String {
         30 => format!("=LET(a,{x},b,{y},a*b)"),
         31 => format!("=MAX({many1})-MIN({many2})"),
         32 => format!("=IFERROR({x}/{y},{n})"),
+        33 => format!("=SUM(IF({x}>{n},{block1},{block2}))"),
+        34 => format!("=SUM(CHOOSE({n},{block1},{x},{y}))"),
+        35 => format!("=SUMPRODUCT(({block1}>{n})*1)"),
+        36 => format!("=XLOOKUP({x},{block1},{block1},{y},-1)"),
+        37 => format!("=SUM(MAP({block1},LAMBDA(v,IF(ISNUMBER(v),v+{x},0))))"),
+        38 => format!("=@{many1}"),
+        39 => format!("=ROWS({many1})+COLUMNS({many2})"),
+        40 => format!("=IFERROR(SUM(INDIRECT({x}&\"\")),{y})"),
+        41 => format!("=SUMIFS({many1},{many1},\">{n}\")"),
+        42 => format!("=DSUM({block1},1,{block2})"),
+        43 => format!("=VSTACK({block1},{block2})"),
+        44 => format!("=SUM(第二:Sheet1!B{n}:C9)"),
         _ => format!("=TRANSPOSE({many1})"),
     }
 }
@@ -121,7 +139,7 @@ fn formula(random: &mut Random, sheets: &[String]) -> String {
 fn input(random: &mut Random, sheets: &[String]) -> String {
     match random.below(10) {
         0..=3 => random.below(9).to_string(),
-        4 => random.one(&["甲", "乙", "x", "TRUE"]).to_owned(),
+        4 => random.one(&["甲", "乙", "x", "B4", "TRUE"]).to_owned(),
         _ => formula(random, sheets),
     }
 }
@@ -376,6 +394,30 @@ fn ten_thousand_random_edits_leave_what_recalculating_everything_gives() {
         }
         run(seed, 200);
     }
+}
+
+#[test]
+fn criteria_that_are_formulas_are_followed() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    let set = |wb: &mut Workbook, cell: &str, text: &str| {
+        wb.edit(Origin::User, |tx| tx.set_input(sheet, at(cell), text))
+            .unwrap();
+    };
+    for (i, amount) in [5, 6, 7].into_iter().enumerate() {
+        set(&mut wb, &format!("A{}", i + 2), &amount.to_string());
+    }
+    set(&mut wb, "A1", "数量");
+    set(&mut wb, "C2", "=A2>$H$1");
+    set(&mut wb, "H1", "5");
+    set(&mut wb, "E1", "=DSUM(A1:A4,1,C1:C2)");
+    set(&mut wb, "E2", "=E1*2");
+    assert_eq!(wb.display(sheet, at("E2")), "26");
+    // Only the criteria read this cell, and what the one in its own cell
+    // says stays the same.
+    set(&mut wb, "H1", "6");
+    assert_eq!(wb.display(sheet, at("C2")), "FALSE");
+    assert_eq!(wb.display(sheet, at("E2")), "14");
 }
 
 #[test]

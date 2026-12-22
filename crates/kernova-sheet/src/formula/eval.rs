@@ -154,6 +154,8 @@ pub(crate) struct Calc<'a> {
     pub(crate) scope: Scope,
     /// Set by a function that reads cells its arguments do not name.
     pub(crate) reads_elsewhere: bool,
+    /// The criteria formulas of database functions being evaluated.
+    pub(crate) criteria: Vec<(usize, CellRef)>,
     jobs: Vec<Job>,
     /// The jobs, by cell.
     work: QuickMap<u64, u32>,
@@ -209,6 +211,7 @@ impl<'a> Calc<'a> {
             own: CellRef::new(0, 0),
             scope: Scope::default(),
             reads_elsewhere: false,
+            criteria: Vec::new(),
             jobs: Vec::new(),
             work: QuickMap::default(),
             touched: vec![None; sheets.len()],
