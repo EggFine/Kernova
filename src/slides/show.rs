@@ -30,6 +30,7 @@ actions!(
     [
         StartFromBeginning,
         StartFromCurrent,
+        StartPresenterView,
         ShowNext,
         ShowPrevious,
         ShowFirst,
@@ -104,6 +105,14 @@ impl Run {
                 true
             }
             Place::End => false,
+        }
+    }
+
+    /// The slide the show goes on to from here, if any.
+    pub(super) fn peek_next(&self) -> Option<usize> {
+        match self.at {
+            Place::Slide(index) => self.shown().find(|each| *each > index),
+            Place::End => None,
         }
     }
 
@@ -182,9 +191,9 @@ impl Playing {
 pub(super) struct SlideShow {
     owner: WeakEntity<PresentationWindow>,
     owner_window: AnyWindowHandle,
-    presentation: Rc<Presentation>,
-    fonts: Rc<FontBook>,
-    pictures: Rc<SlidePictures>,
+    pub(super) presentation: Rc<Presentation>,
+    pub(super) fonts: Rc<FontBook>,
+    pub(super) pictures: Rc<SlidePictures>,
     pub(super) run: Run,
     pub(super) blank: Option<Blank>,
     /// The number typed so far, for Enter to go to.
@@ -204,6 +213,8 @@ pub(super) struct SlideShow {
     pub(super) playing: Option<Playing>,
     /// Goes on by itself when the slide shown is set to.
     advancing: Option<Task<()>>,
+    /// The presenter's window, which closes with the show.
+    pub(super) presenter: Option<AnyWindowHandle>,
 }
 
 impl SlideShow {
@@ -218,7 +229,7 @@ impl SlideShow {
         false
     }
 
-    fn next(&mut self, _: &ShowNext, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn next(&mut self, _: &ShowNext, window: &mut Window, cx: &mut Context<Self>) {
         if let Ok(number) = self.typed.parse::<usize>() {
             self.typed.clear();
             self.blank = None;
@@ -242,7 +253,12 @@ impl SlideShow {
         }
     }
 
-    fn previous(&mut self, _: &ShowPrevious, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn previous(
+        &mut self,
+        _: &ShowPrevious,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.unblank(cx) {
             let before = self.run.at;
             self.run.previous();
@@ -250,14 +266,14 @@ impl SlideShow {
         }
     }
 
-    fn first(&mut self, _: &ShowFirst, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn first(&mut self, _: &ShowFirst, window: &mut Window, cx: &mut Context<Self>) {
         self.unblank(cx);
         let before = self.run.at;
         self.run.first();
         self.arrived(before, false, window, cx);
     }
 
-    fn last(&mut self, _: &ShowLast, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn last(&mut self, _: &ShowLast, window: &mut Window, cx: &mut Context<Self>) {
         self.unblank(cx);
         let before = self.run.at;
         self.run.last();
@@ -337,7 +353,7 @@ impl SlideShow {
         }
     }
 
-    fn toggle(&mut self, blank: Blank, cx: &mut Context<Self>) {
+    pub(super) fn toggle(&mut self, blank: Blank, cx: &mut Context<Self>) {
         self.typed.clear();
         self.blank = if self.blank == Some(blank) {
             None
@@ -366,6 +382,12 @@ impl SlideShow {
             return;
         }
         self.ended = true;
+        if let Some(presenter) = self.presenter.take() {
+            // Later: the presenter view may be what asked the show to end.
+            cx.defer(move |cx| {
+                let _ = presenter.update(cx, |_, window, _| window.remove_window());
+            });
+        }
         let last = self.run.last_shown;
         let owner = self.owner.clone();
         let _ = self.owner_window.update(cx, |_, window, cx| {
@@ -379,8 +401,12 @@ impl SlideShow {
         window.remove_window();
     }
 
-    /// Digits typed make the number Enter goes to.
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.take_digit(event);
+    }
+
+    /// Digits typed make the number Enter goes to.
+    pub(super) fn take_digit(&mut self, event: &KeyDownEvent) {
         let keystroke = &event.keystroke;
         let plain = !keystroke.modifiers.control
             && !keystroke.modifiers.alt
@@ -772,17 +798,49 @@ impl PresentationWindow {
         self.start_show(Some(self.current), window, cx);
     }
 
+    /// Alt+F5: from the beginning, with 演示者视图 even on one screen.
+    pub(super) fn start_presenter_view(
+        &mut self,
+        _: &StartPresenterView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_show_with(None, true, window, cx);
+    }
+
     /// Opens the show, full screen on the display this window is on, from
-    /// the slide at `from` or from the beginning.
+    /// the slide at `from` or from the beginning; with two screens and
+    /// 使用演示者视图, the show goes on the other one and 演示者视图 on
+    /// this one.
     pub(super) fn start_show(
         &mut self,
         from: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_show_with(from, false, window, cx);
+    }
+
+    /// Opens the show, with 演示者视图 when `presenter` says so or two
+    /// screens and 使用演示者视图 call for it.
+    pub(super) fn start_show_with(
+        &mut self,
+        from: Option<usize>,
+        presenter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.slide_count() == 0 {
             return;
         }
+        let here = window.display(cx);
+        let other = here.as_ref().and_then(|here| {
+            cx.displays()
+                .into_iter()
+                .find(|display| display.id() != here.id())
+        });
+        let presenter = presenter || (self.use_presenter_view && other.is_some());
+        let presenter_display = here.clone();
         let hidden = self
             .presentation
             .slides()
@@ -790,7 +848,8 @@ impl PresentationWindow {
             .map(|slide| slide.hidden)
             .collect();
         let run = Run::new(hidden, from);
-        let display = window.display(cx);
+        // With 演示者视图, the audience's screen is the other one.
+        let display = if presenter { other.or(here) } else { here };
         let bounds = display
             .as_ref()
             .map_or_else(|| window.bounds(), |display| display.bounds());
@@ -830,8 +889,20 @@ impl PresentationWindow {
                     pointer_hidden: false,
                     playing: None,
                     advancing: None,
+                    presenter: None,
                 }
             })
+        });
+        let presenter_options = presenter.then(|| {
+            let bounds = presenter_display
+                .as_ref()
+                .map_or_else(|| window.bounds(), |display| display.bounds());
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Fullscreen(bounds)),
+                display_id: presenter_display.as_ref().map(|display| display.id()),
+                app_id: Some("kernova".into()),
+                ..Default::default()
+            }
         });
         // Windows and macOS open it full screen; on Linux the window
         // manager is asked to once it is there.
@@ -848,6 +919,25 @@ impl PresentationWindow {
                     // The first slide comes on out of black.
                     show.arrived(None, true, window, cx);
                 });
+            });
+            let Some(options) = presenter_options else {
+                return;
+            };
+            let entity = show.clone();
+            let opening = cx.update(|cx| {
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    cx.new(|cx| super::presenter::PresenterView::new(entity, shown, window, cx))
+                })
+            });
+            let Ok((presenter, _)) = opening.await else {
+                return;
+            };
+            show.update(cx, |show, _| show.presenter = Some(presenter));
+            let _ = presenter.update(cx, |_, window, _| {
+                if !window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                window.activate_window();
             });
         })
         .detach();
@@ -873,6 +963,12 @@ impl PresentationWindow {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.start_from_current(&StartFromCurrent, window, cx)
             }));
+        let presenter = RibbonButton::new("show-presenter", IconName::Presentation, "演示者视图")
+            .tooltip("在演示者视图中从头开始 (Alt+F5)")
+            .disabled(!any)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.start_presenter_view(&StartPresenterView, window, cx)
+            }));
         let hide = RibbonButton::new("show-hide-slide", IconName::EyeOff, "隐藏幻灯片")
             .tooltip("隐藏幻灯片：放映时跳过所选幻灯片")
             .disabled(!any)
@@ -888,6 +984,21 @@ impl PresentationWindow {
                 .icon(IconName::EyeOff)
                 .fold_order(1)
                 .child(hide),
+            RibbonGroup::new("show-monitors", "监视器")
+                .icon(IconName::Presentation)
+                .fold_order(0)
+                .child(presenter)
+                .child(
+                    neo_ui::ribbon::ribbon_rows().child(
+                        neo_ui::Checkbox::new("show-use-presenter")
+                            .label("使用演示者视图")
+                            .checked(self.use_presenter_view)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.use_presenter_view = *on;
+                                cx.notify();
+                            })),
+                    ),
+                ),
         ]
     }
 }
@@ -905,6 +1016,7 @@ pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("f5", StartFromBeginning, context),
         KeyBinding::new("shift-f5", StartFromCurrent, context),
+        KeyBinding::new("alt-f5", StartPresenterView, context),
         KeyBinding::new("right", ShowNext, show),
         KeyBinding::new("down", ShowNext, show),
         KeyBinding::new("space", ShowNext, show),
@@ -924,6 +1036,29 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new(",", ShowWhite, show),
         KeyBinding::new("escape", EndShow, show),
         KeyBinding::new("-", EndShow, show),
+    ]);
+    // 演示者视图 pages the show with the same keys.
+    let presenter = Some(super::presenter::PRESENTER_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("right", ShowNext, presenter),
+        KeyBinding::new("down", ShowNext, presenter),
+        KeyBinding::new("space", ShowNext, presenter),
+        KeyBinding::new("enter", ShowNext, presenter),
+        KeyBinding::new("pagedown", ShowNext, presenter),
+        KeyBinding::new("n", ShowNext, presenter),
+        KeyBinding::new("left", ShowPrevious, presenter),
+        KeyBinding::new("up", ShowPrevious, presenter),
+        KeyBinding::new("backspace", ShowPrevious, presenter),
+        KeyBinding::new("pageup", ShowPrevious, presenter),
+        KeyBinding::new("p", ShowPrevious, presenter),
+        KeyBinding::new("home", ShowFirst, presenter),
+        KeyBinding::new("end", ShowLast, presenter),
+        KeyBinding::new("b", ShowBlack, presenter),
+        KeyBinding::new(".", ShowBlack, presenter),
+        KeyBinding::new("w", ShowWhite, presenter),
+        KeyBinding::new(",", ShowWhite, presenter),
+        KeyBinding::new("escape", EndShow, presenter),
+        KeyBinding::new("-", EndShow, presenter),
     ]);
 }
 

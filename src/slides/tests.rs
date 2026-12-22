@@ -3637,3 +3637,111 @@ async fn transitions_go_on_the_chosen_slides_and_the_show_plays_them_and_goes_on
     press_in_show(show, "escape", cx);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 演示者视图's window, while it is open.
+fn the_presenter(
+    cx: &mut TestAppContext,
+) -> Option<(AnyWindowHandle, Entity<super::presenter::PresenterView>)> {
+    for window in cx.windows() {
+        let Some(root) = window
+            .downcast::<gpui_kit::base::Root>()
+            .and_then(|root| root.root(cx).ok())
+        else {
+            continue;
+        };
+        let view = cx.update(|cx| {
+            root.read(cx)
+                .view()
+                .clone()
+                .downcast::<super::presenter::PresenterView>()
+                .ok()
+        });
+        if let Some(view) = view {
+            return Some((window, view));
+        }
+    }
+    None
+}
+
+#[gpui_kit::test]
+async fn the_presenter_view_pages_the_show_shows_the_notes_and_ends_with_it(
+    cx: &mut TestAppContext,
+) {
+    let (dir, window, shown) = sample_window("presenter", cx).await;
+    // One screen: F5 opens the show alone.
+    focus_slide(window, &shown, cx);
+    press(window, "f5", cx);
+    settle_all(cx);
+    assert!(the_show(cx).is_some());
+    assert!(the_presenter(cx).is_none(), "one screen, no presenter view");
+    let (show, _) = the_show(cx).expect("the show is open");
+    press_in_show(show, "escape", cx);
+    // The second slide's notes, for the presenter to read.
+    let second = cx.update(|cx| shown.read(cx).presentation.slides()[1].id);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.try_edit(window, cx, move |tx| tx.set_notes(second, "先讲结论。"));
+    });
+    // Alt+F5 opens it with 演示者视图, from the beginning.
+    focus_slide(window, &shown, cx);
+    press(window, "alt-f5", cx);
+    settle_all(cx);
+    let (_, view) = the_show(cx).expect("Alt+F5 opens the show");
+    let (presenter, panel) = the_presenter(cx).expect("and 演示者视图");
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    let notes = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let show = view.read(cx);
+            match show.run.at {
+                Place::Slide(index) => show.presentation.slides()[index].notes.clone(),
+                Place::End => String::new(),
+            }
+        })
+    };
+    let first_notes = notes(cx);
+    cx.update_window(presenter, |_, window, _| {
+        assert!(window.try_find("presenter-notes").is_some());
+        assert!(window.try_find("presenter-next-slide").is_some());
+    })
+    .expect("the presenter view is open");
+    // Its keys and buttons page the show.
+    press(presenter, "space", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(1));
+    assert_ne!(notes(cx), first_notes);
+    assert_eq!(notes(cx), "先讲结论。");
+    click_id(presenter, "presenter-previous", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    click_id(presenter, "presenter-black", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).1, Some(super::show::Blank::Black));
+    press(presenter, "b", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).1, None);
+    // A number and Enter, typed in the presenter view.
+    press(presenter, "3", cx);
+    press(presenter, "enter", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(2));
+    // The timer pauses and goes on.
+    click_id(presenter, "presenter-pause", cx);
+    assert!(cx.update(|cx| panel.read(cx).timer.is_paused()));
+    click_id(presenter, "presenter-pause", cx);
+    assert!(!cx.update(|cx| panel.read(cx).timer.is_paused()));
+    // 放大文字 makes the notes larger.
+    let size = cx.update(|cx| panel.read(cx).note_size);
+    click_id(presenter, "presenter-notes-larger", cx);
+    assert_eq!(cx.update(|cx| panel.read(cx).note_size), size + 1);
+    // 结束放映 closes both, and the window shows the slide shown last.
+    cx.update_window(presenter, |_, window: &mut Window, cx| {
+        let at = window.find("presenter-end").bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("the presenter view is open");
+    settle_all(cx);
+    assert!(the_show(cx).is_none());
+    assert!(the_presenter(cx).is_none());
+    assert_eq!(cx.update(|cx| shown.read(cx).current), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
