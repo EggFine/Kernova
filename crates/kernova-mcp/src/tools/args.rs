@@ -189,6 +189,22 @@ impl<'a> Args<'a> {
             })
     }
 
+    /// A number from `min` to `max`, in `unit`.
+    pub(crate) fn number_in(
+        &self,
+        name: &str,
+        min: f64,
+        max: f64,
+        unit: &str,
+    ) -> Result<Option<f64>, ToolError> {
+        match self.number(name)? {
+            Some(value) if !(min..=max).contains(&value) => Err(ToolError::new(format!(
+                "`{name}` must be from {min} to {max} {unit}."
+            ))),
+            value => Ok(value),
+        }
+    }
+
     /// A colour written `#RRGGBB`, or `Some(None)` for "", which takes the
     /// colour away.
     pub(crate) fn color(&self, name: &str) -> Result<Option<Option<Color>>, ToolError> {
