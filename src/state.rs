@@ -143,6 +143,8 @@ pub struct AppState {
     pub ai: crate::assistant::AiPrefs,
     /// Whether AI tools outside Kernova may work on the open files.
     pub agents: crate::agents::AgentPrefs,
+    /// 演示文稿's choices kept from one show to the next.
+    pub slides: crate::slides::SlidePrefs,
 }
 
 /// The file the state is kept in, and the state as last read or changed.

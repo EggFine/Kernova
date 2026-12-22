@@ -137,6 +137,16 @@ pub fn bind_keys(cx: &mut App) {
     crate::assistant::bind_keys(CONTEXT, cx);
 }
 
+/// 演示文稿's choices Kernova keeps from one run to the next.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SlidePrefs {
+    /// The size of 演示者视图's notes, in points, last set with 放大文字
+    /// and 缩小文字.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presenter_notes: Option<f32>,
+}
+
 /// Whether a file holds a presentation: by its extension, or by its
 /// content when the extension is not one Kernova knows.
 pub fn is_presentation(path: &Path) -> bool {
