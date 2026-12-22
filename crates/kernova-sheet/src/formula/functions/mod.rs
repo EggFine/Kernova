@@ -134,6 +134,9 @@ pub(crate) const NO_RANGES: u16 = 8;
 pub(crate) const HIDDEN: u16 = 16;
 /// Changes when rows are hidden or filtered.
 pub(crate) const BY_ROWS_SHOWN: u16 = 32;
+/// Asks where references are, or gives others from them, without reading
+/// all their cells: it may stand in one of them, as `=ROWS(A$1:A1)` does.
+pub(crate) const PLACES: u16 = 64;
 
 /// A worksheet function.
 pub(crate) struct Func {

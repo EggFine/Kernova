@@ -183,11 +183,7 @@ impl Spills {
     /// some cells: those blocked that want them and those spilled there.
     pub fn disturbed(&self, sheet: usize, range: CellRange, found: &mut Vec<(usize, CellRef)>) {
         self.blocked_by(sheet, range, found);
-        found.extend(
-            self.meeting(sheet, range)
-                .into_iter()
-                .map(|at| (sheet, at)),
-        );
+        found.extend(self.meeting(sheet, range).into_iter().map(|at| (sheet, at)));
     }
 
     /// Every formula on a sheet that spills or would.
@@ -199,6 +195,14 @@ impl Spills {
             .collect()
     }
 
+    /// Takes everything away.
+    pub fn clear(&mut self) {
+        self.from.clear();
+        self.blocked.clear();
+        self.covered.clear();
+        self.counts.clear();
+    }
+
     /// Follows the sheets to their new places, before every formula is
     /// calculated again. Only what has room already is kept: it goes before
     /// what comes to want the same cells.
@@ -208,9 +212,7 @@ impl Spills {
             return;
         }
         let spilled = std::mem::take(&mut self.from);
-        self.blocked.clear();
-        self.covered.clear();
-        self.counts.clear();
+        self.clear();
         for ((sheet, ..), spill) in spilled {
             let now = old
                 .get(sheet)

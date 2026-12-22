@@ -229,6 +229,9 @@ pub(crate) struct Places {
     pub rows: usize,
     pub cols: usize,
     pub at: Vec<(usize, usize)>,
+    /// The rows and columns from the top left that were looked at one by
+    /// one.
+    held: (usize, usize),
     /// How many more places outside the cells in use hold, all of them
     /// empty.
     pub outside: usize,
@@ -284,6 +287,7 @@ pub(crate) fn places(calc: &mut Calc, pairs: &[Val]) -> Res<Places> {
         rows,
         cols,
         at,
+        held: (held_rows, held_cols),
         outside: if empty {
             rows * cols - held_rows * held_cols
         } else {
@@ -303,10 +307,11 @@ pub(crate) fn numbers_at(
     let range = match range {
         Val::V(Value::Error(error)) => return Err(*error),
         Val::Area(sheet, range) if any_size => {
-            let end = range
-                .start
-                .offset(places.rows as i64 - 1, places.cols as i64 - 1)
-                .unwrap_or(CellRef::new(crate::MAX_ROWS - 1, crate::MAX_COLS - 1));
+            // As far as the sheet goes.
+            let end = CellRef::new(
+                (range.start.row + places.rows as u32 - 1).min(crate::MAX_ROWS - 1),
+                (range.start.col + places.cols as u32 - 1).min(crate::MAX_COLS - 1),
+            );
             Val::Area(
                 *sheet,
                 CellRange {
@@ -322,8 +327,14 @@ pub(crate) fn numbers_at(
         return Err(CellError::Value);
     }
     let mut numbers = Vec::new();
-    for (r, c) in &places.at {
-        match array.get(*r, *c) {
+    // Where the ranges with the conditions have nothing, on another sheet
+    // perhaps, this one may.
+    let (rows, cols) = array.held();
+    let beyond = (0..if places.outside > 0 { rows } else { 0 })
+        .flat_map(|r| (0..cols).map(move |c| (r, c)))
+        .filter(|(r, c)| *r >= places.held.0 || *c >= places.held.1);
+    for (r, c) in places.at.iter().copied().chain(beyond) {
+        match array.get(r, c) {
             Value::Number(n) => numbers.push(*n),
             Value::Error(error) => return Err(*error),
             _ => {}

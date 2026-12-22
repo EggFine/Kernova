@@ -4,7 +4,7 @@ mod cell;
 
 use super::args::Args;
 use super::lookup::{each_cell, one_area};
-use super::{Call, Category::*, Func, NEW, NO_RANGES, VOLATILE, func};
+use super::{Call, Category::*, Func, NEW, NO_RANGES, PLACES, VOLATILE, func};
 use crate::formula::eval::Calc;
 use crate::formula::node::Node;
 use crate::formula::value::{Res, Val, to_number, to_text};
@@ -18,7 +18,7 @@ pub(super) const FUNCS: &[Func] = &[
         "返回单元格的地址、内容、格式等信息。",
         Call::Mixed("vr", |calc, a| cell::cell(calc, a).into()),
     )
-    .with(VOLATILE),
+    .with(VOLATILE | PLACES),
     func(
         "ERROR.TYPE",
         Information,
@@ -92,7 +92,7 @@ pub(super) const FUNCS: &[Func] = &[
         "单元格里是公式时返回 TRUE。",
         Call::Mixed("r", |calc, a| is_formula(calc, &a[0]).into()),
     )
-    .with(NEW),
+    .with(NEW | PLACES),
     func(
         "ISLOGICAL",
         Information,
@@ -172,7 +172,7 @@ pub(super) const FUNCS: &[Func] = &[
         "返回工作表是第几张，隐藏的也算在内。",
         Call::Mixed("r", |calc, a| sheet(calc, a.first()).into()),
     )
-    .with(NEW),
+    .with(NEW | PLACES),
     func(
         "SHEETS",
         Information,
@@ -180,7 +180,7 @@ pub(super) const FUNCS: &[Func] = &[
         "返回引用涉及几张工作表。",
         Call::Mixed("r", |calc, a| sheets(calc, a.first()).into()),
     )
-    .with(NEW),
+    .with(NEW | PLACES),
     func(
         "TYPE",
         Information,

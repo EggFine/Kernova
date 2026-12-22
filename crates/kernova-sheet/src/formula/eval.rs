@@ -8,7 +8,7 @@
 //! the stack, and what is read is always final.
 
 use super::ast::{BinaryOp, UnaryOp};
-use super::functions::{Args, Call, Func, Indexes};
+use super::functions::{Args, Call, Func, Indexes, PLACES};
 use super::node::{Names, Node, SheetRef, compile};
 use super::parse::parse;
 use super::value::{
@@ -122,6 +122,9 @@ pub(crate) struct Outcome {
     /// do, with the formula's cell. What was read there may have been read
     /// too early.
     pub reshaped: Vec<(usize, CellRef, CellRange)>,
+    /// Formulas in a circle that have spilled, so that it may go through
+    /// what they spill.
+    pub circles: Vec<(usize, CellRef)>,
     /// Formulas that read what only their values tell.
     pub restless: Vec<u64>,
     /// By sheet, the last row and column in use.
@@ -169,6 +172,7 @@ pub(crate) struct Calc<'a> {
     /// Formulas known to go round in circles.
     circular: Option<&'a QuickSet<u64>>,
     reshaped: Vec<(usize, CellRef, CellRange)>,
+    circles: Vec<(usize, CellRef)>,
     restless: Vec<u64>,
     /// Per sheet, the last row and column that hold a cell.
     used: Vec<Option<(u32, u32)>>,
@@ -215,6 +219,7 @@ impl<'a> Calc<'a> {
             spills: Arc::default(),
             circular: None,
             reshaped: Vec::new(),
+            circles: Vec::new(),
             restless: Vec::new(),
             used: Vec::new(),
             naming: Vec::new(),
@@ -251,10 +256,7 @@ impl<'a> Calc<'a> {
             *touched = Some(match *touched {
                 None => CellRange::cell(at),
                 Some(range) => CellRange {
-                    start: CellRef::new(
-                        range.start.row.min(at.row),
-                        range.start.col.min(at.col),
-                    ),
+                    start: CellRef::new(range.start.row.min(at.row), range.start.col.min(at.col)),
                     end: CellRef::new(range.end.row.max(at.row), range.end.col.max(at.col)),
                 },
             });
@@ -277,6 +279,7 @@ impl<'a> Calc<'a> {
                 .collect(),
             spills: self.spills,
             reshaped: self.reshaped,
+            circles: self.circles,
             restless: self.restless,
             used: self.used,
         }
@@ -332,6 +335,10 @@ impl<'a> Calc<'a> {
                 let part = &mut self.jobs[member as usize];
                 part.state = State::Done;
                 part.value = Value::Error(CellError::Circular);
+                let (sheet, at) = (part.sheet, part.at);
+                if self.spills.get(sheet, at).is_some() {
+                    self.circles.push((sheet, at));
+                }
                 self.place(member as usize, None);
                 if member == job {
                     break;
@@ -365,9 +372,6 @@ impl<'a> Calc<'a> {
         self.sheet = self.jobs[job].sheet;
         self.own = self.jobs[job].at;
         let own = key(self.sheet, self.own);
-        if self.circular.is_some_and(|circular| circular.contains(&own)) {
-            return (Value::Error(CellError::Circular), None);
-        }
         self.scope = Scope::default();
         self.calls = 0;
         self.naming.clear();
@@ -376,6 +380,14 @@ impl<'a> Calc<'a> {
         let result = self.settled(result);
         if self.reads_elsewhere {
             self.restless.push(own);
+        }
+        // Even then it has been calculated, for others go round in a circle
+        // through it.
+        if self
+            .circular
+            .is_some_and(|circular| circular.contains(&own))
+        {
+            return (Value::Error(CellError::Circular), None);
         }
         match result {
             Val::Array(array) => (finish(array.get(0, 0).clone()), Some(array)),
@@ -393,9 +405,7 @@ impl<'a> Calc<'a> {
             if before.is_some() || self.spills.is_blocked(sheet, at) {
                 Arc::make_mut(&mut self.spills).take(sheet, at);
             }
-            if let Some(range) = before {
-                self.reshaped.push((sheet, at, range));
-            }
+            self.reshaped.extend(before.map(|range| (sheet, at, range)));
             return;
         };
         let wanted = at
@@ -421,16 +431,19 @@ impl<'a> Calc<'a> {
         if let Some(wanted) = wanted {
             spills.block(sheet, wanted);
         }
-        if let Some(range) = before {
-            self.reshaped.push((sheet, at, range));
-        }
+        self.reshaped.extend(before.map(|range| (sheet, at, range)));
     }
 
     /// Whether a formula in the first cell of a range may spill over the
     /// rest of it.
     fn is_free(&self, sheet: usize, range: CellRange) -> bool {
         let data = &self.sheets[sheet];
-        if data.props.merges.iter().any(|merge| merge.intersects(&range)) {
+        if data
+            .props
+            .merges
+            .iter()
+            .any(|merge| merge.intersects(&range))
+        {
             return false;
         }
         if self
@@ -480,7 +493,9 @@ impl<'a> Calc<'a> {
             return;
         }
         let mut found: Vec<(CellRef, Value)> = Vec::new();
-        self.read_cells(sheet, range, &mut |at, value| found.push((at, value.clone())));
+        self.read_cells(sheet, range, &mut |at, value| {
+            found.push((at, value.clone()))
+        });
         for from in spilled {
             let stands = match self.work.get(&key(sheet, from)) {
                 None => true,
@@ -520,12 +535,7 @@ impl<'a> Calc<'a> {
     }
 
     /// The same, but for what formulas have spilled there.
-    fn read_cells(
-        &mut self,
-        sheet: usize,
-        range: CellRange,
-        f: &mut dyn FnMut(CellRef, &Value),
-    ) {
+    fn read_cells(&mut self, sheet: usize, range: CellRange, f: &mut dyn FnMut(CellRef, &Value)) {
         let Some(data) = self.sheets.get(sheet) else {
             return;
         };
@@ -580,6 +590,29 @@ impl<'a> Calc<'a> {
             visit(at, cell);
             true
         });
+    }
+
+    /// Waits for every formula a reference has, whether or not a function
+    /// comes to read them all: one that meets an error first may not, and
+    /// what goes round in a circle must not depend on that.
+    fn attend(&mut self, val: &Val) {
+        let one;
+        let areas: &[(usize, CellRange)] = match val {
+            Val::Area(sheet, range) => {
+                one = [(*sheet, *range)];
+                &one
+            }
+            Val::Areas(areas) => areas,
+            _ => return,
+        };
+        for (sheet, range) in areas {
+            let touched = self.touched.get(*sheet).copied().flatten();
+            if touched.is_some_and(|touched| touched.intersects(range))
+                || !self.spills.is_empty(*sheet)
+            {
+                self.read(*sheet, *range, &mut |_, _| {});
+            }
+        }
     }
 
     /// The last row and column a sheet uses, if it uses any.
@@ -807,7 +840,10 @@ impl<'a> Calc<'a> {
         }
         // Its size is known once it is calculated.
         let _ = self.cell(sheet, at);
-        let whole = self.spills.get(sheet, at).map_or(range, |spill| spill.range);
+        let whole = self
+            .spills
+            .get(sheet, at)
+            .map_or(range, |spill| spill.range);
         Val::Area(sheet, whole)
     }
 
@@ -965,6 +1001,8 @@ impl<'a> Calc<'a> {
                         }
                         let given = std::mem::replace(val, Val::Missing);
                         *val = self.settled(given);
+                    } else if func.traits & PLACES == 0 {
+                        self.attend(val);
                     }
                 }
                 if self.stopped() {

@@ -8,7 +8,7 @@ mod refs;
 mod shape;
 mod sort;
 
-use super::{Call, Category::*, Func, NEW, NEW_SHEET, VOLATILE, func};
+use super::{Call, Category::*, Func, NEW, NEW_SHEET, PLACES, VOLATILE, func};
 use crate::formula::eval::Calc;
 use crate::formula::value::{Array, MAX_ARRAY, Res, Val, to_bool, to_number};
 use crate::{CellError, CellRange, CellRef, Value};
@@ -29,7 +29,8 @@ pub(super) const FUNCS: &[Func] = &[
         "reference 单元格引用；几块区域要用括号括起来，如 (A1:B2,D4)",
         "返回引用里有几块区域。",
         Call::Mixed("r", |_, a| refs::areas(a).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "CHOOSE",
         Lookup,
@@ -59,14 +60,16 @@ pub(super) const FUNCS: &[Func] = &[
         "[reference] 单元格或区域，省略为公式所在的单元格",
         "返回引用的列号；区域有几列就返回几个列号。",
         Call::Mixed("r", |calc, a| refs::places(calc, a, false).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "COLUMNS",
         Lookup,
         "array 区域或数组",
         "返回区域或数组有几列。",
         Call::Mixed("r", |calc, a| refs::count_lines(calc, a, false).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "DROP",
         Lookup,
@@ -98,7 +101,7 @@ pub(super) const FUNCS: &[Func] = &[
         "以文本返回单元格里的公式；没有公式时返回 #N/A。",
         Call::Mixed("r", |calc, a| refs::formula_text(calc, a).into()),
     )
-    .with(NEW),
+    .with(NEW | PLACES),
     func(
         "GETPIVOTDATA",
         Lookup,
@@ -150,7 +153,8 @@ pub(super) const FUNCS: &[Func] = &[
         "array 区域或数组|row_num 第几行，0 表示整列|[column_num] 第几列，0 表示整行|[area_num] 引用有几块时用第几块",
         "返回区域中指定行和列交叉处的值。",
         Call::Mixed("rvvv", |calc, a| refs::index(calc, a).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "INDIRECT",
         Lookup,
@@ -180,7 +184,7 @@ pub(super) const FUNCS: &[Func] = &[
         "从一个引用移动若干行和列，返回那里的引用。",
         Call::Mixed("rv", |_, a| refs::offset(a).into()),
     )
-    .with(VOLATILE),
+    .with(VOLATILE | PLACES),
     func(
         "PIVOTBY",
         Lookup,
@@ -195,14 +199,16 @@ pub(super) const FUNCS: &[Func] = &[
         "[reference] 单元格或区域，省略为公式所在的单元格",
         "返回引用的行号；区域有几行就返回几个行号。",
         Call::Mixed("r", |calc, a| refs::places(calc, a, true).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "ROWS",
         Lookup,
         "array 区域或数组",
         "返回区域或数组有几行。",
         Call::Mixed("r", |calc, a| refs::count_lines(calc, a, true).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "SORT",
         Lookup,

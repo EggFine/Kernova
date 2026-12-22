@@ -22,9 +22,7 @@ pub(crate) mod spill;
 pub(crate) use changes::Changes;
 
 use crate::formula::eval::{Book, Calc, Outcome, Work};
-use crate::{
-    Cell, CellContent, CellRange, CellRef, CellStyle, DefinedName, Sheet, SheetId, Value,
-};
+use crate::{Cell, CellContent, CellRange, CellRef, CellStyle, DefinedName, Sheet, SheetId, Value};
 use dirty::{Dirty, tag};
 use groups::{Changed, Groups, Run};
 use hash::{QuickMap, QuickSet, key};
@@ -46,6 +44,8 @@ pub(crate) struct Engine {
     /// What formulas have spilled over the cells around them. A copy of the
     /// workbook shares it.
     spills: Arc<Spills>,
+    /// Some formulas go round in a circle through what they spill.
+    circular: bool,
 }
 
 impl Clone for Engine {
@@ -53,6 +53,7 @@ impl Clone for Engine {
         Engine {
             loaded: None,
             spills: self.spills.clone(),
+            circular: self.circular,
         }
     }
 }
@@ -88,8 +89,13 @@ impl Engine {
 
     /// Calculates every formula, looking through the workbook afresh.
     pub fn recalculate(&mut self, parts: &mut Parts) {
+        self.all(parts);
+        self.straighten(parts);
+    }
+
+    fn all(&mut self, parts: &mut Parts) {
         self.load(parts);
-        let Some(loaded) = &mut self.loaded else {
+        let Some(loaded) = &self.loaded else {
             return;
         };
         let mut dirty = Dirty::default();
@@ -99,13 +105,23 @@ impl Engine {
         self.settle(parts, dirty);
     }
 
+    /// Calculates everything once more from the start if formulas go round
+    /// in a circle through what they spill: which of them then give way
+    /// must not depend on what was spilled before.
+    fn straighten(&mut self, parts: &mut Parts) {
+        if self.circular {
+            Arc::make_mut(&mut self.spills).clear();
+            self.all(parts);
+        }
+    }
+
     /// Calculates what depends on some changes, which the workbook has
     /// already.
     pub fn update(&mut self, parts: &mut Parts, changes: &Changes) {
         if changes.is_empty() {
             return;
         }
-        if changes.sheets {
+        if changes.sheets || self.circular {
             self.recalculate(parts);
             return;
         }
@@ -131,6 +147,17 @@ impl Engine {
         };
         let mut dirty = Dirty::default();
         let mut disturbed: Vec<(usize, CellRef)> = Vec::new();
+        // What formulas had spilled that have gone or are others now is
+        // free again.
+        let mut free = Vec::new();
+        if !self.spills.is_bare() {
+            let spills = Arc::make_mut(&mut self.spills);
+            for (sheet, col, row) in &cells {
+                if let Some(range) = spills.take(*sheet, CellRef::new(*row, *col)) {
+                    free.push((*sheet, range));
+                }
+            }
+        }
         if changes.names {
             loaded.book.define(parts.names);
             let named: Vec<(usize, u32, u32, u32)> = loaded
@@ -150,19 +177,6 @@ impl Engine {
             for cells in columns() {
                 let (sheet, col, _) = cells[0];
                 loaded.read_again(&parts.sheets[sheet], sheet, col, cells);
-            }
-        }
-        // What formulas that have gone had spilled is free again.
-        let mut free = Vec::new();
-        if !self.spills.is_bare() {
-            let spills = Arc::make_mut(&mut self.spills);
-            for (sheet, col, row) in &cells {
-                let at = CellRef::new(*row, *col);
-                if loaded.groups.at(*sheet, at).is_none()
-                    && let Some(range) = spills.take(*sheet, at)
-                {
-                    free.push((*sheet, range));
-                }
             }
         }
         for cells in columns() {
@@ -189,17 +203,12 @@ impl Engine {
         for (sheet, at) in disturbed {
             loaded.mark(&mut dirty, sheet, at);
         }
-        for (id, group) in loaded.groups.iter() {
-            let reads = &group.code.reads;
-            if reads.restless || (reads.shown && changes.rows_shown) {
-                dirty.add(id, group, group.first, group.last);
-            }
-        }
-        let restless: Vec<u64> = loaded.restless.iter().copied().collect();
-        for cell in restless {
-            let (sheet, at) = hash::unkey(cell);
-            if !loaded.mark(&mut dirty, sheet, at) {
-                loaded.restless.remove(&cell);
+        loaded.mark_restless(&mut dirty);
+        if changes.rows_shown {
+            for (id, group) in loaded.groups.iter() {
+                if group.code.reads.shown {
+                    dirty.add(id, group, group.first, group.last);
+                }
             }
         }
         let Some(loaded) = &self.loaded else {
@@ -209,6 +218,7 @@ impl Engine {
             self.freed(loaded, &mut dirty, sheet, range);
         }
         self.settle(parts, dirty);
+        self.straighten(parts);
     }
 
     /// Marks what cells that have been covered or freed concern.
@@ -238,6 +248,11 @@ impl Engine {
                 Some((*at, cell.formula_text()?))
             });
             groups.load(i, formulas, &book);
+            for (_, spill) in self.spills.on(i) {
+                let (row, col) = bounds.unwrap_or_default();
+                let end = spill.range.end;
+                bounds = Some((row.max(end.row), col.max(end.col)));
+            }
             used.push(bounds);
         }
         let mut loaded = Loaded {
@@ -258,8 +273,11 @@ impl Engine {
             return;
         };
         loaded.book.now = crate::formula::clock::now();
-        // Formulas given up on: arrays that move each other round and
-        // round are circular.
+        // Formulas that go round in a circle through what they spill, and
+        // those that move each other's arrays round and round. The first
+        // time a circle is found the array may only have been there from
+        // before.
+        let mut suspected: QuickSet<u64> = QuickSet::default();
         let mut circular: QuickSet<u64> = QuickSet::default();
         for round in 0.. {
             if dirty.is_empty() {
@@ -271,6 +289,7 @@ impl Engine {
                 used,
                 spills,
                 reshaped,
+                circles,
                 restless,
             } = Calc::new(parts.sheets, &loaded.book, parts.styles)
                 .with_spills(std::mem::take(&mut self.spills), &circular)
@@ -283,6 +302,14 @@ impl Engine {
                 set(parts.sheets, sheet, at, value);
             }
             dirty = Dirty::default();
+            for (sheet, at) in circles {
+                if !suspected.insert(key(sheet, at)) {
+                    circular.insert(key(sheet, at));
+                }
+            }
+            if !reshaped.is_empty() {
+                loaded.mark_restless(&mut dirty);
+            }
             for (sheet, at, range) in reshaped {
                 if round >= MOST_ROUNDS {
                     circular.insert(key(sheet, at));
@@ -291,6 +318,7 @@ impl Engine {
                 self.freed(&loaded, &mut dirty, sheet, range);
             }
         }
+        self.circular = !circular.is_empty();
         // Worn ones are made again when they are next needed.
         if !loaded.groups.is_worn() {
             self.loaded = Some(loaded);
@@ -312,13 +340,7 @@ fn set(sheets: &mut [Sheet], sheet: usize, at: CellRef, value: Value) {
 impl Loaded {
     /// Reads the changed cells of a column again: each a sheet, a column
     /// and a row.
-    fn read_again(
-        &mut self,
-        data: &Sheet,
-        sheet: usize,
-        col: u32,
-        cells: &[(usize, u32, u32)],
-    ) {
+    fn read_again(&mut self, data: &Sheet, sheet: usize, col: u32, cells: &[(usize, u32, u32)]) {
         let mut changed: Vec<Changed> = Vec::with_capacity(cells.len());
         for (.., row) in cells {
             let cell = data.cell(CellRef::new(*row, col));
@@ -370,6 +392,23 @@ impl Loaded {
             dirty.add(id, group, at.row, at.row);
         }
         true
+    }
+
+    /// Marks the formulas that read what only their values tell, or give
+    /// something else each time.
+    fn mark_restless(&mut self, dirty: &mut Dirty) {
+        for (id, group) in self.groups.iter() {
+            if group.code.reads.restless {
+                dirty.add(id, group, group.first, group.last);
+            }
+        }
+        let cells: Vec<u64> = self.restless.iter().copied().collect();
+        for cell in cells {
+            let (sheet, at) = hash::unkey(cell);
+            if !self.mark(dirty, sheet, at) {
+                self.restless.remove(&cell);
+            }
+        }
     }
 
     /// The formulas of some runs, to be calculated.

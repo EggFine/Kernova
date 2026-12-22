@@ -163,11 +163,17 @@ impl Group {
     /// comes in again on the other side of the sheet for some of it, as a
     /// name's can.
     fn row(&self, coord: Coord) -> Option<Row> {
+        let max = i64::from(MAX_ROWS);
         let by = match coord {
             Coord::At(row) => return Some(Row::At(i64::from(row))),
             Coord::By(by) => i64::from(by),
+            // No further than the sheet's last row, which for the others
+            // may be more than they have.
+            Coord::Upto(by) if i64::from(self.last) + i64::from(by) >= max => {
+                return Some(Row::At(max - 1));
+            }
+            Coord::Upto(by) => i64::from(by),
         };
-        let max = i64::from(MAX_ROWS);
         [by, by - max, by + max]
             .into_iter()
             .find(|by| {
@@ -350,13 +356,7 @@ impl Groups {
 
     /// Takes in what some cells of a column hold now, given from the top
     /// down, and gives the formulas that are new to their groups.
-    pub fn change(
-        &mut self,
-        sheet: usize,
-        col: u32,
-        changed: &[Changed],
-        book: &Book,
-    ) -> Vec<Run> {
+    pub fn change(&mut self, sheet: usize, col: u32, changed: &[Changed], book: &Book) -> Vec<Run> {
         let old = self.columns.remove(&(sheet, col)).unwrap_or_default();
         let mut now: Vec<u32> = Vec::with_capacity(old.len() + 2);
         let mut fresh: Vec<Run> = Vec::new();

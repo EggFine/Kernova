@@ -56,7 +56,6 @@ impl Ranges {
             }
         });
     }
-
 }
 
 #[derive(Clone, Copy, Debug)]

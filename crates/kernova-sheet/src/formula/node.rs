@@ -16,6 +16,9 @@ use std::sync::Arc;
 pub(crate) enum Coord {
     At(u32),
     By(i32),
+    /// So far from the formula's cell, or at the end of the sheet if that
+    /// is nearer. No reference as it is written has one.
+    Upto(i32),
 }
 
 impl Coord {
@@ -34,7 +37,17 @@ impl Coord {
         match self {
             Coord::At(index) => index,
             Coord::By(by) => (own as i32 + by).rem_euclid(max as i32) as u32,
+            Coord::Upto(by) => (own as i32 + by).clamp(0, max as i32 - 1) as u32,
         }
+    }
+}
+
+/// Whether the first end of a reference is before the last.
+fn own_ahead((first, last): (Coord, Coord)) -> bool {
+    match (first, last) {
+        (Coord::At(a), Coord::At(b)) => a <= b,
+        (Coord::By(a), Coord::By(b)) => a <= b,
+        _ => false,
     }
 }
 
@@ -74,23 +87,29 @@ impl AreaRef {
         )
     }
 
-    /// The cells from its start that are as many as `other` has, if that is
-    /// the same number for every formula.
+    /// The cells from its start that are as many as `other` has, as far as
+    /// the sheet goes, if that is the same number for every formula.
     pub fn sized_as(&self, other: &AreaRef) -> Option<AreaRef> {
-        let end = |start: Coord, first: Coord, last: Coord| {
-            let more = match (first, last) {
-                (Coord::At(a), Coord::At(b)) => b as i32 - a as i32,
-                (Coord::By(a), Coord::By(b)) => b - a,
-                _ => return None,
+        let end = |own: (Coord, Coord), other: (Coord, Coord), max: u32| {
+            let more = |(first, last): (Coord, Coord)| match (first, last) {
+                (Coord::At(a), Coord::At(b)) => Some(b as i32 - a as i32),
+                (Coord::By(a), Coord::By(b)) => Some(b - a),
+                _ => None,
             };
-            Some(match start {
-                Coord::At(at) => Coord::At(u32::try_from(at as i32 + more).ok()?),
-                Coord::By(by) => Coord::By(by + more),
+            // Ends the wrong way round are not worth the trouble.
+            let more = more(own)
+                .and(more(other))
+                .filter(|more| *more >= 0 && own_ahead(own))?;
+            Some(match own.0 {
+                Coord::At(at) => Coord::At((at as i32 + more).min(max as i32 - 1) as u32),
+                Coord::By(by) | Coord::Upto(by) => Coord::Upto(by + more),
             })
         };
+        let bottom = end((self.top, self.bottom), (other.top, other.bottom), MAX_ROWS)?;
+        let right = end((self.left, self.right), (other.left, other.right), MAX_COLS)?;
         Some(AreaRef {
-            bottom: end(self.top, other.top, other.bottom)?,
-            right: end(self.left, other.left, other.right)?,
+            bottom,
+            right,
             ..*self
         })
     }

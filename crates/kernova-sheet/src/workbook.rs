@@ -1,7 +1,7 @@
 //! The workbook: its sheets, shared styles and active sheet.
 
-use crate::error::InvalidWorkbook;
 use crate::calc::{Changes, Engine, Parts};
+use crate::error::InvalidWorkbook;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{
     Cell, CellRange, CellRef, CellStyle, Change, Sheet, SheetId, SheetProps, StyleId, Value,

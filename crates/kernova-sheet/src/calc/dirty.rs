@@ -65,13 +65,7 @@ impl Dirty {
     }
 
     /// Marks the formulas that read any of `range`.
-    pub fn touch(
-        &mut self,
-        groups: &Groups,
-        index: &[Ranges],
-        sheet: usize,
-        range: CellRange,
-    ) {
+    pub fn touch(&mut self, groups: &Groups, index: &[Ranges], sheet: usize, range: CellRange) {
         let Some(ranges) = index.get(sheet) else {
             return;
         };
@@ -92,7 +86,12 @@ impl Dirty {
             let Some(group) = groups.get(run.group) else {
                 continue;
             };
-            self.touch(groups, index, group.sheet, cells_of(group, run.first, run.last));
+            self.touch(
+                groups,
+                index,
+                group.sheet,
+                cells_of(group, run.first, run.last),
+            );
             for range in spills.from(group.sheet, group.col, run.first, run.last) {
                 self.touch(groups, index, group.sheet, range);
             }

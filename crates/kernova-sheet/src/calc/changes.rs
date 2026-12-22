@@ -95,17 +95,15 @@ impl Changes {
     }
 }
 
-/// Whether two cells hold the same, whatever their looks and whatever their
-/// formulas last gave.
+/// Whether two cells hold the same, whatever their looks. A formula that is
+/// the same but has another value came with it from elsewhere, as when cells
+/// are sorted, and has to be calculated in its place.
 fn same_content(a: Option<&Cell>, b: Option<&Cell>) -> bool {
-    let content = |cell: Option<&Cell>| match cell.map(|cell| &cell.content) {
-        Some(CellContent::Value(value)) if value.is_empty() => None,
-        other => other.cloned(),
-    };
-    match (a.map(|cell| &cell.content), b.map(|cell| &cell.content)) {
-        (Some(CellContent::Formula { text: a, .. }), Some(CellContent::Formula { text: b, .. })) => {
-            a == b
+    fn content(cell: Option<&Cell>) -> Option<&CellContent> {
+        match cell.map(|cell| &cell.content) {
+            Some(CellContent::Value(value)) if value.is_empty() => None,
+            other => other,
         }
-        _ => content(a) == content(b),
     }
+    content(a) == content(b)
 }
