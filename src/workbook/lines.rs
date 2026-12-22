@@ -307,7 +307,7 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let active = grid::to_ref(self.grid.read(cx).selection().active());
         let props = self.sheet_grid(cx).current_sheet().props();
         let (title, label, now, most) = match axis {

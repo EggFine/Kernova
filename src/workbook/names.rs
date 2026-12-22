@@ -90,7 +90,7 @@ impl WorkbookWindow {
 
     /// 定义名称: a name for the selection, or for what is typed.
     pub(super) fn ask_define_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let refers_to = format!("={}", self.selection_reference(cx));
         // As Excel does, the heading over the selection suggests a name.
         let sheet = self.sheet_grid(cx).sheet;
@@ -173,7 +173,7 @@ impl WorkbookWindow {
     /// 名称管理器 (Ctrl+F3): the names, what each refers to, and deleting
     /// them.
     pub(super) fn ask_name_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let book = cx.entity().downgrade();
         let manager = cx.new(|_| NameManagerView { book });
         Dialog::open(window, cx, move |dialog, _, _| {

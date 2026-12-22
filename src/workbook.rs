@@ -642,6 +642,14 @@ impl WorkbookWindow {
         });
     }
 
+    /// Before a dialog opens: what is being typed is kept, and the grid has
+    /// the focus, which comes back to it when the dialog closes. A menu
+    /// that the dialog was asked from is gone by then.
+    fn before_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_typing(window, cx);
+        self.focus_grid(window, cx);
+    }
+
     /// Saves to the workbook's file, or asks for one; `then_close` closes
     /// the window once it is saved.
     fn save(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {

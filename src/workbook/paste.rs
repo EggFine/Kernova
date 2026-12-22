@@ -122,7 +122,7 @@ impl WorkbookWindow {
     /// 选择性粘贴: what to paste, and whether to skip empty cells and swap
     /// rows and columns.
     pub(super) fn ask_paste_special(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let form = cx.new(|_| PasteForm {
             options: PasteOptions::default(),
         });
@@ -265,7 +265,7 @@ impl WorkbookWindow {
     /// 序列: fills the selection from the first cell of each row or column,
     /// as Excel's dialog does.
     pub(super) fn ask_series(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let range = to_cell_range(self.grid.read(cx).selection().last());
         let form = cx.new(|cx| SeriesForm {
             // A selection wider than it is tall is filled along its rows.

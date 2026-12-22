@@ -111,10 +111,13 @@ fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
     }
 }
 
+/// Presses keys one after another, such as `f2 enter`.
 fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
-    cx.update_window(window, |_, window, cx| window.press(keys, cx))
-        .expect("window is open");
-    settle(window, cx);
+    for key in keys.split_whitespace() {
+        cx.update_window(window, |_, window, cx| window.press(key, cx))
+            .expect("window is open");
+        settle(window, cx);
+    }
 }
 
 fn click_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) {
@@ -1963,8 +1966,8 @@ async fn a_filter_hides_rows_by_value_and_by_condition(cx: &mut TestAppContext) 
     go_to(window, &book, "A1", cx);
     press(window, "alt-down", cx);
     click_id(window, gpui_kit::ElementId::from("filter-all"), cx);
-    // The list in order: 总计, 橙子, 苹果, 葡萄, 香蕉.
-    for at in [2, 3] {
+    // The list in order, by pinyin: 橙子, 苹果, 葡萄, 香蕉, 总计.
+    for at in [1, 2] {
         click_id(
             window,
             gpui_kit::ElementId::NamedInteger("filter-item".into(), at),
@@ -2660,6 +2663,20 @@ async fn colours_picked_from_the_theme_change_with_it(cx: &mut TestAppContext) {
     };
     assert_eq!(font("B2", cx).as_deref(), Some("宋体"));
     assert_eq!(font("B3", cx).as_deref(), Some("Georgia"));
+}
+
+#[gpui_kit::test]
+async fn the_grid_has_the_keys_again_after_a_dialog_from_a_menu(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "B2", cx);
+    click_label(window, "公式", cx);
+    click_label(window, "计算选项", cx);
+    click_menu_item(window, "迭代计算…", cx);
+    assert!(has_label(window, "最多迭代次数", cx));
+    press(window, "escape", cx);
+    assert!(!has_label(window, "最多迭代次数", cx));
+    press(window, "down right", cx);
+    assert_eq!(active(&book, cx), "C3".parse().unwrap());
 }
 
 // ----- A big sheet -------------------------------------------------------------

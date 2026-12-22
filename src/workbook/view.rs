@@ -158,6 +158,7 @@ impl WorkbookWindow {
 
     /// 缩放: Excel's dialog, with a percentage of one's own.
     pub(super) fn ask_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.before_dialog(window, cx);
         let now = (self.grid.read(cx).zoom() * 100.0).round();
         let form = cx.new(|cx| ZoomForm {
             chosen: ZOOMS.iter().position(|(zoom, _)| *zoom == Some(now)),

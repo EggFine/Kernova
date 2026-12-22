@@ -622,7 +622,7 @@ impl WorkbookWindow {
 
     /// 定位: a reference to go to, such as B3, B3:D7 or 汇总!A1.
     pub(super) fn ask_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let form = cx.new(|cx| GoToForm {
             input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("例如 B3、B3:D7 或 汇总!A1")),
@@ -735,6 +735,7 @@ impl WorkbookWindow {
     /// 定位条件: empty cells, constants, formulas, the current region or
     /// the last cell.
     pub(super) fn ask_go_to_special(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.before_dialog(window, cx);
         let form = cx.new(|_| SpecialForm {
             special: Special::Constants,
         });

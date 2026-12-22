@@ -139,7 +139,7 @@ impl WorkbookWindow {
     /// 迭代计算: whether formulas that go round in a circle are worked out
     /// again and again, how often, and until when.
     fn ask_iteration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let options = self.sheet_grid(cx).workbook.calculation();
         let book = cx.entity().downgrade();
         let form = cx.new(|cx| IterationForm {
@@ -334,6 +334,8 @@ impl IterationForm {
 impl Render for IterationForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         fields()
+            // As much room under the title as under a field.
+            .pt_3()
             .child(
                 field()
                     .child(
