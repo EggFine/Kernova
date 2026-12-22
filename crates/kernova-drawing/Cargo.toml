@@ -1,0 +1,27 @@
+[package]
+name = "kernova-drawing"
+description = "Kernova's shapes: preset and custom geometries, fills, outlines and effects, drawn on any surface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+# Draws shapes into pictures on the CPU: for effects such as shadows, for
+# thumbnails, and to look at what the tests draw.
+tiny-skia = "0.12"
+fontdb = { version = "0.24", optional = true }
+ttf-parser = { version = "0.25", optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[features]
+# Text in pictures made without a window, from the system's fonts.
+fonts = ["dep:fontdb", "dep:ttf-parser"]
+
+[[example]]
+name = "gallery"
+required-features = ["fonts"]

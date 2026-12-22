@@ -1,0 +1,25 @@
+//! Charts: their data and formatting as Office files have them, laid out
+//! and drawn on any surface.
+
+mod axes;
+mod data;
+pub mod dates;
+pub mod kinds;
+mod labels;
+pub mod layout;
+mod legend;
+mod look;
+pub mod model;
+pub mod numerals;
+pub mod picture;
+mod plot;
+pub mod scale;
+pub mod stats;
+mod table;
+mod text;
+
+pub use kinds::{ChartKind, Family, Table};
+pub use layout::{Env, Phrases};
+pub use model::Chart;
+pub use numerals::{Numerals, PlainNumerals};
+pub use picture::{Mark, Part, Picture, SeriesAt};
