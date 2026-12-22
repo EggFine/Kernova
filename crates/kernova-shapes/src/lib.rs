@@ -5,13 +5,25 @@
 //! says something, the text, and how a file keeps it all. Each kind of file
 //! adds where its shapes are: on a slide, or over a sheet's cells.
 //!
+//! Edits record shapes setting by setting and their text letter by letter,
+//! with [`GeometryAttribute`] and its like and with [`TextDelta`].
+//!
 //! Lengths are in EMU, as in Office Open XML: 914 400 to the inch and
 //! 12 700 to the point. Font sizes are in points.
 
+mod attribute;
+mod delta;
 mod error;
 mod geometry;
+#[cfg(test)]
+mod testing;
 pub mod text;
 
+pub use attribute::{
+    BodyAttribute, Form, FrameAttribute, GeometryAttribute, ParagraphAttribute, PictureAttribute,
+    RunAttribute,
+};
+pub use delta::{Piece, TextDelta, TextOp, TextsMet, meet_texts};
 pub use error::ShapeError;
 pub use geometry::{
     Adjustment, Crop, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH,

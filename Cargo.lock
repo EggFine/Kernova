@@ -4398,6 +4398,8 @@ version = "0.2.0"
 dependencies = [
  "kernova-document",
  "kernova-drawing",
+ "kernova-history",
+ "kernova-theme",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
