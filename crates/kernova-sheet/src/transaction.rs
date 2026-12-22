@@ -1,20 +1,21 @@
-//! Undoable edits: [`Workbook::edit`], its [`Tx`] and the [`Step`]s it
-//! records.
+//! Undoable edits: [`Workbook::edit`], its [`Tx`] and the [`Transaction`]
+//! of [`Step`]s it records.
 
+use crate::changes::Changes;
 use crate::format::date_kind;
 use crate::formula::eval::evaluable;
-use crate::formula::refs::{
-    Axis, Move, Shift, delete_sheet_in_formula, move_formula, rename_in_formula, shift_formula,
-    transpose_formula,
-};
+use crate::formula::refs::{Axis, transpose_formula};
 use crate::formula::{Expr, offset_text, parse};
 use crate::input::{Input, parse_input};
+use crate::rearrange::{Follow, Rearrange, Reworded};
 use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, SeriesType};
+use crate::settings::SheetSetting;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
+use crate::step::{CellChange, Making, SheetList, Step, lines, push_joined};
 use crate::{AutoFilter, ColumnFilter, DefinedName, SortOptions, is_valid_name, sort_order};
 use crate::{
-    Cell, CellContent, CellError, CellRange, CellRef, CellStyle, Change, EditError, MAX_COLS,
-    MAX_ROWS, PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
+    Cell, CellContent, CellError, CellRange, CellRef, CellStyle, Cells, Change, EditError,
+    MAX_COLS, MAX_ROWS, PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
 };
 use kernova_document::{Metadata, Origin};
 use kernova_theme::{Color, Theme};
@@ -23,134 +24,6 @@ use std::collections::BTreeMap;
 /// Ranges with more cells than this are styled or cleared only where cells
 /// already exist, so a whole column does not become a million cells.
 const MAX_DENSE: u64 = 1_000_000;
-
-/// One reversible change. Each step records the state it replaces, so
-/// [`Step::inverted`] undoes it exactly. Formula values are not steps:
-/// the workbook recalculates them after every edit, undo and redo.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Step {
-    /// Sets (`new` is `Some`) or removes a cell.
-    SetCell {
-        sheet: SheetId,
-        at: CellRef,
-        old: Option<Cell>,
-        new: Option<Cell>,
-    },
-    /// Replaces a whole sheet with a new version of itself, for changes
-    /// that move many cells, such as inserting rows.
-    ReplaceSheet {
-        old: Box<Sheet>,
-        new: Box<Sheet>,
-    },
-    /// Replaces `removed`, the sheets starting at `index`, with `inserted`.
-    ReplaceSheets {
-        index: usize,
-        removed: Vec<Sheet>,
-        inserted: Vec<Sheet>,
-    },
-    SetSheetProps {
-        sheet: SheetId,
-        old: Box<SheetProps>,
-        new: Box<SheetProps>,
-    },
-    /// Adds a style at the end of the style list.
-    AddStyle {
-        id: StyleId,
-        style: Box<CellStyle>,
-    },
-    /// Removes the last style.
-    RemoveStyle {
-        id: StyleId,
-        style: Box<CellStyle>,
-    },
-    SetActive {
-        old: SheetId,
-        new: SheetId,
-    },
-    SetMeta {
-        old: Box<Metadata>,
-        new: Box<Metadata>,
-    },
-    SetTheme {
-        old: Box<Theme>,
-        new: Box<Theme>,
-    },
-    /// Defines (`new` is `Some`) or removes a name, by the name in upper
-    /// case.
-    SetName {
-        key: String,
-        old: Option<DefinedName>,
-        new: Option<DefinedName>,
-    },
-    /// Notes how the edit moved the cells of the file the workbook came
-    /// from; see [`Workbook::trail`].
-    Track(Box<Change>),
-    /// Takes the last such note back.
-    Untrack(Box<Change>),
-}
-
-impl Step {
-    pub fn inverted(&self) -> Step {
-        match self {
-            Step::SetCell {
-                sheet,
-                at,
-                old,
-                new,
-            } => Step::SetCell {
-                sheet: *sheet,
-                at: *at,
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::ReplaceSheet { old, new } => Step::ReplaceSheet {
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::ReplaceSheets {
-                index,
-                removed,
-                inserted,
-            } => Step::ReplaceSheets {
-                index: *index,
-                removed: inserted.clone(),
-                inserted: removed.clone(),
-            },
-            Step::SetSheetProps { sheet, old, new } => Step::SetSheetProps {
-                sheet: *sheet,
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::AddStyle { id, style } => Step::RemoveStyle {
-                id: *id,
-                style: style.clone(),
-            },
-            Step::RemoveStyle { id, style } => Step::AddStyle {
-                id: *id,
-                style: style.clone(),
-            },
-            Step::SetActive { old, new } => Step::SetActive {
-                old: *new,
-                new: *old,
-            },
-            Step::SetMeta { old, new } => Step::SetMeta {
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::SetTheme { old, new } => Step::SetTheme {
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::SetName { key, old, new } => Step::SetName {
-                key: key.clone(),
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::Track(change) => Step::Untrack(change.clone()),
-            Step::Untrack(change) => Step::Track(change.clone()),
-        }
-    }
-}
 
 /// The steps of one edit, applied together and undone together.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -173,25 +46,6 @@ impl Transaction {
     }
 }
 
-/// Whether two cells hold the same input and style, whatever values their
-/// formulas last gave.
-fn same_input(a: &Option<Cell>, b: &Option<Cell>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.style == b.style
-                && match (&a.content, &b.content) {
-                    (
-                        CellContent::Formula { text: x, .. },
-                        CellContent::Formula { text: y, .. },
-                    ) => x == y,
-                    (x, y) => x == y,
-                }
-        }
-        _ => false,
-    }
-}
-
 impl Workbook {
     /// Makes an edit. The closure changes the workbook through [`Tx`]; if
     /// it returns an error, every change it made is rolled back. Formulas
@@ -207,13 +61,12 @@ impl Workbook {
         let mut tx = Tx {
             wb: self,
             steps: Vec::new(),
+            changes: Changes::default(),
         };
         match f(&mut tx) {
             Ok(value) => {
-                let steps = tx.steps;
-                if !steps.is_empty() {
-                    self.recalculate();
-                }
+                let Tx { steps, changes, .. } = tx;
+                self.recalculate_after(changes.finished());
                 Ok((value, Transaction { origin, steps }))
             }
             Err(error) => {
@@ -227,135 +80,124 @@ impl Workbook {
     /// Applies a recorded transaction, such as an undo. If a step does not
     /// match the workbook, nothing is changed.
     pub fn apply(&mut self, transaction: &Transaction) -> Result<(), EditError> {
-        for (applied, step) in transaction.steps.iter().enumerate() {
-            if let Err(error) = self.apply_step(step) {
-                self.rollback(&transaction.steps[..applied]);
-                return Err(error);
-            }
+        let mut changes = Changes::default();
+        self.apply_steps(&transaction.steps, &mut changes)?;
+        if self.settling().is_some() {
+            self.rollback(&transaction.steps);
+            return Err(EditError::Mismatch);
         }
-        if !transaction.steps.is_empty() {
-            self.recalculate();
-        }
+        self.recalculate_after(changes.finished());
         Ok(())
     }
 
-    fn rollback(&mut self, applied: &[Step]) {
-        for step in applied.iter().rev() {
-            self.apply_step(&step.inverted())
-                .expect("the inverse of an applied step applies");
+    /// Applies steps that were made for another state of the workbook and
+    /// carried to this one, and gives them with what it took to settle: a
+    /// workbook always shows a sheet, and one that is there.
+    pub(crate) fn apply_carried(&mut self, steps: Vec<Step>) -> Result<Vec<Step>, EditError> {
+        let mut changes = Changes::default();
+        self.apply_steps(&steps, &mut changes)?;
+        let mut steps = steps;
+        while let Some(step) = self.settling() {
+            self.apply_step(&step, Making::New, &mut changes)?;
+            steps.push(step);
         }
+        self.recalculate_after(changes.finished());
+        Ok(steps)
     }
 
-    fn apply_step(&mut self, step: &Step) -> Result<(), EditError> {
-        match step {
-            Step::SetCell {
-                sheet,
-                at,
-                old,
-                new,
-            } => {
-                let index = self
-                    .index_of(*sheet)
-                    .ok_or(EditError::SheetNotFound(*sheet))?;
-                let cells = &mut self.sheets[index].cells;
-                if !same_input(&cells.get(at).cloned(), old) {
-                    return Err(EditError::Mismatch);
+    /// What is still to do for a sheet to show.
+    fn settling(&self) -> Option<Step> {
+        if self.sheets.iter().all(|sheet| sheet.props.hidden) {
+            return Some(Step::Set {
+                sheet: self.sheets[0].id,
+                old: SheetSetting::Hidden(true),
+                new: SheetSetting::Hidden(false),
+            });
+        }
+        if self.sheet(self.active).is_some() {
+            return None;
+        }
+        let shown = self.sheets.iter().find(|sheet| !sheet.props.hidden)?;
+        Some(Step::SetActive {
+            old: self.active,
+            new: shown.id,
+        })
+    }
+
+    /// What must go before cells are moved, for the move to take nothing
+    /// away: the cells it leaves no room for, the settings about them, and
+    /// in formulas and names what it would lose.
+    pub(crate) fn clear_the_way(&self, step: &Rearrange) -> Vec<Step> {
+        let mut steps = Vec::new();
+        let (from, to) = step.change.sheets();
+        let follow = Follow::of(step);
+        let empty = Cell::default();
+        let mut cells = Vec::new();
+        let gone = |sheet: &Sheet| match &step.change {
+            Change::Shift {
+                rows, at, count, ..
+            } if *count < 0 => Some(lines(*rows, *at, count.unsigned_abs() as u32)),
+            Change::Move { .. } if sheet.id == to => step.change.landed().map(|(_, over)| over),
+            _ => None,
+        };
+        for sheet in self.sheets.iter().filter(|s| s.id == from || s.id == to) {
+            let Some(range) = gone(sheet) else { continue };
+            for (at, cell) in sheet.cells.range(range) {
+                if step.change.cell(sheet.id, at).is_none() {
+                    cells.extend(CellChange::between(sheet.id, at, Some(cell), &empty));
                 }
-                match new {
-                    Some(cell) => cells.insert(*at, cell.clone()),
-                    None => cells.remove(at),
-                };
-            }
-            Step::ReplaceSheet { old, new } => {
-                if old.id != new.id {
-                    return Err(EditError::Mismatch);
-                }
-                let index = self
-                    .index_of(old.id)
-                    .ok_or(EditError::SheetNotFound(old.id))?;
-                self.sheets[index] = (**new).clone();
-            }
-            Step::ReplaceSheets {
-                index,
-                removed,
-                inserted,
-            } => {
-                let end = index + removed.len();
-                if end > self.sheets.len()
-                    || self.sheets[*index..end]
-                        .iter()
-                        .zip(removed)
-                        .any(|(a, b)| a.id != b.id)
-                    || self.sheets.len() - removed.len() + inserted.len() == 0
-                {
-                    return Err(EditError::Mismatch);
-                }
-                self.sheets.splice(*index..end, inserted.iter().cloned());
-                if let Some(max) = inserted.iter().map(|s| s.id.0).max() {
-                    self.next_sheet_id = self.next_sheet_id.max(max + 1);
-                }
-            }
-            Step::SetSheetProps { sheet, old, new } => {
-                let index = self
-                    .index_of(*sheet)
-                    .ok_or(EditError::SheetNotFound(*sheet))?;
-                if self.sheets[index].props != **old {
-                    return Err(EditError::Mismatch);
-                }
-                self.sheets[index].props = (**new).clone();
-            }
-            Step::AddStyle { id, style } => {
-                if id.0 as usize != self.styles.len() {
-                    return Err(EditError::Mismatch);
-                }
-                self.styles.push((**style).clone());
-            }
-            Step::RemoveStyle { id, style } => {
-                if id.0 == 0
-                    || id.0 as usize + 1 != self.styles.len()
-                    || self.styles.last() != Some(style)
-                {
-                    return Err(EditError::Mismatch);
-                }
-                self.styles.pop();
-            }
-            Step::SetActive { old, new } => {
-                if self.active != *old || self.index_of(*new).is_none() {
-                    return Err(EditError::Mismatch);
-                }
-                self.active = *new;
-            }
-            Step::SetMeta { old, new } => {
-                if self.meta != **old {
-                    return Err(EditError::Mismatch);
-                }
-                self.meta = (**new).clone();
-            }
-            Step::SetTheme { old, new } => {
-                if self.theme != **old {
-                    return Err(EditError::Mismatch);
-                }
-                self.theme = (**new).clone();
-            }
-            Step::SetName { key, old, new } => {
-                if self.names.get(key) != old.as_ref() {
-                    return Err(EditError::Mismatch);
-                }
-                match new {
-                    Some(defined) => self.names.insert(key.clone(), defined.clone()),
-                    None => self.names.remove(key),
-                };
-            }
-            Step::Track(change) => self.trail.push((**change).clone()),
-            Step::Untrack(change) => {
-                if self.trail.last() != Some(&**change) {
-                    return Err(EditError::Mismatch);
-                }
-                self.trail.pop();
             }
         }
-        self.resolve_colors_of(step);
-        Ok(())
+        for sheet in &self.sheets {
+            for (at, text) in sheet.cells.formulas() {
+                // It has gone, or goes along to where the cut goes.
+                let Some((now, _)) = step.change.cell(sheet.id, at) else {
+                    continue;
+                };
+                let traced = follow.trace(text, Some(sheet.id), Some(now));
+                if let Some(before) = traced.before {
+                    cells.push(CellChange::text(sheet.id, at, text, before));
+                }
+            }
+        }
+        if !cells.is_empty() {
+            steps.push(Step::Cells(cells));
+        }
+        for (key, defined) in &self.names {
+            if let Some(before) = follow.trace(&defined.refers_to, None, None).before {
+                steps.push(Step::SetName {
+                    key: key.clone(),
+                    old: Some(defined.clone()),
+                    new: Some(DefinedName {
+                        refers_to: before,
+                        ..defined.clone()
+                    }),
+                });
+            }
+        }
+        let back = step.change.inverted();
+        for sheet in self.sheets.iter().filter(|s| s.id == from || s.id == to) {
+            for (_, setting) in SheetProps::default().changes(&sheet.props) {
+                let after = setting.follow(sheet.id, &step.change);
+                let before = after.and_then(|(id, after)| after.follow(id, &back));
+                match before {
+                    Some((_, before)) if before == setting => {}
+                    Some((_, before)) => {
+                        steps.extend(crate::meet::replace(sheet.id, &setting, &before));
+                    }
+                    None => {
+                        let mut none = SheetProps::default();
+                        none.name.clone_from(&sheet.props.name);
+                        steps.push(Step::Set {
+                            sheet: sheet.id,
+                            new: setting.of(&none),
+                            old: setting,
+                        });
+                    }
+                }
+            }
+        }
+        steps
     }
 }
 
@@ -363,6 +205,7 @@ impl Workbook {
 pub struct Tx<'a> {
     wb: &'a mut Workbook,
     steps: Vec<Step>,
+    changes: Changes,
 }
 
 impl Tx<'_> {
@@ -373,17 +216,17 @@ impl Tx<'_> {
     }
 
     fn push(&mut self, step: Step) -> Result<(), EditError> {
-        self.wb.apply_step(&step)?;
-        self.steps.push(step);
+        self.wb.apply_step(&step, Making::New, &mut self.changes)?;
+        push_joined(&mut self.steps, step);
         Ok(())
     }
 
-    /// Notes how the edit moved cells, for a workbook that has a source.
-    fn track(&mut self, change: impl FnOnce() -> Change) -> Result<(), EditError> {
-        if self.wb.source.is_none() {
-            return Ok(());
+    /// Moves cells, once what the move would take away has gone.
+    fn rearrange(&mut self, step: Rearrange) -> Result<(), EditError> {
+        for before in self.wb.clear_the_way(&step) {
+            self.push(before)?;
         }
-        self.push(Step::Track(Box::new(change())))
+        self.push(Step::Rearrange(Box::new(step)))
     }
 
     fn index(&self, sheet: SheetId) -> Result<usize, EditError> {
@@ -420,17 +263,11 @@ impl Tx<'_> {
         if cell.style.0 as usize >= self.wb.styles.len() {
             return Err(EditError::UnknownStyle(cell.style));
         }
-        let old = self.sheet(sheet)?.cells.get(&at).cloned();
-        let new = (!cell.is_blank()).then_some(cell);
-        if old == new {
-            return Ok(());
+        let old = self.sheet(sheet)?.cells.get(&at);
+        match CellChange::between(sheet, at, old, &cell) {
+            Some(change) => self.push(Step::Cells(vec![change])),
+            None => Ok(()),
         }
-        self.push(Step::SetCell {
-            sheet,
-            at,
-            old,
-            new,
-        })
     }
 
     fn style_of(&self, sheet: SheetId, at: CellRef) -> Result<StyleId, EditError> {
@@ -546,11 +383,7 @@ impl Tx<'_> {
         Tx::check_range(range)?;
         let data = self.sheet(sheet)?;
         Ok(if range.len() > MAX_DENSE {
-            data.cells
-                .keys()
-                .copied()
-                .filter(|at| range.contains(*at))
-                .collect()
+            data.cells.range(range).map(|(at, _)| at).collect()
         } else {
             range.iter().collect()
         })
@@ -606,9 +439,8 @@ impl Tx<'_> {
         let places: Vec<CellRef> = self
             .sheet(sheet)?
             .cells
-            .keys()
-            .copied()
-            .filter(|at| range.contains(*at))
+            .range(range)
+            .map(|(at, _)| at)
             .collect();
         for at in places {
             self.set_cell(sheet, at, Cell::default())?;
@@ -622,9 +454,8 @@ impl Tx<'_> {
         let places: Vec<(CellRef, StyleId)> = self
             .sheet(sheet)?
             .cells
-            .iter()
-            .filter(|(at, _)| range.contains(**at))
-            .map(|(at, cell)| (*at, cell.style))
+            .range(range)
+            .map(|(at, cell)| (at, cell.style))
             .collect();
         for (at, style) in places {
             self.set_cell(
@@ -674,141 +505,25 @@ impl Tx<'_> {
         {
             return Err(EditError::Invalid("要插入或删除的行列超出了工作表的范围。"));
         }
-        let name = self.wb.sheets[index].name().to_owned();
-        let shift = Shift {
-            sheet: &name,
-            axis,
-            at,
-            count,
-        };
-        let coord = |at: &CellRef| if axis == Axis::Rows { at.row } else { at.col };
-        if count > 0
-            && self.wb.sheets[index].cells.iter().any(|(place, cell)| {
-                !cell.is_blank() && i64::from(coord(place)) + count >= i64::from(max)
-            })
-        {
-            return Err(EditError::Invalid(
-                "插入后会有单元格被推出工作表的边界，请先清除最后几行或几列。",
-            ));
-        }
-        let mut replacements = Vec::new();
-        for (j, old) in self.wb.sheets.iter().enumerate() {
-            let mut new = old.clone();
-            let mut changed = false;
-            if j == index {
-                changed = true;
-                new.cells = old
-                    .cells
-                    .iter()
-                    .filter_map(|(place, cell)| {
-                        let moved = shift.one(coord(place))?;
-                        let place = if axis == Axis::Rows {
-                            CellRef::new(moved, place.col)
-                        } else {
-                            CellRef::new(place.row, moved)
-                        };
-                        Some((place, cell.clone()))
-                    })
-                    .collect();
-                let sizes = if axis == Axis::Rows {
-                    &mut new.props.rows
-                } else {
-                    &mut new.props.columns
-                };
-                *sizes = sizes
-                    .iter()
-                    .filter_map(|(i, size)| Some((shift.one(*i)?, *size)))
-                    .collect::<BTreeMap<_, _>>();
-                new.props.merges = new
-                    .props
-                    .merges
-                    .iter()
-                    .filter_map(|merge| {
-                        let (lo, hi) = if axis == Axis::Rows {
-                            (merge.start.row, merge.end.row)
-                        } else {
-                            (merge.start.col, merge.end.col)
-                        };
-                        let (lo, hi) = shift.pair(lo, hi)?;
-                        let range = if axis == Axis::Rows {
-                            CellRange::new(
-                                CellRef::new(lo, merge.start.col),
-                                CellRef::new(hi, merge.end.col),
-                            )
-                        } else {
-                            CellRange::new(
-                                CellRef::new(merge.start.row, lo),
-                                CellRef::new(merge.end.row, hi),
-                            )
-                        };
-                        (range.len() > 1).then_some(range)
-                    })
-                    .collect();
-                new.props.page.print_area = new
-                    .props
-                    .page
-                    .print_area
-                    .and_then(|area| shift_range(area, &shift));
-                new.props.filter = new.props.filter.take().and_then(|mut filter| {
-                    filter.range = shift_range(filter.range, &shift)?;
-                    if axis == Axis::Rows {
-                        filter.hidden = filter
-                            .hidden
-                            .iter()
-                            .filter_map(|row| shift.one(*row))
-                            .collect();
-                    } else {
-                        filter.columns = std::mem::take(&mut filter.columns)
-                            .into_iter()
-                            .filter_map(|(col, condition)| Some((shift.one(col)?, condition)))
-                            .collect();
-                    }
-                    Some(filter)
-                });
-            }
-            let own = new.props.name.clone();
-            for cell in new.cells.values_mut() {
-                if let CellContent::Formula { text, .. } = &mut cell.content
-                    && let Some(adjusted) = shift_formula(text, &own, &shift)
-                {
-                    *text = adjusted;
-                    changed = true;
-                }
-            }
-            if changed && new != *old {
-                replacements.push((Box::new(old.clone()), Box::new(new)));
+        // Nothing is pushed over the edge.
+        if count > 0 {
+            let edge = lines(axis == Axis::Rows, max - count as u32, count as u32);
+            let mut there = self.wb.sheets[index].cells.range(edge);
+            if there.any(|(_, cell)| !cell.is_blank()) {
+                return Err(EditError::Invalid(
+                    "插入后会有单元格被推出工作表的边界，请先清除最后几行或几列。",
+                ));
             }
         }
-        for (old, new) in replacements {
-            self.push(Step::ReplaceSheet { old, new })?;
-        }
-        // Defined names name their sheets, so none is their own.
-        let names: Vec<(String, DefinedName)> = self
-            .wb
-            .names
-            .iter()
-            .filter_map(|(key, defined)| {
-                let refers_to = shift_formula(&defined.refers_to, "", &shift)?;
-                (refers_to != defined.refers_to).then(|| {
-                    (
-                        key.clone(),
-                        DefinedName {
-                            refers_to,
-                            ..defined.clone()
-                        },
-                    )
-                })
-            })
-            .collect();
-        for (key, defined) in names {
-            self.set_name(key, Some(defined))?;
-        }
-        self.track(|| Change::Shift {
+        let name = self.wb.sheets[index].name();
+        let change = Change::Shift {
             sheet,
             rows: axis == Axis::Rows,
             at,
             count,
-        })
+        };
+        let step = Rearrange::new(change, name, name);
+        self.rearrange(step)
     }
 
     /// Adds a sheet, named `Sheet<n>` if `name` is `None`, at `index` or at
@@ -836,14 +551,28 @@ impl Tx<'_> {
                 name,
                 ..SheetProps::default()
             },
-            cells: BTreeMap::new(),
+            cells: Cells::default(),
         };
-        self.push(Step::ReplaceSheets {
-            index,
-            removed: Vec::new(),
-            inserted: vec![sheet],
-        })?;
+        self.set_sheets(Vec::new(), Some(sheet), |order| order.insert(index, id))?;
         Ok(id)
+    }
+
+    /// Changes which sheets there are, and their order.
+    fn set_sheets(
+        &mut self,
+        removed: Vec<Sheet>,
+        added: Option<Sheet>,
+        f: impl FnOnce(&mut Vec<SheetId>),
+    ) -> Result<(), EditError> {
+        let old: Vec<SheetId> = self.wb.sheets.iter().map(Sheet::id).collect();
+        let mut new = old.clone();
+        f(&mut new);
+        self.push(Step::Sheets(Box::new(SheetList {
+            old,
+            new,
+            removed,
+            added: added.into_iter().collect(),
+        })))
     }
 
     fn check_name(&self, name: &str, except: Option<SheetId>) -> Result<(), EditError> {
@@ -869,14 +598,19 @@ impl Tx<'_> {
         let old = self.sheet(sheet)?.props.clone();
         let mut new = old.clone();
         f(&mut new)?;
-        if new == old {
+        for (old, new) in old.changes(&new) {
+            self.push(Step::Set { sheet, old, new })?;
+        }
+        Ok(())
+    }
+
+    /// Sets one of a sheet's settings.
+    fn set(&mut self, sheet: SheetId, new: SheetSetting) -> Result<(), EditError> {
+        let old = new.of(&self.sheet(sheet)?.props);
+        if old == new {
             return Ok(());
         }
-        self.push(Step::SetSheetProps {
-            sheet,
-            old: Box::new(old),
-            new: Box::new(new),
-        })
+        self.push(Step::Set { sheet, old, new })
     }
 
     /// Renames a sheet, rewriting the references to it in every formula.
@@ -886,45 +620,46 @@ impl Tx<'_> {
         if old_name == name {
             return Ok(());
         }
-        self.update_props(sheet, |props| {
-            props.name = name.to_owned();
-            Ok(())
-        })?;
-        self.rewrite_formulas(|text| rename_in_formula(text, &old_name, name))
+        self.follow(
+            &Follow::Name {
+                old: &old_name,
+                new: name,
+            },
+            None,
+        )?;
+        self.push(Step::Rename {
+            sheet,
+            old: old_name.clone(),
+            new: name.to_owned(),
+        })
     }
 
-    fn rewrite_formulas(&mut self, f: impl Fn(&str) -> Option<String>) -> Result<(), EditError> {
-        let mut changes = Vec::new();
-        for sheet in &self.wb.sheets {
-            for (at, cell) in &sheet.cells {
-                if let CellContent::Formula { text, cached } = &cell.content
-                    && let Some(new_text) = f(text)
-                {
-                    let mut new = cell.clone();
-                    new.content = CellContent::Formula {
-                        text: new_text,
-                        cached: cached.clone(),
-                    };
-                    changes.push((sheet.id, *at, new));
+    /// Changes every formula and name to what it must be before a change
+    /// for nothing to be lost by it, but not those on a sheet that goes.
+    fn follow(&mut self, follow: &Follow, except: Option<SheetId>) -> Result<(), EditError> {
+        let mut cells = Vec::new();
+        for sheet in self.wb.sheets.iter().filter(|s| Some(s.id) != except) {
+            let own = Some(sheet.id);
+            for (at, text) in sheet.cells.formulas() {
+                if let Some(before) = follow.trace(text, own, own).before {
+                    cells.push(CellChange::text(sheet.id, at, text, before));
                 }
             }
         }
-        for (sheet, at, cell) in changes {
-            self.set_cell(sheet, at, cell)?;
+        if !cells.is_empty() {
+            self.push(Step::Cells(cells))?;
         }
         let names: Vec<(String, DefinedName)> = self
             .wb
             .names
             .iter()
             .filter_map(|(key, defined)| {
-                let refers_to = f(&defined.refers_to)?;
-                Some((
-                    key.clone(),
-                    DefinedName {
-                        refers_to,
-                        ..defined.clone()
-                    },
-                ))
+                let refers_to = follow.trace(&defined.refers_to, None, None).before?;
+                let defined = DefinedName {
+                    refers_to,
+                    ..defined.clone()
+                };
+                Some((key.clone(), defined))
             })
             .collect();
         for (key, defined) in names {
@@ -1001,14 +736,9 @@ impl Tx<'_> {
                 .expect("a visible sheet remains");
             self.set_active(next)?;
         }
-        self.rewrite_formulas(|text| delete_sheet_in_formula(text, &name))?;
-        let index = self.index(sheet)?;
-        let removed = vec![self.wb.sheets[index].clone()];
-        self.push(Step::ReplaceSheets {
-            index,
-            removed,
-            inserted: Vec::new(),
-        })
+        self.follow(&Follow::Gone { name: &name }, Some(sheet))?;
+        let removed = vec![self.sheet(sheet)?.clone()];
+        self.set_sheets(removed, None, |order| order.retain(|id| *id != sheet))
     }
 
     /// Moves a sheet to `index` among the sheets.
@@ -1020,16 +750,9 @@ impl Tx<'_> {
         if from == index {
             return Ok(());
         }
-        let moved = self.wb.sheets[from].clone();
-        self.push(Step::ReplaceSheets {
-            index: from,
-            removed: vec![moved.clone()],
-            inserted: Vec::new(),
-        })?;
-        self.push(Step::ReplaceSheets {
-            index,
-            removed: Vec::new(),
-            inserted: vec![moved],
+        self.set_sheets(Vec::new(), None, |order| {
+            order.remove(from);
+            order.insert(index, sheet);
         })
     }
 
@@ -1126,13 +849,11 @@ impl Tx<'_> {
         let others: Vec<(CellRef, StyleId)> = self
             .sheet(sheet)?
             .cells
-            .iter()
+            .range(range)
             .filter(|(at, cell)| {
-                range.contains(**at)
-                    && **at != range.start
-                    && !matches!(cell.content, CellContent::Value(Value::Empty))
+                *at != range.start && !matches!(cell.content, CellContent::Value(Value::Empty))
             })
-            .map(|(at, cell)| (*at, cell.style))
+            .map(|(at, cell)| (at, cell.style))
             .collect();
         for (at, style) in others {
             self.set_cell(
@@ -1173,13 +894,7 @@ impl Tx<'_> {
         if width.is_some_and(|w| !w.is_finite() || !(0.0..=MAX_COLUMN_WIDTH).contains(&w)) {
             return Err(EditError::Invalid("列宽须在 0 到 255 个字符之间。"));
         }
-        self.update_props(sheet, |props| {
-            match width {
-                Some(w) => props.columns.insert(col, w),
-                None => props.columns.remove(&col),
-            };
-            Ok(())
-        })
+        self.set(sheet, SheetSetting::ColumnWidth(col, width))
     }
 
     /// Sets a row's height in points, or the default for `None`.
@@ -1195,13 +910,7 @@ impl Tx<'_> {
         if height.is_some_and(|h| !h.is_finite() || !(0.0..=MAX_ROW_HEIGHT).contains(&h)) {
             return Err(EditError::Invalid("行高须在 0 到 409 磅之间。"));
         }
-        self.update_props(sheet, |props| {
-            match height {
-                Some(h) => props.rows.insert(row, h),
-                None => props.rows.remove(&row),
-            };
-            Ok(())
-        })
+        self.set(sheet, SheetSetting::RowHeight(row, height))
     }
 
     /// Freezes the rows above and the columns left of `at`; `None` or `A1`
@@ -1280,35 +989,37 @@ impl Tx<'_> {
             })
             .collect();
         let order = sort_order(&values, options);
-        let cells: Vec<Vec<Option<Cell>>> = (first..=last)
-            .map(|line| {
-                (across.0..=across.1)
-                    .map(|other| source.cells.get(&place(line, other)).cloned())
-                    .collect()
-            })
-            .collect();
-        for (new, &old) in order.iter().enumerate() {
-            if new == old {
-                continue;
-            }
-            let delta = new as i64 - old as i64;
-            let (rows, cols) = if by_cols { (0, delta) } else { (delta, 0) };
-            for (k, other) in (across.0..=across.1).enumerate() {
-                let cell = Tx::copied(cells[old][k].clone(), rows, cols);
-                self.set_cell(sheet, place(first + new as u32, other), cell)?;
-            }
-        }
         if order.iter().enumerate().any(|(new, &old)| new != old) {
             let mut places = vec![0; order.len()];
             for (new, &old) in order.iter().enumerate() {
                 places[old] = new as u32;
             }
-            self.track(|| Change::Sort {
+            let range = CellRange::new(place(first, across.0), place(last, across.1));
+            let formulas = source.cells.range(range).filter_map(|(at, cell)| {
+                let line = if by_cols { at.col } else { at.row };
+                let delta = i64::from(places[(line - first) as usize]) - i64::from(line - first);
+                let (rows, cols) = if by_cols { (0, delta) } else { (delta, 0) };
+                let old = cell.formula_text().filter(|_| delta != 0)?;
+                let new = offset_text(old, rows, cols);
+                (new != old).then(|| Reworded {
+                    at,
+                    old: old.to_owned(),
+                    new,
+                })
+            });
+            let reworded = formulas.collect();
+            let name = source.name();
+            let change = Change::Sort {
                 sheet,
-                range: CellRange::new(place(first, across.0), place(last, across.1)),
+                range,
                 rows: !by_cols,
                 places,
-            })?;
+            };
+            let step = Rearrange {
+                reworded,
+                ..Rearrange::new(change, name, name)
+            };
+            self.rearrange(step)?;
         }
         let filtered = self
             .sheet(sheet)?
@@ -1863,11 +1574,7 @@ impl Tx<'_> {
         if from_sheet == to_sheet && rows == 0 && cols == 0 {
             return Ok(());
         }
-        let (fi, ti) = (self.index(from_sheet)?, self.index(to_sheet)?);
-        let from_name = self.wb.sheets[fi].name().to_owned();
-        let to_name = self.wb.sheets[ti].name().to_owned();
-        let dest = CellRange::new(to, end);
-        let source = &self.wb.sheets[fi];
+        let (source, target) = (self.sheet(from_sheet)?, self.sheet(to_sheet)?);
         let whole = |m: &CellRange| from.contains(m.start) && from.contains(m.end);
         if source
             .props
@@ -1877,79 +1584,14 @@ impl Tx<'_> {
         {
             return Err(EditError::Invalid("不能只移动合并单元格的一部分。"));
         }
-        let mv = Move {
-            from: &from_name,
-            to: &to_name,
-            top: from.start.row,
-            left: from.start.col,
-            bottom: from.end.row,
-            right: from.end.col,
-            rows,
-            cols,
-        };
-        let moving: Vec<(CellRef, Cell)> = source
-            .cells
-            .iter()
-            .filter(|(at, _)| from.contains(**at))
-            .map(|(at, cell)| {
-                let mut cell = cell.clone();
-                if let CellContent::Formula { text, .. } = &mut cell.content
-                    && let Some(moved) = move_formula(text, &from_name, &to_name, &mv)
-                {
-                    *text = moved;
-                }
-                let place = at.offset(rows, cols).expect("inside the sheet");
-                (place, cell)
-            })
-            .collect();
-        let merges: Vec<CellRange> = source
-            .props
-            .merges
-            .iter()
-            .filter(|m| whole(m))
-            .map(|m| {
-                CellRange::new(
-                    m.start.offset(rows, cols).expect("inside the sheet"),
-                    m.end.offset(rows, cols).expect("inside the sheet"),
-                )
-            })
-            .collect();
-        let mut replacements = Vec::new();
-        for (j, old) in self.wb.sheets.iter().enumerate() {
-            let mut new = old.clone();
-            if j == fi {
-                new.cells.retain(|at, _| !from.contains(*at));
-                new.props.merges.retain(|m| !m.intersects(&from));
-            }
-            if j == ti {
-                new.cells.retain(|at, _| !dest.contains(*at));
-                new.props.merges.retain(|m| !m.intersects(&dest));
-            }
-            let own = new.props.name.clone();
-            for cell in new.cells.values_mut() {
-                if let CellContent::Formula { text, .. } = &mut cell.content
-                    && let Some(adjusted) = move_formula(text, &own, &own, &mv)
-                {
-                    *text = adjusted;
-                }
-            }
-            if j == ti {
-                new.cells.extend(moving.iter().cloned());
-                new.props.merges.extend(merges.iter().copied());
-            }
-            if new != *old {
-                replacements.push((Box::new(old.clone()), Box::new(new)));
-            }
-        }
-        for (old, new) in replacements {
-            self.push(Step::ReplaceSheet { old, new })?;
-        }
-        self.track(|| Change::Move {
+        let change = Change::Move {
             from: from_sheet,
             range: from,
             to: to_sheet,
             at: to,
-        })
+        };
+        let step = Rearrange::new(change, source.name(), target.name());
+        self.rearrange(step)
     }
 
     pub fn set_active(&mut self, sheet: SheetId) -> Result<(), EditError> {
@@ -1985,32 +1627,7 @@ impl Tx<'_> {
     }
 }
 
-/// Whether formula text is one Kernova evaluates (parses, and uses only
-/// functions it knows).
 /// Which way `to` reaches past `from`: `None` if it is `from` itself.
-/// A range after rows or columns went in or out; `None` where all of it
-/// went.
-fn shift_range(range: CellRange, shift: &Shift<'_>) -> Option<CellRange> {
-    let rows = shift.axis == Axis::Rows;
-    let (lo, hi) = if rows {
-        (range.start.row, range.end.row)
-    } else {
-        (range.start.col, range.end.col)
-    };
-    let (lo, hi) = shift.pair(lo, hi)?;
-    Some(if rows {
-        CellRange::new(
-            CellRef::new(lo, range.start.col),
-            CellRef::new(hi, range.end.col),
-        )
-    } else {
-        CellRange::new(
-            CellRef::new(range.start.row, lo),
-            CellRef::new(range.end.row, hi),
-        )
-    })
-}
-
 fn fill_direction(from: CellRange, to: CellRange) -> Result<Option<FillDirection>, EditError> {
     let same_cols = to.start.col == from.start.col && to.end.col == from.end.col;
     let same_rows = to.start.row == from.start.row && to.end.row == from.end.row;
@@ -2036,6 +1653,8 @@ fn fill_direction(from: CellRange, to: CellRange) -> Result<Option<FillDirection
     }))
 }
 
+/// Whether formula text is one Kernova evaluates (parses, and uses only
+/// functions it knows).
 pub fn is_evaluable(text: &str) -> bool {
     evaluable(text).is_some()
 }

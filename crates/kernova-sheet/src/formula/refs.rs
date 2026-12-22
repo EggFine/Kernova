@@ -2,7 +2,6 @@
 //! formula is copied.
 
 use super::ast::{Addr, Area, Expr, Line, Reference, write_sheet};
-use super::parse::parse;
 use super::tokens::{Named, references};
 use crate::cell::{MAX_COLS, MAX_ROWS};
 
@@ -15,14 +14,13 @@ pub(crate) enum Axis {
 /// Rows or columns inserted (`count` > 0) or deleted (`count` < 0) at
 /// `at` on a sheet.
 #[derive(Clone, Debug)]
-pub(crate) struct Shift<'a> {
-    pub sheet: &'a str,
+pub(crate) struct Shift {
     pub axis: Axis,
     pub at: u32,
     pub count: i64,
 }
 
-impl Shift<'_> {
+impl Shift {
     fn max(&self) -> u32 {
         match self.axis {
             Axis::Rows => MAX_ROWS,
@@ -115,16 +113,6 @@ impl Shift<'_> {
     }
 }
 
-/// Applies `f` to a formula's references, giving the new text if anything
-/// changed. In a formula Kernova cannot read, the references are found
-/// without it and the rest stays as it was written.
-fn rewrite(text: &str, mut f: impl FnMut(&Reference) -> Option<Reference>) -> Option<String> {
-    match parse(text) {
-        Ok(mut expr) => expr.map_refs(&mut f).then(|| expr.to_text()),
-        Err(_) => rewrite_tokens(text, f),
-    }
-}
-
 /// Applies `f` to the references found in any formula text, giving the new
 /// text if anything changed. A reference to a run of sheets
 /// (`一月:三月!A1`) keeps its cells, as in Excel, and follows the names of
@@ -145,7 +133,7 @@ pub(crate) fn rewrite_tokens(
                     Named::One(name) => Some(name.clone()),
                     _ => None,
                 };
-                let old = Reference { sheet, area };
+                let old = Reference::new(sheet, area);
                 let new = f(&old);
                 match &new {
                     Some(new) => new.write(&mut written),
@@ -158,10 +146,10 @@ pub(crate) fn rewrite_tokens(
                 // sheet itself changes.
                 let line = |index| Line { index, abs: true };
                 let mut end = |name: &str| {
-                    f(&Reference {
-                        sheet: Some(name.to_owned()),
-                        area: Area::Cols(line(0), line(MAX_COLS - 1)),
-                    })
+                    f(&Reference::new(
+                        Some(name.to_owned()),
+                        Area::Cols(line(0), line(MAX_COLS - 1)),
+                    ))
                     .and_then(|new| new.sheet)
                 };
                 let ends = (end(first), end(last));
@@ -192,43 +180,6 @@ pub(crate) fn write_run(out: &mut String, first: &str, last: &str, area: Area) {
         out.push_str(&format!("{first}:{last}!"));
     }
     area.write(out);
-}
-
-fn same_sheet(a: &str, b: &str) -> bool {
-    a == b || a.to_lowercase() == b.to_lowercase()
-}
-
-/// A formula on sheet `own` after rows or columns of a sheet changed.
-pub(crate) fn shift_formula(text: &str, own: &str, shift: &Shift<'_>) -> Option<String> {
-    rewrite(text, |reference| {
-        let target = reference.sheet.as_deref().unwrap_or(own);
-        if !same_sheet(target, shift.sheet) {
-            return Some(reference.clone());
-        }
-        Some(Reference {
-            sheet: reference.sheet.clone(),
-            area: shift.area(reference.area)?,
-        })
-    })
-}
-
-/// A formula after a sheet was renamed.
-pub(crate) fn rename_in_formula(text: &str, old: &str, new: &str) -> Option<String> {
-    rewrite(text, |reference| match &reference.sheet {
-        Some(name) if same_sheet(name, old) => Some(Reference {
-            sheet: Some(new.to_owned()),
-            area: reference.area,
-        }),
-        _ => Some(reference.clone()),
-    })
-}
-
-/// A formula after a sheet was deleted: references to it become `#REF!`.
-pub(crate) fn delete_sheet_in_formula(text: &str, deleted: &str) -> Option<String> {
-    rewrite(text, |reference| match &reference.sheet {
-        Some(name) if same_sheet(name, deleted) => None,
-        _ => Some(reference.clone()),
-    })
 }
 
 /// What a formula copied `rows` down and `cols` right refers to in place of
@@ -279,8 +230,8 @@ pub(crate) fn offset_area(area: Area, rows: i64, cols: i64) -> Option<Area> {
 pub(crate) fn offset_formula(expr: &mut Expr, rows: i64, cols: i64) -> bool {
     expr.map_refs(&mut |reference| {
         Some(Reference {
-            sheet: reference.sheet.clone(),
             area: offset_area(reference.area, rows, cols)?,
+            ..reference.clone()
         })
     })
 }
@@ -317,8 +268,8 @@ pub(crate) fn transpose_formula(expr: &mut Expr, at: (u32, u32), target: (u32, u
             other => other,
         };
         Some(Reference {
-            sheet: reference.sheet.clone(),
             area,
+            ..reference.clone()
         })
     })
 }
@@ -327,9 +278,7 @@ pub(crate) fn transpose_formula(expr: &mut Expr, at: (u32, u32), target: (u32, u
 /// `top..=bottom` and columns `left..=right` of sheet `from`, by `rows`
 /// down and `cols` right, onto sheet `to`.
 #[derive(Clone, Debug)]
-pub(crate) struct Move<'a> {
-    pub from: &'a str,
-    pub to: &'a str,
+pub(crate) struct Move {
     pub top: u32,
     pub left: u32,
     pub bottom: u32,
@@ -338,7 +287,7 @@ pub(crate) struct Move<'a> {
     pub cols: i64,
 }
 
-impl Move<'_> {
+impl Move {
     pub(crate) fn in_source(&self, a: Addr) -> bool {
         (self.top..=self.bottom).contains(&a.row) && (self.left..=self.right).contains(&a.col)
     }
@@ -367,46 +316,4 @@ impl Move<'_> {
             Area::Rows(..) | Area::Cols(..) => None,
         }
     }
-}
-
-/// A formula after a block of cells was moved. It was written on sheet
-/// `was` (where its unqualified references point) and now sits on sheet
-/// `now`; the two differ only for a formula that moved with the block.
-///
-/// As in Excel, a reference that lies wholly inside the block follows it,
-/// absolute or not; one wholly inside the cells the block landed on, which
-/// were overwritten, becomes `#REF!`; any other stays where it is, named
-/// with its sheet if the formula has left that sheet.
-pub(crate) fn move_formula(text: &str, was: &str, now: &str, mv: &Move<'_>) -> Option<String> {
-    rewrite(text, |reference| {
-        let target = reference.sheet.as_deref().unwrap_or(was);
-        let named = |sheet: &str| {
-            if reference.sheet.is_none() && same_sheet(sheet, now) {
-                None
-            } else {
-                Some(reference.sheet.clone().unwrap_or_else(|| sheet.to_owned()))
-            }
-        };
-        if let Some((a, b)) = Move::corners(reference.area) {
-            if same_sheet(target, mv.from) && mv.in_source(a) && mv.in_source(b) {
-                let area = match reference.area {
-                    Area::Cell(a) => Area::Cell(mv.moved(a)),
-                    _ => Area::Range(mv.moved(a), mv.moved(b)),
-                };
-                let sheet = if reference.sheet.is_none() && same_sheet(mv.to, now) {
-                    None
-                } else {
-                    Some(mv.to.to_owned())
-                };
-                return Some(Reference { sheet, area });
-            }
-            if same_sheet(target, mv.to) && mv.in_destination(a) && mv.in_destination(b) {
-                return None;
-            }
-        }
-        Some(Reference {
-            sheet: named(target),
-            area: reference.area,
-        })
-    })
 }

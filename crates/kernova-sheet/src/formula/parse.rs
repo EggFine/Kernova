@@ -1,16 +1,16 @@
 //! Reading formula text into a tree.
 
 use super::ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};
-use crate::CellError;
+use super::text_value::{PRECISION, cut};
 use crate::cell::{MAX_COLS, MAX_ROWS, parse_column};
+use crate::{CellError, Value};
 
 /// Why formula text could not be read.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
     #[error("公式有误：{0}")]
     Syntax(String),
-    /// Valid Excel that Kernova cannot read yet, such as array constants
-    /// or table references.
+    /// Valid Excel that Kernova cannot read yet, such as table references.
     #[error("Kernova 暂不支持公式中的{0}")]
     Unsupported(&'static str),
 }
@@ -58,6 +58,33 @@ fn is_word_char(c: char) -> bool {
 
 fn is_word_start(c: char) -> bool {
     c.is_alphabetic() || matches!(c, '_' | '\\' | '$') || (!c.is_ascii() && !c.is_whitespace())
+}
+
+/// Whether an expression can stand where a reference is asked for: one,
+/// or something that may give one.
+fn may_be_reference(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ref(_)
+        | Expr::Name(_)
+        | Expr::Call(..)
+        | Expr::Apply(..)
+        | Expr::Spilled(_)
+        | Expr::Error(CellError::Ref) => true,
+        Expr::Binary(op, ..) => {
+            matches!(op, BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersect)
+        }
+        Expr::Paren(inner) => may_be_reference(inner),
+        _ => false,
+    }
+}
+
+/// A word without one of the prefixes files put before it, if it has one.
+fn strip_file_prefix(word: &str, prefixes: &[&str]) -> Option<String> {
+    prefixes.iter().find_map(|prefix| {
+        let head = word.get(..prefix.len())?;
+        (head.eq_ignore_ascii_case(prefix) && word.len() > prefix.len())
+            .then(|| word[prefix.len()..].to_owned())
+    })
 }
 
 impl Parser {
@@ -194,13 +221,69 @@ impl Parser {
         let op = match self.peek() {
             Some('-') => UnaryOp::Neg,
             Some('+') => UnaryOp::Plus,
-            _ => return self.primary(),
+            Some('@') => UnaryOp::At,
+            _ => return self.reference(),
         };
         self.pos += 1;
         self.nest()?;
         let operand = self.unary();
         self.depth -= 1;
         Ok(Expr::Unary(op, Box::new(operand?)))
+    }
+
+    /// References put together with the operators that bind closest: a
+    /// space, for the cells two of them share.
+    fn reference(&mut self) -> Result<Expr, ParseError> {
+        let mut left = self.range()?;
+        loop {
+            let before = self.pos;
+            self.skip_spaces();
+            let joined = self.pos > before
+                && may_be_reference(&left)
+                && self
+                    .peek()
+                    .is_some_and(|c| is_word_start(c) || c == '\'' || c == '(');
+            if !joined {
+                self.pos = before;
+                return Ok(left);
+            }
+            let right = self.range()?;
+            left = Expr::Binary(BinaryOp::Intersect, Box::new(left), Box::new(right));
+        }
+    }
+
+    /// A `:` between references that are not both plain cells.
+    fn range(&mut self) -> Result<Expr, ParseError> {
+        let mut left = self.postfix()?;
+        while self.peek() == Some(':') && may_be_reference(&left) {
+            self.pos += 1;
+            let right = self.postfix()?;
+            if !may_be_reference(&right) {
+                return Err(self.unexpected());
+            }
+            left = Expr::Binary(BinaryOp::Range, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    /// `#` after a reference, and parentheses after something that gives a
+    /// function.
+    fn postfix(&mut self) -> Result<Expr, ParseError> {
+        let mut expr = self.primary()?;
+        loop {
+            match self.peek() {
+                Some('#') if may_be_reference(&expr) => {
+                    self.pos += 1;
+                    expr = Expr::Spilled(Box::new(expr));
+                }
+                Some('(') if matches!(expr, Expr::Call(..) | Expr::Apply(..) | Expr::Paren(_)) => {
+                    self.pos += 1;
+                    let args = self.arguments(false)?;
+                    expr = Expr::Apply(Box::new(expr), args);
+                }
+                _ => return Ok(expr),
+            }
+        }
     }
 
     fn primary(&mut self) -> Result<Expr, ParseError> {
@@ -213,26 +296,107 @@ impl Parser {
             '#' => self.error_literal(),
             '(' => {
                 self.pos += 1;
-                let inner = self.expression()?;
+                let mut inner = self.expression()?;
+                // References in parentheses with commas between them are
+                // one reference to all of them.
+                while may_be_reference(&inner) && self.eat(',') {
+                    let next = self.expression()?;
+                    if !may_be_reference(&next) {
+                        return Err(self.unexpected());
+                    }
+                    inner = Expr::Binary(BinaryOp::Union, Box::new(inner), Box::new(next));
+                }
                 if !self.eat(')') {
                     return Err(self.unexpected());
                 }
                 Ok(Expr::Paren(Box::new(inner)))
             }
-            '{' => Err(ParseError::Unsupported("数组常量")),
+            '{' => self.array(),
             '[' => Err(ParseError::Unsupported("外部工作簿或表格引用")),
             '\'' => {
                 let sheet = self.quoted_sheet()?;
-                self.sheet_reference(sheet)
+                match sheet.split_once(':') {
+                    Some((first, last)) => {
+                        let (first, last) = (first.to_owned(), last.to_owned());
+                        self.sheet_reference(first, Some(last))
+                    }
+                    None => self.sheet_reference(sheet, None),
+                }
             }
             c if c.is_ascii_digit() || c == '.' => {
                 if let Some(area) = self.area() {
-                    return Ok(Expr::Ref(Reference { sheet: None, area }));
+                    return Ok(Expr::Ref(Reference::new(None, area)));
                 }
                 self.number()
             }
             c if is_word_start(c) => self.word(),
             _ => Err(self.unexpected()),
+        }
+    }
+
+    /// An array constant: numbers, text, logical values and errors, with
+    /// commas between columns and semicolons between rows.
+    fn array(&mut self) -> Result<Expr, ParseError> {
+        self.pos += 1;
+        let mut rows: Vec<Vec<Value>> = vec![Vec::new()];
+        loop {
+            self.skip_spaces();
+            let value = match self.peek() {
+                Some('"') => match self.string()? {
+                    Expr::Text(text) => Value::Text(text),
+                    _ => return Err(self.unexpected()),
+                },
+                Some('#') => match self.error_literal()? {
+                    Expr::Error(error) => Value::Error(error),
+                    _ => return Err(self.unexpected()),
+                },
+                Some(sign) if sign == '-' || sign == '+' => {
+                    self.pos += 1;
+                    self.skip_spaces();
+                    match self.number()? {
+                        Expr::Number(n) if sign == '-' => Value::Number(-n),
+                        Expr::Number(n) => Value::Number(n),
+                        _ => return Err(self.unexpected()),
+                    }
+                }
+                Some(c) if c.is_ascii_digit() || c == '.' => match self.number()? {
+                    Expr::Number(n) => Value::Number(n),
+                    _ => return Err(self.unexpected()),
+                },
+                Some(c) if c.is_ascii_alphabetic() => {
+                    let start = self.pos;
+                    while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+                        self.pos += 1;
+                    }
+                    let word: String = self.chars[start..self.pos].iter().collect();
+                    match word.to_ascii_uppercase().as_str() {
+                        "TRUE" => Value::Bool(true),
+                        "FALSE" => Value::Bool(false),
+                        _ => {
+                            self.pos = start;
+                            return Err(self.unexpected());
+                        }
+                    }
+                }
+                _ => return Err(self.unexpected()),
+            };
+            let row = rows.last_mut().expect("there is always a row");
+            row.push(value);
+            if self.eat(',') {
+                continue;
+            }
+            let width = rows[0].len();
+            if rows.last().is_some_and(|row| row.len() != width) {
+                return Err(ParseError::Syntax("数组常量的每一行要一样长".into()));
+            }
+            if self.eat(';') {
+                rows.push(Vec::new());
+                continue;
+            }
+            if self.eat('}') {
+                return Ok(Expr::Array(rows));
+            }
+            return Err(self.unexpected());
         }
     }
 
@@ -259,18 +423,10 @@ impl Parser {
     }
 
     fn error_literal(&mut self) -> Result<Expr, ParseError> {
-        let rest: String = self.chars[self.pos..].iter().take(8).collect();
+        let rest: String = self.chars[self.pos..].iter().take(13).collect();
         let upper = rest.to_ascii_uppercase();
-        for error in [
-            CellError::Div0,
-            CellError::Na,
-            CellError::Name,
-            CellError::Null,
-            CellError::Num,
-            CellError::Ref,
-            CellError::Value,
-        ] {
-            if upper.starts_with(error.as_str()) {
+        for error in CellError::ALL {
+            if error != CellError::Circular && upper.starts_with(error.as_str()) {
                 self.pos += error.as_str().chars().count();
                 return Ok(Expr::Error(error));
             }
@@ -289,6 +445,7 @@ impl Parser {
                 self.pos += 1;
             }
         }
+        let power = self.pos;
         if matches!(self.peek(), Some('e' | 'E')) {
             let save = self.pos;
             self.pos += 1;
@@ -303,8 +460,19 @@ impl Parser {
                 self.pos = save;
             }
         }
-        let text: String = self.chars[start..self.pos].iter().collect();
-        match text.parse::<f64>() {
+        let text = |from: usize, to: usize| self.chars[from..to].iter().collect::<String>();
+        let read = |digits: String| (digits + &text(power, self.pos)).parse::<f64>();
+        let number = read(text(start, power)).and_then(|n| {
+            // Files write 98.1 as 98.099999999999994, which is still 98.1.
+            let shortest = format!("{n:e}");
+            let digits = shortest.split('e').next().unwrap_or_default();
+            if digits.bytes().filter(u8::is_ascii_digit).count() > PRECISION {
+                read(cut(&text(start, power)))
+            } else {
+                Ok(n)
+            }
+        });
+        match number {
             Ok(n) if n.is_finite() => Ok(Expr::Number(n)),
             _ => {
                 self.pos = start;
@@ -343,10 +511,11 @@ impl Parser {
         Ok(name)
     }
 
-    fn sheet_reference(&mut self, sheet: String) -> Result<Expr, ParseError> {
+    fn sheet_reference(&mut self, sheet: String, last: Option<String>) -> Result<Expr, ParseError> {
         if let Some(area) = self.area() {
             return Ok(Expr::Ref(Reference {
                 sheet: Some(sheet),
+                last,
                 area,
             }));
         }
@@ -360,7 +529,7 @@ impl Parser {
 
     fn word(&mut self) -> Result<Expr, ParseError> {
         if let Some(area) = self.area() {
-            return Ok(Expr::Ref(Reference { sheet: None, area }));
+            return Ok(Expr::Ref(Reference::new(None, area)));
         }
         let start = self.pos;
         while self.peek().is_some_and(is_word_char) {
@@ -369,29 +538,36 @@ impl Parser {
         let word: String = self.chars[start..self.pos].iter().collect();
         if self.peek() == Some('!') {
             self.pos += 1;
-            return self.sheet_reference(word);
+            return self.sheet_reference(word, None);
+        }
+        // `一月:三月!B2`, the same cells of several sheets.
+        if self.peek() == Some(':') {
+            let colon = self.pos;
+            self.pos += 1;
+            let from = self.pos;
+            while self.peek().is_some_and(is_word_char) {
+                self.pos += 1;
+            }
+            if self.pos > from && self.peek() == Some('!') {
+                let last: String = self.chars[from..self.pos].iter().collect();
+                self.pos += 1;
+                return self.sheet_reference(word, Some(last));
+            }
+            self.pos = colon;
         }
         if self.peek() == Some('[') {
             return Err(ParseError::Unsupported("表格引用"));
         }
+        let after = self.pos;
         self.skip_spaces();
         if self.peek() == Some('(') {
             self.pos += 1;
-            // Files name functions newer than Excel 2007 with a prefix,
-            // which Kernova drops for the functions it knows and keeps
-            // (as Excel writes it) for the others, so that they are
-            // written back as they were.
-            let upper = word.to_uppercase();
-            let (prefix, bare) = ["_XLFN._XLWS.", "_XLFN.", "_XLWS."]
-                .iter()
-                .find_map(|prefix| upper.strip_prefix(prefix).map(|bare| (*prefix, bare)))
-                .unwrap_or(("", upper.as_str()));
-            let name = if prefix.is_empty() || super::functions::is_known(bare) {
-                bare.to_owned()
-            } else {
-                format!("{}{bare}", prefix.to_lowercase())
-            };
-            return self.call(name);
+            return self.call(&word);
+        }
+        self.pos = after;
+        let word = strip_file_prefix(&word, &["_xlpm.", "_xleta."]).unwrap_or(word);
+        if let Some(name) = strip_file_prefix(&word, &["_xlop."]) {
+            return Ok(Expr::Optional(name));
         }
         match word.to_ascii_uppercase().as_str() {
             "TRUE" => Ok(Expr::Bool(true)),
@@ -404,19 +580,65 @@ impl Parser {
         }
     }
 
-    fn call(&mut self, name: String) -> Result<Expr, ParseError> {
+    /// A call of `word`, past its opening parenthesis.
+    ///
+    /// Files name functions newer than Excel 2007 with a prefix, which
+    /// Kernova drops for the functions it knows and keeps (as Excel writes
+    /// it) for the others, so that they are written back as they were.
+    fn call(&mut self, word: &str) -> Result<Expr, ParseError> {
+        let word = strip_file_prefix(word, &["_xlpm."]).unwrap_or_else(|| word.to_owned());
+        let upper = word.to_uppercase();
+        let (prefix, bare) = ["_XLFN._XLWS.", "_XLFN.", "_XLWS."]
+            .iter()
+            .find_map(|prefix| upper.strip_prefix(prefix).map(|bare| (*prefix, bare)))
+            .unwrap_or(("", upper.as_str()));
+        let mut args = self.arguments(bare == "LAMBDA")?;
+        // Files write `@` and `#` as functions.
+        if !prefix.is_empty() && args.len() == 1 {
+            if bare == "SINGLE" {
+                return Ok(Expr::Unary(UnaryOp::At, Box::new(args.remove(0))));
+            }
+            if bare == "ANCHORARRAY" {
+                return Ok(Expr::Spilled(Box::new(args.remove(0))));
+            }
+        }
+        let name = if super::functions::is_known(bare) {
+            bare.to_owned()
+        } else if prefix.is_empty() {
+            word
+        } else {
+            format!("{}{bare}", prefix.to_lowercase())
+        };
+        Ok(Expr::Call(name, args))
+    }
+
+    /// Arguments up to the closing parenthesis. LAMBDA's may be names in
+    /// brackets.
+    fn arguments(&mut self, lambda: bool) -> Result<Vec<Expr>, ParseError> {
         self.nest()?;
         let mut args = Vec::new();
         self.skip_spaces();
         if self.peek() == Some(')') {
             self.pos += 1;
             self.depth -= 1;
-            return Ok(Expr::Call(name, args));
+            return Ok(args);
         }
         loop {
             self.skip_spaces();
             if matches!(self.peek(), Some(',') | Some(')')) {
                 args.push(Expr::Missing);
+            } else if lambda && self.peek() == Some('[') {
+                self.pos += 1;
+                self.skip_spaces();
+                let start = self.pos;
+                while self.peek().is_some_and(is_word_char) {
+                    self.pos += 1;
+                }
+                let name: String = self.chars[start..self.pos].iter().collect();
+                if name.is_empty() || !self.eat(']') {
+                    return Err(self.unexpected());
+                }
+                args.push(Expr::Optional(name));
             } else {
                 args.push(self.expression()?);
             }
@@ -432,7 +654,7 @@ impl Parser {
             return Err(self.unexpected());
         }
         self.depth -= 1;
-        Ok(Expr::Call(name, args))
+        Ok(args)
     }
 
     /// A cell, a range, whole columns or whole rows at the current place,

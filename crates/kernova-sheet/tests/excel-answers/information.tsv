@@ -1,0 +1,157 @@
+# 信息函数
+# CELL：格式、对齐、列宽要设好格式才有得看，见 tests/references.rs 和 info/cell.rs 的测试
+-	CELL("address",B3)	"$B$3"	rule
+-	CELL("address")	"$Z$100"	rule
+-	CELL("address",B3:D9)	"$B$3"	rule
+-	CELL("col",C5)	3	rule
+-	CELL("row",A20)	20	docs
+A3:TOTAL	CELL("contents",A3)	"TOTAL"	docs
+A3:=1+1	CELL("contents",A3)	2	docs
+-	CELL("contents",A3)	0	rule
+-	CELL("type",A1)	"b"	rule
+A1:x	CELL("type",A1)	"l"	rule
+A1:5	CELL("type",A1)	"v"	rule
+A1:=1/0	CELL("type",A1)	"v"	rule
+A1:x	CELL("prefix",A1)	"'"	rule
+A1:5	CELL("prefix",A1)	""	rule
+-	CELL("format",A1)	"G"	rule
+A1:2026-12-22	CELL("format",A1)	"D4"	rule
+A1:50%	CELL("format",A1)	"P0"	rule
+-	CELL("color",A1)	0	rule
+-	CELL("parentheses",A1)	0	rule
+-	CELL("protect",A1)	1	rule
+-	CELL("width",A1)	{8,TRUE}	rule
+-	CELL("Address",A1)	"$A$1"	rule
+-	CELL("xyz",A1)	#VALUE!	rule
+-	CELL("row",5)	#VALUE!	rule
+A1:x	CELL({"row","type"},A1)	{1,"l"}	rule
+? -	MID(CELL("filename",A1),FIND("]",CELL("filename",A1))+1,31)	"Sheet1"	rule 文件存在哪里这一层不知道，中括号里不是真的文件名
+# ERROR.TYPE
+-	ERROR.TYPE(#NULL!)	1	docs
+-	ERROR.TYPE(#DIV/0!)	2	docs
+-	ERROR.TYPE(#VALUE!)	3	docs
+-	ERROR.TYPE(#REF!)	4	docs
+-	ERROR.TYPE(#NAME?)	5	docs
+-	ERROR.TYPE(#NUM!)	6	docs
+-	ERROR.TYPE(#N/A)	7	docs
+-	ERROR.TYPE(#GETTING_DATA)	8	docs
+-	ERROR.TYPE(#SPILL!)	9	docs
+-	ERROR.TYPE(#CONNECT!)	10	docs
+-	ERROR.TYPE(#BLOCKED!)	11	docs
+-	ERROR.TYPE(#UNKNOWN!)	12	docs
+-	ERROR.TYPE(#FIELD!)	13	docs
+-	ERROR.TYPE(#CALC!)	14	docs
+-	ERROR.TYPE(5)	#N/A	rule
+-	ERROR.TYPE({#N/A,1,#REF!})	{7,#N/A,4}	rule
+A1:=1/0	ERROR.TYPE(A1)	2	docs
+? -	ERROR.TYPE(#BUSY!)	8	rule 微软没有写 #BUSY! 的编号
+# INFO
+-	INFO("numfile")	1	docs
+-	INFO("origin")	"$A:$A$1"	rule
+-	INFO("release")	"16.0"	rule
+-	INFO("recalc")	"自动"	docs
+-	INFO("memavail")	#N/A	rule
+-	INFO("xyz")	#VALUE!	rule
+-	ISTEXT(INFO("directory"))	TRUE	rule
+-	ISTEXT(INFO("osversion"))	TRUE	rule
+-	OR(INFO("system")="pcdos",INFO("system")="mac")	TRUE	rule
+# IS 函数
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISBLANK(A2)	FALSE	docs
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISBLANK(A9)	TRUE	docs
+A1:=""	ISBLANK(A1)	FALSE	rule
+A1:1	ISBLANK(A1:A2)	{FALSE;TRUE}	rule
+-	ISBLANK("")	FALSE	rule
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISERROR(A4)	TRUE	docs
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISNA(A4)	FALSE	docs
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISNA(A6)	TRUE	docs
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISERR(A6)	FALSE	docs
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISERR(A4)	TRUE	docs
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISERROR(A2:A6)	{FALSE;FALSE;TRUE;FALSE;TRUE}	rule
+-	ISERR("x")	FALSE	rule
+-	ISERR(1/0)	TRUE	rule
+-	ISNA(5)	FALSE	rule
+-	ISLOGICAL(TRUE)	TRUE	docs
+-	ISLOGICAL("TRUE")	FALSE	docs
+A1:TRUE	ISLOGICAL(A1:A2)	{TRUE;FALSE}	rule
+-	ISNUMBER(4)	TRUE	docs
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISNUMBER(A5)	TRUE	docs
+-	ISNUMBER("19")	FALSE	docs
+-	ISNUMBER(TRUE)	FALSE	rule
+-	ISNUMBER(A1)	FALSE	rule
+A2:A6:{"Gold";"Region1";#REF!;330.92;#N/A}	ISTEXT(A3)	TRUE	docs
+-	ISTEXT(5)	FALSE	rule
+-	ISTEXT(A1)	FALSE	rule
+A1:x	ISNONTEXT(A1)	FALSE	docs
+-	ISNONTEXT(A1)	TRUE	docs
+-	ISNONTEXT({1,"a",#N/A})	{TRUE,FALSE,TRUE}	rule
+# ISEVEN、ISODD
+-	ISEVEN(-1)	FALSE	docs
+-	ISEVEN(2.5)	TRUE	docs
+-	ISEVEN(5)	FALSE	docs
+-	ISEVEN(0)	TRUE	docs
+A1:2011-12-23	ISEVEN(A1)	TRUE	docs
+-	ISEVEN("abc")	#VALUE!	docs
+-	ISEVEN(A1)	TRUE	rule
+-	ISEVEN({1,2,3})	{FALSE,TRUE,FALSE}	rule
+A1:A2:{1;2}	ISEVEN(A1:A2)	#VALUE!	rule
+-	ISEVEN(TRUE)	#VALUE!	rule
+-	ISEVEN("4")	TRUE	rule
+-	ISODD(-1)	TRUE	docs
+-	ISODD(2.5)	FALSE	docs
+-	ISODD(5)	TRUE	docs
+-	ISODD(1E+300)	FALSE	rule
+-	ISODD(#N/A)	#N/A	rule
+# ISFORMULA、ISREF、ISOMITTED
+A1:=TODAY()	ISFORMULA(A1)	TRUE	docs
+A1:7	ISFORMULA(A1)	FALSE	docs
+A1:=3/0	ISFORMULA(A1)	TRUE	docs
+A1:=1 | A2:1	ISFORMULA(A1:A3)	{TRUE;FALSE;FALSE}	rule
+-	ISFORMULA(5)	#VALUE!	rule
+-	ISREF(G8)	TRUE	docs
+-	ISREF(1)	FALSE	docs
+-	ISREF(INDIRECT("A1"))	TRUE	rule
+-	ISREF(OFFSET(A1,1,1))	TRUE	rule
+-	ISREF("A1")	FALSE	rule
+-	ISREF((A1,B2))	TRUE	rule
+-	ISREF(A1+0)	FALSE	rule
+-	LAMBDA(x,[y],ISOMITTED(y))(1)	TRUE	docs
+-	LAMBDA(x,[y],ISOMITTED(y))(1,2)	FALSE	docs
+-	LAMBDA(x,[y],ISOMITTED(y))(1,)	TRUE	rule
+# N、NA、TYPE
+A2:7 | A3:Even | A4:TRUE | A5:2011-4-17	N(A2)	7	docs
+A2:7 | A3:Even | A4:TRUE | A5:2011-4-17	N(A3)	0	docs
+A2:7 | A3:Even | A4:TRUE | A5:2011-4-17	N(A4)	1	docs
+A2:7 | A3:Even | A4:TRUE | A5:2011-4-17	N(A5)	40650	docs
+-	N("7")	0	docs
+-	N(#N/A)	#N/A	docs
+A1:A2:{3;4}	N(A1:A2)	3	rule
+-	SUM(N({TRUE,FALSE,TRUE}))	2	rule
+-	NA()	#N/A	docs
+-	ISNA(NA())	TRUE	rule
+-	IFNA(NA(),5)	5	rule
+A2:Smith	TYPE(A2)	2	docs
+A2:Smith	TYPE("Mr. "&A2)	2	docs
+A2:Smith	TYPE(2+A2)	16	docs
+-	TYPE({1,2;3,4})	64	docs
+-	TYPE(5)	1	docs
+-	TYPE(TRUE)	4	docs
+-	TYPE(A1)	1	rule
+-	TYPE(A1:B2)	64	rule
+-	TYPE(LAMBDA(x,x))	128	docs
+-	TYPE({1})	64	rule
+# SHEET、SHEETS（几张表的情形在 tests/references.rs）
+-	SHEET()	1	rule
+-	SHEET(A1)	1	rule
+-	SHEET("Sheet1")	1	rule
+-	SHEET("没有")	#N/A	rule
+-	SHEET(#REF!)	#REF!	rule
+-	SHEETS()	1	rule
+-	SHEETS(A1:B2)	1	rule
+-	SHEETS("x")	#VALUE!	rule
+# FIELDVALUE、FORMATNUMBER
+A1:MSFT	FIELDVALUE(A1,"Price")	#FIELD!	rule
+-	FIELDVALUE(5,"Price")	#FIELD!	rule
+-	FIELDVALUE(#N/A,"Price")	#N/A	rule
+? -	FORMATNUMBER(1234.5,"0.0")	1234.5	rule 值不变，只改显示
+? -	FORMATNUMBER(1234.5)	1234.5	rule 值不变，只改显示
+? -	FORMATNUMBER(#N/A,"0")	#N/A	rule 值不变，只改显示
