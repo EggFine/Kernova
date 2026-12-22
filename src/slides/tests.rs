@@ -128,9 +128,12 @@ pub(crate) fn sample() -> Presentation {
             let lines = tx.add_slide(2, Layout::TitleOnly)?;
             let shapes = placeholders(tx, lines);
             tx.set_text(shapes[0], "三条产品线")?;
-            let blue = Color::rgb(0x44, 0x72, 0xC4);
-            let orange = Color::rgb(0xED, 0x7D, 0x31);
-            let green = Color::rgb(0x70, 0xAD, 0x47);
+            // Colours picked from the theme's, as the colour menus pick
+            // them, so they change with the theme.
+            use kernova_slides::{ThemeColor, ThemeSlot};
+            let blue = Color::theme(ThemeSlot::Accent1);
+            let orange = Color::theme(ThemeSlot::Accent2);
+            let green = Color::theme(ThemeSlot::Accent6);
             for (i, (name, color)) in [("文档", blue), ("表格", green), ("演示文稿", orange)]
                 .into_iter()
                 .enumerate()
@@ -146,7 +149,7 @@ pub(crate) fn sample() -> Presentation {
                     paragraph.alignment = Some(Alignment::Center);
                     let format = &mut paragraph.runs[0].format;
                     format.size = Some(28.0);
-                    format.color = Some(Color::rgb(0xFF, 0xFF, 0xFF));
+                    format.color = Some(Color::theme(ThemeSlot::Background1));
                     format.bold = Some(true);
                 }
                 tx.add_shape(lines, shape)?;
@@ -160,7 +163,10 @@ pub(crate) fn sample() -> Presentation {
                     if let ShapeKind::Geometry(line) = &mut arrow.kind {
                         line.outline = Some(Outline {
                             tail: LineEndKind::Triangle.into(),
-                            ..Outline::new(Color::rgb(0x59, 0x59, 0x59), 28_575)
+                            ..Outline::new(
+                                Color::theme(ThemeColor::lighter(ThemeSlot::Text1, 0.35)),
+                                28_575,
+                            )
                         });
                     }
                     tx.add_shape(lines, arrow)?;
@@ -169,11 +175,14 @@ pub(crate) fn sample() -> Presentation {
             let mut note = geometry(
                 "ellipse",
                 inches(5.4, 5.0, 2.6, 1.2),
-                Some(Color::rgb(0xFF, 0xF2, 0xCC)),
+                Some(Color::theme(ThemeColor::lighter(ThemeSlot::Accent4, 0.8))),
                 "共用一个内核",
             );
             if let ShapeKind::Geometry(ellipse) = &mut note.kind {
-                ellipse.outline = Some(Outline::new(Color::rgb(0xBF, 0x90, 0x00), 12_700));
+                ellipse.outline = Some(Outline::new(
+                    Color::theme(ThemeColor::darker(ThemeSlot::Accent4, 0.25)),
+                    12_700,
+                ));
                 ellipse.text.paragraphs[0].alignment = Some(Alignment::Center);
             }
             tx.add_shape(lines, note)?;
@@ -3507,16 +3516,18 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
     let theme = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
         cx.update(|cx| shown.read(cx).presentation.theme().clone())
     };
+    // The shapes' fills as the theme shows them.
     let fills = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
         cx.update(|cx| {
-            shown
-                .read(cx)
-                .presentation
+            let presentation = &shown.read(cx).presentation;
+            let palette = presentation.theme().palette();
+            presentation
                 .shapes()
                 .filter_map(|(_, shape)| match &shape.kind {
                     ShapeKind::Geometry(geometry) => geometry.fill.color(),
                     _ => None,
                 })
+                .map(|color| color.resolved(&palette).fixed())
                 .collect::<Vec<_>>()
         })
     };

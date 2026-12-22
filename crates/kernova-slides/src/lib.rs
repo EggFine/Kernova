@@ -54,7 +54,7 @@ pub use shape::{
 };
 pub use slide::{Layout, PlaceholderTemplate, Slide, SlideProps};
 pub use step::{Listed, Step, TextPlace};
-pub use theme::{BAND_TINT, LIGHT_BAND_TINT, LINE_SHADE, Recolor, Theme, shade, tint};
+pub use theme::{BAND_TINT, LIGHT_BAND_TINT, LINE_SHADE, Theme, shade, tint};
 pub use transaction::{Transaction, Tx, ZOrder};
 
 // The types the model shares with Kernova's documents.

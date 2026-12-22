@@ -4,10 +4,13 @@
 //! cells when none is. Pictures take neither, and tables take no outline.
 
 use super::PresentationWindow;
-use super::ribbon::{arrange_menu, to_color, to_hex};
+use super::ribbon::arrange_menu;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use kernova_slides::{Color, Dash, Fill, LineEndKind, Outline, Shape, ShapeId, ShapeKind};
+use kernova_slides::{
+    Color, Dash, Fill, LineEndKind, Outline, Shape, ShapeId, ShapeKind, Share, ThemeColor,
+    ThemeSlot,
+};
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
 use neo_ui::{Button, ColourMenu, DropdownMenu as _, MenuItem, Popover};
@@ -16,8 +19,13 @@ use neo_ui::{Button, ColourMenu, DropdownMenu as _, MenuItem, Popover};
 pub(super) const SHAPE_FORMAT: &str = "shape-format";
 
 /// The colour a shape's line gets when it had none: PowerPoint's default
-/// shape style's darker blue.
-const DEFAULT_LINE: Color = Color::rgb(0x2F, 0x52, 0x8F);
+/// shape style's, the theme's first accent darker.
+fn default_line() -> Color {
+    Color::theme(ThemeColor {
+        shade: Share(50_000),
+        ..ThemeSlot::Accent1.into()
+    })
+}
 
 /// The line weights 粗细 offers, in points, as PowerPoint's.
 const WEIGHTS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0];
@@ -156,9 +164,7 @@ impl PresentationWindow {
         self.try_edit(window, cx, |tx| {
             for (id, table) in ids {
                 if !table {
-                    // A shape's fill keeps the colour as it looks for now;
-                    // a table cell's follows the theme.
-                    tx.set_fill(id, fill.map(Color::fixed))?;
+                    tx.set_fill(id, fill)?;
                     continue;
                 }
                 tx.update_shape(id, |shape| {
@@ -210,7 +216,7 @@ impl PresentationWindow {
     /// A line for a shape that may have none: the one it has, or the
     /// default shape style's.
     fn some_line(outline: &mut Option<Outline>) -> &mut Outline {
-        outline.get_or_insert_with(|| Outline::new(DEFAULT_LINE, 12_700))
+        outline.get_or_insert_with(|| Outline::new(default_line(), 12_700))
     }
 
     fn pick_fill(&mut self, colour: Option<Hex>, window: &mut Window, cx: &mut Context<Self>) {
@@ -228,7 +234,8 @@ impl PresentationWindow {
         if let Some(colour) = colour {
             ColourMenu::remember(&mut self.home.shape.recent, colour);
         }
-        let picked = colour.map(to_color);
+        let theme = self.presentation.theme();
+        let picked = colour.map(|colour| super::ribbon::theme_color(theme, colour));
         self.outline_shapes(window, cx, move |outline| match picked {
             Some(color) => Self::some_line(outline).ink = color.into(),
             None => *outline = None,
@@ -374,23 +381,27 @@ impl PresentationWindow {
     ) -> AnyElement {
         let fill = id == "shape-fill";
         let shown = cx.entity().downgrade();
-        let menu = ColourMenu::new(SharedString::from(format!("{id}-menu")))
-            .theme(super::ribbon::theme_rows(self.presentation.theme()))
-            .standard(neo_look::standard_colours())
-            .recent(self.home.shape.recent.clone())
-            .none(none)
-            .more("其他颜色…")
-            .selected(now.map(to_hex))
-            .accessibility_label(label)
-            .on_pick(move |colour, _, window, cx| {
-                let _ = shown.update(cx, |this, cx| {
-                    if fill {
-                        this.pick_fill(colour, window, cx)
-                    } else {
-                        this.pick_outline(colour, window, cx)
-                    }
-                });
+        let menu = super::ribbon::colour_menu(
+            if fill {
+                "shape-fill-menu"
+            } else {
+                "shape-outline-menu"
+            },
+            label,
+            self.presentation.theme(),
+            now,
+            &self.home.shape.recent,
+        )
+        .none(none)
+        .on_pick(move |colour, _, window, cx| {
+            let _ = shown.update(cx, |this, cx| {
+                if fill {
+                    this.pick_fill(colour, window, cx)
+                } else {
+                    this.pick_outline(colour, window, cx)
+                }
             });
+        });
         let on_open_change = cx.listener(move |this, open: &bool, _, cx| {
             if fill {
                 this.home.shape.fill_open = *open;

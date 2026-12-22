@@ -5,7 +5,7 @@
 //! a gradient or a picture for the chosen slides, 全部应用 and 重置背景).
 
 use super::PresentationWindow;
-use super::ribbon::{theme_color, to_hex};
+use super::ribbon::theme_color;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
@@ -509,16 +509,16 @@ impl PresentationWindow {
     fn solid_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = cx.entity().downgrade();
         let now = self.background_seen().color();
-        ColourMenu::new("background-colour-menu")
-            .theme(super::ribbon::theme_rows(self.presentation.theme()))
-            .standard(neo_look::standard_colours())
-            .recent(self.home.background_recent.clone())
-            .more("其他颜色…")
-            .selected(now.map(to_hex))
-            .accessibility_label("背景颜色")
-            .on_pick(move |colour, _, window, cx| {
-                let _ = shown.update(cx, |this, cx| this.pick_background(colour, window, cx));
-            })
+        super::ribbon::colour_menu(
+            "background-colour-menu",
+            "背景颜色",
+            self.presentation.theme(),
+            now,
+            &self.home.background_recent,
+        )
+        .on_pick(move |colour, _, window, cx| {
+            let _ = shown.update(cx, |this, cx| this.pick_background(colour, window, cx));
+        })
     }
 
     /// 渐变填充: ready-made gradients, the direction, and the colour of each
@@ -582,31 +582,31 @@ impl PresentationWindow {
         }
         .map(|stop| stop.color);
         let shown = cx.entity().downgrade();
-        let menu = ColourMenu::new("background-gradient-colour")
-            .theme(super::ribbon::theme_rows(self.presentation.theme()))
-            .standard(neo_look::standard_colours())
-            .recent(self.home.background_recent.clone())
-            .more("其他颜色…")
-            .selected(stop.map(to_hex))
-            .accessibility_label(if end { "结束颜色" } else { "起始颜色" })
-            .on_pick(move |colour, _, window, cx| {
-                let Some(colour) = colour else {
-                    return;
+        let menu = super::ribbon::colour_menu(
+            "background-gradient-colour",
+            if end { "结束颜色" } else { "起始颜色" },
+            self.presentation.theme(),
+            stop,
+            &self.home.background_recent,
+        )
+        .on_pick(move |colour, _, window, cx| {
+            let Some(colour) = colour else {
+                return;
+            };
+            let _ = shown.update(cx, |this, cx| {
+                ColourMenu::remember(&mut this.home.background_recent, colour);
+                let mut gradient = this.gradient_seen();
+                let at = if this.home.gradient_end {
+                    gradient.stops.len().saturating_sub(1)
+                } else {
+                    0
                 };
-                let _ = shown.update(cx, |this, cx| {
-                    ColourMenu::remember(&mut this.home.background_recent, colour);
-                    let mut gradient = this.gradient_seen();
-                    let at = if this.home.gradient_end {
-                        gradient.stops.len().saturating_sub(1)
-                    } else {
-                        0
-                    };
-                    if let Some(stop) = gradient.stops.get_mut(at) {
-                        stop.color = theme_color(this.presentation.theme(), colour);
-                    }
-                    this.pick_gradient(gradient, window, cx)
-                });
+                if let Some(stop) = gradient.stops.get_mut(at) {
+                    stop.color = theme_color(this.presentation.theme(), colour);
+                }
+                this.pick_gradient(gradient, window, cx)
             });
+        });
         let heading = |text: &'static str| div().text_xs().text_color(muted).child(text);
         div()
             .flex()

@@ -6,7 +6,6 @@
 //! theme's.
 
 use super::PresentationWindow;
-use super::ribbon::{theme_rows, to_color};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use kernova_slides::{Color, Fill, FontPair, Gradient, Theme, ThemeColors, ThemeFonts};
@@ -388,31 +387,26 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The rows under each theme colour in the colour menus, old and
-        // new, so colours picked from them change with the theme.
-        let rows = |theme: &Theme| theme_rows(theme);
-        let (old, new) = (rows(self.presentation.theme()), rows(&theme));
-        let shades: Vec<(Color, Color)> = old
-            .iter()
-            .skip(1)
-            .flatten()
-            .zip(new.iter().skip(1).flatten())
-            .map(|(from, to)| (to_color(*from), to_color(*to)))
-            .collect();
-        self.try_edit(window, cx, move |tx| tx.apply_theme(theme, &shades));
+        self.try_edit(window, cx, move |tx| tx.apply_theme(theme));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::ribbon::{theme_color, theme_rows, to_hex};
+    use super::super::ribbon::theme_color;
     use super::gallery;
+    use crate::colours::to_hex;
     use kernova_slides::{Color, Theme, ThemeColor, ThemeSlot};
 
     #[test]
     fn a_colour_picked_from_the_theme_rows_is_the_themes() {
         let theme = Theme::default();
-        let rows = theme_rows(&theme);
+        let rows: Vec<Vec<_>> = theme
+            .palette()
+            .rows()
+            .iter()
+            .map(|row| row.iter().copied().map(to_hex).collect())
+            .collect();
         assert_eq!(
             theme_color(&theme, rows[0][4]),
             Color::theme(ThemeSlot::Accent1)
