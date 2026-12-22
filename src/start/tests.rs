@@ -335,9 +335,12 @@ async fn tab_and_the_arrow_keys_go_through_the_start_page(cx: &mut TestAppContex
         ("right", "从列表中删除".to_owned()),
         ("down", row("报表.kns")),
         ("home", "空白文档".to_owned()),
-        ("up", "从列表中删除".to_owned()),
+        // 设置 comes last, after the files.
+        ("up", "设置".to_owned()),
+        ("left", "从列表中删除".to_owned()),
         ("left", gone.clone()),
-        ("end", "从列表中删除".to_owned()),
+        ("end", "设置".to_owned()),
+        ("left", "从列表中删除".to_owned()),
     ] {
         press(window, keys, cx);
         assert_eq!(focused(window, cx), Some(to), "after {keys}");

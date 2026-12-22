@@ -1,5 +1,6 @@
 //! What Kernova remembers from one run to the next: the documents used
-//! lately, for the 打开 page of the backstage, and where the window was.
+//! lately, for the 打开 page of the backstage, where the window was, the
+//! look chosen in 设置 and what 检查更新 last found.
 //!
 //! It is one JSON file in the user's application data, beside the recovery
 //! copies. A file that is missing or cannot be read is a fresh start; one
@@ -133,6 +134,10 @@ impl SavedWindow {
 pub struct AppState {
     pub recent: RecentFiles,
     pub window: Option<SavedWindow>,
+    /// The look chosen in 设置; none until one is.
+    pub look: Option<crate::settings::SavedLook>,
+    /// 检查更新.
+    pub updates: crate::settings::UpdatePrefs,
 }
 
 /// The file the state is kept in, and the state as last read or changed.

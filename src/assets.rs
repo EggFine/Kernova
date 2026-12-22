@@ -35,6 +35,13 @@ gpui_kit::assets::icon_assets!(
         ListIndentDecrease,
         ListChevronsUpDown,
         Link,
+        // neo-ui's settings pages: 纯黑 on 外观, 去反馈 and the others on 关于.
+        MoonStar,
+        MessageSquareText,
+        FileArchive,
+        FileUp,
+        Globe,
+        RotateCcw,
         // The title bar's quick commands.
         Save,
         // The ribbon: its tabs' commands, the icons its groups fold into,

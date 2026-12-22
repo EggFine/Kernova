@@ -6,6 +6,7 @@
 mod assets;
 mod frame_edit;
 mod recovery;
+mod settings;
 mod slides;
 mod start;
 mod state;
@@ -43,19 +44,20 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            // neo-ui's look and text: Chinese, light or dark as the system is.
+            // The documents used lately, where the window was and the look.
+            cx.set_global(state::StateStore::for_user());
+            // neo-ui's look and text: Chinese, and the look chosen in 设置,
+            // light or dark as the system is until one is picked.
             neo_i18n::set_locale("zh-CN");
-            neo_look::choose(
-                neo_look::Look::default().with_mode(workspace::system_mode(cx.window_appearance())),
-                cx,
-            );
+            neo_look::choose(settings::starting_look(cx), cx);
             kernova_editor::init(cx);
             workspace::bind_keys(cx);
             workbook::bind_keys(cx);
             slides::bind_keys(cx);
             start::bind_keys(cx);
-            // The documents used lately and where the window was.
-            cx.set_global(state::StateStore::for_user());
+            settings::init(cx);
+            // Once a day, unless turned off in 设置 → 关于.
+            settings::check_daily(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

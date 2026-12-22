@@ -17,7 +17,7 @@ mod tests;
 mod text_edit;
 mod text_ops;
 
-use crate::workspace::{self, system_mode};
+use crate::workspace;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
@@ -326,13 +326,10 @@ impl PresentationWindow {
         let thumbnails =
             cx.new(|cx| ThumbnailList::new(thumbs, window, cx).accessibility_label("幻灯片"));
         let picked = cx.subscribe_in(&thumbnails, window, Self::thumbnail_event);
-        // The look follows the system from light to dark and back.
+        // The look follows the system from light to dark and back, unless
+        // light or dark was picked in 设置.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            let mode = system_mode(window.appearance());
-            if neo_look::chosen(cx).mode() != mode {
-                neo_look::choose(neo_look::chosen(cx).with_mode(mode), cx);
-                cx.refresh_windows();
-            }
+            crate::settings::system_appearance_changed(window, cx)
         });
         let shown = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {

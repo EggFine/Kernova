@@ -19,7 +19,7 @@ mod sort;
 mod tests;
 mod view;
 
-use crate::workspace::{self, system_mode};
+use crate::workspace;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
@@ -218,13 +218,10 @@ impl WorkbookWindow {
         });
         let edit = grid.read(cx).edit();
         let typed = cx.observe(&edit, |_, _, cx| cx.notify());
-        // The look follows the system from light to dark and back.
+        // The look follows the system from light to dark and back, unless
+        // light or dark was picked in 设置.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            let mode = system_mode(window.appearance());
-            if neo_look::chosen(cx).mode() != mode {
-                neo_look::choose(neo_look::chosen(cx).with_mode(mode), cx);
-                cx.refresh_windows();
-            }
+            crate::settings::system_appearance_changed(window, cx)
         });
         let book = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {

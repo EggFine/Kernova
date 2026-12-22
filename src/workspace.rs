@@ -234,13 +234,10 @@ impl Workspace {
         });
         let format = FormatControls::new(window);
         let find_bar = FindBar::new(window, cx);
-        // The look follows the system from light to dark and back.
+        // The look follows the system from light to dark and back, unless
+        // light or dark was picked in 设置.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            let mode = system_mode(window.appearance());
-            if neo_look::chosen(cx).mode() != mode {
-                neo_look::choose(neo_look::chosen(cx).with_mode(mode), cx);
-                cx.refresh_windows();
-            }
+            crate::settings::system_appearance_changed(window, cx)
         });
         // Where the window is, for the next start.
         let bounds = cx.observe_window_bounds(window, |this, window, cx| {

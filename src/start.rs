@@ -367,13 +367,10 @@ impl StartPage {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // The look follows the system from light to dark and back.
+        // The look follows the system from light to dark and back, unless
+        // light or dark was picked in 设置.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            let mode = crate::workspace::system_mode(window.appearance());
-            if neo_look::chosen(cx).mode() != mode {
-                neo_look::choose(neo_look::chosen(cx).with_mode(mode), cx);
-                cx.refresh_windows();
-            }
+            crate::settings::system_appearance_changed(window, cx)
         });
         let mut this = StartPage {
             recent: Vec::new(),
@@ -504,7 +501,7 @@ impl StartPage {
 
     /// The arrow keys go from button to button as Tab does, read as one
     /// line, as neo-ui's grids do: Up and Left back, Down and Right on,
-    /// Home and End to the first and the last. Enter opens what has the
+    /// Home and End to the first (空白文档) and the last (设置). Enter opens what has the
     /// focus, and Delete takes a file out of the list.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() || self.leaving {
@@ -673,6 +670,15 @@ impl Render for StartPage {
                 }
             })
             .collect();
+        let settings = Button::new("start-settings")
+            .ghost()
+            .icon(IconName::Settings)
+            .label("设置")
+            .tooltip("设置 (Ctrl+,)")
+            .when(crate::settings::update_waiting(cx).is_some(), |button| {
+                button.child(neo_ui::Tag::primary().small().child("有新版本"))
+            })
+            .on_click(|_, _, cx| crate::settings::open_settings(None, cx));
         let open_other = Button::new("open-other")
             .ghost()
             .icon(IconName::FolderOpen)
@@ -696,7 +702,7 @@ impl Render for StartPage {
             .child(
                 div()
                     .id("start-title-bar")
-                    .tab_index(1)
+                    .tab_index(2)
                     .tab_group()
                     .tab_stop(false)
                     .w_full()
@@ -716,7 +722,21 @@ impl Render for StartPage {
                     .child(
                         v_flex()
                             .gap_3()
-                            .child(heading("新建"))
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .max_w(rems(52.))
+                                    .child(heading("新建"))
+                                    // After the page's own buttons for Tab.
+                                    .child(
+                                        div()
+                                            .id("start-settings-stop")
+                                            .tab_index(1)
+                                            .tab_group()
+                                            .tab_stop(false)
+                                            .child(settings),
+                                    ),
+                            )
                             .child(new),
                     )
                     .child(

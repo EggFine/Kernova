@@ -212,6 +212,16 @@ impl PresentationWindow {
                 .icon(IconName::FileX)
                 .tooltip("关闭 (Ctrl+W)"),
             )
+            .separator()
+            .item(
+                BackstageItem::command(
+                    "settings",
+                    crate::settings::entry_label(cx),
+                    command(cx, |_, _, cx| crate::settings::open_settings(None, cx)),
+                )
+                .icon(IconName::Settings)
+                .tooltip("设置 (Ctrl+,)"),
+            )
             .selected(page.id())
             .on_select(cx.listener(|this, id: &SharedString, _, cx| {
                 if let Some(page) = BackstagePage::from_id(id) {
