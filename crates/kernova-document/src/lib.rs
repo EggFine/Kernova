@@ -20,6 +20,7 @@ mod attributes;
 pub mod base64;
 mod blocks;
 mod changes;
+mod comment;
 mod diff;
 mod document;
 mod error;
@@ -50,11 +51,13 @@ mod transform;
 mod tx;
 
 pub use attributes::{
-    Attribute, Change, ColumnAttribute, ListAttribute, MetaAttribute, PageAttribute,
-    PageStoriesAttribute, ParagraphAttribute, ParagraphPropsAttribute, RowAttribute, RunAttribute,
-    SectionAttribute, SettingsAttribute, StyleAttribute, TableAttribute, ThemeAttribute,
+    Attribute, Change, ColumnAttribute, CommentAttribute, ListAttribute, MetaAttribute,
+    PageAttribute, PageStoriesAttribute, ParagraphAttribute, ParagraphPropsAttribute, RowAttribute,
+    RunAttribute, SectionAttribute, SettingsAttribute, StyleAttribute, TableAttribute,
+    ThemeAttribute,
 };
 pub use changes::{BlocksReplaced, Changes};
+pub use comment::{Comment, CommentMark, CommentMarks, CommentThread, CopiedThread};
 pub use document::{
     Block, BlockContent, Document, DocumentBuilder, Imported, Metadata, Position, Range,
 };
@@ -77,7 +80,7 @@ pub use step::{Lines, Part, Setting, Step, Stretch};
 pub use story::{StoryId, StoryKind};
 pub use style::{
     Alignment, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style, StyleKind,
-    Styles, VerticalAlign,
+    StyleListing, Styles, VerticalAlign,
 };
 pub use table::{
     Area, AreaGrid, CellMerge, CellRef, LineId, MAX_TABLE_SIZE, TableColumn, TableDef, TableId,
@@ -87,8 +90,9 @@ pub use transaction::Transaction;
 pub use transform::{Priority, Side};
 pub use tx::Tx;
 
-// What the three kinds of file share for undo, and for themes.
+// What the three kinds of file share for undo, for comments, and for themes.
 pub use kernova_history::{Origin, RequestId, RequestState, Revision};
+pub use kernova_review::{Author, Moment, Stamp};
 pub use kernova_theme::{
     Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };

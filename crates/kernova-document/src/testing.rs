@@ -2,10 +2,10 @@
 //! are the same every run.
 
 use crate::{
-    Color, Document, EditError, FieldKind, ImageData, InlineImage, ListDef, ListRef, Metadata,
-    Origin, PageEdge, PageKind, Paragraph, ParagraphProps, Position, Range, Run, RunProps,
-    SectionStart, StoryKind, Style, StyleId, TableDef, TableId, Theme, ThemeColor, ThemeSlot,
-    Transaction, Tx,
+    Color, Comment, Document, EditError, FieldKind, ImageData, InlineImage, ListDef, ListRef,
+    Metadata, Moment, Origin, PageEdge, PageKind, Paragraph, ParagraphProps, Position, Range, Run,
+    RunProps, SectionStart, Stamp, StoryId, StoryKind, Style, StyleId, TableDef, TableId, Theme,
+    ThemeColor, ThemeSlot, Transaction, Tx,
 };
 
 /// Numbers that look random but are the same every run.
@@ -128,7 +128,7 @@ fn random_range(doc: &Document, rng: &mut Rng) -> Range {
 /// Makes some edit an editor can make, and returns it. An edit the document
 /// refuses, as one that would break a table, comes out empty.
 pub(crate) fn random_edit(doc: &mut Document, rng: &mut Rng) -> Transaction {
-    let kind = rng.below(37);
+    let kind = rng.below(40);
     let edited = doc.edit(Origin::User, |tx| random_change(tx, kind, rng));
     edited
         .map(|(_, transaction)| transaction)
@@ -256,6 +256,26 @@ fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), Edit
             theme.colors.accents[rng.below(6)] = Color::rgb(rng.below(256) as u8, 7, 9);
             theme.colors.dark1 = [Color::BLACK, Color::rgb(9, 9, 9)][rng.below(2)];
             tx.set_theme(theme)
+        }
+        (37 | 38, ..) => {
+            let text = vec![random_paragraph(rng)];
+            let comment = Comment::new(Stamp::new("Ada", Moment::new(60 * rng.below(9) as i64, 0)));
+            let first = tx.doc().comments().keys().next_back().copied();
+            match first.filter(|_| rng.chance(30)) {
+                Some(first) => tx.reply_to_comment(first, comment, text).map(drop),
+                None => {
+                    let range = random_range(tx.doc(), rng);
+                    tx.add_comment(range, comment, text).map(drop)
+                }
+            }
+        }
+        (39, ..) => {
+            let ids: Vec<StoryId> = tx.doc().comments().keys().copied().collect();
+            match ids.get(rng.below(ids.len().max(1))) {
+                Some(id) if rng.chance(50) => tx.remove_comment(*id),
+                Some(id) => tx.update_comment(*id, |comment| comment.done = !comment.done),
+                None => Ok(()),
+            }
         }
         (28 | 29, ..) => {
             let new = (0..rng.below(3)).map(|_| random_paragraph(rng)).collect();

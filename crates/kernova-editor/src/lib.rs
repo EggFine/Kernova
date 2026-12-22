@@ -32,9 +32,10 @@ pub mod slides_print;
 pub mod text_box;
 
 pub use editor::{
-    CaseChange, CopiedFormat, Editor, EditorEvent, Formatting, MAX_FONT_SIZE, MAX_ZOOM,
-    MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings, PageTextPlace, SearchStatus, Selection,
-    TableCommand, TablePlace, change_case, count_words, next_case, next_font_size,
+    CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, Editor, EditorEvent, Formatting,
+    MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings, PageTextPlace,
+    SearchStatus, Selection, TableCommand, TablePlace, author_color, change_case, comment_text,
+    count_words, next_case, next_font_size,
 };
 
 /// Registers the editor's key bindings. Call once at startup.

@@ -13,6 +13,7 @@ mod pictures;
 mod read;
 mod tables;
 
+use super::Kind;
 use super::args::{Args, ToolError};
 use super::files::Files;
 use super::registry::{self, File, Hints, Open, Reach, Run, Tool};
@@ -25,6 +26,8 @@ use serde_json::{Value, json};
 use std::ops::Range as Bytes;
 
 impl File for Document {
+    const KIND: Kind = Kind::Document;
+
     type Selection = Range;
     type Tx<'a> = Tx<'a>;
     type EditError = EditError;

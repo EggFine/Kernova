@@ -3,9 +3,11 @@
 // `kernova mcp`, still gets its output, since they hand it their handles.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod agents;
 mod assets;
 mod assistant;
 mod colours;
+mod file_window;
 mod frame_edit;
 mod recovery;
 mod settings;
@@ -59,6 +61,7 @@ fn main() {
             start::bind_keys(cx);
             settings::init(cx);
             assistant::init(assistant::Keys::of_system(), cx);
+            agents::init(cx);
             // Once a day, unless turned off in 设置 → 关于.
             settings::check_daily(cx);
             cx.on_window_closed(|cx, _| {

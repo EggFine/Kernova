@@ -15,7 +15,7 @@ use std::sync::mpsc;
 
 const KEY: &str = "sk-test-0123456789abcdef";
 
-pub(super) fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
+pub(crate) fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
     let tag = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
@@ -253,6 +253,25 @@ async fn a_key_goes_to_no_other_address_than_its_own(cx: &mut TestAppContext) {
         assert_eq!(prefs.model(Service::Custom), Some("two"));
     });
     assert!(entries.borrow().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_key_typed_for_one_service_goes_to_no_other(cx: &mut TestAppContext) {
+    let (address, got) = serve(vec![("200 OK", models(&["one"]))]);
+    let (store, _) = Keys::in_memory();
+    let dir = init(store, cx);
+    let window = open(cx);
+    paste(window, false, KEY, cx);
+    // Another service is chosen beside a file meanwhile.
+    cx.update(|cx| {
+        prefs::update(cx, |prefs| prefs.choose_service(Service::Custom));
+    });
+    settle(cx);
+    paste(window, true, &address, cx);
+    click(window, "ai-check", cx);
+    let head = got.recv().expect("asked");
+    assert!(!head.contains(KEY), "{head}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

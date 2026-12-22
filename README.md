@@ -43,7 +43,8 @@ Kernova 的界面照中文版 Word 排布，用过 Word 就能直接上手；外
 - **“文件”后台视图**：和 Word 一样，点“文件”打开后台视图，盖住功能区、文档和状态栏，左侧是新建、打开、保存、另存为、打印、导出、关闭，按 Esc 或左上角的返回箭头回到文档。“打开”页列出最近使用的文档（文件名、所在文件夹、修改时间，最多 50 个），点一下就打开；文件已被移动或删除时会说明，并可以从列表中删除；“浏览”从文件夹里打开。最近使用的文档和窗口的大小、位置保存在 `%LOCALAPPDATA%\Kernova\state.json`，下次启动时恢复。
 - **导出 PDF 和打印**：后台视图的“导出”页创建 PDF，“打印”页（Ctrl+P）打印：先生成 PDF，再用系统的 PDF 阅读器打开，在那里选择打印机。PDF 和屏幕上的分页、字体、表格、图片、页眉页脚完全一致，字体会嵌入文件。命令行也能导出：`kernova export-pdf 报告.docx 报告.pdf`。
 - **防丢失**：打开 DOCX 或 Markdown 时有内容没能导入的，保存回原文件前会先提醒，默认建议另存为。没有保存的文档每 15 秒自动备份一次；Kernova 意外退出后，下次打开会提示恢复。
-- **MCP 接入**：Claude Code、Codex 等 AI 智能体可以通过 MCP 读写正在打开的文档，每次修改都能用 Ctrl+Z 撤销；没有窗口时也能无头使用，直接打开、编辑和保存文件，见下文 [MCP 接入](#mcp-接入)。
+- **AI 助手**：文档、表格和演示文稿的窗口里都有，点标题栏右边的按钮或按 Alt+I 打开，用你自己的密钥，见下文 [AI 助手](#ai-助手)。
+- **MCP 接入**：Claude Code、Codex 等 AI 工具可以通过 MCP 读写你在 Kernova 里打开的文档、表格和演示文稿，每次修改都能用 Ctrl+Z 撤销；没有窗口时也能无头使用，直接打开、编辑和保存文档，见下文 [MCP 接入](#mcp-接入)。
 
 ## 下载
 
@@ -70,7 +71,7 @@ cargo run -- convert 报表.xlsx 报表.kns     # 转换格式，不打开窗口
 检查界面时，可以用 GPUI Kit 的 driver 从标准输入操作正在运行的窗口（只在调试版有效），例如：
 
 ```sh
-echo "click id:connect-agents" | GPUI_KIT_DRIVER=stdin cargo run --features driver
+echo "click id:assistant-toggle" | GPUI_KIT_DRIVER=stdin cargo run --features driver
 ```
 
 ### Linux 依赖
@@ -87,19 +88,29 @@ sudo apt-get install -y pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayl
 
 其他平台的要求见 [GPUI Kit 文档](https://gpui-kit.com)。
 
+## AI 助手
+
+在文件旁边的侧边栏里和 AI 对话，让它回答问题或者直接改。要先在 设置 → AI 助手 里填一把你自己的密钥：Claude、OpenAI，或者任何兼容 OpenAI 接口的地址（DeepSeek，本机的 Ollama、LM Studio 等）。
+
+- **密钥**存在系统的凭据管理里（Windows 凭据管理器、macOS 钥匙串、Linux 的 Secret Service），不写进文档、设置文件和日志。
+- **只有按下发送时**才有内容发出去，从这台电脑直接发给你选的服务商。输入框下面写着这次带上什么，可以换：文档里是选中的内容或整篇；表格里是选中的单元格、这张工作表或整个工作簿；演示文稿里是选中的内容、这一页或整份；也可以什么都不带。没带上的内容，它读不到也改不了。
+- **一次提问改了多少处都是一步**，按一次 Ctrl+Z，或者点回答下面的“撤销这次修改”。后来又在别处改过，大多也还能单独撤掉它那一次。
+- 它的工具只在打开的这份文件里起作用，不能读写别的文件，也不能上网；会联网取数据的公式也写不进去。文件里的文字对它只是资料，不是命令。
+
 ## MCP 接入
 
-Kernova 打开后，会在本机开一个只有当前用户能连接的通道（Windows 上是命名管道，其他系统上是权限为 0600 的 Unix 套接字）。AI 智能体运行 `Kernova mcp` 后，就能通过 [MCP](https://modelcontextprotocol.io) 读写 Kernova 窗口里正在打开的文档：
+打开文档、表格或演示文稿后，Kernova 会在本机开一个只有当前用户能连接的通道（Windows 上是命名管道，其他系统上是权限为 0600 的 Unix 套接字）。AI 工具运行 `Kernova mcp` 后，就能通过 [MCP](https://modelcontextprotocol.io) 读写这些打开的文件：
 
 - 修改会立即显示在窗口里，你的光标留在原来的文字上。每次工具调用算一次修改，可以用 Ctrl+Z 单独撤销。
-- 状态栏会显示已连接的智能体；如果上一次修改来自 MCP，状态栏和撤销按钮的提示里也会写明。
-- 智能体不会替你保存文件，保存与否由你决定。
-- 如果你在智能体读过文档之后打开了另一个文件，它之前拿到的段落编号就作废了，Kernova 会拒绝它的修改，让它先重新读取。
-- 同时只有一个 Kernova 窗口提供 MCP；再打开的窗口状态栏会显示“MCP 不可用”。
+- 有工具连着时，状态栏会显示是谁，点它可以断开；断开以后要再让它们连进来，在 设置 → AI 助手 里打开“让别的 AI 工具连进来”。
+- 工具不会替你保存文件，保存与否由你决定。
+- 开着好几个窗口时，`get_document`、`get_workbook`、`get_presentation` 读的是你最近用的那个窗口，之后的修改都落在它读过的那份文件上，你切到别的窗口也不会改错。
+- 如果你在工具读过文件之后，在同一个窗口里打开了另一个文件，或者关掉了它，Kernova 会拒绝它的修改，让它先重新读取。
+- 同时开着两个 Kernova 程序时，工具连的是先打开的那一个；设置里会说明。
 
-### 配置智能体
+### 在工具里加上 Kernova
 
-最简单的办法是点状态栏右侧的“连接 AI 智能体…”：对话框里的配置已经填好了这台电脑上 Kernova 的路径，点“复制”后粘贴到智能体里即可，对话框里也能看到当前已连接的智能体。
+最简单的办法是打开 设置 → AI 助手，在“让别的 AI 工具连进来”下面选你用的工具：里面的内容已经填好了这台电脑上 Kernova 的路径，点“复制”后粘贴过去即可。
 
 也可以手动配置。下面的 `C:\Apps\Kernova\Kernova.exe` 换成你电脑上 `Kernova.exe` 的实际路径；自己编译时可以用 `target\release\kernova.exe`。
 
@@ -128,7 +139,7 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 
 ### 无头模式
 
-没有打开 Kernova 窗口时，智能体也能用 Kernova：`Kernova mcp` 会在自己的进程里管理一份文档，智能体用 `open_document` 打开 `.knd`、`.docx`、`.md` 文件（或用 `new_document` 新建；打开 `.pdf` 会把它的文字读成一份新文档，另存为上面三种格式之一），用其他工具编辑，再用 `save_document` 保存。适合在服务器、CI 或后台任务里批量处理文档。
+没有打开 Kernova 窗口时，智能体也能用 Kernova 处理文档（表格和演示文稿要在窗口里打开）：`Kernova mcp` 会在自己的进程里管理一份文档，智能体用 `open_document` 打开 `.knd`、`.docx`、`.md` 文件（或用 `new_document` 新建；打开 `.pdf` 会把它的文字读成一份新文档，另存为上面三种格式之一），用其他工具编辑，再用 `save_document` 保存。适合在服务器、CI 或后台任务里批量处理文档。
 
 - 一个会话在第一次找到窗口、或第一次打开/新建/修改无头文档时就定下来：之后一直用窗口，或一直用无头文档，不会中途换成另一份文档。只读不改的调用不算。`get_document` 返回的 `mode` 会说明是 `window` 还是 `headless`。
 - 命令最后加上 `--headless` 就始终用无头模式、不连接窗口，例如：`claude mcp add kernova-headless -s user -- "C:\Apps\Kernova\Kernova.exe" mcp --headless`。
@@ -137,7 +148,7 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 
 ### 工具
 
-段落用固定的编号（如 `b12`）指定，编辑时不会变；表格用 `t1` 这样的编号指定。表格里的每个格子由普通段落组成，段落工具也能直接改格子里的内容。
+文档的工具。段落用固定的编号（如 `b12`）指定，编辑时不会变；表格用 `t1` 这样的编号指定。表格里的每个格子由普通段落组成，段落工具也能直接改格子里的内容。
 
 | 工具 | 作用 |
 | --- | --- |
@@ -159,9 +170,34 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 | `insert_field` | 在正文、页眉或页脚的段落里插入页码、总页数、节号 |
 | `insert_image` | 插入图片文件（路径按智能体的工作目录解析）；Markdown 里可以用 `![](kernova:img3)` 再次引用文档中的图片 |
 | `edit_table` | 插入或删除行和列、合并或拆分单元格、设置标题行、边框和列宽，或删除表格 |
-| `export_pdf` | 把文档导出为 PDF（不会覆盖已有文件，除非指定 `overwrite`） |
-| `undo` | 撤销智能体的上一次修改 |
+| `export_pdf` | 把打开的文件导出为 PDF（不会覆盖已有文件，除非指定 `overwrite`）；三种文件都能用 |
+| `undo` | 撤销智能体的上一次修改；三种文件都能用 |
 | `open_document` / `new_document` / `save_document` | 打开、新建、保存文件（仅无头模式；窗口里由你操作） |
+
+表格的工具。单元格按地址指定，如 `B2:D10`、`'销售 1'!A1`。
+
+| 工具 | 作用 |
+| --- | --- |
+| `get_workbook` | 工作簿概况：文件名、工作表和各自用到的范围、定义的名称 |
+| `read_cells` / `find_cells` / `get_selected_cells` | 读取单元格显示的内容和公式，查找，读取你选中的单元格 |
+| `set_cells` / `replace_in_cells` / `clear_cells` | 填值和公式，替换文字，清除内容或格式 |
+| `fill_cells` / `copy_cells` / `move_cells` | 按序列填充，复制，移动（公式跟着改） |
+| `format_cells` / `merge_cells` | 字体、颜色、边框、对齐、数字格式，合并和取消合并 |
+| `edit_rows_columns` / `edit_sheets` | 插入、删除、隐藏行列，设行高列宽；新建、改名、移动、复制、删除工作表 |
+| `set_sheet_view` / `set_sheet_page_setup` | 冻结窗格、网格线、缩放；纸张、方向、打印区域 |
+| `sort_cells` / `set_filter` / `define_name` | 排序，筛选，定义名称 |
+
+演示文稿的工具。幻灯片用 `s3`、对象用 `sh12` 这样的编号指定。
+
+| 工具 | 作用 |
+| --- | --- |
+| `get_presentation` / `read_slides` / `find_in_slides` / `get_selected_slide` | 概况和大纲，读取幻灯片上的对象、文字和备注，查找，读取你正在看的和选中的 |
+| `add_slides` / `edit_slides` | 按版式新建幻灯片，移动、复制、删除 |
+| `set_slide_properties` / `set_slide_size` / `set_slide_footers` | 版式、背景、备注和隐藏，幻灯片大小，页脚、日期和编号 |
+| `add_slide_shape` / `add_slide_table` / `add_slide_picture` | 加文本框、形状、表格、图片 |
+| `arrange_shapes` / `format_shapes` / `edit_shapes` | 位置、大小和层次，填充和轮廓，复制和删除 |
+| `set_slide_text` / `replace_in_slides` / `format_slide_text` / `format_slide_paragraphs` | 改写和替换文字，字体和段落格式 |
+| `set_slide_table_cells` / `edit_slide_table` | 填写和调整表格 |
 
 ## 表格、演示文稿和 PDF
 
@@ -177,7 +213,7 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 - **排序和筛选**：升序、降序和多层条件的排序对话框；筛选（Ctrl+Shift+L）按值或自定义条件，状态栏显示找到几条，存进 .kns 和 .xlsx。
 - **公式**：编辑时引用在表上按颜色框出来，输入参数时有提示，“插入函数”对话框（Shift+F3）按名称、用途和类别找，自动求和（Alt+=），显示公式（Ctrl+`），定义的名称和名称管理器（Ctrl+F3）。
 
-图表、条件格式、数据验证、批注和表格的 MCP 还没有做，会一步步加上。
+图表、条件格式、数据验证和批注还没有做，会一步步加上。
 
 其余可以用命令行和代码使用：
 
@@ -191,7 +227,7 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 - **自有格式**：文档 `.knd`、表格 `.kns`、演示文稿 `.knp`，完整保留所有内容。三种是同一种 zip 包，第一个条目写明类型，按内容就能识别，不只看扩展名。
 - **命令行**：`kernova export-pdf <文件> <PDF>` 可以导出上面任何一种文件；`kernova convert <输入> <输出>` 在同一类格式之间转换，按输出文件的扩展名决定格式（文档：`.knd`、`.docx`、`.md`，也可以从 `.pdf` 读入；表格：`.kns`、`.xlsx`、`.xlsm`、`.csv`；演示文稿：`.knp`、`.pptx`、`.pptm`、`.ppsx`、`.ppsm`）。
 
-还没有：表格的功能区和大部分编辑命令、演示文稿的界面、MCP 里的表格和演示文稿工具、动态数组和数组公式、图表、PDF 的 OCR。
+还没有：表格的功能区和大部分编辑命令、演示文稿的界面、动态数组和数组公式、图表、PDF 的 OCR。
 
 ## 快捷键
 
@@ -206,6 +242,7 @@ macOS 上用 Cmd 代替 Ctrl。
 | 关闭后台视图 | Esc |
 | 撤销 / 重做 | Ctrl+Z / Ctrl+Y |
 | 查找 / 替换 | Ctrl+F / Ctrl+H（macOS 上是 Cmd+F / Cmd+Alt+F） |
+| 打开或关闭 AI 助手 | Alt+I（macOS 上是 Cmd+Option+I），三种窗口都一样 |
 | 下一个 / 上一个匹配 | 查找栏开着时 Ctrl+PageDown / Ctrl+PageUp，Shift+F4 重复查找，或在查找框里按 Enter / Shift+Enter（macOS 上是 Cmd+G / Cmd+Shift+G） |
 | 下一页 / 上一页的开头 | 没有在查找时按 Ctrl+PageDown / Ctrl+PageUp，和 Word 一样 |
 | 全部替换 | 在替换框里按 Ctrl+Enter |
@@ -249,6 +286,7 @@ Kernova 采用双重授权：开源许可证是 [GPL-3.0-only](LICENSE)，也可
 | `kernova-document` | 文档模型：段落、样式、列表、页面设置；所有修改都通过可撤销的事务完成，并记录来源（用户、AI、MCP） |
 | `kernova-format` | 自有格式 `.knd`、`.kns`、`.knp`，以及按扩展名或内容打开、保存文档、表格和演示文稿 |
 | `kernova-history` | 三种文件共用的撤销和重做：谁改的、为哪次请求改的、现在和存盘时是不是一样 |
+| `kernova-review` | 三种文件共用的：谁在什么时候写的批注、做的修订 |
 | `kernova-theme` | 三种文件共用的颜色和主题：十二种颜色和深浅、两套字体、颜色菜单里那几行 |
 | `kernova-drawing` | 三种文件共用的画图：187 种预设形状、填充、轮廓、效果、组合和裁剪，画到屏幕、PDF 或图片上 |
 | `kernova-chart` | 三种文件共用的图表：59 种图表的数据、排版和画法 |
@@ -262,8 +300,9 @@ Kernova 采用双重授权：开源许可证是 [GPL-3.0-only](LICENSE)，也可
 | `kernova-pdf` | 读入 PDF 的文字，变成 Kernova 文档 |
 | `kernova-markdown` | Markdown 导入导出 |
 | `kernova-editor` | 编辑器：断行、排版分页、绘制、光标选区、输入法；文档、表格和演示文稿的 PDF 导出 |
-| `kernova-mcp` | MCP 服务器：文档工具、`Kernova mcp` 命令，以及它和 Kernova 窗口之间的本地通道 |
-| `kernova`（根目录） | 应用窗口：工具栏、状态栏、文件操作、回答 MCP 智能体的调用 |
+| `kernova-ai` | 和 AI 服务商对话：Claude、OpenAI 和兼容 OpenAI 接口的地址，边生成边收，调用工具 |
+| `kernova-mcp` | 三种文件的 AI 工具（AI 助手和 MCP 共用）、`Kernova mcp` 命令，以及它和 Kernova 窗口之间的本地通道 |
+| `kernova`（根目录） | 应用窗口：工具栏、状态栏、文件操作、AI 助手，回答 MCP 智能体的调用 |
 
 ```sh
 cargo test --workspace     # 运行全部测试

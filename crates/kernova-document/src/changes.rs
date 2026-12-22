@@ -38,6 +38,10 @@ pub struct Changes {
     /// Whether the theme changed. Anything may look different then, so every
     /// block and style is among those changed.
     pub theme: bool,
+    /// Whether a comment was added or removed, or one's writer, time or
+    /// state changed. That the text of one did is in `stories`, and that one
+    /// is on other text in `blocks`.
+    pub comments: bool,
     /// Stories beside the body that were added, changed or removed.
     pub stories: BTreeSet<StoryId>,
 }
@@ -56,6 +60,7 @@ impl Changes {
         self.styles.extend(later.styles);
         self.sections |= later.sections;
         self.theme |= later.theme;
+        self.comments |= later.comments;
         self.stories.extend(later.stories);
     }
 }
@@ -81,6 +86,7 @@ impl Transaction {
                         changes.sections |= matches!(change.new, ParagraphAttribute::Section(_));
                     }
                     Setting::Section(..) | Setting::Document(_) => changes.sections = true,
+                    Setting::Comment(..) => changes.comments = true,
                     Setting::Theme(_) => changes.theme = true,
                     Setting::Meta(_) => {}
                     Setting::Style(id, _) => drop(changes.styles.insert(id.clone())),
@@ -96,6 +102,7 @@ impl Transaction {
                     Part::Table(id, _) => drop(changes.tables.insert(*id)),
                     Part::Image(..) => {}
                     Part::Section(..) => changes.sections = true,
+                    Part::Comment(..) => changes.comments = true,
                 },
                 Step::InsertLines { table, .. } | Step::DeleteLines { table, .. } => {
                     changes.tables.insert(*table);

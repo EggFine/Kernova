@@ -5,12 +5,15 @@
 //! or a new column belongs. Its formulas read the part only: what a formula
 //! shows is read back as easily as what a cell holds.
 
-use super::super::scope::{Alone, Scope};
-use kernova_sheet::formula::{Expr, parse};
+use super::super::scope::{Alone, Scope, Untold};
+use super::address;
+use kernova_sheet::formula::{Addr, Area, Expr, Reference, is_known, parse};
 use kernova_sheet::{
     Cell, CellContent, CellRange, CellRef, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
 };
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// How much of a workbook the assistant may work on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,13 +40,18 @@ const OUTSIDE: &str = "Not done: that would change, or take in, something the us
 const READS_OUTSIDE: &str = "Not done: a formula there would read cells the user did not bring along. Use only the cells they brought and the ones you have filled; if the task needs more, ask the user to choose 这张工作表 or 整个工作簿 below the message box.";
 
 /// Said of a formula that fetches something.
-const FETCHES: &str = "Not done: a formula there would fetch something from the internet, another program or another file. The assistant does not write such formulas.";
+const FETCHES: &str = "Not done: a formula there would fetch something from the internet, another program or another file, or lead there. The assistant neither writes such formulas nor changes what they send.";
+
+/// Said of a formula Kernova cannot tell what it does.
+const UNKNOWN: &str =
+    "Not done: a formula there uses a function Kernova does not know. Use only functions it knows.";
 
 /// Said to the model when nothing of the part is left.
 const GONE: &str = "The sheet the user brought along is not in the workbook any more. Tell them.";
 
-/// Functions that fetch something from outside the workbook when a program
-/// works them out, whether or not Kernova does.
+/// Functions that fetch something from outside the workbook, or send
+/// something there, when a program works them out or the user follows them,
+/// whether or not Kernova does; and INFO, which tells of the computer.
 const FETCHING: &[&str] = &[
     "CALL",
     "COPILOT",
@@ -54,20 +62,28 @@ const FETCHING: &[&str] = &[
     "CUBESET",
     "CUBESETCOUNT",
     "CUBEVALUE",
+    "DDE",
+    "DETECTLANGUAGE",
     "EXEC",
+    "HYPERLINK",
     "IMAGE",
     "IMPORTDATA",
     "IMPORTFEED",
     "IMPORTHTML",
     "IMPORTRANGE",
     "IMPORTXML",
+    "INFO",
     "PY",
     "REGISTER.ID",
     "RTD",
     "SQL.REQUEST",
     "STOCKHISTORY",
+    "TRANSLATE",
     "WEBSERVICE",
 ];
+
+/// What files put before the names of newer functions.
+const PREFIXES: &[&str] = &["_XLFN.", "_XLWS.", "_XLUDF."];
 
 /// Functions whose arguments do not say which cells they read.
 const READING_ANYWHERE: &[&str] = &["EVALUATE", "INDIRECT", "OFFSET"];
@@ -154,10 +170,11 @@ impl WorkbookPart {
             return false;
         };
         let same = |at: CellRef| {
+            let look = after.cell_style(own, at);
             content(now.cell(at)) == content(alone_now.cell(at))
-                // An empty cell beside the part keeps the look it has.
-                && (!self.contains(own, at)
-                    || after.cell_style(own, at) == alone.cell_style(own, at))
+                // An empty cell beside the part may keep the look it has.
+                && (look == alone.cell_style(own, at)
+                    || !self.contains(own, at) && look == before.cell_style(own, at))
         };
         let new = |at: CellRef| !is_filled(was.cell(at)) && !same_input(was.cell(at), now.cell(at));
         alone_now.cells().all(|(at, _)| same(at))
@@ -166,18 +183,15 @@ impl WorkbookPart {
                 .all(|(at, _)| !(self.contains(own, at) || new(at)) || same(at))
     }
 
-    /// Whether the formulas an edit wrote may be there.
+    /// Whether the formulas an edit leaves may be there.
     fn formulas_allowed(&self, before: &Workbook, after: &Workbook) -> Result<(), &'static str> {
-        let any = after.active();
-        let names_fetch = after
-            .names()
-            .filter(|defined| before.defined_name(&defined.name) != Some(defined))
-            .any(|defined| Reads::of(after, any, &defined.refers_to).fetches);
-        if names_fetch {
+        // Those that fetch something send what they sent before, wherever
+        // they are now: neither a new one, nor other cells for an old one.
+        if !sent(before).is_superset(&sent(after)) {
             return Err(FETCHES);
         }
-        // What formulas of the part read already.
-        let mut known: Option<Reads> = None;
+        let known = OnceCell::new();
+        let known = || known.get_or_init(|| self.known(before));
         for sheet in after.sheets() {
             let id = sheet.id();
             let old = before.sheet(id);
@@ -191,40 +205,99 @@ impl WorkbookPart {
                 if was == Some(text) {
                     continue;
                 }
-                let reads = Reads::of(after, id, text);
-                let known = known.get_or_insert_with(|| self.reads(before));
-                if reads.fetches && !known.fetches {
-                    return Err(FETCHES);
-                }
-                if *self == WorkbookPart::Whole {
+                let Ok(formula) = parse(text) else {
+                    match known().unread.contains(text) {
+                        true => continue,
+                        false => return Err(UNKNOWN),
+                    }
+                };
+                let reads = Reads::of(after, id, &formula);
+                let whole = *self == WorkbookPart::Whole;
+                let some = matches!(self, WorkbookPart::Cells(_));
+                let inside = whole
+                    || !(reads.anywhere || reads.finds && some)
+                        && reads
+                            .areas
+                            .iter()
+                            .all(|(on, area)| self.covers(before, after, *on, *area));
+                if inside && !reads.unknown {
                     continue;
                 }
-                let covered = reads.areas.iter().all(|(on, area)| {
-                    self.covers(before, after, *on, *area) || known.covers(*on, *area)
-                });
-                if !covered || (reads.anywhere && !known.anywhere) {
-                    return Err(READS_OUTSIDE);
+                // As one that is there takes it in, and so for a formula
+                // that has moved or is filled on.
+                let refusal = if inside { UNKNOWN } else { READS_OUTSIDE };
+                if !known()
+                    .forms
+                    .contains(&self.form(before, after, id, &formula))
+                    || !inside
+                        && (reads.anywhere || reads.finds)
+                        && !known().uses.contains(&reads.used(after))
+                {
+                    return Err(refusal);
                 }
             }
         }
         Ok(())
     }
 
-    /// Everything the formulas of the part read.
-    fn reads(&self, workbook: &Workbook) -> Reads {
-        let mut all = Reads::default();
+    /// What the formulas of the part are like.
+    fn known(&self, workbook: &Workbook) -> Known {
+        let mut known = Known::default();
         let mut seen = HashSet::new();
         for sheet in workbook.sheets() {
+            let id = sheet.id();
             for (at, cell) in sheet.cells() {
-                if self.contains(sheet.id(), at)
-                    && let Some(text) = cell.formula_text()
-                    && seen.insert((sheet.id(), text))
-                {
-                    all.add(workbook, sheet.id(), text);
+                let Some(text) = cell.formula_text() else {
+                    continue;
+                };
+                if !self.contains(id, at) || !seen.insert((id, text)) {
+                    continue;
+                }
+                let Ok(formula) = parse(text) else {
+                    known.unread.insert(text.to_owned());
+                    continue;
+                };
+                known
+                    .forms
+                    .insert(self.form(workbook, workbook, id, &formula));
+                let reads = Reads::of(workbook, id, &formula);
+                if reads.anywhere || reads.finds {
+                    known.uses.insert(reads.used(workbook));
                 }
             }
         }
-        all
+        known
+    }
+
+    /// A formula with its references to the part left open and the others
+    /// written in full: how it takes in what is not of the part.
+    fn form(&self, before: &Workbook, after: &Workbook, on: SheetId, formula: &Expr) -> String {
+        let mut form = formula.clone();
+        form.map_refs(&mut |reference| {
+            let Some(sheets) = sheets_of(after, on, reference) else {
+                return Some(reference.clone());
+            };
+            let area = area_of(reference);
+            let mut each = sheets.iter();
+            if *self == WorkbookPart::Whole
+                || each.all(|sheet| self.covers(before, after, sheet.id(), area))
+            {
+                return Some(OPEN);
+            }
+            let name = |sheet: Option<&Sheet>| sheet.map(|sheet| sheet.name().to_owned());
+            let end = |at: CellRef| Addr {
+                row: at.row,
+                col: at.col,
+                row_abs: true,
+                col_abs: true,
+            };
+            Some(Reference {
+                sheet: name(sheets.first()),
+                last: name(sheets.last().filter(|_| sheets.len() > 1)),
+                area: Area::Range(end(area.start), end(area.end)),
+            })
+        });
+        form.to_string()
     }
 
     /// Whether no cell of an area holds something that is not of the part.
@@ -271,6 +344,37 @@ impl Scope<Workbook> for WorkbookPart {
             return Err(OUTSIDE);
         }
         self.formulas_allowed(before, after)
+    }
+
+    fn untold(&self, before: &Workbook, after: &Workbook) -> Untold {
+        let Some(own) = self.sheet() else {
+            return Untold::NOTHING;
+        };
+        let others: HashSet<String> = before
+            .sheets()
+            .iter()
+            .map(Sheet::id)
+            .filter(|id| *id != own)
+            .map(|id| id.to_string())
+            .collect();
+        // What cells of the sheet are written with.
+        let sheet = after.sheet(own).map(|sheet| address(sheet, ""));
+        let filled: HashSet<CellRef> = before
+            .sheet(own)
+            .into_iter()
+            .flat_map(Sheet::cells)
+            .filter(|(at, cell)| is_filled(Some(cell)) && !self.contains(own, *at))
+            .map(|(at, _)| at)
+            .collect();
+        Untold::entries(move |entry| {
+            let word = |key: &str| entry.get(key).and_then(serde_json::Value::as_str);
+            let own = |cell: &str| {
+                let at = cell.strip_prefix(sheet.as_deref()?)?;
+                Some(at.parse().is_ok_and(|at| !filled.contains(&at)))
+            };
+            word("id").is_some_and(|id| others.contains(id))
+                || word("cell").is_some_and(|cell| cell.contains('!') && own(cell) != Some(true))
+        })
     }
 
     fn grow(&mut self, before: &Workbook, after: &Workbook) {
@@ -354,71 +458,216 @@ enum Line {
     Column,
 }
 
-/// What formulas read.
+/// What the formulas of a part are like, before an edit.
 #[derive(Default)]
-struct Reads {
-    areas: HashSet<(SheetId, CellRange)>,
-    /// Which cells is not to be seen in the formula.
-    anywhere: bool,
-    /// Something outside the workbook.
-    fetches: bool,
+struct Known {
+    /// As [`WorkbookPart::form`] gives them.
+    forms: HashSet<String>,
+    /// What those read whose references do not tell, with what they read.
+    uses: HashSet<Used>,
+    /// Those Kernova cannot read.
+    unread: HashSet<String>,
 }
 
+/// What a formula reads.
+#[derive(Default)]
+struct Reads {
+    /// The formula and the names in it, each with its references left open.
+    form: String,
+    areas: Vec<(SheetId, CellRange)>,
+    /// Which cells is not to be seen in the formula.
+    anywhere: bool,
+    /// Nor which others of the sheets it names.
+    finds: bool,
+    /// It has one of the [`FETCHING`] functions.
+    fetches: bool,
+    /// Another file.
+    file: bool,
+    /// It has a function, or a sheet, Kernova does not know.
+    unknown: bool,
+}
+
+/// A formula and what the cells it names hold, wherever they are.
+#[derive(PartialEq, Eq, Hash)]
+struct Used {
+    form: String,
+    cells: u64,
+}
+
+/// Any cell of the part.
+const OPEN: Reference = Reference {
+    sheet: None,
+    last: None,
+    area: Area::Cell(Addr {
+        row: 0,
+        col: 0,
+        row_abs: false,
+        col_abs: false,
+    }),
+};
+
 impl Reads {
-    fn of(workbook: &Workbook, on: SheetId, formula: &str) -> Self {
+    fn of(workbook: &Workbook, on: SheetId, formula: &Expr) -> Self {
         let mut reads = Reads::default();
-        reads.add(workbook, on, formula);
+        reads.add(workbook, on, formula, 0);
         reads
     }
 
-    fn add(&mut self, workbook: &Workbook, on: SheetId, formula: &str) {
-        match parse(formula) {
-            Ok(formula) => self.add_expr(workbook, on, &formula, 0),
-            Err(_) => self.anywhere = true,
-        }
-    }
-
-    fn add_expr(&mut self, workbook: &Workbook, on: SheetId, formula: &Expr, depth: usize) {
-        formula.visit_refs(&mut |reference| {
-            let on = match reference.sheet.as_deref() {
-                None => Some(on),
-                Some(name) => {
-                    // Of another file: [预算.xlsx]Sheet1.
-                    self.fetches |= name.contains('[');
-                    workbook.sheet_by_name(name).map(Sheet::id)
-                }
-            };
-            let (top, left, bottom, right) = reference.area.bounds();
-            let area = CellRange::new(CellRef::new(top, left), CellRef::new(bottom, right));
-            match on {
-                Some(on) => drop(self.areas.insert((on, area))),
-                None => self.anywhere = true,
+    fn add(&mut self, workbook: &Workbook, on: SheetId, formula: &Expr, depth: usize) {
+        let mut open = formula.clone();
+        open.map_refs(&mut |reference| {
+            Some(match sheets_of(workbook, on, reference) {
+                Some(_) => OPEN,
+                None => reference.clone(),
+            })
+        });
+        self.form.push_str(&open.to_string());
+        self.form.push('\n');
+        self.finds |= formula.finds_cells();
+        formula.visit_refs(&mut |reference| match sheets_of(workbook, on, reference) {
+            Some(sheets) => {
+                let area = area_of(reference);
+                self.areas
+                    .extend(sheets.iter().map(|sheet| (sheet.id(), area)));
+            }
+            None => {
+                self.anywhere = true;
+                self.unknown = true;
+                // Such as [预算.xlsx]Sheet1. No sheet has these in its name.
+                let mut names = reference.sheet.iter().chain(&reference.last);
+                self.file |= names.any(|name| name.contains(['[', '\\', '/', '|']));
             }
         });
-        formula.visit_calls(&mut |name| {
-            self.fetches |= FETCHING.contains(&name);
-            self.anywhere |= READING_ANYWHERE.contains(&name);
-        });
+        // A name may be a function that LET, LAMBDA or MAP is given, and what
+        // is called may be a name of the workbook.
         let mut names = Vec::new();
-        formula.visit_names(&mut |name| names.push(name.to_owned()));
-        for name in names {
+        formula.visit_names(&mut |name| names.push((false, name.to_owned())));
+        formula.visit_calls(&mut |name| names.push((true, name.to_owned())));
+        for (called, name) in names {
+            let function = bare(&name);
+            self.fetches |= FETCHING.contains(&function.as_str());
+            self.anywhere |= READING_ANYWHERE.contains(&function.as_str());
             let Some(defined) = workbook.defined_name(&name) else {
+                self.unknown |= called && !is_known(&function);
                 continue;
             };
             // Names may go in a circle.
             match parse(&defined.refers_to) {
-                Ok(formula) if depth < 8 => self.add_expr(workbook, on, &formula, depth + 1),
-                _ => self.anywhere = true,
+                Ok(formula) if depth < 8 => self.add(workbook, on, &formula, depth + 1),
+                _ => {
+                    self.form.push_str(&defined.refers_to);
+                    self.anywhere = true;
+                    self.unknown = true;
+                }
             }
         }
     }
 
-    fn covers(&self, on: SheetId, area: CellRange) -> bool {
-        self.areas.contains(&(on, area))
-            || self.areas.iter().any(|(sheet, known)| {
-                *sheet == on && known.contains(area.start) && known.contains(area.end)
-            })
+    fn used(self, workbook: &Workbook) -> Used {
+        let mut cells = DefaultHasher::new();
+        for (sheet, area) in &self.areas {
+            let Some(sheet) = workbook.sheet(*sheet) else {
+                continue;
+            };
+            let mut add = |cell: &Cell| match cell.computed() {
+                Value::Empty => {}
+                value => format!("{value:?}").hash(&mut cells),
+            };
+            match area.len() <= sheet.cell_count() as u64 {
+                true => area.iter().filter_map(|at| sheet.cell(at)).for_each(add),
+                false => sheet
+                    .cells()
+                    .filter(|(at, _)| area.contains(*at))
+                    .for_each(|(_, cell)| add(cell)),
+            }
+            u8::MAX.hash(&mut cells);
+        }
+        Used {
+            form: self.form,
+            cells: cells.finish(),
+        }
     }
+}
+
+/// The formulas and names of a workbook that fetch something, with what
+/// they send along, and those that read another file.
+fn sent(workbook: &Workbook) -> HashSet<Used> {
+    let mut sent = HashSet::new();
+    // Whether it is one.
+    let mut add = |on: SheetId, text: &str| {
+        let Ok(formula) = parse(text) else {
+            let form = text.to_owned();
+            return sent.insert(Used { form, cells: 0 });
+        };
+        let reads = Reads::of(workbook, on, &formula);
+        if reads.fetches {
+            sent.insert(reads.used(workbook));
+            return true;
+        }
+        if reads.file {
+            let form = reads.form;
+            sent.insert(Used { form, cells: 0 });
+            return true;
+        }
+        false
+    };
+    let names: Vec<String> = workbook
+        .names()
+        .filter(|defined| add(workbook.active(), &defined.refers_to))
+        .map(|defined| defined.name.to_uppercase())
+        .collect();
+    for sheet in workbook.sheets() {
+        for (_, cell) in sheet.cells() {
+            let Some(text) = cell.formula_text() else {
+                continue;
+            };
+            // Most need not be taken apart to tell.
+            let upper = text.to_uppercase();
+            if upper.contains(['[', '\\', '|'])
+                || upper.contains('\'') && upper.contains('/')
+                || FETCHING.iter().any(|name| upper.contains(name))
+                || names.iter().any(|name| upper.contains(name))
+            {
+                add(sheet.id(), text);
+            }
+        }
+    }
+    sent
+}
+
+/// A function's name without what files put before it, however often.
+fn bare(name: &str) -> String {
+    let mut name = name.to_uppercase();
+    while let Some(rest) = PREFIXES.iter().find_map(|prefix| name.strip_prefix(prefix)) {
+        name = rest.to_owned();
+    }
+    name
+}
+
+/// The sheets a reference is to, one or a run of them, if the workbook has
+/// them.
+fn sheets_of<'a>(
+    workbook: &'a Workbook,
+    on: SheetId,
+    reference: &Reference,
+) -> Option<&'a [Sheet]> {
+    let sheets = workbook.sheets();
+    let place = |id: SheetId| sheets.iter().position(|sheet| sheet.id() == id);
+    let named = |name: &String| place(workbook.sheet_by_name(name)?.id());
+    let first = match &reference.sheet {
+        None => place(on)?,
+        Some(name) => named(name)?,
+    };
+    let last = match &reference.last {
+        None => first,
+        Some(name) => named(name)?,
+    };
+    Some(&sheets[first.min(last)..=first.max(last)])
+}
+
+fn area_of(reference: &Reference) -> CellRange {
+    let (top, left, bottom, right) = reference.area.bounds();
+    CellRange::new(CellRef::new(top, left), CellRef::new(bottom, right))
 }
 
 /// What was put in a cell, whatever its formula last gave; `None` in one

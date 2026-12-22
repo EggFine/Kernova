@@ -6,10 +6,10 @@
 //! and undoing one leaves the other.
 
 use crate::{
-    Alignment, CellRef, Color, Field, InlineImage, LineSpacing, ListDef, ListKind, ListRef,
-    Margins, Metadata, NumberFormat, PageSetup, PageStories, Paragraph, ParagraphProps, RunProps,
-    Section, SectionId, SectionStart, Settings, StoryId, Style, StyleId, StyleKind, TableColumn,
-    TableDef, TableRow, VerticalAlign,
+    Alignment, CellRef, Color, Comment, CommentMark, Field, InlineImage, LineSpacing, ListDef,
+    ListKind, ListRef, Margins, Metadata, NumberFormat, PageSetup, PageStories, Paragraph,
+    ParagraphProps, RunProps, Section, SectionId, SectionStart, Settings, Stamp, StoryId, Style,
+    StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow, VerticalAlign,
 };
 use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
 use std::mem::discriminant;
@@ -135,7 +135,7 @@ attributes! {
     /// A setting of text.
     RunAttribute of RunProps, all RunProps {
         style, bold, italic, underline, strikethrough, vertical_align, font_family,
-        font_family_east_asia, font_size, color, highlight, link, image, field,
+        font_family_east_asia, font_size, color, highlight, link, image, field, comments,
     } =>
     Style(Option<StyleId>) = style;
     Bold(Option<bool>) = bold;
@@ -151,6 +151,7 @@ attributes! {
     Link(Option<String>) = link;
     Image(Option<InlineImage>) = image;
     Field(Option<Field>) = field;
+    @in Comment(CommentMark) = comments;
 }
 
 attributes! {
@@ -176,19 +177,20 @@ attributes! {
     /// A setting of a paragraph as a whole. Its text is no setting: edits
     /// record that by itself.
     ParagraphAttribute of Paragraph, all Paragraph {
-        style, props, list, cell, section, runs: _,
+        style, props, list, cell, section, comments, runs: _,
     } =>
     Style(StyleId) = style;
     List(Option<ListRef>) = list;
     Cell(Option<CellRef>) = cell;
     Section(Option<SectionId>) = section;
+    @in Comment(CommentMark) = comments;
     @in Props(ParagraphPropsAttribute) = props;
 }
 
 attributes! {
     /// A setting of a style.
     StyleAttribute of Style, all Style {
-        id: _, name, kind, based_on, next, outline_level, paragraph, run,
+        id: _, name, kind, based_on, next, outline_level, listing, paragraph, run,
     } =>
     Name(String) = name;
     /// Edits leave it as it is, but two people may each add a style of the
@@ -197,6 +199,7 @@ attributes! {
     BasedOn(Option<StyleId>) = based_on;
     Next(Option<StyleId>) = next;
     OutlineLevel(Option<u8>) = outline_level;
+    Listing(Option<StyleListing>) = listing;
     @in Paragraph(ParagraphPropsAttribute) = paragraph;
     @in Run(RunAttribute) = run;
 }
@@ -263,6 +266,15 @@ attributes! {
     /// A setting of the document as a whole.
     SettingsAttribute of Settings, all Settings { different_even_pages } =>
     DifferentEvenPages(bool) = different_even_pages;
+}
+
+attributes! {
+    /// A setting of a comment. Its text is a story of its own.
+    CommentAttribute of Comment, all Comment { by, initials, reply_to, done } =>
+    By(Stamp) = by;
+    Initials(String) = initials;
+    ReplyTo(Option<StoryId>) = reply_to;
+    Done(bool) = done;
 }
 
 attributes! {

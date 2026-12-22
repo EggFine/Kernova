@@ -1,4 +1,6 @@
-use crate::{CellRef, Field, IMAGE_CHAR, ListRef, ParagraphProps, RunProps, SectionId, StyleId};
+use crate::{
+    CellRef, CommentMarks, Field, IMAGE_CHAR, ListRef, ParagraphProps, RunProps, SectionId, StyleId,
+};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -56,6 +58,10 @@ pub struct Paragraph {
     /// with is named by none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<SectionId>,
+    /// The comments on the paragraph as a whole, for one without text to be
+    /// on. Those on its text are with the text.
+    #[serde(default, skip_serializing_if = "CommentMarks::is_empty")]
+    pub comments: CommentMarks,
     #[serde(default)]
     pub runs: Vec<Run>,
 }
@@ -68,6 +74,7 @@ impl Default for Paragraph {
             list: None,
             cell: None,
             section: None,
+            comments: CommentMarks::default(),
             runs: Vec::new(),
         }
     }
@@ -169,13 +176,23 @@ impl Paragraph {
 
     /// The formatting text typed at `offset` takes: that of the character
     /// before it, or of the first character at the start, without an image or
-    /// a field.
+    /// a field. A comment takes such text in if it goes on after it.
     pub fn props_at(&self, offset: usize) -> RunProps {
         let mut start = 0;
-        for run in &self.runs {
+        for (index, run) in self.runs.iter().enumerate() {
             let end = start + run.text.len();
             if offset <= end && (offset > start || start == 0) && !run.text.is_empty() {
-                return run.props.clone().without_object();
+                let mut props = run.props.clone().without_object();
+                if offset == end {
+                    let next = self.runs[index + 1..]
+                        .iter()
+                        .find(|run| !run.text.is_empty());
+                    let next = next.map(|run| run.props.comments.clone());
+                    props.comments.keep(&next.unwrap_or_default());
+                } else if offset == 0 {
+                    props.comments = CommentMarks::default();
+                }
+                return props;
             }
             start = end;
         }

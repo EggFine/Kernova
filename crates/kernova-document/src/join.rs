@@ -267,6 +267,9 @@ impl Setting {
             (Setting::Section(id, one), Setting::Section(other, two)) if id == other => {
                 same!(one, two, |change| Setting::Section(*id, change))
             }
+            (Setting::Comment(id, one), Setting::Comment(other, two)) if id == other => {
+                same!(one, two, |change| Setting::Comment(*id, change))
+            }
             (Setting::Theme(one), Setting::Theme(two)) => {
                 same!(one, two, |change| Setting::Theme(Box::new(change)))
             }

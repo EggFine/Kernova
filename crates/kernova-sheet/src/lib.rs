@@ -23,6 +23,7 @@
 //! [`format`] shows values in Excel's General format and in common number
 //! formats; [`csv`] reads and writes CSV.
 
+mod beside;
 mod cell;
 mod cells;
 mod changes;

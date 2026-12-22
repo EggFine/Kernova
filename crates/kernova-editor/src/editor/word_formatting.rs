@@ -171,13 +171,16 @@ pub fn next_case(text: &str) -> CaseChange {
 }
 
 /// Character formatting with only what clearing it keeps, as Word's does:
-/// the highlight, the link and the picture.
+/// the highlight, the link and what is no text: a picture, a field and the
+/// comments.
 fn kept_when_cleared(props: &RunProps) -> RunProps {
     RunProps {
         style: props.link.as_ref().and(props.style.clone()),
         highlight: props.highlight,
         link: props.link.clone(),
         image: props.image,
+        field: props.field,
+        comments: props.comments.clone(),
         ..RunProps::default()
     }
 }
@@ -579,6 +582,8 @@ impl Editor {
         };
         run.link = None;
         run.image = None;
+        run.field = None;
+        run.comments = Default::default();
         if run.style.as_ref() == Some(&StyleId::HYPERLINK) {
             run.style = None;
         }
@@ -613,6 +618,8 @@ impl Editor {
             let mut next = copied.run.clone();
             next.link = props.link.clone();
             next.image = props.image;
+            next.field = props.field;
+            next.comments = props.comments.clone();
             if props.link.is_some() && next.style.is_none() {
                 next.style = props.style.clone();
             }

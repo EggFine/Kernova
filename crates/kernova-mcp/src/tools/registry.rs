@@ -10,14 +10,18 @@
 //! new group is a file of its own and one line in its kind's `GROUPS`. MCP
 //! and the assistant in the window both take their tools from here.
 
+use super::Kind;
 use super::args::{Args, ToolError};
 use serde_json::{Value, json};
 
 /// A kind of file the tools work on: a document, a workbook or a
 /// presentation.
 pub trait File: Clone + 'static {
+    const KIND: Kind;
+
     /// What the user has selected in it.
-    type Selection: Clone;
+    type Selection: Clone + PartialEq;
+
     /// What an edit writes to.
     type Tx<'a>;
     /// Why an edit could not be made.
@@ -50,6 +54,20 @@ impl<'a, F: File> Open<'a, F> {
             modified: false,
             headless: false,
         }
+    }
+
+    /// The same file with something else selected.
+    pub fn selecting(mut self, selection: F::Selection) -> Self {
+        self.selection = selection;
+        self
+    }
+
+    pub fn content(&self) -> &'a F {
+        self.content
+    }
+
+    pub fn selection(&self) -> &F::Selection {
+        &self.selection
     }
 
     /// Whether it is the headless one of `kernova mcp`, which no window

@@ -1715,6 +1715,86 @@ async fn typing_goes_into_empty_placeholders_and_undoes_in_one_step(cx: &mut Tes
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Has an AI tool from outside make a change.
+fn tool(
+    window: AnyWindowHandle,
+    shown: &Entity<PresentationWindow>,
+    name: &str,
+    args: serde_json::Value,
+    cx: &mut TestAppContext,
+) {
+    use crate::file_window::{By, FileWindow};
+    act(window, shown, cx, |this, window, cx| {
+        let prepared = kernova_mcp::tools::prepare(name, &args, &FileWindow::open_file(this, cx));
+        let Ok(kernova_mcp::tools::Prepared::Edit(edit)) = prepared else {
+            panic!("{name} is refused");
+        };
+        this.make_edit(By::Agent, edit, window, cx).expect("made");
+    });
+}
+
+#[gpui_kit::test]
+async fn the_caret_stays_in_its_words_when_a_tool_changes_the_slide(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("beside", cx).await;
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    focus_slide(window, &shown, cx);
+    click_at(window, middle_of(&shown, PlaceholderKind::Object, cx), cx);
+    press(window, "ctrl-end", cx);
+    let (body, _) = placeholder(&shown, PlaceholderKind::Object, cx);
+    let texts = |cx: &mut TestAppContext| -> Vec<String> {
+        let paragraphs = paragraphs_of(&shown, PlaceholderKind::Object, cx);
+        paragraphs.into_iter().map(|(text, _)| text).collect()
+    };
+    let was = texts(cx);
+    // Two more above it: the caret goes along with its own.
+    let mut more = vec!["新一".to_owned(), "新二".to_owned()];
+    more.extend(was.clone());
+    let args = serde_json::json!({ "shape": body.to_string(), "paragraphs": more });
+    tool(window, &shown, "set_slide_text", args, cx);
+    assert!(editing(&shown, cx));
+    type_in(window, "尾", cx);
+    let now = texts(cx);
+    assert_eq!(now.len(), was.len() + 2);
+    assert_eq!(*now.last().unwrap(), format!("{}尾", was.last().unwrap()));
+    // Its words gone, what is typed goes nowhere.
+    let args = serde_json::json!({ "shape": body.to_string(), "paragraphs": ["别的"] });
+    tool(window, &shown, "set_slide_text", args, cx);
+    assert!(!editing(&shown, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn what_a_tool_changes_while_the_file_is_saved_to_close_is_saved_too(
+    cx: &mut TestAppContext,
+) {
+    let (dir, window, shown) = sample_window("closing", cx).await;
+    let path = dir.join("最后.knp");
+    cx.update_window(window, |_, window, cx| {
+        shown.update(cx, |this, cx| {
+            let file = super::SlidesFile {
+                path: path.clone(),
+                format: PresentationFormat::Native,
+                dropped: Vec::new(),
+                stamp: None,
+            };
+            this.write_now(file, None, true, window, cx);
+            let slide = this.presentation.slides()[0].id;
+            std::rc::Rc::make_mut(&mut this.presentation)
+                .edit(kernova_slides::Origin::Mcp, |tx| {
+                    tx.set_notes(slide, "赶上了")
+                })
+                .map(|((), transaction)| this.history.record(transaction))
+                .expect("made");
+        });
+    })
+    .expect("window is open");
+    cx.run_until_parked();
+    let saved = kernova_format::presentation::open(&path).expect("saved").1;
+    assert_eq!(saved.presentation.slides()[0].notes, "赶上了");
+    assert!(cx.update_window(window, |_, _, _| ()).is_err(), "closed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui_kit::test]
 async fn an_input_method_selection_and_formatting_change_the_text(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler as _;

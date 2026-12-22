@@ -4258,6 +4258,7 @@ name = "kernova-document"
 version = "0.2.0"
 dependencies = [
  "kernova-history",
+ "kernova-review",
  "kernova-theme",
  "serde",
  "serde_json",
@@ -4391,6 +4392,14 @@ dependencies = [
  "kernova-slides",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "kernova-review"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 //! Reading a DOCX package into a document.
 
 mod body;
+mod comments;
 mod fields;
 mod numbering;
 mod pictures;
@@ -35,7 +36,7 @@ pub(crate) enum Warning {
     UnreadablePageTexts,
     TrackedChanges,
     Notes,
-    Comments,
+    UnreadableComments,
     Equations,
     HiddenText,
     UnreadableStyles,
@@ -58,7 +59,7 @@ impl Warning {
             Warning::UnreadablePageTexts => "有的页眉或页脚无法读取，没有导入。",
             Warning::TrackedChanges => "修订已全部接受。",
             Warning::Notes => "脚注和尾注没有导入。",
-            Warning::Comments => "批注没有导入。",
+            Warning::UnreadableComments => "无法读取批注，批注没有导入。",
             Warning::Equations => "公式已转换为普通文字。",
             Warning::HiddenText => "隐藏文字已作为普通文字导入。",
             Warning::UnreadableStyles => "无法读取样式定义，已改用默认样式。",
