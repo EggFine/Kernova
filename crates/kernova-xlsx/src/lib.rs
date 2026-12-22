@@ -73,7 +73,13 @@ pub fn import(bytes: &[u8]) -> Result<ImportedWorkbook, XlsxError> {
 
 /// Writes a workbook as an XLSX file.
 pub fn export(workbook: &Workbook) -> Result<Vec<u8>, XlsxError> {
-    export::export(workbook)
+    export::export(workbook, false)
+}
+
+/// Writes a workbook as an XLSM file, the kind that may hold macros:
+/// Excel only opens a file named `.xlsm` if its content says so too.
+pub fn export_macro_enabled(workbook: &Workbook) -> Result<Vec<u8>, XlsxError> {
+    export::export(workbook, true)
 }
 
 #[cfg(test)]

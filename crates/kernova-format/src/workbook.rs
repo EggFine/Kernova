@@ -175,8 +175,23 @@ pub fn open(path: &Path) -> Result<(WorkbookFormat, ImportedWorkbook), FormatErr
 
 /// Saves a workbook in the given format, the way [`crate::save`] saves a
 /// document: written beside the target and moved over it.
+///
+/// A file named `.xlsm` is written as a macro-enabled workbook, which is
+/// the only kind Excel opens under that name.
 pub fn save(path: &Path, format: WorkbookFormat, workbook: &Workbook) -> Result<(), FormatError> {
-    save_with(path, || export(format, workbook))
+    save_with(path, || {
+        if format == WorkbookFormat::Xlsx && is_macro_enabled(path) {
+            Ok(kernova_xlsx::export_macro_enabled(workbook)?)
+        } else {
+            export(format, workbook)
+        }
+    })
+}
+
+/// Whether the file's name says it is a macro-enabled Excel workbook.
+fn is_macro_enabled(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsm"))
 }
 
 #[cfg(test)]
@@ -244,6 +259,34 @@ mod tests {
             if format == WorkbookFormat::Native {
                 assert_eq!(imported.workbook, workbook);
             }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Excel refuses a file whose name and content type disagree.
+    #[test]
+    fn the_content_type_follows_the_extension() {
+        use std::io::Read;
+        let dir = temp_dir("xlsm");
+        for (name, marker) in [
+            ("表格.xlsx", "spreadsheetml.sheet.main+xml"),
+            ("表格.xlsm", "ms-excel.sheet.macroEnabled.main+xml"),
+            ("表格.XLSM", "ms-excel.sheet.macroEnabled.main+xml"),
+        ] {
+            let path = dir.join(name);
+            save(&path, WorkbookFormat::Xlsx, &sample()).unwrap();
+            let mut archive = zip::ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+            let mut types = String::new();
+            archive
+                .by_name("[Content_Types].xml")
+                .unwrap()
+                .read_to_string(&mut types)
+                .unwrap();
+            assert_eq!(types.matches(".main+xml").count(), 1, "{name}");
+            assert!(types.contains(marker), "{name}: {types}");
+            let (format, imported) = open(&path).unwrap();
+            assert_eq!(format, WorkbookFormat::Xlsx);
+            assert_eq!(imported.workbook.sheets().len(), 1);
         }
         fs::remove_dir_all(&dir).unwrap();
     }
