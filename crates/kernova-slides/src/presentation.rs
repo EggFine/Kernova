@@ -344,6 +344,13 @@ impl Presentation {
         id
     }
 
+    /// Leaves out ids, as if someone else had given them.
+    #[cfg(test)]
+    pub(crate) fn skip_ids(&mut self, count: u64) {
+        self.next_slide_id += count;
+        self.next_shape_id += count;
+    }
+
     pub(crate) fn next_image_id(&self) -> ImageId {
         ImageId(self.images.keys().next_back().map_or(1, |id| id.0 + 1))
     }
@@ -397,7 +404,7 @@ impl Presentation {
 
     /// Checks every invariant: unique ids, valid content, existing
     /// pictures.
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         if !self.slide_size.is_valid() {
             return Err(EditError::InvalidSlideSize.to_string());
         }

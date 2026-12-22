@@ -13,25 +13,38 @@
 //!
 //! Every change goes through [`Presentation::edit`], which records a
 //! [`Transaction`]; [`History`] undoes and redoes them exactly, and a
-//! failed edit leaves the presentation as it was. A presentation may have
-//! no slides at all, as PowerPoint allows.
+//! failed edit leaves the presentation as it was. What an edit did is
+//! recorded setting by setting and letter by letter, so an earlier one can
+//! be taken back under later ones, and two made at once both hold. A
+//! presentation may have no slides at all, as PowerPoint allows.
 //!
 //! [`Presentation::outline`] and [`Presentation::plain_text`] give the
 //! presentation's text, for search and for AI tools.
 
+mod attribute;
+mod delta;
 mod error;
 mod excerpt;
 mod history;
 mod id;
+mod meet;
 mod presentation;
 mod shape;
 mod slide;
+mod step;
+#[cfg(test)]
+mod testing;
 mod text;
 mod theme;
 mod themed;
 mod transaction;
 mod transition;
 
+pub use attribute::{
+    BodyAttribute, Form, MetaAttribute, ParagraphAttribute, RunAttribute, ShapeAttribute,
+    SlideAttribute, ThemeAttribute,
+};
+pub use delta::{Piece, TextDelta, TextOp};
 pub use error::EditError;
 pub use history::History;
 pub use id::{ShapeId, SlideId};
@@ -46,12 +59,13 @@ pub use shape::{
     picture_fill,
 };
 pub use slide::{Layout, PlaceholderTemplate, Slide, SlideProps};
+pub use step::{Listed, Step, TextPlace};
 pub use text::{
     Bullet, MAX_FONT_SIZE, MAX_LEVEL, MAX_NUMBER_START, MIN_FONT_SIZE, NUMBER_SCHEMES, RunFormat,
     Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,
 };
 pub use theme::{BAND_TINT, LIGHT_BAND_TINT, LINE_SHADE, Recolor, Theme, shade, tint};
-pub use transaction::{Step, Transaction, Tx, ZOrder};
+pub use transaction::{Transaction, Tx, ZOrder};
 
 // The types the model shares with Kernova's documents.
 pub use kernova_document::{
@@ -64,7 +78,7 @@ pub use kernova_drawing::style::{
     InnerShadow, Insets, Join, LineEnd, LineEndKind, MAX_STOPS, Mirror, Outline, Pattern,
     PatternFill, PictureFill, PictureId, PictureMode, Reflection, Shadow, Stop,
 };
-pub use kernova_history::{RequestId, RequestState, Revision};
+pub use kernova_history::{Attribute, Change, Priority, RequestId, RequestState, Revision};
 pub use kernova_theme::{
     DEFAULT_THEME_NAME, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };

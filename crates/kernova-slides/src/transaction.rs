@@ -1,109 +1,19 @@
-//! Undoable edits: [`Presentation::edit`], its [`Tx`] and the [`Step`]s it
-//! records.
+//! Undoable edits: [`Presentation::edit`], its [`Tx`] and the
+//! [`Transaction`] of [`Step`]s it records.
 
+use crate::attribute::{MetaAttribute, SlideAttribute, ThemeAttribute};
+use crate::delta::TextDelta;
 use crate::shape::{Crop, Frame, Geometry, Picture, Shape, ShapeKind, Table, check_fill};
 use crate::slide::{Layout, Slide, SlideProps};
+use crate::step::{Listed, Step, TextPlace, notes_text, push_joined};
 use crate::text::{RunFormat, TextBody, TextParagraph, paragraphs_from_text};
 use crate::{EditError, Presentation, ShapeId, SlideId, SlideSize, Theme};
 use kernova_document::{ImageData, ImageId, Metadata, Origin};
 use kernova_drawing::style::{Effects, Fill, Outline};
+use kernova_history::{Attribute, Change};
 use kernova_theme::{Color, Share, ThemeColor, ThemeSlot};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
-
-/// One reversible change. Each step records the state it replaces, so
-/// [`Step::inverted`] undoes it exactly.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Step {
-    /// Replaces `removed`, the slides starting at `index`, with `inserted`.
-    ReplaceSlides {
-        index: usize,
-        removed: Vec<Slide>,
-        inserted: Vec<Slide>,
-    },
-    /// Replaces `removed`, the shapes of a slide starting at `index` in its
-    /// z-order, with `inserted`.
-    ReplaceShapes {
-        slide: SlideId,
-        index: usize,
-        removed: Vec<Shape>,
-        inserted: Vec<Shape>,
-    },
-    /// Changes a slide's layout, notes, background or visibility.
-    SetSlideProps {
-        slide: SlideId,
-        old: Box<SlideProps>,
-        new: Box<SlideProps>,
-    },
-    SetSlideSize {
-        old: SlideSize,
-        new: SlideSize,
-    },
-    SetMeta {
-        old: Box<Metadata>,
-        new: Box<Metadata>,
-    },
-    SetTheme {
-        old: Box<Theme>,
-        new: Box<Theme>,
-    },
-    /// Adds (`old` is `None`) or removes (`new` is `None`) a picture's
-    /// data.
-    SetImage {
-        id: ImageId,
-        old: Option<Box<ImageData>>,
-        new: Option<Box<ImageData>>,
-    },
-}
-
-impl Step {
-    pub fn inverted(&self) -> Step {
-        match self {
-            Step::ReplaceSlides {
-                index,
-                removed,
-                inserted,
-            } => Step::ReplaceSlides {
-                index: *index,
-                removed: inserted.clone(),
-                inserted: removed.clone(),
-            },
-            Step::ReplaceShapes {
-                slide,
-                index,
-                removed,
-                inserted,
-            } => Step::ReplaceShapes {
-                slide: *slide,
-                index: *index,
-                removed: inserted.clone(),
-                inserted: removed.clone(),
-            },
-            Step::SetSlideProps { slide, old, new } => Step::SetSlideProps {
-                slide: *slide,
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::SetSlideSize { old, new } => Step::SetSlideSize {
-                old: *new,
-                new: *old,
-            },
-            Step::SetMeta { old, new } => Step::SetMeta {
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::SetTheme { old, new } => Step::SetTheme {
-                old: new.clone(),
-                new: old.clone(),
-            },
-            Step::SetImage { id, old, new } => Step::SetImage {
-                id: *id,
-                old: new.clone(),
-                new: old.clone(),
-            },
-        }
-    }
-}
 
 /// The steps of one edit, applied together and undone together.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -137,12 +47,11 @@ impl Transaction {
         };
         for step in &self.steps {
             match step {
-                Step::ReplaceSlides { inserted, .. } => {
-                    inserted.iter().for_each(|slide| add(slide.id));
-                }
-                Step::ReplaceShapes { slide, .. } | Step::SetSlideProps { slide, .. } => {
-                    add(*slide)
-                }
+                Step::Slides(list) => list.added.iter().for_each(|slide| add(slide.id)),
+                Step::Shapes { slide, .. }
+                | Step::SetSlide { slide, .. }
+                | Step::SetShape { slide, .. }
+                | Step::Text { slide, .. } => add(*slide),
                 _ => {}
             }
         }
@@ -184,145 +93,7 @@ impl Presentation {
     /// Applies a recorded transaction, such as an undo. If a step does not
     /// match the presentation, nothing is changed.
     pub fn apply(&mut self, transaction: &Transaction) -> Result<(), EditError> {
-        for (applied, step) in transaction.steps.iter().enumerate() {
-            if let Err(error) = self.apply_step(step) {
-                self.rollback(&transaction.steps[..applied]);
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
-    fn rollback(&mut self, applied: &[Step]) {
-        for step in applied.iter().rev() {
-            self.apply_step(&step.inverted())
-                .expect("the inverse of an applied step applies");
-        }
-    }
-
-    fn apply_step(&mut self, step: &Step) -> Result<(), EditError> {
-        match step {
-            Step::ReplaceSlides {
-                index,
-                removed,
-                inserted,
-            } => {
-                let slides = self.slides();
-                let end = index
-                    .checked_add(removed.len())
-                    .filter(|&end| end <= slides.len())
-                    .ok_or(EditError::Mismatch)?;
-                if slides[*index..end] != removed[..] {
-                    return Err(EditError::Mismatch);
-                }
-                // Ids stay unique, and pictures keep their data.
-                let outside = slides[..*index].iter().chain(&slides[end..]);
-                let mut slide_ids = HashSet::new();
-                let mut shape_ids = HashSet::new();
-                for slide in outside {
-                    slide_ids.insert(slide.id);
-                    shape_ids.extend(slide.shapes.iter().map(|shape| shape.id));
-                }
-                for slide in inserted {
-                    if !slide_ids.insert(slide.id) {
-                        return Err(EditError::Mismatch);
-                    }
-                    for shape in &slide.shapes {
-                        if !shape_ids.insert(shape.id) {
-                            return Err(EditError::Mismatch);
-                        }
-                        self.check_picture_data(shape)?;
-                    }
-                }
-                self.slides_mut()
-                    .splice(*index..end, inserted.iter().cloned());
-                for slide in inserted {
-                    self.note_slide(slide);
-                }
-            }
-            Step::ReplaceShapes {
-                slide,
-                index,
-                removed,
-                inserted,
-            } => {
-                let slide_index = self.slide_index(*slide).ok_or(EditError::Mismatch)?;
-                let shapes = &self.slides()[slide_index].shapes;
-                let end = index
-                    .checked_add(removed.len())
-                    .filter(|&end| end <= shapes.len())
-                    .ok_or(EditError::Mismatch)?;
-                if shapes[*index..end] != removed[..] {
-                    return Err(EditError::Mismatch);
-                }
-                let removed_ids: HashSet<ShapeId> = removed.iter().map(|s| s.id).collect();
-                let mut ids: HashSet<ShapeId> = self
-                    .shapes()
-                    .map(|(_, shape)| shape.id)
-                    .filter(|id| !removed_ids.contains(id))
-                    .collect();
-                for shape in inserted {
-                    if !ids.insert(shape.id) {
-                        return Err(EditError::Mismatch);
-                    }
-                    self.check_picture_data(shape)?;
-                }
-                self.slides_mut()[slide_index]
-                    .shapes
-                    .splice(*index..end, inserted.iter().cloned());
-                for shape in inserted {
-                    self.note_shape(shape);
-                }
-            }
-            Step::SetSlideProps { slide, old, new } => {
-                let index = self.slide_index(*slide).ok_or(EditError::Mismatch)?;
-                if self.slides()[index].props() != **old {
-                    return Err(EditError::Mismatch);
-                }
-                self.check_background(new.background.as_ref())
-                    .map_err(|_| EditError::Mismatch)?;
-                self.slides_mut()[index].set_props((**new).clone());
-            }
-            Step::SetSlideSize { old, new } => {
-                if self.slide_size() != *old {
-                    return Err(EditError::Mismatch);
-                }
-                self.set_slide_size_raw(*new);
-            }
-            Step::SetMeta { old, new } => {
-                if self.meta() != &**old {
-                    return Err(EditError::Mismatch);
-                }
-                self.set_meta_raw((**new).clone());
-            }
-            Step::SetTheme { old, new } => {
-                if self.theme() != &**old {
-                    return Err(EditError::Mismatch);
-                }
-                self.check_theme(new).map_err(|_| EditError::Mismatch)?;
-                self.set_theme_raw((**new).clone());
-            }
-            Step::SetImage { id, old, new } => {
-                if self.image(*id) != old.as_deref() {
-                    return Err(EditError::Mismatch);
-                }
-                if new.is_none() && self.referenced_images().contains(id) {
-                    return Err(EditError::Mismatch);
-                }
-                self.set_image_raw(*id, new.as_deref().cloned());
-            }
-        }
-        self.resolve_colors_of(step);
-        Ok(())
-    }
-
-    fn check_picture_data(&self, shape: &Shape) -> Result<(), EditError> {
-        match &shape.kind {
-            ShapeKind::Picture(picture) if self.image(picture.image).is_none() => {
-                Err(EditError::Mismatch)
-            }
-            _ => Ok(()),
-        }
+        self.apply_steps(&transaction.steps)
     }
 }
 
@@ -357,10 +128,10 @@ impl Tx<'_> {
         if old == meta {
             return Ok(());
         }
-        self.push(Step::SetMeta {
-            old: Box::new(old),
-            new: Box::new(meta),
-        })
+        for change in MetaAttribute::changes(&old, &meta) {
+            self.push(Step::SetMeta(Box::new(change)))?;
+        }
+        Ok(())
     }
 
     /// Sets the size of every slide. Shapes keep their frames.
@@ -372,7 +143,7 @@ impl Tx<'_> {
         if old == size {
             return Ok(());
         }
-        self.push(Step::SetSlideSize { old, new: size })
+        self.push(Step::SetSlideSize(Change::new(old, size)))
     }
 
     /// Adds a picture's data for picture shapes to show, and returns its id.
@@ -395,7 +166,7 @@ impl Tx<'_> {
         let size = self.pres.slide_size();
         let pres = &mut *self.pres;
         let slide = Slide::from_layout(id, layout, size, || pres.alloc_shape_id());
-        self.replace_slides(index, 0, vec![slide])?;
+        self.put_slide(index, slide)?;
         Ok(id)
     }
 
@@ -411,13 +182,14 @@ impl Tx<'_> {
             shape.id = self.pres.alloc_shape_id();
         }
         let id = slide.id;
-        self.replace_slides(index, 0, vec![slide])?;
+        self.put_slide(index, slide)?;
         Ok(id)
     }
 
     pub fn delete_slide(&mut self, id: SlideId) -> Result<(), EditError> {
         let index = self.slide_index(id)?;
-        self.replace_slides(index, 1, Vec::new())
+        let list = Listed::removal(self.pres.slides(), index);
+        self.push(Step::Slides(Box::new(list)))
     }
 
     /// Moves a slide so that it ends up at `to`, counted in the order after
@@ -430,9 +202,11 @@ impl Tx<'_> {
         if from == to {
             return Ok(());
         }
-        let slide = self.pres.slides()[from].clone();
-        self.replace_slides(from, 1, Vec::new())?;
-        self.replace_slides(to, 0, vec![slide])
+        self.push(Step::Slides(Box::new(Listed::movement(
+            self.pres.slides(),
+            from,
+            to,
+        ))))
     }
 
     /// Copies a slide, with new ids for it and its shapes, and puts the copy
@@ -470,10 +244,10 @@ impl Tx<'_> {
         if old == theme {
             return Ok(());
         }
-        self.push(Step::SetTheme {
-            old: Box::new(old),
-            new: Box::new(theme),
-        })
+        for change in ThemeAttribute::changes(&old, &theme) {
+            self.push(Step::SetTheme(Box::new(change)))?;
+        }
+        Ok(())
     }
 
     /// Changes the theme as PowerPoint's 设计 tab does: what is coloured in
@@ -642,12 +416,7 @@ impl Tx<'_> {
         self.pres.check_shape(&shape)?;
         shape.id = self.pres.alloc_shape_id();
         let id = shape.id;
-        self.push(Step::ReplaceShapes {
-            slide,
-            index: z_index,
-            removed: Vec::new(),
-            inserted: vec![shape],
-        })?;
+        self.list_shapes(index, |shapes| Listed::insertion(shapes, z_index, shape))?;
         Ok(id)
     }
 
@@ -759,14 +528,7 @@ impl Tx<'_> {
 
     pub fn remove_shape(&mut self, id: ShapeId) -> Result<(), EditError> {
         let (slide_index, index) = self.locate(id)?;
-        let slide = &self.pres.slides()[slide_index];
-        let (slide, removed) = (slide.id, vec![slide.shapes[index].clone()]);
-        self.push(Step::ReplaceShapes {
-            slide,
-            index,
-            removed,
-            inserted: Vec::new(),
-        })
+        self.list_shapes(slide_index, |shapes| Listed::removal(shapes, index))
     }
 
     /// Moves a shape in its slide's z-order.
@@ -783,20 +545,7 @@ impl Tx<'_> {
         if to == from {
             return Ok(());
         }
-        let slide_id = slide.id;
-        let shape = slide.shapes[from].clone();
-        self.push(Step::ReplaceShapes {
-            slide: slide_id,
-            index: from,
-            removed: vec![shape.clone()],
-            inserted: Vec::new(),
-        })?;
-        self.push(Step::ReplaceShapes {
-            slide: slide_id,
-            index: to,
-            removed: Vec::new(),
-            inserted: vec![shape],
-        })
+        self.list_shapes(slide_index, |shapes| Listed::movement(shapes, from, to))
     }
 
     /// Changes a shape as a whole. The change is checked as other edits
@@ -819,13 +568,10 @@ impl Tx<'_> {
         }
         self.pres.check_shape(&shape)?;
         let slide = self.pres.slides()[slide_index].id;
-        let removed = vec![current.clone()];
-        self.push(Step::ReplaceShapes {
-            slide,
-            index,
-            removed,
-            inserted: vec![shape],
-        })
+        for step in self.pres.slides()[slide_index].shapes[index].steps_to(slide, &shape) {
+            self.push(step)?;
+        }
+        Ok(())
     }
 
     pub fn set_frame(&mut self, id: ShapeId, frame: Frame) -> Result<(), EditError> {
@@ -1071,33 +817,49 @@ impl Tx<'_> {
         let old = self.pres.slides()[index].props();
         let mut new = old.clone();
         f(&mut new);
-        if new == old {
-            return Ok(());
+        // The slides without their shapes, for what differs.
+        let [old, new] = [old, new].map(|props| {
+            let mut bare = Slide::new(slide, props.layout);
+            bare.set_props(props);
+            bare
+        });
+        for change in SlideAttribute::changes(&old, &new) {
+            self.push(Step::SetSlide {
+                slide,
+                change: Box::new(change),
+            })?;
         }
-        self.push(Step::SetSlideProps {
-            slide,
-            old: Box::new(old),
-            new: Box::new(new),
-        })
+        if old.notes != new.notes {
+            let delta = TextDelta::between(&notes_text(&old.notes), &notes_text(&new.notes));
+            self.push(Step::Text {
+                slide,
+                place: TextPlace::Notes,
+                delta,
+            })?;
+        }
+        Ok(())
     }
 
-    fn replace_slides(
+    fn put_slide(&mut self, index: usize, slide: Slide) -> Result<(), EditError> {
+        let list = Listed::insertion(self.pres.slides(), index, slide);
+        self.push(Step::Slides(Box::new(list)))
+    }
+
+    /// Changes which shapes the slide at a place has, or their order.
+    fn list_shapes(
         &mut self,
-        index: usize,
-        count: usize,
-        inserted: Vec<Slide>,
+        slide: usize,
+        f: impl FnOnce(&[Shape]) -> Listed<ShapeId, Shape>,
     ) -> Result<(), EditError> {
-        let removed = self.pres.slides()[index..index + count].to_vec();
-        self.push(Step::ReplaceSlides {
-            index,
-            removed,
-            inserted,
-        })
+        let slide = &self.pres.slides()[slide];
+        let list = Box::new(f(&slide.shapes));
+        let slide = slide.id;
+        self.push(Step::Shapes { slide, list })
     }
 
     fn push(&mut self, step: Step) -> Result<(), EditError> {
         self.pres.apply_step(&step)?;
-        self.steps.push(step);
+        push_joined(&mut self.steps, step);
         Ok(())
     }
 }
