@@ -5,7 +5,7 @@ use crate::story::{END, SavedStory};
 use crate::{
     AreaGrid, BlockId, CellRef, EditError, HeaderFooter, ImageData, ImageId, LineId, ListDef,
     ListId, MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, StoryId,
-    StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId,
+    StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId, Theme,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -120,6 +120,8 @@ impl Range {
 pub struct Document {
     meta: Metadata,
     page: PageSetup,
+    #[serde(skip_serializing_if = "Theme::is_default")]
+    theme: Theme,
     #[serde(skip_serializing_if = "HeaderFooter::is_empty")]
     header_footer: HeaderFooter,
     styles: Styles,
@@ -163,6 +165,11 @@ impl Document {
 
     pub fn page(&self) -> &PageSetup {
         &self.page
+    }
+
+    /// The colors and fonts the document's own may follow.
+    pub fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     /// The header and footer of every page.
@@ -352,13 +359,15 @@ impl Document {
     }
 
     /// Character formatting of a run after applying the paragraph style and
-    /// the run's character style.
+    /// the run's character style, with the fonts' names where it follows the
+    /// theme's.
     pub fn effective_run_props(&self, paragraph: &Paragraph, run: &RunProps) -> RunProps {
         let mut props = self.styles.resolve_paragraph(&paragraph.style).run;
         if let Some(style) = &run.style {
             props.merge(&self.styles.resolve_character(style));
         }
         props.merge(run);
+        props.resolve_fonts(&self.theme.fonts);
         props
     }
 
@@ -595,6 +604,10 @@ impl Document {
         &mut self.page
     }
 
+    pub(crate) fn theme_mut(&mut self) -> &mut Theme {
+        &mut self.theme
+    }
+
     pub(crate) fn header_footer_mut(&mut self) -> &mut HeaderFooter {
         &mut self.header_footer
     }
@@ -605,6 +618,11 @@ impl Document {
 
     pub(crate) fn styles_mut(&mut self) -> &mut Styles {
         &mut self.styles
+    }
+
+    /// Every block, to change its content. The ids must stay.
+    pub(crate) fn all_blocks_mut(&mut self) -> &mut [Block] {
+        self.blocks.all_mut()
     }
 
     pub(crate) fn lists_mut(&mut self) -> &mut BTreeMap<ListId, ListDef> {
@@ -653,6 +671,7 @@ impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         self.meta == other.meta
             && self.page == other.page
+            && self.theme == other.theme
             && self.header_footer == other.header_footer
             && self.styles == other.styles
             && self.lists == other.lists
@@ -680,6 +699,7 @@ impl Default for Document {
 pub struct DocumentBuilder {
     pub meta: Metadata,
     pub page: PageSetup,
+    pub theme: Theme,
     pub header_footer: HeaderFooter,
     pub styles: Styles,
     pub lists: BTreeMap<ListId, ListDef>,
@@ -794,6 +814,7 @@ impl DocumentBuilder {
         let mut document = Document {
             meta: self.meta,
             page: self.page,
+            theme: self.theme,
             header_footer: self.header_footer.normalized(),
             styles,
             lists,
@@ -803,6 +824,7 @@ impl DocumentBuilder {
             ids: Ids::default(),
         };
         document.count_ids();
+        document.resolve_colors();
         document
     }
 }
@@ -886,6 +908,8 @@ struct DocumentData {
     #[serde(default)]
     page: PageSetup,
     #[serde(default)]
+    theme: Theme,
+    #[serde(default)]
     header_footer: HeaderFooter,
     #[serde(default)]
     styles: Styles,
@@ -936,6 +960,7 @@ impl TryFrom<DocumentData> for Document {
         let mut document = Document {
             meta: data.meta,
             page: data.page,
+            theme: data.theme,
             header_footer: data.header_footer,
             styles,
             lists: data.lists,
@@ -945,6 +970,7 @@ impl TryFrom<DocumentData> for Document {
             ids: Ids::default(),
         };
         document.count_ids();
+        document.resolve_colors();
         for (_, paragraph) in document.all_paragraphs() {
             document
                 .validate_paragraph(paragraph)

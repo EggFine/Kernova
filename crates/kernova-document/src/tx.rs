@@ -12,7 +12,7 @@ use crate::{
     HeaderFooterAttribute, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListAttribute, ListDef,
     ListId, ListRef, MetaAttribute, Metadata, PageAttribute, PageSetup, Paragraph,
     ParagraphAttribute, Position, Range, Run, RunProps, Style, StyleAttribute, StyleId, StyleKind,
-    TableId,
+    TableId, Theme, ThemeAttribute,
 };
 use std::collections::BTreeSet;
 
@@ -387,10 +387,16 @@ impl<'a> Tx<'a> {
 
     /// Sets the header and footer of every page. One that shows nothing is
     /// dropped.
+    /// Changes the theme. What follows it, colors and fonts, follows.
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), EditError> {
+        let changes = ThemeAttribute::changes(self.doc.theme(), &theme);
+        self.set_all(changes, |change| Setting::Theme(Box::new(change)))
+    }
+
     pub fn set_header_footer(&mut self, header_footer: HeaderFooter) -> Result<(), EditError> {
         let new = header_footer.normalized();
         let changes = HeaderFooterAttribute::changes(self.doc.header_footer(), &new);
-        self.set_all(changes, Setting::HeaderFooter)
+        self.set_all(changes, |change| Setting::HeaderFooter(Box::new(change)))
     }
 
     pub fn set_meta(&mut self, meta: Metadata) -> Result<(), EditError> {
@@ -435,7 +441,9 @@ impl<'a> Tx<'a> {
             None => self.push(Step::Add(Box::new(Part::Style(style)))),
             Some(old) => {
                 let changes = StyleAttribute::changes(&old, &style);
-                self.set_all(changes, |change| Setting::Style(style.id.clone(), change))
+                self.set_all(changes, |change| {
+                    Setting::Style(style.id.clone(), Box::new(change))
+                })
             }
         }
     }

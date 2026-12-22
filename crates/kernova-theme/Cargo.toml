@@ -1,0 +1,13 @@
+[package]
+name = "kernova-theme"
+description = "Colours and fonts that follow a theme, shared by Kernova's documents, workbooks, presentations and drawings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
