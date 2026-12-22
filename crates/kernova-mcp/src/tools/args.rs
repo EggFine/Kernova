@@ -1,5 +1,6 @@
 //! What an agent gives a tool, and how it is told that a call is wrong.
 
+use kernova_document::Color;
 use serde_json::{Map, Value};
 use std::fmt;
 
@@ -58,7 +59,8 @@ impl<'a> Args<'a> {
         Ok(())
     }
 
-    fn get(&self, name: &str) -> Option<&'a Value> {
+    /// What was given, `null` counting as nothing given.
+    pub(crate) fn get(&self, name: &str) -> Option<&'a Value> {
         self.map?.get(name).filter(|value| !value.is_null())
     }
 
@@ -160,5 +162,109 @@ impl<'a> Args<'a> {
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Some)
+    }
+
+    /// One of a few words, each with what it stands for.
+    pub(crate) fn choice<T: Copy>(
+        &self,
+        name: &str,
+        choices: &[(&str, T)],
+    ) -> Result<Option<T>, ToolError> {
+        let Some(written) = self.str(name)? else {
+            return Ok(None);
+        };
+        choices
+            .iter()
+            .find(|(word, _)| *word == written)
+            .map(|(_, choice)| Some(*choice))
+            .ok_or_else(|| {
+                let words: Vec<String> = choices
+                    .iter()
+                    .map(|(word, _)| format!("{word:?}"))
+                    .collect();
+                ToolError::new(format!(
+                    "`{name}` cannot be {written:?}; use {}.",
+                    either(&words)
+                ))
+            })
+    }
+
+    /// A number from `min` to `max`, in `unit`.
+    pub(crate) fn number_in(
+        &self,
+        name: &str,
+        min: f64,
+        max: f64,
+        unit: &str,
+    ) -> Result<Option<f64>, ToolError> {
+        match self.number(name)? {
+            Some(value) if !(min..=max).contains(&value) => Err(ToolError::new(format!(
+                "`{name}` must be from {min} to {max} {unit}."
+            ))),
+            value => Ok(value),
+        }
+    }
+
+    /// A colour written `#RRGGBB`, or `Some(None)` for "", which takes the
+    /// colour away.
+    pub(crate) fn color(&self, name: &str) -> Result<Option<Option<Color>>, ToolError> {
+        match self.str(name)? {
+            None => Ok(None),
+            Some("") => Ok(Some(None)),
+            Some(hex) => match Color::from_hex(hex) {
+                Some(color) => Ok(Some(Some(color))),
+                None => Err(ToolError::new(format!(
+                    "`{name}` must be a color written as \"#RRGGBB\", not {hex:?}."
+                ))),
+            },
+        }
+    }
+
+    /// An array of objects, each read as arguments of its own that may only
+    /// have the given names.
+    pub(crate) fn objects(
+        &self,
+        name: &str,
+        names: &[&str],
+    ) -> Result<Option<Vec<Args<'a>>>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        let items = value
+            .as_array()
+            .ok_or_else(|| ToolError::new(format!("`{name}` must be an array of objects.")))?;
+        items
+            .iter()
+            .map(|item| Args::inside(name, item, names))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
+    /// An object given within the argument `name`, which may only have the
+    /// given names.
+    pub(crate) fn inside(
+        name: &str,
+        item: &'a Value,
+        names: &[&str],
+    ) -> Result<Args<'a>, ToolError> {
+        let map = item
+            .as_object()
+            .ok_or_else(|| ToolError::new(format!("Each of `{name}` must be an object.")))?;
+        if let Some(unknown) = map.keys().find(|key| !names.contains(&key.as_str())) {
+            return Err(ToolError::new(format!(
+                "Unknown `{unknown}` in `{name}`. Each takes {}.",
+                names.join(", ")
+            )));
+        }
+        Ok(Args { map: Some(map) })
+    }
+}
+
+/// Words joined as a sentence lists them: `a, b or c`.
+fn either(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [only] => only.clone(),
+        [most @ .., last] => format!("{} or {last}", most.join(", ")),
     }
 }
