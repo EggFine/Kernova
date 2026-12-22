@@ -4,10 +4,11 @@ use super::seat::{self, Does, Model, Seat, choose, results, take_back};
 use crate::assistant::Keys;
 use crate::assistant::panel::Bring;
 use crate::assistant::tests::init;
-use crate::file_window::FileWindow as _;
+use crate::file_window::{By, FileWindow as _};
 use crate::slides::PresentationWindow;
 use gpui_kit::{Entity, TestAppContext};
 use kernova_format::PresentationFormat;
+use kernova_mcp::tools::{Prepared, prepare};
 use kernova_slides::{Layout, Origin, Presentation};
 use serde_json::{Value, json};
 use std::ops::Deref;
@@ -114,6 +115,21 @@ impl Desk {
 
     fn open(&self, cx: &mut TestAppContext) {
         self.press("alt-i", "cmd-alt-i", cx);
+    }
+
+    /// Someone else than the assistant changes the text of a shape.
+    fn others_set(&self, shape: &str, text: &str, cx: &mut TestAppContext) {
+        let args = json!({ "shape": shape, "paragraphs": [text] });
+        self.update(cx, |window, cx| {
+            self.deck.update(cx, |deck, cx| {
+                let made = match prepare("set_slide_text", &args, &deck.open_file(cx)) {
+                    Ok(Prepared::Edit(edit)) => deck.make_edit(By::Agent, edit, window, cx),
+                    _ => panic!("an edit"),
+                };
+                made.expect("the text is set");
+            });
+        });
+        self.settle(cx);
     }
 
     fn bring(&self, bring: Bring, cx: &mut TestAppContext) {
@@ -236,6 +252,52 @@ async fn what_it_changes_for_a_question_is_one_step_to_take_back(cx: &mut TestAp
     assert_eq!(desk.titles(cx), TITLES);
     assert_eq!(desk.shown(cx).as_deref(), Some("中间"));
     assert!(!desk.has(take_back(id), cx));
+}
+
+#[gpui_kit::test]
+async fn what_was_changed_since_stays_when_a_change_is_taken_back(cx: &mut TestAppContext) {
+    let probe = desk(&Model::new(Vec::new()), cx);
+    let (first, second) = (probe.ids(0, cx), probe.ids(1, cx));
+    drop(probe);
+    let model = Model::new(vec![
+        Does::Calls(
+            "",
+            vec![(
+                "set_slide_text",
+                json!({ "shape": second.1[0], "paragraphs": ["中段"] }),
+            )],
+        ),
+        Does::Says("改好了。"),
+        Does::Calls(
+            "",
+            vec![(
+                "add_slides",
+                json!({ "after": first.0, "slides": [{ "title": "目录" }] }),
+            )],
+        ),
+        Does::Says("加好了。"),
+    ]);
+    let desk = desk(&model, cx);
+    desk.open(cx);
+    desk.ask("改短", cx);
+    let changed = desk.last_id(cx);
+    // Another text on the same slide, and another slide's title.
+    desk.others_set(&second.1[1], "后来写的", cx);
+    desk.others_set(&first.1[0], "开场", cx);
+    desk.click(take_back(changed), cx);
+    assert_eq!(desk.titles(cx), ["开场", "中间", "结尾"]);
+    let kept = desk.with(cx, |deck| deck.slides()[1].shapes[1].plain_text());
+    assert_eq!(kept, "后来写的");
+
+    // A slide it added goes back only as it added it.
+    desk.ask("加个目录", cx);
+    let added = desk.last_id(cx);
+    assert_eq!(desk.titles(cx), ["开场", "目录", "中间", "结尾"]);
+    assert!(desk.has(take_back(added), cx));
+    let title = desk.ids(1, cx).1[0].clone();
+    desk.others_set(&title, "我的目录", cx);
+    assert!(!desk.has(take_back(added), cx));
+    assert_eq!(desk.titles(cx)[1], "我的目录");
 }
 
 #[gpui_kit::test]

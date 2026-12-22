@@ -513,7 +513,9 @@ impl Assistant {
                 } else {
                     "Ctrl+Z"
                 };
-                let said = format!("后来又有别的修改，要撤销这次的请按 {undo} 一步步退。");
+                let said = format!(
+                    "这次改过的地方后来又动过，没法只撤这一次。要退回去，请按 {undo} 一步步撤销。"
+                );
                 (None, Some(said.into()))
             }
             _ => (None, Some("这次修改已经撤销。".into())),

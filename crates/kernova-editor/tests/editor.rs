@@ -243,7 +243,7 @@ fn deleting_across_paragraphs_joins_them(cx: &mut TestAppContext) {
     assert_eq!(text(&editor, cx), "甲丙");
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(text(&editor, cx), "甲\n乙\n丙");
-    assert!(editor.read_with(cx, |editor, _| editor.is_modified()));
+    assert!(editor.read_with(cx, |editor, _| !editor.is_modified()));
 }
 
 #[gpui_kit::test]
@@ -366,6 +366,48 @@ fn what_the_assistant_edits_for_a_request_is_one_step(cx: &mut TestAppContext) {
     assert_eq!(text(&editor, cx), "正文。");
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(text(&editor, cx), "一二正文。");
+}
+
+#[gpui_kit::test]
+fn undone_to_what_is_in_the_file_nothing_is_left_to_save(cx: &mut TestAppContext) {
+    use kernova_document::RequestId;
+
+    let (editor, cx) = open(cx, Document::new());
+    let modified =
+        |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.is_modified());
+    let save = |cx: &mut VisualTestContext| {
+        editor.update(cx, |editor, cx| editor.mark_saved(editor.revision(), cx))
+    };
+    type_text(&editor, cx, "一");
+    assert!(modified(cx));
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(!modified(cx));
+    cx.simulate_keystrokes("ctrl-y");
+    save(cx);
+    assert!(!modified(cx));
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(modified(cx), "the file has the letter");
+    cx.simulate_keystrokes("ctrl-y");
+    assert!(!modified(cx));
+
+    // Nor is there after a change of the assistant's is taken back.
+    let request = RequestId::new();
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let start = editor.document().start();
+            let edit =
+                editor.edit_document_for(request, window, cx, |tx| tx.insert_text(start, "二"));
+            edit.unwrap();
+            assert!(editor.is_modified());
+            assert!(editor.take_back(request, window, cx));
+            assert!(!editor.is_modified());
+        })
+    });
+    // What was recovered after a crash is in no file.
+    editor.update(cx, |editor, cx| editor.mark_modified(cx));
+    type_text(&editor, cx, "三");
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(modified(cx));
 }
 
 #[gpui_kit::test]
