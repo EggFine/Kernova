@@ -2366,3 +2366,118 @@ fn act_book(
     .expect("window is open");
     settle(window, cx);
 }
+
+/// The text the formula bar has for the active cell.
+fn bar_text(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> String {
+    cx.update(|cx| {
+        let grid = book.read(cx).grid.read(cx);
+        grid.edit().read(cx).text(cx).to_string()
+    })
+}
+
+fn has_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) -> bool {
+    cx.update_window(window, |_, window: &mut Window, _| {
+        !window.find_all_by_label(label).is_empty()
+    })
+    .expect("window is open")
+}
+
+#[gpui_kit::test]
+async fn arrays_spill_over_the_cells_around_their_formula(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "=SEQUENCE(3,2)", cx);
+    assert_eq!(shown(&book, "B2", cx), "1");
+    assert_eq!(shown(&book, "C4", cx), "6");
+    // Its cells show where the array ends while one of them is active, and
+    // the formula it is from.
+    let edges = |a1: &str, cx: &mut TestAppContext| {
+        let at = super::grid::to_cell(a1.parse().unwrap());
+        cx.update(|cx| {
+            let grid = book.read(cx).grid.read(cx);
+            let look = grid.delegate().cell(at, cx).and_then(|view| view.look);
+            look.map_or([false; 4], |look| {
+                let borders = &look.borders;
+                [borders.left, borders.top, borders.right, borders.bottom]
+                    .map(|line| line.is_some())
+            })
+        })
+    };
+    go_to(window, &book, "C3", cx);
+    assert_eq!(edges("C3", cx), [false, false, true, false]);
+    assert_eq!(edges("B2", cx), [true, true, false, false]);
+    assert_eq!(bar_text(&book, cx), "=SEQUENCE(3,2)");
+    // Looking at that formula there does not put it there.
+    press(window, "f2 enter", cx);
+    assert_eq!(shown(&book, "B2", cx), "1");
+    go_to(window, &book, "A1", cx);
+    assert_eq!(edges("C3", cx), [false; 4]);
+    // Something typed in the way.
+    go_to(window, &book, "C3", cx);
+    type_cell(window, "x", cx);
+    assert_eq!(shown(&book, "B2", cx), "#SPILL!");
+    assert_eq!(shown(&book, "C4", cx), "");
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "C4", cx), "6");
+    // The status bar counts what was spilled too.
+    cx.update(|cx| {
+        let grid = book.read(cx).grid.read(cx);
+        let all = super::grid::to_range(range("B2:C4"));
+        let all = neo_ui::grid::GridSelection::range(all.start, all.end);
+        let summary = grid.delegate().summary(&all);
+        assert_eq!((summary.count, summary.sum), (6, 21.));
+    });
+}
+
+#[gpui_kit::test]
+async fn formulas_wait_for_f9_if_told_to(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "1", cx);
+    go_to(window, &book, "B1", cx);
+    type_cell(window, "=A1*2", cx);
+    click_label(window, "公式", cx);
+    click_label(window, "计算选项", cx);
+    click_menu_item(window, "手动", cx);
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "5", cx);
+    assert_eq!(shown(&book, "B1", cx), "2");
+    assert!(cx.update(|cx| book.read(cx).sheet_grid(cx).workbook.is_stale()));
+    press(window, "f9", cx);
+    assert_eq!(shown(&book, "B1", cx), "10");
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "6", cx);
+    // The status bar says so, and calculates too.
+    click_id(window, "status-stale".into(), cx);
+    assert_eq!(shown(&book, "B1", cx), "12");
+    // What is saved has been calculated.
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "7", cx);
+    let saved = cx.update(|cx| book.read(cx).sheet_grid(cx).workbook_to_save());
+    let sheet = saved.sheets()[0].id();
+    assert_eq!(saved.display(sheet, "B1".parse().unwrap()), "14");
+    assert!(saved.calculation().manual);
+    assert_eq!(shown(&book, "B1", cx), "12");
+}
+
+#[gpui_kit::test]
+async fn a_circle_is_said_and_can_be_iterated(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "C3", cx);
+    type_cell(window, "=C3+1", cx);
+    assert_eq!(shown(&book, "C3", cx), "#CIRC!");
+    assert!(has_label(window, "循环引用：C3", cx));
+    go_to(window, &book, "A1", cx);
+    click_id(window, "status-circle".into(), cx);
+    assert_eq!(cx.update(|cx| book.read(cx).active_cell(cx)), "C3");
+    click_label(window, "公式", cx);
+    click_label(window, "计算选项", cx);
+    click_menu_item(window, "迭代计算…", cx);
+    click_id(window, "iterate".into(), cx);
+    click_id(window, "apply-iteration".into(), cx);
+    assert_eq!(shown(&book, "C3", cx), "100");
+    assert!(!has_label(window, "循环引用：C3", cx));
+    press(window, "f9", cx);
+    assert_eq!(shown(&book, "C3", cx), "200");
+    assert!(modified(&book, cx));
+}

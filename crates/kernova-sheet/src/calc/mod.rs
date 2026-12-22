@@ -42,7 +42,7 @@ const MOST_ROUNDS: usize = 24;
 #[derive(Debug, Default)]
 pub(crate) struct Engine {
     /// The rest is only there once the workbook has been looked through.
-    loaded: Option<Loaded>,
+    loaded: Option<Box<Loaded>>,
     /// What formulas have spilled over the cells around them. A copy of the
     /// workbook shares it.
     spills: Arc<Spills>,
@@ -362,7 +362,7 @@ impl Engine {
 
     /// Keeps what was loaded, unless it is worn: then it is made again when
     /// it is next needed.
-    fn keep(&mut self, loaded: Loaded) {
+    fn keep(&mut self, loaded: Box<Loaded>) {
         if !loaded.groups.is_worn() {
             self.loaded = Some(loaded);
         }
@@ -410,7 +410,7 @@ impl Engine {
             restless: QuickSet::default(),
         };
         loaded.index_all(parts.sheets.len());
-        self.loaded = Some(loaded);
+        self.loaded = Some(Box::new(loaded));
     }
 
     /// Calculates what is marked and what depends on it, round by round
