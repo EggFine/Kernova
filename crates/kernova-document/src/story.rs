@@ -11,7 +11,9 @@
 //! paragraphs. So a step that names the block it puts something after says
 //! which story that is in, and steps need not know of stories at all.
 
-use crate::{Block, BlockContent, BlockId, Document, EditError, Paragraph, Position, Tx};
+use crate::{
+    Block, BlockContent, BlockId, Document, EditError, Paragraph, Position, Range, Run, Tx,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -234,6 +236,66 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Makes a story say `text`, each line a paragraph. The text that stays
+    /// keeps its formatting, and what is new takes that of the text it is put
+    /// at.
+    pub fn rewrite_story(&mut self, id: StoryId, text: &str) -> Result<(), EditError> {
+        let blocks = self.doc().story(id).filter(|_| id != StoryId::BODY);
+        let blocks = blocks.ok_or(EditError::StoryNotFound(id))?;
+        let old: Vec<(BlockId, &Paragraph)> = (blocks.iter())
+            .filter_map(|block| Some((block.id, block.as_paragraph()?)))
+            .collect();
+        let lines: Vec<&str> = text.split('\n').collect();
+        if old.iter().any(|(_, paragraph)| paragraph.cell.is_some()) {
+            let lines = lines.into_iter().map(Paragraph::with_text);
+            return self.replace_story(id, lines.collect());
+        }
+        let texts: Vec<(BlockId, String)> = (old.iter())
+            .map(|(id, paragraph)| (*id, paragraph.text()))
+            .collect();
+        let like = |place: usize| {
+            let paragraph = old[place.min(old.len() - 1)].1;
+            Paragraph {
+                runs: Vec::new(),
+                comments: Default::default(),
+                section: None,
+                ..paragraph.clone()
+            }
+        };
+        let same = |((_, old), new): &(&(BlockId, String), &&str)| old == *new;
+        let first = texts.iter().zip(&lines).take_while(same).count();
+        let last = texts[first..].iter().rev().zip(lines[first..].iter().rev());
+        let last = last.take_while(same).count();
+        let changed = &texts[first..texts.len() - last];
+        let new = &lines[first..lines.len() - last];
+        let paired = changed.len().min(new.len());
+        let added: Vec<Paragraph> = (new[paired..].iter())
+            .map(|line| like(first + paired).with_run(Run::new(*line)))
+            .collect();
+        for ((block, old), new) in changed.iter().zip(new) {
+            self.rewrite_text(*block, old, new)?;
+        }
+        if !added.is_empty() {
+            let after = (first + paired).checked_sub(1).map(|place| texts[place].0);
+            self.insert_paragraphs(after.or(id.start()), added)?;
+        }
+        for (block, _) in &changed[paired..] {
+            self.remove_block(*block)?;
+        }
+        Ok(())
+    }
+
+    /// Makes a paragraph with the text `old` have the text `new`, by the least
+    /// change.
+    fn rewrite_text(&mut self, block: BlockId, old: &str, new: &str) -> Result<(), EditError> {
+        for (removed, added) in crate::diff::text_changes(old, new).into_iter().rev() {
+            let at = |offset| Position::new(block, offset);
+            self.insert_text(at(removed.end), &new[added])?;
+            self.delete(Range::new(at(removed.start), at(removed.end)))?;
+        }
+        Ok(())
+    }
+
     /// Removes a story with its text, and a comment from what it is on.
     pub fn remove_story(&mut self, id: StoryId) -> Result<(), EditError> {
         if self.doc().comment(id).is_some() {
@@ -447,5 +509,49 @@ mod tests {
         };
         history.record(doc.edit(Origin::User, add).unwrap().1);
         assert_eq!(history.request_state(request), RequestState::Covered);
+    }
+
+    #[test]
+    fn a_rewritten_story_keeps_the_formatting_of_what_stays() {
+        let bold = crate::RunProps {
+            bold: Some(true),
+            ..crate::RunProps::default()
+        };
+        let mut builder = Document::builder();
+        builder.push(Paragraph::with_text("正文"));
+        let line = Paragraph::with_text("请把").with_run(Run::styled("这里", bold.clone()));
+        let line = line.with_run(Run::new("改一下"));
+        let texts = vec![Paragraph::with_text("一"), line, Paragraph::with_text("三")];
+        let note = builder.add_story(StoryKind::Footnote, texts);
+        let mut doc = builder.build();
+        let texts = |doc: &Document| -> Vec<String> {
+            let blocks = doc.story(note).unwrap().iter();
+            blocks
+                .map(|block| block.as_paragraph().unwrap().text())
+                .collect()
+        };
+        for lines in [
+            vec!["一", "请把这里再改一下", "三"],
+            vec!["一", "请把这里再改一下", "又一段", "还有", "三"],
+            vec!["请把这里再改两下", "三"],
+            vec![""],
+            vec!["", "", "x"],
+        ] {
+            let before = doc.clone();
+            let text = lines.join("\n");
+            let (_, tx) = doc
+                .edit(Origin::User, |tx| tx.rewrite_story(note, &text))
+                .unwrap();
+            assert_eq!(texts(&doc), lines);
+            assert_eq!(doc.plain_text(), "正文");
+            if lines.len() > 2 && lines[0] == "一" {
+                let changed = doc.story(note).unwrap()[1].as_paragraph().unwrap();
+                assert_eq!(changed.runs[1], Run::styled("这里再", bold.clone()));
+                assert_eq!(changed.runs[2].text, "改一下");
+            }
+            let mut undone = doc.clone();
+            undone.apply(&tx.inverted()).unwrap();
+            assert_eq!(undone, before);
+        }
     }
 }

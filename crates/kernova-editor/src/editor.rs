@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 mod accessibility;
 mod clipboard;
+mod comments;
 mod formatting;
 mod hyperlinks;
 mod input;
@@ -42,6 +43,7 @@ mod word_formatting;
 mod word_keys;
 
 use accessibility::SharedText;
+use comments::Comments;
 use hyperlinks::HoveredLink;
 use input::Composition;
 use mouse::Drag;
@@ -50,6 +52,8 @@ use per_block::{PerBlock, words};
 use search::Search;
 use tables::ColumnBorder;
 
+pub(crate) use comments::CommentTint;
+pub use comments::{CommentAnchor, CommentPlaces, author_color, comment_text};
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
 pub(crate) use page_text::EdgeMark;
@@ -171,6 +175,7 @@ pub struct Editor {
     /// The words of each block.
     words: PerBlock<usize>,
     search: Option<Search>,
+    comments: Comments,
     /// The document's pictures as GPUI images, kept while their bytes stay
     /// the same so each is decoded once.
     images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
@@ -192,7 +197,7 @@ impl Focusable for Editor {
 impl Editor {
     pub fn new(doc: Document, cx: &mut Context<Self>) -> Self {
         let start = doc.start();
-        Editor {
+        let mut editor = Editor {
             focus_handle: cx.focus_handle(),
             words: PerBlock::new(&doc, words),
             doc,
@@ -218,11 +223,14 @@ impl Editor {
             accessible_text: SharedText::default(),
             pages_reported: (0, 0),
             search: None,
+            comments: Comments::default(),
             images: Rc::new(HashMap::new()),
             show_marks: false,
             painter: None,
             copied_format: None,
-        }
+        };
+        editor.find_comments();
+        editor
     }
 
     pub fn document(&self) -> &Document {
@@ -245,6 +253,7 @@ impl Editor {
         self.not_laid_out = Changes::default();
         self.words = PerBlock::new(&self.doc, words);
         self.find_matches();
+        self.find_comments();
         self.autoscroll = true;
         cx.emit(EditorEvent::Edited);
         cx.notify();
@@ -321,6 +330,7 @@ impl Editor {
         self.last_typing = None;
         self.last_formatting = None;
         self.autoscroll = true;
+        self.follow_cursor_to_comment();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
@@ -354,6 +364,7 @@ impl Editor {
         };
         if !transaction.is_empty() {
             let changes = transaction.changes(&self.doc);
+            self.follow_comment_draft(&transaction);
             transaction.selection_before = Some(before.range());
             transaction.selection_after = Some(after.range());
             let continues_typing = kind == EditKind::Typing
@@ -425,6 +436,7 @@ impl Editor {
         transaction.selection_before = Some(before.range());
         transaction.selection_after = Some(after.range());
         let changes = transaction.changes(&self.doc);
+        self.follow_comment_draft(&transaction);
         self.keep_added_page_text();
         if let Some(edit) = &mut self.page_text {
             let body = &mut edit.body;
@@ -455,6 +467,7 @@ impl Editor {
             self.words.update(&self.doc, &changes, words);
             self.follow_matches(&changes);
         }
+        self.follow_comments(&changes);
         self.not_laid_out.append(changes);
     }
 
@@ -482,6 +495,7 @@ impl Editor {
             head: self.clamp(selection.head),
             upstream: false,
         };
+        self.follow_comment_draft(applied);
         self.changed(applied.changes(&self.doc), window, cx);
         self.select(selection, window, cx);
     }

@@ -96,7 +96,7 @@ pub(crate) fn trimmed_format(at: Position, mut stretches: Vec<Stretch>) -> Optio
 
 /// The parts of `old` that are replaced, each with the part of `new` that
 /// takes its place, in order. The text between them is the same.
-fn text_changes(old: &str, new: &str) -> Vec<(Range<usize>, Range<usize>)> {
+pub(crate) fn text_changes(old: &str, new: &str) -> Vec<(Range<usize>, Range<usize>)> {
     if old == new {
         return Vec::new();
     }

@@ -195,6 +195,16 @@ impl CommentThread {
     }
 }
 
+/// A thread copied with the text it is on, to go with it wherever it is
+/// pasted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CopiedThread {
+    /// What the copied text names it by.
+    pub id: StoryId,
+    /// The first comment and its replies, each with its text.
+    pub comments: Vec<(Comment, Vec<Paragraph>)>,
+}
+
 impl Paragraph {
     /// The comments on it, each with the stretch from the first character it
     /// is on to the last, in the order they start in.
@@ -304,17 +314,28 @@ impl Document {
         if self.comments().is_empty() {
             return Vec::new();
         }
+        let marked = self.paragraphs();
+        let marked = marked.filter(|(_, paragraph)| paragraph.has_comments());
+        self.comment_threads_in(
+            marked.map(|(block, paragraph)| (block, paragraph.comment_ranges())),
+        )
+    }
+
+    /// The comments, from what is on each block of the body, in order, as
+    /// [`Paragraph::comment_ranges`] says it. For one who keeps that.
+    pub fn comment_threads_in<R: AsRef<[(StoryId, std::ops::Range<usize>)]>>(
+        &self,
+        blocks: impl IntoIterator<Item = (BlockId, R)>,
+    ) -> Vec<CommentThread> {
         let mut threads: Vec<CommentThread> = Vec::new();
         let mut places: BTreeMap<StoryId, usize> = BTreeMap::new();
-        for (block, paragraph) in self.paragraphs() {
-            if !paragraph.has_comments() {
-                continue;
-            }
-            for (id, range) in paragraph.comment_ranges() {
+        for (block, ranges) in blocks {
+            for (id, range) in ranges.as_ref() {
                 let end = Position::new(block, range.end);
-                if let Some(place) = places.get(&id) {
+                if let Some(place) = places.get(id) {
                     threads[*place].on.end = end;
-                } else if self.starts_thread(id) {
+                } else if self.starts_thread(*id) {
+                    let id = *id;
                     places.insert(id, threads.len());
                     threads.push(CommentThread {
                         id,
@@ -331,6 +352,26 @@ impl Document {
             }
         }
         threads
+    }
+
+    /// The threads on text that was copied from this document.
+    pub fn copy_comments(&self, fragment: &[Paragraph]) -> Vec<CopiedThread> {
+        let marked = fragment.iter().flat_map(Paragraph::comment_ranges);
+        let ids: BTreeSet<StoryId> = marked.map(|(id, _)| id).collect();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let copy = |id: StoryId| {
+            let texts = self.story(id)?.iter().filter_map(Block::as_paragraph);
+            Some((self.comment(id)?.clone(), texts.cloned().collect()))
+        };
+        let threads = self.comment_threads().into_iter();
+        let threads = threads.filter(|thread| ids.contains(&thread.id));
+        let threads = threads.map(|thread| CopiedThread {
+            id: thread.id,
+            comments: thread.comments().filter_map(copy).collect(),
+        });
+        threads.collect()
     }
 
     /// Whether text that names a comment is commented on: it is there, and
@@ -436,6 +477,66 @@ impl Tx<'_> {
             self.mark_paragraph(range.start.block, id)?;
         }
         Ok(id)
+    }
+
+    /// Inserts a [fragment](Self::insert_fragment) that was copied with the
+    /// threads on it. They are new threads, with the same comments.
+    pub fn insert_fragment_with_comments(
+        &mut self,
+        at: Position,
+        mut fragment: Vec<Paragraph>,
+        threads: Vec<CopiedThread>,
+    ) -> Result<Position, EditError> {
+        let in_body = self.doc().story_of(at.block) == Some(StoryId::BODY);
+        let mut ids: BTreeMap<StoryId, StoryId> = BTreeMap::new();
+        for thread in threads.into_iter().filter(|_| in_body) {
+            let mut comments = thread.comments.into_iter();
+            let mut named = fragment.iter().flat_map(Paragraph::comment_ranges);
+            if !named.any(|(id, _)| id == thread.id) {
+                continue;
+            }
+            let Some((first, texts)) = comments.next() else {
+                continue;
+            };
+            let first = Comment {
+                reply_to: None,
+                ..first
+            };
+            let first = self.put_comment(first, self.known_texts(texts))?;
+            for (reply, texts) in comments {
+                self.reply_to_comment(first, reply, self.known_texts(texts))?;
+            }
+            ids.insert(thread.id, first);
+        }
+        for paragraph in &mut fragment {
+            let marks = paragraph.runs.iter_mut().map(|run| &mut run.props.comments);
+            for marks in marks.chain([&mut paragraph.comments]) {
+                let named = marks.iter().filter_map(|id| ids.get(&id).copied());
+                *marks = named.collect();
+            }
+            paragraph.normalize();
+        }
+        self.insert_fragment(at, fragment)
+    }
+
+    /// Texts from another document without what only that one has: pictures,
+    /// lists, tables and styles this one lacks.
+    fn known_texts(&self, mut texts: Vec<Paragraph>) -> Vec<Paragraph> {
+        let styles = self.doc().styles();
+        for paragraph in &mut texts {
+            if !styles.contains(&paragraph.style) {
+                paragraph.style = StyleId::NORMAL;
+            }
+            paragraph.cell = None;
+            paragraph.section = None;
+            paragraph.list = (paragraph.list).filter(|list| self.doc().list(list.list).is_some());
+            paragraph.runs.retain(|run| run.props.image.is_none());
+            for run in &mut paragraph.runs {
+                let style = run.props.style.take();
+                run.props.style = style.filter(|style| styles.contains(style));
+            }
+        }
+        texts
     }
 
     /// Whether a range has no text at all.
@@ -874,6 +975,47 @@ mod tests {
         let back: Document = serde_json::from_value(broken).unwrap();
         assert!(!back.blocks()[0].as_paragraph().unwrap().has_comments());
         assert!(back.comment(id).is_none());
+    }
+
+    #[test]
+    fn copied_text_takes_its_comments_along() {
+        let mut doc = letter(&["第一段文字", "第二段"]);
+        let id = comment(&mut doc, (0, 3), (0, 9));
+        edit(&mut doc, |tx| {
+            tx.reply_to_comment(id, by("李四"), says("好"))?;
+            Ok(())
+        });
+        let on = Range::new(at(&doc, 0, 0), at(&doc, 0, 6));
+        let fragment = doc.copy_fragment(on).unwrap();
+        let threads = doc.copy_comments(&fragment);
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].comments.len(), 2);
+        // Within the document it is a second thread.
+        let before = doc.clone();
+        let to = at(&doc, 1, 0);
+        let (_, tx) = doc
+            .edit(Origin::User, |tx| {
+                tx.insert_fragment_with_comments(to, fragment.clone(), threads.clone())
+            })
+            .unwrap();
+        assert_eq!(commented(&doc), ["一段", "一"]);
+        assert_eq!(doc.comments().len(), 4);
+        assert!(doc.has_settled_comments());
+        doc.apply(&tx.inverted()).unwrap();
+        assert_eq!(doc, before);
+        // In another they come too, and into a header without them.
+        let mut other = letter(&["别处"]);
+        let to = at(&other, 0, 0);
+        edit(&mut other, |tx| {
+            tx.insert_fragment_with_comments(to, fragment.clone(), threads.clone())?;
+            let header = tx.add_story(StoryKind::Header, says("页眉"))?;
+            let to = Position::new(tx.doc().story(header).unwrap()[0].id, 0);
+            tx.insert_fragment_with_comments(to, fragment, threads)?;
+            Ok(())
+        });
+        assert_eq!(commented(&other), ["一"]);
+        assert_eq!(other.comments().len(), 2);
+        assert!(other.has_settled_comments());
     }
 
     #[test]

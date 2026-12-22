@@ -57,7 +57,7 @@ pub use attributes::{
     ThemeAttribute,
 };
 pub use changes::{BlocksReplaced, Changes};
-pub use comment::{Comment, CommentMark, CommentMarks, CommentThread};
+pub use comment::{Comment, CommentMark, CommentMarks, CommentThread, CopiedThread};
 pub use document::{
     Block, BlockContent, Document, DocumentBuilder, Imported, Metadata, Position, Range,
 };
