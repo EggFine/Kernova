@@ -9,7 +9,7 @@ use crate::diff::{format_step, paragraph_steps};
 use crate::step::{Part, Setting, Step, format_of};
 use crate::story::END;
 use crate::{
-    Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, IMAGE_CHAR,
+    Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, Field, IMAGE_CHAR,
     ImageData, ImageId, InlineImage, ListAttribute, ListDef, ListId, ListRef, MetaAttribute,
     Metadata, Paragraph, ParagraphAttribute, Position, Range, Run, RunProps, StoryId, Style,
     StyleAttribute, StyleId, StyleKind, TableId,
@@ -487,6 +487,15 @@ impl<'a> Tx<'a> {
         let (_, paragraph) = self.doc.checked(at)?;
         let mut props = paragraph.props_at(at.offset);
         props.image = Some(image);
+        self.insert_text_with(at, &IMAGE_CHAR.to_string(), props)
+    }
+
+    /// Inserts a field at `at`, in the formatting of the text before it, and
+    /// returns the position after it.
+    pub fn insert_field(&mut self, at: Position, field: Field) -> Result<Position, EditError> {
+        let (_, paragraph) = self.doc.checked(at)?;
+        let mut props = paragraph.props_at(at.offset);
+        props.field = Some(field);
         self.insert_text_with(at, &IMAGE_CHAR.to_string(), props)
     }
 

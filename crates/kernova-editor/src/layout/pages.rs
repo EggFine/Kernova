@@ -1,9 +1,10 @@
 //! Placing lines and table rows on pages, one page at a time.
 
+use super::sections::{PageFrame, SectionLayout, Sheet};
 use super::table::{CellBox, TableLayout};
 use super::{BlockLayout, CellPlace, ParagraphLayout, pt};
 use gpui_kit::{Bounds, Pixels, Point, point, px, size};
-use kernova_document::{BlockId, PageSetup, TableId};
+use kernova_document::{BlockId, PageSetup, SectionStart, TableId};
 use std::collections::HashMap;
 use std::ops::{ControlFlow, Range};
 use std::rc::Rc;
@@ -24,7 +25,7 @@ pub struct PageGeometry {
 }
 
 impl PageGeometry {
-    pub(super) fn new(page: &PageSetup) -> Self {
+    pub fn new(page: &PageSetup) -> Self {
         PageGeometry {
             width: pt(page.width),
             height: pt(page.height),
@@ -61,6 +62,17 @@ pub struct Page {
     pub cells: Vec<CellBox>,
     /// Tables' heading rows drawn again on this page, which they run onto.
     pub repeated: Vec<RepeatedRows>,
+}
+
+impl Page {
+    /// Cuts the page off below its text.
+    pub(super) fn end_at(&mut self, bottom: Pixels) {
+        self.geometry.height = bottom;
+        self.geometry.content_height = bottom;
+        for region in &mut self.regions {
+            region.bounds.size.height = bottom - region.bounds.origin.y;
+        }
+    }
 }
 
 /// A part of a page that text runs down, such as the one between its
@@ -106,9 +118,10 @@ pub(super) struct FlowPoint {
 }
 
 /// Where a page starts and what decided what is on it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct PageStart {
     pub from: FlowPoint,
+    pub frame: PageFrame,
     /// The last block that was looked at, which is often the first on the
     /// next page. It is one past the last block if the page took them all:
     /// blocks added there would be on this page.
@@ -123,15 +136,15 @@ pub(super) struct Filled {
     pub next: Option<FlowPoint>,
     /// The blocks whose first line is on the page, with that line's index.
     pub first_lines: Vec<(usize, usize)>,
+    /// How far down the page its text goes.
+    pub bottom: Pixels,
 }
 
 /// The text to place on pages.
 pub(super) struct Flow<'a> {
     pub blocks: &'a [BlockLayout],
     pub tables: &'a HashMap<TableId, Rc<TableLayout>>,
-    pub geometry: PageGeometry,
-    /// The parts of each page that the text runs down, one after another.
-    pub regions: &'a [Bounds<Pixels>],
+    pub sections: &'a [SectionLayout],
 }
 
 impl Flow<'_> {
@@ -141,13 +154,15 @@ impl Flow<'_> {
         Some((cell, self.tables.get(&cell.table)?))
     }
 
-    /// Fills the page that starts at `from`.
-    pub fn page(&self, from: FlowPoint) -> Filled {
+    /// Fills the page that starts at `from`, on the sheet that is for it.
+    pub fn page(&self, from: FlowPoint, sheet: Sheet) -> Filled {
+        let geometry = self.sections[sheet.section].geometry;
+        let body = self.sections[sheet.section].body(sheet.kind);
         let mut filling = Filling {
             flow: self,
             filled: Filled {
                 page: Page {
-                    geometry: self.geometry,
+                    geometry,
                     regions: Vec::new(),
                     lines: Vec::new(),
                     cells: Vec::new(),
@@ -156,21 +171,43 @@ impl Flow<'_> {
                 reach: from.block,
                 next: Some(from),
                 first_lines: Vec::new(),
+                bottom: body.top(),
             },
-            region: Bounds::default(),
+            region: body,
             y: px(0.),
             kept: false,
-            page_ended: false,
+            section_end: 0,
         };
-        for &region in self.regions {
-            if let Some(from) = filling.filled.next
-                && !filling.page_ended
-            {
-                filling.region(region, from);
+        let mut from = from;
+        // One section after the other, each below the one before.
+        filling.filled.next = 'page: {
+            for (index, section) in self.sections.iter().enumerate().skip(sheet.section) {
+                let begins = index > sheet.section;
+                let same_paper = (section.geometry.width, section.geometry.height)
+                    == (geometry.width, geometry.height);
+                if begins && !(section.start == SectionStart::Continuous && same_paper) {
+                    break 'page Some(from);
+                }
+                match filling.section(section, body, from) {
+                    Ended::Page(next) => break 'page next,
+                    Ended::Region(next) | Ended::Section(next) => from = next,
+                }
             }
-        }
+            None
+        };
+        filling.filled.bottom += filling.y;
         filling.filled
     }
+}
+
+/// What ended a part of a page.
+enum Ended {
+    /// It is full, and the text goes on in the next part.
+    Region(FlowPoint),
+    /// The section, with the next one starting at this place.
+    Section(FlowPoint),
+    /// The page, by a page break, or for want of more text.
+    Page(Option<FlowPoint>),
 }
 
 /// A paragraph, or rows of a table that stay together.
@@ -197,27 +234,70 @@ struct Filling<'a> {
     /// Whether what is above in the region is kept on one page with what
     /// goes next, so that the page cannot break between them.
     kept: bool,
-    /// Whether a page break leaves the rest of the page empty.
-    page_ended: bool,
+    /// The first block of the next section.
+    section_end: usize,
 }
 
 /// Where to go on after some text: on in the same region, or, on a break, in
-/// the next one.
-type Next = ControlFlow<FlowPoint, FlowPoint>;
+/// the next one, or whatever comes after what ended.
+type Next = ControlFlow<Ended, FlowPoint>;
 
 impl Filling<'_> {
+    /// Fills the page from `y` down with the text of a section from `from`
+    /// on, column by column.
+    fn section(
+        &mut self,
+        section: &SectionLayout,
+        body: Bounds<Pixels>,
+        mut from: FlowPoint,
+    ) -> Ended {
+        let top = self.y;
+        let mut bottom = top;
+        self.section_end = section.blocks.end;
+        for column in section.columns.iter() {
+            self.region = Bounds::new(
+                point(section.geometry.margin_left + column.start, body.top()),
+                size(column.end - column.start, body.size.height),
+            );
+            self.y = top;
+            self.kept = false;
+            let first_line = self.filled.page.lines.len();
+            let ended = self.region(from);
+            bottom = bottom.max(self.y);
+            let end = match ended {
+                Ended::Section(_) => bottom,
+                _ => body.size.height,
+            };
+            self.filled.page.regions.push(Region {
+                bounds: Bounds::new(
+                    self.region.origin + point(px(0.), top),
+                    size(self.region.size.width, end - top),
+                ),
+                lines: first_line..self.filled.page.lines.len(),
+            });
+            match ended {
+                Ended::Region(next) => from = next,
+                Ended::Section(_) => {
+                    self.y = bottom;
+                    return ended;
+                }
+                Ended::Page(_) => return ended,
+            }
+        }
+        Ended::Page(Some(from))
+    }
+
     /// Fills a region with the text from `from` on.
-    fn region(&mut self, region: Bounds<Pixels>, from: FlowPoint) {
-        self.region = region;
-        self.y = px(0.);
-        self.kept = false;
+    fn region(&mut self, from: FlowPoint) -> Ended {
         let flow = self.flow;
-        let first_line = self.filled.page.lines.len();
         let mut at = from;
-        self.filled.next = loop {
+        loop {
             self.look_at(at.block);
-            if at.block >= flow.blocks.len() {
-                break None;
+            if at.block >= self.section_end {
+                return match at.block < flow.blocks.len() {
+                    true => Ended::Section(at),
+                    false => Ended::Page(None),
+                };
             }
             let next = match flow.table_at(at.block) {
                 Some((cell, table)) => {
@@ -229,13 +309,9 @@ impl Filling<'_> {
             };
             match next {
                 Next::Continue(next) => at = next,
-                Next::Break(next) => break Some(next),
+                Next::Break(ended) => return ended,
             }
-        };
-        self.filled.page.regions.push(Region {
-            bounds: region,
-            lines: first_line..self.filled.page.lines.len(),
-        });
+        }
     }
 
     /// Where the next line goes on the page.
@@ -246,12 +322,6 @@ impl Filling<'_> {
     /// Notes that what is in `block` decides what is on the page.
     fn look_at(&mut self, block: usize) {
         self.filled.reach = self.filled.reach.max(block);
-    }
-
-    /// Ends the page: the next one starts at `next`.
-    fn end_page(&mut self, next: FlowPoint) -> Next {
-        self.page_ended = true;
-        Next::Break(next)
     }
 
     /// Whether something `height` tall no longer fits. Something always
@@ -266,11 +336,11 @@ impl Filling<'_> {
         let paragraph = &block.paragraph;
         let starts = at.line == 0;
         if starts && paragraph.page_break_before && !self.filled.page.lines.is_empty() {
-            return self.end_page(at);
+            return Next::Break(Ended::Page(Some(at)));
         }
         if starts && self.y > px(0.) {
             if !self.kept && !self.has_room_to_keep(at.block) {
-                return Next::Break(at);
+                return Next::Break(Ended::Region(at));
             }
             self.y += paragraph.space_before;
         }
@@ -292,10 +362,10 @@ impl Filling<'_> {
         }
         let next = FlowPoint { line: end, ..at };
         if end < unbroken.end {
-            return Next::Break(next);
+            return Next::Break(Ended::Region(next));
         }
         if end < paragraph.lines.len() {
-            return self.end_page(next);
+            return Next::Break(Ended::Page(Some(next)));
         }
         self.y += paragraph.space_after;
         self.kept = paragraph.keep_with_next;
@@ -347,7 +417,8 @@ impl Filling<'_> {
         let mut needed = px(0.);
         while unit.keeps_with_next {
             self.look_at(unit.next);
-            if unit.next == self.flow.blocks.len() {
+            // What another section starts with is not kept with this one.
+            if unit.next >= self.section_end {
                 break;
             }
             let next = self.unit(unit.next);
@@ -470,7 +541,7 @@ impl Filling<'_> {
             cell.bottom_edge = cell.row + cell.row_span >= row;
         }
         match ended {
-            Some(next) => Next::Break(next),
+            Some(next) => Next::Break(Ended::Region(next)),
             None => Next::Continue(FlowPoint {
                 block: first + table.blocks,
                 line: 0,
@@ -514,21 +585,40 @@ mod tests {
             }),
             item: None,
             cell: None,
+            room: size(px(400.), px(400.)),
+            fields: Vec::new(),
             first_line: LineRef { page: 0, line: 0 },
             state: State::Clean,
         }
     }
 
-    /// Fills a page of two columns that hold three lines each.
-    fn two_columns(blocks: &[BlockLayout], from: FlowPoint) -> Filled {
-        let column = |x: f32| Bounds::new(point(px(x), px(50.)), size(px(100.), px(LINE * 3.0)));
-        Flow {
+    /// A section of all the blocks whose pages hold `height` lines in each
+    /// of its columns.
+    fn section(blocks: Range<usize>, columns: &[f32], height: f32) -> SectionLayout {
+        let mut page = PageSetup::a4();
+        page.margins.top = 50.0 / crate::layout::PX_PER_PT;
+        page.margins.left = 40.0 / crate::layout::PX_PER_PT;
+        let mut section = SectionLayout::new(blocks, PageGeometry::new(&page));
+        section.columns = columns.iter().map(|x| px(*x)..px(*x + 100.)).collect();
+        for body in &mut section.bodies {
+            body.size.height = px(LINE * height);
+        }
+        section
+    }
+
+    /// The first page from `from` on.
+    fn fill(blocks: &[BlockLayout], sections: &[SectionLayout], from: FlowPoint) -> Filled {
+        let flow = Flow {
             blocks,
             tables: &HashMap::new(),
-            geometry: PageGeometry::new(&PageSetup::a4()),
-            regions: &[column(40.), column(160.)],
-        }
-        .page(from)
+            sections,
+        };
+        flow.page(from, Sheet::at(sections, false, from, None))
+    }
+
+    /// Fills a page of two columns that hold three lines each.
+    fn two_columns(blocks: &[BlockLayout], from: FlowPoint) -> Filled {
+        fill(blocks, &[section(0..blocks.len(), &[0., 120.], 3.)], from)
     }
 
     fn start() -> FlowPoint {
@@ -574,18 +664,18 @@ mod tests {
     /// Which lines of which paragraphs each page holds, on pages that are
     /// `height` lines tall.
     fn pages(blocks: &[BlockLayout], height: f32) -> Vec<Vec<(u64, Range<usize>)>> {
-        let body = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(LINE * height)));
-        let flow = Flow {
-            blocks,
-            tables: &HashMap::new(),
-            geometry: PageGeometry::new(&PageSetup::a4()),
-            regions: &[body],
-        };
+        pages_of(blocks, &[section(0..blocks.len(), &[0.], height)])
+    }
+
+    fn pages_of(
+        blocks: &[BlockLayout],
+        sections: &[SectionLayout],
+    ) -> Vec<Vec<(u64, Range<usize>)>> {
         let mut pages = Vec::new();
         let mut next = Some(start());
         while let Some(from) = next {
             assert!(pages.len() < 20, "pages that get nowhere: {pages:?}");
-            let filled = flow.page(from);
+            let filled = fill(blocks, sections, from);
             let mut page: Vec<(u64, Range<usize>)> = Vec::new();
             for line in &filled.page.lines {
                 match page.last_mut() {
@@ -724,5 +814,52 @@ mod tests {
             ),
             [vec![(1, 0..1), (2, 0..2), (3, 0..1)]]
         );
+    }
+
+    #[test]
+    fn sections_start_a_page_or_go_on_below() {
+        let blocks = [
+            paragraph(1, 2, None),
+            paragraph(2, 2, None),
+            paragraph(3, 4, None),
+        ];
+        let mut sections = [section(0..1, &[0.], 5.), section(1..3, &[10.], 5.)];
+        assert_eq!(
+            pages_of(&blocks, &sections),
+            [vec![(1, 0..2)], vec![(2, 0..2), (3, 0..3)], vec![(3, 3..4)]]
+        );
+        sections[1].start = SectionStart::Continuous;
+        assert_eq!(
+            pages_of(&blocks, &sections),
+            [vec![(1, 0..2), (2, 0..2), (3, 0..1)], vec![(3, 1..4)]]
+        );
+        let filled = fill(&blocks, &sections, start());
+        // Below the first, in its own margins.
+        assert_eq!(
+            filled.page.lines[2].at,
+            point(px(50.), px(50. + LINE * 2.0))
+        );
+        let regions: Vec<_> = (filled.page.regions.iter())
+            .map(|region| {
+                (
+                    region.bounds.top(),
+                    region.bounds.bottom(),
+                    region.lines.clone(),
+                )
+            })
+            .collect();
+        let line = |lines: f32| px(50. + LINE * lines);
+        assert_eq!(
+            regions,
+            [(line(0.), line(2.), 0..2), (line(2.), line(5.), 2..5)]
+        );
+        // On other paper it cannot go on.
+        sections[1].geometry.width = px(1000.);
+        assert_eq!(pages_of(&blocks, &sections).len(), 3);
+        // Nothing is kept with the text of another section.
+        let blocks = [kept(1, 2), paragraph(2, 9, None)];
+        let mut sections = [section(0..1, &[0.], 2.), section(1..2, &[0.], 2.)];
+        sections[1].start = SectionStart::Continuous;
+        assert_eq!(pages_of(&blocks, &sections)[0], [(1, 0..2)]);
     }
 }

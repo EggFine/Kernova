@@ -14,15 +14,8 @@ pub(super) const INDENT_CHARACTERS: f32 = 2.0;
 impl Editor {
     pub(super) fn selected_blocks(&self) -> Vec<BlockId> {
         let (start, end) = self.ordered_selection();
-        let (Some(first), Some(last)) =
-            (self.doc.index_of(start.block), self.doc.index_of(end.block))
-        else {
-            return Vec::new();
-        };
-        self.doc.blocks()[first..=last]
-            .iter()
-            .map(|block| block.id)
-            .collect()
+        let blocks = self.blocks_between(start.block, end.block).iter();
+        blocks.map(|block| block.id).collect()
     }
 
     fn set_style(&mut self, style: StyleId, window: &mut Window, cx: &mut Context<Self>) {

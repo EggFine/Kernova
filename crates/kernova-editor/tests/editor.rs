@@ -2,7 +2,10 @@
 //! test window.
 
 use gpui_kit::{Entity, EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
-use kernova_document::{Document, ListDef, ListRef, Paragraph, StyleId};
+use kernova_document::{
+    Document, FieldKind, IMAGE_CHAR, ListDef, ListRef, Origin, PageEdge, PageKind, Paragraph,
+    Position, SectionStart, StyleId,
+};
 use kernova_editor::Editor;
 
 fn open(cx: &mut TestAppContext, doc: Document) -> (Entity<Editor>, &mut VisualTestContext) {
@@ -659,39 +662,170 @@ fn cells_selected_together_are_merged_and_split(cx: &mut TestAppContext) {
     assert_eq!(cells(&editor, cx)[2], (String::new(), Some((0, 1))));
 }
 
-#[gpui_kit::test]
-fn headers_are_edited_on_the_page_and_undone_at_once(cx: &mut TestAppContext) {
-    use kernova_editor::PageTextKind;
-    let (editor, cx) = open(cx, Document::new());
-    type_text(&editor, cx, "正文");
+/// The text of a document's headers and footers, a line for each paragraph,
+/// with `#` for a field.
+fn page_texts(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
+    editor.read_with(cx, |editor, _| {
+        let doc = editor.document();
+        let texts = doc.stories().map(|(story, _)| {
+            let paragraphs = doc.story(story).unwrap().iter();
+            let texts = paragraphs.map(|block| block.as_paragraph().unwrap().text());
+            texts.collect::<Vec<_>>().join("|")
+        });
+        texts.map(|text| text.replace(IMAGE_CHAR, "#")).collect()
+    })
+}
+
+fn edit_header(editor: &Entity<Editor>, page: usize, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            editor.edit_page_text(PageTextKind::Header, 0, window, cx)
+            editor.edit_page_text(PageEdge::Header, page, window, cx)
         })
     });
     cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn headers_are_edited_on_the_page_like_the_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "正文");
+    edit_header(&editor, 0, cx);
     assert!(editor.read_with(cx, |editor, _| editor.is_editing_page_text()));
-    // Typing goes to the header, not to the body.
+    // Typing goes to the header, not to the body, and so does all else that
+    // the body takes.
     cx.simulate_input("报告");
-    cx.simulate_input("{页码}");
-    let header = |cx: &mut VisualTestContext| {
-        editor.read_with(cx, |editor, _| {
-            editor
-                .document()
-                .header_footer()
-                .header
-                .as_ref()
-                .map(|text| text.render(3, 9))
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.insert_field(FieldKind::PageNumber.into(), window, cx)
         })
-    };
-    assert_eq!(header(cx), Some("报告3".into()));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("第二行");
+    cx.simulate_keystrokes("shift-home ctrl-b");
+    assert_eq!(page_texts(&editor, cx), ["报告#|第二行"]);
     assert_eq!(text(&editor, cx), "正文");
-    // Escape goes back to the body; one undo takes the whole header back.
+    let bold = editor.read_with(cx, |editor, _| editor.formatting().bold);
+    assert!(bold);
+    // The cursor stays in it.
+    cx.simulate_keystrokes("ctrl-end right down ctrl-a");
+    let selected = editor.read_with(cx, |editor, _| editor.selection().range());
+    editor.read_with(cx, |editor, _| {
+        let doc = editor.document();
+        assert_eq!(
+            doc.story_of(selected.start.block),
+            doc.story_of(selected.end.block)
+        );
+        assert_ne!(selected.start.block, doc.start().block);
+        assert_eq!(selected.end.offset, "第二行".len());
+    });
+    // Escape goes back to where the cursor was in the body.
     cx.simulate_keystrokes("escape");
     assert!(!editor.read_with(cx, |editor, _| editor.is_editing_page_text()));
-    cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(header(cx), None);
+    type_text(&editor, cx, "完");
+    assert_eq!(text(&editor, cx), "正文完");
+    // Undo goes to the header it changes, and out of it again.
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    assert!(editor.read_with(cx, |editor, _| editor.is_editing_page_text()));
+    cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-z ctrl-z");
+    assert_eq!(page_texts(&editor, cx), [""; 0]);
     assert_eq!(text(&editor, cx), "正文");
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |editor, _| editor.is_editing_page_text()));
+}
+
+#[gpui_kit::test]
+fn a_header_only_looked_at_leaves_no_trace(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("正文")], &[]));
+    let before = editor.read_with(cx, |editor, _| editor.document().clone());
+    edit_header(&editor, 0, cx);
+    assert_eq!(page_texts(&editor, cx), [""]);
+    cx.simulate_keystrokes("right escape");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.document(), &before);
+        assert!(!editor.is_modified() && !editor.can_undo());
+    });
+    // An edit by another counts as one after the empty header, which then
+    // stays, and each is undone by itself.
+    edit_header(&editor, 0, cx);
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let start = editor.document().start();
+            let edit =
+                editor.edit_document(Origin::Ai, window, cx, |tx| tx.insert_text(start, "AI "));
+            edit.unwrap();
+        })
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(text(&editor, cx), "AI 正文");
+    assert_eq!(page_texts(&editor, cx), [""]);
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.document(), &before));
+}
+
+#[gpui_kit::test]
+fn each_section_can_have_headers_of_its_own(cx: &mut TestAppContext) {
+    let paragraphs = ["封面", "第一章", "第二章"].map(Paragraph::with_text);
+    let mut doc = doc_of(paragraphs.into(), &[]);
+    let ids: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+    doc.edit(Origin::User, |tx| {
+        tx.insert_section_break(Position::new(ids[1], 0), SectionStart::NextPage)?;
+        tx.insert_section_break(Position::new(ids[2], 0), SectionStart::NextPage)
+    })
+    .unwrap();
+    let (editor, cx) = open(cx, doc);
+    let place = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.page_text_place().unwrap())
+    };
+    // The header of a page in the last section is that of all of them.
+    edit_header(&editor, 2, cx);
+    cx.simulate_input("书名");
+    let at = place(cx);
+    assert_eq!((at.section, at.sections, at.linked), (2, 3, Some(true)));
+    // Its own starts with the same text and changes by itself.
+    let link = |linked: bool, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_page_text_linked(linked, window, cx)
+            })
+        });
+    };
+    link(false, cx);
+    assert_eq!(place(cx).linked, Some(false));
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("二");
+    let mut texts = page_texts(&editor, cx);
+    texts.sort();
+    assert_eq!(texts, ["书名", "书名二"]);
+
+    let go = |forward: bool, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.go_to_section_page_text(forward, window, cx)
+            })
+        });
+    };
+    go(false, cx);
+    assert_eq!((place(cx).section, place(cx).linked), (1, Some(true)));
+    go(false, cx);
+    assert_eq!((place(cx).section, place(cx).linked), (0, None));
+    // The first page of the first section gets an empty one of its own.
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_different_first_page(true, window, cx)
+        })
+    });
+    assert_eq!(place(cx).kind, PageKind::First);
+    cx.simulate_input("封");
+    let mut texts = page_texts(&editor, cx);
+    texts.sort();
+    assert_eq!(texts, ["书名", "书名二", "封"]);
+    go(true, cx);
+    go(true, cx);
+    link(true, cx);
+    assert_eq!((place(cx).section, place(cx).linked), (2, Some(true)));
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("！");
+    assert!(page_texts(&editor, cx).contains(&"书名！".to_owned()));
 }
 
 /// The left indents of the document's paragraphs, in points.

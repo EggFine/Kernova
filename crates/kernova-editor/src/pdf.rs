@@ -7,12 +7,10 @@
 //! the grid lines of tables without borders.
 
 use crate::fonts::FontBook;
-use crate::layout::{
-    self, CellBox, DocumentLayout, Fragment, PX_PER_PT, Page, PlacedLine, TextPiece,
-};
+use crate::layout::{CellBox, DocumentLayout, Fragment, PX_PER_PT, Page, PlacedLine, TextPiece};
 use gpui_kit::{
     FontId, FontStyle, Hsla, LineLayout as GlyphLayout, Pixels, ShapedLine, TextRun,
-    WindowTextSystem, px,
+    WindowTextSystem,
 };
 use kernova_document::{Document, ImageData, ImageFormat, ImageId};
 use krilla::color::rgb;
@@ -47,20 +45,28 @@ pub fn export_pdf(
     let layout = DocumentLayout::new(doc, fonts, text_system);
     let mut writer = Writer::new(doc, text_system);
     let mut pdf = krilla::Document::new();
-    let pages = layout.page_count();
-    for (index, page) in layout.pages.iter().enumerate() {
+    let settings = |page: &Page| {
         let geometry = &page.geometry;
         let (width, height) = (pt(geometry.width), pt(geometry.height));
-        let Some(settings) = PageSettings::from_wh(width, height) else {
-            return Err(PdfError::Write("页面大小不对".into()));
-        };
-        let mut pdf_page = pdf.start_page_with(settings);
+        let settings = PageSettings::from_wh(width, height);
+        settings.ok_or_else(|| PdfError::Write("页面大小不对".into()))
+    };
+    let mut pages = 0;
+    for (index, page) in layout.pages.iter().enumerate() {
+        if layout.blank_before(index) {
+            let before = settings(&layout.pages[index - 1])?;
+            pdf.start_page_with(before).finish();
+            pages += 1;
+        }
+        pages += 1;
+        let mut pdf_page = pdf.start_page_with(settings(page)?);
         let mut surface = pdf_page.surface();
         writer.page(&mut surface, page);
-        for line in layout::page_texts(doc, fonts, text_system, geometry, index, pages) {
-            writer
-                .glyphs
-                .piece(&mut surface, &line.piece, &line.text, px(0.), line.baseline);
+        for story in layout.page_stories(index, doc, fonts, text_system) {
+            let corner = Transform::from_translate(pt(story.at.x), pt(story.at.y));
+            surface.push_transform(&corner);
+            writer.page(&mut surface, &story.layout.pages[0]);
+            surface.pop();
         }
         surface.finish();
         pdf_page.finish();
@@ -155,7 +161,7 @@ impl<'a> Writer<'a> {
         let left = placed.at.x + line.left;
         let baseline = placed.at.y + line.baseline;
         for piece in &line.pieces {
-            let text = &paragraph.text[piece.range.clone()];
+            let text = piece.text(&paragraph.text);
             self.glyphs.piece(surface, piece, text, left, baseline);
         }
         for image in &line.images {

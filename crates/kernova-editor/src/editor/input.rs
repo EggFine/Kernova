@@ -63,10 +63,14 @@ impl Editor {
         };
         let start = Position::new(composition.block, composition.range.start);
         let end = Position::new(composition.block, composition.range.end);
+        let starts_page_text = self.keep_added_page_text();
         let mut transaction = composition.transaction;
         transaction.selection_before = Some(Range::collapsed(start));
         transaction.selection_after = Some(Range::collapsed(end));
-        self.history.record(transaction);
+        match starts_page_text {
+            true => self.history.record_merged(transaction),
+            false => self.history.record(transaction),
+        }
         self.modified = true;
     }
 

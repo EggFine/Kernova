@@ -137,6 +137,14 @@ impl Document {
         Some(StoryId(head.id))
     }
 
+    /// The story a block is in, and which of the story's blocks it is.
+    pub fn place_in_story(&self, block: BlockId) -> Option<(StoryId, usize)> {
+        let story = self.story_of(block)?;
+        let place = self.place_of(block)?;
+        let first = story.start().map_or(Some(0), |head| Some(self.place_of(head)? + 1))?;
+        Some((story, place.checked_sub(first)?))
+    }
+
     /// Where the story that has the block at `place` ends among all blocks.
     pub(crate) fn story_end(&self, place: usize) -> usize {
         let after = &self.all_blocks()[place..];
@@ -234,6 +242,11 @@ mod tests {
 
         let first = doc.story(note).unwrap()[0].id;
         assert_eq!(doc.story_of(first), Some(note));
+        let second = doc.story(note).unwrap()[1].id;
+        assert_eq!(doc.place_in_story(second), Some((note, 1)));
+        let last = doc.blocks()[1].id;
+        assert_eq!(doc.place_in_story(last), Some((StoryId::BODY, 1)));
+        assert_eq!(doc.place_in_story(note.0), None);
         assert_eq!(doc.story_of(doc.start().block), Some(StoryId::BODY));
         // Not one of the body's blocks, but a paragraph like them.
         assert_eq!(doc.index_of(first), None);
