@@ -72,7 +72,7 @@ fn layout_only(name: &str, doc: &Document) {
                 .edit(Default::default(), |tx| tx.set_page(page))
                 .expect("a page can have another margin");
             let start = Instant::now();
-            layout.update(&doc, &fonts, &text_system, &transaction.changes());
+            layout.update(&doc, &fonts, &text_system, &transaction.changes(&doc));
             start.elapsed()
         })
         .collect();

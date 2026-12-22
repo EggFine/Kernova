@@ -204,15 +204,22 @@ impl Document {
     /// Applies a recorded transaction, such as an undo. If a step does not
     /// match the document, nothing is changed.
     pub fn apply(&mut self, transaction: &Transaction) -> Result<(), EditError> {
-        for (applied, step) in transaction.steps.iter().enumerate() {
-            if let Err(error) = self.apply_step(step) {
-                self.rollback(&transaction.steps[..applied]);
-                return Err(error);
-            }
-        }
+        self.apply_steps(&transaction.steps)?;
         if self.blocks().is_empty() {
             self.rollback(&transaction.steps);
             return Err(EditError::LastBlock);
+        }
+        Ok(())
+    }
+
+    /// Applies steps, which may leave something to
+    /// [settle](Document::settle), or none of them.
+    pub(crate) fn apply_steps(&mut self, steps: &[Step]) -> Result<(), EditError> {
+        for (applied, step) in steps.iter().enumerate() {
+            if let Err(error) = self.apply_step(step) {
+                self.rollback(&steps[..applied]);
+                return Err(error);
+            }
         }
         Ok(())
     }

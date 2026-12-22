@@ -39,7 +39,7 @@ impl Undoable for Transaction {
     }
 
     fn apply_carried(mut self, doc: &mut Document) -> Result<Self, EditError> {
-        doc.apply(&self)?;
+        doc.apply_steps(&self.steps)?;
         match doc.settle() {
             Ok(steps) => self.steps.extend(steps),
             Err(error) => {
@@ -207,6 +207,26 @@ mod tests {
         assert_eq!(history.request_state(request), RequestState::Covered);
         let before = doc.clone();
         assert_eq!(history.take_back(request, &mut doc), Ok(None));
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn a_request_is_taken_back_though_nothing_else_is_left() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let request = RequestId::new();
+        let first = doc.start().block;
+        let new = vec![Paragraph::with_text("Added")];
+        let (_, tx) = doc
+            .edit(Origin::Ai, |tx| tx.insert_paragraphs(Some(first), new))
+            .unwrap();
+        history.record_for(request, tx);
+        let (_, tx) = doc.edit(Origin::User, |tx| tx.remove_block(first)).unwrap();
+        history.record(tx);
+        let before = doc.clone();
+        assert!(history.take_back(request, &mut doc).unwrap().is_some());
+        assert_eq!((doc.blocks().len(), doc.plain_text().as_str()), (1, ""));
+        history.undo(&mut doc).unwrap();
         assert_eq!(doc, before);
     }
 
