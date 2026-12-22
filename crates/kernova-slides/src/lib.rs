@@ -52,3 +52,5 @@ pub use transaction::{Step, Transaction, Tx, ZOrder};
 pub use kernova_document::{
     Alignment, Color, ImageData, ImageFormat, ImageId, Metadata, Origin, VerticalAlign,
 };
+// What the three kinds of file share for undo.
+pub use kernova_history::{RequestId, RequestState, Revision};
