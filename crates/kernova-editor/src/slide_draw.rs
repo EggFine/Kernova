@@ -573,6 +573,19 @@ impl SlidePainter<'_> {
             }
             heights.push(height);
         }
+        // What does not fit a cell over several rows makes its last one
+        // taller, as PowerPoint does.
+        for (r, row) in table.rows.iter().enumerate() {
+            for (c, cell) in row.cells.iter().enumerate() {
+                let last = (r + cell.row_span.max(1) as usize).min(heights.len());
+                let Some(text) = laid.get(&(r, c)).filter(|_| last > r + 1) else {
+                    continue;
+                };
+                let needed = text.height / scale + 2.0 * INSET_Y;
+                let have: f32 = heights[r..last].iter().sum();
+                heights[last - 1] += (needed - have).max(0.0);
+            }
+        }
         let mut row_y = vec![0.0f32];
         for height in &heights {
             row_y.push(row_y.last().copied().unwrap_or(0.0) + height);
@@ -1361,6 +1374,7 @@ mod tests {
         fn fill(&mut self, path: &Path, paint: &Paint) {
             self.fills.push((path.clone(), paint.clone()));
         }
+        fn letters(&mut self, _: &Path, _: &Paint) {}
         fn stroke(&mut self, path: &Path, stroke: &Stroke, _: &Paint) {
             self.strokes.push((path.clone(), stroke.clone()));
         }

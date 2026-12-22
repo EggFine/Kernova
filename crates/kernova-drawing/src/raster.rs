@@ -27,6 +27,8 @@ pub struct RasterCanvas<'a> {
     /// What each push was, to pop it: a transform or a clip.
     pushed: Vec<bool>,
     glyphs: Option<&'a dyn Glyphs>,
+    /// Letters as windows write them; see [`RasterCanvas::as_on_screen`].
+    on_screen: bool,
 }
 
 impl<'a> RasterCanvas<'a> {
@@ -43,7 +45,15 @@ impl<'a> RasterCanvas<'a> {
             clips: vec![None],
             pushed: Vec::new(),
             glyphs: None,
+            on_screen: false,
         })
+    }
+
+    /// Writes letters with the stronger edges windows give them, so that a
+    /// picture of a window's text can take its place unnoticed.
+    pub fn as_on_screen(mut self) -> Self {
+        self.on_screen = true;
+        self
     }
 
     /// Writes text with `glyphs`; without them, text is left out.
@@ -65,6 +75,56 @@ impl<'a> RasterCanvas<'a> {
 
     fn transform(&self) -> Affine {
         self.transforms.last().copied().unwrap_or_default()
+    }
+
+    /// `None` when they are better drawn plainly.
+    fn letters_on_screen(&mut self, outlines: &Path, color: Rgba) -> Option<()> {
+        let placed = outlines.transformed(self.transform());
+        let bounds = placed.bounds()?;
+        let (left, top) = (bounds.x.floor() - 1.0, bounds.y.floor() - 1.0);
+        let (wide, high) = (bounds.right() - left + 2.0, bounds.bottom() - top + 2.0);
+        let most = (self.pixmap.width() + self.pixmap.height()) as f32 * 2.0;
+        if !(wide < most && high < most && left.abs() < 1e6 && top.abs() < 1e6) {
+            return None;
+        }
+        // How much of each dot the letters cover, and then how strong that
+        // is to look.
+        let mut mask = sk::Mask::new(wide.ceil() as u32, high.ceil() as u32)?;
+        let path = skia_path(&placed)?;
+        let into = sk::Transform::from_translate(-left, -top);
+        mask.fill_path(&path, sk::FillRule::Winding, true, into);
+        let strengths = strengths(color);
+        let mut letters = sk::Pixmap::new(mask.width(), mask.height())?;
+        for (dot, covered) in letters.pixels_mut().iter_mut().zip(mask.data()) {
+            if *covered > 0 {
+                let alpha = f32::from(color.a) * strengths[usize::from(*covered)];
+                *dot = sk::ColorU8::from_rgba(color.r, color.g, color.b, alpha.round() as u8)
+                    .premultiply();
+            }
+        }
+        self.pixmap.draw_pixmap(
+            left as i32,
+            top as i32,
+            letters.as_ref(),
+            &sk::PixmapPaint::default(),
+            sk::Transform::identity(),
+            self.clips.last().and_then(Option::as_ref),
+        );
+        Some(())
+    }
+
+    fn fill_by(&mut self, path: &Path, paint: &Paint, rule: sk::FillRule) {
+        let finer = smaller(paint, self.density());
+        let paint = finer.as_ref().unwrap_or(paint);
+        let (Some(path), Some(paint)) = (skia_path(path), self.paint(paint)) else {
+            return;
+        };
+        let transform = skia_transform(self.transform());
+        if !touches(&path, transform, 1.0, &self.pixmap) {
+            return;
+        }
+        let clip = self.clips.last().and_then(Option::as_ref);
+        self.pixmap.fill_path(&path, &paint, rule, transform, clip);
     }
 
     fn paint<'p>(&self, paint: &'p Paint) -> Option<sk::Paint<'p>> {
@@ -229,6 +289,29 @@ fn skia_stroke(stroke: &Stroke) -> sk::Stroke {
     }
 }
 
+/// How opaque a dot is that letters of a colour cover by so many 255ths:
+/// what GPUI's windows do, after Windows Terminal, for a gamma of 1.8 and
+/// a contrast of 1.
+fn strengths(color: Rgba) -> [f32; 256] {
+    const RATIOS: [f32; 4] = [0.148_054, -0.894_594, 1.475_914, -0.324_668];
+    let [r, g, b] = [color.r, color.g, color.b].map(|channel| f32::from(channel) / 255.0);
+    let brightness = 0.30 * r + 0.59 * g + 0.11 * b;
+    let contrast = (4.0 * (0.75 - brightness)).clamp(0.0, 1.0);
+    let slope = RATIOS[0] * brightness + RATIOS[1];
+    let base = RATIOS[2] * brightness + RATIOS[3];
+    std::array::from_fn(|covered| {
+        let a = covered as f32 / 255.0;
+        let a = a * (contrast + 1.0) / (a * contrast + 1.0);
+        (a + a * (1.0 - a) * (slope * a + base)).clamp(0.0, 1.0)
+    })
+}
+
+/// The bitmap in a PNG file.
+pub fn read_png(file: &[u8]) -> Option<Bitmap> {
+    let pixmap = sk::Pixmap::decode_png(file).ok()?;
+    Bitmap::new(pixmap.width(), pixmap.height(), pixmap.take())
+}
+
 /// The bitmap as a PNG file.
 pub fn png(bitmap: &Bitmap) -> Option<Vec<u8>> {
     sk::PixmapRef::from_bytes(bitmap.dots(), bitmap.width(), bitmap.height())?
@@ -325,22 +408,16 @@ impl Canvas for RasterCanvas<'_> {
     }
 
     fn fill(&mut self, path: &Path, paint: &Paint) {
-        let finer = smaller(paint, self.density());
-        let paint = finer.as_ref().unwrap_or(paint);
-        let (Some(path), Some(paint)) = (skia_path(path), self.paint(paint)) else {
-            return;
-        };
-        let transform = skia_transform(self.transform());
-        if !touches(&path, transform, 1.0, &self.pixmap) {
+        self.fill_by(path, paint, sk::FillRule::EvenOdd);
+    }
+
+    fn letters(&mut self, outlines: &Path, paint: &Paint) {
+        if let (true, Paint::Solid(color)) = (self.on_screen, paint)
+            && self.letters_on_screen(outlines, *color).is_some()
+        {
             return;
         }
-        self.pixmap.fill_path(
-            &path,
-            &paint,
-            sk::FillRule::EvenOdd,
-            transform,
-            self.clips.last().and_then(Option::as_ref),
-        );
+        self.fill_by(outlines, paint, sk::FillRule::Winding);
     }
 
     fn stroke(&mut self, path: &Path, stroke: &Stroke, paint: &Paint) {
@@ -368,27 +445,8 @@ impl Canvas for RasterCanvas<'_> {
         let Some(glyphs) = self.glyphs else {
             return;
         };
-        let path = glyphs
-            .outline(text, font)
-            .transformed(Affine::translate(x, y));
-        let Some(path) = skia_path(&path) else {
-            return;
-        };
-        let paint = sk::Paint {
-            shader: sk::Shader::SolidColor(skia_color(color)),
-            anti_alias: true,
-            ..sk::Paint::default()
-        };
-        if !touches(&path, skia_transform(self.transform()), 1.0, &self.pixmap) {
-            return;
-        }
-        // Letters overlap themselves, so they fill by the other rule.
-        self.pixmap.fill_path(
-            &path,
-            &paint,
-            sk::FillRule::Winding,
-            skia_transform(self.transform()),
-            self.clips.last().and_then(Option::as_ref),
-        );
+        let place = Affine::translate(x, y);
+        let outlines = glyphs.outline(text, font).transformed(place);
+        self.letters(&outlines, &color.into());
     }
 }

@@ -7,12 +7,14 @@
 //! is kept for as long as it looks the same.
 
 use super::one_line;
+use super::page::render_image;
 use crate::fonts::FontBook;
 use crate::layout::PX_PER_PT;
 use crate::text_box::TextBox;
 use gpui_kit::{
-    App, Bounds, ContentMask, Hsla, PathBuilder, PathStyle, Pixels, Point, RenderImage, ShapedLine,
-    StrokeOptions, TextAlign, TextRun, TransformationMatrix, Window, point, px, size,
+    App, Bounds, ContentMask, FillOptions, FillRule, Hsla, PathBuilder, PathStyle, Pixels, Point,
+    RenderImage, ShapedLine, StrokeOptions, TextAlign, TextRun, TransformationMatrix, Window,
+    point, px, size,
 };
 use kernova_drawing::canvas::{Bitmap, Canvas, Font, Paint, Stroke};
 use kernova_drawing::raster::RasterCanvas;
@@ -54,22 +56,11 @@ impl ScreenPictures {
             *used = now;
             return Some(image.clone());
         }
-        // The window takes blue first, and colours not times alpha.
-        let mut dots = bitmap.dots().to_vec();
-        for dot in dots.as_chunks_mut::<4>().0 {
-            let [r, g, b, a] = *dot;
-            let straight = |channel: u8| match a {
-                0 | 255 => channel,
-                _ => ((u32::from(channel) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8,
-            };
-            *dot = [straight(b), straight(g), straight(r), a];
-        }
         let count = |image: &RenderImage| {
             let size = image.size(0);
             (size.width.0.max(0) * size.height.0.max(0)) as usize
         };
-        let buffer = image::RgbaImage::from_raw(bitmap.width(), bitmap.height(), dots)?;
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+        let image = render_image(bitmap)?;
         held.dots += count(&image);
         held.images.insert(bitmap.id(), (image.clone(), now));
         while held.dots > HELD_DOTS && held.images.len() > 1 {
@@ -452,6 +443,22 @@ impl Canvas for ScreenCanvas<'_> {
                     self.through_picture(bounds, &look, |canvas| canvas.fill(path, paint));
                 }
             }
+        }
+    }
+
+    fn letters(&mut self, outlines: &Path, paint: &Paint) {
+        if let (Paint::Solid(color), true) = (paint, self.clips.is_empty()) {
+            let mut builder = PathBuilder::fill();
+            builder.style = PathStyle::Fill(FillOptions {
+                fill_rule: FillRule::NonZero,
+            });
+            if let Some(path) = self.build(builder, outlines) {
+                let color = hsla(*color);
+                self.masked(|window, _| window.paint_path(path, color));
+            }
+        } else if let Some(bounds) = outlines.bounds() {
+            let look = ("letters", outlines, paint);
+            self.through_picture(bounds, &look, |canvas| canvas.letters(outlines, paint));
         }
     }
 

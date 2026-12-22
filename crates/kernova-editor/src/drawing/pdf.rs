@@ -91,6 +91,28 @@ impl<'a, 's, 'g> PdfCanvas<'a, 's, 'g> {
             .clone()
     }
 
+    fn fill_by(&mut self, path: &Path, paint: &Paint, rule: FillRule) {
+        let Some(shape) = pdf_path(path) else {
+            return;
+        };
+        match fill_of(paint) {
+            Some(fill) => {
+                self.surface.set_stroke(None);
+                self.surface.set_fill(Some(Fill { rule, ..fill }));
+                self.surface.draw_path(&shape);
+                self.surface.set_fill(None);
+            }
+            None => {
+                let Some(bounds) = path.bounds() else {
+                    return;
+                };
+                self.surface.push_clip_path(&shape, &rule);
+                self.lay(paint, bounds);
+                self.surface.pop();
+            }
+        }
+    }
+
     /// A picture's dots laid where a paint has them, over `bounds`.
     fn lay(&mut self, paint: &Paint, bounds: Rect) {
         let Paint::Picture {
@@ -291,25 +313,11 @@ impl Canvas for PdfCanvas<'_, '_, '_> {
     }
 
     fn fill(&mut self, path: &Path, paint: &Paint) {
-        let Some(shape) = pdf_path(path) else {
-            return;
-        };
-        match fill_of(paint) {
-            Some(fill) => {
-                self.surface.set_stroke(None);
-                self.surface.set_fill(Some(fill));
-                self.surface.draw_path(&shape);
-                self.surface.set_fill(None);
-            }
-            None => {
-                let Some(bounds) = path.bounds() else {
-                    return;
-                };
-                self.surface.push_clip_path(&shape, &FillRule::EvenOdd);
-                self.lay(paint, bounds);
-                self.surface.pop();
-            }
-        }
+        self.fill_by(path, paint, FillRule::EvenOdd);
+    }
+
+    fn letters(&mut self, outlines: &Path, paint: &Paint) {
+        self.fill_by(outlines, paint, FillRule::NonZero);
     }
 
     fn stroke(&mut self, path: &Path, stroke: &Stroke, paint: &Paint) {

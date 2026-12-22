@@ -286,7 +286,7 @@ fn main() {
     let mut words = std::env::args().skip(1);
     let folder = words.next().expect("a folder to write to");
     let dark = words.any(|word| word == "dark");
-    let fonts = SystemFonts::default();
+    let fonts = SystemFonts;
     let phrases = Phrases::chinese();
     let mut palette = Palette::default();
     if dark {

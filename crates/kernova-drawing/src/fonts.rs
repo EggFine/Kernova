@@ -4,12 +4,11 @@
 
 use crate::affine::Affine;
 use crate::canvas::{Font, Fonts, TextSize};
-use crate::path::{Path, Segment};
+use crate::letters::{Builder, FontFiles};
+use crate::path::Path;
 use crate::raster::Glyphs;
-use fontdb::{Database, Family, ID, Query, Style, Weight};
-use std::collections::HashMap;
-use std::sync::Mutex;
-use ttf_parser::{Face, GlyphId, OutlineBuilder};
+use fontdb::ID;
+use ttf_parser::GlyphId;
 
 /// What to write with when neither of a font's families is there, or has
 /// the letter.
@@ -29,22 +28,8 @@ const FALLBACKS: [&str; 12] = [
 ];
 
 /// The fonts of the system.
-pub struct SystemFonts {
-    fonts: Database,
-    /// The faces chosen for a family, bold and italic.
-    chosen: Mutex<HashMap<(String, bool, bool), Option<ID>>>,
-}
-
-impl Default for SystemFonts {
-    fn default() -> Self {
-        let mut fonts = Database::new();
-        fonts.load_system_fonts();
-        SystemFonts {
-            fonts,
-            chosen: Mutex::default(),
-        }
-    }
-}
+#[derive(Default)]
+pub struct SystemFonts;
 
 /// A glyph of a line: its outline in points from the line's start.
 struct Placed {
@@ -54,36 +39,8 @@ struct Placed {
 }
 
 impl SystemFonts {
-    fn face(&self, family: &str, font: &Font) -> Option<ID> {
-        let key = (family.to_owned(), font.bold, font.italic);
-        let mut chosen = self.chosen.lock().ok()?;
-        *chosen.entry(key).or_insert_with(|| {
-            self.fonts.query(&Query {
-                families: &[Family::Name(family)],
-                weight: if font.bold {
-                    Weight::BOLD
-                } else {
-                    Weight::NORMAL
-                },
-                style: if font.italic {
-                    Style::Italic
-                } else {
-                    Style::Normal
-                },
-                ..Query::default()
-            })
-        })
-    }
-
-    fn with<T>(&self, face: ID, read: impl FnOnce(&Face) -> T) -> Option<T> {
-        self.fonts
-            .with_face_data(face, |data, index| {
-                Face::parse(data, index).ok().map(|face| read(&face))
-            })
-            .flatten()
-    }
-
     fn lay_out(&self, text: &str, font: &Font) -> (Vec<Placed>, TextSize) {
+        let files = FontFiles::system();
         let mut size = TextSize::default();
         let mut glyphs = Vec::new();
         for letter in text.chars() {
@@ -94,19 +51,21 @@ impl SystemFonts {
             };
             let families = [first.as_str(), second.as_str()];
             let found = families.into_iter().chain(FALLBACKS).find_map(|family| {
-                let id = self.face(family, font)?;
-                self.with(id, |face| {
-                    let glyph = face.glyph_index(letter)?;
-                    let scale = font.size / f32::from(face.units_per_em().max(1));
-                    Some((
-                        id,
-                        glyph,
-                        f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale,
-                        f32::from(face.ascender()) * scale,
-                        -f32::from(face.descender()) * scale,
-                    ))
-                })
-                .flatten()
+                let weight = if font.bold { 700 } else { 400 };
+                let id = files.find(family, weight, font.italic)?.face;
+                files
+                    .with(id, |face| {
+                        let glyph = face.glyph_index(letter)?;
+                        let scale = font.size / f32::from(face.units_per_em().max(1));
+                        Some((
+                            id,
+                            glyph,
+                            f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale,
+                            f32::from(face.ascender()) * scale,
+                            -f32::from(face.descender()) * scale,
+                        ))
+                    })
+                    .flatten()
             });
             let Some((face, glyph, advance, ascent, descent)) = found else {
                 size.width += font.size / 2.0;
@@ -144,7 +103,7 @@ impl Glyphs for SystemFonts {
     fn outline(&self, text: &str, font: &Font) -> Path {
         let mut line = Path::new();
         for placed in self.lay_out(text, font).0 {
-            let glyph = self.with(placed.face, |face| {
+            let glyph = FontFiles::system().with(placed.face, |face| {
                 let mut builder = Builder::default();
                 face.outline_glyph(placed.glyph, &mut builder);
                 let scale = font.size / f32::from(face.units_per_em().max(1));
@@ -156,46 +115,5 @@ impl Glyphs for SystemFonts {
                 .extend(glyph.into_iter().flat_map(|path| path.segments));
         }
         line
-    }
-}
-
-#[derive(Default)]
-struct Builder {
-    path: Path,
-    at: (f32, f32),
-}
-
-impl OutlineBuilder for Builder {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.path.segments.push(Segment::MoveTo(x, y));
-        self.at = (x, y);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.path.segments.push(Segment::LineTo(x, y));
-        self.at = (x, y);
-    }
-
-    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-        let toward = |from: f32, to: f32| from + (to - from) * 2.0 / 3.0;
-        self.curve_to(
-            toward(self.at.0, cx),
-            toward(self.at.1, cy),
-            toward(x, cx),
-            toward(y, cy),
-            x,
-            y,
-        );
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.path
-            .segments
-            .push(Segment::CubicTo(x1, y1, x2, y2, x, y));
-        self.at = (x, y);
-    }
-
-    fn close(&mut self) {
-        self.path.segments.push(Segment::Close);
     }
 }

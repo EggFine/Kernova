@@ -10,6 +10,7 @@
 //! drawn turned here first, into a bitmap as large as it shows, which is
 //! kept until it turns again.
 
+use crate::drawing::page::{self, PictureFile};
 use crate::drawing::screen::{ScreenCanvas, ScreenPictures};
 use crate::fonts::FontBook;
 use crate::layout::PX_PER_PT;
@@ -17,27 +18,23 @@ use crate::slide_draw::{SlideCanvas, SlidePainter, emu};
 use crate::text_box::BoxStyle;
 use crate::text_box::TextBox;
 use gpui_kit::{
-    App, Bounds, ContentMask, Hsla, Image, PathBuilder, Pixels, Point, RenderImage, Window, fill,
-    point, px, size,
+    App, Bounds, ContentMask, Hsla, Image, PathBuilder, Pixels, Point, Window, fill, point, px,
+    size,
 };
 use kernova_document::ImageFormat;
-use kernova_drawing::{Affine, Bitmap, Canvas, Paint, Path, Rect, Segment};
+use kernova_drawing::{Affine, Canvas, Paint, Path, Rect, Segment};
 use kernova_slides::{
     Alignment, Frame, ImageId, Presentation, RunFormat, ShapeId, ShapeKind, VerticalAnchor,
 };
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// A presentation's pictures, ready for the screen: each made once, and
 /// kept while the presentation keeps it, so that it is decoded once.
 #[derive(Clone, Default)]
 pub struct SlidePictures {
-    images: HashMap<ImageId, Arc<Image>>,
-    /// Their dots, for those drawn turned or mirrored.
-    dots: Rc<RefCell<HashMap<ImageId, Arc<Bitmap>>>>,
+    images: HashMap<ImageId, Arc<PictureFile>>,
     /// What the window keeps of the shapes drawn beside them.
     shapes: ScreenPictures,
 }
@@ -53,39 +50,23 @@ impl SlidePictures {
     /// gone ones let go of.
     pub fn update(&mut self, presentation: &Presentation) {
         let pictures = presentation.images();
-        self.images.retain(|id, image| {
+        self.images.retain(|id, file| {
             pictures
                 .get(id)
-                .is_some_and(|data| image.bytes() == &data.bytes[..])
+                .is_some_and(|data| file.image.bytes() == &data.bytes[..])
         });
-        let images = &self.images;
-        self.dots
-            .borrow_mut()
-            .retain(|id, _| images.contains_key(id));
         for (id, data) in pictures {
             self.images.entry(*id).or_insert_with(|| {
-                Arc::new(Image::from_bytes(
+                Arc::new(PictureFile::new(Image::from_bytes(
                     gpui_format(data.format),
                     data.bytes.to_vec(),
-                ))
+                )))
             });
         }
     }
 
-    /// The dots of a picture the window has decoded.
-    fn bitmap(&self, id: ImageId, decoded: &RenderImage) -> Option<Arc<Bitmap>> {
-        if let Some(bitmap) = self.dots.borrow().get(&id) {
-            return Some(bitmap.clone());
-        }
-        let size = decoded.size(0);
-        let mut dots = decoded.as_bytes(0)?.to_vec();
-        for dot in dots.as_chunks_mut::<4>().0 {
-            dot.swap(0, 2);
-        }
-        let (width, height) = (size.width.0.max(0) as u32, size.height.0.max(0) as u32);
-        let bitmap = Arc::new(Bitmap::from_straight(width, height, dots)?);
-        self.dots.borrow_mut().insert(id, bitmap.clone());
-        Some(bitmap)
+    pub(crate) fn file(&self, id: ImageId) -> Option<Arc<PictureFile>> {
+        self.images.get(&id).cloned()
     }
 }
 
@@ -776,13 +757,14 @@ impl SlideCanvas for SlideScreen<'_> {
 
     fn picture(&mut self, image: ImageId, (width, height): (f32, f32), whole: Rect, _: bool) {
         let canvas = &mut self.canvas;
-        let decoded = self
-            .pictures
-            .images
-            .get(&image)
-            .and_then(|image| image.clone().use_render_image(canvas.window, canvas.cx));
+        let file = self.pictures.file(image);
         let shown = canvas.upright(0.0, 0.0, width, height);
-        let Some(decoded) = decoded else {
+        let found = file.and_then(|file| {
+            let image = file.image.clone();
+            let window = image.use_render_image(canvas.window, canvas.cx)?;
+            Some((file, window))
+        });
+        let Some((file, decoded)) = found else {
             // While it decodes, or if it cannot be, a grey box holds its
             // place.
             let grey = gpui_kit::hsla(0.0, 0.0, 0.85, 1.0);
@@ -801,7 +783,7 @@ impl SlideCanvas for SlideScreen<'_> {
             return;
         }
         // The window draws pictures upright only.
-        if let Some(bitmap) = self.pictures.bitmap(image, &decoded) {
+        if let Some(bitmap) = file.dots(|| page::decoded(&decoded)) {
             let place = Affine::translate(whole.x, whole.y).then(Affine::scale(
                 whole.width / bitmap.width() as f32,
                 whole.height / bitmap.height() as f32,

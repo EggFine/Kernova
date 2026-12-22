@@ -21,7 +21,7 @@ const FILES: [&str; 9] = [
 
 fn main() {
     let folder = std::env::args().nth(1).expect("a folder to write to");
-    let fonts = SystemFonts::default();
+    let fonts = SystemFonts;
     let names: Vec<&str> = FILES
         .iter()
         .flat_map(|file| file.lines())

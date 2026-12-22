@@ -19,11 +19,14 @@ mod formula;
 mod frame;
 pub mod geometry;
 mod kept;
+#[cfg(feature = "fonts")]
+pub mod letters;
 pub mod line;
 mod path;
 pub mod pattern;
 pub mod presets;
 pub mod raster;
+mod recording;
 pub mod style;
 
 pub use affine::Affine;
@@ -35,3 +38,4 @@ pub use formula::FormulaError;
 pub use frame::{Frame, GroupFrame};
 pub use kept::PictureCache;
 pub use path::{Path, Rect, Segment};
+pub use recording::{LatePicture, Recording};

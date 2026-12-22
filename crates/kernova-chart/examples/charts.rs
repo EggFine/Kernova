@@ -28,7 +28,7 @@ fn main() {
                     .any(|word| name.contains(&word.to_lowercase()))
         })
         .collect();
-    let fonts = SystemFonts::default();
+    let fonts = SystemFonts;
     let phrases = Phrases::chinese();
     let palette = if dark {
         let mut palette = Palette::default();

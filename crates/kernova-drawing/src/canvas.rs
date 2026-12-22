@@ -217,6 +217,10 @@ pub trait Canvas {
     /// Fills a path, by the even-odd rule.
     fn fill(&mut self, path: &Path, paint: &Paint);
 
+    /// Fills the outlines of letters, by the non-zero rule: the strokes of
+    /// a letter may lie over each other.
+    fn letters(&mut self, outlines: &Path, paint: &Paint);
+
     fn stroke(&mut self, path: &Path, stroke: &Stroke, paint: &Paint);
 
     /// Draws a picture stretched over a rectangle.

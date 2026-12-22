@@ -6,12 +6,14 @@
 //! for editing is left out: the selection, search matches, the caret and
 //! the grid lines of tables without borders.
 
+use crate::drawing::faces::face_of;
 use crate::fonts::FontBook;
 use crate::layout::{
     self, CellBox, DocumentLayout, Fragment, LayoutCache, PX_PER_PT, PageTextLine, Scale,
 };
-use gpui_kit::{FontId, FontStyle, Hsla, Pixels, ShapedLine, TextRun, WindowTextSystem, px};
+use gpui_kit::{Hsla, Pixels, ShapedLine, TextRun, WindowTextSystem, px};
 use kernova_document::{Document, ImageData, ImageFormat, ImageId};
+use kernova_drawing::letters::{Chosen, EMBOLDEN, FontFiles, SLANT};
 use krilla::color::rgb;
 use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
 use krilla::image::Image;
@@ -111,9 +113,6 @@ struct EmbeddedFont {
     /// screens slant; so does the PDF.
     slant: bool,
 }
-
-/// How far synthetic italic leans: the tangent of about 12 degrees.
-const SLANT: f32 = 0.21;
 
 struct Writer<'a> {
     doc: &'a Document,
@@ -277,16 +276,13 @@ pub(crate) fn pdf_image(data: &ImageData) -> Option<Image> {
 /// for all the pages of a document.
 pub struct GlyphWriter<'a> {
     text_system: &'a WindowTextSystem,
-    /// The system's fonts, read on first use.
-    database: Option<fontdb::Database>,
-    fonts: HashMap<FontId, Option<EmbeddedFont>>,
+    fonts: HashMap<fontdb::ID, Option<Font>>,
 }
 
 impl<'a> GlyphWriter<'a> {
     pub fn new(text_system: &'a WindowTextSystem) -> Self {
         GlyphWriter {
             text_system,
-            database: None,
             fonts: HashMap::new(),
         }
     }
@@ -350,30 +346,35 @@ impl<'a> GlyphWriter<'a> {
             at += run.len;
         }
         // Glyphs, a run of one font and color at a time.
-        let glyphs: Vec<(FontId, &gpui_kit::ShapedGlyph)> = shaped
+        let glyphs: Vec<(usize, &gpui_kit::ShapedGlyph)> = shaped
             .runs
             .iter()
-            .flat_map(|run| run.glyphs.iter().map(move |glyph| (run.font_id, glyph)))
+            .enumerate()
+            .flat_map(|(piece, run)| run.glyphs.iter().map(move |glyph| (piece, glyph)))
             .collect();
-        let color_at = |byte: usize| {
+        // Which of the runs a byte is in.
+        let run_at = |byte: usize| {
             let mut at = 0;
-            for run in runs {
-                if byte < at + run.len {
-                    return run.color;
-                }
+            let found = runs.iter().position(|run| {
                 at += run.len;
-            }
-            runs.last().map_or(gpui_kit::black(), |run| run.color)
+                byte < at
+            });
+            found.unwrap_or(runs.len().saturating_sub(1))
         };
         let text: &str = &shaped.text;
         let mut start = 0;
         while start < glyphs.len() {
-            let (font_id, first) = glyphs[start];
-            let color = color_at(first.index);
+            let (piece, first) = glyphs[start];
+            let within = run_at(first.index);
+            let Some(run) = runs.get(within) else {
+                break;
+            };
+            let color = run.color;
             let end = (start..glyphs.len())
-                .find(|&i| glyphs[i].0 != font_id || color_at(glyphs[i].1.index) != color)
+                .find(|&i| glyphs[i].0 != piece || run_at(glyphs[i].1.index) != within)
                 .unwrap_or(glyphs.len());
-            if let Some(font) = self.font(font_id) {
+            let face = face_of(shaped, piece, &run.font, self.text_system);
+            if let Some(font) = face.and_then(|face| self.font(face)) {
                 let mut pdf_glyphs = Vec::with_capacity(end - start);
                 for i in start..end {
                     let glyph = glyphs[i].1;
@@ -401,7 +402,7 @@ impl<'a> GlyphWriter<'a> {
                 if font.embolden {
                     surface.set_stroke(Some(Stroke {
                         paint: paint.paint.clone(),
-                        width: size * 0.035,
+                        width: size * EMBOLDEN,
                         ..Stroke::default()
                     }));
                 }
@@ -475,47 +476,25 @@ impl<'a> GlyphWriter<'a> {
         }
     }
 
-    /// The font file of a font the layout used.
-    fn font(&mut self, id: FontId) -> Option<EmbeddedFont> {
-        if let Some(found) = self.fonts.get(&id) {
-            return found.clone();
-        }
-        let found = self.find_font(id);
-        self.fonts.insert(id, found.clone());
-        found
-    }
-
-    fn find_font(&mut self, id: FontId) -> Option<EmbeddedFont> {
-        let wanted = self.text_system.get_font_for_id(id)?;
-        let database = self.database();
-        let style = match wanted.style {
-            FontStyle::Italic => fontdb::Style::Italic,
-            FontStyle::Oblique => fontdb::Style::Oblique,
-            FontStyle::Normal => fontdb::Style::Normal,
-        };
-        let weight = wanted.weight.0.round().clamp(1.0, 1000.0) as u16;
-        let family = wanted.family.to_string();
-        let face = database.query(&fontdb::Query {
-            families: &[fontdb::Family::Name(&family)],
-            weight: fontdb::Weight(weight),
-            stretch: fontdb::Stretch::Normal,
-            style,
-        })?;
-        let face_info = database.face(face)?;
-        let face_weight = face_info.weight.0;
-        let face_upright = face_info.style == fontdb::Style::Normal;
-        let font = database
-            .with_face_data(face, |data, index| Font::new(data.to_vec().into(), index))??;
+    /// The font file of a face, ready to embed.
+    fn font(&mut self, face: Chosen) -> Option<EmbeddedFont> {
+        let font = self.fonts.entry(face.face).or_insert_with(|| {
+            FontFiles::system()
+                .database()
+                .with_face_data(face.face, |data, index| {
+                    Font::new(data.to_vec().into(), index)
+                })?
+        });
         Some(EmbeddedFont {
-            font,
-            embolden: weight >= 600 && face_weight < 600,
-            slant: style != fontdb::Style::Normal && face_upright,
+            font: font.clone()?,
+            embolden: face.embolden,
+            slant: face.slant,
         })
     }
 
     /// A font for text whose own font cannot be found.
     fn fallback_font(&mut self) -> Option<Font> {
-        let database = self.database();
+        let database = FontFiles::system().database();
         let families = [
             fontdb::Family::Name("Microsoft YaHei"),
             fontdb::Family::Name("DengXian"),
@@ -533,14 +512,6 @@ impl<'a> GlyphWriter<'a> {
             ..fontdb::Query::default()
         })?;
         database.with_face_data(face, |data, index| Font::new(data.to_vec().into(), index))?
-    }
-
-    fn database(&mut self) -> &fontdb::Database {
-        self.database.get_or_insert_with(|| {
-            let mut database = fontdb::Database::new();
-            database.load_system_fonts();
-            database
-        })
     }
 }
 
