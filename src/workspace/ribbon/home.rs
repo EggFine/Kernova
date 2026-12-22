@@ -903,7 +903,7 @@ impl Workspace {
         let menu = colours::menu(
             "text-color-menu",
             "字体颜色",
-            colors.clone(),
+            colors,
             now,
             &self.format.recent_colors,
         )

@@ -151,7 +151,7 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 | `replace_text` | 精确替换文字，保留原有格式 |
 | `delete_paragraphs` | 删除段落 |
 | `set_paragraph_format` | 设置段落样式、对齐方式、列表、缩进（以字符计）、段前段后间距、行距、分页 |
-| `format_text` | 设置加粗、倾斜、下划线、删除线、颜色、字号、超链接 |
+| `format_text` | 设置加粗、倾斜、下划线、删除线、颜色（也可以是主题颜色）、突出显示、字号、超链接 |
 | `set_page_setup` | 设置整篇文档或某一节的纸张、方向和页边距，以及这一节从哪里开始 |
 | `insert_section_break` / `remove_section_break` | 从某一段起另开一节，或把一节并入下一节；横竖页混排、封面不带页眉都靠分节 |
 | `set_header_footer` | 设置页眉和页脚，可以带页码（`{page}`、`{pages}`、`{section}`、`{section_pages}`）；每一节可以有自己的，首页和偶数页也可以不同 |

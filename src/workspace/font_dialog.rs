@@ -182,12 +182,12 @@ impl FontForm {
     fn color_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let now = self.now.color;
         let name = now.map_or("自动".into(), colours::name);
-        let palette = self.palette.clone();
+        let palette = self.palette;
         let shown = cx.entity().downgrade();
         let menu = colours::menu(
             "font-dialog-color-menu",
             "字体颜色",
-            self.palette.clone(),
+            self.palette,
             now,
             &self.recent_colors,
         )
@@ -213,7 +213,12 @@ impl FontForm {
                         cx.theme().border,
                     ))
                     .child(div().flex_1().min_w_0().truncate().text_left().child(name))
-                    .child(Icon::new(IconName::ChevronDown).size(rems(0.75))),
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(rems(0.875))
+                            .flex_none()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
             );
         Popover::new("font-color-popover")
             .open(self.color_open)

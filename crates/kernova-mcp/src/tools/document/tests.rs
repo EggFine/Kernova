@@ -414,7 +414,53 @@ fn format_text_formats_a_match_or_the_paragraph() {
             .all(|run| run.props.font_size == Some(14.0))
     );
     assert!(refusal(&doc, "format_text", json!({ "id": id, "color": "red" })).contains("#RRGGBB"));
+    for refused in [
+        "accent7",
+        "accent1 lighter",
+        "accent1 lighter 140%",
+        "text1 brighter 5%",
+    ] {
+        let refused = refusal(&doc, "format_text", json!({ "id": id, "color": refused }));
+        assert!(refused.contains("accent1"), "{refused}");
+    }
     assert!(refusal(&doc, "format_text", json!({ "id": id })).contains("Nothing to change"));
+}
+
+#[test]
+fn text_takes_the_themes_colours_and_a_highlight() {
+    use kernova_document::{ThemeColor, ThemeSlot};
+    let mut doc = doc("请注意这一句。\n");
+    let id = doc.blocks()[0].id.to_string();
+    for (asked, color) in [
+        ("accent1", ThemeColor::from(ThemeSlot::Accent1)),
+        (
+            "text2 lighter 40%",
+            ThemeColor::lighter(ThemeSlot::Text2, 0.4),
+        ),
+        (
+            "Accent 6 darker 25 %",
+            ThemeColor::darker(ThemeSlot::Accent6, 0.25),
+        ),
+    ] {
+        edit(&mut doc, "format_text", json!({ "id": id, "color": asked }));
+        let run = &doc.blocks()[0].as_paragraph().unwrap().runs[0];
+        let shown = run.props.color.unwrap();
+        assert_eq!(shown.theme_color(), Some(color), "{asked}");
+    }
+    let light = json!({ "id": id, "text": "注意", "highlight": "#FFFF00" });
+    edit(&mut doc, "format_text", light);
+    let highlighted = |doc: &Document| -> String {
+        let runs = doc.blocks()[0].as_paragraph().unwrap().runs.iter();
+        let lit = runs.filter(|run| run.props.highlight.is_some());
+        lit.map(|run| run.text.as_str()).collect()
+    };
+    assert_eq!(highlighted(&doc), "注意");
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": id, "highlight": "" }),
+    );
+    assert_eq!(highlighted(&doc), "");
 }
 
 #[test]
