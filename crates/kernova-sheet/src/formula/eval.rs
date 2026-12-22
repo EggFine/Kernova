@@ -8,15 +8,17 @@
 //! the stack, and what is read is always final.
 
 use super::ast::{BinaryOp, UnaryOp};
-use super::functions::{Args, Call, Func};
+use super::functions::{Args, Call, Func, Indexes};
 use super::node::{Names, Node, SheetRef, compile};
 use super::parse::parse;
 use super::value::{
-    Array, Lambda, MAX_ARRAY, Param, Res, Scope, Val, compare, number, to_number, to_text,
+    Array, Lambda, MAX_ARRAY, Param, Res, Scope, Stack, Val, compare, number, to_number, to_text,
     zip_arrays,
 };
 use crate::format::round15;
-use crate::{Cell, CellContent, CellError, CellRange, CellRef, DefinedName, Sheet, Value};
+use crate::{
+    Cell, CellContent, CellError, CellRange, CellRef, CellStyle, DefinedName, Sheet, Value,
+};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -30,7 +32,10 @@ pub(crate) fn evaluable(text: &str) -> Option<super::Expr> {
 }
 
 /// What the formulas of a workbook are looked up in.
-pub(crate) struct Book {
+pub(crate) struct Book<'a> {
+    /// The workbook's styles, by the ids cells have, for what CELL says of
+    /// a cell's look.
+    pub styles: &'a [CellStyle],
     /// The places of the sheets, by name in lower case.
     pub sheets: HashMap<String, usize>,
     /// The workbook's defined names, by the name in upper case; `None` for
@@ -41,8 +46,12 @@ pub(crate) struct Book {
     pub now: f64,
 }
 
-impl Book {
-    pub fn new(sheets: &[Sheet], defined: &BTreeMap<String, DefinedName>) -> Book {
+impl<'a> Book<'a> {
+    pub fn new(
+        sheets: &[Sheet],
+        defined: &BTreeMap<String, DefinedName>,
+        styles: &'a [CellStyle],
+    ) -> Book<'a> {
         let sheets: HashMap<String, usize> = sheets
             .iter()
             .enumerate()
@@ -63,6 +72,7 @@ impl Book {
             })
             .collect();
         Book {
+            styles,
             sheets,
             defined,
             now: super::clock::now(),
@@ -107,7 +117,7 @@ struct Job {
 /// One recalculation of a workbook.
 pub(crate) struct Calc<'a> {
     pub(crate) sheets: &'a [Sheet],
-    pub(crate) book: &'a Book,
+    pub(crate) book: &'a Book<'a>,
     /// The sheet and cell of the formula being calculated.
     pub(crate) sheet: usize,
     pub(crate) own: CellRef,
@@ -133,6 +143,8 @@ pub(crate) struct Calc<'a> {
     /// Big ranges read as arrays, which formulas down a column often share.
     arrays: HashMap<(usize, CellRange), Arc<Array>>,
     arrays_held: usize,
+    /// Where values are in the arrays that are searched over and over.
+    pub(crate) indexes: Indexes,
 }
 
 /// Ranges with fewer cells than this are not worth keeping as arrays.
@@ -141,7 +153,7 @@ const WORTH_KEEPING: usize = 64;
 const MAX_KEPT: usize = 4_000_000;
 
 impl<'a> Calc<'a> {
-    pub(crate) fn new(sheets: &'a [Sheet], book: &'a Book) -> Self {
+    pub(crate) fn new(sheets: &'a [Sheet], book: &'a Book<'a>) -> Self {
         let used = sheets
             .iter()
             .map(|sheet| {
@@ -171,6 +183,7 @@ impl<'a> Calc<'a> {
             random: super::clock::seed(),
             arrays: HashMap::new(),
             arrays_held: 0,
+            indexes: Indexes::default(),
         }
     }
 
@@ -448,8 +461,18 @@ impl<'a> Calc<'a> {
             Val::Area(sheet, range) => self.load(*sheet, *range),
             Val::Array(array) => Ok(array.clone()),
             Val::Areas(_) => Err(CellError::Value),
+            Val::Stack(stack) => self.looked_up(stack).map(Arc::new),
             Val::Lambda(_) => Err(CellError::Calc),
         }
+    }
+
+    /// The top left value of each reference in a grid of them.
+    fn looked_up(&mut self, stack: &Stack) -> Res<Array> {
+        if !stack.has_references() {
+            return Err(CellError::Calc);
+        }
+        let values = stack.vals.iter().map(|val| self.single(val.clone()));
+        Array::new(stack.rows, stack.cols, values.collect())
     }
 
     /// A single value where one is meant: of an array or a range, the top
@@ -464,6 +487,10 @@ impl<'a> Calc<'a> {
                 Err(array) => array.get(0, 0).clone(),
             },
             Val::Areas(_) => Value::Error(CellError::Value),
+            Val::Stack(stack) => match stack.vals.first() {
+                Some(first) => self.single(first.clone()),
+                None => Value::Error(CellError::Calc),
+            },
             Val::Lambda(_) => Value::Error(CellError::Calc),
         }
     }
@@ -477,6 +504,7 @@ impl<'a> Calc<'a> {
             }
             Val::Area(sheet, range) => self.load(sheet, range).map_or_else(Val::err, Val::Array),
             Val::Areas(_) => Val::err(CellError::Value),
+            Val::Stack(stack) => self.looked_up(&stack).into(),
             Val::Lambda(_) => Val::err(CellError::Calc),
             Val::Array(array) if array.len() == 1 => Val::V(array.get(0, 0).clone()),
             other => other,
@@ -730,6 +758,11 @@ impl<'a> Calc<'a> {
                 if self.stopped() {
                     return Val::V(Value::Empty);
                 }
+                let each = func.takes_each_reference();
+                if each || func.gives_references() {
+                    return self
+                        .lift_references(&vals, &single, each, &mut |calc, vals| f(calc, vals));
+                }
                 self.lift(&vals, &single, &mut |calc, vals| f(calc, vals))
             }
         }
@@ -763,6 +796,72 @@ impl<'a> Calc<'a> {
             let result = f(self, &now);
             self.single(result)
         }))
+    }
+
+    /// The same for the functions that give or take references: where `f`
+    /// gives them, such as OFFSET for an array of rows, they are kept as a
+    /// grid, and with `each_reference` such a grid is gone through as an
+    /// array of single values is.
+    fn lift_references(
+        &mut self,
+        vals: &[Val],
+        single: &dyn Fn(usize) -> bool,
+        each_reference: bool,
+        f: &mut dyn FnMut(&mut Self, &[Val]) -> Val,
+    ) -> Val {
+        // A grid goes through the zip as the numbers of its places.
+        let mut arrays: Vec<(usize, Arc<Array>)> = Vec::new();
+        for (i, val) in vals.iter().enumerate() {
+            match val {
+                Val::Array(array) if single(i) => arrays.push((i, array.clone())),
+                Val::Stack(stack) if each_reference && stack.has_references() => {
+                    let place = |r, c| Value::Number((r * stack.cols + c) as f64);
+                    match Array::build(stack.rows, stack.cols, place) {
+                        Ok(places) => arrays.push((i, Arc::new(places))),
+                        Err(error) => return Val::err(error),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if arrays.is_empty() {
+            return f(self, vals);
+        }
+        let mut now = vals.to_vec();
+        let borrowed: Vec<&Array> = arrays.iter().map(|(_, array)| &**array).collect();
+        let mut results: Vec<Val> = Vec::new();
+        let places = zip_arrays(&borrowed, |values| {
+            for ((i, _), value) in arrays.iter().zip(values) {
+                now[*i] = match (&vals[*i], value) {
+                    (Val::Stack(stack), Value::Number(place)) => {
+                        stack.vals.get(*place as usize).cloned()
+                    }
+                    _ => None,
+                }
+                .unwrap_or_else(|| Val::V((*value).clone()));
+            }
+            results.push(f(self, &now));
+            Value::Number((results.len() - 1) as f64)
+        });
+        let places = match places {
+            Ok(places) => places,
+            Err(error) => return Val::err(error),
+        };
+        let result = |place: &Value| match place {
+            Value::Number(place) => results
+                .get(*place as usize)
+                .cloned()
+                .unwrap_or(Val::Missing),
+            other => Val::V(other.clone()),
+        };
+        if places.rest_count() == 0 && results.iter().any(Val::is_reference) {
+            return Val::Stack(Arc::new(Stack {
+                rows: places.rows(),
+                cols: places.cols(),
+                vals: places.held_values().iter().map(result).collect(),
+            }));
+        }
+        places.map(|place| self.single(result(place))).into()
     }
 
     /// Calls what should be a function with arguments.
@@ -838,6 +937,11 @@ impl<'a> Calc<'a> {
                 Val::V(value) => f(Item::Given(value))?,
                 Val::Missing => f(Item::Given(&Value::Empty))?,
                 Val::Lambda(_) => return Err(CellError::Calc),
+                Val::Stack(stack) => {
+                    for value in self.looked_up(stack)?.held_values() {
+                        f(Item::Held(value))?;
+                    }
+                }
                 Val::Array(array) => {
                     for value in array.held_values() {
                         f(Item::Held(value))?;
@@ -1121,18 +1225,22 @@ fn is_odd_root(y: f64) -> bool {
 pub(crate) fn evaluate(
     sheets: &[Sheet],
     defined: &BTreeMap<String, DefinedName>,
-    sheet: usize,
-    own: CellRef,
+    styles: &[CellStyle],
+    (sheet, own): (usize, CellRef),
     formula: &str,
 ) -> Option<Vec<Vec<Value>>> {
-    let book = Book::new(sheets, defined);
+    let book = Book::new(sheets, defined, styles);
     let node = book.compile(formula, own)?;
     Some(Calc::new(sheets, &book).whole(&node, sheet, own))
 }
 
 /// Recalculates a workbook's sheets in place.
-pub(crate) fn recalculate(sheets: &mut [Sheet], defined: &BTreeMap<String, DefinedName>) {
-    let book = Book::new(sheets, defined);
+pub(crate) fn recalculate(
+    sheets: &mut [Sheet],
+    defined: &BTreeMap<String, DefinedName>,
+    styles: &[CellStyle],
+) {
+    let book = Book::new(sheets, defined, styles);
     let results = Calc::new(sheets, &book).run();
     for (s, at, value) in results {
         if let Some(Cell {

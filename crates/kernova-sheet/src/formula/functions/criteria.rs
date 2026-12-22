@@ -97,6 +97,30 @@ impl Criterion {
         Criterion { test, target }
     }
 
+    /// A condition of a database function's criteria range, `None` for a
+    /// cell that asks for nothing. Text alone finds what begins with it
+    /// there; `="=text"` finds the whole text.
+    pub fn of_list(value: &Value) -> Option<Criterion> {
+        match value {
+            Value::Empty => None,
+            Value::Text(text) if text.is_empty() => None,
+            Value::Text(text) => {
+                let read = Criterion::new(value);
+                let plain = !text.starts_with(['=', '<', '>'])
+                    && matches!(read.target, Target::Text(_) | Target::Pattern(_));
+                Some(if plain {
+                    Criterion {
+                        test: Test::Equal,
+                        target: Target::Pattern(Pattern::new(&format!("{text}*"))),
+                    }
+                } else {
+                    read
+                })
+            }
+            other => Some(Criterion::new(other)),
+        }
+    }
+
     pub fn matches(&self, value: &Value) -> bool {
         let same = match (&self.target, value) {
             (Target::Nothing, value) => value.is_empty(),

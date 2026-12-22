@@ -7,7 +7,7 @@ use crate::cell::{MAX_COLS, MAX_ROWS};
 use crate::format::round15;
 use crate::{CellError, CellRange, Value};
 use std::cmp::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 pub(crate) type Res<T> = Result<T, CellError>;
 
@@ -29,6 +29,10 @@ pub(crate) enum Val {
     Areas(Arc<[(usize, CellRange)]>),
     Array(Arc<Array>),
     Lambda(Arc<Lambda>),
+    /// Functions put side by side or one below another with HSTACK and
+    /// VSTACK, for GROUPBY and PIVOTBY to work out several things at once.
+    /// Anywhere else it is `#CALC!`.
+    Stack(Arc<Stack>),
 }
 
 impl Val {
@@ -443,6 +447,29 @@ pub(crate) fn zip_arrays(arrays: &[&Array], mut f: impl FnMut(&[&Value]) -> Valu
     ))
 }
 
+/// A grid of what an [`Array`] cannot hold: functions side by side, as
+/// GROUPBY takes them, or references, as OFFSET gives them for an array of
+/// rows.
+#[derive(Debug)]
+pub(crate) struct Stack {
+    pub rows: usize,
+    pub cols: usize,
+    /// Row by row: functions or references, and single values among them,
+    /// such as labels or errors.
+    pub vals: Vec<Val>,
+}
+
+impl Stack {
+    /// Whether it is of references and not of functions.
+    pub fn has_references(&self) -> bool {
+        self.vals.iter().any(Val::is_reference)
+    }
+
+    pub fn get(&self, row: usize, col: usize) -> &Val {
+        &self.vals[row * self.cols + col]
+    }
+}
+
 /// A function made with LAMBDA, or one of Excel's own named without its
 /// parentheses.
 #[derive(Debug)]
@@ -602,23 +629,63 @@ pub(crate) fn compare_numbers(x: f64, y: f64) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
-/// Text as Excel compares it: letters without regard to case.
+/// Where each Chinese character stands in the order of its pinyin, counted
+/// from 1 and by its distance from U+4E00; 0 for the ones that are not
+/// among the 3755 of level 1 of GB 2312, which that standard lists by
+/// pinyin.
+static PINYIN: LazyLock<Vec<u16>> = LazyLock::new(|| {
+    let mut order = vec![0; HAN.end as usize - HAN.start as usize];
+    let mut count = 0;
+    for lead in 0xb0..=0xd7u8 {
+        for trail in 0xa1..=0xfeu8 {
+            let bytes = [lead, trail];
+            let (text, _, wrong) = encoding_rs::GBK.decode(&bytes);
+            if let (false, Some(c)) = (wrong, text.chars().next())
+                && HAN.contains(&(c as u32))
+            {
+                count += 1;
+                order[(c as u32 - HAN.start) as usize] = count;
+            }
+        }
+    }
+    order
+});
+
+/// The common Chinese characters.
+const HAN: std::ops::Range<u32> = 0x4e00..0xa000;
+
+/// Where a character goes among others: Chinese ones after all others, the
+/// common ones by their pinyin as Excel on a Chinese system has them, and
+/// the rare ones after those.
+fn place_of(c: char) -> u32 {
+    let code = c as u32;
+    if !HAN.contains(&code) {
+        return code;
+    }
+    match PINYIN[(code - HAN.start) as usize] {
+        0 => 0x30_0000 + code,
+        at => 0x20_0000 + u32::from(at),
+    }
+}
+
+/// The characters of text without their case. A sigma at the end of a word
+/// is one like the others.
+pub(crate) fn folded(text: &str) -> impl Iterator<Item = char> {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == 'ς' { 'σ' } else { c })
+}
+
+/// Text as Excel compares it: letters without regard to case, and Chinese
+/// by pinyin.
 pub(crate) fn compare_text(x: &str, y: &str) -> Ordering {
     if x.is_ascii() && y.is_ascii() {
-        let lower = |s: &str| {
-            s.bytes()
-                .map(|b| b.to_ascii_lowercase())
-                .collect::<Vec<_>>()
-        };
-        if x.len().max(y.len()) > 64 {
-            return lower(x).cmp(&lower(y));
-        }
         return x
             .bytes()
             .map(|b| b.to_ascii_lowercase())
             .cmp(y.bytes().map(|b| b.to_ascii_lowercase()));
     }
-    x.to_lowercase().cmp(&y.to_lowercase())
+    folded(x).map(place_of).cmp(folded(y).map(place_of))
 }
 
 /// Excel's order of values: numbers, then text (ignoring case), then
@@ -704,6 +771,19 @@ mod tests {
     fn numbers_compare_by_fifteen_digits() {
         assert_eq!(compare_numbers(0.1 + 0.2, 0.3), Ordering::Equal);
         assert_eq!(compare_numbers(1.0, 1.0 + 1e-13), Ordering::Less);
+    }
+
+    #[test]
+    fn chinese_compares_by_pinyin() {
+        let mut places = ["中埔", "西壤", "Zeta", "平城", "北路", "东阳", "1号"];
+        places.sort_by(|a, b| compare_text(a, b));
+        assert_eq!(
+            places,
+            ["1号", "Zeta", "北路", "东阳", "平城", "西壤", "中埔"]
+        );
+        assert_eq!(compare_text("ＡＢ文", "ａｂ文"), Ordering::Equal);
+        // Characters outside level 1 still differ from one another.
+        assert_ne!(compare_text("鑫", "犇"), Ordering::Equal);
     }
 
     #[test]
