@@ -14,7 +14,7 @@ use std::borrow::Cow;
 
 /// Elements nested deeper than this are rejected, which keeps recursive
 /// walks over the tree (and dropping it) well within the stack.
-const MAX_DEPTH: usize = 256;
+pub(crate) const MAX_DEPTH: usize = 256;
 
 const NAMESPACES: &[(&str, &str)] = &[
     (
@@ -80,7 +80,110 @@ const NAMESPACES: &[(&str, &str)] = &[
     ),
     ("http://purl.oclc.org/ooxml/officeDocument/math", "m"),
     ("http://www.w3.org/XML/1998/namespace", "xml"),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
+        "ap",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/extendedProperties",
+        "ap",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/chart",
+        "c",
+    ),
+    ("http://purl.oclc.org/ooxml/drawingml/chart", "c"),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+        "xdr",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing",
+        "xdr",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+        "dgm",
+    ),
+    ("http://purl.oclc.org/ooxml/drawingml/diagram", "dgm"),
+    ("urn:schemas-microsoft-com:office:office", "o"),
+    ("urn:schemas-microsoft-com:office:excel", "xvml"),
+    (
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        "wps",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+        "wpg",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+        "wpc",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2010/wordml",
+        "w14",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2012/wordml",
+        "w15",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2016/wordml/cid",
+        "w16cid",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2018/wordml/cex",
+        "w16cex",
+    ),
+    (
+        "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main",
+        "x14",
+    ),
+    (
+        "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main",
+        "x15",
+    ),
+    (
+        "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments",
+        "x18tc",
+    ),
+    ("http://schemas.microsoft.com/office/excel/2006/main", "xm"),
+    (
+        "http://schemas.microsoft.com/office/powerpoint/2010/main",
+        "p14",
+    ),
+    (
+        "http://schemas.microsoft.com/office/powerpoint/2012/main",
+        "p15",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2010/main",
+        "a14",
+    ),
 ];
+
+/// The fixed prefix of a namespace, if Kernova knows it.
+pub(crate) fn short_prefix(uri: &str) -> Option<&'static str> {
+    NAMESPACES
+        .iter()
+        .find(|(known, _)| *known == uri)
+        .map(|(_, short)| *short)
+}
+
+/// The namespace a fixed prefix stands for: its Strict form if `strict`
+/// and it has one, or else its Transitional one.
+pub(crate) fn namespace_uri(short: &str, strict: bool) -> Option<&'static str> {
+    let is_strict = |uri: &str| uri.starts_with("http://purl.oclc.org/ooxml/");
+    let mut found = NAMESPACES
+        .iter()
+        .filter(|(_, known)| *known == short)
+        .map(|(uri, _)| *uri);
+    let mut other = found.clone();
+    found
+        .find(|uri| is_strict(uri) == strict)
+        .or_else(|| other.next())
+}
 
 /// An element with canonical names.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,7 +252,7 @@ impl Element {
 
 /// Decodes the bytes of a part: UTF-8 with or without a byte order mark, or
 /// UTF-16 with one. Invalid UTF-8 is replaced rather than rejected.
-fn decode(bytes: &[u8]) -> Cow<'_, str> {
+pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return String::from_utf8_lossy(rest);
     }
@@ -203,8 +306,8 @@ impl Scopes {
             // An undeclared prefix: keep the name as written, which lets
             // files that forgot their declarations still be read.
             None => qname.to_owned(),
-            Some(uri) => match NAMESPACES.iter().find(|(known, _)| *known == uri) {
-                Some((_, short)) => format!("{short}:{local}"),
+            Some(uri) => match short_prefix(uri) {
+                Some(short) => format!("{short}:{local}"),
                 None => format!("{{{uri}}}{local}"),
             },
         }
@@ -400,7 +503,7 @@ pub fn is_xml_char(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
 }
 
-fn escape_into(out: &mut String, text: &str, attribute: bool) {
+pub(crate) fn escape_into(out: &mut String, text: &str, attribute: bool) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
