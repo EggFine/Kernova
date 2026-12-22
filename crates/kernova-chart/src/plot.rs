@@ -3,11 +3,13 @@
 mod bars;
 mod extras;
 mod lines;
+mod modern;
 mod pies;
 mod radar;
+mod trees;
 
 use crate::axes::{Plane, Ruler, Rulers};
-use crate::labels::{self, Anchor};
+use crate::labels::{self, Anchor, Spot};
 use crate::layout::Layout;
 use crate::look;
 use crate::model::{Group, Kind};
@@ -17,7 +19,9 @@ use kernova_drawing::{Path, Rect};
 
 pub(crate) use extras::trend_line;
 pub(crate) use lines::symbol;
+pub(crate) use modern::{Step, step_look};
 pub(crate) use pies::second as second_pie;
+pub(crate) use trees::branches;
 
 /// What is drawn under the axes' lines, and what over them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +35,7 @@ pub(crate) struct Drawing<'a> {
     pub index: usize,
     pub group: &'a Group,
     pub marks: Vec<Mark>,
-    pub anchors: Vec<(SeriesAt, usize, Anchor)>,
+    pub spots: Vec<Spot>,
     /// What cuts marks off.
     pub clip: Option<Rect>,
 }
@@ -42,7 +46,7 @@ impl<'a> Drawing<'a> {
             index,
             group,
             marks: Vec::new(),
-            anchors: Vec::new(),
+            spots: Vec::new(),
             clip,
         }
     }
@@ -114,8 +118,18 @@ impl<'a> Drawing<'a> {
         }
     }
 
+    /// A place for a label that says `value` rather than the point's own.
+    pub fn stands(&mut self, series: usize, point: usize, anchor: Anchor, value: Option<f64>) {
+        self.spots.push(Spot {
+            at: self.at(series),
+            point,
+            anchor,
+            value,
+        });
+    }
+
     pub fn anchor(&mut self, series: usize, point: usize, anchor: Anchor) {
-        self.anchors.push((self.at(series), point, anchor));
+        self.stands(series, point, anchor, None);
     }
 }
 
@@ -162,16 +176,26 @@ pub(crate) fn draw_on_axes(
             Kind::Area(areas) => lines::draw_areas(layout, &mut drawing, areas, &plane),
             Kind::Scatter => lines::draw_scatter(layout, &mut drawing, &plane),
             Kind::Bubble(bubbles) => bars::draw_bubbles(layout, &mut drawing, bubbles, &plane),
+            Kind::Histogram(_) => modern::draw_histogram(layout, &mut drawing, &plane, None),
+            Kind::Pareto(_) => {
+                let line = rulers.second_plane(made, group, plot);
+                modern::draw_histogram(layout, &mut drawing, &plane, line.as_ref());
+            }
+            Kind::Waterfall { connectors } => {
+                modern::draw_waterfall(layout, &mut drawing, *connectors, &plane);
+            }
+            Kind::Boxes(boxes) => modern::draw_boxes(layout, &mut drawing, boxes, &plane),
+            Kind::Funnel { gap } => modern::draw_funnel(layout, &mut drawing, *gap, &plane),
             _ => continue,
         }
         extras::draw(layout, &mut drawing, &plane);
         layout.marks.append(&mut drawing.marks);
-        anchored.push((group, drawing.anchors));
+        anchored.push((group, drawing.spots));
     }
     // Labels come after all series of their layer, so that no bar of a
     // later one hides them.
-    for (group, anchors) in anchored {
-        labels::draw(layout, group, &anchors, plot);
+    for (group, spots) in anchored {
+        labels::draw(layout, group, &spots, plot);
     }
 }
 
@@ -183,11 +207,15 @@ pub(crate) fn draw(layout: &mut Layout, _: &Rulers, plot: Rect) {
         match &group.kind {
             Kind::Pie(pie) => pies::draw(layout, &mut drawing, pie, plot),
             Kind::PieOfPie(pie) => pies::draw_two(layout, &mut drawing, pie, plot),
+            Kind::Treemap { parents } => {
+                trees::draw_treemap(layout, &mut drawing, *parents, plot);
+            }
+            Kind::Sunburst => trees::draw_sunburst(layout, &mut drawing, plot),
             Kind::Radar { filled } => radar::draw(layout, &mut drawing, *filled, plot),
             _ => continue,
         }
         layout.marks.append(&mut drawing.marks);
-        labels::draw(layout, group, &drawing.anchors, plot);
+        labels::draw(layout, group, &drawing.spots, plot);
     }
 }
 

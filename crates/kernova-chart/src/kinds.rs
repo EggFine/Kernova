@@ -634,6 +634,12 @@ impl Chart {
                 let mut group = group(Kind::Waterfall { connectors: true }, Dress::Body);
                 for series in &mut group.series {
                     series.look = Look::default();
+                    // A first and a last column stand on their own.
+                    let last = series.values.values.len().saturating_sub(1) as u32;
+                    for end in [0, last] {
+                        let point = series.points.entry(end).or_default();
+                        point.total = true;
+                    }
                 }
                 group.labels = Some(DataLabels::default());
                 chart.groups = vec![group];
@@ -650,6 +656,7 @@ impl Chart {
                 chart.axes = vec![
                     Axis {
                         reversed: true,
+                        look: Look::nothing(),
                         ..names(Side::Left)
                     },
                     Axis {
@@ -803,18 +810,18 @@ const CHINESE: Words = Words {
     axis: ["速度", "稳定", "易用", "外观", "价格"],
     stock: ["成交量", "开盘", "盘高", "盘低", "收盘"],
     branch: [
-        ["华东", "上海", "门店"],
-        ["华东", "上海", "网店"],
-        ["华东", "杭州", "门店"],
-        ["华东", "杭州", "网店"],
-        ["华东", "南京", "门店"],
-        ["华北", "北京", "门店"],
-        ["华北", "北京", "网店"],
-        ["华北", "天津", "门店"],
-        ["华南", "广州", "门店"],
-        ["华南", "广州", "网店"],
-        ["华南", "深圳", "门店"],
-        ["华南", "深圳", "网店"],
+        ["华东", "上海", "徐汇店"],
+        ["华东", "上海", "浦东店"],
+        ["华东", "杭州", "西湖店"],
+        ["华东", "杭州", "滨江店"],
+        ["华东", "南京", "玄武店"],
+        ["华北", "北京", "朝阳店"],
+        ["华北", "北京", "海淀店"],
+        ["华北", "天津", "和平店"],
+        ["华南", "广州", "天河店"],
+        ["华南", "广州", "越秀店"],
+        ["华南", "深圳", "南山店"],
+        ["华南", "深圳", "福田店"],
     ],
     steps: [
         "年初",
@@ -837,18 +844,18 @@ const ENGLISH: Words = Words {
     axis: ["Speed", "Stability", "Ease", "Looks", "Price"],
     stock: ["Volume", "Open", "High", "Low", "Close"],
     branch: [
-        ["East", "Boston", "Stores"],
-        ["East", "Boston", "Online"],
-        ["East", "Albany", "Stores"],
-        ["East", "Albany", "Online"],
-        ["East", "Newark", "Stores"],
-        ["North", "Fargo", "Stores"],
-        ["North", "Fargo", "Online"],
-        ["North", "Duluth", "Stores"],
-        ["South", "Austin", "Stores"],
-        ["South", "Austin", "Online"],
-        ["South", "Mobile", "Stores"],
-        ["South", "Mobile", "Online"],
+        ["East", "Boston", "Harbor"],
+        ["East", "Boston", "Fenway"],
+        ["East", "Albany", "Pine Hills"],
+        ["East", "Albany", "Center"],
+        ["East", "Newark", "Ironbound"],
+        ["North", "Fargo", "Roosevelt"],
+        ["North", "Fargo", "Hawthorne"],
+        ["North", "Duluth", "Lakeside"],
+        ["South", "Austin", "Mueller"],
+        ["South", "Austin", "Zilker"],
+        ["South", "Mobile", "Midtown"],
+        ["South", "Mobile", "Spring Hill"],
     ],
     steps: [
         "Start",

@@ -304,6 +304,7 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
     let chart = layout.chart;
     let is_value = groups.iter().any(|group| {
         group.axes.get(1) == Some(&axis.id)
+            || (matches!(group.kind, Kind::Pareto(_)) && group.axes.get(3) == Some(&axis.id))
             || (matches!(group.kind, Kind::Scatter | Kind::Bubble(_))
                 && group.axes.first() == Some(&axis.id))
     });
@@ -311,6 +312,10 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
         let (range, whole) = data::value_range(chart, axis.id);
         let own = groups.iter().find_map(|group| {
             let series = group.series.first()?;
+            // These count; what they count may be written otherwise.
+            if matches!(&group.kind, Kind::Histogram(_) | Kind::Pareto(Some(_))) {
+                return Some(String::new());
+            }
             if group.axes.get(1) == Some(&axis.id) {
                 return Some(series.values.format.clone());
             }
@@ -321,9 +326,14 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
                 _ => None,
             }
         });
+        let is_pareto_line = groups.iter().any(|group| {
+            matches!(group.kind, Kind::Pareto(_)) && group.axes.get(3) == Some(&axis.id)
+        });
+        // Its line ends at the whole, not a twentieth past it.
+        let whole = whole || is_pareto_line;
         let format = match &axis.format {
             Some(format) => format.clone(),
-            None if whole => "0%".into(),
+            None if whole || is_pareto_line => "0%".into(),
             None => own.unwrap_or_default(),
         };
         return Some(Source::Values {
@@ -334,10 +344,35 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
     }
     let on_it: Vec<&&Group> = groups
         .iter()
-        .filter(|group| group.axes.first() == Some(&axis.id))
+        .filter(|group| {
+            group.axes.first() == Some(&axis.id)
+                || (matches!(group.kind, Kind::Pareto(_)) && group.axes.get(2) == Some(&axis.id))
+        })
         .collect();
     if on_it.is_empty() {
         return None;
+    }
+    // Categories that are worked out of the data.
+    let made = on_it.iter().find_map(|group| match group.kind {
+        Kind::Histogram(_) | Kind::Pareto(_) => {
+            let made = data::columns(layout.env.numerals, group);
+            Some((made.names, made.binned))
+        }
+        Kind::Boxes(_) => {
+            let names = data::distinct(group).into_iter();
+            Some((names.map(Option::unwrap_or_default).collect(), false))
+        }
+        _ => None,
+    });
+    if let Some((first, ordered)) = made {
+        return Some(Source::Bands {
+            bands: Bands::new(first.len(), true, axis.reversed),
+            names: Names {
+                first,
+                groups: Vec::new(),
+                ordered,
+            },
+        });
     }
     let count = on_it
         .iter()
@@ -515,6 +550,24 @@ impl Rulers {
         Some(Plane {
             along: ruler(0)?,
             up: ruler(1)?,
+            plot,
+        })
+    }
+
+    /// The second pair of axes a group has of its own: a Pareto chart's.
+    pub fn second_plane<'a>(
+        &self,
+        made: &'a [Option<Ruler>],
+        group: &Group,
+        plot: Rect,
+    ) -> Option<Plane<'a>> {
+        let ruler = |i: usize| {
+            let index = self.index_of(*group.axes.get(i)?)?;
+            made.get(index)?.as_ref()
+        };
+        Some(Plane {
+            along: ruler(0)?,
+            up: ruler(3)?,
             plot,
         })
     }

@@ -10,7 +10,7 @@ use crate::model::{
 use crate::picture::{Mark, Part, SeriesAt};
 use crate::text::{Block, Flush, Hand};
 use kernova_drawing::style::{Effects, Fill};
-use kernova_drawing::{Color, Path, Rect, Rgba, ThemeSlot};
+use kernova_drawing::{Color, Palette, Path, Rect, Rgba, ThemeSlot};
 
 /// Where a point is, for its label to be put by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +31,15 @@ pub(crate) enum Anchor {
         angle: f32,
         sweep: f32,
     },
+}
+
+/// Somewhere a label can be.
+pub(crate) struct Spot {
+    pub at: SeriesAt,
+    pub point: usize,
+    pub anchor: Anchor,
+    /// What stands there, when it is not the point's own value.
+    pub value: Option<f64>,
 }
 
 /// How far labels keep from their points.
@@ -55,7 +64,10 @@ fn own_side(kind: &Kind) -> LabelSide {
         Kind::Bar(_) | Kind::Area(_) => LabelSide::Center,
         Kind::Pie(_) | Kind::PieOfPie(_) => LabelSide::BestFit,
         Kind::Radar { .. } => LabelSide::Above,
-        Kind::Waterfall { .. } => LabelSide::OutsideEnd,
+        Kind::Waterfall { .. } | Kind::Histogram(_) | Kind::Pareto(_) | Kind::Boxes(_) => {
+            LabelSide::OutsideEnd
+        }
+        Kind::Funnel { .. } => LabelSide::Center,
         _ => LabelSide::Right,
     }
 }
@@ -88,6 +100,7 @@ fn says(
     point: usize,
     labels: &DataLabels,
     look: &LabelLook,
+    stands: Option<f64>,
 ) -> String {
     let series = &group.series[at.series];
     let numerals = layout.env.numerals;
@@ -105,6 +118,9 @@ fn says(
             layout.env.phrases.other.clone()
         } else if matches!(group.kind, Kind::Scatter | Kind::Bubble(_)) {
             data::x_of(series, point).map_or(String::new(), |x| numerals.format(x, ""))
+        } else if matches!(group.kind, Kind::Histogram(_) | Kind::Pareto(_)) {
+            let names = data::columns(numerals, group).names;
+            names.get(point).cloned().unwrap_or_default()
         } else {
             category(layout, series, point)
         });
@@ -116,7 +132,7 @@ fn says(
         let apart = labels_apart(layout, group);
         Some(apart.iter().map(|i| known(*i)).sum())
     } else {
-        series.values.get(point)
+        stands.or_else(|| series.values.get(point))
     };
     if look.value
         && let Some(value) = value
@@ -163,6 +179,7 @@ fn label(
     group: &Group,
     at: SeriesAt,
     point: usize,
+    stands: Option<f64>,
     inside: bool,
 ) -> Option<Label> {
     let series = group.series.get(at.series)?;
@@ -190,7 +207,7 @@ fn label(
     let block = match own.map(|own| &own.words).filter(|words| !words.is_empty()) {
         Some(words) => Block::of_runs(words, &text, fonts, 10.0, color, room, layout.env.fonts),
         None => {
-            let says = says(layout, group, at, point, labels, look);
+            let says = says(layout, group, at, point, labels, look, stands);
             if says.is_empty() {
                 return None;
             }
@@ -229,6 +246,11 @@ fn readable_on(layout: &Layout, group: &Group, series: &Series, point: usize) ->
             .map_or(Rgba::WHITE, |stop| stop.color.resolve(palette)),
         _ => return Color::theme(ThemeSlot::Dark1),
     };
+    readable(palette, behind)
+}
+
+/// The theme's text or page colour, whichever can be read on `behind`.
+pub(crate) fn readable(palette: &Palette, behind: Rgba) -> Color {
     let [dark, light] = [ThemeSlot::Dark1, ThemeSlot::Light1];
     // White on a strong colour reads better than its contrast says.
     let wants_white = behind.contrast(Rgba::WHITE) >= 2.6;
@@ -266,7 +288,7 @@ pub(crate) fn reach_of_labels(
             group: 0,
             series: *s,
         };
-        let Some(label) = label(layout, group, at, *point, false) else {
+        let Some(label) = label(layout, group, at, *point, None, false) else {
             continue;
         };
         let size = (label.block.width, label.block.height);
@@ -298,14 +320,15 @@ pub(crate) fn reach_of_labels(
 }
 
 /// Draws the labels of a group.
-pub(crate) fn draw(
-    layout: &mut Layout,
-    group: &Group,
-    anchors: &[(SeriesAt, usize, Anchor)],
-    plot: Rect,
-) {
+pub(crate) fn draw(layout: &mut Layout, group: &Group, spots: &[Spot], plot: Rect) {
     let mut outside: Vec<(Label, Rect, Anchor)> = Vec::new();
-    for (at, point, anchor) in anchors {
+    for Spot {
+        at,
+        point,
+        anchor,
+        value,
+    } in spots
+    {
         let Some(series) = group.series.get(at.series) else {
             continue;
         };
@@ -343,7 +366,7 @@ pub(crate) fn draw(
             LabelSide::Center | LabelSide::InsideEnd | LabelSide::InsideBase
         ) || matches!(anchor, Anchor::Within { .. });
         let mut inside = filled && within;
-        let Some(mut made) = label(layout, group, *at, *point, inside) else {
+        let Some(mut made) = label(layout, group, *at, *point, *value, inside) else {
             continue;
         };
         let angle = made.look.text.rotation.unwrap_or(0.0);
@@ -354,7 +377,7 @@ pub(crate) fn draw(
                 inside = true;
                 // Written over the slice, in a colour that can be read
                 // there.
-                if let Some(again) = label(layout, group, *at, *point, inside) {
+                if let Some(again) = label(layout, group, *at, *point, *value, inside) {
                     made.block = again.block;
                 }
             } else {

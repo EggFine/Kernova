@@ -89,7 +89,43 @@ pub(crate) fn entries(layout: &Layout, wanted: &Legend) -> Vec<Entry> {
         let by_point =
             look::varies(group) || matches!(group.kind, Kind::Pie(_) | Kind::PieOfPie(_));
         let mut own = Vec::new();
-        if by_point {
+        // Some kinds name what their colours stand for.
+        let named: Option<Vec<(String, Key)>> = match (&group.kind, group.series.first()) {
+            (Kind::Waterfall { .. }, Some(series)) => {
+                let phrases = &layout.env.phrases;
+                let steps = [
+                    (&phrases.increase, plot::Step::Up),
+                    (&phrases.decrease, plot::Step::Down),
+                    (&phrases.total, plot::Step::Total),
+                ];
+                Some(
+                    steps
+                        .into_iter()
+                        .map(|(name, step)| {
+                            let (fill, line) = plot::step_look(layout, series, step);
+                            (name.clone(), Key::Patch(fill, line))
+                        })
+                        .collect(),
+                )
+            }
+            (Kind::Treemap { .. } | Kind::Sunburst, Some(series)) => Some(
+                plot::branches(layout, series)
+                    .into_iter()
+                    .map(|(name, fill, line)| (name, Key::Patch(fill, line)))
+                    .collect(),
+            ),
+            _ => None,
+        };
+        if let Some(named) = named {
+            for (name, key) in named {
+                own.push(Entry {
+                    part: Part::LegendEntry(number),
+                    name,
+                    key,
+                });
+                number += 1;
+            }
+        } else if by_point {
             // Its points, named by their categories.
             let Some(series) = group.series.first() else {
                 continue;

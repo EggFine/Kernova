@@ -42,6 +42,10 @@ pub struct Phrases {
     pub power: String,
     /// The first `{}` is the number of points, the second the name.
     pub moving_average: String,
+    /// What a waterfall's columns do.
+    pub increase: String,
+    pub decrease: String,
+    pub total: String,
 }
 
 impl Phrases {
@@ -57,6 +61,9 @@ impl Phrases {
             polynomial: "多项式 ({})".into(),
             power: "乘幂 ({})".into(),
             moving_average: "{} 期移动平均 ({})".into(),
+            increase: "增加".into(),
+            decrease: "减少".into(),
+            total: "总计".into(),
         }
     }
 
@@ -72,6 +79,9 @@ impl Phrases {
             polynomial: "Poly. ({})".into(),
             power: "Power ({})".into(),
             moving_average: "{} per. Mov. Avg. ({})".into(),
+            increase: "Increase".into(),
+            decrease: "Decrease".into(),
+            total: "Total".into(),
         }
     }
 }

@@ -5,6 +5,7 @@ use crate::model::{
     Blanks, Categories, Chart, ErrorAmount, ErrorBars, ErrorSide, Group, Grouping, Kind, Series,
     Trend,
 };
+use crate::numerals::{Numerals, PlainNumerals};
 use crate::stats;
 
 /// From where to where a point goes along the value axis: a bar's foot and
@@ -13,6 +14,11 @@ pub type Span = Option<(f64, f64)>;
 
 /// How many categories a group has.
 pub fn count(group: &Group) -> usize {
+    match &group.kind {
+        Kind::Histogram(_) | Kind::Pareto(_) => return columns(&PlainNumerals, group).values.len(),
+        Kind::Boxes(_) => return distinct(group).len(),
+        _ => {}
+    }
     group
         .series
         .iter()
@@ -108,6 +114,111 @@ pub fn waterfall(series: &Series) -> Vec<Span> {
             Some((from, sum))
         })
         .collect()
+}
+
+/// What a histogram's or a Pareto chart's bars are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Columns {
+    pub names: Vec<String>,
+    pub values: Vec<f64>,
+    /// Whether they stand for ranges of numbers, rather than categories.
+    pub binned: bool,
+}
+
+/// Counts a series into bins, or adds it up by category; a Pareto chart's
+/// bars go from the highest down.
+pub fn columns(numerals: &dyn Numerals, group: &Group) -> Columns {
+    let Some(series) = group.series.first() else {
+        return Columns::default();
+    };
+    let (bins, pareto) = match &group.kind {
+        Kind::Histogram(bins) => (Some(bins), false),
+        Kind::Pareto(bins) => (bins.as_ref(), true),
+        _ => return Columns::default(),
+    };
+    let mut made: Vec<(String, f64)> = match bins {
+        Some(how) => {
+            let values: Vec<f64> = series.values.values.iter().copied().flatten().collect();
+            let write = |value: f64| {
+                // Edges of bins of one's own choosing come out of adding,
+                // and need no more digits than tell them apart.
+                numerals.format((value * 1e9).round() / 1e9, &series.values.format)
+            };
+            let bins = stats::bins(&values, how);
+            let last = bins.len().saturating_sub(1);
+            bins.iter()
+                .enumerate()
+                .map(|(i, bin)| {
+                    let name = match (bin.from, bin.to) {
+                        (None, Some(to)) if how.closed_left => format!("< {}", write(to)),
+                        (None, Some(to)) => format!("≤ {}", write(to)),
+                        (Some(from), None) if how.closed_left => format!("≥ {}", write(from)),
+                        (Some(from), None) => format!("> {}", write(from)),
+                        (Some(from), Some(to)) => {
+                            let (open, close) = if how.closed_left {
+                                ('[', if i == last { ']' } else { ')' })
+                            } else {
+                                (if i == 0 { '[' } else { '(' }, ']')
+                            };
+                            format!("{open}{}, {}{close}", write(from), write(to))
+                        }
+                        (None, None) => String::new(),
+                    };
+                    (name, bin.count)
+                })
+                .collect()
+        }
+        None => distinct(group)
+            .into_iter()
+            .map(|name| {
+                let sum = of_name(series, name.as_deref()).sum();
+                (name.unwrap_or_default(), sum)
+            })
+            .collect(),
+    };
+    if pareto {
+        made.sort_by(|a, b| b.1.total_cmp(&a.1));
+    }
+    let (names, values) = made.into_iter().unzip();
+    Columns {
+        names,
+        values,
+        binned: bins.is_some(),
+    }
+}
+
+/// The name of a point's category, where it has names.
+fn name_at(series: &Series, index: usize) -> Option<&str> {
+    match &series.categories {
+        Categories::Names { levels, .. } => {
+            let level = levels.first()?;
+            // An empty cell goes on with the name above it.
+            let known = level.iter().take(index + 1).rev();
+            known.flatten().next().map(String::as_str)
+        }
+        Categories::Numbers(_) => None,
+    }
+}
+
+/// The categories of a group whose points can share them, each once.
+pub fn distinct(group: &Group) -> Vec<Option<String>> {
+    let mut names: Vec<Option<String>> = Vec::new();
+    for series in &group.series {
+        for i in 0..series.values.values.len() {
+            let name = name_at(series, i).map(str::to_owned);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// The values of a series that are in one category.
+pub fn of_name<'a>(series: &'a Series, name: Option<&'a str>) -> impl Iterator<Item = f64> + 'a {
+    (0..series.values.values.len())
+        .filter(move |i| name_at(series, *i) == name)
+        .filter_map(|i| series.values.get(i))
 }
 
 /// A scatter chart's x: its own numbers, or 1, 2, 3 where it has none.
@@ -219,6 +330,12 @@ pub fn value_range(chart: &Chart, id: u32) -> (Range, bool) {
             (any, whole) = (true, false);
             bubbles |= matches!(group.kind, Kind::Bubble(_));
         }
+        // A Pareto chart's line goes up to the whole.
+        if matches!(group.kind, Kind::Pareto(_)) && group.axes.get(3) == Some(&id) {
+            range.add(0.0);
+            range.add(1.0);
+            any = true;
+        }
         if group.axes.get(1) != Some(&id) {
             continue;
         }
@@ -226,6 +343,12 @@ pub fn value_range(chart: &Chart, id: u32) -> (Range, bool) {
         bubbles |= matches!(group.kind, Kind::Bubble(_));
         whole &= grouping(&group.kind) == Grouping::Percent;
         match &group.kind {
+            Kind::Histogram(_) | Kind::Pareto(_) => {
+                range.add(0.0);
+                for value in columns(&PlainNumerals, group).values {
+                    range.add(value);
+                }
+            }
             Kind::Waterfall { .. } => {
                 for series in &group.series {
                     for span in waterfall(series) {
