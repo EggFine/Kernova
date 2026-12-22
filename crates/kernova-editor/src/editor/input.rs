@@ -74,10 +74,11 @@ impl Editor {
     /// started.
     fn cancel_composition(&mut self) -> Option<Position> {
         let composition = self.composition.take()?;
-        if let Err(error) = self.doc.apply(&composition.transaction.inverted()) {
-            log::warn!("could not remove composed text: {error}");
+        let removal = composition.transaction.inverted();
+        match self.doc.apply(&removal) {
+            Ok(()) => self.follow(removal.changes()),
+            Err(error) => log::warn!("could not remove composed text: {error}"),
         }
-        self.bump_revision();
         Some(Position::new(composition.block, composition.range.start))
     }
 
@@ -346,7 +347,6 @@ impl EntityInputHandler for Editor {
         };
         if new_text.is_empty() {
             self.selection = Selection::collapsed(at);
-            self.bump_revision();
             cx.notify();
             return;
         }
@@ -359,6 +359,7 @@ impl EntityInputHandler for Editor {
             .edit(Origin::User, |tx| tx.insert_text_with(at, new_text, props))
         {
             Ok((end, transaction)) => {
+                self.follow(transaction.changes());
                 self.composition = Some(Composition {
                     block: at.block,
                     range: at.offset..end.offset,
@@ -376,7 +377,6 @@ impl EntityInputHandler for Editor {
             }
             Err(error) => log::warn!("could not show composed text: {error}"),
         }
-        self.bump_revision();
         self.autoscroll = true;
         cx.emit(EditorEvent::Edited);
         cx.notify();

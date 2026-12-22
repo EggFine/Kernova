@@ -20,7 +20,8 @@ pub(super) enum Drag {
     HorizontalScrollbar {
         grab: Pixels,
     },
-    /// A table column's right edge, now at `x` from its page's left edge.
+    /// A table column's right edge, now at `x` from its page's left edge, at
+    /// 100%.
     Column {
         border: ColumnBorder,
         x: Pixels,
@@ -192,8 +193,8 @@ impl Editor {
                 let Some(layout) = self.layout.as_ref() else {
                     return;
                 };
-                let content = event.position - self.viewport.origin + self.scroll;
-                let x = (content.x - self.page_left(layout)).clamp(px(0.), layout.geometry.width);
+                let (_, at) = self.on_page(layout, self.to_content(event.position));
+                let x = at.x.clamp(px(0.), layout.geometry.width);
                 self.drag = Some(Drag::Column { border, x });
                 cx.notify();
             }

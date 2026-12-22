@@ -1,9 +1,9 @@
 //! Editing headers and footers on the page.
 
-use super::{EditKind, Editor, PAGE_GAP};
+use super::{EditKind, Editor};
 use crate::actions::*;
 use crate::element;
-use crate::layout::{self, Scale};
+use crate::layout::{self, pt};
 use gpui_kit::base::input::InputEditorStyle;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -39,16 +39,8 @@ impl Editor {
     pub(super) fn page_margin_at(&self, at: Point<Pixels>) -> Option<(PageTextKind, usize)> {
         let layout = self.layout.as_ref()?;
         let geometry = layout.geometry;
-        let content = at - self.viewport.origin + self.scroll;
-        let stride = geometry.height + PAGE_GAP;
-        let page = ((content.y - PAGE_GAP) / stride).floor();
-        if page < 0.0 || page as usize >= layout.page_count {
-            return None;
-        }
-        let page = page as usize;
-        let x = content.x - self.page_left(layout);
-        let y = content.y - self.page_top(layout, page);
-        if x < px(0.) || x > geometry.width {
+        let (page, Point { x, y }) = self.on_page(layout, self.to_content(at));
+        if page >= layout.page_count() || x < px(0.) || x > geometry.width {
             return None;
         }
         if y >= px(0.) && y < geometry.margin_top {
@@ -234,18 +226,15 @@ impl Editor {
         let edit = self.page_text.as_ref()?;
         let layout = self.layout.as_ref()?;
         let geometry = layout.geometry;
-        let height = page_text_height(Scale(self.zoom));
-        let page_top = self.page_top(layout, edit.page.min(layout.page_count - 1));
+        let height = page_text_height();
+        let page = edit.page.min(layout.page_count() - 1);
         let top = match edit.kind {
-            PageTextKind::Header => page_top + geometry.header,
-            PageTextKind::Footer => page_top + geometry.height - geometry.footer - height,
+            PageTextKind::Header => geometry.header,
+            PageTextKind::Footer => geometry.height - geometry.footer - height,
         };
-        let left = self.page_left(layout) + geometry.margin_left;
-        let origin = point(left, top) - self.scroll;
-        Some((
-            edit.kind,
-            Bounds::new(origin, gpui_kit::size(geometry.content_width, height)),
-        ))
+        let origin = self.in_content(layout, page, point(geometry.margin_left, top));
+        let size = gpui_kit::size(geometry.content_width, height).map(|side| side * self.zoom);
+        Some((edit.kind, Bounds::new(origin - self.scroll, size)))
     }
 
     /// The input of the header or footer being edited, on its page, and its
@@ -253,7 +242,7 @@ impl Editor {
     pub(super) fn page_text_overlay(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let edit = self.page_text.as_ref()?;
         let (kind, bounds) = self.page_text_bounds()?;
-        let font_size = Scale(self.zoom).pt(layout::PAGE_TEXT_PT);
+        let font_size = pt(layout::PAGE_TEXT_PT) * self.zoom;
         let fonts = self.fonts.as_ref();
         let family = fonts.map(|fonts| fonts.east_asian(None));
         let different_first_page = self.doc.header_footer().different_first_page;
@@ -392,7 +381,7 @@ impl Editor {
     }
 }
 
-/// The height of a header or footer line on the page.
-pub(super) fn page_text_height(scale: Scale) -> Pixels {
-    scale.pt(layout::PAGE_TEXT_PT * 1.6)
+/// The height of a header or footer line on the page, at 100%.
+pub(super) fn page_text_height() -> Pixels {
+    pt(layout::PAGE_TEXT_PT * 1.6)
 }

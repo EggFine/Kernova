@@ -5,15 +5,15 @@
 use crate::actions::*;
 use crate::element::DocumentElement;
 use crate::fonts::FontBook;
-use crate::layout::{DocumentLayout, LayoutCache};
+use crate::layout::DocumentLayout;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Pixels, Point, Render, Styled, Window, div, px,
 };
 use kernova_document::{
-    BlockId, Document, EditError, History, ImageId, Origin, PageSetup, Paragraph, Position, Range,
-    RunProps, Tx,
+    BlockId, Changes, Document, EditError, History, ImageId, Origin, PageSetup, Paragraph,
+    Position, Range, RunProps, Transaction, Tx,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -33,6 +33,7 @@ mod pictures;
 mod search;
 mod tables;
 mod view;
+mod word_count;
 mod word_formatting;
 mod word_keys;
 
@@ -42,7 +43,7 @@ use mouse::Drag;
 use page_text::PageTextEdit;
 use search::Search;
 use tables::ColumnBorder;
-use view::DocumentMarks;
+use word_count::WordCount;
 
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
@@ -156,23 +157,19 @@ pub struct Editor {
     /// The selection and time of the last [`Editor::format_selection`].
     last_formatting: Option<(Range, Instant)>,
     modified: bool,
-    revision: u64,
     fonts: Option<FontBook>,
-    cache: LayoutCache,
+    /// The document as it was last laid out, and what changed since.
     layout: Option<Rc<DocumentLayout>>,
-    layout_key: Option<(u64, u32)>,
+    not_laid_out: Changes,
     /// The page count and cursor page last reported.
     pages_reported: (usize, usize),
-    word_count: std::cell::Cell<Option<(u64, usize)>>,
+    word_count: WordCount,
     search: Option<Search>,
     /// The document's pictures as GPUI images, kept while their bytes stay
     /// the same so each is decoded once.
     images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
     /// Whether paragraph marks, spaces, tabs and breaks show.
     show_marks: bool,
-    /// The paragraphs' formatting marks, and the revision and zoom they are
-    /// of.
-    marks_text: Option<(u64, f32, DocumentMarks)>,
     /// The format painter in use, and what it and Ctrl+Alt+C copied.
     painter: Option<word_formatting::Painter>,
     copied_format: Option<CopiedFormat>,
@@ -191,6 +188,7 @@ impl Editor {
         let start = doc.start();
         Editor {
             focus_handle: cx.focus_handle(),
+            word_count: WordCount::new(&doc),
             doc,
             history: History::default(),
             selection: Selection::collapsed(start),
@@ -209,17 +207,13 @@ impl Editor {
             last_typing: None,
             last_formatting: None,
             modified: false,
-            revision: 0,
             fonts: None,
-            cache: LayoutCache::default(),
             layout: None,
-            layout_key: None,
+            not_laid_out: Changes::default(),
             pages_reported: (0, 0),
-            word_count: std::cell::Cell::new(None),
             search: None,
             images: Rc::new(HashMap::new()),
             show_marks: false,
-            marks_text: None,
             painter: None,
             copied_format: None,
         }
@@ -240,7 +234,10 @@ impl Editor {
         self.goal_x = None;
         self.scroll = Point::default();
         self.modified = false;
-        self.bump_revision();
+        self.layout = None;
+        self.not_laid_out = Changes::default();
+        self.word_count = WordCount::new(&self.doc);
+        self.find_matches();
         self.autoscroll = true;
         cx.emit(EditorEvent::Edited);
         cx.notify();
@@ -272,37 +269,7 @@ impl Editor {
     /// Words as Word counts them for Chinese: each Chinese, Japanese or
     /// Korean character, plus each run of other letters and digits.
     pub fn word_count(&self) -> usize {
-        if let Some((revision, count)) = self.word_count.get()
-            && revision == self.revision
-        {
-            return count;
-        }
-        let count = self.count_words();
-        self.word_count.set(Some((self.revision, count)));
-        count
-    }
-
-    fn count_words(&self) -> usize {
-        let mut count = 0;
-        for (_, paragraph) in self.doc.paragraphs() {
-            let mut in_word = false;
-            for run in &paragraph.runs {
-                for ch in run.text.chars() {
-                    if crate::breaking::is_east_asian(ch) && ch.is_alphanumeric() {
-                        count += 1;
-                        in_word = false;
-                    } else if ch.is_alphanumeric() {
-                        if !in_word {
-                            count += 1;
-                        }
-                        in_word = true;
-                    } else {
-                        in_word = false;
-                    }
-                }
-            }
-        }
-        count
+        self.word_count.total()
     }
 
     fn ordered_selection(&self) -> (Position, Position) {
@@ -365,6 +332,7 @@ impl Editor {
             }
         };
         if !transaction.is_empty() {
+            let changes = transaction.changes();
             transaction.selection_before = Some(before.range());
             transaction.selection_after = Some(after.range());
             let continues_typing = kind == EditKind::Typing
@@ -382,7 +350,7 @@ impl Editor {
             } else {
                 self.history.record(transaction);
             }
-            self.changed(window, cx);
+            self.changed(changes, window, cx);
         }
         self.selection = after;
         self.last_typing = (kind == EditKind::Typing).then(|| (after.head, Instant::now()));
@@ -422,8 +390,9 @@ impl Editor {
         };
         transaction.selection_before = Some(before.range());
         transaction.selection_after = Some(after.range());
+        let changes = transaction.changes();
         self.history.record(transaction);
-        self.changed(window, cx);
+        self.changed(changes, window, cx);
         self.last_typing = None;
         self.last_formatting = None;
         if after != before {
@@ -436,28 +405,32 @@ impl Editor {
         Ok(value)
     }
 
-    /// Notes that the document changed, so layout and search matches follow.
-    fn bump_revision(&mut self) {
-        self.revision += 1;
-        if let Some(search) = &mut self.search {
-            search.matches = Rc::new(self.doc.find(&search.query, search.case_sensitive));
+    /// Makes what is kept about the document follow a change of it: the
+    /// layout, when it is next shown, the word count and the search matches.
+    fn follow(&mut self, changes: Changes) {
+        self.word_count.update(&self.doc, &changes);
+        if !changes.blocks.is_empty() {
+            self.find_matches();
         }
+        self.not_laid_out.append(changes);
     }
 
-    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn changed(&mut self, changes: Changes, window: &mut Window, cx: &mut Context<Self>) {
         self.modified = true;
-        self.bump_revision();
+        self.follow(changes);
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(EditorEvent::Edited);
     }
 
-    fn restore_selection(
+    /// Follows a transaction that undo or redo applied, and selects what it
+    /// says.
+    fn follow_history(
         &mut self,
-        range: Option<Range>,
+        applied: &Transaction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selection = range.map_or_else(
+        let selection = applied.selection_after.map_or_else(
             || Selection::collapsed(self.doc.start()),
             Selection::from_range,
         );
@@ -466,7 +439,7 @@ impl Editor {
             head: self.clamp(selection.head),
             upstream: false,
         };
-        self.changed(window, cx);
+        self.changed(applied.changes(), window, cx);
         self.select(selection, window, cx);
     }
 
@@ -475,7 +448,7 @@ impl Editor {
         self.last_typing = None;
         self.last_formatting = None;
         match self.history.undo(&mut self.doc) {
-            Ok(Some(inverse)) => self.restore_selection(inverse.selection_after, window, cx),
+            Ok(Some(applied)) => self.follow_history(&applied, window, cx),
             Ok(None) => {}
             Err(error) => log::warn!("undo failed: {error}"),
         }
@@ -486,9 +459,7 @@ impl Editor {
         self.last_typing = None;
         self.last_formatting = None;
         match self.history.redo(&mut self.doc) {
-            Ok(Some(transaction)) => {
-                self.restore_selection(transaction.selection_after, window, cx)
-            }
+            Ok(Some(applied)) => self.follow_history(&applied, window, cx),
             Ok(None) => {}
             Err(error) => log::warn!("redo failed: {error}"),
         }

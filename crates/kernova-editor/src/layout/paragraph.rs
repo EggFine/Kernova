@@ -1,11 +1,13 @@
 //! Breaking a paragraph into shaped lines.
 
-use super::{Context, DEFAULT_FONT_SIZE_PT, Scale, to_hsla};
+use super::shaped::{char_xs, slice_runs};
+use super::{DEFAULT_FONT_SIZE_PT, pt, to_hsla};
 use crate::breaking::{self, BreakWidths, Item, LineEnd, can_break_between, is_east_asian};
 use crate::fonts::FontBook;
 use gpui_kit::{
-    Font, FontFeatures, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString,
-    StrikethroughStyle, TextRun, UnderlineStyle, WindowTextSystem, px,
+    Font, FontFeatures, FontStyle, FontWeight, Hsla, LineLayout as GlyphLayout, Pixels,
+    ShapedGlyphs, ShapedLine, SharedString, StrikethroughStyle, TextRun, UnderlineStyle,
+    WindowTextSystem, px,
 };
 use kernova_document::{
     Alignment, Document, ImageId, LineSpacing, Paragraph, RunProps, StyleId, VerticalAlign,
@@ -16,27 +18,105 @@ use std::ops::Range;
 const LIST_INDENT_PT: f32 = 21.0;
 /// Distance between default tab stops: two Chinese characters at 10.5 pt.
 const TAB_INTERVAL_PT: f32 = 21.0;
-/// A shaped piece of a line, painted as a unit.
-#[derive(Clone, Debug)]
-pub struct Fragment {
+
+/// Text on a line in one font size, as glyphs.
+///
+/// This keeps the glyphs themselves rather than GPUI's `ShapedLine`, which
+/// is some kilobytes whatever it holds, and which could not be drawn at
+/// another zoom than the one it was shaped at.
+#[derive(Debug)]
+pub struct TextPiece {
     /// Start, relative to the line's left edge.
     pub x: Pixels,
-    pub shaped: ShapedLine,
-    /// Raises the fragment above the baseline (superscript) or below it.
-    pub baseline_shift: Pixels,
-    /// The fragment's text runs: their colors, highlights and lines, for
-    /// drawing it other than on screen, as in a PDF.
+    /// The bytes it shows, of the paragraph's text or of the marker's.
+    pub range: Range<usize>,
+    /// The glyphs, placed from `x`; their indices count from the start of
+    /// `range`.
+    pub glyphs: GlyphLayout,
+    /// The colors, highlights and lines of the text in `range`.
     pub runs: Vec<TextRun>,
+    /// Raises the text above the baseline (superscript) or below it.
+    pub baseline_shift: Pixels,
 }
 
-impl Fragment {
-    pub fn ascent(&self) -> Pixels {
-        self.shaped.ascent
+impl TextPiece {
+    pub(super) fn new(x: Pixels, shaped: &ShapedLine, runs: Vec<TextRun>) -> Self {
+        TextPiece {
+            x,
+            range: 0..shaped.len(),
+            glyphs: GlyphLayout {
+                font_size: shaped.font_size,
+                width: shaped.width,
+                ascent: shaped.ascent,
+                descent: shaped.descent,
+                runs: shaped.runs.clone(),
+                len: shaped.len,
+            },
+            runs,
+            baseline_shift: px(0.),
+        }
     }
 
-    pub fn descent(&self) -> Pixels {
-        self.shaped.descent
+    /// The stretches of its text that `look` says the same of, and what it
+    /// says: from where to where, counted from the piece's start. Text that
+    /// it says nothing of is left out.
+    pub fn stretches<T: PartialEq>(
+        &self,
+        look: impl Fn(&TextRun) -> Option<T>,
+    ) -> Vec<(Range<Pixels>, T)> {
+        let mut stretches: Vec<(Range<usize>, T)> = Vec::new();
+        let mut end = 0;
+        for run in &self.runs {
+            let start = end;
+            end += run.len;
+            let Some(look) = look(run) else { continue };
+            match stretches.last_mut() {
+                Some((last, same)) if last.end == start && *same == look => last.end = end,
+                _ => stretches.push((start..end, look)),
+            }
+        }
+        stretches
+            .into_iter()
+            .map(|(range, look)| (self.x_from(range.start)..self.x_from(range.end), look))
+            .collect()
     }
+
+    /// Where the text from `offset` on starts.
+    fn x_from(&self, offset: usize) -> Pixels {
+        self.glyphs
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .filter(|glyph| glyph.index >= offset)
+            .map(|glyph| glyph.position.x)
+            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+            .unwrap_or(self.glyphs.width)
+    }
+
+    /// Moves the glyphs from each of `gaps` on, byte offsets like those of
+    /// the glyphs, right by `each`.
+    fn spread(&mut self, gaps: &[usize], each: Pixels) {
+        if gaps.is_empty() {
+            return;
+        }
+        for run in &mut self.glyphs.runs {
+            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+            for glyph in &mut glyphs {
+                let before = gaps.partition_point(|gap| *gap <= glyph.index);
+                glyph.position.x += each * before as f32;
+            }
+            run.glyphs = ShapedGlyphs::from_vec(glyphs);
+        }
+        self.glyphs.width += each * gaps.len() as f32;
+    }
+}
+
+/// A list item's bullet or number.
+#[derive(Debug)]
+pub struct Marker {
+    pub text: SharedString,
+    /// Its glyphs, with their `x` from the content area's left edge.
+    pub piece: TextPiece,
 }
 
 /// An inline image laid out on a line.
@@ -50,7 +130,7 @@ pub struct PlacedImage {
 }
 
 /// One visual line of a paragraph.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct LineLayout {
     /// Bytes of the paragraph on this line, including a break character
     /// that ends it.
@@ -60,7 +140,7 @@ pub struct LineLayout {
     /// Each character boundary on the line and its x position from `left`,
     /// ending with `range.end`.
     pub positions: Vec<(usize, Pixels)>,
-    pub fragments: Vec<Fragment>,
+    pub pieces: Vec<TextPiece>,
     /// The inline images on the line, standing on its baseline.
     pub images: Vec<PlacedImage>,
     pub ascent: Pixels,
@@ -92,25 +172,34 @@ impl LineLayout {
 }
 
 /// A paragraph laid out into lines.
-#[derive(Clone, Debug)]
+#[derive(Debug, Default)]
 pub struct ParagraphLayout {
     pub lines: Vec<LineLayout>,
     pub space_before: Pixels,
     pub space_after: Pixels,
     pub page_break_before: bool,
     pub keep_with_next: bool,
-    /// The list marker, placed on the first line's baseline. Its `x` is from
-    /// the content area's left edge.
-    pub marker: Option<Fragment>,
+    /// The list marker, placed on the first line's baseline.
+    pub marker: Option<Marker>,
     /// Drawn as a horizontal rule across the content width.
     pub rule: bool,
-    /// Length of the paragraph's text in bytes.
-    pub len: usize,
+    /// The paragraph's text, which the lines' ranges are of.
+    pub text: SharedString,
 }
 
 impl ParagraphLayout {
     pub(super) fn lines_height(&self) -> Pixels {
         self.lines.iter().map(|line| line.height).sum()
+    }
+
+    /// Moves the text right by `x`, as for a table cell.
+    pub(super) fn shift(&mut self, x: Pixels) {
+        for line in &mut self.lines {
+            line.left += x;
+        }
+        if let Some(marker) = &mut self.marker {
+            marker.piece.x += x;
+        }
     }
 }
 
@@ -120,7 +209,6 @@ pub fn text_metrics(
     doc: &Document,
     fonts: &FontBook,
     text_system: &WindowTextSystem,
-    scale: Scale,
     paragraph: &Paragraph,
     props: &RunProps,
 ) -> (Pixels, Pixels) {
@@ -128,11 +216,22 @@ pub fn text_metrics(
         doc,
         fonts,
         text_system,
-        scale,
-        content_width: px(0.),
-        content_height: px(0.),
+        width: px(0.),
+        height: px(0.),
     };
     context.font_metrics(&context.text_style(paragraph, props))
+}
+
+/// What paragraphs are laid out with.
+#[derive(Clone, Copy)]
+pub(super) struct Context<'a> {
+    pub doc: &'a Document,
+    pub fonts: &'a FontBook,
+    pub text_system: &'a WindowTextSystem,
+    /// The width of what they are in: the page's text or a table cell.
+    pub width: Pixels,
+    /// The most height an image can take.
+    pub height: Pixels,
 }
 
 /// Resolved character formatting, ready for shaping.
@@ -191,9 +290,7 @@ struct Segment {
 impl Context<'_> {
     pub(super) fn text_style(&self, paragraph: &Paragraph, run: &RunProps) -> TextStyle {
         let props = self.doc.effective_run_props(paragraph, run);
-        let full_size = self
-            .scale
-            .pt(props.font_size.unwrap_or(DEFAULT_FONT_SIZE_PT));
+        let full_size = pt(props.font_size.unwrap_or(DEFAULT_FONT_SIZE_PT));
         let (size, baseline_shift) = match props.vertical_align {
             Some(VerticalAlign::Superscript) => (full_size * 0.65, full_size * 0.35),
             Some(VerticalAlign::Subscript) => (full_size * 0.65, full_size * -0.15),
@@ -237,21 +334,20 @@ impl Context<'_> {
         marker: Option<&str>,
     ) -> ParagraphLayout {
         let props = self.doc.effective_paragraph_props(paragraph);
-        let scale = self.scale;
-        let mut left = scale.pt(props.indent_left.unwrap_or(0.0));
-        let right = scale.pt(props.indent_right.unwrap_or(0.0));
-        let mut first_line = scale.pt(props.first_line_indent.unwrap_or(0.0));
+        let mut left = pt(props.indent_left.unwrap_or(0.0));
+        let right = pt(props.indent_right.unwrap_or(0.0));
+        let mut first_line = pt(props.first_line_indent.unwrap_or(0.0));
         let (segments, styles) = self.segments(paragraph);
 
         // A list item's marker sits in the hanging indent before `left`, and
         // its text starts at `left` on every line, as Word lays it out. A
         // marker wider than the indent pushes the first line's text right.
-        let mut marker_fragment = None;
+        let mut marker_piece = None;
         if let Some(list) = paragraph.list {
-            left += scale.pt(LIST_INDENT_PT * (f32::from(list.level) + 1.0));
+            left += pt(LIST_INDENT_PT * (f32::from(list.level) + 1.0));
             let hanging = match paragraph.props.first_line_indent {
-                Some(indent) if indent < 0.0 => scale.pt(-indent),
-                _ => scale.pt(LIST_INDENT_PT),
+                Some(indent) if indent < 0.0 => pt(-indent),
+                _ => pt(LIST_INDENT_PT),
             };
             first_line = px(0.);
             if let Some(marker) = marker {
@@ -262,15 +358,13 @@ impl Context<'_> {
                 if needed > hanging {
                     first_line = needed - hanging;
                 }
-                marker_fragment = Some(Fragment {
-                    x: left - hanging,
-                    shaped,
-                    baseline_shift: px(0.),
-                    runs,
+                marker_piece = Some(Marker {
+                    text: shaped.text.clone(),
+                    piece: TextPiece::new(left - hanging, &shaped, runs),
                 });
             }
         }
-        let available = (self.content_width - left - right).max(px(1.));
+        let available = (self.width - left - right).max(px(1.));
         let alignment = props.alignment.unwrap_or_default();
 
         let text = paragraph.text();
@@ -278,9 +372,9 @@ impl Context<'_> {
         let images: Vec<(usize, PlacedImage)> = paragraph
             .images()
             .map(|(offset, image)| {
-                let (mut width, mut height) = (scale.pt(image.width), scale.pt(image.height));
+                let (mut width, mut height) = (pt(image.width), pt(image.height));
                 let fit = (available / width.max(px(0.01)))
-                    .min(self.content_height.max(px(1.)) / height.max(px(0.01)))
+                    .min(self.height.max(px(1.)) / height.max(px(0.01)))
                     .min(1.0);
                 width *= fit;
                 height *= fit;
@@ -348,7 +442,7 @@ impl Context<'_> {
             first: f32::from(available - first_line),
             rest: f32::from(available),
             first_offset: f32::from(first_line),
-            tab_interval: f32::from(scale.pt(TAB_INTERVAL_PT)),
+            tab_interval: f32::from(pt(TAB_INTERVAL_PT)),
         };
         let broken = breaking::break_lines(&items, widths);
         let line_count = broken.len();
@@ -419,31 +513,35 @@ impl Context<'_> {
             };
 
             let gap_offsets: Vec<usize> = gaps.iter().map(|&k| offsets[k]).collect();
-            let mut fragments = Vec::new();
+            let mut pieces = Vec::new();
             for (index, segment) in segments.iter().enumerate() {
                 let from = segment.range.start.max(byte_range.start);
                 let to = segment.range.end.min(byte_range.end);
                 if from >= to {
                     continue;
                 }
-                let mut cuts: Vec<usize> = vec![from];
-                cuts.extend(gap_offsets.iter().copied().filter(|&g| g > from && g < to));
-                cuts.push(to);
-                if cursor_at[index] < from - segment.range.start {
-                    cursors[index].take_until(from - segment.range.start);
-                    cursor_at[index] = from - segment.range.start;
+                let start = segment.range.start;
+                if cursor_at[index] < from - start {
+                    cursors[index].take_until(from - start);
                 }
-                for pair in cuts.windows(2) {
-                    let piece = cursors[index].take_until(pair[1] - segment.range.start);
-                    cursor_at[index] = pair[1] - segment.range.start;
-                    let start = segment.range.start;
-                    fragments.push(Fragment {
-                        x: x_at(pair[0]),
-                        shaped: piece,
-                        baseline_shift: segment.baseline_shift,
-                        runs: slice_runs(&segment.runs, pair[0] - start..pair[1] - start),
-                    });
-                }
+                let shaped = cursors[index].take_until(to - start);
+                cursor_at[index] = to - start;
+                let mut piece = TextPiece {
+                    range: from..to,
+                    baseline_shift: segment.baseline_shift,
+                    ..TextPiece::new(
+                        x_at(from),
+                        &shaped,
+                        slice_runs(&segment.runs, from - start..to - start),
+                    )
+                };
+                let inside: Vec<usize> = gap_offsets
+                    .iter()
+                    .filter(|&&gap| gap > from && gap < to)
+                    .map(|gap| gap - from)
+                    .collect();
+                piece.spread(&inside, px(per_gap));
+                pieces.push(piece);
             }
 
             let line_images: Vec<PlacedImage> = images
@@ -454,16 +552,17 @@ impl Context<'_> {
                     ..*image
                 })
                 .collect();
-            let (ascent, descent) = if fragments.is_empty() {
+            let (ascent, descent) = if pieces.is_empty() {
                 let style = &styles[style_index_at(&styles, byte_range.start)].1;
                 self.font_metrics(style)
             } else {
-                fragments
+                pieces
                     .iter()
-                    .fold((px(0.), px(0.)), |(ascent, descent), f| {
+                    .fold((px(0.), px(0.)), |(ascent, descent), piece| {
+                        let shift = piece.baseline_shift;
                         (
-                            ascent.max(f.ascent() + f.baseline_shift.max(px(0.))),
-                            descent.max(f.descent() - f.baseline_shift.min(px(0.))),
+                            ascent.max(piece.glyphs.ascent + shift.max(px(0.))),
+                            descent.max(piece.glyphs.descent - shift.min(px(0.))),
                         )
                     })
             };
@@ -473,14 +572,14 @@ impl Context<'_> {
             let natural = ascent + descent;
             let height = match line_spacing {
                 LineSpacing::Multiple(multiple) => natural * multiple.max(0.1),
-                LineSpacing::Exact(points) => scale.pt(points),
-                LineSpacing::AtLeast(points) => natural.max(scale.pt(points)),
+                LineSpacing::Exact(points) => pt(points),
+                LineSpacing::AtLeast(points) => natural.max(pt(points)),
             };
             lines.push(LineLayout {
                 range: byte_range,
                 left: line_left,
                 positions,
-                fragments,
+                pieces,
                 images: line_images,
                 ascent,
                 descent,
@@ -492,13 +591,13 @@ impl Context<'_> {
 
         ParagraphLayout {
             lines,
-            space_before: scale.pt(props.space_before.unwrap_or(0.0)),
-            space_after: scale.pt(props.space_after.unwrap_or(0.0)),
+            space_before: pt(props.space_before.unwrap_or(0.0)),
+            space_after: pt(props.space_after.unwrap_or(0.0)),
             page_break_before: props.page_break_before == Some(true),
             keep_with_next: props.keep_with_next == Some(true),
-            marker: marker_fragment,
+            marker: marker_piece,
             rule: paragraph.style == StyleId::HORIZONTAL_RULE,
-            len: text.len(),
+            text: text.into(),
         }
     }
 
@@ -626,59 +725,10 @@ impl Context<'_> {
     }
 }
 
-/// The runs covering `range` of the text that `runs` cover.
-pub(crate) fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
-    let mut sliced = Vec::new();
-    let mut at = 0;
-    for run in runs {
-        let (from, to) = (at.max(range.start), (at + run.len).min(range.end));
-        if from < to {
-            sliced.push(TextRun {
-                len: to - from,
-                ..run.clone()
-            });
-        }
-        at += run.len;
-    }
-    sliced
-}
-
 /// The index of the style in effect at an offset.
 fn style_index_at(styles: &[(usize, TextStyle)], offset: usize) -> usize {
     styles
         .iter()
         .rposition(|(start, _)| *start <= offset)
         .unwrap_or(0)
-}
-
-/// The x position of each character boundary in a shaped segment, ending
-/// with its width.
-pub(crate) fn char_xs(shaped: &ShapedLine, text: &str) -> Vec<f32> {
-    let mut glyphs: Vec<(usize, f32)> = shaped
-        .runs
-        .iter()
-        .flat_map(|run| {
-            run.glyphs
-                .iter()
-                .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
-        })
-        .collect();
-    glyphs.sort_by_key(|glyph| glyph.0);
-    let width = f32::from(shaped.width());
-    let mut xs = Vec::with_capacity(text.len() + 1);
-    let mut next = 0;
-    for (offset, _) in text.char_indices() {
-        while next < glyphs.len() && glyphs[next].0 < offset {
-            next += 1;
-        }
-        xs.push(glyphs.get(next).map_or(width, |glyph| glyph.1));
-    }
-    xs.push(width);
-    // Keep positions from going backwards when glyphs overlap.
-    for i in 1..xs.len() {
-        if xs[i] < xs[i - 1] {
-            xs[i] = xs[i - 1];
-        }
-    }
-    xs
 }

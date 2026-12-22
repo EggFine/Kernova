@@ -2,18 +2,22 @@
 //!
 //! Each paragraph is shaped once per stretch of text with one font size,
 //! broken into lines by [`crate::breaking`], and the shaped text is split at
-//! the line ends without being shaped again. Paragraph layouts are cached by
-//! content, so an edit lays out only the paragraph it touched; pagination
-//! then runs over the cached line heights.
+//! the line ends without being shaped again. A table cell's paragraphs are
+//! laid out in the cell's width, with their lines moved to the cell's place
+//! across the page.
 //!
-//! A table cell's paragraphs are laid out in the cell's width, with their
-//! lines moved to the cell's place across the page. Pagination stacks a
-//! table's rows, each as tall as its tallest cell, and moves a row that does
-//! not fit to the next page whole.
+//! Lines are then placed on pages. What is on a page follows from where the
+//! page starts and the text from there on, and from nothing before it. So
+//! after an edit only the paragraphs it touched are laid out again, and only
+//! the pages from there to the first one that starts where an old page did:
+//! the rest are kept. [`DocumentLayout::update`] does that, told by the
+//! edit's [`Changes`](kernova_document::Changes) where to look.
+//!
+//! Everything is laid out at 100% zoom, whatever the view shows, so lines
+//! break the same at every zoom, on paper and in a PDF.
 
-use crate::fonts::FontBook;
-use gpui_kit::{Hsla, Pixels, WindowTextSystem, px};
-use kernova_document::{BlockId, Color, Document, PageSetup, Paragraph, Styles, TableId};
+use gpui_kit::{Hsla, Pixels, px};
+use kernova_document::{BlockId, Color, PageSetup, Styles, TableId};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -21,16 +25,18 @@ mod page_text;
 mod pages;
 mod paragraph;
 mod places;
+mod shaped;
 mod table;
+mod update;
 
 pub use page_text::{PAGE_TEXT_PT, PageTextLine, page_texts};
-use pages::paginate;
-pub use pages::{PageGeometry, PlacedLine};
-pub use paragraph::{Fragment, LineLayout, ParagraphLayout, PlacedImage, text_metrics};
-pub(crate) use paragraph::{char_xs, slice_runs};
-pub use places::Caret;
-use table::{CELL_PADDING_PT, CELL_PADDING_VERTICAL_PT, Slot, column_edges, shifted};
-pub use table::{CellBox, RepeatedCells};
+pub use pages::{Page, PageGeometry, PlacedLine, RepeatedRows};
+pub use paragraph::{LineLayout, Marker, ParagraphLayout, PlacedImage, TextPiece, text_metrics};
+pub use places::{Caret, LineRef};
+pub use shaped::Fragment;
+pub(crate) use shaped::{char_xs, slice_runs};
+pub use table::CellBox;
+pub use update::Relaid;
 
 /// Screen pixels per point at 100% zoom: 96 dpi, as Word on Windows shows.
 pub const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -39,183 +45,65 @@ pub const DEFAULT_FONT_SIZE_PT: f32 = 10.5;
 /// Width drawn for a selected paragraph end, in points.
 const PARAGRAPH_MARK_PT: f32 = 4.0;
 
-/// Converts document points to screen pixels at a zoom factor.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Scale(pub f32);
-
-impl Scale {
-    pub fn pt(self, points: f32) -> Pixels {
-        px(points * PX_PER_PT * self.0)
-    }
+/// Points as pixels at 100% zoom, which layouts are measured in.
+pub fn pt(points: f32) -> Pixels {
+    px(points * PX_PER_PT)
 }
 
 /// The whole document laid out on pages.
 #[derive(Clone, Debug)]
 pub struct DocumentLayout {
     pub geometry: PageGeometry,
-    pub page_count: usize,
-    /// Paragraph layouts in document order.
-    pub paragraphs: Vec<(BlockId, Rc<ParagraphLayout>)>,
-    /// Every line in reading order.
-    pub placed: Vec<PlacedLine>,
-    block_index: HashMap<BlockId, usize>,
-    /// For each paragraph, the index of its first line in `placed`.
-    first_placed: Vec<usize>,
-    /// For each page, the index of its first line in `placed`.
-    page_starts: Vec<usize>,
-    paragraph_mark: Pixels,
-    /// Every table cell, in reading order.
-    pub cells: Vec<CellBox>,
-    /// Heading rows repeated on the pages their tables run onto.
-    pub repeats: Vec<RepeatedCells>,
-    /// For each paragraph, the index in `cells` of the cell it is in.
-    paragraph_cell: Vec<Option<usize>>,
+    /// At least one page, even of an empty document.
+    pub pages: Vec<Rc<Page>>,
+    /// Where each page starts and how far it looked, by the same indices.
+    starts: Vec<pages::PageStart>,
+    /// Each block of the document, in order.
+    blocks: Vec<BlockLayout>,
+    /// The index in `blocks` of each block.
+    index: HashMap<BlockId, usize>,
+    tables: HashMap<TableId, Rc<table::TableLayout>>,
+    /// The styles and the page this was laid out with, to see what a change
+    /// to them touches.
+    styles: Styles,
+    page_setup: PageSetup,
 }
 
-/// Paragraph layouts kept between frames.
-#[derive(Default)]
-pub struct LayoutCache {
-    styles: Option<Styles>,
-    page: Option<PageSetup>,
-    scale: Option<Scale>,
-    entries: HashMap<BlockId, CacheEntry>,
+/// A block laid out, and where it is.
+#[derive(Clone, Debug)]
+struct BlockLayout {
+    id: BlockId,
+    paragraph: Rc<ParagraphLayout>,
+    /// The list item it is, and which one it is of those at its level.
+    item: Option<crate::numbering::Item>,
+    cell: Option<CellPlace>,
+    /// Its first line.
+    first_line: LineRef,
+    state: State,
 }
 
-struct CacheEntry {
-    paragraph: Paragraph,
-    marker: Option<String>,
-    /// The left edge and width of the cell the paragraph was laid out in.
-    frame: Option<(Pixels, Pixels)>,
-    layout: Rc<ParagraphLayout>,
+/// Where in a table a block is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CellPlace {
+    table: TableId,
+    /// How many of the table's blocks are before it.
+    offset: usize,
+    /// The index of its cell in the table's layout.
+    cell: usize,
+    /// The left edge and the width its text was laid out in.
+    left: Pixels,
+    width: Pixels,
 }
 
-impl LayoutCache {
-    /// Forgets every layout, as when fonts change.
-    pub fn clear(&mut self) {
-        *self = LayoutCache::default();
-    }
-}
-
-/// Lays out the whole document, reusing cached paragraphs that have not
-/// changed.
-pub fn layout_document(
-    doc: &Document,
-    fonts: &FontBook,
-    text_system: &WindowTextSystem,
-    scale: Scale,
-    cache: &mut LayoutCache,
-) -> DocumentLayout {
-    if cache.styles.as_ref() != Some(doc.styles())
-        || cache.page.as_ref() != Some(doc.page())
-        || cache.scale != Some(scale)
-    {
-        cache.entries.clear();
-        cache.styles = Some(doc.styles().clone());
-        cache.page = Some(*doc.page());
-        cache.scale = Some(scale);
-    }
-    let geometry = PageGeometry::new(doc.page(), scale);
-    let markers = crate::numbering::list_markers(doc);
-    let context = Context {
-        doc,
-        fonts,
-        text_system,
-        scale,
-        content_width: geometry.content_width,
-        content_height: geometry.content_height,
-    };
-    let padding = scale.pt(CELL_PADDING_PT);
-
-    let mut paragraphs = Vec::with_capacity(doc.blocks().len());
-    let mut slots = Vec::with_capacity(doc.blocks().len());
-    let mut columns: HashMap<TableId, Vec<(Pixels, Pixels)>> = HashMap::new();
-    for (id, paragraph) in doc.paragraphs() {
-        let marker = markers.get(&id).cloned();
-        let slot = paragraph.cell.and_then(|cell| {
-            let table = doc.table(cell.table)?;
-            let (row, column) = table.cell_index(cell)?;
-            let edges = columns
-                .entry(cell.table)
-                .or_insert_with(|| column_edges(table, scale, geometry.content_width));
-            let (rows, spanned) = table.area_at(row, column);
-            let spanned = spanned.start..spanned.end.min(edges.len());
-            let (x, _) = edges[column];
-            let width = edges[spanned.clone()]
-                .iter()
-                .fold(px(0.), |sum, (_, width)| sum + *width);
-            Some(Slot {
-                table: cell.table,
-                row,
-                column,
-                row_span: rows.len(),
-                column_span: spanned.len(),
-                x,
-                width,
-                last_column: spanned.end == edges.len(),
-                borders: table.borders,
-            })
-        });
-        // A cell's text keeps clear of its edges.
-        let frame = slot.map(|slot| (slot.x + padding, (slot.width - padding * 2.).max(px(1.))));
-        let layout = match cache.entries.get(&id) {
-            Some(entry)
-                if entry.paragraph == *paragraph
-                    && entry.marker == marker
-                    && entry.frame == frame =>
-            {
-                entry.layout.clone()
-            }
-            _ => {
-                let layout = match frame {
-                    Some((x, width)) => {
-                        let cell = Context {
-                            content_width: width,
-                            ..context
-                        };
-                        shifted(cell.layout_paragraph(paragraph, marker.as_deref()), x)
-                    }
-                    None => context.layout_paragraph(paragraph, marker.as_deref()),
-                };
-                let layout = Rc::new(layout);
-                cache.entries.insert(
-                    id,
-                    CacheEntry {
-                        paragraph: paragraph.clone(),
-                        marker,
-                        frame,
-                        layout: layout.clone(),
-                    },
-                );
-                layout
-            }
-        };
-        paragraphs.push((id, layout));
-        slots.push(slot);
-    }
-    if cache.entries.len() > paragraphs.len() {
-        let present: std::collections::HashSet<BlockId> =
-            paragraphs.iter().map(|(id, _)| *id).collect();
-        cache.entries.retain(|id, _| present.contains(id));
-    }
-
-    paginate(
-        paragraphs,
-        &slots,
-        doc,
-        geometry,
-        scale.pt(PARAGRAPH_MARK_PT),
-        scale.pt(CELL_PADDING_VERTICAL_PT),
-    )
-}
-
-#[derive(Clone, Copy)]
-struct Context<'a> {
-    doc: &'a Document,
-    fonts: &'a FontBook,
-    text_system: &'a WindowTextSystem,
-    scale: Scale,
-    content_width: Pixels,
-    content_height: Pixels,
+/// What an update has to do about a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum State {
+    /// Nothing: it is as it was.
+    Clean,
+    /// Place it again: something about its place changed.
+    Moved,
+    /// Lay it out again and place it again.
+    Stale,
 }
 
 pub fn to_hsla(color: Color) -> Hsla {

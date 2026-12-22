@@ -4,39 +4,62 @@
 //! levels below it, and only the top level uses the list's start number, as
 //! the DOCX export writes it.
 
-use kernova_document::{BlockId, Document, ListId, ListKind, MAX_LIST_LEVEL};
+use kernova_document::{BlockId, Document, ListDef, ListId, ListKind, ListRef, MAX_LIST_LEVEL};
 use std::collections::HashMap;
 
 const LEVELS: usize = MAX_LIST_LEVEL as usize + 1;
 
+/// A list item, and which one it is of those at its level: from 1, since
+/// the last item above it that is at a level above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub list: ListRef,
+    pub number: u32,
+}
+
+/// Counts list items, going through a document from its start.
+#[derive(Clone, Debug, Default)]
+pub struct Counter {
+    counts: HashMap<ListId, [u32; LEVELS]>,
+}
+
+impl Counter {
+    /// Counts the next item of the document's lists.
+    pub fn next(&mut self, list: ListRef) -> Item {
+        let level = usize::from(list.level.min(MAX_LIST_LEVEL));
+        let count = self.counts.entry(list.list).or_insert([0; LEVELS]);
+        count[level] += 1;
+        count[level + 1..].fill(0);
+        Item {
+            list,
+            number: count[level],
+        }
+    }
+}
+
+/// The marker text of an item of the list `def`.
+pub fn marker(def: &ListDef, item: Item) -> String {
+    let level = usize::from(item.list.level.min(MAX_LIST_LEVEL));
+    match def.kind {
+        ListKind::Bullet => ["•", "◦", "▪"][level % 3].to_owned(),
+        ListKind::Ordered => {
+            let start = if level == 0 { def.start } else { 1 };
+            let number = start.saturating_add(item.number).saturating_sub(1);
+            format!("{}.", format_number(number, level % 3))
+        }
+    }
+}
+
 /// The marker text of every list paragraph in the document.
 pub fn list_markers(doc: &Document) -> HashMap<BlockId, String> {
-    let mut counts: HashMap<ListId, [u32; LEVELS]> = HashMap::new();
-    let mut markers = HashMap::new();
-    for (id, paragraph) in doc.paragraphs() {
-        let Some(list) = paragraph.list else {
-            continue;
-        };
-        let Some(def) = doc.list(list.list) else {
-            continue;
-        };
-        let level = usize::from(list.level.min(MAX_LIST_LEVEL));
-        let count = counts.entry(list.list).or_insert([0; LEVELS]);
-        count[level] += 1;
-        for deeper in &mut count[level + 1..] {
-            *deeper = 0;
-        }
-        let marker = match def.kind {
-            ListKind::Bullet => ["•", "◦", "▪"][level % 3].to_owned(),
-            ListKind::Ordered => {
-                let start = if level == 0 { def.start } else { 1 };
-                let number = start + count[level] - 1;
-                format!("{}.", format_number(number, level % 3))
-            }
-        };
-        markers.insert(id, marker);
-    }
-    markers
+    let mut counter = Counter::default();
+    doc.paragraphs()
+        .filter_map(|(id, paragraph)| {
+            let list = paragraph.list?;
+            let def = doc.list(list.list)?;
+            Some((id, marker(def, counter.next(list))))
+        })
+        .collect()
 }
 
 /// Formats a number as decimal (style 0), lower-case letters (1) or lower

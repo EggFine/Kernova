@@ -1,11 +1,21 @@
 //! Where things are in a layout: from positions in the document to places on
 //! its pages, and back.
 
-use super::{DocumentLayout, pages::PlacedLine, paragraph::LineLayout, table::CellBox};
+use super::pages::{Page, PlacedLine};
+use super::table::CellBox;
+use super::{BlockLayout, DocumentLayout, LineLayout, PARAGRAPH_MARK_PT, pt};
 use crate::breaking::LineEnd;
 use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 use kernova_document::{BlockId, Position};
 use std::ops::Range;
+
+/// A line of the document: which of its page's lines it is. They are ordered
+/// as they are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LineRef {
+    pub page: usize,
+    pub line: usize,
+}
 
 /// Where the cursor is drawn, relative to its page's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,212 +28,247 @@ pub struct Caret {
     pub baseline: Pixels,
 }
 
+impl PlacedLine {
+    /// The line as its paragraph laid it out.
+    pub fn layout(&self) -> &LineLayout {
+        &self.paragraph.lines[self.line]
+    }
+
+    /// Whether it is its paragraph's last line.
+    pub fn ends_paragraph(&self) -> bool {
+        self.line + 1 == self.paragraph.lines.len()
+    }
+
+    fn start(&self) -> Position {
+        Position::new(self.block, self.layout().range.start)
+    }
+}
+
 impl DocumentLayout {
-    pub fn paragraph_index(&self, block: BlockId) -> Option<usize> {
-        self.block_index.get(&block).copied()
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
     }
 
-    pub fn line(&self, placed: usize) -> (&PlacedLine, &LineLayout) {
-        let placed = &self.placed[placed];
-        let line = &self.paragraphs[placed.paragraph].1.lines[placed.line];
-        (placed, line)
+    pub fn line(&self, at: LineRef) -> &PlacedLine {
+        &self.pages[at.page].lines[at.line]
     }
 
-    /// The lines on a page, as a range of indices into `placed`.
-    pub fn lines_on_page(&self, page: usize) -> Range<usize> {
-        let start = self
-            .page_starts
-            .get(page)
-            .copied()
-            .unwrap_or(self.placed.len());
-        let end = self
-            .page_starts
-            .get(page + 1)
-            .copied()
-            .unwrap_or(self.placed.len());
-        start..end
+    /// The index of a block in the document, as it was laid out.
+    pub fn block_index(&self, id: BlockId) -> Option<usize> {
+        self.index.get(&id).copied()
     }
 
     /// Where the first line on a page starts, if the page has one.
     pub fn page_start(&self, page: usize) -> Option<Position> {
-        let first = self.lines_on_page(page).next()?;
-        let (placed, line) = self.line(first);
-        Some(Position {
-            block: self.paragraphs[placed.paragraph].0,
-            offset: line.range.start,
-        })
+        Some(self.pages.get(page)?.lines.first()?.start())
+    }
+
+    /// The place of one of a block's lines, which can go on over pages.
+    fn line_of(&self, block: &BlockLayout, line: usize) -> LineRef {
+        let first = block.first_line;
+        let on_page = self.pages[first.page].lines.len() - first.line;
+        if line < on_page {
+            return LineRef {
+                line: first.line + line,
+                ..first
+            };
+        }
+        // The later pages it goes on on start with it.
+        let mut page = first.page + 1;
+        while let Some(next) = self.starts.get(page + 1) {
+            let same = self.pages[page + 1].lines.first().map(|line| line.block) == Some(block.id);
+            if !same || next.from.line > line {
+                break;
+            }
+            page += 1;
+        }
+        LineRef {
+            page,
+            line: line - self.starts[page].from.line,
+        }
     }
 
     /// The line holding a position. `upstream` picks the end of a wrapped
     /// line over the start of the next one when both are the same offset.
-    pub fn placed_line(&self, pos: Position, upstream: bool) -> Option<usize> {
-        let index = self.paragraph_index(pos.block)?;
-        let lines = &self.paragraphs[index].1.lines;
+    pub fn placed_line(&self, pos: Position, upstream: bool) -> Option<LineRef> {
+        let block = &self.blocks[self.block_index(pos.block)?];
+        let lines = &block.paragraph.lines;
         let last = lines.len() - 1;
-        let line = lines
-            .iter()
-            .enumerate()
-            .position(|(i, line)| {
-                let wraps_here = upstream
-                    && i < last
-                    && line.ends_with == LineEnd::Wrap
-                    && pos.offset == line.range.end
-                    && pos.offset > line.range.start;
-                wraps_here || pos.offset < line.range.end || i == last
-            })
-            .unwrap_or(last);
-        Some(self.first_placed[index] + line)
+        // The first line that ends after the position, or the last one.
+        let mut line = lines
+            .partition_point(|line| line.range.end <= pos.offset)
+            .min(last);
+        if upstream
+            && let Some(before) = line.checked_sub(1).map(|before| &lines[before])
+            && before.ends_with == LineEnd::Wrap
+            && before.range.end == pos.offset
+            && pos.offset > before.range.start
+        {
+            line -= 1;
+        }
+        Some(self.line_of(block, line))
     }
 
     /// Where to draw the cursor for a position.
     pub fn caret(&self, pos: Position, upstream: bool) -> Option<Caret> {
-        let placed = self.placed_line(pos, upstream)?;
-        let (placed, line) = self.line(placed);
+        let at = self.placed_line(pos, upstream)?;
+        let placed = self.line(at);
+        let line = placed.layout();
+        let baseline = self.geometry.margin_top + placed.y + line.baseline;
         Some(Caret {
-            page: placed.page,
+            page: at.page,
             x: self.geometry.margin_left + line.left + line.x_of(pos.offset),
-            top: self.geometry.margin_top + placed.y + line.baseline - line.ascent,
+            top: baseline - line.ascent,
             height: line.ascent + line.descent,
-            baseline: self.geometry.margin_top + placed.y + line.baseline,
+            baseline,
         })
     }
 
     /// The page a position is on.
     pub fn page_of(&self, pos: Position) -> Option<usize> {
-        self.placed_line(pos, false)
-            .map(|placed| self.placed[placed].page)
+        self.placed_line(pos, false).map(|line| line.page)
     }
 
     /// The position nearest to a point on a page, relative to the page's
     /// top-left corner, and whether it is the upstream end of a wrapped line.
     /// A point in a table cell finds a position in that cell.
     pub fn hit(&self, page: usize, at: Point<Pixels>) -> Option<(Position, bool)> {
-        let lines = self.lines_on_page(page);
-        if lines.is_empty() {
+        let content = self.pages.get(page)?;
+        if content.lines.is_empty() {
             return None;
         }
-        let local = point(
-            at.x - self.geometry.margin_left,
-            at.y - self.geometry.margin_top,
-        );
-        let lines = match self
+        let local = at - point(self.geometry.margin_left, self.geometry.margin_top);
+        let cell = content
             .cells
             .iter()
-            .find(|cell| cell.page == page && cell.bounds.contains(&local))
-        {
+            .find(|cell| cell.bounds.contains(&local));
+        let lines = match cell {
             Some(cell) if !cell.lines.is_empty() => cell.lines.clone(),
-            _ => lines,
+            _ => 0..content.lines.len(),
         };
         let mut best = lines.start;
         let mut best_distance = (f32::MAX, f32::MAX);
         for index in lines {
-            let (placed, line) = self.line(index);
-            let dy = distance_outside(local.y, placed.y, placed.y + line.height);
-            let (left, right) = self.span(placed.paragraph);
+            let placed = &content.lines[index];
+            let dy = distance_outside(local.y, placed.y, placed.y + placed.layout().height);
+            let (left, right) = span(content, placed);
             let dx = distance_outside(local.x, left, right);
             if (dy, dx) < best_distance {
                 best = index;
                 best_distance = (dy, dx);
             }
         }
-        Some(self.hit_line(best, at.x))
+        Some(self.hit_line(LineRef { page, line: best }, at.x))
     }
 
-    /// The left and right edges of what a paragraph's lines may fill, from
-    /// the content area's left edge: its cell, or anywhere.
-    fn span(&self, paragraph: usize) -> (Pixels, Pixels) {
-        match self.paragraph_cell[paragraph] {
-            Some(cell) => {
-                let bounds = self.cells[cell].bounds;
-                (bounds.left(), bounds.right())
-            }
-            None => (px(f32::MIN), px(f32::MAX)),
+    fn next_line(&self, at: LineRef) -> Option<LineRef> {
+        if at.line + 1 < self.pages[at.page].lines.len() {
+            return Some(LineRef {
+                line: at.line + 1,
+                ..at
+            });
         }
+        let page = at.page + 1;
+        (page < self.pages.len()).then_some(LineRef { page, line: 0 })
+    }
+
+    fn line_before(&self, at: LineRef) -> Option<LineRef> {
+        if let Some(line) = at.line.checked_sub(1) {
+            return Some(LineRef { line, ..at });
+        }
+        let page = at.page.checked_sub(1)?;
+        let line = self.pages[page].lines.len().checked_sub(1)?;
+        Some(LineRef { page, line })
+    }
+
+    /// The first and the last line of the blocks `blocks`.
+    fn ends(&self, blocks: Range<usize>) -> Option<(LineRef, LineRef)> {
+        let blocks = self.blocks.get(blocks)?;
+        let last = blocks.last()?;
+        Some((
+            blocks.first()?.first_line,
+            self.line_of(last, last.paragraph.lines.len() - 1),
+        ))
     }
 
     /// The line an arrow key moves to from the line `current`, below it or
     /// above it, nearest to `x` from the page's left edge. In a table it
     /// keeps to the column: from a cell's last line down is the cell below,
     /// and from the table's last row down is what follows the table.
-    pub fn vertical(&self, current: usize, down: bool, x: Pixels) -> Option<usize> {
+    pub fn vertical(&self, current: LineRef, down: bool, x: Pixels) -> Option<LineRef> {
         let x = x - self.geometry.margin_left;
-        let paragraph = self.placed[current].paragraph;
-        let next = match self.paragraph_cell[paragraph].map(|cell| &self.cells[cell]) {
-            Some(cell) => {
-                let within = if down {
-                    current + 1 < cell.lines.end
-                } else {
-                    current > cell.lines.start
+        let beside = |at: LineRef| {
+            if down {
+                self.next_line(at)
+            } else {
+                self.line_before(at)
+            }
+        };
+        let block = self.block_index(self.line(current).block)?;
+        let in_table = self.blocks[block]
+            .cell
+            .and_then(|place| Some((place, self.tables.get(&place.table)?)));
+        let next = match in_table {
+            Some((place, table)) => {
+                let first = block - place.offset;
+                let cell = &table.cells[place.cell];
+                let at = |blocks: &Range<usize>| {
+                    let (start, end) = self.ends(first + blocks.start..first + blocks.end)?;
+                    Some(if down { (start, end) } else { (end, start) })
                 };
-                if within {
-                    return Some(if down { current + 1 } else { current - 1 });
+                let (_, edge) = at(&cell.blocks)?;
+                if current != edge {
+                    return beside(current);
                 }
                 let row = if down {
-                    cell.row + cell.row_span
+                    Some(cell.row + cell.row_span)
                 } else {
-                    match cell.row.checked_sub(1) {
-                        Some(row) => row,
-                        None => usize::MAX,
-                    }
+                    cell.row.checked_sub(1)
                 };
-                let beside = self.cells.iter().find(|other| {
-                    other.table == cell.table
-                        && (other.row..other.row + other.row_span).contains(&row)
-                        && (other.column..other.column + other.column_span).contains(&cell.column)
+                let beside_cell = row.and_then(|row| {
+                    table.cells.iter().find(|other| {
+                        (other.row..other.row + other.row_span).contains(&row)
+                            && (other.column..other.column + other.column_span)
+                                .contains(&cell.column)
+                    })
                 });
-                if let Some(beside) = beside {
-                    return Some(if down {
-                        beside.lines.start
-                    } else {
-                        beside.lines.end - 1
-                    });
+                if let Some(other) = beside_cell {
+                    return Some(at(&other.blocks)?.0);
                 }
                 // Out of the table: past its first or last line.
-                let table: Vec<&CellBox> = self
-                    .cells
-                    .iter()
-                    .filter(|other| other.table == cell.table)
-                    .collect();
-                if down {
-                    table.last()?.lines.end
-                } else {
-                    table.first()?.lines.start.checked_sub(1)?
-                }
+                beside(at(&(0..table.blocks))?.1)?
             }
-            None if down => current + 1,
-            None => current.checked_sub(1)?,
+            None => beside(current)?,
         };
-        if next >= self.placed.len() {
-            return None;
-        }
         // Into a table: the cell of its first or last row nearest to `x`.
-        let entered =
-            self.paragraph_cell[self.placed[next].paragraph].map(|cell| &self.cells[cell]);
-        let Some(entered) = entered else {
+        let block = self.block_index(self.line(next).block)?;
+        let entered = self.blocks[block]
+            .cell
+            .and_then(|place| Some((place, self.tables.get(&place.table)?)));
+        let Some((place, table)) = entered else {
             return Some(next);
         };
-        let nearest = self
+        let row = table.cells[place.cell].row;
+        let nearest = table
             .cells
             .iter()
-            .filter(|cell| cell.table == entered.table && cell.row == entered.row)
+            .filter(|cell| cell.row == row)
             .min_by(|a, b| {
-                let da = distance_outside(x, a.bounds.left(), a.bounds.right());
-                let db = distance_outside(x, b.bounds.left(), b.bounds.right());
+                let da = distance_outside(x, a.left, a.left + a.width);
+                let db = distance_outside(x, b.left, b.left + b.width);
                 da.total_cmp(&db)
             })?;
-        Some(if down {
-            nearest.lines.start
-        } else {
-            nearest.lines.end - 1
-        })
+        let first = block - place.offset;
+        let (start, end) = self.ends(first + nearest.blocks.start..first + nearest.blocks.end)?;
+        Some(if down { start } else { end })
     }
 
     /// The position on a line nearest to an x position from the page's left
     /// edge.
-    pub fn hit_line(&self, placed: usize, x: Pixels) -> (Position, bool) {
-        let (placed_line, line) = self.line(placed);
-        let (block, paragraph) = &self.paragraphs[placed_line.paragraph];
-        let is_last = placed_line.line + 1 == paragraph.lines.len();
+    pub fn hit_line(&self, at: LineRef, x: Pixels) -> (Position, bool) {
+        let placed = self.line(at);
+        let line = placed.layout();
+        let is_last = placed.ends_paragraph();
         let local = x - self.geometry.margin_left - line.left;
         let mut candidates = line.positions.as_slice();
         if !is_last && line.ends_with != LineEnd::Wrap && candidates.len() > 1 {
@@ -236,20 +281,22 @@ impl DocumentLayout {
             }
         }
         let upstream = !is_last && line.ends_with == LineEnd::Wrap && best.0 == line.range.end;
-        (Position::new(*block, best.0), upstream)
+        (Position::new(placed.block, best.0), upstream)
     }
 
     /// The first and last cursor positions on a line. The end is upstream
     /// on a wrapped line.
-    pub fn line_ends(&self, placed: usize) -> ((Position, bool), (Position, bool)) {
-        let (placed_line, line) = self.line(placed);
-        let (block, paragraph) = &self.paragraphs[placed_line.paragraph];
-        let is_last = placed_line.line + 1 == paragraph.lines.len();
-        let start = (Position::new(*block, line.range.start), false);
-        let end = if is_last {
-            (Position::new(*block, paragraph.len), false)
+    pub fn line_ends(&self, at: LineRef) -> ((Position, bool), (Position, bool)) {
+        let placed = self.line(at);
+        let line = placed.layout();
+        let start = (placed.start(), false);
+        let end = if placed.ends_paragraph() {
+            (
+                Position::new(placed.block, placed.paragraph.text.len()),
+                false,
+            )
         } else if line.ends_with == LineEnd::Wrap {
-            (Position::new(*block, line.range.end), true)
+            (Position::new(placed.block, line.range.end), true)
         } else {
             let before_break = line
                 .positions
@@ -257,48 +304,68 @@ impl DocumentLayout {
                 .rev()
                 .nth(1)
                 .map_or(line.range.start, |p| p.0);
-            (Position::new(*block, before_break), false)
+            (Position::new(placed.block, before_break), false)
         };
         (start, end)
     }
 
-    /// Rectangles covering the text between two positions in document order,
-    /// with their pages, relative to each page's top-left corner.
-    pub fn range_rects(&self, start: Position, end: Position) -> Vec<(usize, Bounds<Pixels>)> {
+    /// Rectangles covering the text between two positions in document order
+    /// on the pages `pages`, with their pages, relative to each page's
+    /// top-left corner.
+    pub fn range_rects(
+        &self,
+        start: Position,
+        end: Position,
+        pages: Range<usize>,
+    ) -> Vec<(usize, Bounds<Pixels>)> {
+        let mut rects = Vec::new();
         let (Some(first), Some(last)) =
             (self.placed_line(start, false), self.placed_line(end, true))
         else {
-            return Vec::new();
+            return rects;
         };
-        let mut rects = Vec::new();
-        for index in first..=last {
-            let (placed, line) = self.line(index);
-            let paragraph = &self.paragraphs[placed.paragraph].1;
-            let ends_paragraph = placed.line + 1 == paragraph.lines.len();
-            let x0 = if index == first {
-                line.x_of(start.offset)
-            } else {
-                px(0.)
-            };
-            let mut x1 = if index == last {
-                line.x_of(end.offset)
-            } else {
-                line.end_x()
-            };
-            if index != last && (ends_paragraph || line.ends_with != LineEnd::Wrap) {
-                x1 += self.paragraph_mark;
+        let pages = pages.start.max(first.page)..pages.end.min(last.page + 1);
+        for page in pages {
+            for (index, placed) in self.pages[page].lines.iter().enumerate() {
+                let at = LineRef { page, line: index };
+                if at < first || at > last {
+                    continue;
+                }
+                let line = placed.layout();
+                let x0 = if at == first {
+                    line.x_of(start.offset)
+                } else {
+                    px(0.)
+                };
+                let mut x1 = if at == last {
+                    line.x_of(end.offset)
+                } else {
+                    line.end_x()
+                };
+                if at != last && (placed.ends_paragraph() || line.ends_with != LineEnd::Wrap) {
+                    x1 += pt(PARAGRAPH_MARK_PT);
+                }
+                if x1 <= x0 {
+                    continue;
+                }
+                let origin = point(
+                    self.geometry.margin_left + line.left + x0,
+                    self.geometry.margin_top + placed.y,
+                );
+                rects.push((page, Bounds::new(origin, size(x1 - x0, line.height))));
             }
-            if x1 <= x0 {
-                continue;
-            }
-            let origin = point(
-                self.geometry.margin_left + line.left + x0,
-                self.geometry.margin_top + placed.y,
-            );
-            rects.push((placed.page, Bounds::new(origin, size(x1 - x0, line.height))));
         }
         rects
     }
+}
+
+/// The left and right edges of what a line may fill, from the content
+/// area's left edge: its cell, or anywhere.
+fn span(page: &Page, line: &PlacedLine) -> (Pixels, Pixels) {
+    let cell: Option<&CellBox> = line.cell.and_then(|cell| page.cells.get(cell));
+    cell.map_or((px(f32::MIN), px(f32::MAX)), |cell| {
+        (cell.bounds.left(), cell.bounds.right())
+    })
 }
 
 /// The distance from `value` to the nearest point of `start..end`, or zero
