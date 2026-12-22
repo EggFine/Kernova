@@ -1,11 +1,13 @@
-//! Where Kernova draws shapes and charts: [`screen`], a window, [`pdf`], a
-//! PDF's page, and [`page`], a whole slide as a picture. They are canvases
-//! of `kernova-drawing`, so that what draws on them draws the same on each.
+//! Where Kernova draws shapes and charts: [`screen`], a window, with the
+//! pictures and text of [`window`], [`pdf`], a PDF's page, and [`page`], a
+//! whole slide as a picture. They are canvases of `kernova-drawing`, so that
+//! what draws on them draws the same on each.
 
 pub(crate) mod faces;
 pub mod page;
 pub mod pdf;
 pub mod screen;
+pub mod window;
 
 use crate::fonts::FontBook;
 use crate::layout::PX_PER_PT;

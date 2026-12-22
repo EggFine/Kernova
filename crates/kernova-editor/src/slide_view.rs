@@ -10,77 +10,23 @@
 //! drawn turned here first, into a bitmap as large as it shows, which is
 //! kept until it turns again.
 
-use crate::drawing::page::{self, PictureFile};
-use crate::drawing::screen::{ScreenCanvas, ScreenPictures};
+use crate::drawing::window::ShapeScreen;
 use crate::fonts::FontBook;
 use crate::layout::PX_PER_PT;
-use crate::slide_draw::{SlideCanvas, SlidePainter, emu};
+use crate::shape_draw::emu;
+use crate::slide_draw::SlidePainter;
 use crate::text_box::BoxStyle;
-use crate::text_box::TextBox;
 use gpui_kit::{
-    App, Bounds, ContentMask, Hsla, Image, PathBuilder, Pixels, Point, Window, fill, point, px,
-    size,
+    App, Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, size,
 };
-use kernova_document::ImageFormat;
-use kernova_drawing::{Affine, Bitmap, Canvas, Paint, Path, Rect, Segment};
+use kernova_drawing::{Affine, Segment};
 use kernova_slides::{
-    Alignment, Frame, ImageId, Presentation, RunFormat, ShapeId, ShapeKind, VerticalAnchor,
+    Alignment, Frame, Presentation, RunFormat, ShapeId, ShapeKind, VerticalAnchor,
 };
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
 
-/// A presentation's pictures, ready for the screen: each made once, and
-/// kept while the presentation keeps it, so that it is decoded once.
-#[derive(Clone, Default)]
-pub struct SlidePictures {
-    images: HashMap<ImageId, Arc<PictureFile>>,
-    /// What the window keeps of the shapes drawn beside them.
-    shapes: ScreenPictures,
-}
-
-impl SlidePictures {
-    pub fn new(presentation: &Presentation) -> Self {
-        let mut pictures = SlidePictures::default();
-        pictures.update(presentation);
-        pictures
-    }
-
-    /// Takes in the pictures `presentation` has now: new ones are made,
-    /// gone ones let go of.
-    pub fn update(&mut self, presentation: &Presentation) {
-        let pictures = presentation.images();
-        self.images.retain(|id, file| {
-            pictures
-                .get(id)
-                .is_some_and(|data| file.image.bytes() == &data.bytes[..])
-        });
-        for (id, data) in pictures {
-            self.images.entry(*id).or_insert_with(|| {
-                Arc::new(PictureFile::new(Image::from_bytes(
-                    gpui_format(data.format),
-                    data.bytes.to_vec(),
-                )))
-            });
-        }
-    }
-
-    pub(crate) fn file(&self, id: ImageId) -> Option<Arc<PictureFile>> {
-        self.images.get(&id).cloned()
-    }
-}
-
-fn gpui_format(format: ImageFormat) -> gpui_kit::ImageFormat {
-    match format {
-        ImageFormat::Png => gpui_kit::ImageFormat::Png,
-        ImageFormat::Jpeg => gpui_kit::ImageFormat::Jpeg,
-        ImageFormat::Gif => gpui_kit::ImageFormat::Gif,
-        ImageFormat::Bmp => gpui_kit::ImageFormat::Bmp,
-        ImageFormat::Webp => gpui_kit::ImageFormat::Webp,
-        ImageFormat::Tiff => gpui_kit::ImageFormat::Tiff,
-        ImageFormat::Svg => gpui_kit::ImageFormat::Svg,
-    }
-}
+pub use crate::drawing::window::ShapePictures as SlidePictures;
 
 /// The slide's size in points.
 pub fn slide_points(presentation: &Presentation) -> (f32, f32) {
@@ -155,7 +101,7 @@ pub fn paint_slide_with(
         kept: Some(&pictures.shapes.made),
     };
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let mut canvas = SlideScreen::new(bounds.origin, scale, fonts, pictures, window, cx);
+        let mut canvas = ShapeScreen::new(bounds.origin, scale, fonts, pictures, window, cx);
         painter.slide(&mut canvas, slide, index + 1, (width, height));
     });
 }
@@ -208,7 +154,7 @@ pub fn paint_print_page(
         kept: None,
     };
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let mut canvas = SlideScreen::new(bounds.origin, scale, fonts, pictures, window, cx);
+        let mut canvas = ShapeScreen::new(bounds.origin, scale, fonts, pictures, window, cx);
         painter.shapes(&mut canvas, &page.marks, 0);
     });
 }
@@ -384,7 +330,7 @@ pub fn cell_defaults(
 
 /// Text laid out by the painter, as the places between its characters.
 fn laid_out(
-    placed: crate::slide_draw::PlacedText,
+    placed: crate::shape_draw::PlacedText,
     body: &kernova_slides::TextBody,
     number: usize,
     scale: f32,
@@ -723,95 +669,6 @@ impl ShapeText {
     }
 }
 
-/// A window's canvas with a presentation's pictures.
-struct SlideScreen<'a> {
-    canvas: ScreenCanvas<'a>,
-    pictures: &'a SlidePictures,
-}
-
-impl<'a> SlideScreen<'a> {
-    /// The window from `origin`, points drawn `scale` pixels large.
-    fn new(
-        origin: Point<Pixels>,
-        scale: f32,
-        fonts: &'a FontBook,
-        pictures: &'a SlidePictures,
-        window: &'a mut Window,
-        cx: &'a mut App,
-    ) -> Self {
-        SlideScreen {
-            canvas: ScreenCanvas::new(origin, scale, fonts, &pictures.shapes, window, cx),
-            pictures,
-        }
-    }
-}
-
-impl SlideCanvas for SlideScreen<'_> {
-    fn canvas(&mut self) -> &mut dyn Canvas {
-        &mut self.canvas
-    }
-
-    fn text_scale(&self) -> f32 {
-        self.canvas.scale() / PX_PER_PT
-    }
-
-    fn picture(&mut self, image: ImageId, (width, height): (f32, f32), whole: Rect, _: bool) {
-        let canvas = &mut self.canvas;
-        let file = self.pictures.file(image);
-        let shown = canvas.upright(0.0, 0.0, width, height);
-        let found = file.and_then(|file| {
-            let image = file.image.clone();
-            let window = image.use_render_image(canvas.window, canvas.cx)?;
-            Some((file, window))
-        });
-        let Some((file, decoded)) = found else {
-            // While it decodes, or if it cannot be, a grey box holds its
-            // place.
-            let grey = gpui_kit::hsla(0.0, 0.0, 0.85, 1.0);
-            canvas.masked(|window, _| window.paint_quad(fill(shown, grey)));
-            return;
-        };
-        if canvas.current().is_upright() {
-            let grow = canvas.current().uniform_scale() * canvas.scale();
-            let whole = Bounds::new(
-                shown.origin + point(px(whole.x * grow), px(whole.y * grow)),
-                size(px(whole.width * grow), px(whole.height * grow)),
-            );
-            canvas.masked(|window, _| {
-                let _ = window.paint_image(shown, whole, Default::default(), decoded, 0, false);
-            });
-            return;
-        }
-        // The window draws pictures upright only.
-        if let Some(bitmap) = file.dots(|| page::decoded(&decoded)) {
-            let place = Affine::translate(whole.x, whole.y).then(Affine::scale(
-                whole.width / bitmap.width() as f32,
-                whole.height / bitmap.height() as f32,
-            ));
-            let paint = Paint::Picture {
-                bitmap,
-                place,
-                tiled: false,
-                smooth: true,
-                alpha: 1.0,
-            };
-            let shown = Rect::new(0.0, 0.0, width, height);
-            canvas.fill(&Path::rect(shown), &paint);
-        }
-    }
-
-    fn dots(&mut self, image: ImageId) -> Option<Arc<Bitmap>> {
-        let file = self.pictures.file(image)?;
-        let (window, cx) = (&mut *self.canvas.window, &mut *self.canvas.cx);
-        let decoded = file.image.clone().use_render_image(window, cx)?;
-        file.dots(|| page::decoded(&decoded))
-    }
-
-    fn text(&mut self, text: &TextBox, x: f32, y: f32) {
-        self.canvas.text_box(text, x, y);
-    }
-}
-
 /// Draws a preset shape's outline filling `bounds`, as 插入's 形状 gallery
 /// shows it, with arrowheads at a line's start and end when `arrows` says
 /// so.
@@ -827,7 +684,7 @@ pub fn paint_preset_icon(
         ..kernova_slides::Geometry::default()
     };
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-    let drawn = crate::slide_draw::drawn(&geometry, (w, h));
+    let drawn = crate::shape_draw::drawn(&geometry, (w, h));
     let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
     for part in drawn.paths.iter().filter(|part| part.outlined) {
         let mut builder = PathBuilder::stroke(px(1.0));

@@ -22,6 +22,7 @@ pub mod links;
 pub mod numbering;
 mod paint_text;
 pub mod pdf;
+mod shape_draw;
 pub mod sheet_pdf;
 mod slide_draw;
 pub mod slide_view;

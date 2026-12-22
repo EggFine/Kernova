@@ -350,7 +350,7 @@ impl PresentationWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let presentation = Rc::new(blank());
         let fonts = Rc::new(FontBook::new(window.text_system().all_font_names()));
-        let pictures = Rc::new(SlidePictures::new(&presentation));
+        let pictures = Rc::new(SlidePictures::new(presentation.images()));
         let thumbs = SlideThumbs {
             presentation: presentation.clone(),
             fonts: fonts.clone(),
@@ -502,7 +502,7 @@ impl PresentationWindow {
     /// Hands the presentation as it is now to the slide pane.
     fn refresh_slides(&mut self, cx: &mut Context<Self>) {
         let mut pictures = (*self.pictures).clone();
-        pictures.update(&self.presentation);
+        pictures.update(self.presentation.images());
         self.pictures = Rc::new(pictures);
         let (presentation, pictures) = (self.presentation.clone(), self.pictures.clone());
         self.thumbnails.update(cx, |list, cx| {
