@@ -5,8 +5,9 @@ use crate::vocab::{
     DEFAULT_THEME, PORTABLE_FORMATS, border_kind, border_style_name, builtin_format, indexed_color,
 };
 use crate::xstring::decode;
+use kernova_ooxml::package::{Relationship, rel_type};
 use kernova_ooxml::xml::Element;
-use kernova_ooxml::{Package, is_legacy_office, package::rel_type};
+use kernova_ooxml::{Package, is_legacy_office};
 use kernova_sheet::formula::{offset_text, parse};
 use kernova_sheet::{
     AutoFilter, BorderLine, Borders, Cell, CellContent, CellError, CellRange, CellRef, CellStyle,
@@ -30,11 +31,14 @@ const MAX_CELL_TEXT: usize = 512 * 1024 * 1024;
 /// The most styles a workbook may have, as in Excel.
 const MAX_STYLES: usize = 65_000;
 
-/// Warnings, once for each kind.
+/// What to tell about the file: how Kernova shows it otherwise than Excel,
+/// once for each kind, and what it does not show, counted.
 #[derive(Default)]
 struct Warnings {
     seen: HashSet<&'static str>,
     list: Vec<String>,
+    /// Name, what it is counted in, and how many.
+    kept: Vec<(&'static str, &'static str, usize)>,
 }
 
 impl Warnings {
@@ -42,6 +46,27 @@ impl Warnings {
         if self.seen.insert(kind) {
             self.list.push(message.into());
         }
+    }
+
+    /// Notes `count` things Kernova does not show. They stay in the file.
+    fn keep(&mut self, name: &'static str, unit: &'static str, count: usize) {
+        if count == 0 {
+            return;
+        }
+        match self.kept.iter_mut().find(|(known, _, _)| *known == name) {
+            Some((_, _, known)) => *known += count,
+            None => self.kept.push((name, unit, count)),
+        }
+    }
+
+    fn kept(&self) -> Vec<String> {
+        self.kept
+            .iter()
+            .map(|(name, unit, count)| match *unit {
+                "" => (*name).to_owned(),
+                unit => format!("{name} {count} {unit}"),
+            })
+            .collect()
     }
 }
 
@@ -68,10 +93,60 @@ impl Reader<'_> {
     }
 }
 
+impl Reader<'_> {
+    /// Counts what the parts of a sheet hold that Kernova does not show. One
+    /// that cannot be read is no reason not to open the workbook.
+    fn note_parts(&mut self, rels: &[Relationship], warnings: &mut Warnings) {
+        for rel in rels.iter().filter(|rel| !rel.external) {
+            let kind = rel.kind.rsplit('/').next().unwrap_or_default();
+            if kind == "pivotTable" {
+                warnings.keep("数据透视表", "个", 1);
+            }
+            if !matches!(kind, "comments" | "drawing") {
+                continue;
+            }
+            let Ok(Some(part)) = self.xml(&rel.target) else {
+                continue;
+            };
+            if kind == "comments" {
+                let count = part
+                    .child("x:commentList")
+                    .map_or(0, |list| list.children_named("x:comment").count());
+                warnings.keep("批注", "条", count);
+                continue;
+            }
+            for anchor in part.elements() {
+                let (name, unit) = drawn(anchor);
+                warnings.keep(name, unit, 1);
+            }
+        }
+    }
+}
+
+/// What is drawn at a place on a sheet.
+fn drawn(anchor: &Element) -> (&'static str, &'static str) {
+    fn holds(elem: &Element, names: &[&str]) -> bool {
+        names.contains(&&*elem.name) || elem.elements().any(|child| holds(child, names))
+    }
+    for (names, name, unit) in [
+        (&["c:chart", "cx:chart"][..], "图表", "个"),
+        (&["sle:slicer", "tsle:timeslicer"], "切片器和日程表", "个"),
+        (&["dgm:relIds"], "SmartArt 图形", "个"),
+        (&["xdr:sp", "xdr:cxnSp"], "形状和文本框", "个"),
+        (&["xdr:pic"], "图片", "张"),
+    ] {
+        if holds(anchor, names) {
+            return (name, unit);
+        }
+    }
+    ("其他图形", "个")
+}
+
 /// A workbook read from a file, and where in the file it came from.
 pub(crate) struct Read {
     pub workbook: Workbook,
     pub warnings: Vec<String>,
+    pub kept: Vec<String>,
     /// The main part.
     pub main: String,
     /// The worksheets, in the order of the workbook's sheets.
@@ -110,7 +185,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         ));
     }
     if reader.package.has_part("xl/vbaProject.bin") {
-        warnings.add("macros", "工作簿中的宏（VBA）已丢弃。");
+        warnings.keep("宏（不会运行）", "", 1);
     }
     let Some(workbook_xml) = reader.xml(&main)? else {
         return Err(XlsxError::Invalid(
@@ -170,25 +245,25 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             if defined.attr("localSheetId").is_some() {
                 warnings.add(
                     "sheet-names",
-                    "只用于一张工作表的定义名称未导入，使用它们的公式会显示 #NAME?。",
+                    "只用于一张工作表的定义名称 Kernova 还不认得，用到它们的公式显示文件里存着的结果。",
                 );
                 continue;
             }
             let text = defined.text();
             let text = parse(&text).map_or(text.clone(), |expr| expr.to_text());
             if !builder.name(name, &text) {
-                warnings.add("names", "有的定义名称 Kernova 不认得，未导入。");
+                warnings.add(
+                    "names",
+                    "有的定义名称 Kernova 不认得，用到它们的公式显示文件里存着的结果。",
+                );
             }
         }
     }
     if workbook_xml.child("x:externalReferences").is_some() {
         warnings.add(
             "external",
-            "对其他工作簿的外部链接未导入，相关公式保留文件中的计算结果。",
+            "有公式引用了别的工作簿。Kernova 不去读那些文件，显示这个文件里存着的结果。",
         );
-    }
-    if workbook_xml.child("x:pivotCaches").is_some() {
-        warnings.add("pivot", "数据透视表未导入，只保留了单元格中的数值。");
     }
     let active_tab: usize = workbook_xml
         .child("x:bookViews")
@@ -210,16 +285,16 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             continue;
         };
         if rel.kind.ends_with("/chartsheet") {
-            warnings.add("chartsheet", "图表工作表未导入。");
+            warnings.keep("图表工作表", "张", 1);
             continue;
         }
         if !rel.kind.ends_with(rel_type::WORKSHEET) {
-            warnings.add("othersheet", "宏表和对话框工作表未导入。");
+            warnings.keep("宏表和对话框工作表", "张", 1);
             continue;
         }
         let part = rel.target.clone();
         let Some(xml) = reader.xml(&part)? else {
-            warnings.add("missing", "有工作表在文件中缺失，已跳过。");
+            warnings.add("missing", "文件里缺了有的工作表，打不开，已跳过。");
             continue;
         };
         let state = entry.attr("state").unwrap_or("visible");
@@ -241,20 +316,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             return Err(XlsxError::TooLarge(part));
         }
         let sheet_rels = reader.package.relationships(&part)?;
-        if sheet_rels
-            .list
-            .iter()
-            .any(|r| r.kind.ends_with("/comments") || r.kind.ends_with("/threadedComment"))
-        {
-            warnings.add("comments", "批注未导入。");
-        }
-        if sheet_rels
-            .list
-            .iter()
-            .any(|r| r.kind.ends_with("/pivotTable"))
-        {
-            warnings.add("pivot", "数据透视表未导入，只保留了单元格中的数值。");
-        }
+        reader.note_parts(&sheet_rels.list, &mut warnings);
         props.name = name;
         props.hidden = hidden;
         let index = builder.sheet(props, cells);
@@ -271,12 +333,13 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
     if date1904 {
         warnings.add(
             "1904",
-            "工作簿使用 1904 日期系统，日期已换算为 1900 日期系统；用公式计算出的日期可能与原文件不同。",
+            "工作簿使用 1904 日期系统，Kernova 按 1900 日期系统显示；用公式算出的日期可能和 Excel 不同。",
         );
     }
     builder.active(active);
     Ok(Read {
         workbook: builder.build(),
+        kept: warnings.kept(),
         warnings: warnings.list,
         main,
         sheets: parts,
@@ -544,12 +607,12 @@ fn read_styles(
                             None | Some("none") => None,
                             Some("gray125") | Some("gray0625") => None,
                             Some(_) => {
-                                warnings.add("pattern", "单元格的图案填充已改为纯色填充。");
+                                warnings.add("pattern", "单元格的图案填充显示成纯色。");
                                 pattern.child("x:fgColor").and_then(|c| color_of(c, theme))
                             }
                         }
                     } else if fill.child("x:gradientFill").is_some() {
-                        warnings.add("gradient", "单元格的渐变填充已改为第一个颜色的纯色填充。");
+                        warnings.add("gradient", "单元格的渐变填充显示成其中第一个颜色。");
                         fill.child("x:gradientFill")
                             .and_then(|g| g.child("x:stop"))
                             .and_then(|s| s.child("x:color"))
@@ -615,7 +678,7 @@ fn read_styles(
                 Some(code) => style = style.with_format(code),
                 None => warnings.add(
                     "numfmt",
-                    "有些单元格使用了 Kernova 不认识的内置数字格式，已按“常规”显示。",
+                    "有些单元格用了 Kernova 不认识的内置数字格式，按“常规”显示。",
                 ),
             }
         }
@@ -652,7 +715,7 @@ fn read_styles(
                 .attr("wrapText")
                 .is_some_and(|v| v == "1" || v == "true");
             if align.attr("textRotation").is_some_and(|v| v != "0") {
-                warnings.add("rotation", "单元格中文字的旋转方向未导入。");
+                warnings.add("rotation", "单元格里转了方向的文字显示成平放的。");
             }
         }
         let is_plain = |list: &[bool], name: &str| list.get(index(name)).is_none_or(|p| *p);
@@ -705,7 +768,7 @@ fn rich_text(si: &Element, warnings: &mut Warnings) -> String {
     if runs > 1 || si.children_named("x:r").any(|r| r.child("x:rPr").is_some()) {
         warnings.add(
             "rich",
-            "单元格内的部分文字格式（富文本）已丢弃，只保留了文字。",
+            "单元格里只给一部分文字设的格式不显示，整格是一种格式。",
         );
     }
     text
@@ -827,7 +890,7 @@ fn read_auto_filter(xml: &Element, warnings: &mut Warnings) -> Option<AutoFilter
                 .filter_map(|f| f.attr("val").map(str::to_owned))
                 .collect();
             if filters.child("x:dateGroupItem").is_some() {
-                warnings.add("filter-dates", "筛选中按日期分组的条件未导入。");
+                warnings.add("filter-dates", "筛选里按日期分组的条件不显示。");
             }
             Some(ColumnFilter::Values { texts, blanks })
         } else if let Some(custom) = column.child("x:customFilters") {
@@ -843,7 +906,7 @@ fn read_auto_filter(xml: &Element, warnings: &mut Warnings) -> Option<AutoFilter
         } else {
             warnings.add(
                 "filter-other",
-                "筛选中按颜色、前 10 项或动态条件筛选的列未导入，这些行照文件里的样子隐藏。",
+                "按颜色、前 10 项或动态条件筛选的列不显示条件，这些行照文件里的样子隐藏。",
             );
             None
         };
@@ -876,6 +939,61 @@ fn condition_of(operator: Option<&str>, val: &str) -> Condition {
     Condition {
         op,
         value: value.to_owned(),
+    }
+}
+
+/// Counts what a worksheet part holds that Kernova does not show.
+fn note_unshown(xml: &Element, warnings: &mut Warnings) {
+    fn count(elem: &Element, names: &[&str]) -> usize {
+        usize::from(names.contains(&&*elem.name))
+            + elem
+                .elements()
+                .map(|child| count(child, names))
+                .sum::<usize>()
+    }
+    // A rule may have a second half in the extensions, which has no
+    // priority of its own.
+    let rules: usize = xml
+        .children_named("x:conditionalFormatting")
+        .map(|list| list.children_named("x:cfRule").count())
+        .sum();
+    let list = |list: &str, item: &str| {
+        xml.child(list)
+            .map_or(0, |list| list.children_named(item).count())
+    };
+    let extensions = xml.child("x:extLst");
+    let extended = |name: &str| extensions.map_or(0, |list| count(list, &[name]));
+    let mut own_rules = 0;
+    if let Some(extensions) = extensions {
+        let mut open = vec![extensions];
+        while let Some(elem) = open.pop() {
+            own_rules += usize::from(elem.is("x14:cfRule") && elem.attr("priority").is_some());
+            open.extend(elem.elements());
+        }
+    }
+    warnings.keep("条件格式", "条", rules + own_rules);
+    warnings.keep(
+        "数据验证",
+        "条",
+        list("x:dataValidations", "x:dataValidation") + extended("x14:dataValidation"),
+    );
+    warnings.keep("迷你图", "个", extended("x14:sparkline"));
+    warnings.keep(
+        "套用了表格格式的区域",
+        "个",
+        list("x:tableParts", "x:tablePart"),
+    );
+    warnings.keep("超链接", "个", list("x:hyperlinks", "x:hyperlink"));
+    let controls = xml
+        .child("x:controls")
+        .map_or(0, |list| count(list, &["x:control"]));
+    warnings.keep("控件", "个", controls);
+    let objects = xml
+        .child("x:oleObjects")
+        .map_or(0, |list| list.entries("x:oleObject").count());
+    warnings.keep("嵌入的文件", "个", objects);
+    if xml.child("x:sheetProtection").is_some() {
+        warnings.keep("工作表保护", "处", 1);
     }
 }
 
@@ -933,7 +1051,7 @@ fn read_sheet(
             let at = CellRef::new(split("ySplit"), split("xSplit"));
             props.frozen = (at.is_valid() && at != CellRef::new(0, 0)).then_some(at);
         } else {
-            warnings.add("split", "拆分窗格未导入。");
+            warnings.add("split", "拆分的窗格不显示拆分。");
         }
     }
     if let Some(cols) = xml.child("x:cols") {
@@ -1076,21 +1194,22 @@ fn read_sheet(
                                         i64::from(at.col) - i64::from(master.col),
                                     )),
                                     _ => {
-                                        warnings.add("shared", "有些共享公式 Kernova 无法读取，这些单元格只保留了计算结果。");
+                                        warnings.add("shared", "有些共享公式 Kernova 读不出来，这些单元格只显示文件里存着的结果。");
                                         None
                                     }
                                 }
                             }
                         }
                         "array" => {
-                            warnings.add(
-                                "array",
-                                "数组公式已作为普通公式导入，结果可能与 Excel 不同。",
-                            );
+                            warnings
+                                .add("array", "数组公式按普通公式计算，结果可能和 Excel 不同。");
                             Some(text.clone())
                         }
                         "dataTable" => {
-                            warnings.add("datatable", "模拟运算表未导入，只保留了计算结果。");
+                            warnings.add(
+                                "datatable",
+                                "模拟运算表只显示文件里存着的结果，不会重新计算。",
+                            );
                             None
                         }
                         _ => Some(text.clone()),
@@ -1104,7 +1223,7 @@ fn read_sheet(
                         if !is_evaluable(&text) {
                             warnings.add(
                                 "unsupported",
-                                "有些公式使用了 Kernova 暂不支持的函数或写法，这些公式保留了文件中的计算结果，修改相关单元格后不会重新计算。",
+                                "有些公式用了 Kernova 还不支持的函数或写法，显示文件里存着的结果，改了相关的单元格也不会重新计算。",
                             );
                         }
                         content = CellContent::Formula {
@@ -1139,23 +1258,7 @@ fn read_sheet(
             }
         }
     }
-    for (name, kind, message) in [
-        ("x:drawing", "drawing", "图片、图表和形状未导入。"),
-        ("x:legacyDrawing", "comments", "批注未导入。"),
-        ("x:conditionalFormatting", "conditional", "条件格式未导入。"),
-        ("x:dataValidations", "validation", "数据验证未导入。"),
-        (
-            "x:tableParts",
-            "tables",
-            "表格（套用表格格式）已作为普通单元格导入。",
-        ),
-        ("x:hyperlinks", "hyperlinks", "超链接未导入，只保留了文字。"),
-        ("x:sheetProtection", "protection", "工作表保护未导入。"),
-    ] {
-        if xml.child(name).is_some() {
-            warnings.add(kind, message);
-        }
-    }
+    note_unshown(xml, warnings);
     props.filter = filter;
     Ok((props, cells))
 }

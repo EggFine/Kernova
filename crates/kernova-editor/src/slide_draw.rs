@@ -544,9 +544,15 @@ impl SlidePainter<'_> {
         canvas.pop_transform();
     }
 
-    fn table(&self, canvas: &mut impl Canvas, shape: &Shape, table: &Table, number: usize) {
-        let scale = canvas.text_scale();
-        let (left, top) = (emu(shape.frame.x), emu(shape.frame.y));
+    /// Where a table's rows, columns and cells lie, and its cells' text
+    /// laid out for a canvas whose text scale is `scale`.
+    pub(crate) fn table_grid(
+        &self,
+        scale: f32,
+        shape: &Shape,
+        table: &Table,
+        number: usize,
+    ) -> TableGrid {
         let columns: Vec<f32> = table.columns.iter().map(|w| emu(*w).max(0.0)).collect();
         let mut column_x = vec![0.0f32];
         for width in &columns {
@@ -579,8 +585,20 @@ impl SlidePainter<'_> {
         for height in &heights {
             row_y.push(row_y.last().copied().unwrap_or(0.0) + height);
         }
+        TableGrid {
+            origin: (emu(shape.frame.x), emu(shape.frame.y)),
+            column_x,
+            row_y,
+            covered,
+            look,
+            laid,
+            scale,
+        }
+    }
 
-        canvas.push_transform(Affine::translate(left, top));
+    fn table(&self, canvas: &mut impl Canvas, shape: &Shape, table: &Table, number: usize) {
+        let grid = self.table_grid(canvas.text_scale(), shape, table, number);
+        canvas.push_transform(Affine::translate(grid.origin.0, grid.origin.1));
         let cells: Vec<(usize, usize, &kernova_slides::TableCell)> = table
             .rows
             .iter()
@@ -591,50 +609,139 @@ impl SlidePainter<'_> {
                     .enumerate()
                     .map(move |(c, cell)| (r, c, cell))
             })
-            .filter(|(r, c, _)| !covered[*r][*c])
+            .filter(|(r, c, _)| !grid.covered[*r][*c])
             .collect();
-        let bounds = |r: usize, c: usize, cell: &kernova_slides::TableCell| {
-            let columns_spanned = (cell.column_span.max(1) as usize).min(columns.len() - c);
-            let rows_spanned = (cell.row_span.max(1) as usize).min(heights.len() - r);
-            (
-                column_x[c],
-                row_y[r],
-                column_x[c + columns_spanned] - column_x[c],
-                row_y[r + rows_spanned] - row_y[r],
-            )
-        };
         // Fills, then lines, then text.
         for &(r, c, cell) in &cells {
-            if let Some(color) = cell.fill.or_else(|| look.fill(r)) {
-                let (x, y, w, h) = bounds(r, c, cell);
+            if let Some(color) = cell.fill.or_else(|| grid.look.fill(r)) {
+                let (x, y, w, h) = grid.bounds(r, c, cell);
                 if let Some(path) = rect_path(x, y, w, h) {
                     canvas.fill_path(&path, color);
                 }
             }
         }
-        if let Some(line) = look.lines {
+        if let Some(line) = &grid.look.lines {
             for &(r, c, cell) in &cells {
-                let (x, y, w, h) = bounds(r, c, cell);
+                let (x, y, w, h) = grid.bounds(r, c, cell);
                 if let Some(path) = rect_path(x, y, w, h) {
-                    canvas.stroke_path(&path, &line);
+                    canvas.stroke_path(&path, line);
                 }
             }
         }
         for &(r, c, cell) in &cells {
-            let Some(text) = laid.get(&(r, c)) else {
+            let Some(text) = grid.laid.get(&(r, c)) else {
                 continue;
             };
-            let (x, y, _, h) = bounds(r, c, cell);
-            let inner = h - 2.0 * INSET_Y;
-            let text_height = text.height / scale;
-            let offset = match cell.text.anchor.unwrap_or(VerticalAnchor::Top) {
-                VerticalAnchor::Top => 0.0,
-                VerticalAnchor::Middle => (inner - text_height) / 2.0,
-                VerticalAnchor::Bottom => inner - text_height,
-            };
-            canvas.text(text, x + INSET_X, y + INSET_Y + offset);
+            let (x, y) = grid.text_at(r, c, cell, text);
+            canvas.text(text, x, y);
         }
         canvas.pop_transform();
+    }
+
+    /// A table cell's text laid out for a canvas whose text scale is
+    /// `scale`, and where it goes in the slide's coordinates.
+    pub(crate) fn cell_text(
+        &self,
+        scale: f32,
+        shape: &Shape,
+        (row, column): (usize, usize),
+        number: usize,
+    ) -> Option<PlacedText> {
+        let ShapeKind::Table(table) = &shape.kind else {
+            return None;
+        };
+        let cell = table.cell(row, column)?;
+        let mut grid = self.table_grid(scale, shape, table, number);
+        let laid = grid.laid.remove(&(row, column))?;
+        let (x, y) = grid.text_at(row, column, cell, &laid);
+        Some(PlacedText {
+            laid,
+            transform: Affine::translate(grid.origin.0, grid.origin.1),
+            x,
+            y,
+        })
+    }
+}
+
+/// Where a table's rows and columns lie, in points from its top left; its
+/// top left on the slide; and its cells' text, laid out.
+pub(crate) struct TableGrid {
+    pub(crate) origin: (f32, f32),
+    /// Where each column starts, and the last one ends.
+    pub(crate) column_x: Vec<f32>,
+    /// Where each row starts, and the last one ends.
+    pub(crate) row_y: Vec<f32>,
+    pub(crate) covered: Vec<Vec<bool>>,
+    look: TableLook,
+    laid: HashMap<(usize, usize), TextBox>,
+    scale: f32,
+}
+
+impl TableGrid {
+    /// A cell's left, top, width and height, over the cells it spans.
+    pub(crate) fn bounds(
+        &self,
+        r: usize,
+        c: usize,
+        cell: &kernova_slides::TableCell,
+    ) -> (f32, f32, f32, f32) {
+        let columns = self.column_x.len() - 1;
+        let rows = self.row_y.len() - 1;
+        let columns_spanned = (cell.column_span.max(1) as usize).min(columns - c);
+        let rows_spanned = (cell.row_span.max(1) as usize).min(rows - r);
+        (
+            self.column_x[c],
+            self.row_y[r],
+            self.column_x[c + columns_spanned] - self.column_x[c],
+            self.row_y[r + rows_spanned] - self.row_y[r],
+        )
+    }
+
+    /// Where a cell's text starts, inside its insets and as its anchor
+    /// puts it.
+    fn text_at(
+        &self,
+        r: usize,
+        c: usize,
+        cell: &kernova_slides::TableCell,
+        text: &TextBox,
+    ) -> (f32, f32) {
+        let (x, y, _, h) = self.bounds(r, c, cell);
+        let inner = h - 2.0 * INSET_Y;
+        let text_height = text.height / self.scale;
+        let offset = match cell.text.anchor.unwrap_or(VerticalAnchor::Top) {
+            VerticalAnchor::Top => 0.0,
+            VerticalAnchor::Middle => (inner - text_height) / 2.0,
+            VerticalAnchor::Bottom => inner - text_height,
+        };
+        (x + INSET_X, y + INSET_Y + offset)
+    }
+
+    /// The row and column of the cell shown at a point of the slide: the
+    /// cell spanning it when another covers it; `None` outside the table.
+    pub(crate) fn cell_at(&self, table: &Table, (x, y): (f32, f32)) -> Option<(usize, usize)> {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
+        let last_x = *self.column_x.last()?;
+        let last_y = *self.row_y.last()?;
+        if !(0.0..=last_x).contains(&x) || !(0.0..=last_y).contains(&y) {
+            return None;
+        }
+        let column = self
+            .column_x
+            .windows(2)
+            .position(|w| x < w[1])
+            .unwrap_or(self.column_x.len() - 2);
+        let row = self
+            .row_y
+            .windows(2)
+            .position(|w| y < w[1])
+            .unwrap_or(self.row_y.len() - 2);
+        Some(table.owner(row, column))
+    }
+
+    /// Each row's height as drawn, in points.
+    pub(crate) fn heights(&self) -> Vec<f32> {
+        self.row_y.windows(2).map(|w| w[1] - w[0]).collect()
     }
 }
 
@@ -968,12 +1075,24 @@ pub(crate) fn shape_defaults(
     level: u8,
     format: &RunFormat,
 ) -> (BoxStyle, Alignment, VerticalAnchor) {
-    let defaults = TextDefaults::for_shape(slide, shape);
+    // A table's text is its cells', which its style formats, not the
+    // placeholder it may fill.
+    let defaults = match &shape.kind {
+        ShapeKind::Table(_) => TextDefaults::table_cell(false),
+        _ => TextDefaults::for_shape(slide, shape),
+    };
     (
         box_style(format, &defaults, level),
         defaults.alignment,
         defaults.anchor,
     )
+}
+
+/// What a run of a table cell's text in `row` shows as once the table's
+/// style fills in what `format` leaves unset.
+pub(crate) fn cell_defaults(table: &Table, row: usize, format: &RunFormat) -> BoxStyle {
+    let look = TableLook::of(table);
+    box_style(format, &TextDefaults::table_cell(look.header(row)), 0)
 }
 
 /// What a text body's paragraphs and runs leave unset comes from Kernova's

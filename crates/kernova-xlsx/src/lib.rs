@@ -16,18 +16,22 @@ mod patch;
 mod vocab;
 mod xstring;
 
-use kernova_ooxml::OpcError;
+use kernova_ooxml::{OpcError, Package};
 use kernova_sheet::{CellRef, SheetId, SourceFile, StyleId, Workbook};
 use std::collections::HashMap;
 
-/// A workbook read from an XLSX file, with notes on what could not be
-/// carried over.
+/// A workbook read from an XLSX file, with notes on what is otherwise than
+/// in the file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedWorkbook {
     pub workbook: Workbook,
-    /// One line per kind of content that was dropped or approximated, for
-    /// showing to the user, in Chinese like the rest of the interface.
+    /// One line per kind of content that Kernova shows otherwise than Excel
+    /// does, for showing to the user, in Chinese like the rest of the
+    /// interface. Saving changes none of it in the file.
     pub warnings: Vec<String>,
+    /// What the file holds that Kernova does not show, such as `图表 2 个`.
+    /// It stays in the file.
+    pub kept: Vec<String>,
 }
 
 /// Why an XLSX file could not be read or written.
@@ -101,8 +105,7 @@ pub struct Exported {
 ///
 /// Content the model cannot hold, such as charts, pictures, comments,
 /// conditional formatting or pivot tables, does not show, and stays in the
-/// source for [`export`] to write back; each kind is reported once in
-/// [`ImportedWorkbook::warnings`]. Sheets are numbered afresh from `ws1`.
+/// source for [`export`] to write back: see [`ImportedWorkbook::kept`]. Sheets are numbered afresh from `ws1`.
 /// Formulas Kernova cannot evaluate keep the values the file had.
 pub fn import(bytes: &[u8]) -> Result<ImportedWorkbook, XlsxError> {
     let read = import::import(bytes)?;
@@ -111,6 +114,7 @@ pub fn import(bytes: &[u8]) -> Result<ImportedWorkbook, XlsxError> {
     Ok(ImportedWorkbook {
         workbook,
         warnings: read.warnings,
+        kept: read.kept,
     })
 }
 
@@ -143,6 +147,20 @@ pub fn export_source(workbook: &Workbook) -> Result<Option<Exported>, XlsxError>
     source
         .map(|source| patch::patch(workbook, source, None))
         .transpose()
+}
+
+/// Whether the file a workbook came from holds macros.
+pub fn has_macros(workbook: &Workbook) -> bool {
+    let Some(package) = workbook
+        .source()
+        .and_then(|source| Package::open(source.bytes()).ok())
+    else {
+        return false;
+    };
+    package.names().iter().any(|name| {
+        let name = name.to_ascii_lowercase();
+        name.ends_with("vbaproject.bin") || name.starts_with("xl/macrosheets/")
+    })
 }
 
 /// Writes a workbook as an XLSM file, the kind that may hold macros; the

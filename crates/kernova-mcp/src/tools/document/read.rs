@@ -1,19 +1,92 @@
-//! Tools that read the document.
+//! Reading the document: what it holds, its paragraphs, a search, and what
+//! the user has selected.
 
 use super::markdown::to_markdown;
+use super::page::{header_footer_info, page_info};
+use super::tables::table_size;
 use super::text::{char_offset, excerpt};
-use super::{Args, DocumentContext, ToolError, character_width, paragraph_id, round2, table_id};
-use kernova_document::find_in_text;
-use kernova_document::{
-    BlockId, CellRef, Document, ListId, ListKind, MAX_LIST_LEVEL, Paragraph, Position, StyleKind,
-};
-use serde_json::{Map, Value, json};
+use super::*;
+use kernova_document::{ListId, ListKind, MAX_LIST_LEVEL, Paragraph, Position, StyleKind};
+use serde_json::Map;
 use std::collections::HashMap;
 
-pub(crate) const DEFAULT_READ: u64 = 100;
-pub(crate) const MAX_READ: u64 = 500;
-pub(crate) const DEFAULT_MATCHES: u64 = 50;
-pub(crate) const MAX_MATCHES: u64 = 200;
+/// The tools of this file.
+pub(super) const TOOLS: &[Tool<Document>] = &[
+    Tool {
+        name: "get_document",
+        title: "Get document overview",
+        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup (paper, orientation, size and margins in centimetres), its header and footer, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines. Call this first.",
+        properties: || json!({}),
+        required: &[],
+        hints: Hints::READ,
+        reach: Reach::OpenFile,
+        run: Run::Read(get_document),
+    },
+    Tool {
+        name: "read_paragraphs",
+        title: "Read paragraphs",
+        description: "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. A picture in text is the character U+FFFC, and the paragraph lists its pictures under `images`. A paragraph in a table names its `cell`: the table id, and the row and column from 0; read_table shows a table as a grid. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
+        properties: || {
+            json!({
+                "from": id("Id of the first paragraph to read, such as \"b12\". Omit to start at the beginning."),
+                "count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_READ,
+                    "description": format!("How many paragraphs to read. Defaults to {}.", DEFAULT_READ),
+                },
+                "format": {
+                    "type": "string",
+                    "enum": ["text", "markdown"],
+                    "description": "\"text\" (the default) or \"markdown\".",
+                },
+            })
+        },
+        required: &[],
+        hints: Hints::READ,
+        reach: Reach::OpenFile,
+        run: Run::Read(read_paragraphs),
+    },
+    Tool {
+        name: "search",
+        title: "Search the document",
+        description: "Finds text in the document and lists the paragraphs that contain it, each with the text around the match.",
+        properties: || {
+            json!({
+                "query": { "type": "string", "description": "The text to find." },
+                "case_sensitive": {
+                    "type": "boolean",
+                    "description": "Match upper and lower case exactly. Defaults to false.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_MATCHES,
+                    "description": format!("The most matches to list. Defaults to {}.", DEFAULT_MATCHES),
+                },
+            })
+        },
+        required: &["query"],
+        hints: Hints::READ,
+        reach: Reach::OpenFile,
+        run: Run::Read(search),
+    },
+    Tool {
+        name: "get_selection",
+        title: "Get the user's selection",
+        description: "Returns the text the user has selected in Kernova, or where the cursor is if nothing is selected, together with the whole paragraphs it touches. Use it when the user speaks of \"this\", \"the selection\" or \"here\".",
+        properties: || json!({}),
+        required: &[],
+        hints: Hints::READ,
+        reach: Reach::OpenFile,
+        run: Run::Read(get_selection),
+    },
+];
+
+const DEFAULT_READ: u64 = 100;
+const MAX_READ: u64 = 500;
+const DEFAULT_MATCHES: u64 = 50;
+const MAX_MATCHES: u64 = 200;
 /// The most headings `get_document` lists.
 const MAX_OUTLINE: usize = 300;
 /// The most paragraphs `get_selection` returns in full.
@@ -21,18 +94,13 @@ const MAX_SELECTED_PARAGRAPHS: usize = 50;
 /// Characters of context on each side of a search match.
 const EXCERPT_CHARS: usize = 30;
 
-pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
-    args.allow(&[])?;
-    let doc = context.document;
+fn get_document(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
+    let doc = open.content;
     let mut answer = Map::new();
-    let mode = if context.headless {
-        "headless"
-    } else {
-        "window"
-    };
+    let mode = if open.headless { "headless" } else { "window" };
     answer.insert("mode".into(), json!(mode));
-    answer.insert("file".into(), json!(context.file_name));
-    answer.insert("modified".into(), json!(context.modified));
+    answer.insert("file".into(), json!(open.file_name));
+    answer.insert("modified".into(), json!(open.modified));
     let meta = doc.meta();
     for (key, value) in [
         ("title", &meta.title),
@@ -45,11 +113,11 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
             answer.insert(key.into(), json!(value));
         }
     }
-    answer.insert("page".into(), super::page_info(doc.page()));
+    answer.insert("page".into(), page_info(doc.page()));
     if !doc.header_footer().is_empty() {
         answer.insert(
             "header_footer".into(),
-            super::header_footer_info(doc.header_footer()),
+            header_footer_info(doc.header_footer()),
         );
     }
     let paragraphs = doc.paragraphs().count();
@@ -70,7 +138,7 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
         .keys()
         .filter_map(|&id| {
             let range = doc.table_blocks(id)?;
-            let mut table = super::edit::table_size(doc, id);
+            let mut table = table_size(doc, id);
             table["first_paragraph"] = json!(doc.blocks()[range.start].id.to_string());
             Some(table)
         })
@@ -100,9 +168,8 @@ pub(crate) fn get_document(args: &Args, context: &DocumentContext) -> Result<Val
     Ok(Value::Object(answer))
 }
 
-pub(crate) fn read_paragraphs(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
-    args.allow(&["from", "count", "format"])?;
-    let doc = context.document;
+fn read_paragraphs(args: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
+    let doc = open.content;
     let start = match args.str("from")? {
         Some(from) => doc
             .index_of(paragraph_id(doc, from)?)
@@ -228,8 +295,8 @@ fn describe(
         .map(|(_, image)| {
             json!({
                 "id": image.image.to_string(),
-                "width_cm": super::cm(image.width),
-                "height_cm": super::cm(image.height),
+                "width_cm": cm(image.width),
+                "height_cm": cm(image.height),
             })
         })
         .collect();
@@ -256,75 +323,7 @@ fn describe(
     Value::Object(entry)
 }
 
-/// The most rows `read_table` returns at once.
-pub(crate) const MAX_TABLE_ROWS: u64 = 200;
-
-pub(crate) fn read_table(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
-    args.allow(&["table", "from_row", "rows"])?;
-    let doc = context.document;
-    let id = table_id(doc, args.required_str("table")?)?;
-    let table = doc.table(id).expect("table_id checks it");
-    let from = args
-        .integer("from_row", 0, table.rows.len() as u64 - 1)?
-        .unwrap_or(0) as usize;
-    let count = args
-        .integer("rows", 1, MAX_TABLE_ROWS)?
-        .unwrap_or(MAX_TABLE_ROWS) as usize;
-    let grid = table.area_grid();
-    let rows: Vec<Value> = table
-        .rows
-        .iter()
-        .enumerate()
-        .skip(from)
-        .take(count)
-        .map(|(index, row)| {
-            let cells: Vec<Value> = table
-                .columns
-                .iter()
-                .enumerate()
-                .map(|(column_index, column)| {
-                    let (rows, columns) = grid.area_at(index, column_index);
-                    if (rows.start, columns.start) != (index, column_index) {
-                        return json!({
-                            "merged_into": { "row": rows.start, "column": columns.start },
-                        });
-                    }
-                    let blocks = doc.cell_blocks(CellRef {
-                        table: id,
-                        row: row.id,
-                        column: column.id,
-                    });
-                    let text: Vec<String> = blocks
-                        .iter()
-                        .filter_map(|block| Some(doc.paragraph(*block)?.text()))
-                        .collect();
-                    let mut cell = json!({
-                        "paragraphs": blocks.iter().map(BlockId::to_string).collect::<Vec<_>>(),
-                        "text": text.join("\n"),
-                    });
-                    if rows.len() > 1 {
-                        cell["row_span"] = json!(rows.len());
-                    }
-                    if columns.len() > 1 {
-                        cell["column_span"] = json!(columns.len());
-                    }
-                    cell
-                })
-                .collect();
-            json!({ "row": index, "header": row.header, "cells": cells })
-        })
-        .collect();
-    let mut answer = super::edit::table_size(doc, id);
-    answer["cells"] = Value::Array(rows);
-    let next = from + count;
-    if next < table.rows.len() {
-        answer["next_row"] = json!(next);
-    }
-    Ok(answer)
-}
-
-pub(crate) fn search(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
-    args.allow(&["query", "case_sensitive", "limit"])?;
+fn search(args: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     let query = args.required_str("query")?;
     if query.is_empty() {
         return Err(ToolError::new("`query` must not be empty."));
@@ -335,7 +334,7 @@ pub(crate) fn search(args: &Args, context: &DocumentContext) -> Result<Value, To
         .unwrap_or(DEFAULT_MATCHES) as usize;
     let mut matches = Vec::new();
     let mut total = 0;
-    for (id, paragraph) in context.document.paragraphs() {
+    for (id, paragraph) in open.content.paragraphs() {
         let text = paragraph.text();
         for range in find_in_text(&text, query, case_sensitive) {
             total += 1;
@@ -351,10 +350,9 @@ pub(crate) fn search(args: &Args, context: &DocumentContext) -> Result<Value, To
     Ok(json!({ "total": total, "matches": matches }))
 }
 
-pub(crate) fn get_selection(args: &Args, context: &DocumentContext) -> Result<Value, ToolError> {
-    args.allow(&[])?;
-    let doc = context.document;
-    let range = context.selection;
+fn get_selection(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
+    let doc = open.content;
+    let range = open.selection;
     let (start, end) = match doc.compare(range.start, range.end) {
         Some(std::cmp::Ordering::Greater) => (range.end, range.start),
         Some(_) => (range.start, range.end),

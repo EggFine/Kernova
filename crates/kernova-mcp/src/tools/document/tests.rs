@@ -1,4 +1,5 @@
 use super::*;
+use crate::tools::{Prepared, definitions, is_tool, prepare};
 use kernova_document::{
     Alignment, History, ImageId, LineSpacing, ListKind, Origin, Position, StyleId, VerticalAlign,
 };
@@ -19,8 +20,8 @@ fn texts(doc: &Document) -> Vec<String> {
 }
 
 fn read_with(doc: &Document, selection: Range, tool: &str, args: Value) -> Value {
-    let context = DocumentContext::new(doc, selection).file_name(Some("报告.knd".into()));
-    match prepare(tool, &args, &context) {
+    let open = Open::new(doc, selection).file_name(Some("报告.knd".into()));
+    match prepare(tool, &args, &open) {
         Ok(Prepared::Read(answer)) => answer,
         Ok(Prepared::Edit(_)) => panic!("{tool} should only read"),
         Ok(Prepared::Undo | Prepared::ExportPdf { .. }) => panic!("{tool} should only read"),
@@ -35,8 +36,8 @@ fn read(doc: &Document, tool: &str, args: Value) -> Value {
 /// Prepares and applies an edit, returning its answer and the transaction.
 fn edit(doc: &mut Document, tool: &str, args: Value) -> (Value, kernova_document::Transaction) {
     let prepared = {
-        let context = DocumentContext::new(doc, Range::collapsed(doc.start()));
-        prepare(tool, &args, &context)
+        let open = Open::new(doc, Range::collapsed(doc.start()));
+        prepare(tool, &args, &open)
     };
     match prepared {
         Ok(Prepared::Edit(edit)) => doc.edit(Origin::Mcp, |tx| edit.apply(tx)).unwrap(),
@@ -47,8 +48,8 @@ fn edit(doc: &mut Document, tool: &str, args: Value) -> (Value, kernova_document
 }
 
 fn refusal(doc: &Document, tool: &str, args: Value) -> String {
-    let context = DocumentContext::new(doc, Range::collapsed(doc.start()));
-    match prepare(tool, &args, &context) {
+    let open = Open::new(doc, Range::collapsed(doc.start()));
+    match prepare(tool, &args, &open) {
         Err(error) => error.message().to_owned(),
         Ok(_) => panic!("{tool} should have been refused"),
     }
@@ -501,9 +502,9 @@ fn set_page_setup_changes_paper_orientation_and_margins() {
 #[test]
 fn undo_is_prepared_and_file_tools_belong_to_headless_work() {
     let doc = Document::new();
-    let context = DocumentContext::new(&doc, Range::collapsed(doc.start()));
+    let open = Open::new(&doc, Range::collapsed(doc.start()));
     assert!(matches!(
-        prepare("undo", &json!({}), &context),
+        prepare("undo", &json!({}), &open),
         Ok(Prepared::Undo)
     ));
     for tool in ["open_document", "new_document", "save_document"] {
@@ -761,8 +762,8 @@ fn pdf_targets_are_checked_before_anything_is_written() {
     let doc = Document::new();
     let here = std::env::temp_dir().join("kernova-pdf-target-test.pdf");
     let _ = std::fs::remove_file(&here);
-    let context = DocumentContext::new(&doc, Range::collapsed(doc.start()));
-    let prepared = prepare("export_pdf", &json!({ "path": here.to_str() }), &context);
+    let open = Open::new(&doc, Range::collapsed(doc.start()));
+    let prepared = prepare("export_pdf", &json!({ "path": here.to_str() }), &open);
     assert!(matches!(prepared, Ok(Prepared::ExportPdf { path }) if path == here));
     assert!(refusal(&doc, "export_pdf", json!({ "path": "报告.docx" })).contains(".pdf"));
     assert!(refusal(&doc, "export_pdf", json!({ "path": "相对.pdf" })).contains("absolute"));
@@ -771,7 +772,7 @@ fn pdf_targets_are_checked_before_anything_is_written() {
     let replacing = prepare(
         "export_pdf",
         &json!({ "path": here.to_str(), "overwrite": true }),
-        &context,
+        &open,
     );
     assert!(matches!(replacing, Ok(Prepared::ExportPdf { .. })));
     let _ = std::fs::remove_file(&here);

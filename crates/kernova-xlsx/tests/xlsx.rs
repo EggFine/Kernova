@@ -188,11 +188,10 @@ fn shared_formulas_and_missing_addresses() {
     assert_eq!(formula("B5").as_deref(), Some("{1,2}"));
     assert_eq!(wb.value(s, at("B5")), Value::Number(9.0));
     let text = imported.warnings.join("\n");
-    assert!(text.contains("条件格式"), "{text}");
-    assert!(text.contains("图片"), "{text}");
     assert!(text.contains("数组公式"), "{text}");
-    assert!(text.contains("暂不支持"), "{text}");
-    // Each kind of loss is reported once.
+    assert!(text.contains("还不支持"), "{text}");
+    assert_eq!(imported.kept, ["条件格式 1 条"]);
+    // Each kind is reported once.
     let unique: std::collections::HashSet<_> = imported.warnings.iter().collect();
     assert_eq!(unique.len(), imported.warnings.len());
     // A file Kernova writes keeps the formula it could not read.

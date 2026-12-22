@@ -1,7 +1,7 @@
 //! What an Excel file holds besides the workbook survives a stay in a
 //! `.kns` file.
 
-use kernova_format::native::{export_workbook, import_workbook};
+use kernova_format::native::{export_workbook, export_workbook_copy, import_workbook};
 use kernova_format::workbook::{WorkbookFormat, export, import};
 use kernova_ooxml::xml::parse;
 use kernova_sheet::{CellRange, CellRef, Origin, Tx, Workbook};
@@ -132,6 +132,21 @@ fn edits_before_and_after_the_stay_add_up() {
     assert_eq!(turned.attr("textRotation"), Some("45"));
     let open = format("F6").child("x:protection").unwrap();
     assert_eq!(open.attr("locked"), Some("0"));
+}
+
+/// The copy for after a crash is made without writing the Excel file.
+#[test]
+fn a_recovery_copy_goes_on_where_the_workbook_was() {
+    let source = rich();
+    let mut workbook = open(&source);
+    let sheet = workbook.sheets()[0].id();
+    edit(&mut workbook, |tx| {
+        tx.insert_rows(sheet, 1, 2)?;
+        tx.update_style(sheet, area("F1:F7"), |style| style.bold = true)
+    });
+    let copy = import_workbook(&export_workbook_copy(&workbook).unwrap()).unwrap();
+    assert_eq!(copy.source().unwrap().bytes(), source);
+    assert_eq!(xlsx(&copy), xlsx(&workbook));
 }
 
 #[test]

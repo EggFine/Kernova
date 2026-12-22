@@ -108,7 +108,7 @@ impl<'a> Package<'a> {
     }
 
     /// The names of the archive's entries, in order.
-    pub(crate) fn names(&self) -> &[String] {
+    pub fn names(&self) -> &[String] {
         &self.names
     }
 

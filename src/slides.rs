@@ -6,6 +6,7 @@
 //! 打开, or Ctrl+O here, each in its own window, and are saved in the
 //! format they came in, or as `.knp` or `.pptx`.
 
+mod autosave;
 mod backstage;
 mod design;
 mod find;
@@ -15,6 +16,7 @@ mod objects;
 mod operations;
 mod print;
 mod ribbon;
+mod shape_format;
 mod show;
 #[cfg(test)]
 mod tests;
@@ -269,6 +271,8 @@ enum EditKind {
     Notes(SlideId),
     /// Typing in a shape's text.
     Text(kernova_slides::ShapeId),
+    /// Typing in a table cell's text.
+    Cell(kernova_slides::ShapeId, usize, usize),
 }
 
 pub struct PresentationWindow {
@@ -325,6 +329,8 @@ pub struct PresentationWindow {
     /// and the box being drawn, from the press to the pointer.
     placing: Option<insert::Placing>,
     drawing: Option<(crate::frame_edit::Pt, crate::frame_edit::Pt)>,
+    /// The copy kept for after a crash.
+    autosave: Option<crate::recovery::Autosave>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -395,12 +401,14 @@ impl PresentationWindow {
             text: None,
             placing: None,
             drawing: None,
+            autosave: None,
             _subscriptions: vec![picked, appearance, typed],
         };
         let watched = this.watch_find(window, cx);
         this._subscriptions.extend(watched);
         this.show_slide(0, cx);
         this.update_title(window, cx);
+        this.start_autosave(window, cx);
         this
     }
 
@@ -1149,7 +1157,9 @@ impl PresentationWindow {
         let shown = cx.entity().downgrade();
         let area = self.area.clone();
         let overlay = self.objects_overlay(self.text_marks(window));
-        let typing = self.is_editing().then(|| (self.focus.clone(), cx.entity()));
+        // Typing goes into the text edited, or into a selected table.
+        let typing = (self.is_editing() || self.typing_table().is_some())
+            .then(|| (self.focus.clone(), cx.entity()));
         let placing = self.placing().is_some();
         let context = if placing {
             "SlideView Placing"

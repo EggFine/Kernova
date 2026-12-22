@@ -4167,6 +4167,7 @@ dependencies = [
  "kernova-editor",
  "kernova-format",
  "kernova-mcp",
+ "kernova-ooxml",
  "kernova-sheet",
  "kernova-slides",
  "log",
@@ -4181,6 +4182,7 @@ dependencies = [
 name = "kernova-document"
 version = "0.2.0"
 dependencies = [
+ "kernova-history",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4240,6 +4242,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-history"
+version = "0.2.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "kernova-markdown"
 version = "0.2.0"
 dependencies = [
@@ -4294,6 +4303,7 @@ name = "kernova-sheet"
 version = "0.2.0"
 dependencies = [
  "kernova-document",
+ "kernova-history",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4304,6 +4314,7 @@ name = "kernova-slides"
 version = "0.2.0"
 dependencies = [
  "kernova-document",
+ "kernova-history",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

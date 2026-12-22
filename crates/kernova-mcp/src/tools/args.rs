@@ -1,0 +1,164 @@
+//! What an agent gives a tool, and how it is told that a call is wrong.
+
+use serde_json::{Map, Value};
+use std::fmt;
+
+/// Why a tool call was refused. The message is written for the agent that
+/// made the call, saying what to do instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolError(String);
+
+impl ToolError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        ToolError(message.into())
+    }
+
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+/// A call's arguments, read with checks that explain what is wrong.
+pub(crate) struct Args<'a> {
+    map: Option<&'a Map<String, Value>>,
+}
+
+impl<'a> Args<'a> {
+    pub(crate) fn new(arguments: &'a Value) -> Result<Self, ToolError> {
+        match arguments {
+            Value::Null => Ok(Args { map: None }),
+            Value::Object(map) => Ok(Args { map: Some(map) }),
+            _ => Err(ToolError::new("The arguments must be a JSON object.")),
+        }
+    }
+
+    /// Refuses arguments the tool does not take, which are usually typos.
+    pub(crate) fn allow(&self, names: &[&str]) -> Result<(), ToolError> {
+        let Some(map) = self.map else {
+            return Ok(());
+        };
+        if let Some(unknown) = map.keys().find(|key| !names.contains(&key.as_str())) {
+            let accepted = if names.is_empty() {
+                "no arguments".to_owned()
+            } else {
+                names.join(", ")
+            };
+            return Err(ToolError::new(format!(
+                "Unknown argument `{unknown}`. This tool takes {accepted}."
+            )));
+        }
+        Ok(())
+    }
+
+    fn get(&self, name: &str) -> Option<&'a Value> {
+        self.map?.get(name).filter(|value| !value.is_null())
+    }
+
+    pub(crate) fn str(&self, name: &str) -> Result<Option<&'a str>, ToolError> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text)),
+            Some(_) => Err(ToolError::new(format!("`{name}` must be a string."))),
+        }
+    }
+
+    pub(crate) fn required_str(&self, name: &str) -> Result<&'a str, ToolError> {
+        self.str(name)?
+            .ok_or_else(|| ToolError::new(format!("`{name}` is required.")))
+    }
+
+    pub(crate) fn bool(&self, name: &str) -> Result<Option<bool>, ToolError> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::Bool(value)) => Ok(Some(*value)),
+            Some(_) => Err(ToolError::new(format!("`{name}` must be true or false."))),
+        }
+    }
+
+    pub(crate) fn number(&self, name: &str) -> Result<Option<f64>, ToolError> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::Number(value)) => Ok(value.as_f64()),
+            Some(_) => Err(ToolError::new(format!("`{name}` must be a number."))),
+        }
+    }
+
+    /// A whole number from `min` to `max`.
+    pub(crate) fn integer(&self, name: &str, min: u64, max: u64) -> Result<Option<u64>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        match value.as_u64() {
+            Some(n) if (min..=max).contains(&n) => Ok(Some(n)),
+            _ => Err(ToolError::new(format!(
+                "`{name}` must be a whole number from {min} to {max}."
+            ))),
+        }
+    }
+
+    /// An array of whole numbers from `min` to `max`.
+    pub(crate) fn integer_list(
+        &self,
+        name: &str,
+        min: u64,
+        max: u64,
+    ) -> Result<Option<Vec<u64>>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        let error = || {
+            ToolError::new(format!(
+                "`{name}` must be an array of whole numbers from {min} to {max}."
+            ))
+        };
+        let items = value.as_array().ok_or_else(error)?;
+        items
+            .iter()
+            .map(|item| {
+                item.as_u64()
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or_else(error)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
+    /// An array of numbers.
+    pub(crate) fn number_list(&self, name: &str) -> Result<Option<Vec<f64>>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        let error = || ToolError::new(format!("`{name}` must be an array of numbers."));
+        let items = value.as_array().ok_or_else(error)?;
+        items
+            .iter()
+            .map(|item| item.as_f64().ok_or_else(error))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
+    pub(crate) fn str_list(&self, name: &str) -> Result<Option<Vec<&'a str>>, ToolError> {
+        let Some(value) = self.get(name) else {
+            return Ok(None);
+        };
+        let items = value
+            .as_array()
+            .ok_or_else(|| ToolError::new(format!("`{name}` must be an array of strings.")))?;
+        items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .ok_or_else(|| ToolError::new(format!("`{name}` must be an array of strings.")))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+}

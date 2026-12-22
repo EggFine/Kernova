@@ -210,31 +210,47 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
 /// edits made since, so that nothing deleted is still in it.
 pub fn export_workbook(workbook: &Workbook) -> Result<Vec<u8>, NativeError> {
     let office = match kernova_xlsx::export_source(workbook) {
-        Ok(None) => None,
-        Ok(Some(file)) => Some((
-            file.bytes,
-            OfficeNotes {
+        Ok(file) => file.map(|file| {
+            let notes = OfficeNotes {
                 ids: file.ids.iter().map(|id| id.0).collect(),
                 formats: file.formats.iter().map(|(id, f)| (id.0, *f)).collect(),
                 cells: file.cells,
                 trail: Vec::new(),
-            },
-        )),
-        // This file is where the work is safe when the Excel file cannot be
-        // written, so it takes the old one and what became of its cells.
-        Err(_) => workbook.source().map(|source| {
-            let formats = workbook.styles().iter().enumerate();
-            let notes = OfficeNotes {
-                ids: source.ids().to_vec(),
-                formats: formats
-                    .filter_map(|(id, style)| Some((id as u32, style.file_format?)))
-                    .collect(),
-                cells: Vec::new(),
-                trail: workbook.trail().to_vec(),
             };
-            (source.bytes().to_vec(), notes)
+            (file.bytes, notes)
         }),
+        // This file is where the work is safe when the Excel file cannot be
+        // written.
+        Err(_) => source_as_it_was(workbook),
     };
+    write_workbook(workbook, office)
+}
+
+/// Writes a workbook as a `.kns` package for Kernova to read back after a
+/// crash, which is quick: the Excel file it came from goes in as it was,
+/// with a list of what became of its cells.
+pub fn export_workbook_copy(workbook: &Workbook) -> Result<Vec<u8>, NativeError> {
+    write_workbook(workbook, source_as_it_was(workbook))
+}
+
+fn source_as_it_was(workbook: &Workbook) -> Option<(Vec<u8>, OfficeNotes)> {
+    let source = workbook.source()?;
+    let formats = workbook.styles().iter().enumerate();
+    let notes = OfficeNotes {
+        ids: source.ids().to_vec(),
+        formats: formats
+            .filter_map(|(id, style)| Some((id as u32, style.file_format?)))
+            .collect(),
+        cells: Vec::new(),
+        trail: workbook.trail().to_vec(),
+    };
+    Some((source.bytes().to_vec(), notes))
+}
+
+fn write_workbook(
+    workbook: &Workbook,
+    office: Option<(Vec<u8>, OfficeNotes)>,
+) -> Result<Vec<u8>, NativeError> {
     let kind = PackageKind::Spreadsheet;
     let mut extra = Vec::new();
     if let Some((bytes, notes)) = office {

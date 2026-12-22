@@ -1,25 +1,61 @@
-//! Copies of unsaved documents kept for after a crash.
+//! Copies of unsaved documents, workbooks and presentations kept for after
+//! a crash.
 //!
 //! Each window holds a session in the recovery directory: a lock file it
-//! keeps locked while it runs, and, while its document has unsaved changes,
-//! a `.knd` copy of the document and a `.json` note of where it came from.
-//! A window that closes normally removes them. Copies whose lock nobody
-//! holds belong to a Kernova that ended without closing its window; the
-//! next Kernova offers them back.
+//! keeps locked while it runs, and, while its file has unsaved changes, a
+//! copy of it in Kernova's own format (`.knd`, `.kns` or `.knp`) and a
+//! `.json` note of where it came from. A window that closes normally
+//! removes them. Copies whose lock nobody holds belong to a Kernova that
+//! ended without closing its window; the next Kernova offers them back,
+//! each in a window of its kind.
 
 use kernova_document::Document;
 use kernova_format::Format;
+use kernova_format::presentation::PresentationFormat;
+use kernova_format::workbook::WorkbookFormat;
+use kernova_sheet::Workbook;
+use kernova_slides::Presentation;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// What a copy is of, which says the window it goes back to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CopyKind {
+    /// Copies from before workbooks and presentations had them are
+    /// documents.
+    #[default]
+    Document,
+    Workbook,
+    Presentation,
+}
+
+impl CopyKind {
+    const ALL: [CopyKind; 3] = [
+        CopyKind::Document,
+        CopyKind::Workbook,
+        CopyKind::Presentation,
+    ];
+
+    fn extension(self) -> &'static str {
+        match self {
+            CopyKind::Document => "knd",
+            CopyKind::Workbook => "kns",
+            CopyKind::Presentation => "knp",
+        }
+    }
+}
 
 /// Where a recovered document came from.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RecoveryInfo {
+    pub kind: CopyKind,
     /// The name the window showed for the document.
     pub name: String,
     /// The file the document was opened from or last saved to.
@@ -84,17 +120,18 @@ impl RecoveryDir {
                 // Its window is still open.
                 continue;
             }
-            let copy = self.path(&id, "knd");
             let info = fs::read(self.path(&id, "json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<RecoveryInfo>(&bytes).ok());
             match info {
-                Some(info) if copy.is_file() => orphans.push(Orphan {
-                    dir: self.clone(),
-                    id,
-                    info,
-                    lock: Some(lock),
-                }),
+                Some(info) if self.path(&id, info.kind.extension()).is_file() => {
+                    orphans.push(Orphan {
+                        dir: self.clone(),
+                        id,
+                        info,
+                        lock: Some(lock),
+                    })
+                }
                 // A session that never had unsaved changes left only its lock.
                 _ => {
                     drop(lock);
@@ -124,6 +161,45 @@ impl RecoverySession {
     pub fn save(&self, doc: &Document, info: &RecoveryInfo) -> io::Result<()> {
         kernova_format::save(&self.dir.path(&self.id, "knd"), Format::Native, doc)
             .map_err(io::Error::other)?;
+        self.note(&RecoveryInfo {
+            kind: CopyKind::Document,
+            ..info.clone()
+        })
+    }
+
+    /// Writes a copy of a workbook, replacing the last one.
+    pub fn save_workbook(&self, workbook: &Workbook, info: &RecoveryInfo) -> io::Result<()> {
+        kernova_format::workbook::save_copy(
+            &self.dir.path(&self.id, CopyKind::Workbook.extension()),
+            workbook,
+        )
+        .map_err(io::Error::other)?;
+        self.note(&RecoveryInfo {
+            kind: CopyKind::Workbook,
+            ..info.clone()
+        })
+    }
+
+    /// Writes a copy of a presentation, replacing the last one.
+    pub fn save_presentation(
+        &self,
+        presentation: &Presentation,
+        info: &RecoveryInfo,
+    ) -> io::Result<()> {
+        kernova_format::presentation::save(
+            &self.dir.path(&self.id, CopyKind::Presentation.extension()),
+            PresentationFormat::Native,
+            presentation,
+        )
+        .map_err(io::Error::other)?;
+        self.note(&RecoveryInfo {
+            kind: CopyKind::Presentation,
+            ..info.clone()
+        })
+    }
+
+    /// Writes the note beside a copy just written.
+    fn note(&self, info: &RecoveryInfo) -> io::Result<()> {
         let note = serde_json::to_vec_pretty(info).map_err(io::Error::other)?;
         let path = self.dir.path(&self.id, "json");
         let temp = self.dir.path(&self.id, "json.tmp");
@@ -133,14 +209,16 @@ impl RecoverySession {
 
     /// Removes the copy, as when the document is saved.
     pub fn clear(&self) {
-        let _ = fs::remove_file(self.dir.path(&self.id, "knd"));
+        for kind in CopyKind::ALL {
+            let _ = fs::remove_file(self.dir.path(&self.id, kind.extension()));
+        }
         let _ = fs::remove_file(self.dir.path(&self.id, "json"));
     }
 
     /// Takes over an orphan's copy, as when its document is recovered into
     /// this session's window, so it stays safe until the next copy.
     pub fn adopt(&self, orphan: Orphan) -> io::Result<()> {
-        for extension in ["knd", "json"] {
+        for extension in [orphan.info.kind.extension(), "json"] {
             fs::rename(
                 orphan.dir.path(&orphan.id, extension),
                 self.dir.path(&self.id, extension),
@@ -186,6 +264,18 @@ impl Orphan {
         Ok(kernova_format::import(Format::Native, &bytes)?.document)
     }
 
+    /// The workbook as it was last copied.
+    pub fn load_workbook(&self) -> Result<Workbook, kernova_format::FormatError> {
+        let bytes = fs::read(self.dir.path(&self.id, CopyKind::Workbook.extension()))?;
+        Ok(kernova_format::workbook::import(WorkbookFormat::Native, &bytes, "")?.workbook)
+    }
+
+    /// The presentation as it was last copied.
+    pub fn load_presentation(&self) -> Result<Presentation, kernova_format::FormatError> {
+        let bytes = fs::read(self.dir.path(&self.id, CopyKind::Presentation.extension()))?;
+        Ok(kernova_format::presentation::import(PresentationFormat::Native, &bytes)?.presentation)
+    }
+
     /// Removes the copy, as when the person chose not to recover it.
     pub fn discard(mut self) {
         drop(self.lock.take());
@@ -194,8 +284,124 @@ impl Orphan {
 }
 
 fn remove_files(dir: &RecoveryDir, id: &str) {
-    for extension in ["knd", "json", "lock"] {
+    for extension in ["knd", "kns", "knp", "json", "lock"] {
         let _ = fs::remove_file(dir.path(id, extension));
+    }
+}
+
+/// A workbook's or a presentation's window's copies: its session, and the
+/// version of its file last copied, to copy again only after a change.
+pub struct Autosave {
+    dir: RecoveryDir,
+    session: Arc<RecoverySession>,
+    /// The version last copied, and whether it was unsaved then.
+    copied: (u64, bool),
+}
+
+impl Autosave {
+    /// A session in `dir`, if there is one and it can be started.
+    pub fn start(dir: Option<RecoveryDir>) -> Option<Self> {
+        let dir = dir?;
+        let session = dir.start_session().ok()?;
+        Some(Autosave {
+            dir,
+            session: Arc::new(session),
+            copied: (0, false),
+        })
+    }
+
+    /// Whether the file changed since the last copy, or was saved since:
+    /// its version, and whether it has unsaved changes. It counts as
+    /// copied now.
+    pub fn changed(&mut self, version: u64, modified: bool) -> bool {
+        std::mem::replace(&mut self.copied, (version, modified)) != (version, modified)
+    }
+
+    pub fn session(&self) -> Arc<RecoverySession> {
+        self.session.clone()
+    }
+
+    /// The copies left by Kernovas that ended without closing a window.
+    pub fn orphans(&self) -> Vec<Orphan> {
+        self.dir.orphans()
+    }
+
+    /// Takes over a recovered copy, which then stays safe until the next
+    /// one: the version shown now counts as copied.
+    pub fn adopt(&mut self, orphan: Orphan, version: u64) {
+        self.copied = (version, true);
+        if let Err(error) = self.session.adopt(orphan) {
+            log::warn!("could not keep the recovered copy: {error}");
+        }
+    }
+
+    /// Ends the session as a crash would, leaving its copy behind.
+    #[cfg(test)]
+    pub fn abandon(self) {
+        if let Ok(session) = Arc::try_unwrap(self.session) {
+            session.abandon();
+        }
+    }
+}
+
+/// The question that offers the copies back: its title and its lines.
+pub fn question(orphans: &[Orphan]) -> (String, Vec<String>) {
+    let noun = if orphans
+        .iter()
+        .all(|orphan| orphan.info.kind == CopyKind::Document)
+    {
+        "文档"
+    } else {
+        "文件"
+    };
+    let mut detail = vec![format!("找到 {} 份没有保存的{noun}：", orphans.len())];
+    detail.extend(orphans.iter().map(|orphan| {
+        format!(
+            "· {}（{}自动保存）",
+            orphan.info.name,
+            age(orphan.info.saved_at)
+        )
+    }));
+    detail.push("恢复后请记得保存。放弃后这些内容将无法找回。".into());
+    ("Kernova 上次没有正常关闭".into(), detail)
+}
+
+/// Opens a recovered copy in a new window of its kind.
+pub fn open_in_new_window(orphan: Orphan, cx: &mut gpui_kit::App) {
+    use gpui_kit::*;
+    match orphan.info.kind {
+        CopyKind::Document => {
+            let opening = crate::workspace::open_window(cx);
+            cx.spawn(async move |cx| {
+                let (handle, workspace) = opening.await?;
+                handle.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.recover_one(orphan, window, cx)
+                    })
+                })
+            })
+            .detach_and_log_err(cx);
+        }
+        CopyKind::Workbook => {
+            let opening = crate::workbook::open_window(cx);
+            cx.spawn(async move |cx| {
+                let (handle, book) = opening.await?;
+                handle.update(cx, |_, window, cx| {
+                    book.update(cx, |book, cx| book.recover_one(orphan, window, cx))
+                })
+            })
+            .detach_and_log_err(cx);
+        }
+        CopyKind::Presentation => {
+            let opening = crate::slides::open_window(cx);
+            cx.spawn(async move |cx| {
+                let (handle, shown) = opening.await?;
+                handle.update(cx, |_, window, cx| {
+                    shown.update(cx, |shown, cx| shown.recover_one(orphan, window, cx))
+                })
+            })
+            .detach_and_log_err(cx);
+        }
     }
 }
 
@@ -254,6 +460,7 @@ mod tests {
 
     fn info(name: &str) -> RecoveryInfo {
         RecoveryInfo {
+            kind: CopyKind::Document,
             name: name.into(),
             file: Some(PathBuf::from("报告.docx")),
             dropped: vec!["表格已转换为普通段落。".into()],
@@ -312,6 +519,65 @@ mod tests {
         session.save(&doc("内容"), &info("b.knd")).unwrap();
         drop(session);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn workbooks_and_presentations_come_back_as_what_they_were() {
+        let dir = temp_dir("kinds");
+        let mut presentation = Presentation::new();
+        presentation
+            .edit(kernova_slides::Origin::User, |tx| {
+                tx.add_slide(0, kernova_slides::Layout::Title)?;
+                tx.add_slide(1, kernova_slides::Layout::TitleAndContent)
+            })
+            .unwrap();
+        let session = dir.start_session().unwrap();
+        session
+            .save_presentation(&presentation, &info("规划.pptx"))
+            .unwrap();
+        session.abandon();
+        let mut workbook = Workbook::new();
+        let sheet = workbook.sheets()[0].id();
+        workbook
+            .edit(kernova_sheet::Origin::User, |tx| {
+                tx.set_input(sheet, "A1".parse().unwrap(), "苹果")
+            })
+            .unwrap();
+        let session = dir.start_session().unwrap();
+        session
+            .save_workbook(&workbook, &info("报表.xlsx"))
+            .unwrap();
+        session.abandon();
+
+        let orphans = dir.orphans();
+        assert_eq!(orphans.len(), 2);
+        let (title, detail) = question(&orphans);
+        assert_eq!(title, "Kernova 上次没有正常关闭");
+        assert_eq!(detail[0], "找到 2 份没有保存的文件：");
+        for orphan in &orphans {
+            match orphan.info().kind {
+                CopyKind::Presentation => {
+                    assert_eq!(orphan.load_presentation().unwrap().slides().len(), 2)
+                }
+                CopyKind::Workbook => {
+                    let book = orphan.load_workbook().unwrap();
+                    let first = book.sheets()[0].id();
+                    assert_eq!(book.display(first, "A1".parse().unwrap()), "苹果");
+                }
+                CopyKind::Document => panic!("no document was copied"),
+            }
+        }
+        // Taken over, a presentation's copy keeps its own kind.
+        let next = dir.start_session().unwrap();
+        let mut orphans = orphans.into_iter();
+        next.adopt(orphans.next().unwrap()).unwrap();
+        orphans.for_each(Orphan::discard);
+        next.abandon();
+        assert_eq!(dir.orphans().len(), 1);
+        dir.orphans().into_iter().for_each(Orphan::discard);
+        // A note from before kinds is a document's.
+        let old: RecoveryInfo = serde_json::from_str(r#"{"name":"a.knd","savedAt":1}"#).unwrap();
+        assert_eq!(old.kind, CopyKind::Document);
     }
 
     #[test]

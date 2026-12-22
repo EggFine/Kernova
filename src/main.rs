@@ -73,15 +73,23 @@ fn main() {
             {
                 return;
             }
-            // Without a file, the start page; but a document window at once
-            // when one was left unsaved last time, which it offers back.
+            // Without a file, the start page; but a window at once when a
+            // file was left unsaved last time, of the newest one's kind,
+            // which offers them all back.
             let Some(path) = path else {
-                let unsaved =
-                    recovery::RecoveryDir::for_user().is_some_and(|dir| !dir.orphans().is_empty());
-                if unsaved {
-                    workspace::open_window(cx).detach_and_log_err(cx);
-                } else {
-                    start::open_start_window(cx).detach_and_log_err(cx);
+                let newest = recovery::RecoveryDir::for_user()
+                    .and_then(|dir| dir.orphans().first().map(|orphan| orphan.info().kind));
+                match newest {
+                    Some(recovery::CopyKind::Document) => {
+                        workspace::open_window(cx).detach_and_log_err(cx)
+                    }
+                    Some(recovery::CopyKind::Workbook) => {
+                        workbook::open_window(cx).detach_and_log_err(cx)
+                    }
+                    Some(recovery::CopyKind::Presentation) => {
+                        slides::open_window(cx).detach_and_log_err(cx)
+                    }
+                    None => start::open_start_window(cx).detach_and_log_err(cx),
                 }
                 return;
             };
@@ -120,6 +128,9 @@ fn open_printable(path: &std::path::Path) -> Result<Printable, String> {
         Some(FileKind::Workbook) => {
             let (_, imported) =
                 kernova_format::workbook::open(path).map_err(|error| error.to_string())?;
+            if !imported.kept.is_empty() {
+                eprintln!("PDF 里还没有：{}。", imported.kept.join("、"));
+            }
             warn(&imported.warnings);
             Ok(Printable::Workbook(imported.workbook))
         }
@@ -177,8 +188,18 @@ fn convert(paths: Vec<PathBuf>) -> ! {
                 ))
             };
             kernova_format::workbook::open(input).and_then(|(_, imported)| {
-                warn(&imported.warnings);
-                kernova_format::workbook::save(output, format, &imported.workbook)
+                let workbook = &imported.workbook;
+                // An Excel file and a Kernova one take everything along.
+                if format == WorkbookFormat::Csv {
+                    warn(&imported.warnings);
+                } else if kernova_format::workbook::loses_macros(output, format, workbook) {
+                    eprintln!("宏没有写进去：只有 .xlsm 文件能带宏。");
+                }
+                let saved = kernova_format::workbook::save(output, format, workbook)?;
+                if saved.signature_removed {
+                    eprintln!("去掉了原文件的数字签名：内容改过，签名不再有效。");
+                }
+                Ok(())
             })
         }
         Some(FileKind::Presentation) => {

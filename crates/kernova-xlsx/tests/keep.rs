@@ -380,6 +380,35 @@ fn a_file_nobody_changed_is_saved_as_it_was() {
 }
 
 #[test]
+fn what_does_not_show_is_counted() {
+    let read = import(&rich()).unwrap();
+    assert_eq!(
+        read.kept,
+        [
+            "条件格式 4 条",
+            "数据验证 3 条",
+            "迷你图 4 个",
+            "超链接 2 个",
+            "工作表保护 1 处",
+            "图表 1 个",
+            "图片 1 张",
+            "形状和文本框 1 个",
+            "切片器和日程表 3 个",
+            "批注 2 条",
+            "套用了表格格式的区域 1 个",
+            "图表工作表 1 张",
+            "数据透视表 1 个",
+        ]
+    );
+    let warnings = read.warnings.join("\n");
+    for shown_otherwise in ["渐变填充", "转了方向", "一部分文字", "模拟运算表"] {
+        assert!(warnings.contains(shown_otherwise), "{shown_otherwise}");
+    }
+    let read = import(&with_macros()).unwrap();
+    assert_eq!(read.kept[0], "宏（不会运行）");
+}
+
+#[test]
 fn one_cell_changes_only_what_is_about_it() {
     let mut book = Book::rich();
     let sheet = book.sheet("参数");

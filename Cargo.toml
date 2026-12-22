@@ -27,6 +27,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# Puts parts into Office files that Kernova itself does not write.
+kernova-ooxml.workspace = true
 
 [features]
 # Lets a person or an agent drive the running app from standard input to
@@ -57,6 +59,7 @@ kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-editor = { path = "crates/kernova-editor" }
 kernova-format = { path = "crates/kernova-format" }
+kernova-history = { path = "crates/kernova-history" }
 kernova-mcp = { path = "crates/kernova-mcp" }
 kernova-ooxml = { path = "crates/kernova-ooxml" }
 kernova-pdf = { path = "crates/kernova-pdf" }

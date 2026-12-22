@@ -12,7 +12,7 @@ use gpui_kit::*;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_sheet::{
     BorderKind, BorderLine, Borders, CellRange, CellStyle, Color, DEFAULT_FONT, DEFAULT_FONT_SIZE,
-    HAlign, PasteOptions, PasteWhat, VAlign,
+    HAlign, PasteOptions, PasteWhat, StyleId, VAlign,
 };
 use neo_look::Hex;
 use neo_ui::grid::{GridRange, PasteCells};
