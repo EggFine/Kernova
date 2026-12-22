@@ -4,8 +4,8 @@ use super::super::Workspace;
 use super::super::ribbon::tests::{open, settle};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, Focusable as _, Pixels, TestAppContext, Window,
-    px, size,
+    AnyWindowHandle, AppContext, Bounds, Entity, Focusable as _, Pixels, TestAppContext,
+    VisualTestContext, Window, px, size,
 };
 use kernova_document::{
     Comment, Document, Moment, Origin, Paragraph, Position, Range, Stamp, StoryId, StyleId,
@@ -364,4 +364,43 @@ async fn a_card_at_the_end_of_the_view_scrolls_in(cx: &mut TestAppContext) {
     let view = cx.read(|cx| editor.read(cx).comment_places()).unwrap().view;
     let own = bounds("new-comment", window, cx).unwrap();
     assert!(own.bottom() <= view.bottom(), "{own:?} in {view:?}");
+}
+
+/// What a screen reader says of what has the focus: its role and its name.
+fn focused(cx: &mut VisualTestContext) -> (String, String) {
+    let json = cx.update(|window, _| window.debug_a11y_tree_json());
+    let tree: serde_json::Value =
+        serde_json::from_str(&json.unwrap_or_default()).unwrap_or_default();
+    let node = &tree["nodes"][tree["gpui_focus"].as_str().unwrap_or_default()];
+    let text = |of: &str| node["aria"][of].as_str().unwrap_or_default().to_owned();
+    (text("role"), text("label"))
+}
+
+#[gpui_kit::test]
+async fn a_screen_reader_is_told_what_the_cards_and_their_parts_are(cx: &mut TestAppContext) {
+    let (window, workspace) = open(WIDE, cx).await;
+    show(commented(6, 0..3), &workspace, window, cx);
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_accessibility_activation();
+    let mut press = |key: &str| {
+        cx.simulate_keystrokes(key);
+        settle(window, &mut cx);
+        focused(&mut cx)
+    };
+    let is_card = |(role, name): (String, String), of: &str, says: &str| {
+        assert_eq!(role, "Comment");
+        assert!(name.starts_with(of) && name.ends_with(says), "{name}");
+    };
+    is_card(press("alt-f12"), "张三的批注，", "：意见0");
+    let part = |role: &str, name: &str| (role.to_owned(), name.to_owned());
+    assert_eq!(press("tab"), part("Button", "解决"));
+    assert_eq!(press("tab"), part("Button", "更多"));
+    assert_eq!(press("tab"), part("MultilineTextInput", "回复"));
+    is_card(press("tab"), "李四的批注，", "：意见1");
+    is_card(press("down"), "张三的批注，", "：意见2");
+    is_card(press("shift-tab"), "李四的批注，", "：意见1");
+    assert_eq!(press("escape").0, "MultilineTextInput", "the text");
+    // A new comment's box says what it is for.
+    assert_eq!(press("ctrl-alt-m"), part("MultilineTextInput", "批注"));
 }

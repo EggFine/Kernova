@@ -537,7 +537,10 @@ impl CommentCards {
             });
             if Some(at) == at_work {
                 drawn.line = Some(Line {
-                    from: point(anchor.end, anchor.bottom),
+                    from: point(
+                        anchor.text_right + px(6.),
+                        (anchor.top + anchor.bottom) / 2.,
+                    ),
                     page_right: anchor.page_right,
                     to: point(left, top + FIRST_LINE),
                     color: card.color,
@@ -689,7 +692,8 @@ fn paragraphs(text: &str) -> Vec<Paragraph> {
         .collect()
 }
 
-/// The line from the text to the card at work in.
+/// The line from the text to the card at work in. It starts in the margin:
+/// under the text it would look like an underline.
 struct Line {
     from: Point<Pixels>,
     page_right: Pixels,
@@ -788,7 +792,7 @@ impl Element for CardLayer {
 }
 
 impl Line {
-    /// Under the text to the page's edge, then across to the card.
+    /// Across the margin to the page's edge, then to the card.
     fn paint(&self, window: &mut Window) {
         let mut path = PathBuilder::stroke(px(1.));
         path.move_to(self.from);

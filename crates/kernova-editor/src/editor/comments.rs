@@ -76,8 +76,8 @@ pub struct CommentAnchor {
     /// The top and the bottom of the line its text starts on.
     pub top: Pixels,
     pub bottom: Pixels,
-    /// Where its text ends on that line.
-    pub end: Pixels,
+    /// Where the text on that line has ended, whatever is on it.
+    pub text_right: Pixels,
     /// The right edge of the page it is on.
     pub page_right: Pixels,
 }
@@ -357,14 +357,15 @@ impl Editor {
         let first = layout.range_rects(on.start, on.end, caret.page..caret.page + 1);
         let end = first.first().map_or(caret.x, |(_, rect)| rect.right());
         let corner = self.page_in_window(layout, caret.page);
-        let width = layout.pages[caret.page].geometry.width;
+        let page = &layout.pages[caret.page].geometry;
+        let text_right = (page.margin_left + page.content_width).max(end);
         let at = |x, y| -> Point<Pixels> { corner + point(x, y) * self.zoom() };
         Some(CommentAnchor {
             id,
             top: at(caret.x, caret.top).y,
             bottom: at(caret.x, caret.top + caret.height).y,
-            end: at(end, caret.top).x,
-            page_right: at(width, caret.top).x,
+            text_right: at(text_right, caret.top).x,
+            page_right: at(page.width, caret.top).x,
         })
     }
 
