@@ -1,5 +1,6 @@
+use crate::step::push_joined;
 use crate::{EditError, Origin, Presentation, Transaction};
-use kernova_history::Undoable;
+use kernova_history::{Undoable, carry};
 
 /// Undo and redo stacks of a presentation's transactions.
 pub type History = kernova_history::History<Transaction>;
@@ -25,6 +26,12 @@ impl Undoable for Transaction {
     }
 
     fn absorb(&mut self, next: Self) {
-        self.steps.extend(next.steps);
+        for step in next.steps {
+            push_joined(&mut self.steps, step);
+        }
+    }
+
+    fn carry(&mut self, next: &Self) -> bool {
+        carry(&mut self.steps, &next.steps)
     }
 }

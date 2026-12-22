@@ -19,7 +19,7 @@
 use crate::formula::refs::write_run;
 use crate::formula::tokens::{Found, Named, references};
 use crate::formula::{Area, ast};
-use crate::trail::{Change, Followed};
+use crate::trail::{Change, Followed, MoveId};
 use crate::{CellRef, SheetId, same_sheet_name};
 use std::borrow::Cow;
 
@@ -33,6 +33,7 @@ pub struct Rearrange {
     pub to: String,
     /// For a sort, the formulas that change as they move.
     pub reworded: Vec<Reworded>,
+    pub(crate) id: MoveId,
 }
 
 /// A formula a sort changes: where it was, and its text there and where it
@@ -51,6 +52,7 @@ impl Rearrange {
             from: from.to_owned(),
             to: to.to_owned(),
             reworded: Vec::new(),
+            id: MoveId::new(),
         }
     }
 
@@ -68,6 +70,7 @@ impl Rearrange {
             from: self.to.clone(),
             to: self.from.clone(),
             reworded,
+            id: self.id,
         }
     }
 }

@@ -49,7 +49,7 @@ impl Workbook {
             theme: self.theme.clone(),
             // The file it came from holds all the rest.
             source: None,
-            trail: Vec::new(),
+            trail: crate::trail::Trail::default(),
             sheets: vec![sheet],
         }
     }
