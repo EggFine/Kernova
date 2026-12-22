@@ -63,13 +63,14 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     }
     w.open("p:sld", &attrs);
     w.open("p:cSld", &[]);
-    if let Some(color) = slide.background {
-        w.open("p:bg", &[]);
-        w.open("p:bgPr", &[]);
-        solid_fill(&mut w, color);
-        w.empty("a:effectLst", &[]);
-        w.close("p:bgPr");
-        w.close("p:bg");
+    // The theme's own background goes on each slide that has none, as the
+    // exported master has only the plain one.
+    if let Some(background) = slide
+        .background
+        .as_ref()
+        .or(pres.theme().background.as_ref())
+    {
+        background_fill(&mut w, pres, background, rels);
     }
     tree_start(&mut w);
     let mut fields = FieldIds::default();
@@ -554,6 +555,68 @@ fn paragraph_props(w: &mut Writer, paragraph: &TextParagraph, indent: bool) {
         None => {}
     }
     w.close("a:pPr");
+}
+
+/// A slide's `p:bg`: a colour, a gradient, or a picture stretched over the
+/// slide or tiled.
+fn background_fill(
+    w: &mut Writer,
+    pres: &Presentation,
+    background: &kernova_slides::Background,
+    rels: &mut SlideRels,
+) {
+    use kernova_slides::Background;
+    if let Background::Picture(picture) = background
+        && pres.image(picture.image).is_none()
+    {
+        return;
+    }
+    w.open("p:bg", &[]);
+    w.open("p:bgPr", &[]);
+    match background {
+        Background::Solid(color) => solid_fill(w, *color),
+        Background::Gradient(gradient) => {
+            w.open("a:gradFill", &[("rotWithShape", "1")]);
+            w.open("a:gsLst", &[]);
+            for stop in &gradient.stops {
+                let at = ((stop.position.clamp(0.0, 1.0) * 100_000.0).round() as i64).to_string();
+                w.open("a:gs", &[("pos", &at)]);
+                w.empty("a:srgbClr", &[("val", &stop.color.to_hex())]);
+                w.close("a:gs");
+            }
+            w.close("a:gsLst");
+            let angle = ((gradient.angle.rem_euclid(360.0) * 60_000.0).round() as i64).to_string();
+            w.empty("a:lin", &[("ang", &angle), ("scaled", "0")]);
+            w.close("a:gradFill");
+        }
+        Background::Picture(picture) => {
+            let rid = rels.image(picture.image);
+            w.open("a:blipFill", &[("dpi", "0"), ("rotWithShape", "1")]);
+            w.empty("a:blip", &[("r:embed", &rid)]);
+            w.empty("a:srcRect", &[]);
+            if picture.tile {
+                w.empty(
+                    "a:tile",
+                    &[
+                        ("tx", "0"),
+                        ("ty", "0"),
+                        ("sx", "100000"),
+                        ("sy", "100000"),
+                        ("flip", "none"),
+                        ("algn", "tl"),
+                    ],
+                );
+            } else {
+                w.open("a:stretch", &[]);
+                w.empty("a:fillRect", &[]);
+                w.close("a:stretch");
+            }
+            w.close("a:blipFill");
+        }
+    }
+    w.empty("a:effectLst", &[]);
+    w.close("p:bgPr");
+    w.close("p:bg");
 }
 
 pub(crate) fn solid_fill(w: &mut Writer, color: Color) {

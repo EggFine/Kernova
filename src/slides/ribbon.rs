@@ -123,6 +123,10 @@ pub(super) struct TextTools {
     /// lately.
     pub(super) background_open: bool,
     pub(super) background_recent: Vec<Hex>,
+    /// Which fill 设置背景格式 shows: 纯色, 渐变 or 图片; and whether its
+    /// gradient's colour menu is for the end rather than the start.
+    pub(super) background_kind: usize,
+    pub(super) gradient_end: bool,
     /// 形状格式's colour menus.
     pub(super) shape: super::shape_format::ShapeTools,
 }
@@ -145,6 +149,8 @@ impl TextTools {
             table_hover: None,
             background_open: false,
             background_recent: Vec::new(),
+            background_kind: 0,
+            gradient_end: false,
             shape: Default::default(),
         }
     }
@@ -161,6 +167,27 @@ fn size_text(points: f32) -> String {
 
 pub(super) fn to_hex(color: Color) -> Hex {
     Hex::new(color.r, color.g, color.b)
+}
+
+/// The ten colours a colour menu's 主题颜色 rows shade, in PowerPoint's
+/// order: the first light and dark colours, the second ones, then the six
+/// accents.
+pub(super) fn theme_palette(theme: &kernova_slides::Theme) -> [Hex; 10] {
+    let colors = &theme.colors;
+    let [a1, a2, a3, a4, a5, a6] = colors.accents;
+    [
+        colors.light1,
+        colors.dark1,
+        colors.light2,
+        colors.dark2,
+        a1,
+        a2,
+        a3,
+        a4,
+        a5,
+        a6,
+    ]
+    .map(to_hex)
 }
 
 pub(super) fn to_color(hex: Hex) -> Color {
@@ -565,7 +592,7 @@ impl PresentationWindow {
         let open = self.home.color_open;
         let shown = cx.entity().downgrade();
         let menu = ColourMenu::new("font-color-menu")
-            .theme(theme_shades(&neo_look::theme_colours()))
+            .theme(theme_shades(&theme_palette(self.presentation.theme())))
             .standard(neo_look::standard_colours())
             .recent(self.home.color_recent.clone())
             .more("其他颜色…")
