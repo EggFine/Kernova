@@ -77,6 +77,8 @@ pub(crate) const CT_RELS: &str = "application/vnd.openxmlformats-package.relatio
 pub(crate) const URI_TABLE: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
 /// The `uri` of a chart's.
 pub(crate) const URI_CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+/// The `uri` of a chart of one of the newer kinds, such as a waterfall.
+pub(crate) const URI_CHARTEX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 /// The `uri` of a SmartArt diagram's.
 pub(crate) const URI_DIAGRAM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 

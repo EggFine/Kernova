@@ -40,11 +40,26 @@ pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
     package.add("ppt/presProps.xml", &template::presentation_props())?;
     package.add("ppt/viewProps.xml", &template::view_props())?;
     package.add("ppt/tableStyles.xml", &template::table_styles())?;
-    package.add("ppt/theme/theme1.xml", &template::theme("Kernova"))?;
+    let theme = pres.theme();
+    package.add(
+        "ppt/theme/theme1.xml",
+        &template::theme(theme, &theme.name),
+    )?;
+    // The master has the theme's background.
+    let mut master_rels = SlideRels::from(Layout::ALL.len() + 2);
+    let background = theme.background.as_ref().map(|background| {
+        let mut w = Writer::fragment();
+        slide::background_fill(&mut w, &pres, background, &mut master_rels);
+        w
+    });
     package.add(
         "ppt/slideMasters/slideMaster1.xml",
-        &template::slide_master(size),
+        &template::slide_master(size, theme, background),
     )?;
+    let master_images = master_rels.images.iter().filter_map(|(image, id)| {
+        let part = media.get(image)?;
+        Some((id.clone(), REL_IMAGE, format!("../{part}"), false))
+    });
     let layout_rels: Vec<(String, &str, String, bool)> = Layout::ALL
         .iter()
         .enumerate()
@@ -62,6 +77,7 @@ pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
             "../theme/theme1.xml".to_owned(),
             false,
         )])
+        .chain(master_images)
         .collect();
     package.add(
         "ppt/slideMasters/_rels/slideMaster1.xml.rels",
@@ -98,12 +114,16 @@ pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
                 false,
             )]),
         )?;
-        package.add("ppt/theme/theme2.xml", &template::theme("Kernova Notes"))?;
+        package.add(
+            "ppt/theme/theme2.xml",
+            &template::theme(&kernova_slides::Theme::default(), "Kernova Notes"),
+        )?;
     }
 
     for (index, slide) in pres.slides().iter().enumerate() {
         let n = index + 1;
-        let mut rels = SlideRels::new();
+        // `rId1` is the layout and `rId2` the notes slide.
+        let mut rels = SlideRels::from(3);
         let xml = slide::slide_part(&pres, slide, &mut rels);
         package.add(&format!("ppt/slides/slide{n}.xml"), &xml)?;
         let mut list = vec![(

@@ -6,7 +6,7 @@
 //! nor has to know what it is. A file nothing was changed in comes back
 //! byte for byte.
 
-use crate::package::{Package, Relationship, rels_part, resolve, split_part};
+use crate::package::{Package, Parts, Relationship, Relationships, rels_part, resolve, split_part};
 use crate::tree::{Elem, Tree};
 use crate::{OpcError, xml};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -108,6 +108,26 @@ pub struct Editor<'a> {
     removed: BTreeSet<String>,
     /// Relationships read so far, by their source part's key.
     rels: BTreeMap<String, Rels>,
+}
+
+impl Parts for Editor<'_> {
+    fn has_part(&self, part: &str) -> bool {
+        Editor::has_part(self, part)
+    }
+
+    fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, OpcError> {
+        Editor::read(self, part)
+    }
+
+    fn relationships(&mut self, part: &str) -> Result<Relationships, OpcError> {
+        Ok(Relationships {
+            list: Editor::relationships(self, part)?,
+        })
+    }
+
+    fn content_type_of(&mut self, part: &str) -> Result<Option<String>, OpcError> {
+        Ok(Editor::content_type(self, part).map(str::to_owned))
+    }
 }
 
 impl<'a> Editor<'a> {

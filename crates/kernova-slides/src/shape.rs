@@ -1,7 +1,7 @@
 //! Shapes on a slide: their place, and what they show.
 
 use crate::text::TextBody;
-use crate::{EditError, ShapeId};
+use crate::{EditError, FileOrigin, ShapeId};
 use kernova_document::{Color, ImageId};
 use serde::{Deserialize, Serialize};
 
@@ -821,6 +821,9 @@ pub struct Shape {
     pub placeholder: Option<Placeholder>,
     #[serde(flatten)]
     pub kind: ShapeKind,
+    /// The shape of a PowerPoint file it was read from.
+    #[serde(skip)]
+    pub origin: FileOrigin,
 }
 
 impl Shape {
@@ -833,6 +836,7 @@ impl Shape {
             frame,
             placeholder: None,
             kind,
+            origin: FileOrigin::default(),
         }
     }
 

@@ -1,7 +1,7 @@
 //! Reading DrawingML text (`p:txBody`, `a:txBody`) into a [`TextBody`].
 
 use super::theme::{ColorContext, Theme};
-use super::{Warning, Warnings};
+use super::{Kept, Warning, Warnings};
 use crate::package::Relationships;
 use crate::units::{is_true, parse_number, percentage};
 use crate::vocab::REL_SUFFIX_HYPERLINK;
@@ -222,7 +222,7 @@ impl TextContext<'_> {
         {
             Some(crate::units::encode_uri(&rel.target))
         } else {
-            warnings.add(Warning::InternalLinks);
+            warnings.keep(Kept::Links, 1);
             None
         }
     }

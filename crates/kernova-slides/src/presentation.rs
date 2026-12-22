@@ -2,10 +2,10 @@
 
 use crate::shape::{Frame, Shape, ShapeKind};
 use crate::slide::Slide;
-use crate::{Background, EditError, ShapeId, SlideId, Theme};
-use kernova_document::{ImageData, ImageId, Metadata};
+use crate::{Background, EditError, FileOrigin, ShapeId, SlideId, Theme};
+use kernova_document::{ImageData, ImageId, Metadata, SourceFile};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// EMU in an inch.
 pub const EMU_PER_INCH: i64 = 914_400;
@@ -137,6 +137,8 @@ pub struct Presentation {
     next_slide_id: u64,
     #[serde(skip)]
     next_shape_id: u64,
+    #[serde(skip)]
+    source: Option<SourceFile>,
 }
 
 impl PartialEq for Presentation {
@@ -168,6 +170,36 @@ impl Presentation {
 
     pub fn meta(&self) -> &Metadata {
         &self.meta
+    }
+
+    /// The PowerPoint file the presentation was opened from, which saving
+    /// as one changes rather than writing a new one: it holds more than the
+    /// presentation does. Slides and shapes say which of its they are: see
+    /// [`Slide::origin`].
+    pub fn source(&self) -> Option<&SourceFile> {
+        self.source.as_ref()
+    }
+
+    /// Gives a presentation from one of Kernova's own files the PowerPoint
+    /// file that was kept beside it. `slides` and `shapes` pair ids of the
+    /// presentation with the numbers slides and shapes have in the file.
+    pub fn restore_source(
+        &mut self,
+        source: SourceFile,
+        slides: &HashMap<SlideId, u64>,
+        shapes: &HashMap<ShapeId, u64>,
+    ) {
+        for slide in &mut self.slides {
+            if let Some(id) = slides.get(&slide.id) {
+                slide.origin = FileOrigin::new(source.clone(), *id);
+            }
+            for shape in &mut slide.shapes {
+                if let Some(id) = shapes.get(&shape.id) {
+                    shape.origin = FileOrigin::new(source.clone(), *id);
+                }
+            }
+        }
+        self.source = Some(source);
     }
 
     pub fn slide_size(&self) -> SlideSize {
@@ -434,6 +466,8 @@ pub struct PresentationBuilder {
     pub images: BTreeMap<ImageId, ImageData>,
     pub theme: Theme,
     pub slides: Vec<Slide>,
+    /// See [`Presentation::source`].
+    pub source: Option<SourceFile>,
 }
 
 impl PresentationBuilder {
@@ -488,6 +522,7 @@ impl PresentationBuilder {
             slides,
             next_slide_id: 1,
             next_shape_id: 1,
+            source: self.source,
         };
         presentation.recount();
         debug_assert_eq!(presentation.check(), Ok(()));
@@ -523,6 +558,7 @@ impl TryFrom<PresentationData> for Presentation {
             slides: data.slides,
             next_slide_id: 1,
             next_shape_id: 1,
+            source: None,
         };
         for slide in &mut presentation.slides {
             slide.normalize();

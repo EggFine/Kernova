@@ -1,15 +1,18 @@
 //! Reading a slide's shape tree (`p:spTree`) into shapes: `p:sp`,
 //! `p:cxnSp`, `p:pic`, tables in `p:graphicFrame`, and groups, which are
-//! flattened into the shapes they hold.
+//! flattened into the shapes they hold. What Kernova has no shape for gets
+//! a [card](super::cards).
 
+use super::cards::Card;
 use super::images::Images;
 use super::master::LayoutInfo;
 use super::text::{TextContext, first_gradient_color};
 use super::theme::ColorContext;
-use super::{Budget, Warning, Warnings};
-use crate::package::{Package, Relationships};
+use super::styles::{Levels, levels};
+use super::{Budget, Kept, Tools, Warning, Warnings};
+use crate::package::{Parts, Relationships};
 use crate::units::{coordinate, emu, is_true, length, parse_number, percentage};
-use crate::vocab::{DASHES, LINE_ENDS, URI_CHART, URI_DIAGRAM, URI_TABLE, placeholder_kind};
+use crate::vocab::{DASHES, LINE_ENDS, URI_CHART, URI_CHARTEX, URI_DIAGRAM, URI_TABLE, placeholder_kind};
 use crate::xml::Element;
 use kernova_slides::{
     Adjustment, Color, Crop, Dash, Frame, Geometry, LineEnd, MAX_ADJUSTMENTS, MAX_LINE_WIDTH,
@@ -93,7 +96,7 @@ pub(crate) struct GroupTransform {
 }
 
 impl GroupTransform {
-    fn parse(xfrm: &Element) -> Option<GroupTransform> {
+    pub fn parse(xfrm: &Element) -> Option<GroupTransform> {
         let frame = xfrm_frame(xfrm)?;
         let off = xfrm.child("a:chOff");
         let ext = xfrm.child("a:chExt");
@@ -158,38 +161,52 @@ impl GroupTransform {
     }
 }
 
+/// Where a shape was read from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShapeSource {
+    /// Its element in the shape tree: which child element of the tree, then
+    /// which of that one's, and so on, as groups and alternatives hold it.
+    pub path: Vec<usize>,
+    /// The shape is only a card for what the file has there.
+    pub card: bool,
+    /// The text style the shape sets for itself (`a:lstStyle`).
+    pub levels: Option<Box<Levels>>,
+}
+
 /// Reads the shapes of one slide.
-pub(crate) struct ShapeReader<'s, 'p> {
-    pub package: &'s mut Package<'p>,
+pub(crate) struct ShapeReader<'s> {
+    pub package: &'s mut dyn Parts,
     pub rels: &'s Relationships,
     pub layout: &'s LayoutInfo,
     pub images: &'s mut Images,
     pub budget: &'s mut Budget,
     pub warnings: &'s mut Warnings,
     pub shapes: Vec<Shape>,
+    /// Where each of `shapes` is.
+    pub sources: Vec<ShapeSource>,
+    path: Vec<usize>,
     /// The groups around the shapes being read, outermost first.
     groups: Vec<GroupTransform>,
     /// The fill of the innermost group, for `a:grpFill`.
     group_fill: Vec<Option<Color>>,
 }
 
-impl<'s, 'p> ShapeReader<'s, 'p> {
+impl<'s> ShapeReader<'s> {
     pub fn new(
-        package: &'s mut Package<'p>,
         rels: &'s Relationships,
         layout: &'s LayoutInfo,
-        images: &'s mut Images,
-        budget: &'s mut Budget,
-        warnings: &'s mut Warnings,
+        tools: &'s mut Tools<'_>,
     ) -> Self {
         ShapeReader {
-            package,
+            package: &mut *tools.parts,
             rels,
             layout,
-            images,
-            budget,
-            warnings,
+            images: &mut *tools.images,
+            budget: &mut *tools.budget,
+            warnings: &mut *tools.warnings,
             shapes: Vec::new(),
+            sources: Vec::new(),
+            path: Vec::new(),
             groups: Vec::new(),
             group_fill: Vec::new(),
         }
@@ -201,16 +218,22 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
 
     /// Reads the shapes in a shape tree or group, in order.
     pub fn read_tree(&mut self, tree: &Element) {
-        for child in tree.elements() {
+        for (index, child) in tree.elements().enumerate() {
             if self.shapes.len() >= MAX_SHAPES {
                 self.warnings.add(Warning::TooManyShapes);
                 return;
             }
+            self.path.push(index);
             self.read_shape(child);
+            self.path.pop();
         }
     }
 
     fn read_shape(&mut self, element: &Element) {
+        if is_hidden(element) {
+            self.warnings.keep(Kept::Hidden, 1);
+            return;
+        }
         match element.name.as_str() {
             "p:sp" => self.geometry(element, false),
             "p:cxnSp" => self.geometry(element, true),
@@ -218,17 +241,48 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
             "p:grpSp" => self.group(element),
             "p:graphicFrame" => self.graphic_frame(element),
             "mc:AlternateContent" => {
-                // The fallback is what an older PowerPoint shows, which a
-                // reader of the base format should understand.
-                let chosen = element
-                    .child("mc:Fallback")
-                    .or_else(|| element.child("mc:Choice"));
-                if let Some(chosen) = chosen {
+                let formula = element
+                    .children_named("mc:Choice")
+                    .any(|choice| holds(choice, "a14:m"));
+                self.warnings.keep(Kept::Formulas, formula.into());
+                if let Some((index, chosen)) = alternative(element) {
+                    self.path.push(index);
                     self.read_tree(chosen);
+                    self.path.pop();
                 }
             }
-            "p:contentPart" => self.warnings.add(Warning::Ink),
+            "p:contentPart" => {
+                let nv = element.child("p14:nvContentPartPr");
+                let name = nv
+                    .and_then(|nv| nv.child("p14:cNvPr"))
+                    .and_then(|c| c.attr("name"))
+                    .unwrap_or_default()
+                    .to_owned();
+                let frame = self.frame(element.child("p14:xfrm")).unwrap_or_default();
+                self.warnings.keep(Kept::Ink, 1);
+                self.card(Card::Ink, name, None, frame);
+            }
             _ => {}
+        }
+    }
+
+    /// Puts a card where the file has something Kernova has no shape for.
+    fn card(
+        &mut self,
+        card: Card,
+        name: String,
+        placeholder: Option<Placeholder>,
+        frame: Frame,
+    ) {
+        if let Some(image) = self.images.card(card, frame.width, frame.height) {
+            let picture = Picture {
+                image,
+                crop: Crop::default(),
+            };
+            self.push(name, placeholder, frame, ShapeKind::Picture(picture));
+            if let Some(source) = self.sources.last_mut() {
+                source.card = true;
+            }
         }
     }
 
@@ -269,11 +323,18 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
                 .inherited_frame(placeholder.kind, placeholder.index)
         });
         if nv.and_then(|nv| nv.child("p:nvPr")).is_some_and(|nv| {
-            nv.child("a:videoFile").is_some()
-                || nv.child("a:audioFile").is_some()
+            [
+                "a:videoFile",
+                "a:audioFile",
+                "a:wavAudioFile",
+                "a:audioCd",
+                "a:quickTimeFile",
+            ]
+            .iter()
+            .any(|name| nv.child(name).is_some())
                 || has_media_extension(nv)
         }) {
-            self.warnings.add(Warning::Media);
+            self.warnings.keep(Kept::Media, 1);
         }
         (name, placeholder, frame.unwrap_or_default())
     }
@@ -288,6 +349,11 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
         let mut shape = Shape::new(ShapeId(0), name, frame, kind);
         shape.placeholder = placeholder;
         self.shapes.push(shape);
+        self.sources.push(ShapeSource {
+            path: self.path.clone(),
+            card: false,
+            levels: None,
+        });
     }
 
     fn geometry(&mut self, element: &Element, connector: bool) {
@@ -356,6 +422,13 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
             text_box,
         };
         self.push(name, placeholder, frame, ShapeKind::Geometry(geometry));
+        let own = element
+            .child("p:txBody")
+            .and_then(|body| body.child("a:lstStyle"))
+            .filter(|list| list.elements().next().is_some());
+        if let (Some(own), Some(source)) = (own, self.sources.last_mut()) {
+            source.levels = Some(Box::new(levels(own, colors)));
+        }
     }
 
     /// The preset geometry of a shape's properties and its adjustments;
@@ -493,10 +566,13 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
         let nv = element.child("p:nvPicPr");
         let props = element.child("p:spPr");
         let (name, placeholder, frame) = self.common(nv, props.and_then(|p| p.child("a:xfrm")));
-        let Some(picture) = element.child("p:blipFill").and_then(|blip| self.blip(blip)) else {
-            return;
-        };
-        self.push(name, placeholder, frame, ShapeKind::Picture(picture));
+        match element.child("p:blipFill").and_then(|blip| self.blip(blip)) {
+            Some(picture) => self.push(name, placeholder, frame, ShapeKind::Picture(picture)),
+            None => {
+                self.warnings.keep(Kept::Pictures, 1);
+                self.card(Card::Picture, name, placeholder, frame);
+            }
+        }
     }
 
     /// The picture an `a:blipFill`'s `a:blip` shows, with its crop.
@@ -553,24 +629,39 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
             return;
         };
         let uri = data.attr("uri").unwrap_or_default();
+        let nv = element.child("p:nvGraphicFramePr");
+        let (name, placeholder, mut frame) = self.common(nv, element.child("p:xfrm"));
         if uri == URI_TABLE
             && let Some(table) = data.child("a:tbl")
         {
-            let nv = element.child("p:nvGraphicFramePr");
-            let (name, placeholder, mut frame) = self.common(nv, element.child("p:xfrm"));
             // PowerPoint does not turn or mirror tables.
             frame.rotation = 0.0;
             frame.flip_h = false;
             frame.flip_v = false;
             let table = self.table(table);
             self.push(name, placeholder, frame, ShapeKind::Table(table));
-        } else if uri == URI_CHART || uri.ends_with("/chart") {
-            self.warnings.add(Warning::Charts);
-        } else if uri == URI_DIAGRAM {
-            self.warnings.add(Warning::SmartArt);
-        } else {
-            self.warnings.add(Warning::Objects);
+            return;
         }
+        let (card, kept) = if uri == URI_CHART || uri.ends_with("/chart") || uri == URI_CHARTEX {
+            (Card::Chart, Kept::Charts)
+        } else if uri == URI_DIAGRAM || uri.ends_with("/diagram") {
+            (Card::Diagram, Kept::SmartArt)
+        } else {
+            (Card::Object, Kept::Objects)
+        };
+        self.warnings.keep(kept, 1);
+        // An embedded object comes with a picture of itself.
+        if card == Card::Object
+            && let Some(fill) = object_picture(data).and_then(|picture| picture.child("p:blipFill"))
+            && let Some(picture) = self.blip(fill)
+        {
+            self.push(name, placeholder, frame, ShapeKind::Picture(picture));
+            if let Some(source) = self.sources.last_mut() {
+                source.card = true;
+            }
+            return;
+        }
+        self.card(card, name, placeholder, frame);
     }
 
     fn table(&mut self, element: &Element) -> Table {
@@ -679,13 +770,64 @@ fn has_media_extension(nv: &Element) -> bool {
     })
 }
 
-/// Whether a text body holds no characters.
+/// Whether a text body shows no characters. The picture that stands for a
+/// formula holds a space.
 fn text_is_empty(body: &Element) -> bool {
     body.children_named("a:p").all(|p| {
         p.elements()
             .filter(|e| e.is("a:r") || e.is("a:fld"))
-            .all(|r| r.child("a:t").is_none_or(|t| t.text().is_empty()))
+            .all(|r| r.child("a:t").is_none_or(|t| t.text().trim().is_empty()))
     })
+}
+
+/// The branch of an `mc:AlternateContent` to read, and its place among its
+/// elements. The fallback is what an older PowerPoint shows, which a reader
+/// of the base format should understand, unless it only says that something
+/// is missing.
+pub(crate) fn alternative(element: &Element) -> Option<(usize, &Element)> {
+    let branch = |name: &str| {
+        element
+            .elements()
+            .enumerate()
+            .find(|(_, branch)| branch.is(name) && branch.elements().next().is_some())
+    };
+    let (choice, fallback) = (branch("mc:Choice"), branch("mc:Fallback"));
+    let holds = |branch: Option<(usize, &Element)>, name: &str| {
+        branch.is_some_and(|(_, branch)| branch.child(name).is_some())
+    };
+    if holds(choice, "p:graphicFrame") && holds(fallback, "p:sp") {
+        return choice;
+    }
+    fallback.or(choice)
+}
+
+/// Whether an element with the name is somewhere inside `element`.
+fn holds(element: &Element, name: &str) -> bool {
+    element.elements().any(|e| e.is(name) || holds(e, name))
+}
+
+/// Whether the shape is one that the selection pane has hidden.
+fn is_hidden(element: &Element) -> bool {
+    element
+        .elements()
+        .next()
+        .filter(|nv| nv.name.starts_with("p:nv"))
+        .and_then(|nv| nv.child("p:cNvPr"))
+        .and_then(|c| c.attr("hidden"))
+        .is_some_and(is_true)
+}
+
+/// The `p:pic` that shows an embedded object.
+fn object_picture(data: &Element) -> Option<&Element> {
+    let object = data.elements().find_map(|e| match e.name.as_str() {
+        "p:oleObj" => Some(e),
+        "mc:AlternateContent" => e
+            .elements()
+            .filter_map(|branch| branch.child("p:oleObj"))
+            .find(|object| object.child("p:pic").is_some()),
+        _ => None,
+    })?;
+    object.child("p:pic")
 }
 
 #[cfg(test)]

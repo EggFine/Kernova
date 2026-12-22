@@ -2,7 +2,7 @@
 
 use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind};
 use crate::text::TextBody;
-use crate::{Background, EditError, ShapeId, SlideId, SlideSize};
+use crate::{Background, EditError, FileOrigin, ShapeId, SlideId, SlideSize};
 use serde::{Deserialize, Serialize};
 
 /// The layout a slide was made from, which says what placeholders it
@@ -147,6 +147,9 @@ pub struct Slide {
     /// Left out of the slide show.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// The slide of a PowerPoint file it was read from.
+    #[serde(skip)]
+    pub origin: FileOrigin,
 }
 
 /// The properties of a slide apart from its shapes, which
@@ -169,6 +172,7 @@ impl Slide {
             notes: String::new(),
             background: None,
             hidden: false,
+            origin: FileOrigin::default(),
         }
     }
 

@@ -24,16 +24,20 @@ mod units;
 mod vocab;
 
 use kernova_ooxml::{OpcError, package, xml};
-use kernova_slides::Presentation;
+use kernova_slides::{Presentation, SourceFile};
 
 /// A presentation read from a PPTX file, with notes on what could not be
 /// carried over.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedPresentation {
     pub presentation: Presentation,
-    /// One line per kind of content that was dropped or approximated, for
-    /// showing to the user, in Chinese like the rest of the interface.
+    /// One line per kind of content that Kernova shows otherwise than
+    /// PowerPoint does, for showing to the user, in Chinese like the rest of
+    /// the interface. Saving changes none of it in the file.
     pub warnings: Vec<String>,
+    /// What the file holds that Kernova does not show, such as `图表 2 个`.
+    /// It stays in the file.
+    pub kept: Vec<String>,
 }
 
 /// Why a PPTX file could not be read or written.
@@ -75,7 +79,12 @@ impl From<OpcError> for PptxError {
 /// loss is reported once in [`ImportedPresentation::warnings`]. Slides and
 /// shapes are numbered afresh from 1.
 pub fn import(bytes: &[u8]) -> Result<ImportedPresentation, PptxError> {
-    import::import(bytes)
+    let read = import::import(&SourceFile::new(bytes.to_vec()))?;
+    Ok(ImportedPresentation {
+        presentation: read.presentation,
+        warnings: read.warnings,
+        kept: read.kept,
+    })
 }
 
 /// Writes a presentation as a PPTX file. Picture data no shape shows is

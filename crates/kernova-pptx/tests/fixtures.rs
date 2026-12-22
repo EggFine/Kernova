@@ -64,7 +64,7 @@ fn geometry(shape: &kernova_slides::Shape) -> &kernova_slides::Geometry {
 #[test]
 fn python_pptx_sample() {
     let imported = fixture("python-pptx-sample.pptx");
-    assert_eq!(imported.warnings, ["组合已拆开为单独的形状，位置不变。"]);
+    assert_eq!(imported.warnings, ["组合里的形状在这里各是各的，存回去还是组合。"]);
     let pres = imported.presentation;
     assert_eq!(pres.slide_size(), kernova_slides::SlideSize::STANDARD);
     assert_eq!(pres.meta().title.as_deref(), Some("Fixture deck"));
@@ -92,12 +92,14 @@ fn python_pptx_sample() {
     assert_eq!(slides[0].title().as_deref(), Some("季度报告"));
     // The text keeps the look the file's master gave it where Kernova's
     // master would give another: its title's 44 points (Kernova's title
-    // slide has 60) and theme fonts, centred titles, and the body's sizes
-    // and dashes for second-level bullets.
+    // slide has 60), centred titles, and the body's sizes and dashes for
+    // second-level bullets. Its fonts are the theme's.
     let format = &geometry(title).text.paragraphs[0].runs[0].format;
     assert_eq!(format.size, Some(44.0));
-    assert_eq!(format.font.as_deref(), Some("Calibri"));
-    assert_eq!(format.font_east_asian.as_deref(), Some("宋体"));
+    assert_eq!((&format.font, &format.font_east_asian), (&None, &None));
+    let fonts = &pres.theme().fonts;
+    assert_eq!(fonts.heading.latin, "Calibri");
+    assert_eq!(fonts.heading.east_asian, "宋体");
     let agenda = &geometry(&slides[1].shapes[0]).text.paragraphs[0];
     assert_eq!(agenda.alignment, Some(kernova_slides::Alignment::Center));
     assert_eq!(agenda.runs[0].format.size, None);
@@ -213,9 +215,9 @@ fn python_pptx_sample() {
 fn libreoffice_resaved() {
     let imported = fixture("libreoffice-resaved.pptx");
     for warning in [
-        "阴影、发光、映像和三维效果没有导入。",
-        "渐变、图案和图片填充已改为纯色或去掉。",
-        "组合已拆开为单独的形状，位置不变。",
+        "阴影、发光、映像和三维效果先不显示。",
+        "渐变、图案和图片填充先显示成纯色，或者不显示。",
+        "组合里的形状在这里各是各的，存回去还是组合。",
     ] {
         assert!(
             imported.warnings.contains(&warning.to_owned()),
@@ -225,9 +227,9 @@ fn libreoffice_resaved() {
     }
     // LibreOffice's empty transitions are no animation.
     assert!(
-        !imported.warnings.iter().any(|w| w.contains("动画")),
+        !imported.kept.iter().any(|w| w.contains("切换")),
         "{:?}",
-        imported.warnings
+        imported.kept
     );
     let pres = imported.presentation;
     let slides = pres.slides();

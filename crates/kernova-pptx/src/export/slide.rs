@@ -20,12 +20,12 @@ pub(crate) struct SlideRels {
 }
 
 impl SlideRels {
-    /// `rId1` is the layout and `rId2` the notes slide.
-    pub fn new() -> Self {
+    /// Counts its ids up from `next`.
+    pub fn from(next: usize) -> Self {
         SlideRels {
             images: BTreeMap::new(),
             links: Vec::new(),
-            next: 3,
+            next,
         }
     }
 
@@ -63,13 +63,7 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     }
     w.open("p:sld", &attrs);
     w.open("p:cSld", &[]);
-    // The theme's own background goes on each slide that has none, as the
-    // exported master has only the plain one.
-    if let Some(background) = slide
-        .background
-        .as_ref()
-        .or(pres.theme().background.as_ref())
-    {
+    if let Some(background) = &slide.background {
         background_fill(&mut w, pres, background, rels);
     }
     tree_start(&mut w);
@@ -559,7 +553,7 @@ fn paragraph_props(w: &mut Writer, paragraph: &TextParagraph, indent: bool) {
 
 /// A slide's `p:bg`: a colour, a gradient, or a picture stretched over the
 /// slide or tiled.
-fn background_fill(
+pub(crate) fn background_fill(
     w: &mut Writer,
     pres: &Presentation,
     background: &kernova_slides::Background,

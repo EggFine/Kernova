@@ -60,7 +60,7 @@ fn missing_package_relationships_fall_back_to_the_usual_path() {
     let imported = import_parts(&[("ppt/presentation.xml", PRESENTATION)]).unwrap();
     // Its one slide cannot be found, which is said once.
     assert!(imported.presentation.slides().is_empty());
-    assert_eq!(imported.warnings, ["有的幻灯片无法读取，已跳过。"]);
+    assert_eq!(imported.warnings, ["有的幻灯片无法读取，先不显示。"]);
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn broken_slides_are_skipped() {
     // The second slide's XML is cut short.
     let imported = kernova_pptx::import(&bytes).unwrap();
     assert_eq!(imported.presentation.slides().len(), 2);
-    assert_eq!(imported.warnings, ["有的幻灯片无法读取，已跳过。"]);
+    assert_eq!(imported.warnings, ["有的幻灯片无法读取，先不显示。"]);
 }
 
 #[test]
@@ -120,13 +120,14 @@ fn bad_relationships_and_parts() {
     // The one real slide is read once, though listed twice.
     assert_eq!(pres.slides().len(), 1);
     assert_eq!(pres.slides()[0].plain_text(), "kept");
-    assert_eq!(pres.slides()[0].shapes.len(), 1);
+    // The picture outside the file has a card.
+    assert_eq!(pres.slides()[0].shapes.len(), 2);
     // The absurd size is clamped.
     assert!(pres.slide_size().is_valid());
     assert!(
         imported
             .warnings
-            .contains(&"有的幻灯片无法读取，已跳过。".to_owned())
+            .contains(&"有的幻灯片无法读取，先不显示。".to_owned())
     );
 }
 
@@ -137,14 +138,14 @@ fn absurd_values_are_clamped() {
         // A table whose rows have too few and too many cells, and spans
         // that run off it.
         r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="t"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm rot="5400000"><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr><a:tableStyleId>not-a-guid</a:tableStyleId></a:tblPr><a:tblGrid><a:gridCol w="50"/><a:gridCol w="-50"/></a:tblGrid><a:tr h="10"><a:tc gridSpan="9" rowSpan="9"><a:txBody><a:bodyPr/><a:p><a:r><a:t>a</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr h="10"><a:tc/><a:tc/><a:tc/></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#.to_owned(),
-        // Kinds of content that are not imported.
+        // Kinds of content that get a card.
         r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="c"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"/></a:graphic></p:graphicFrame><p:contentPart r:id="x"/>"#.to_owned(),
     ];
     let slide = shapes.concat();
     let imported = kernova_pptx::import(&deck(&[&slide], "", "", None)).unwrap();
     let pres = imported.presentation;
     let shapes = &pres.slides()[0].shapes;
-    assert_eq!(shapes.len(), 2);
+    assert_eq!(shapes.len(), 4);
     let frame = shapes[0].frame;
     assert_eq!(frame.y, -kernova_slides::MAX_COORDINATE);
     assert_eq!((frame.width, frame.height), (0, 0));
@@ -185,10 +186,8 @@ fn absurd_values_are_clamped() {
     );
     assert_eq!(table.style, None);
     for warning in [
-        "图表没有导入。",
-        "墨迹没有导入。",
-        "自定义形状（如任意多边形）已改为矩形。",
-        "有的表格格式有误，已补齐缺少的单元格。",
+        "自定义形状（如任意多边形）先显示成矩形。",
+        "有的表格格式有误，缺少的单元格显示成空的。",
     ] {
         assert!(
             imported.warnings.contains(&warning.to_owned()),
@@ -196,6 +195,7 @@ fn absurd_values_are_clamped() {
             imported.warnings
         );
     }
+    assert_eq!(imported.kept, ["图表 1 个", "墨迹 1 处"]);
     // Whatever came in can be written and read back unchanged.
     let again = kernova_pptx::import(&kernova_pptx::export(&pres).unwrap()).unwrap();
     assert_eq!(again.presentation, pres);
@@ -210,7 +210,7 @@ fn many_shapes_are_capped() {
     assert!(
         imported
             .warnings
-            .contains(&"有的幻灯片上形状太多，只导入了前 10000 个。".to_owned())
+            .contains(&"有的幻灯片上形状太多，只显示前 10000 个。".to_owned())
     );
 }
 
@@ -237,9 +237,7 @@ fn unknown_pictures_are_reported() {
         .map(|(n, c)| (n.as_str(), c.as_slice()))
         .collect();
     let imported = kernova_pptx::import(&package(&refs)).unwrap();
-    assert!(imported.presentation.slides()[0].shapes.is_empty());
-    assert_eq!(
-        imported.warnings,
-        ["有的图片格式（如 EMF、WMF）无法识别，没有导入。"]
-    );
+    let shapes = &imported.presentation.slides()[0].shapes;
+    assert!(shapes.len() == 1 && shapes[0].image().is_some());
+    assert_eq!(imported.kept, ["无法显示的图片（如 EMF、WMF） 1 张"]);
 }

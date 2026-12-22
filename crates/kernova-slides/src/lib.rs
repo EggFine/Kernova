@@ -22,6 +22,7 @@
 mod error;
 mod history;
 mod id;
+mod origin;
 mod presentation;
 mod shape;
 mod slide;
@@ -32,6 +33,7 @@ mod transaction;
 pub use error::EditError;
 pub use history::History;
 pub use id::{ShapeId, SlideId};
+pub use origin::FileOrigin;
 pub use presentation::{
     EMU_PER_INCH, EMU_PER_PIXEL, EMU_PER_POINT, MAX_SLIDE_SIDE, MIN_SLIDE_SIDE, OutlineEntry,
     Presentation, PresentationBuilder, SlideSize,
@@ -56,7 +58,7 @@ pub use transaction::{Step, Transaction, Tx, ZOrder};
 
 // The types the model shares with Kernova's documents.
 pub use kernova_document::{
-    Alignment, Color, ImageData, ImageFormat, ImageId, Metadata, Origin, VerticalAlign,
+    Alignment, Color, ImageData, ImageFormat, ImageId, Metadata, Origin, SourceFile, VerticalAlign,
 };
 // What the three kinds of file share for undo.
 pub use kernova_history::{RequestId, RequestState, Revision};

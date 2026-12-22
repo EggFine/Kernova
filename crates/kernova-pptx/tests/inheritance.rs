@@ -96,7 +96,7 @@ fn groups_are_flattened_through_every_level() {
         sp(6, "", &xfrm(1, 1, 1, 1), "after"),
     );
     let (pres, warnings) = import(&[&outer], "", "", None);
-    assert_eq!(warnings, ["组合已拆开为单独的形状，位置不变。"]);
+    assert_eq!(warnings, ["组合里的形状在这里各是各的，存回去还是组合。"]);
     let shapes = &pres.slides()[0].shapes;
     let names: Vec<&str> = shapes.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["Shape 5", "Shape 4", "Shape 6"]);
@@ -172,12 +172,18 @@ fn theme_colours_fonts_and_styles_are_resolved() {
     let imported = kernova_pptx::import(&bytes).unwrap();
     let pres = imported.presentation;
     let slide = &pres.slides()[0];
-    assert_eq!(
-        slide.background,
-        Some(kernova_slides::Background::Solid(Color::rgb(
-            0xEE, 0xEE, 0xEE
-        )))
-    );
+    // The master's background is the theme's, which the slide takes.
+    let background = kernova_slides::Background::Solid(Color::rgb(0xEE, 0xEE, 0xEE));
+    assert_eq!(slide.background, None);
+    assert_eq!(pres.background_of(slide), background);
+    let theme = pres.theme();
+    assert_eq!(theme.background, Some(background));
+    assert_eq!((theme.name.as_str(), theme.dark), ("t", false));
+    assert_eq!(theme.accent1(), Color::rgb(0xAA, 0, 0));
+    assert_eq!(theme.colors.light1, Color::rgb(0xFA, 0xFA, 0xFA));
+    assert_eq!(theme.fonts.heading.latin, "Georgia");
+    assert_eq!(theme.fonts.heading.east_asian, "黑体");
+    assert_eq!(theme.fonts.body.latin, "Verdana");
     let ShapeKind::Geometry(styled) = &slide.shapes[0].kind else {
         panic!()
     };
@@ -266,10 +272,14 @@ fn pictures_are_read_once_and_cropped() {
     slide.push_str(&picture(500, "rIdMissing"));
     slide.push_str(&picture(501, "rIdOut"));
     slide.push_str(&picture(502, "rIdNope"));
-    let (pres, warnings) = import(&[&slide, &slide], "", "", None);
-    assert_eq!(pres.images().len(), 1);
-    assert_eq!(pres.slides()[0].shapes.len(), 200);
-    assert_eq!(pres.slides()[1].shapes.len(), 200);
+    let bytes = deck(&[&slide, &slide], "", "", None);
+    let imported = kernova_pptx::import(&bytes).unwrap();
+    let pres = imported.presentation;
+    // The picture, and the card that stands for the three that are not
+    // there.
+    assert_eq!(pres.images().len(), 2);
+    assert_eq!(pres.slides()[0].shapes.len(), 203);
+    assert_eq!(pres.slides()[1].shapes.len(), 203);
     let ShapeKind::Picture(picture) = &pres.slides()[0].shapes[0].kind else {
         panic!()
     };
@@ -282,5 +292,6 @@ fn pictures_are_read_once_and_cropped() {
         ),
         (0.1, -0.05, 0.25, 0.0)
     );
-    assert_eq!(warnings, ["有的图片在文件中找不到，没有导入。"]);
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    assert_eq!(imported.kept, ["无法显示的图片（如 EMF、WMF） 6 张"]);
 }

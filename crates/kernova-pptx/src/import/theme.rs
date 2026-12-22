@@ -1,9 +1,10 @@
 //! A slide master's theme: its colours, fonts and line widths, and the
 //! colour map that says which theme colour "text 1" or "background 1" is.
 
+use crate::package::Relationships;
 use crate::units::{parse_number, percentage};
 use crate::xml::Element;
-use kernova_slides::Color;
+use kernova_slides::{Background, Color, FontPair, ThemeColors, ThemeFonts};
 use std::collections::HashMap;
 
 /// The colour slots of a theme's colour scheme.
@@ -15,6 +16,7 @@ const SCHEME_SLOTS: &[&str] = &[
 /// What a theme gives, as far as the importer uses it.
 #[derive(Clone, Debug)]
 pub(crate) struct Theme {
+    name: String,
     colors: HashMap<String, Color>,
     major_latin: Option<String>,
     major_east_asian: Option<String>,
@@ -22,6 +24,11 @@ pub(crate) struct Theme {
     minor_east_asian: Option<String>,
     /// The widths of the theme's three line styles, in EMU.
     line_widths: [i64; 3],
+    /// The fills that `a:bgRef` and `a:fillRef` number, and the
+    /// relationships their pictures are found with.
+    fills: Vec<Element>,
+    background_fills: Vec<Element>,
+    pub rels: Relationships,
 }
 
 impl Default for Theme {
@@ -45,12 +52,16 @@ impl Default for Theme {
         .filter_map(|(slot, hex)| Some((slot.to_owned(), Color::from_hex(hex)?)))
         .collect();
         Theme {
+            name: kernova_slides::DEFAULT_THEME_NAME.to_owned(),
             colors,
             major_latin: None,
             major_east_asian: None,
             minor_latin: None,
             minor_east_asian: None,
             line_widths: [6350, 12700, 19050],
+            fills: Vec::new(),
+            background_fills: Vec::new(),
+            rels: Relationships::default(),
         }
     }
 }
@@ -60,9 +71,21 @@ impl Theme {
     /// values.
     pub fn parse(root: &Element) -> Theme {
         let mut theme = Theme::default();
+        if let Some(name) = root.attr("name").filter(|name| !name.trim().is_empty()) {
+            theme.name = name.to_owned();
+        }
         let Some(elements) = root.child("a:themeElements") else {
             return theme;
         };
+        let styles = elements.child("a:fmtScheme");
+        let list = |name: &str| -> Vec<Element> {
+            styles
+                .and_then(|styles| styles.child(name))
+                .map(|list| list.elements().cloned().collect())
+                .unwrap_or_default()
+        };
+        theme.fills = list("a:fillStyleLst");
+        theme.background_fills = list("a:bgFillStyleLst");
         if let Some(scheme) = elements.child("a:clrScheme") {
             let plain = ColorContext {
                 theme: &Theme::default(),
@@ -122,6 +145,61 @@ impl Theme {
         theme
     }
 
+    /// The fill `a:bgRef` means by `index`.
+    pub fn background_fill(&self, index: usize) -> Option<&Element> {
+        match index {
+            0 | 1000 => None,
+            1..1000 => self.fills.get(index - 1),
+            _ => self.background_fills.get(index - 1001),
+        }
+    }
+
+    /// The theme as a presentation has it, for a master with this theme,
+    /// this colour map and this background.
+    pub fn for_deck(
+        &self,
+        map: &ColorMap,
+        background: Option<Background>,
+    ) -> kernova_slides::Theme {
+        let usual = kernova_slides::Theme::default();
+        let color = |slot: &str| self.colors.get(slot).copied().unwrap_or(Color::BLACK);
+        let font = |font: &Option<String>, usual: &str| font.as_deref().unwrap_or(usual).to_owned();
+        let mut theme = kernova_slides::Theme {
+            name: self.name.clone(),
+            colors: ThemeColors {
+                dark1: color("dk1"),
+                light1: color("lt1"),
+                dark2: color("dk2"),
+                light2: color("lt2"),
+                accents: [
+                    color("accent1"),
+                    color("accent2"),
+                    color("accent3"),
+                    color("accent4"),
+                    color("accent5"),
+                    color("accent6"),
+                ],
+                link: color("hlink"),
+                followed_link: color("folHlink"),
+            },
+            fonts: ThemeFonts {
+                heading: FontPair {
+                    latin: font(&self.major_latin, &usual.fonts.heading.latin),
+                    east_asian: font(&self.major_east_asian, &usual.fonts.heading.east_asian),
+                },
+                body: FontPair {
+                    latin: font(&self.minor_latin, &usual.fonts.body.latin),
+                    east_asian: font(&self.minor_east_asian, &usual.fonts.body.east_asian),
+                },
+            },
+            dark: map.is_dark(),
+            background: None,
+        };
+        theme.background =
+            background.filter(|b| *b != Background::Solid(theme.background_color()));
+        theme
+    }
+
     /// The width of the theme's line style `index`, counted from 1 as
     /// `a:lnRef` counts.
     pub fn line_width(&self, index: usize) -> i64 {
@@ -178,6 +256,22 @@ impl ColorMap {
         map
     }
 
+    /// The map of a theme that is dark or not, and nothing else changed.
+    pub fn plain(dark: bool) -> ColorMap {
+        let mut map = ColorMap::default();
+        if dark {
+            for (name, slot) in [("bg1", "dk1"), ("tx1", "lt1"), ("bg2", "dk2"), ("tx2", "lt2")] {
+                map.map.insert(name.to_owned(), slot.to_owned());
+            }
+        }
+        map
+    }
+
+    /// Whether the background is one of the theme's dark colours.
+    pub fn is_dark(&self) -> bool {
+        self.slot("bg1").starts_with("dk")
+    }
+
     fn slot<'a>(&'a self, name: &'a str) -> &'a str {
         self.map.get(name).map_or(name, String::as_str)
     }
@@ -193,6 +287,12 @@ pub(crate) struct ColorContext<'a> {
 }
 
 impl ColorContext<'_> {
+    /// The colour "background 1" is.
+    pub fn background(&self) -> Color {
+        let slot = self.map.slot("bg1");
+        self.theme.colors.get(slot).copied().unwrap_or(Color::rgb(255, 255, 255))
+    }
+
     /// The colour of the first colour element inside `parent`, such as an
     /// `a:solidFill`'s.
     pub fn resolve_in(&self, parent: &Element) -> Option<Color> {

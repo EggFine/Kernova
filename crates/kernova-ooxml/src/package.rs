@@ -66,6 +66,65 @@ impl Relationships {
     }
 }
 
+/// What a package can be read from: a file, or one being changed.
+pub trait Parts {
+    fn has_part(&self, part: &str) -> bool;
+    /// The bytes of a part, or `None` if there is no such part.
+    fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, OpcError>;
+    /// The relationships of a part; `""` names the package itself.
+    fn relationships(&mut self, part: &str) -> Result<Relationships, OpcError>;
+    fn content_type_of(&mut self, part: &str) -> Result<Option<String>, OpcError>;
+
+    /// A part parsed as XML, or `None` if there is no such part.
+    fn read_xml(&mut self, part: &str) -> Result<Option<Element>, OpcError> {
+        let Some(bytes) = self.read(part)? else {
+            return Ok(None);
+        };
+        xml::parse(&bytes)
+            .map(Some)
+            .map_err(|message| OpcError::Xml {
+                part: part.trim_start_matches('/').to_owned(),
+                message,
+            })
+    }
+}
+
+impl Parts for Package<'_> {
+    fn has_part(&self, part: &str) -> bool {
+        Package::has_part(self, part)
+    }
+
+    fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, OpcError> {
+        Package::read(self, part)
+    }
+
+    fn relationships(&mut self, part: &str) -> Result<Relationships, OpcError> {
+        Package::relationships(self, part)
+    }
+
+    fn content_type_of(&mut self, part: &str) -> Result<Option<String>, OpcError> {
+        let Some(types) = Package::read_xml(self, "[Content_Types].xml")? else {
+            return Ok(None);
+        };
+        let part = part.trim_start_matches('/');
+        let extension = part.rsplit_once('.').map_or("", |(_, extension)| extension);
+        let same = |elem: &&Element, name: &str, value: &str| {
+            elem.attr(name)
+                .is_some_and(|known| known.trim_start_matches('/').eq_ignore_ascii_case(value))
+        };
+        Ok(types
+            .children_named("ct:Override")
+            .find(|elem| same(elem, "PartName", part))
+            .or_else(|| {
+                types
+                    .children_named("ct:Default")
+                    .find(|elem| same(elem, "Extension", extension))
+            })
+            .and_then(|elem| elem.attr("ContentType"))
+            .map(str::to_owned))
+    }
+}
+
 /// A package opened for reading.
 pub struct Package<'a> {
     archive: ZipArchive<Cursor<&'a [u8]>>,
