@@ -159,19 +159,17 @@ impl Editor {
         };
         let distance = self.viewport.size.height.max(px(100.));
         let distance = if down { distance } else { -distance };
-        let page_top = self.page_top(&layout, caret.page);
-        let target_y = page_top + caret.top + caret.height / 2. + distance;
         let goal = self.goal_x.unwrap_or(caret.x);
-        let (head, upstream) = self
-            .content_hit(&layout, point(self.page_left(&layout) + goal, target_y))
-            .unwrap_or((
-                if down {
-                    self.doc.end()
-                } else {
-                    self.doc.start()
-                },
-                false,
-            ));
+        let from = point(goal, caret.top + caret.height / 2.);
+        let target = self.in_content(&layout, caret.page, from) + point(px(0.), distance);
+        let (head, upstream) = self.content_hit(&layout, target).unwrap_or((
+            if down {
+                self.doc.end()
+            } else {
+                self.doc.start()
+            },
+            false,
+        ));
         self.scroll.y += distance;
         self.move_head(head, upstream, extend, window, cx);
         self.goal_x = Some(goal);

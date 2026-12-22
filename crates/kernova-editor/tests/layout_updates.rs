@@ -1,0 +1,479 @@
+//! Laying out only what an edit touched gives the same pages as laying out
+//! everything, whatever the edits.
+
+mod common;
+
+use common::{Long, Numbers, long_document, prose, push_table, text_system};
+use gpui_kit::{Pixels, Point, WindowTextSystem};
+use kernova_document::{
+    Alignment, BlockId, Changes, Document, EditError, IMAGE_CHAR, ImageData, ImageFormat,
+    InlineImage, LINE_BREAK, LineSpacing, ListDef, ListId, ListRef, Origin, PAGE_BREAK, PageSetup,
+    Paragraph, ParagraphProps, Position, Range, Run, RunProps, StyleId, TableDef, TableId,
+    Transaction, Tx,
+};
+use kernova_editor::fonts::FontBook;
+use kernova_editor::layout::{DocumentLayout, LineRef, PlacedLine, TextPiece};
+
+/// Small pages, so that a short document has many of them.
+fn small_page(numbers: &mut Numbers) -> PageSetup {
+    let mut page = PageSetup::a4();
+    page.width = 220.0 + numbers.below(3) as f32 * 30.0;
+    page.height = 260.0 + numbers.below(3) as f32 * 40.0;
+    page.margins.left = 20.0;
+    page.margins.right = 20.0;
+    page.margins.top = 20.0;
+    page.margins.bottom = 20.0;
+    page
+}
+
+fn picture(numbers: &mut Numbers, builder: &mut kernova_document::DocumentBuilder) -> Paragraph {
+    let id = builder.add_image(ImageData::new(ImageFormat::Png, vec![1; 64]));
+    let props = RunProps {
+        image: Some(InlineImage {
+            image: id,
+            width: 40.0 + numbers.below(200) as f32,
+            height: 20.0 + numbers.below(280) as f32,
+        }),
+        ..RunProps::default()
+    };
+    Paragraph::new().with_run(Run::styled(IMAGE_CHAR.to_string(), props))
+}
+
+/// A document with some of everything the layout knows, and its lists.
+fn mixed_document(numbers: &mut Numbers) -> (Document, Vec<ListId>) {
+    let mut builder = Document::builder();
+    builder.page = small_page(numbers);
+    let lists = vec![
+        builder.add_list(ListDef::ordered(3)),
+        builder.add_list(ListDef::bullet()),
+    ];
+    for index in 0..36 {
+        match index % 12 {
+            0 => {
+                let title = prose(numbers, 6);
+                let style = StyleId::heading(1 + (index % 2) as u8);
+                builder.push(Paragraph::with_text(title).with_style(style));
+            }
+            4..=6 => {
+                let level = numbers.below(3) as u8;
+                let list = lists[numbers.below(2)];
+                let item = Paragraph::with_text(prose(numbers, 14));
+                builder.push(item.with_list(ListRef { list, level }));
+            }
+            8 => push_table(&mut builder, numbers, 5, 3),
+            10 => {
+                let paragraph = picture(numbers, &mut builder);
+                builder.push(paragraph);
+            }
+            _ => {
+                let length = numbers.below(90);
+                builder.push(Paragraph::with_text(prose(numbers, length)));
+            }
+        }
+    }
+    builder.push(Paragraph::new());
+    (builder.build(), lists)
+}
+
+/// A position in the document, any character of any paragraph.
+fn somewhere(doc: &Document, numbers: &mut Numbers) -> Position {
+    let block = &doc.blocks()[numbers.below(doc.blocks().len())];
+    let text = block
+        .as_paragraph()
+        .map(Paragraph::text)
+        .unwrap_or_default();
+    let mut offset = numbers.below(text.len() + 1);
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    Position::new(block.id, offset)
+}
+
+/// A position at or not far after `start`.
+fn near(doc: &Document, start: Position, numbers: &mut Numbers) -> Position {
+    let index = doc.index_of(start.block).unwrap();
+    let last = (index + numbers.below(4)).min(doc.blocks().len() - 1);
+    let block = &doc.blocks()[last];
+    let text = block
+        .as_paragraph()
+        .map(Paragraph::text)
+        .unwrap_or_default();
+    let mut offset = numbers.below(text.len() + 1);
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    Position::new(block.id, offset)
+}
+
+fn some_table(doc: &Document, numbers: &mut Numbers) -> Option<TableId> {
+    let cells: Vec<TableId> = doc
+        .paragraphs()
+        .filter_map(|(_, paragraph)| Some(paragraph.cell?.table))
+        .collect();
+    (!cells.is_empty()).then(|| cells[numbers.below(cells.len())])
+}
+
+/// One change of any kind a person or a program makes.
+fn change(tx: &mut Tx<'_>, lists: &[ListId], numbers: &mut Numbers) -> Result<(), EditError> {
+    let at = somewhere(tx.doc(), numbers);
+    let block: BlockId = at.block;
+    match numbers.below(24) {
+        0..=4 => {
+            let length = 1 + numbers.below(12);
+            tx.insert_text(at, &prose(numbers, length))?;
+        }
+        5 => {
+            let breaks = [LINE_BREAK, PAGE_BREAK, '\t'];
+            tx.insert_text(at, &breaks[numbers.below(3)].to_string())?;
+        }
+        6..=8 => {
+            let to = near(tx.doc(), at, numbers);
+            tx.delete(Range::new(at, to))?;
+        }
+        9 | 10 => {
+            tx.split_block(at)?;
+        }
+        11 => tx.remove_block(block)?,
+        12 => {
+            let paragraphs = (0..1 + numbers.below(5))
+                .map(|_| {
+                    let length = numbers.below(60);
+                    Paragraph::with_text(prose(numbers, length))
+                })
+                .collect();
+            tx.insert_fragment(at, paragraphs)?;
+        }
+        13 => {
+            let list = lists[numbers.below(lists.len())];
+            let level = numbers.below(3) as u8;
+            let item = (!numbers.one_in(3)).then_some(ListRef { list, level });
+            tx.set_list(block, item)?;
+        }
+        14 => {
+            let styles = [StyleId::heading(1), StyleId::heading(2), StyleId::NORMAL];
+            tx.set_paragraph_style(block, styles[numbers.below(3)].clone())?;
+        }
+        15 => {
+            let alignment = [Alignment::Justify, Alignment::Center, Alignment::Left];
+            let props = ParagraphProps {
+                alignment: Some(alignment[numbers.below(3)]),
+                space_before: numbers.one_in(3).then_some(30.0),
+                line_spacing: numbers.one_in(3).then_some(LineSpacing::Exact(30.0)),
+                keep_with_next: numbers.one_in(3).then_some(true),
+                page_break_before: numbers.one_in(4).then_some(true),
+                ..ParagraphProps::default()
+            };
+            tx.update_paragraph(block, |paragraph| paragraph.props = props)?;
+        }
+        16 => {
+            let to = near(tx.doc(), at, numbers);
+            let size = 6.0 + numbers.below(30) as f32;
+            tx.format_text(Range::new(at, to), |props| props.font_size = Some(size))?;
+        }
+        17 => {
+            let rows = 1 + numbers.below(6);
+            let columns = 1 + numbers.below(3);
+            let mut table = TableDef::new(rows, columns, 150.0 + numbers.below(80) as f32);
+            table.rows[0].header = numbers.one_in(2);
+            tx.insert_table(at, table)?;
+        }
+        18..=20 => {
+            let Some(id) = some_table(tx.doc(), numbers) else {
+                return Ok(());
+            };
+            let table = tx.doc().table(id).unwrap();
+            let (rows, columns) = (table.rows.len(), table.columns.len());
+            let (row, column) = (numbers.below(rows), numbers.below(columns));
+            let (row_id, column_id) = (table.rows[row].id, table.columns[column].id);
+            match numbers.below(9) {
+                0 => tx.insert_rows(id, row, 1 + numbers.below(3)).map(drop)?,
+                1 if columns < 5 => tx.insert_columns(id, column, 1).map(drop)?,
+                2 if rows > 1 => tx.remove_rows(id, &[row_id])?,
+                3 if columns > 1 => tx.remove_columns(id, &[column_id])?,
+                4 => {
+                    let to = (row + 1 + numbers.below(3)).min(rows);
+                    tx.merge_cells(id, row..to, column..columns).map(drop)?
+                }
+                5 => tx.split_cell(id, row, column)?,
+                6 => tx.update_table(id, |grid| {
+                    grid.columns[column].width = 20.0 + numbers.below(90) as f32;
+                })?,
+                7 => tx.update_table(id, |grid| {
+                    let header = grid.rows[0].header;
+                    grid.rows[0].header = !header;
+                })?,
+                _ => tx.remove_table(id).map(drop)?,
+            }
+        }
+        21 => {
+            let mut style = tx.doc().styles().get(&StyleId::heading(1)).unwrap().clone();
+            style.run.font_size = Some(12.0 + numbers.below(12) as f32);
+            style.paragraph.keep_with_next = Some(numbers.one_in(2));
+            tx.set_style(style)?;
+        }
+        22 => {
+            let list = lists[numbers.below(lists.len())];
+            let definitions = [
+                ListDef::ordered(1 + numbers.below(9) as u32),
+                ListDef::bullet(),
+            ];
+            tx.update_list(list, definitions[numbers.below(2)].clone())?;
+        }
+        _ => {
+            if numbers.one_in(3) {
+                tx.set_page(small_page(numbers))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+type Glyph = (u32, usize, Point<Pixels>);
+
+fn glyphs(piece: &TextPiece) -> Vec<Glyph> {
+    let runs = piece.glyphs.runs.iter();
+    runs.flat_map(|run| run.glyphs.iter())
+        .map(|glyph| (glyph.id.0, glyph.index, glyph.position))
+        .collect()
+}
+
+fn assert_same_pieces(a: &TextPiece, b: &TextPiece) {
+    assert_eq!(
+        (a.x, &a.range, a.baseline_shift),
+        (b.x, &b.range, b.baseline_shift)
+    );
+    assert_eq!(a.runs, b.runs);
+    assert_eq!(glyphs(a), glyphs(b));
+}
+
+fn assert_same_lines(updated: &[PlacedLine], fresh: &[PlacedLine]) {
+    let places = |lines: &[PlacedLine]| -> Vec<_> {
+        lines
+            .iter()
+            .map(|line| (line.block, line.line, line.at, line.cell))
+            .collect()
+    };
+    assert_eq!(places(updated), places(fresh));
+    for (a, b) in updated.iter().zip(fresh) {
+        if a.line == 0 {
+            assert_eq!(a.paragraph.text, b.paragraph.text);
+            assert_eq!(a.paragraph.lines.len(), b.paragraph.lines.len());
+            match (&a.paragraph.marker, &b.paragraph.marker) {
+                (Some(a), Some(b)) => {
+                    assert_eq!(a.text, b.text);
+                    assert_same_pieces(&a.piece, &b.piece);
+                }
+                (a, b) => assert_eq!(a.is_some(), b.is_some()),
+            }
+        }
+        let (a, b) = (a.layout(), b.layout());
+        assert_eq!(
+            (&a.range, a.left, a.ends_with),
+            (&b.range, b.left, b.ends_with)
+        );
+        assert_eq!((a.height, a.baseline), (b.height, b.baseline));
+        assert_eq!((a.ascent, a.descent), (b.ascent, b.descent));
+        assert_eq!(a.positions, b.positions);
+        assert_eq!(a.images, b.images);
+        assert_eq!(a.pieces.len(), b.pieces.len());
+        for (a, b) in a.pieces.iter().zip(&b.pieces) {
+            assert_same_pieces(a, b);
+        }
+    }
+}
+
+/// Checks that two layouts of `doc` show the same and find the same places.
+fn assert_same(doc: &Document, updated: &DocumentLayout, fresh: &DocumentLayout) {
+    assert_eq!(updated.page_count(), fresh.page_count());
+    assert_eq!(
+        (updated.width(), updated.height()),
+        (fresh.width(), fresh.height())
+    );
+    for (page, (a, b)) in updated.pages.iter().zip(&fresh.pages).enumerate() {
+        assert_eq!(a.geometry, b.geometry);
+        assert_eq!(a.regions, b.regions);
+        assert_eq!(updated.page_top(page), fresh.page_top(page));
+        assert_eq!(a.cells, b.cells, "cells of page {page}");
+        assert_same_lines(&a.lines, &b.lines);
+        assert_eq!(a.repeated.len(), b.repeated.len(), "page {page}");
+        for (a, b) in a.repeated.iter().zip(&b.repeated) {
+            assert_eq!(a.cells, b.cells, "repeated cells of page {page}");
+            assert_same_lines(&a.lines, &b.lines);
+        }
+    }
+    for (index, (id, paragraph)) in doc.paragraphs().enumerate() {
+        assert_eq!(updated.block_index(id), Some(index));
+        for offset in [0, paragraph.len()] {
+            let at = Position::new(id, offset);
+            let place = updated.placed_line(at, false);
+            assert_eq!(place, fresh.placed_line(at, false));
+            assert_eq!(updated.line(place.unwrap()).block, id);
+        }
+    }
+}
+
+fn edits_agree(seed: u64, steps: usize) {
+    let (text_system, fonts) = text_system();
+    let mut numbers = Numbers::new(seed);
+    let (mut doc, lists) = mixed_document(&mut numbers);
+    let mut layout = DocumentLayout::new(&doc, &fonts, &text_system);
+    let mut done: Vec<Transaction> = Vec::new();
+    let mut kept = 0;
+    for step in 0..steps {
+        // Several changes can come before the next frame.
+        let mut changes = Changes::default();
+        for _ in 0..1 + numbers.below(3) {
+            if numbers.one_in(5)
+                && let Some(last) = done.pop()
+            {
+                let undone = last.inverted();
+                doc.apply(&undone).expect("the last edit can be undone");
+                changes.append(undone.changes(&doc));
+                continue;
+            }
+            // Some changes do not fit where they fall, and change nothing.
+            let edit = doc.edit(Origin::User, |tx| change(tx, &lists, &mut numbers));
+            if let Ok((_, transaction)) = edit {
+                changes.append(transaction.changes(&doc));
+                done.push(transaction);
+            }
+        }
+        let relaid = layout.update(&doc, &fonts, &text_system, &changes);
+        kept += layout.page_count() - relaid.pages.min(layout.page_count());
+        let fresh = DocumentLayout::new(&doc, &fonts, &text_system);
+        let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_same(&doc, &layout, &fresh);
+        }));
+        assert!(compared.is_ok(), "seed {seed}, step {step}: {changes:?}");
+        // Keep it from growing or shrinking away.
+        if doc.blocks().len() > 260 || doc.blocks().len() < 12 {
+            doc = mixed_document(&mut numbers).0;
+            layout = DocumentLayout::new(&doc, &fonts, &text_system);
+            done.clear();
+        }
+    }
+    assert!(
+        kept > steps,
+        "most pages are kept, not filled again: {kept}"
+    );
+}
+
+#[test]
+fn random_edits_agree_with_a_whole_layout_1() {
+    edits_agree(1, 1000);
+}
+
+#[test]
+fn random_edits_agree_with_a_whole_layout_2() {
+    edits_agree(2, 1000);
+}
+
+#[test]
+fn random_edits_agree_with_a_whole_layout_3() {
+    edits_agree(3, 1000);
+}
+
+#[test]
+fn random_edits_agree_with_a_whole_layout_4() {
+    edits_agree(4, 1000);
+}
+
+fn update(
+    doc: &mut Document,
+    layout: &mut DocumentLayout,
+    (text_system, fonts): &(WindowTextSystem, FontBook),
+    edit: impl FnOnce(&mut Tx<'_>) -> Result<(), EditError>,
+) -> kernova_editor::layout::Relaid {
+    let (_, transaction) = doc.edit(Origin::User, edit).unwrap();
+    layout.update(doc, fonts, text_system, &transaction.changes(doc))
+}
+
+#[test]
+fn typing_in_a_long_document_fills_only_the_pages_around() {
+    let system = text_system();
+    let mut doc = long_document(Long {
+        characters: 30_000,
+        pictures: 20,
+        tables: 6,
+        ..Long::REPORT
+    });
+    let mut layout = DocumentLayout::new(&doc, &system.1, &system.0);
+    let pages = layout.page_count();
+    assert!(pages > 50, "{pages} pages");
+    let half = doc.blocks().len() / 2;
+    let (id, _) = doc
+        .paragraphs()
+        .skip(half)
+        .find(|(_, p)| p.cell.is_none() && p.list.is_none() && p.len() > 120)
+        .unwrap();
+    let lines = |layout: &DocumentLayout| {
+        let lines = layout.pages.iter().flat_map(|page| &page.lines);
+        lines.filter(|line| line.block == id).count()
+    };
+    let mut without_more_lines = 0;
+    for _ in 0..40 {
+        let before = lines(&layout);
+        let relaid = update(&mut doc, &mut layout, &system, |tx| {
+            tx.insert_text(Position::new(id, 0), "字").map(drop)
+        });
+        assert_eq!(relaid.paragraphs, 1);
+        // A line more can move all the text after it, but one more
+        // character in a line moves nothing.
+        if lines(&layout) == before {
+            without_more_lines += 1;
+            assert!(relaid.pages <= 3, "{relaid:?} of {pages}");
+        }
+    }
+    assert!(without_more_lines > 30);
+    let fresh = DocumentLayout::new(&doc, &system.1, &system.0);
+    assert_same(&doc, &layout, &fresh);
+
+    // The header's text is in no page's lines, and nothing changes nothing.
+    let relaid = layout.update(&doc, &system.1, &system.0, &Changes::default());
+    assert_eq!((relaid.paragraphs, relaid.pages), (0, 0));
+}
+
+#[test]
+fn a_heading_follows_the_text_it_keeps_to() {
+    let system = text_system();
+    let mut moved = 0;
+    for filling in 1..30 {
+        let mut builder = Document::builder();
+        builder.page = small_page(&mut Numbers::new(1));
+        for _ in 0..filling {
+            builder.push(Paragraph::with_text("字"));
+        }
+        builder.push(Paragraph::with_text("标题").with_style(StyleId::heading(1)));
+        let large = RunProps {
+            font_size: Some(60.0),
+            ..RunProps::default()
+        };
+        builder.push(Paragraph::new().with_run(Run::styled("大字", large)));
+        let mut doc = builder.build();
+        let mut layout = DocumentLayout::new(&doc, &system.1, &system.0);
+        let heading = Position::new(doc.blocks()[filling].id, 0);
+        let text = doc.blocks()[filling + 1].id;
+        let before = layout.page_of(heading);
+        update(&mut doc, &mut layout, &system, |tx| {
+            tx.update_paragraph(text, |paragraph| {
+                paragraph.runs[0].props.font_size = Some(6.0);
+            })
+        });
+        moved += usize::from(layout.page_of(heading) != before);
+        assert_same(
+            &doc,
+            &layout,
+            &DocumentLayout::new(&doc, &system.1, &system.0),
+        );
+    }
+    assert!(
+        moved > 0,
+        "the text got small enough for the heading's page"
+    );
+}
+
+#[test]
+fn lines_are_ordered_as_they_are_read() {
+    let on = |page, line| LineRef { page, line };
+    assert!(on(0, 9) < on(1, 0) && on(1, 0) < on(1, 1));
+}

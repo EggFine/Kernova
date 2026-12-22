@@ -18,6 +18,7 @@ pub mod fonts;
 pub mod layout;
 pub mod links;
 pub mod numbering;
+mod paint_text;
 pub mod pdf;
 pub mod sheet_pdf;
 mod slide_draw;

@@ -1,4 +1,4 @@
-use crate::{BlockId, ImageId, ListId, StyleId, StyleKind, TableId};
+use crate::{BlockId, ImageId, ListId, StoryId, StyleId, StyleKind, TableId};
 
 /// Why an edit could not be made. A failed [`Document::edit`](crate::Document::edit)
 /// leaves the document as it was.
@@ -10,6 +10,10 @@ pub enum EditError {
     NotAParagraph(BlockId),
     #[error("offset {offset} is not a valid position in block {block}")]
     InvalidPosition { block: BlockId, offset: usize },
+    #[error("story {0} does not exist, or cannot be removed")]
+    StoryNotFound(StoryId),
+    #[error("the range goes from one text of the document into another")]
+    AcrossStories,
     #[error("style {0} does not exist")]
     UnknownStyle(StyleId),
     #[error("style {id} is not a {expected:?} style")]
@@ -28,7 +32,7 @@ pub enum EditError {
     TableInTable,
     #[error("list level {0} is deeper than the deepest level")]
     InvalidListLevel(u8),
-    #[error("the document must keep at least one block")]
+    #[error("the document, and each text beside it, must keep at least one block")]
     LastBlock,
     #[error("the change does not match the current document")]
     Mismatch,
