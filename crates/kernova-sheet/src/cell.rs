@@ -178,6 +178,15 @@ impl CellRange {
             && other.start.col <= self.end.col
     }
 
+    /// The smallest range that takes in this one and another.
+    pub fn around(self, other: CellRange) -> CellRange {
+        let (a, b) = (self, other);
+        CellRange {
+            start: CellRef::new(a.start.row.min(b.start.row), a.start.col.min(b.start.col)),
+            end: CellRef::new(a.end.row.max(b.end.row), a.end.col.max(b.end.col)),
+        }
+    }
+
     /// The cells it shares with another range.
     pub fn shared(&self, other: CellRange) -> Option<CellRange> {
         self.intersects(&other).then(|| CellRange {

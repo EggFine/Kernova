@@ -163,9 +163,7 @@ impl WorkbookWindow {
                 };
                 book.keeps_arrays(sheet, &[lines])
             });
-            if let Err(error) = whole.try_for_each(|kept| kept) {
-                return Err(error);
-            }
+            whole.try_for_each(|kept| kept)?;
             drop(whole);
             let result = book.edit(|tx| {
                 // From the last span back, so that each keeps its place.

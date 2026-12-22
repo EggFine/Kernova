@@ -75,7 +75,7 @@ pub(super) const TOOLS: &[Tool<Workbook>] = &[
 /// Which way `to` goes on from `from`, if it reaches past it one way and
 /// leaves no gap: the direction, both together, and the cells to fill.
 fn way(from: CellRange, to: CellRange) -> Option<(FillDirection, CellRange, CellRange)> {
-    let whole = both(from, to);
+    let whole = from.around(to);
     let same_cols = (whole.start.col, whole.end.col) == (from.start.col, from.end.col);
     let same_rows = (whole.start.row, whole.end.row) == (from.start.row, from.end.row);
     let mut rest = whole;

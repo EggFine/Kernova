@@ -282,26 +282,12 @@ impl Sheet {
     /// The smallest range holding every cell with content or a style, and
     /// every merge; `None` for an empty sheet.
     pub fn used_range(&self) -> Option<CellRange> {
-        let mut bounds: Option<CellRange> = None;
-        let mut add = |range: CellRange| {
-            bounds = Some(match bounds {
-                None => range,
-                Some(b) => CellRange::new(
-                    CellRef::new(
-                        b.start.row.min(range.start.row),
-                        b.start.col.min(range.start.col),
-                    ),
-                    CellRef::new(b.end.row.max(range.end.row), b.end.col.max(range.end.col)),
-                ),
-            });
-        };
-        for at in self.cells.keys() {
-            add(CellRange::cell(at));
-        }
-        for merge in &self.props.merges {
-            add(*merge);
-        }
-        bounds
+        let merges = self.props.merges.iter().copied();
+        self.cells
+            .bounds()
+            .into_iter()
+            .chain(merges)
+            .reduce(CellRange::around)
     }
 }
 

@@ -441,7 +441,7 @@ fn merge_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolErr
     let around = areas
         .iter()
         .copied()
-        .reduce(both)
+        .reduce(CellRange::around)
         .expect("there is a range to merge");
     let lost: Vec<String> = sheet
         .cells()

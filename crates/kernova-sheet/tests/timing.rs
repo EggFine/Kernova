@@ -195,3 +195,43 @@ fn other_shapes() {
         }
     }
 }
+
+#[test]
+#[ignore = "takes a while; for reading, with --nocapture"]
+fn rows_put_into_a_million_cells() {
+    let (mut wb, sheet) = filled(
+        &[
+            ("A1", "7"),
+            ("B1", "=A1*2"),
+            ("C1", "3"),
+            ("D1", "4"),
+            ("E1", "5"),
+            ("F1", "6"),
+            ("G1", "x"),
+            ("H1", "8"),
+            ("I1", "9"),
+            ("J1", "10"),
+        ],
+        100_000,
+    );
+    let timed = |wb: &mut Workbook, what: &str, row: u32, put: bool| {
+        let start = Instant::now();
+        wb.edit(Origin::User, |tx| match put {
+            true => tx.insert_rows(sheet, row, 1),
+            false => tx.delete_rows(sheet, row, 1),
+        })
+        .unwrap();
+        println!("{what}: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+    };
+    for row in [50_000, 10, 99_990] {
+        timed(&mut wb, &format!("a row in at {row}"), row, true);
+        timed(&mut wb, &format!("a row out at {row}"), row, false);
+    }
+    let start = Instant::now();
+    let used = wb.used_range(sheet);
+    println!(
+        "used range {used:?}: {:.2} ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    println!("everything: {:.1} ms", everything(&mut wb));
+}

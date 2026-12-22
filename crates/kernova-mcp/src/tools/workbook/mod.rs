@@ -298,14 +298,6 @@ fn workable(workbook: &Workbook, sheet: &Sheet, range: CellRange) -> Result<Cell
     Ok(part)
 }
 
-/// The smallest range that holds both.
-fn both(a: CellRange, b: CellRange) -> CellRange {
-    CellRange {
-        start: CellRef::new(a.start.row.min(b.start.row), a.start.col.min(b.start.col)),
-        end: CellRef::new(a.end.row.max(b.end.row), a.end.col.max(b.end.col)),
-    }
-}
-
 fn check_count(cells: u64) -> Result<(), ToolError> {
     if cells > MAX_CELLS {
         return Err(ToolError::new(format!(

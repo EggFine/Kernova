@@ -309,19 +309,10 @@ impl Workbook {
     /// what formulas have spilled included.
     pub fn used_range(&self, sheet: SheetId) -> Option<CellRange> {
         let cells = self.sheet(sheet)?.used_range();
-        self.spills(sheet).fold(cells, |used, spill| {
-            let used = used.unwrap_or(spill);
-            Some(CellRange::new(
-                CellRef::new(
-                    used.start.row.min(spill.start.row),
-                    used.start.col.min(spill.start.col),
-                ),
-                CellRef::new(
-                    used.end.row.max(spill.end.row),
-                    used.end.col.max(spill.end.col),
-                ),
-            ))
-        })
+        cells
+            .into_iter()
+            .chain(self.spills(sheet))
+            .reduce(CellRange::around)
     }
 
     /// Recalculates every formula, as Ctrl+Alt+F9 does in Excel. Edits

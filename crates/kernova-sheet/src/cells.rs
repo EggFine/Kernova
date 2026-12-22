@@ -12,7 +12,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// A block with more cells than this is split in two between rows.
 const FULL: usize = 4096;
@@ -44,6 +44,8 @@ struct Held {
     len: usize,
     /// How many of the cells hold a formula.
     formulas: usize,
+    /// The first and the last column with a cell, once asked for.
+    cols: OnceLock<(u32, u32)>,
 }
 
 #[derive(Clone)]
@@ -65,7 +67,26 @@ impl Held {
             len: cells().count(),
             formulas: cells().filter(|(_, cell)| is_formula(cell)).count(),
             rows,
+            cols: OnceLock::new(),
         }
+    }
+
+    /// To put cells in or take them out, unlike [`Arc::make_mut`].
+    fn reshape(held: &mut Arc<Held>) -> &mut Held {
+        let held = Arc::make_mut(held);
+        held.cols = OnceLock::new();
+        held
+    }
+
+    fn cols(&self) -> (u32, u32) {
+        *self.cols.get_or_init(|| {
+            let ends = self.rows.iter().filter_map(|line| {
+                let (first, last) = (line.cells.first()?, line.cells.last()?);
+                Some((first.0, last.0))
+            });
+            let both = ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            both.unwrap_or_default()
+        })
     }
 
     fn ends(&self) -> (u32, u32) {
@@ -204,7 +225,7 @@ impl Cells {
             block.start = 0;
         }
         let row = at.row - block.start;
-        let held = Arc::make_mut(&mut block.held);
+        let held = Held::reshape(&mut block.held);
         held.len += 1;
         held.formulas += formulas;
         match held.rows.binary_search_by_key(&row, |line| line.row) {
@@ -270,7 +291,7 @@ impl Cells {
             }
             let next = self.blocks.remove(at + 1);
             let start = self.blocks[at].start;
-            let held = Arc::make_mut(&mut self.blocks[at].held);
+            let held = Held::reshape(&mut self.blocks[at].held);
             // Rows of the next block may be counted from above this start.
             let by = i64::from(next.start) - i64::from(start);
             for mut line in Arc::unwrap_or_clone(next.held).rows {
@@ -287,7 +308,7 @@ impl Cells {
         self.get(at)?;
         let index = self.block_for(at.row)?;
         let block = &mut self.blocks[index];
-        let held = Arc::make_mut(&mut block.held);
+        let held = Held::reshape(&mut block.held);
         let row = at.row - block.start;
         let row = held.line(row)?;
         let place = held.rows[row].place(at.col)?;
@@ -406,12 +427,21 @@ impl Cells {
         }
     }
 
+    /// The smallest range that every cell is in.
+    pub fn bounds(&self) -> Option<CellRange> {
+        let (first, last) = (self.blocks.first()?.first(), self.blocks.last()?.last());
+        let cols = self.blocks.iter().map(|block| block.held.cols());
+        let (left, right) = cols.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        Some(CellRange::new(
+            CellRef::new(first, left),
+            CellRef::new(last, right),
+        ))
+    }
+
     /// The last row and the last column that hold a cell, if any do.
     pub fn last(&self) -> Option<(u32, u32)> {
-        let row = self.blocks.last()?.last();
-        let lines = self.blocks.iter().flat_map(|block| &block.held.rows);
-        let ends = lines.filter_map(|line| line.cells.last());
-        Some((row, ends.map(|(col, _)| *col).max()?))
+        let end = self.bounds()?.end;
+        Some((end.row, end.col))
     }
 
     /// Whether any cell is on one of `count` rows from `at`.
@@ -460,7 +490,7 @@ impl Cells {
             if rows.all(|line| line.cells.last().is_none_or(|(col, _)| *col < at)) {
                 continue;
             }
-            for line in &mut Arc::make_mut(&mut block.held).rows {
+            for line in &mut Held::reshape(&mut block.held).rows {
                 let from = line.cells.partition_point(|(col, _)| *col < at);
                 for (col, _) in &mut line.cells[from..] {
                     *col = (i64::from(*col) + count) as u32;
@@ -583,6 +613,7 @@ mod tests {
                 let held = Held::of(block.held.rows.clone());
                 assert_eq!(held.len, block.held.len);
                 assert_eq!(held.formulas, block.held.formulas);
+                assert_eq!(held.cols(), block.held.cols());
                 assert_eq!(held.ends(), block.ends);
                 assert!(block.held.len <= FULL || block.held.rows.len() == 1);
                 assert!(last.is_none_or(|last| last < block.first()));
