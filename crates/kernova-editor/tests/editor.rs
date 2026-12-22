@@ -295,6 +295,71 @@ fn an_mcp_edit_keeps_the_cursor_on_its_text_and_undoes_first(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn what_the_assistant_edits_for_a_request_is_one_step(cx: &mut TestAppContext) {
+    use kernova_document::{Origin, RequestId, RequestState};
+
+    let (editor, cx) = open(cx, Document::new());
+    type_text(&editor, cx, "正文");
+    let request = RequestId::new();
+    let edit = |cx: &mut VisualTestContext, new: &str| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .edit_document_for(request, window, cx, |tx| {
+                        let start = tx.doc().start();
+                        tx.insert_text(start, new)
+                    })
+                    .unwrap();
+            })
+        })
+    };
+    let state = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.request_state(request))
+    };
+    let take_back = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.take_back(request, window, cx))
+        })
+    };
+    assert_eq!(state(cx), RequestState::Absent);
+    assert!(!take_back(cx));
+    edit(cx, "二");
+    edit(cx, "一");
+    assert_eq!(text(&editor, cx), "一二正文");
+    assert_eq!(state(cx), RequestState::Ready);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.undo_origin(), Some(Origin::Ai))
+    });
+
+    // Taken back at once, with the cursor still after the text typed; Ctrl+Y
+    // brings it all back, and Ctrl+Z undoes it all.
+    assert!(take_back(cx));
+    assert_eq!(text(&editor, cx), "正文");
+    assert_eq!(state(cx), RequestState::Undone);
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.selection().head.offset, "正文".len())
+    });
+    cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(text(&editor, cx), "一二正文");
+    assert_eq!(state(cx), RequestState::Ready);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "正文");
+    cx.simulate_keystrokes("ctrl-y");
+
+    // Typing after it covers it, as does text being composed.
+    cx.simulate_keystrokes("ctrl-end");
+    type_text(&editor, cx, "。");
+    assert_eq!(text(&editor, cx), "一二正文。");
+    assert_eq!(state(cx), RequestState::Covered);
+    assert!(!take_back(cx));
+    assert_eq!(text(&editor, cx), "一二正文。");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(state(cx), RequestState::Ready);
+    assert!(take_back(cx));
+    assert_eq!(text(&editor, cx), "正文");
+}
+
+#[gpui_kit::test]
 fn a_failed_mcp_edit_changes_nothing(cx: &mut TestAppContext) {
     use kernova_document::{EditError, Origin};
 
