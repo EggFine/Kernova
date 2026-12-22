@@ -18,6 +18,7 @@ mod solid;
 mod space;
 pub mod stats;
 mod table;
+mod taken;
 mod text;
 
 pub use kinds::{ChartKind, Family, Table};

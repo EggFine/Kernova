@@ -318,7 +318,12 @@ impl Chart {
             let kind = Kind::Bar(Bars {
                 grouping,
                 sideways,
-                gap: 1.5,
+                gap: if sideways && grouping == Grouping::Standard {
+                    // Room for labels beside them.
+                    0.8
+                } else {
+                    1.5
+                },
                 overlap: if grouping == Grouping::Standard {
                     0.0
                 } else {

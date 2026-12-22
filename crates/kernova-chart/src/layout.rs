@@ -9,6 +9,7 @@ use crate::numerals::Numerals;
 use crate::picture::{Ink, Mark, Part, Picture, kept};
 use crate::plot;
 use crate::solid;
+use crate::taken::Taken;
 use crate::text::{Block, Flush, Hand};
 use kernova_drawing::canvas::Fonts;
 use kernova_drawing::style::{Effects, Fill, Outline};
@@ -99,6 +100,8 @@ pub(crate) struct Layout<'a> {
     pub width: f32,
     pub height: f32,
     pub marks: Vec<Mark>,
+    /// What labels keep clear of.
+    pub taken: Taken,
 }
 
 impl Chart {
@@ -117,6 +120,7 @@ impl Chart {
             width: size(width),
             height: size(height),
             marks: Vec::new(),
+            taken: Taken::default(),
         };
         let plot = layout.run();
         Picture {
@@ -206,6 +210,22 @@ impl<'a> Layout<'a> {
             length(place.width, self.width, own.width),
             length(place.height, self.height, own.height),
         )
+    }
+
+    /// What is behind the plot, where that is one colour.
+    pub fn paper(&self) -> Option<Fill> {
+        let paper = Fill::Solid(Color::theme(ThemeSlot::Light1));
+        let is_none = |fill: &Fill| matches!(fill, Fill::None);
+        let own = self
+            .chart
+            .plot_area
+            .fill
+            .clone()
+            .filter(|fill| !is_none(fill));
+        let fill = own
+            .or_else(|| self.chart.area.fill.clone())
+            .unwrap_or(paper);
+        matches!(fill, Fill::Solid(color) if color.alpha >= 1.0).then_some(fill)
     }
 
     pub fn plot_background(&mut self, plot: Rect) {

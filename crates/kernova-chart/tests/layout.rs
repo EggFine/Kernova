@@ -286,3 +286,151 @@ fn charts_read_back_as_they_were_written() {
         assert!(back == chart, "{kind:?}");
     }
 }
+
+#[test]
+fn what_is_in_front_is_drawn_last() {
+    let picture = lay_out(&new(ChartKind::Column3d), 360.0, 216.0);
+    let last_of = |series: usize| {
+        let is_it = |part: Part| matches!(part, Part::Point(at, _) if at.series == series);
+        picture.marks.iter().rposition(|mark| is_it(mark.part))
+    };
+    assert!(last_of(0) > last_of(1) && last_of(1) > last_of(2));
+    // Turned about, the last series is in front.
+    let mut chart = new(ChartKind::Column3d);
+    chart.view.as_mut().unwrap().rotation = 170.0;
+    let picture = lay_out(&chart, 360.0, 216.0);
+    let first_of = |series: usize| {
+        let is_it = |part: Part| matches!(part, Part::Point(at, _) if at.series == series);
+        picture.marks.iter().position(|mark| is_it(mark.part))
+    };
+    assert!(first_of(0) < first_of(1) && first_of(1) < first_of(2));
+}
+
+#[test]
+fn solid_columns_are_as_high_as_their_values() {
+    let mut chart = new(ChartKind::Column3dClustered);
+    chart.groups[0].series.truncate(1);
+    let picture = lay_out(&chart, 360.0, 216.0);
+    // Their fronts are not at a slant.
+    let front = |i: usize| {
+        let marks = picture.marks.iter().filter(|mark| mark.part == point(0, i));
+        let rects = marks.filter_map(|mark| match &mark.ink {
+            Ink::Shape { path, shade, .. } if *shade == 0.0 => path.bounds(),
+            _ => None,
+        });
+        rects.last().unwrap()
+    };
+    let values = [4.3, 2.5, 3.5, 4.5];
+    let unit = front(0).height / values[0];
+    for (i, value) in values.into_iter().enumerate() {
+        assert!((front(i).height - unit * value).abs() < 0.1, "{i}");
+    }
+}
+
+#[test]
+fn a_surface_is_named_by_its_bands() {
+    let picture = lay_out(&new(ChartKind::Surface), 360.0, 216.0);
+    let names = texts(&picture, |part| matches!(part, Part::LegendEntry(_)));
+    assert_eq!(names, ["0–1", "1–2", "2–3", "3–4", "4–5", "5–6"]);
+    // The same bands however large it is drawn.
+    let ticks = |width: f32, height: f32| {
+        let picture = lay_out(&new(ChartKind::Surface), width, height);
+        texts(&picture, |part| part == Part::Axis(1))
+    };
+    assert_eq!(ticks(360.0, 216.0), ["0", "1", "2", "3", "4", "5", "6"]);
+}
+
+#[test]
+fn labels_keep_clear_of_the_axis() {
+    let table = Table {
+        categories: Categories::names(["一月", "二月", "三月"]),
+        series: vec![(Name::from("利润"), Numbers::new([32.0, -36.0, 41.0]))],
+    };
+    let mut chart = Chart::new(ChartKind::ColumnClustered, &table, 9.0);
+    chart.axes[0].labels = AxisLabels::Low;
+    chart.groups[0].labels = Some(DataLabels::default());
+    let at = |series: usize, point: usize| Part::Label(SeriesAt { group: 0, series }, point);
+    let picture = lay_out(&chart, 360.0, 216.0);
+    // The one that would be on a month is in its column.
+    let (label, bar) = (bounds(&picture, at(0, 1)), bounds(&picture, point(0, 1)));
+    assert!(label.bottom() < bar.bottom() && label.y > bar.y);
+    let (label, bar) = (bounds(&picture, at(0, 2)), bounds(&picture, point(0, 2)));
+    assert!(label.bottom() < bar.y);
+    // One that was put there stays there.
+    let place = Place {
+        x: Some(0.0),
+        y: Some(0.0),
+        moved: true,
+        ..Place::default()
+    };
+    let own = PointLabel {
+        place: Some(place),
+        ..PointLabel::default()
+    };
+    chart.groups[0]
+        .labels
+        .as_mut()
+        .unwrap()
+        .points
+        .insert(1, own);
+    let picture = lay_out(&chart, 360.0, 216.0);
+    let (label, bar) = (bounds(&picture, at(0, 1)), bounds(&picture, point(0, 1)));
+    assert!(label.y > bar.bottom());
+}
+
+#[test]
+fn the_lines_of_two_pies_only_touch_them() {
+    let picture = lay_out(&new(ChartKind::PieOfPie), 360.0, 216.0);
+    let circle = |points: std::ops::RangeInclusive<usize>| {
+        let at = points
+            .map(|i| bounds(&picture, point(0, i)))
+            .reduce(Rect::union)
+            .unwrap();
+        (at.center(), at.width.max(at.height) / 2.0)
+    };
+    let ((x, y), radius) = circle(4..=5);
+    let line = picture
+        .marks
+        .iter()
+        .find(|mark| mark.part == Part::SeriesLines(0))
+        .and_then(|mark| match &mark.ink {
+            Ink::Shape { path, .. } => Some(path.flatten(0.1)),
+            Ink::Text { .. } => None,
+        })
+        .unwrap();
+    for (points, _) in line {
+        for i in 0..=20 {
+            let share = i as f32 / 20.0;
+            let (a, b) = (points[0], points[1]);
+            let (px, py) = (a.0 + (b.0 - a.0) * share, a.1 + (b.1 - a.1) * share);
+            assert!((px - x).hypot(py - y) > radius - 0.5);
+        }
+    }
+}
+
+#[test]
+fn an_equation_finds_a_free_place() {
+    let mut chart = new(ChartKind::Scatter);
+    chart.groups[0].series[0].trendlines = vec![Trendline {
+        show_equation: true,
+        show_r_squared: true,
+        ..Trendline::default()
+    }];
+    let picture = lay_out(&chart, 360.0, 216.0);
+    let label = bounds(
+        &picture,
+        Part::TrendlineLabel(
+            SeriesAt {
+                group: 0,
+                series: 0,
+            },
+            0,
+        ),
+    );
+    for mark in &picture.marks {
+        if let (Part::Point(..), Some(dot)) = (mark.part, mark.bounds()) {
+            let (x, y) = dot.center();
+            assert!(!label.contains(x, y), "{dot:?} under {label:?}");
+        }
+    }
+}

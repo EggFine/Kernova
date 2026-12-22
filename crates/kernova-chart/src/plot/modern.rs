@@ -45,7 +45,16 @@ pub(super) fn draw_histogram(
         } else {
             (1.0, 0.0)
         };
-        drawing.stands(0, i, Anchor::Bar { rect, away }, Some(*value));
+        drawing.stands(
+            0,
+            i,
+            Anchor::Bar {
+                rect,
+                away,
+                past: 0.0,
+            },
+            Some(*value),
+        );
     }
     let Some(plane) = line else { return };
     let whole: f64 = columns.values.iter().sum();
@@ -148,7 +157,15 @@ pub(super) fn draw_waterfall(
                 (false, true) => (1.0, 0.0),
                 (false, false) => (-1.0, 0.0),
             };
-            drawing.anchor(s, i, Anchor::Bar { rect, away });
+            drawing.anchor(
+                s,
+                i,
+                Anchor::Bar {
+                    rect,
+                    away,
+                    past: 0.0,
+                },
+            );
             // From where the one before ended.
             if let Some((level, edge)) = ends {
                 let (a, b) = (plane.at(edge, level), plane.at(middle - half, level));
@@ -260,7 +277,16 @@ pub(super) fn draw_boxes(layout: &Layout, drawing: &mut Drawing, boxes: &Boxes, 
                 } else {
                     (0.0, -1.0)
                 };
-                drawing.stands(s, c, Anchor::Bar { rect: line, away }, Some(value));
+                drawing.stands(
+                    s,
+                    c,
+                    Anchor::Bar {
+                        rect: line,
+                        away,
+                        past: 0.0,
+                    },
+                    Some(value),
+                );
             }
         }
         if boxes.mean_line && means.len() > 1 {
@@ -311,6 +337,7 @@ pub(super) fn draw_funnel(layout: &Layout, drawing: &mut Drawing, gap: f32, plan
                 Anchor::Bar {
                     rect,
                     away: (1.0, 0.0),
+                    past: 0.0,
                 },
             );
         }

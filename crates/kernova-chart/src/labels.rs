@@ -8,6 +8,7 @@ use crate::model::{
     Categories, DataLabels, Group, Grouping, Kind, LabelLook, LabelSide, Series, TextLook,
 };
 use crate::picture::{Mark, Part, SeriesAt};
+use crate::taken::ink_of;
 use crate::text::{Block, Flush, Hand};
 use kernova_drawing::style::{Effects, Fill};
 use kernova_drawing::{Color, Palette, Path, Rect, Rgba, ThemeSlot};
@@ -15,10 +16,23 @@ use kernova_drawing::{Color, Palette, Path, Rect, Rgba, ThemeSlot};
 /// Where a point is, for its label to be put by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Anchor {
-    /// A bar, and the direction it grows in.
-    Bar { rect: Rect, away: (f32, f32) },
+    /// A bar, and the direction it grows in; `past` is how far something of
+    /// its own, such as an error bar, goes on past its end.
+    Bar {
+        rect: Rect,
+        away: (f32, f32),
+        past: f32,
+    },
     /// A point with a marker or a bubble around it.
     Dot { x: f32, y: f32, radius: f32 },
+    /// A point of a radar chart, on a spoke that goes this way: in degrees
+    /// clockwise from the right.
+    Spoke {
+        x: f32,
+        y: f32,
+        radius: f32,
+        angle: f32,
+    },
     /// Somewhere in a filled area.
     Within { x: f32, y: f32 },
     /// A slice about a middle; the angle of its own middle is in degrees
@@ -87,7 +101,7 @@ fn own_side(kind: &Kind) -> LabelSide {
         Kind::Bar(bars) if bars.grouping == Grouping::Standard => LabelSide::OutsideEnd,
         Kind::Bar(_) | Kind::Area(_) => LabelSide::Center,
         Kind::Pie(_) | Kind::PieOfPie(_) => LabelSide::BestFit,
-        Kind::Radar { .. } => LabelSide::Above,
+        Kind::Radar { .. } => LabelSide::OutsideEnd,
         Kind::Waterfall { .. } | Kind::Histogram(_) | Kind::Pareto(_) | Kind::Boxes(_) => {
             LabelSide::OutsideEnd
         }
@@ -372,7 +386,7 @@ pub(crate) fn draw(layout: &mut Layout, group: &Group, spots: &[Spot], plot: Rec
                     && rect.bottom() >= plot.y - 0.5
             }
             Anchor::Dot { x, y, .. } | Anchor::Within { x, y } => plot.grow(0.5).contains(*x, *y),
-            Anchor::Slice { .. } => true,
+            Anchor::Slice { .. } | Anchor::Spoke { .. } => true,
         };
         if !seen {
             continue;
@@ -384,7 +398,11 @@ pub(crate) fn draw(layout: &mut Layout, group: &Group, spots: &[Spot], plot: Rec
             .unwrap_or(&labels.look)
             .side
             .unwrap_or_else(|| own_side(&group.kind));
-        let filled = !matches!(anchor, Anchor::Dot { radius, .. } if *radius < 8.0);
+        let filled = match anchor {
+            Anchor::Dot { radius, .. } => *radius >= 8.0,
+            Anchor::Spoke { .. } => false,
+            _ => true,
+        };
         let within = matches!(
             side,
             LabelSide::Center | LabelSide::InsideEnd | LabelSide::InsideBase
@@ -415,6 +433,15 @@ pub(crate) fn draw(layout: &mut Layout, group: &Group, spots: &[Spot], plot: Rec
             outside.push((made, rect, *anchor));
             continue;
         }
+        // Its own place, unless it was put there: another where that one is
+        // taken.
+        let own = labels.points.get(&(*point as u32));
+        let set = own.and_then(|own| own.look.as_ref()?.side).is_some();
+        let rect = if made.moved.is_some() || set || spots.len() > MOST_MOVED {
+            rect
+        } else {
+            clear_place(layout, group, &mut made, (anchor, *value), side, rect)
+        };
         let rect = match made.moved {
             Some((dx, dy)) => {
                 let moved = Rect::new(
@@ -431,13 +458,131 @@ pub(crate) fn draw(layout: &mut Layout, group: &Group, spots: &[Spot], plot: Rec
         put(layout, group, made, rect);
     }
     spread(&mut outside, (plot.y, plot.bottom()));
-    for (label, rect, anchor) in outside {
+    for (label, rect, mut anchor) in outside {
+        let rect = around_the_pie(layout, &mut anchor, rect, plot);
         let series = &group.series[label.at.series];
         if let Some(labels) = labels_of(group, series) {
             leader(layout, labels, label.at, edge(&anchor), rect);
         }
         put(layout, group, label, rect);
     }
+}
+
+/// The most labels that are moved out of each other's way: with more there
+/// is no room to move them to.
+const MOST_MOVED: usize = 400;
+
+/// The place for a label where the least is under it: its own, `rect`, if
+/// that is free.
+fn clear_place(
+    layout: &Layout,
+    group: &Group,
+    label: &mut Label,
+    (anchor, value): (&Anchor, Option<f64>),
+    side: LabelSide,
+    rect: Rect,
+) -> Rect {
+    const FREE: f32 = 0.03;
+    let size = (rect.width, rect.height);
+    let centered =
+        |(x, y): (f32, f32)| Rect::new(x - size.0 / 2.0, y - size.1 / 2.0, size.0, size.1);
+    let under = |at: Rect| {
+        // Off the chart is no place either.
+        let whole = Rect::new(0.0, 0.0, layout.width, layout.height);
+        let off = (whole.x - at.x).max(at.right() - whole.right()).max(0.0) / size.0.max(1.0)
+            + (whole.y - at.y).max(at.bottom() - whole.bottom()).max(0.0) / size.1.max(1.0);
+        layout.taken.under(ink_of(at)) + off
+    };
+    let mut best = (rect, under(rect));
+    if best.1 <= FREE {
+        return rect;
+    }
+    // Those further down the list have to be better by more.
+    let mut consider = |at: Rect, cost: f32| {
+        let better = cost < best.1 - 0.05;
+        if better {
+            best = (at, cost);
+        }
+        better
+    };
+    let explicit = labels_of(group, &group.series[label.at.series])
+        .is_some_and(|labels| labels.look.side.is_some());
+    match anchor {
+        Anchor::Bar {
+            rect: bar, away, ..
+        } if side == LabelSide::OutsideEnd => {
+            let long = if away.0 == 0.0 { bar.height } else { bar.width };
+            let need = if away.0 == 0.0 { size.1 } else { size.0 };
+            if long < need + AWAY {
+                return rect;
+            }
+            let at = centered(middle(anchor, LabelSide::InsideEnd, size));
+            if consider(at, under(at))
+                && let Some(again) = self::label(layout, group, label.at, label.point, value, true)
+            {
+                label.block = again.block;
+            }
+        }
+        Anchor::Dot { .. } if !explicit => {
+            for other in [
+                LabelSide::Above,
+                LabelSide::Right,
+                LabelSide::Below,
+                LabelSide::Left,
+            ] {
+                let at = centered(middle(anchor, other, size));
+                consider(at, under(at));
+            }
+        }
+        Anchor::Spoke {
+            x,
+            y,
+            radius,
+            angle,
+        } if !explicit => {
+            for turn in [40.0, -40.0, 80.0, -80.0, 130.0, -130.0, 180.0] {
+                let turned = Anchor::Spoke {
+                    x: *x,
+                    y: *y,
+                    radius: *radius,
+                    angle: angle + turn,
+                };
+                let at = centered(middle(&turned, side, size));
+                consider(at, under(at));
+            }
+        }
+        _ => {}
+    }
+    best.0
+}
+
+/// A label outside of a pie further around it, where something is under
+/// it: its slice's middle stays where the line to it starts.
+fn around_the_pie(layout: &Layout, anchor: &mut Anchor, rect: Rect, plot: Rect) -> Rect {
+    let mut best = (rect, layout.taken.under(ink_of(rect)));
+    if best.1 <= 0.0 {
+        return rect;
+    }
+    let from = *anchor;
+    for step in 1..=12 {
+        for turn in [-5.0, 5.0] {
+            let mut turned = from;
+            if let Anchor::Slice { angle, .. } = &mut turned {
+                *angle += turn * step as f32;
+            }
+            let size = (rect.width, rect.height);
+            let (x, y) = middle(&turned, LabelSide::OutsideEnd, size);
+            let at = Rect::new(x - size.0 / 2.0, y - size.1 / 2.0, size.0, size.1);
+            let cost = layout.taken.under(ink_of(at));
+            if at.y >= plot.y && at.bottom() <= plot.bottom() && cost < best.1 - 0.01 {
+                best = (at, cost);
+            }
+        }
+        if best.1 <= 0.0 {
+            break;
+        }
+    }
+    best.0
 }
 
 /// A line from a point to a label that is not beside it.
@@ -480,6 +625,7 @@ fn put(layout: &mut Layout, group: &Group, label: Label, rect: Rect) {
     let x = rect.x.min(layout.width - rect.width - 1.0).max(1.0);
     let y = rect.y.min(layout.height - rect.height - 1.0).max(1.0);
     let rect = Rect::new(x, y, rect.width, rect.height);
+    layout.taken.add_words(ink_of(rect));
     push_look(&mut marks, part, rect.grow(1.5), &label.look.look);
     if label.look.key {
         let series = &group.series[label.at.series];
@@ -504,7 +650,7 @@ fn put(layout: &mut Layout, group: &Group, label: Label, rect: Rect) {
 fn edge(anchor: &Anchor) -> (f32, f32) {
     match *anchor {
         Anchor::Bar { rect, .. } => rect.center(),
-        Anchor::Dot { x, y, .. } | Anchor::Within { x, y } => (x, y),
+        Anchor::Dot { x, y, .. } | Anchor::Within { x, y } | Anchor::Spoke { x, y, .. } => (x, y),
         Anchor::Slice {
             x,
             y,
@@ -523,7 +669,7 @@ fn edge(anchor: &Anchor) -> (f32, f32) {
 /// Where the middle of a label is.
 fn middle(anchor: &Anchor, side: LabelSide, (width, height): (f32, f32)) -> (f32, f32) {
     match *anchor {
-        Anchor::Bar { rect, away } => {
+        Anchor::Bar { rect, away, past } => {
             let (cx, cy) = rect.center();
             let (half_x, half_y) = (rect.width / 2.0, rect.height / 2.0);
             // From the bar's middle, towards its end and then on.
@@ -537,11 +683,27 @@ fn middle(anchor: &Anchor, side: LabelSide, (width, height): (f32, f32)) -> (f32
                 LabelSide::Center => (cx, cy),
                 LabelSide::InsideEnd => along(1.0, -1.0),
                 LabelSide::InsideBase => along(-1.0, 1.0),
-                _ => along(1.0, 1.0),
+                _ => {
+                    let (x, y) = along(1.0, 1.0);
+                    (x + away.0 * past, y + away.1 * past)
+                }
             }
         }
         Anchor::Within { x, y } => (x, y),
-        Anchor::Dot { x, y, radius } => {
+        Anchor::Spoke {
+            x,
+            y,
+            radius,
+            angle,
+        } if side == LabelSide::OutsideEnd => {
+            // Its box beside the point, on the way out.
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let far = radius + AWAY;
+            let (half_x, half_y) = (width / 2.0, height / 2.0 * 0.8);
+            let reach = 1.0 / ((cos / half_x).powi(2) + (sin / half_y).powi(2)).sqrt();
+            (x + cos * (far + reach), y + sin * (far + reach))
+        }
+        Anchor::Dot { x, y, radius } | Anchor::Spoke { x, y, radius, .. } => {
             let far = radius + AWAY;
             match side {
                 LabelSide::Center => (x, y),

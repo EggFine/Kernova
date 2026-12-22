@@ -364,6 +364,23 @@ fn sheen(color: Color, shades: &[(f32, f32)]) -> Fill {
     })
 }
 
+/// Where a line from a place touches a circle: above its middle for a
+/// `side` below zero, below it for one above.
+fn tangent(from: (f32, f32), middle: (f32, f32), radius: f32, side: f32) -> (f32, f32) {
+    let (dx, dy) = (from.0 - middle.0, from.1 - middle.1);
+    let far = dx.hypot(dy);
+    if far <= radius {
+        return (middle.0, middle.1 + side * radius);
+    }
+    // The angle at the middle between the place and where the line touches.
+    let open = (radius / far).acos();
+    let angle = dy.atan2(dx) - side * open;
+    (
+        middle.0 + radius * angle.cos(),
+        middle.1 + radius * angle.sin(),
+    )
+}
+
 /// Which points go into the second pie.
 pub(crate) fn second(series: &Series, split: &Split) -> Vec<usize> {
     let sizes = sizes(series);
@@ -393,22 +410,10 @@ pub(super) fn draw_two(layout: &Layout, drawing: &mut Drawing, pie: &PieOfPie, p
     let apart = second(series, &pie.split);
     let small = pie.second_size.clamp(0.05, 2.0);
     let gap = pie.gap.clamp(0.0, 5.0);
-    // Its labels are mostly on the slices; a few beside them need a little
-    // room.
-    let outside = if labels::has_labels(group) { 0.1 } else { 0.0 };
-    let (outside_x, outside_y) = (plot.width * outside, plot.height * outside);
     // First pie, gap, second pie, in the first's radius.
     let second_wide = if pie.bar { small } else { small * 2.0 };
     let wide = 2.0 + gap * small + second_wide;
-    let across = (plot.width - outside_x * 2.0).max(plot.width * 0.3);
-    let up = (plot.height - outside_y * 2.0).max(plot.height * 0.3);
-    let radius = (across / wide).min(up / 2.0 / small.max(1.0)).max(0.5);
-    let left = plot.x + (plot.width - radius * wide) / 2.0;
-    let cy = plot.y + plot.height / 2.0;
-    let cx = left + radius;
-    // The slice that stands for the second pie faces it; it comes after
-    // the last point.
-    let stands_for = sizes.len();
+    let tall = 2.0 * small.max(1.0);
     let moved: f64 = apart.iter().map(|i| sizes[*i]).sum();
     let mut first: Vec<(usize, f64)> = sizes
         .iter()
@@ -416,18 +421,63 @@ pub(super) fn draw_two(layout: &Layout, drawing: &mut Drawing, pie: &PieOfPie, p
         .enumerate()
         .filter(|(i, _)| !apart.contains(i))
         .collect();
-    first.push((stands_for, moved));
+    // The slice that stands for the second pie faces it; it comes after
+    // the last point.
+    first.push((sizes.len(), moved));
     let whole: f64 = first.iter().map(|(_, size)| size).sum();
     if whole <= 0.0 {
         return;
     }
     let half = (moved / whole * 180.0) as f32;
     let first = slices(&first, 90.0 + half);
+    let own: Vec<(usize, f64)> = apart.iter().map(|i| (*i, sizes[*i])).collect();
+    let second = slices(&own, 0.0);
+    // The labels outside them need room: the more, the smaller they are.
+    let reach = |slices: &[Slice], outer: f32| {
+        let anchors: Vec<(usize, usize, Anchor)> = slices
+            .iter()
+            .map(|slice| {
+                let anchor = Anchor::Slice {
+                    x: 0.0,
+                    y: 0.0,
+                    inner: 0.0,
+                    outer,
+                    angle: slice.from + slice.sweep / 2.0 - 90.0,
+                    sweep: slice.sweep,
+                    lying: Lying::FLAT,
+                };
+                (0, slice.point, anchor)
+            })
+            .collect();
+        labels::reach_of_labels(layout, group, &anchors).map(|reach| (reach - outer).max(0.0))
+    };
+    let mut radius = (plot.width * 0.96 / wide).min(plot.height / tall).max(0.5);
+    let mut before = 0.0;
+    for _ in 0..3 {
+        let [left, up, _, down] = reach(&first, radius);
+        let past = if pie.bar {
+            if labels::has_labels(group) {
+                plot.width * 0.1
+            } else {
+                0.0
+            }
+        } else {
+            reach(&second, radius * small)[2]
+        };
+        before = left;
+        radius = ((plot.width - left - past) / wide)
+            .min((plot.height - up - down) / tall)
+            .max(0.5)
+            .min(radius);
+    }
+    let left = (plot.x + (plot.width - radius * wide) / 2.0).max(plot.x + before);
+    let cy = plot.y + plot.height / 2.0;
+    let cx = left + radius;
     ring(layout, drawing, 0, &first, (cx, cy), 0.0, radius, false);
 
     let own = radius * small;
     let x = cx + radius + own * gap;
-    let ends = if pie.bar {
+    let round = if pie.bar {
         let mut top = cy - own;
         for i in &apart {
             let high = (sizes[*i] / moved.max(f64::MIN_POSITIVE)) as f32 * own * 2.0;
@@ -441,23 +491,26 @@ pub(super) fn draw_two(layout: &Layout, drawing: &mut Drawing, pie: &PieOfPie, p
                 Anchor::Bar {
                     rect,
                     away: (1.0, 0.0),
+                    past: 0.0,
                 },
             );
             top += high;
         }
-        [(x, cy - own), (x, cy + own)]
+        None
     } else {
-        let sizes: Vec<(usize, f64)> = apart.iter().map(|i| (*i, sizes[*i])).collect();
-        let slices = slices(&sizes, 0.0);
-        ring(layout, drawing, 0, &slices, (x + own, cy), 0.0, own, false);
-        [(x + own, cy - own), (x + own, cy + own)]
+        ring(layout, drawing, 0, &second, (x + own, cy), 0.0, own, false);
+        Some((x + own, cy))
     };
     if let Some(lines) = &pie.series_lines {
         let mut path = Path::new();
-        for (side, end) in [(-1.0f32, ends[0]), (1.0, ends[1])] {
+        for side in [-1.0f32, 1.0] {
             let (sin, cos) = (side * half).to_radians().sin_cos();
-            path.move_to(cx + radius * cos, cy + radius * sin)
-                .line_to(end.0, end.1);
+            let from = (cx + radius * cos, cy + radius * sin);
+            let to = match round {
+                Some(middle) => tangent(from, middle, own, side),
+                None => (x, cy + side * own),
+            };
+            path.move_to(from.0, from.1).line_to(to.0, to.1);
         }
         let line = look::rule(lines, 0.35);
         let part = Part::SeriesLines(drawing.index);

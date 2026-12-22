@@ -483,7 +483,7 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
         .map(|series| &series.categories);
     // A surface goes from the first category to the last, whatever is said.
     let sheet = |group: &&&Group| matches!(group.kind, Kind::Surface(_));
-    let between = axis.between && !on_it.iter().any(|group| sheet(group));
+    let between = axis.between && !on_it.iter().any(sheet);
     let numeral = |value: f64, own: &str| {
         let code = axis.format.as_deref().unwrap_or(own);
         layout.env.numerals.format(value, code)
@@ -590,6 +590,7 @@ pub(crate) fn label_of(layout: &Layout, axis: &Axis, format: &str, value: f64) -
 pub(crate) fn draw(layout: &mut Layout, rulers: Rulers, room: Rect) -> Rect {
     let fitted = fit(layout, &rulers, room, Flat);
     let (Flat(plot), made, mut marks) = (fitted.frame, fitted.made, fitted.marks);
+    layout.taken.add(&marks);
     layout.plot_background(plot);
     gridlines(layout, &rulers, &made, plot);
     plot::draw_on_axes(layout, &rulers, &made, plot, Layer::Under);

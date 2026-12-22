@@ -501,6 +501,7 @@ pub(crate) fn draw(layout: &mut Layout, rulers: Rulers, group: &Group, room: Rec
         is_sheet: matches!(group.kind, Kind::Surface(_)),
     });
     let plot = stage.space.bounds();
+    layout.taken.add(&marks);
     layout.plot_background(plot);
 
     let mut pieces = Pieces::default();
@@ -810,13 +811,37 @@ impl Scene<'_> {
                 let Some(rect) = Path::polyline(&corners).bounds() else {
                     continue;
                 };
+                let has_more = !bars.deep && s + 1 < group.series.len();
+                let rect = if self.stage.sideways && standard && has_more {
+                    // Beside a bar that lies under another, half way between
+                    // its front and its back: what is under it hides as much
+                    // as what is over it.
+                    let down = space.page(self.stage.place(0.0, 0.0, near)).1
+                        - space.page(self.stage.place(0.0, 0.0, into)).1;
+                    Rect::new(
+                        rect.x,
+                        rect.y + down.max(0.0) / 2.0,
+                        rect.width,
+                        rect.height,
+                    )
+                } else {
+                    rect
+                };
                 let away = match (self.stage.sideways, below) {
                     (false, false) => (0.0, -1.0),
                     (false, true) => (0.0, 1.0),
                     (true, false) => (1.0, 0.0),
                     (true, true) => (-1.0, 0.0),
                 };
-                self.spot(s, i, Anchor::Bar { rect, away });
+                self.spot(
+                    s,
+                    i,
+                    Anchor::Bar {
+                        rect,
+                        away,
+                        past: 0.0,
+                    },
+                );
             }
         }
     }
