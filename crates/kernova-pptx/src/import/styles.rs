@@ -8,13 +8,15 @@
 //! it that Kernova's would give otherwise. A file Kernova wrote has
 //! Kernova's styles, so nothing changes in a round trip.
 
+use super::master::LayoutInfo;
 use super::text::TextContext;
 use super::theme::ColorContext;
 use crate::package::Relationships;
 use crate::units::{is_true, parse_number};
 use crate::xml::Element;
 use kernova_slides::{
-    Alignment, Bullet, Color, MAX_FONT_SIZE, MIN_FONT_SIZE, PlaceholderKind, Shape, ShapeKind,
+    Alignment, Bullet, Color, MAX_FONT_SIZE, MIN_FONT_SIZE, Placeholder, PlaceholderKind,
+    RunFormat, Shape, ShapeKind, TextParagraph,
 };
 
 /// What one level of a text style sets; `None` leaves it to the level
@@ -91,7 +93,7 @@ pub(crate) fn levels(list: &Element, colors: ColorContext<'_>) -> Levels {
             let font = |name: &str| {
                 run.child(name)
                     .and_then(|f| f.attr("typeface"))
-                    .and_then(|f| colors.theme.font(f))
+                    .and_then(|f| colors.font(f))
             };
             style.font = font("a:latin");
             style.font_east_asian = font("a:ea");
@@ -135,46 +137,84 @@ impl MasterStyles {
     }
 }
 
-/// Gives a placeholder's text what `source`, the styles of its file, would
-/// give it where `ours`, Kernova's, would give something else. Each is a
-/// function from a paragraph level to the style the placeholder's text
-/// has there.
+/// What text takes at a level where it sets nothing: from its file, and
+/// from Kernova's own master. `own` is the style the shape itself has for
+/// its text.
+pub(crate) fn inherited(
+    placeholder: Option<Placeholder>,
+    own: Option<&Levels>,
+    level: usize,
+    theirs: &LayoutInfo,
+    ours: &LayoutInfo,
+) -> (StyleLevel, StyleLevel) {
+    let level = level.min(8);
+    let (mut from_file, from_us) = match placeholder {
+        Some(Placeholder { kind, index }) => (
+            theirs.text_style(kind, index, level),
+            ours.text_style(kind, index, level),
+        ),
+        None => {
+            let us = ours.default_text(level).cloned().unwrap_or_default();
+            let file = theirs.default_text(level).cloned();
+            (file.unwrap_or_else(|| us.clone()), us)
+        }
+    };
+    if let Some(own) = own {
+        from_file = from_file.over(&own[level]);
+    }
+    (from_file, from_us)
+}
+
+/// Gives a shape's text what its file gives it where Kernova's master would
+/// give something else. `inherited` says what each does for a placeholder
+/// at a level.
 pub(crate) fn bake(
     shape: &mut Shape,
-    source: impl Fn(usize) -> StyleLevel,
-    ours: impl Fn(usize) -> StyleLevel,
+    inherited: impl Fn(Option<Placeholder>, usize) -> (StyleLevel, StyleLevel),
 ) {
+    let placeholder = shape.placeholder;
     let ShapeKind::Geometry(geometry) = &mut shape.kind else {
         return;
     };
     for paragraph in &mut geometry.text.paragraphs {
-        let level = usize::from(paragraph.level);
-        let (source, ours) = (source(level), ours(level));
-        if source == ours {
-            continue;
-        }
-        fn fill<T: Clone + PartialEq>(field: &mut Option<T>, source: &Option<T>, ours: &Option<T>) {
-            if field.is_none() && source.is_some() && source != ours {
-                field.clone_from(source);
-            }
-        }
-        fill(&mut paragraph.alignment, &source.alignment, &ours.alignment);
-        fill(&mut paragraph.bullet, &source.bullet, &ours.bullet);
-        for run in &mut paragraph.runs {
-            let format = &mut run.format;
-            fill(&mut format.size, &source.size, &ours.size);
-            fill(&mut format.bold, &source.bold, &ours.bold);
-            fill(&mut format.italic, &source.italic, &ours.italic);
-            fill(&mut format.color, &source.color, &ours.color);
-            fill(&mut format.font, &source.font, &ours.font);
-            fill(
-                &mut format.font_east_asian,
-                &source.font_east_asian,
-                &ours.font_east_asian,
-            );
-        }
-        paragraph.normalize();
+        let (theirs, ours) = inherited(placeholder, usize::from(paragraph.level));
+        bake_paragraph(paragraph, &theirs, &ours);
     }
+}
+
+fn fill<T: Clone + PartialEq>(field: &mut Option<T>, theirs: &Option<T>, ours: &Option<T>) {
+    if field.is_none() && theirs.is_some() && theirs != ours {
+        field.clone_from(theirs);
+    }
+}
+
+pub(crate) fn bake_paragraph(
+    paragraph: &mut TextParagraph,
+    theirs: &StyleLevel,
+    ours: &StyleLevel,
+) {
+    if theirs == ours {
+        return;
+    }
+    fill(&mut paragraph.alignment, &theirs.alignment, &ours.alignment);
+    fill(&mut paragraph.bullet, &theirs.bullet, &ours.bullet);
+    for run in &mut paragraph.runs {
+        bake_format(&mut run.format, theirs, ours);
+    }
+    paragraph.normalize();
+}
+
+pub(crate) fn bake_format(format: &mut RunFormat, theirs: &StyleLevel, ours: &StyleLevel) {
+    fill(&mut format.size, &theirs.size, &ours.size);
+    fill(&mut format.bold, &theirs.bold, &ours.bold);
+    fill(&mut format.italic, &theirs.italic, &ours.italic);
+    fill(&mut format.color, &theirs.color, &ours.color);
+    fill(&mut format.font, &theirs.font, &ours.font);
+    fill(
+        &mut format.font_east_asian,
+        &theirs.font_east_asian,
+        &ours.font_east_asian,
+    );
 }
 
 /// The style at `level` of a stack of styles, the first at the bottom.

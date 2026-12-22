@@ -1,13 +1,20 @@
-//! Writing how shapes look, as DrawingML has it: fills, lines and effects.
-//! Presentations write their shapes with it, and what all three kinds of
-//! file hold alike, such as charts, can too.
+//! How shapes look, as DrawingML has it: fills, lines and effects.
+//! Presentations read and write their shapes with it, and what all three
+//! kinds of file hold alike, such as charts, can too.
 //!
-//! Colours are written as they look, so they are right whatever theme the
-//! file has. A part that shows pictures names them by relationships of its
-//! own, so what fills with one asks for its id.
+//! How a colour is written is up to a [`Spelling`]. A part that shows
+//! pictures names them by relationships of its own, so what fills with one
+//! asks for its id.
+
+mod merge;
+mod read;
+mod spelled;
+
+pub use merge::merge;
+pub use read::{Line, Reader, is_fill};
+pub use spelled::{Spelled, Spelling};
 
 use crate::xml::Writer;
-use kernova_drawing::Color;
 use kernova_drawing::style::{
     Cap, Compound, Corner, Dash, Effects, EndSize, Fill, Gradient, GradientShape, Insets, Join,
     LineEnd, LineEndKind, Mirror, Outline, PictureFill, PictureId, PictureMode, Shadow,
@@ -60,33 +67,22 @@ fn flag(value: bool) -> &'static str {
     if value { "1" } else { "0" }
 }
 
-pub fn color(w: &mut Writer, color: Color) {
-    let looks = color.to_hex();
-    if color.alpha() == kernova_drawing::Share::ALL {
-        w.empty("a:srgbClr", &[("val", &looks)]);
-        return;
-    }
-    w.open("a:srgbClr", &[("val", &looks)]);
-    w.empty("a:alpha", &[("val", &color.alpha().0.to_string())]);
-    w.close("a:srgbClr");
-}
-
 /// The fill's element, such as `a:solidFill`; `a:noFill` for none, and for
 /// a picture there is not.
-pub fn fill(w: &mut Writer, fill: &Fill, pictures: PictureRels) {
+pub fn fill(w: &mut Writer, fill: &Fill, spell: Spelling, pictures: PictureRels) {
     match fill {
         Fill::None => w.empty("a:noFill", &[]),
         Fill::Solid(solid) => {
             w.open("a:solidFill", &[]);
-            color(w, *solid);
+            spell(*solid).write(w);
             w.close("a:solidFill");
         }
-        Fill::Gradient(gradient) => gradient_fill(w, gradient),
+        Fill::Gradient(gradient) => gradient_fill(w, gradient, spell),
         Fill::Pattern(pattern) => {
             w.open("a:pattFill", &[("prst", pattern.pattern.name())]);
             for (name, shade) in [("a:fgClr", pattern.ink), ("a:bgClr", pattern.paper)] {
                 w.open(name, &[]);
-                color(w, shade);
+                spell(shade).write(w);
                 w.close(name);
             }
             w.close("a:pattFill");
@@ -98,12 +94,12 @@ pub fn fill(w: &mut Writer, fill: &Fill, pictures: PictureRels) {
     }
 }
 
-fn gradient_fill(w: &mut Writer, gradient: &Gradient) {
+fn gradient_fill(w: &mut Writer, gradient: &Gradient, spell: Spelling) {
     w.open("a:gradFill", &[("rotWithShape", flag(gradient.turns))]);
     w.open("a:gsLst", &[]);
     for stop in &gradient.stops {
         w.open("a:gs", &[("pos", &share(stop.at.clamp(0.0, 1.0)))]);
-        color(w, stop.color);
+        spell(stop.color).write(w);
         w.close("a:gs");
     }
     w.close("a:gsLst");
@@ -187,30 +183,53 @@ fn borrowed<'a>(attrs: &'a [(&'a str, String)]) -> Vec<(&'a str, &'a str)> {
     attrs.iter().map(|(name, v)| (*name, v.as_str())).collect()
 }
 
+const CORNERS: &[(Corner, &str)] = &[
+    (Corner::TopLeft, "tl"),
+    (Corner::Top, "t"),
+    (Corner::TopRight, "tr"),
+    (Corner::Left, "l"),
+    (Corner::Center, "ctr"),
+    (Corner::Right, "r"),
+    (Corner::BottomLeft, "bl"),
+    (Corner::Bottom, "b"),
+    (Corner::BottomRight, "br"),
+];
+
 fn corner(corner: Corner) -> &'static str {
-    match corner {
-        Corner::TopLeft => "tl",
-        Corner::Top => "t",
-        Corner::TopRight => "tr",
-        Corner::Left => "l",
-        Corner::Center => "ctr",
-        Corner::Right => "r",
-        Corner::BottomLeft => "bl",
-        Corner::Bottom => "b",
-        Corner::BottomRight => "br",
-    }
+    let mut names = CORNERS.iter();
+    names
+        .find(|(known, _)| *known == corner)
+        .map_or("tl", |(_, name)| name)
 }
 
-/// The line's element, `a:ln`.
-pub fn outline(w: &mut Writer, outline: &Outline, pictures: PictureRels) {
+/// The line's element, `a:ln`; what is as usual goes without saying.
+pub fn outline(w: &mut Writer, outline: &Outline, spell: Spelling, pictures: PictureRels) {
+    write_outline(w, outline, false, spell, pictures);
+}
+
+/// The line's element with all there is to say of it, for a place where
+/// something else says how the rest is, such as the shape's style.
+pub fn whole_outline(w: &mut Writer, outline: &Outline, spell: Spelling, pictures: PictureRels) {
+    write_outline(w, outline, true, spell, pictures);
+}
+
+fn write_outline(
+    w: &mut Writer,
+    outline: &Outline,
+    whole: bool,
+    spell: Spelling,
+    pictures: PictureRels,
+) {
     let width = outline.width.to_string();
     let mut attrs = vec![("w", width.as_str())];
     match outline.cap {
+        Cap::Flat if whole => attrs.push(("cap", "flat")),
         Cap::Flat => {}
         Cap::Square => attrs.push(("cap", "sq")),
         Cap::Round => attrs.push(("cap", "rnd")),
     }
     match outline.compound {
+        Compound::Single if whole => attrs.push(("cmpd", "sng")),
         Compound::Single => {}
         Compound::Double => attrs.push(("cmpd", "dbl")),
         Compound::ThickThin => attrs.push(("cmpd", "thickThin")),
@@ -218,7 +237,7 @@ pub fn outline(w: &mut Writer, outline: &Outline, pictures: PictureRels) {
         Compound::Triple => attrs.push(("cmpd", "tri")),
     }
     w.open("a:ln", &attrs);
-    fill(w, &outline.ink, pictures);
+    fill(w, &outline.ink, spell, pictures);
     match &outline.dash {
         Dash::Custom(dashes) => {
             w.open("a:custDash", &[]);
@@ -239,13 +258,13 @@ pub fn outline(w: &mut Writer, outline: &Outline, pictures: PictureRels) {
         Join::Bevel => w.empty("a:bevel", &[]),
         Join::Miter(limit) => w.empty("a:miter", &[("lim", &share(limit))]),
     }
-    line_end(w, "a:headEnd", outline.head);
-    line_end(w, "a:tailEnd", outline.tail);
+    line_end(w, "a:headEnd", outline.head, whole);
+    line_end(w, "a:tailEnd", outline.tail, whole);
     w.close("a:ln");
 }
 
-fn line_end(w: &mut Writer, name: &str, end: LineEnd) {
-    if end.kind == LineEndKind::None {
+fn line_end(w: &mut Writer, name: &str, end: LineEnd, whole: bool) {
+    if end.kind == LineEndKind::None && !whole {
         return;
     }
     let size = |size: EndSize| match size {
@@ -256,21 +275,26 @@ fn line_end(w: &mut Writer, name: &str, end: LineEnd) {
     let mut kinds = LINE_ENDS.iter();
     let kind = kinds.find(|(kind, _)| *kind == end.kind);
     let mut attrs = vec![("type", kind.map_or("none", |(_, name)| name))];
-    if !end.is_plain() {
+    if !end.is_plain() || (whole && end.kind != LineEndKind::None) {
         attrs.extend([("w", size(end.width)), ("len", size(end.length))]);
     }
     w.empty(name, &attrs);
 }
 
 /// The effects' element, `a:effectLst`; nothing where there are none.
-pub fn effects(w: &mut Writer, effects: &Effects) {
-    if effects.is_none() {
-        return;
+pub fn effects(w: &mut Writer, effects: &Effects, spell: Spelling) {
+    if !effects.is_none() {
+        whole_effects(w, effects, spell);
     }
+}
+
+/// The effects' element also where there are none, for a place where
+/// something else gives the shape its effects.
+pub fn whole_effects(w: &mut Writer, effects: &Effects, spell: Spelling) {
     w.open("a:effectLst", &[]);
     if let Some(glow) = &effects.glow {
         w.open("a:glow", &[("rad", &glow.radius.to_string())]);
-        color(w, glow.color);
+        spell(glow.color).write(w);
         w.close("a:glow");
     }
     if let Some(shadow) = &effects.inner_shadow {
@@ -280,11 +304,11 @@ pub fn effects(w: &mut Writer, effects: &Effects) {
             ("dir", direction(shadow.direction)),
         ];
         w.open("a:innerShdw", &borrowed(&attrs));
-        color(w, shadow.color);
+        spell(shadow.color).write(w);
         w.close("a:innerShdw");
     }
     if let Some(shadow) = &effects.shadow {
-        outer_shadow(w, shadow);
+        outer_shadow(w, shadow, spell);
     }
     if let Some(reflection) = &effects.reflection {
         let attrs = [
@@ -307,7 +331,7 @@ pub fn effects(w: &mut Writer, effects: &Effects) {
     w.close("a:effectLst");
 }
 
-fn outer_shadow(w: &mut Writer, shadow: &Shadow) {
+fn outer_shadow(w: &mut Writer, shadow: &Shadow, spell: Spelling) {
     let mut attrs = vec![
         ("blurRad", shadow.blur.to_string()),
         ("dist", shadow.distance.to_string()),
@@ -326,15 +350,15 @@ fn outer_shadow(w: &mut Writer, shadow: &Shadow) {
     attrs.push(("algn", corner(shadow.align).into()));
     attrs.push(("rotWithShape", flag(shadow.turns).into()));
     w.open("a:outerShdw", &borrowed(&attrs));
-    color(w, shadow.color);
+    spell(shadow.color).write(w);
     w.close("a:outerShdw");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernova_drawing::Share;
     use kernova_drawing::style::{Glow, Pattern, PatternFill, Reflection};
+    use kernova_drawing::{Color, Share};
 
     fn written(write: impl FnOnce(&mut Writer)) -> String {
         let mut w = Writer::fragment();
@@ -347,7 +371,7 @@ mod tests {
     #[test]
     fn fills_are_written_as_office_writes_them() {
         let mut rels = |picture: PictureId| (picture.0 == 7).then(|| "rId9".to_owned());
-        let mut fill = |filled: Fill| written(|w| fill(w, &filled, &mut rels));
+        let mut fill = |filled: Fill| written(|w| fill(w, &filled, &Spelled::of, &mut rels));
         assert_eq!(
             fill(BLUE.with_alpha(Share(40_000)).into()),
             r#"<a:solidFill><a:srgbClr val="4472C4"><a:alpha val="40000"/></a:srgbClr></a:solidFill>"#
@@ -425,7 +449,7 @@ mod tests {
             ..Outline::new(BLUE, 38_100)
         };
         assert_eq!(
-            written(|w| outline(w, &line, &mut |_| None)),
+            written(|w| outline(w, &line, &Spelled::of, &mut |_| None)),
             concat!(
                 r#"<a:ln w="38100" cap="rnd" cmpd="dbl"><a:solidFill><a:srgbClr val="4472C4"/>"#,
                 r#"</a:solidFill><a:custDash><a:ds d="300000" sp="100000"/></a:custDash>"#,
@@ -443,7 +467,7 @@ mod tests {
             ..Effects::default()
         };
         assert_eq!(
-            written(|w| effects(w, &all)),
+            written(|w| effects(w, &all, &Spelled::of)),
             concat!(
                 r#"<a:effectLst><a:glow rad="63500"><a:srgbClr val="4472C4"/></a:glow>"#,
                 r#"<a:outerShdw blurRad="50800" dist="38100" dir="2700000" algn="tl" "#,
@@ -453,6 +477,9 @@ mod tests {
                 r#"rotWithShape="0"/><a:softEdge rad="12700"/></a:effectLst>"#
             )
         );
-        assert_eq!(written(|w| effects(w, &Effects::default())), "");
+        assert_eq!(
+            written(|w| effects(w, &Effects::default(), &Spelled::of)),
+            ""
+        );
     }
 }

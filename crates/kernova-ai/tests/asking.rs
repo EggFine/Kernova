@@ -375,12 +375,11 @@ fn what_is_no_answer_is_told_apart() {
 
 #[test]
 fn nobody_there_is_said_soon() {
-    // Bound and let go of, so that nothing listens there.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // This end of a connection has a port where nothing listens. While it is
+    // held, no server of the tests beside this one is given that port.
+    let other_end = TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = TcpStream::connect(other_end.local_addr().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
     let address = Address::parse(&format!("http://127.0.0.1:{port}/v1")).unwrap();
     let (_, last) = all(&ask(
         &Endpoint::custom(address, None),

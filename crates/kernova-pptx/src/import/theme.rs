@@ -1,9 +1,13 @@
 //! A slide master's theme: its colours, fonts and line widths, and the
 //! colour map that says which theme colour "text 1" or "background 1" is.
 
+use crate::package::Relationships;
 use crate::units::{parse_number, percentage};
 use crate::xml::Element;
-use kernova_slides::Color;
+use kernova_ooxml::shapes::Spelled;
+use kernova_slides::{
+    Color, Fill, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
+};
 use std::collections::HashMap;
 
 /// The colour slots of a theme's colour scheme.
@@ -15,13 +19,20 @@ const SCHEME_SLOTS: &[&str] = &[
 /// What a theme gives, as far as the importer uses it.
 #[derive(Clone, Debug)]
 pub(crate) struct Theme {
+    name: String,
     colors: HashMap<String, Color>,
     major_latin: Option<String>,
     major_east_asian: Option<String>,
     minor_latin: Option<String>,
     minor_east_asian: Option<String>,
-    /// The widths of the theme's three line styles, in EMU.
-    line_widths: [i64; 3],
+    /// The lines, fills and effects that a shape's style numbers, and the
+    /// relationships their pictures are found with.
+    lines: Vec<Element>,
+    effects: Vec<Element>,
+    fills: Vec<Element>,
+    /// The fills for backgrounds, which `a:bgRef` numbers on from 1001.
+    background_fills: Vec<Element>,
+    pub rels: Relationships,
 }
 
 impl Default for Theme {
@@ -45,12 +56,17 @@ impl Default for Theme {
         .filter_map(|(slot, hex)| Some((slot.to_owned(), Color::from_hex(hex)?)))
         .collect();
         Theme {
+            name: kernova_slides::DEFAULT_THEME_NAME.to_owned(),
             colors,
             major_latin: None,
             major_east_asian: None,
             minor_latin: None,
             minor_east_asian: None,
-            line_widths: [6350, 12700, 19050],
+            lines: Vec::new(),
+            effects: Vec::new(),
+            fills: Vec::new(),
+            background_fills: Vec::new(),
+            rels: Relationships::default(),
         }
     }
 }
@@ -60,14 +76,29 @@ impl Theme {
     /// values.
     pub fn parse(root: &Element) -> Theme {
         let mut theme = Theme::default();
+        if let Some(name) = root.attr("name").filter(|name| !name.trim().is_empty()) {
+            theme.name = name.to_owned();
+        }
         let Some(elements) = root.child("a:themeElements") else {
             return theme;
         };
+        let styles = elements.child("a:fmtScheme");
+        let list = |name: &str| -> Vec<Element> {
+            styles
+                .and_then(|styles| styles.child(name))
+                .map(|list| list.elements().cloned().collect())
+                .unwrap_or_default()
+        };
+        theme.lines = list("a:lnStyleLst");
+        theme.effects = list("a:effectStyleLst");
+        theme.fills = list("a:fillStyleLst");
+        theme.background_fills = list("a:bgFillStyleLst");
         if let Some(scheme) = elements.child("a:clrScheme") {
             let plain = ColorContext {
                 theme: &Theme::default(),
                 map: &ColorMap::default(),
                 placeholder: None,
+                deck: None,
             };
             for slot in SCHEME_SLOTS {
                 if let Some(color) = scheme
@@ -105,27 +136,72 @@ impl Theme {
             (theme.major_latin, theme.major_east_asian) = read(fonts.child("a:majorFont"));
             (theme.minor_latin, theme.minor_east_asian) = read(fonts.child("a:minorFont"));
         }
-        if let Some(lines) = elements
-            .child("a:fmtScheme")
-            .and_then(|f| f.child("a:lnStyleLst"))
-        {
-            for (slot, line) in theme
-                .line_widths
-                .iter_mut()
-                .zip(lines.children_named("a:ln"))
-            {
-                if let Some(width) = line.attr("w").and_then(parse_number) {
-                    *slot = width.clamp(0.0, kernova_slides::MAX_LINE_WIDTH as f64) as i64;
-                }
-            }
-        }
         theme
     }
 
-    /// The width of the theme's line style `index`, counted from 1 as
-    /// `a:lnRef` counts.
-    pub fn line_width(&self, index: usize) -> i64 {
-        self.line_widths[index.clamp(1, 3) - 1]
+    /// The fill `a:bgRef` or `a:fillRef` means by `index`.
+    pub fn fill(&self, index: usize) -> Option<&Element> {
+        match index {
+            0 | 1000 => None,
+            1..1000 => self.fills.get(index - 1),
+            _ => self.background_fills.get(index - 1001),
+        }
+    }
+
+    /// The theme as a presentation has it, for a master with this theme,
+    /// this colour map and this background.
+    pub fn for_deck(&self, map: &ColorMap, background: Option<Fill>) -> kernova_slides::Theme {
+        let usual = kernova_slides::Theme::default();
+        let color = |slot: &str| self.colors.get(slot).copied().unwrap_or(Color::BLACK);
+        let font = |font: &Option<String>, usual: &str| font.as_deref().unwrap_or(usual).to_owned();
+        let mut theme = kernova_slides::Theme {
+            name: self.name.clone(),
+            colors: ThemeColors {
+                dark1: color("dk1"),
+                light1: color("lt1"),
+                dark2: color("dk2"),
+                light2: color("lt2"),
+                accents: [
+                    color("accent1"),
+                    color("accent2"),
+                    color("accent3"),
+                    color("accent4"),
+                    color("accent5"),
+                    color("accent6"),
+                ],
+                link: color("hlink"),
+                followed_link: color("folHlink"),
+            },
+            fonts: ThemeFonts {
+                heading: FontPair {
+                    latin: font(&self.major_latin, &usual.fonts.heading.latin),
+                    east_asian: font(&self.major_east_asian, &usual.fonts.heading.east_asian),
+                },
+                body: FontPair {
+                    latin: font(&self.minor_latin, &usual.fonts.body.latin),
+                    east_asian: font(&self.minor_east_asian, &usual.fonts.body.east_asian),
+                },
+            },
+            dark: map.is_dark(),
+            background: None,
+        };
+        // That of the background's own colour is the plain one.
+        let plain = theme.background_color();
+        theme.background = background.filter(|background| match background {
+            Fill::Solid(color) => color.fixed() != plain,
+            _ => true,
+        });
+        theme
+    }
+
+    /// The line `a:lnRef` means by `index`.
+    pub fn line(&self, index: usize) -> Option<&Element> {
+        self.lines.get(index.checked_sub(1)?)
+    }
+
+    /// The `a:effectStyle` that `a:effectRef` means by `index`.
+    pub fn effect(&self, index: usize) -> Option<&Element> {
+        self.effects.get(index.checked_sub(1)?)
     }
 
     /// A font name, with theme font references such as `+mn-lt` (the minor
@@ -178,8 +254,46 @@ impl ColorMap {
         map
     }
 
+    /// The map of a theme that is dark or not, and nothing else changed.
+    pub fn plain(dark: bool) -> ColorMap {
+        let mut map = ColorMap::default();
+        if dark {
+            for (name, slot) in [
+                ("bg1", "dk1"),
+                ("tx1", "lt1"),
+                ("bg2", "dk2"),
+                ("tx2", "lt2"),
+            ] {
+                map.map.insert(name.to_owned(), slot.to_owned());
+            }
+        }
+        map
+    }
+
+    /// Whether the background is one of the theme's dark colours.
+    pub fn is_dark(&self) -> bool {
+        self.slot("bg1").starts_with("dk")
+    }
+
     fn slot<'a>(&'a self, name: &'a str) -> &'a str {
         self.map.get(name).map_or(name, String::as_str)
+    }
+}
+
+/// What of the presentation's theme, that of its first master, tells
+/// whether a colour or font of a slide is its.
+#[derive(Clone, Debug)]
+pub(crate) struct Deck {
+    pub palette: Palette,
+    pub fonts: ThemeFonts,
+}
+
+impl From<&kernova_slides::Theme> for Deck {
+    fn from(theme: &kernova_slides::Theme) -> Self {
+        Deck {
+            palette: theme.palette(),
+            fonts: theme.fonts.clone(),
+        }
     }
 }
 
@@ -190,18 +304,26 @@ pub(crate) struct ColorContext<'a> {
     pub map: &'a ColorMap,
     /// The colour `phClr` stands for, inside a style reference.
     pub placeholder: Option<Color>,
+    /// The presentation's theme, for colours and fonts to be read as its:
+    /// those of a master that has another one are fixed.
+    pub deck: Option<&'a Deck>,
 }
 
 impl ColorContext<'_> {
+    /// The colour "background 1" is.
+    pub fn background(&self) -> Color {
+        let slot = self.map.slot("bg1");
+        self.theme
+            .colors
+            .get(slot)
+            .copied()
+            .unwrap_or(Color::rgb(255, 255, 255))
+    }
+
     /// The colour of the first colour element inside `parent`, such as an
     /// `a:solidFill`'s.
     pub fn resolve_in(&self, parent: &Element) -> Option<Color> {
         parent.elements().find_map(|child| self.resolve(child))
-    }
-
-    /// What a slot of the theme, such as `tx1`, looks like on the slide.
-    pub fn slot(&self, name: &str) -> Option<Color> {
-        self.theme.colors.get(self.map.slot(name)).copied()
     }
 
     /// A colour element (`a:srgbClr`, `a:schemeClr` and so on) with its
@@ -216,7 +338,7 @@ impl ColorContext<'_> {
                     if name == "phClr" {
                         self.placeholder
                     } else {
-                        self.slot(name)
+                        self.scheme(name)
                     }
                 }
                 "a:sysClr" => element
@@ -245,44 +367,153 @@ impl ColorContext<'_> {
                 }
                 _ => None,
             }?;
-        Some(apply_modifiers(base, element))
+        Some(self.modified(base, element))
+    }
+
+    /// A colour of the scheme by its name: the presentation's theme colour
+    /// of that name if it is that here too, or the fixed one it is.
+    pub fn scheme(&self, name: &str) -> Option<Color> {
+        let direct = self.map.slot(name);
+        let fixed = self.theme.colors.get(direct).copied()?;
+        let of_theme = |name: &str| {
+            let slot = ThemeSlot::from_name(name)?;
+            let color = Color::theme(slot).resolved(&self.deck?.palette);
+            (color.to_hex() == fixed.to_hex()).then_some(color)
+        };
+        Some(of_theme(name).or_else(|| of_theme(direct)).unwrap_or(fixed))
+    }
+
+    /// Applies the colour modifiers Office uses for its palette's lighter
+    /// and darker shades, `lumMod`, `lumOff`, `tint`, `shade` and `satMod`,
+    /// and how opaque it is. Others are ignored.
+    fn modified(&self, color: Color, element: &Element) -> Color {
+        let unit = |v: u8| f64::from(v) / 255.0;
+        let (mut r, mut g, mut b) = (unit(color.r), unit(color.g), unit(color.b));
+        let mut alpha = color.alpha();
+        let mut theme = color.theme_color();
+        for modifier in element.elements() {
+            let Some(value) = modifier.attr("val").and_then(percentage) else {
+                theme = None;
+                continue;
+            };
+            theme = match modifier.name.as_str() {
+                "a:alpha" | "a:alphaMod" => theme,
+                name => theme.and_then(|theme| changed(theme, name, Share::of(value))),
+            };
+            match modifier.name.as_str() {
+                "a:lumMod" | "a:lumOff" | "a:satMod" => {
+                    let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
+                    match modifier.name.as_str() {
+                        "a:lumMod" => l *= value,
+                        "a:lumOff" => l += value,
+                        _ => s *= value,
+                    }
+                    (r, g, b) = hsl_to_rgb(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
+                }
+                "a:shade" => {
+                    let value = value.clamp(0.0, 1.0);
+                    let shade = |c: f64| to_srgb(to_linear(c) * value);
+                    (r, g, b) = (shade(r), shade(g), shade(b));
+                }
+                "a:tint" => {
+                    let value = value.clamp(0.0, 1.0);
+                    let tint = |c: f64| to_srgb(to_linear(c) * value + (1.0 - value));
+                    (r, g, b) = (tint(r), tint(g), tint(b));
+                }
+                "a:alpha" => alpha = Share::of(value.clamp(0.0, 1.0)),
+                "a:alphaMod" => alpha = Share::of((alpha.fraction() * value).clamp(0.0, 1.0)),
+                _ => {}
+            }
+        }
+        let color = match (theme, self.deck) {
+            (Some(theme), Some(deck)) => Color::theme(theme).resolved(&deck.palette),
+            _ => rgb_from_unit(r, g, b),
+        };
+        color.with_alpha(alpha)
+    }
+
+    /// The font a name means, as text has it: by its name for one of the
+    /// presentation's theme's.
+    pub fn font(&self, typeface: &str) -> Option<String> {
+        let (name, font) = (typeface.trim(), self.theme.font(typeface)?);
+        let is_deck_s = ThemeFonts::is_theme_font(name)
+            && self
+                .deck
+                .is_some_and(|deck| deck.fonts.resolve(name) == font);
+        Some(if is_deck_s { name.to_owned() } else { font })
+    }
+
+    /// How a font is written here: a theme's font by its name, unless that
+    /// stands for another one on this slide.
+    pub fn spell_font<'f>(&'f self, font: &'f str) -> &'f str {
+        match self.deck {
+            Some(deck)
+                if ThemeFonts::is_theme_font(font) && self.font(font).as_deref() != Some(font) =>
+            {
+                deck.fonts.resolve(font)
+            }
+            _ => font,
+        }
+    }
+
+    /// The colour an `a:schemeClr` is with the presentation's own theme.
+    pub fn of_deck(&self, element: &Element) -> Option<Color> {
+        let slot = ThemeSlot::from_name(element.attr("val")?)?;
+        let color = Color::theme(slot).resolved(&self.deck?.palette);
+        Some(self.modified(color, element))
+    }
+
+    /// How a colour is written here: as the theme's, unless its name stands
+    /// for another colour on this slide.
+    pub fn spell(&self, color: Color) -> Spelled {
+        let same = color.theme_color().is_some_and(|theme| {
+            let base = self.scheme(theme.slot.name());
+            base.and_then(|base| base.theme_color()) == Some(theme.slot.into())
+        });
+        Spelled::of(if same { color } else { color.fixed() })
     }
 }
 
-/// Applies the colour modifiers Office uses for its palette's lighter and
-/// darker shades: `lumMod`, `lumOff`, `tint`, `shade` and `satMod`. Others,
-/// such as `alpha`, are ignored.
-fn apply_modifiers(color: Color, element: &Element) -> Color {
-    let unit = |v: u8| f64::from(v) / 255.0;
-    let (mut r, mut g, mut b) = (unit(color.r), unit(color.g), unit(color.b));
-    for modifier in element.elements() {
-        let Some(value) = modifier.attr("val").and_then(percentage) else {
-            continue;
-        };
-        match modifier.name.as_str() {
-            "a:lumMod" | "a:lumOff" | "a:satMod" => {
-                let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
-                match modifier.name.as_str() {
-                    "a:lumMod" => l *= value,
-                    "a:lumOff" => l += value,
-                    _ => s *= value,
-                }
-                (r, g, b) = hsl_to_rgb(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
-            }
-            "a:shade" => {
-                let value = value.clamp(0.0, 1.0);
-                let shade = |c: f64| to_srgb(to_linear(c) * value);
-                (r, g, b) = (shade(r), shade(g), shade(b));
-            }
-            "a:tint" => {
-                let value = value.clamp(0.0, 1.0);
-                let tint = |c: f64| to_srgb(to_linear(c) * value + (1.0 - value));
-                (r, g, b) = (tint(r), tint(g), tint(b));
-            }
-            _ => {}
+/// A theme's colour with one more modifier, if it is one that can be kept
+/// on top of those it has.
+fn changed(color: ThemeColor, modifier: &str, value: Share) -> Option<ThemeColor> {
+    let ThemeColor {
+        slot,
+        tint,
+        shade,
+        lum_mod,
+        lum_off,
+        sat_mod,
+    } = color;
+    let plain = ThemeColor::from(slot);
+    // They apply in this order: tint, shade, then saturation and lightness.
+    let light_as_it_was =
+        (sat_mod, lum_mod, lum_off) == (plain.sat_mod, plain.lum_mod, plain.lum_off);
+    match modifier {
+        "a:tint" if tint == Share::ALL && shade == Share::ALL && light_as_it_was => {
+            Some(ThemeColor {
+                tint: value,
+                ..color
+            })
         }
+        "a:shade" if shade == Share::ALL && light_as_it_was => Some(ThemeColor {
+            shade: value,
+            ..color
+        }),
+        "a:satMod" if sat_mod == Share::ALL => Some(ThemeColor {
+            sat_mod: value,
+            ..color
+        }),
+        "a:lumMod" if lum_mod == Share::ALL && lum_off == Share::NONE => Some(ThemeColor {
+            lum_mod: value,
+            ..color
+        }),
+        "a:lumOff" if lum_off == Share::NONE => Some(ThemeColor {
+            lum_off: value,
+            ..color
+        }),
+        _ => None,
     }
-    rgb_from_unit(r, g, b)
 }
 
 fn rgb_from_unit(r: f64, g: f64, b: f64) -> Color {
@@ -405,6 +636,7 @@ mod tests {
             theme: &theme,
             map: &map,
             placeholder: Some(Color::rgb(1, 2, 3)),
+            deck: None,
         }
         .resolve_in(&element)
     }
@@ -474,9 +706,8 @@ mod tests {
         assert_eq!(theme.font(" Arial ").as_deref(), Some("Arial"));
         assert_eq!(theme.colors["dk1"], Color::rgb(0x10, 0x10, 0x10));
         assert_eq!(theme.colors["lt1"], Color::rgb(255, 255, 255));
-        assert_eq!(theme.line_width(2), 2);
-        assert_eq!(theme.line_width(0), 1);
-        assert_eq!(theme.line_width(9), 3);
+        let width = |index| theme.line(index).and_then(|line| line.attr("w"));
+        assert_eq!([0, 1, 3, 9].map(width), [None, Some("1"), Some("3"), None]);
         // A colour map can swap text and background.
         let map = r#"<p:clrMap xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" bg1="dk1" tx1="lt1"/>"#;
         let map = ColorMap::parse(&parse(map.as_bytes()).unwrap());
@@ -484,6 +715,7 @@ mod tests {
             theme: &theme,
             map: &map,
             placeholder: None,
+            deck: None,
         };
         let element = parse(br#"<a:schemeClr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" val="tx1"/>"#).unwrap();
         assert_eq!(context.resolve(&element), Some(Color::rgb(255, 255, 255)));
