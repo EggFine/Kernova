@@ -211,7 +211,7 @@ pub(super) fn draw_boxes(layout: &Layout, drawing: &mut Drawing, boxes: &Boxes, 
             let (fill, own_line, effects) = look::body(chart, group, series, Some(c), false);
             // The lines in the box's own colour, darker, unless they have
             // one.
-            let line = own_line.unwrap_or_else(|| Outline::new(color.lum(0.6, 0.0), look::POINT));
+            let line = own_line.unwrap_or_else(|| Outline::new(color.lit(0.6, 0.0), look::POINT));
             let part = Part::Point(drawing.at(s), c);
             let mut whiskers = Path::new();
             let mut through = |from: (f64, f64), to: (f64, f64)| {

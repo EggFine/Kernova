@@ -149,7 +149,7 @@ impl<'a> Layout<'a> {
         } else {
             Path::rect(edge)
         };
-        let paper = Fill::Solid(Color::theme(ThemeSlot::Light1));
+        let paper = Fill::Solid(Color::theme(ThemeSlot::Background1));
         self.shape(
             Part::Area,
             path,
@@ -214,18 +214,17 @@ impl<'a> Layout<'a> {
 
     /// What is behind the plot, where that is one colour.
     pub fn paper(&self) -> Option<Fill> {
-        let paper = Fill::Solid(Color::theme(ThemeSlot::Light1));
-        let is_none = |fill: &Fill| matches!(fill, Fill::None);
+        let paper = Fill::Solid(Color::theme(ThemeSlot::Background1));
         let own = self
             .chart
             .plot_area
             .fill
             .clone()
-            .filter(|fill| !is_none(fill));
+            .filter(|fill| !fill.is_none());
         let fill = own
             .or_else(|| self.chart.area.fill.clone())
             .unwrap_or(paper);
-        matches!(fill, Fill::Solid(color) if color.alpha >= 1.0).then_some(fill)
+        (fill.color().is_some() && fill.is_opaque()).then_some(fill)
     }
 
     pub fn plot_background(&mut self, plot: Rect) {
@@ -285,7 +284,7 @@ impl<'a> Layout<'a> {
         auto: impl FnOnce() -> String,
     ) -> Block {
         let fonts = (self.env.family, self.env.east_asian);
-        let color = Color::theme(ThemeSlot::Dark1);
+        let color = Color::theme(ThemeSlot::Text1);
         let words = match &title.words {
             Words::Typed(runs) => {
                 return Block::of_runs(runs, text, fonts, size, color, room, self.env.fonts);
@@ -303,7 +302,7 @@ impl<'a> Layout<'a> {
             &look.over(&self.chart.text),
             (self.env.family, self.env.east_asian),
             10.0,
-            Color::theme(ThemeSlot::Dark1),
+            Color::theme(ThemeSlot::Text1),
         )
     }
 

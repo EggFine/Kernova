@@ -220,15 +220,6 @@ struct Skin {
 }
 
 impl Skin {
-    /// Whether nothing behind shows through.
-    fn is_solid(&self) -> bool {
-        match &self.fill {
-            Fill::Solid(color) => color.alpha >= 1.0,
-            Fill::Gradient(gradient) => gradient.stops.iter().all(|stop| stop.color.alpha >= 1.0),
-            _ => false,
-        }
-    }
-
     fn mark(&self, corners: &[(f32, f32)], shade: f32, marks: &mut Vec<Mark>) {
         self.push(
             Path::polygon(corners),
@@ -267,7 +258,7 @@ impl Skin {
     /// The whole body in one piece, under its sides: it closes the seams
     /// between them, and casts the shadow.
     fn under(&self, around: &[(f32, f32)], shade: f32, marks: &mut Vec<Mark>) {
-        if !self.is_solid() {
+        if !self.fill.is_opaque() {
             return;
         }
         let from = marks.len();
@@ -284,13 +275,8 @@ impl Skin {
 
 /// A colour lighter by a share, or darker below zero.
 pub(crate) fn lit(color: Color, more: f32) -> Color {
-    if more >= 0.0 {
-        let kept = 1.0 - more;
-        color.lum(color.lum_mod * kept, color.lum_off * kept + more)
-    } else {
-        let kept = 1.0 + more;
-        color.lum(color.lum_mod * kept, color.lum_off * kept)
-    }
+    let more = f64::from(more);
+    color.lit(1.0 - more.abs(), more.max(0.0))
 }
 
 /// Something in the box, with how far it is along each of the axes.
@@ -951,7 +937,7 @@ impl Scene<'_> {
                     stage.place(a1 + bleed, v1 + more, row.1),
                     stage.place(a0 - bleed, v0 - more, row.1),
                 ];
-                let drawn = if skin.is_solid() && skin.line.is_none() {
+                let drawn = if skin.fill.is_opaque() && skin.line.is_none() {
                     long
                 } else {
                     corners
@@ -1019,7 +1005,7 @@ impl Scene<'_> {
             let mut marks = Vec::new();
             // Its upper side, piece by piece from the far end: each a little
             // longer than it is, under the next.
-            let bleed = if skin.is_solid() {
+            let bleed = if skin.fill.is_opaque() {
                 0.4 / f64::from(space.front().width)
             } else {
                 0.0

@@ -11,7 +11,7 @@ use crate::picture::{Mark, Part, SeriesAt};
 use crate::taken::ink_of;
 use crate::text::{Block, Flush, Hand};
 use kernova_drawing::style::{Effects, Fill};
-use kernova_drawing::{Color, Palette, Path, Rect, Rgba, ThemeSlot};
+use kernova_drawing::{Color, Path, Rect, ThemeSlot};
 
 /// Where a point is, for its label to be put by.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -237,9 +237,9 @@ fn label(
     }
     let fonts = (layout.env.family, layout.env.east_asian);
     let color = if inside {
-        readable_on(layout, group, series, point)
+        ink_on_point(layout, group, series, point)
     } else {
-        Color::theme(ThemeSlot::Dark1)
+        Color::theme(ThemeSlot::Text1)
     };
     let room = (layout.width * 0.3).max(40.0);
     let block = match own.map(|own| &own.words).filter(|words| !words.is_empty()) {
@@ -271,33 +271,23 @@ fn label(
     })
 }
 
-/// Black or white, whichever can be read on a point's own fill.
-fn readable_on(layout: &Layout, group: &Group, series: &Series, point: usize) -> Color {
+/// The theme's text colour that can be read on a point's own fill.
+fn ink_on_point(layout: &Layout, group: &Group, series: &Series, point: usize) -> Color {
     let below = series.values.get(point).is_some_and(|value| value < 0.0);
     let (fill, ..) = look::body(layout.chart, group, series, Some(point), below);
-    let palette = layout.env.palette;
-    let behind = match &fill {
-        Fill::Solid(color) => color.resolve(palette),
-        Fill::Gradient(gradient) => gradient
-            .stops
-            .get(gradient.stops.len() / 2)
-            .map_or(Rgba::WHITE, |stop| stop.color.resolve(palette)),
-        _ => return Color::theme(ThemeSlot::Dark1),
-    };
-    readable(palette, behind)
+    ink_on(layout, &fill)
 }
 
-/// The theme's text or page colour, whichever can be read on `behind`.
-pub(crate) fn readable(palette: &Palette, behind: Rgba) -> Color {
-    let [dark, light] = [ThemeSlot::Dark1, ThemeSlot::Light1];
-    // White on a strong colour reads better than its contrast says.
-    let wants_white = behind.contrast(Rgba::WHITE) >= 2.6;
-    let light_is_white = palette.get(light).luminance() > palette.get(dark).luminance();
-    Color::theme(if wants_white == light_is_white {
-        light
-    } else {
-        dark
-    })
+/// The theme's text colour that can be read on a fill in the chart.
+pub(crate) fn ink_on(layout: &Layout, fill: &Fill) -> Color {
+    let palette = layout.env.palette;
+    let page = Color::theme(ThemeSlot::Background1);
+    let paper = layout.chart.area.fill.as_ref();
+    let paper = paper.and_then(|fill| fill.ground(page, palette));
+    match fill.ground(paper.unwrap_or(page), palette) {
+        Some(behind) => palette.readable_on(behind),
+        None => Color::theme(ThemeSlot::Text1),
+    }
 }
 
 /// Where a slice's label is when it is on the slice.

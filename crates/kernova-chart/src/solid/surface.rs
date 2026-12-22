@@ -11,7 +11,7 @@ use crate::picture::{Mark, Part, SeriesAt};
 use crate::scale::Scale;
 use crate::space::{Vec3, middle, normal};
 use kernova_drawing::style::{Cap, Effects, Fill, Join, Outline};
-use kernova_drawing::{Color, Path, Rect, ThemeSlot};
+use kernova_drawing::{Color, Path, Rect, Share, ThemeSlot};
 
 /// A corner of the sheet: along, up and into the box, as shares.
 type Corner = [f64; 3];
@@ -70,7 +70,8 @@ fn graded(chart: &Chart, dark: bool, k: usize, count: usize) -> Color {
 
 fn is_dark(layout: &Layout) -> bool {
     let palette = layout.env.palette;
-    palette.get(ThemeSlot::Light1).luminance() < 0.3
+    let paper = Color::theme(ThemeSlot::Background1).resolved(palette);
+    palette.readable_on(paper) == Color::theme(ThemeSlot::Light1)
 }
 
 /// Settles how the axis of values of a surface is divided, before the
@@ -334,7 +335,11 @@ impl Scene<'_> {
                     line: line.clone(),
                     effects: Effects::default(),
                 };
-                let page = if skin.is_solid() { grown(&page) } else { page };
+                let page = if skin.fill.is_opaque() {
+                    grown(&page)
+                } else {
+                    page
+                };
                 skin.mark(&page, shade, &mut marks);
             }
             // Nearer by their middles, which tells the four apart.
@@ -348,7 +353,10 @@ impl Scene<'_> {
         let page: Vec<(f32, f32)> = cell.iter().map(|at| self.page(*at)).collect();
         let line = Outline {
             join: Join::Round,
-            ..Outline::new(Color::theme(ThemeSlot::Light1).alpha(0.4), POINT / 2)
+            ..Outline::new(
+                Color::theme(ThemeSlot::Background1).with_alpha(Share::of(0.4)),
+                POINT / 2,
+            )
         };
         push_shape(
             &mut marks,
@@ -394,7 +402,10 @@ impl Scene<'_> {
                 Effects::default(),
             );
         }
-        let paper = Outline::new(Color::theme(ThemeSlot::Light1).alpha(0.55), POINT * 3 / 4);
+        let paper = Outline::new(
+            Color::theme(ThemeSlot::Background1).with_alpha(Share::of(0.55)),
+            POINT * 3 / 4,
+        );
         let lines = vec![paper; shares.len()];
         self.levels_of(cells, shares, &lines, marks);
     }

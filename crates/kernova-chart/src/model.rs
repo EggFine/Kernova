@@ -6,7 +6,7 @@
 //! and drawn as Office draws it by itself.
 
 use kernova_drawing::style::{Effects, Fill, Outline};
-use kernova_drawing::{Color, ThemeSlot};
+use kernova_drawing::{Color, Share, ThemeSlot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -1331,6 +1331,6 @@ pub struct ErrorBars {
 /// The text colour of a theme, `share` as strong: what quiet lines and
 /// text are drawn in. Seen through rather than lightened, it is the grey
 /// Office's chart styles have on a white page, and as quiet on a dark one.
-pub fn soft_text(share: f32) -> Color {
-    Color::theme(ThemeSlot::Dark1).alpha(share)
+pub fn soft_text(share: f64) -> Color {
+    Color::theme(ThemeSlot::Text1).with_alpha(Share::of(share))
 }

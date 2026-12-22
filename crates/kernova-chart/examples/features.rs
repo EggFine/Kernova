@@ -356,7 +356,7 @@ fn solids(phrases: &Phrases) -> Vec<Chart> {
     for (i, series) in chart.groups[0].series.iter_mut().enumerate() {
         let color = Color::theme(ThemeSlot::ACCENTS[i]);
         series.look = Look {
-            fill: Some(color.alpha(0.5).into()),
+            fill: Some(color.with_alpha(Share::of(0.5)).into()),
             line: Some(kernova_drawing::style::Outline::new(color, 9525)),
             ..Look::default()
         };
@@ -365,7 +365,7 @@ fn solids(phrases: &Phrases) -> Vec<Chart> {
     let mut chart = new(ChartKind::Column3dStacked);
     for (i, series) in chart.groups[0].series.iter_mut().enumerate() {
         let color = Color::theme(ThemeSlot::ACCENTS[i]);
-        let gradient = kernova_drawing::style::Gradient::linear(color, color.lum(0.5, 0.0), 90.0);
+        let gradient = kernova_drawing::style::Gradient::linear(color, color.lit(0.5, 0.0), 90.0);
         series.look.fill = Some(kernova_drawing::style::Fill::Gradient(gradient));
     }
     chart.data_table = Some(DataTable::default());
@@ -472,11 +472,16 @@ fn main() {
     let solid = words.iter().any(|word| word == "solids");
     let fonts = SystemFonts;
     let phrases = Phrases::chinese();
-    let mut palette = Palette::default();
-    if dark {
-        palette.0[1] = Rgba::rgb(0x26, 0x26, 0x26);
-        palette.0[0] = Rgba::rgb(0xF2, 0xF2, 0xF2);
-    }
+    let palette = if dark {
+        let night = ThemeColors {
+            dark1: Color::rgb(0x26, 0x26, 0x26),
+            light1: Color::rgb(0xF2, 0xF2, 0xF2),
+            ..ThemeColors::default()
+        };
+        night.palette(true)
+    } else {
+        Palette::default()
+    };
     let env = Env {
         fonts: &fonts,
         numerals: &PlainNumerals,

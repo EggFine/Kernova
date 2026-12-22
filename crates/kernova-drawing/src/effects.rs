@@ -401,7 +401,7 @@ fn make(
         let picture = Window::new(at, enough(density, blur / 3.0)).and_then(|window| {
             let mut mask = Mask::of(&body(&window, through)?);
             mask.blur(blur * window.density / 3.0);
-            let bitmap = mask.tinted(shadow.color.resolve(scene.palette))?;
+            let bitmap = mask.tinted(Rgba::of(shadow.color, scene.palette))?;
             Some((Arc::new(bitmap), window.at))
         });
         layers.under.extend(picture);
@@ -415,7 +415,7 @@ fn make(
             // Half solid, half fading.
             mask.grow(radius / 2.0 * window.density);
             mask.blur(radius / 2.0 * window.density / 2.2);
-            let bitmap = mask.tinted(glow.color.resolve(scene.palette))?;
+            let bitmap = mask.tinted(Rgba::of(glow.color, scene.palette))?;
             Some((Arc::new(bitmap), window.at))
         });
         layers.under.extend(picture);
@@ -515,7 +515,7 @@ fn make(
                     mask.dots[y * mask.width + x] *= outside.dots[from];
                 }
             }
-            let bitmap = mask.tinted(inner.color.resolve(scene.palette))?;
+            let bitmap = mask.tinted(Rgba::of(inner.color, scene.palette))?;
             Some((Arc::new(bitmap), window.at))
         });
         layers.over.extend(picture);

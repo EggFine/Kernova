@@ -300,7 +300,7 @@ fn read_slide(
     slide.background = master::background(&root, &colors, warnings)
         .or_else(|| background_reference(&root, &colors))
         .or_else(|| layout.background())
-        .map(kernova_slides::Background::Solid);
+        .map(Into::into);
 
     // A transition without an effect, as LibreOffice writes for every
     // slide, changes nothing.

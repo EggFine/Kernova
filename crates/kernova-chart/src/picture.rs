@@ -4,7 +4,7 @@
 use kernova_drawing::canvas::{Canvas, Font, TextSize};
 use kernova_drawing::geometry::{Drawn, Shade, ShapePath};
 use kernova_drawing::style::{Effects, Fill, Outline, ShapeStyle};
-use kernova_drawing::{Affine, Color, Path, Rect, Scene, draw_shape};
+use kernova_drawing::{Affine, Color, Path, Rect, Rgba, Scene, draw_shape};
 
 /// A part of a chart, as one clicks on it. Series, groups and axes are by
 /// their index in the chart.
@@ -191,7 +191,7 @@ impl Mark {
                 ..
             } => {
                 canvas.push_transform(*place);
-                canvas.text(text, font, color.resolve(scene.palette), 0.0, 0.0);
+                canvas.text(text, font, Rgba::of(*color, scene.palette), 0.0, 0.0);
                 canvas.pop();
             }
         }

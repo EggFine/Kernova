@@ -9,7 +9,7 @@ use super::PresentationWindow;
 use super::ribbon::{theme_palette, to_color};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use kernova_slides::{Background, Color, FontPair, Gradient, Theme, ThemeColors, ThemeFonts};
+use kernova_slides::{Color, Fill, FontPair, Gradient, Theme, ThemeColors, ThemeFonts};
 use neo_ui::DropdownMenu as _;
 use neo_ui::ribbon::{RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup};
 use neo_ui::{MenuItem, theme_shades};
@@ -63,11 +63,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 ),
                 fonts(("Arial", "微软雅黑"), ("Arial", "微软雅黑")),
                 false,
-                Some(Background::Gradient(Gradient::two(
-                    hex("FFFFFF"),
-                    hex("E3EEF7"),
-                    90.0,
-                ))),
+                Some(Gradient::linear(hex("FFFFFF"), hex("E3EEF7"), 90.0).into()),
             ),
         ),
         (
@@ -82,7 +78,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 ),
                 fonts(("Georgia", "宋体"), ("Calibri", "等线")),
                 false,
-                Some(Background::Solid(hex("F7F9F2"))),
+                Some(hex("F7F9F2").into()),
             ),
         ),
         (
@@ -97,11 +93,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 ),
                 fonts(("Cambria", "宋体"), ("Calibri", "等线")),
                 false,
-                Some(Background::Gradient(Gradient::two(
-                    hex("FFF6EC"),
-                    hex("FFE1C7"),
-                    45.0,
-                ))),
+                Some(Gradient::linear(hex("FFF6EC"), hex("FFE1C7"), 45.0).into()),
             ),
         ),
         (
@@ -116,7 +108,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 ),
                 fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
                 false,
-                Some(Background::Solid(hex("FAF8FD"))),
+                Some(hex("FAF8FD").into()),
             ),
         ),
         (
@@ -131,7 +123,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 ),
                 fonts(("Georgia", "楷体"), ("Calibri", "等线")),
                 false,
-                Some(Background::Solid(hex("F7F1E8"))),
+                Some(hex("F7F1E8").into()),
             ),
         ),
         (
@@ -161,11 +153,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 ),
                 fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
                 true,
-                Some(Background::Gradient(Gradient::two(
-                    hex("0B1026"),
-                    hex("1B2450"),
-                    90.0,
-                ))),
+                Some(Gradient::linear(hex("0B1026"), hex("1B2450"), 90.0).into()),
             ),
         ),
     ]
@@ -196,19 +184,21 @@ fn preview(theme: &Theme) -> AnyElement {
         .border_1()
         .border_color(hsla(Color::rgb(0xBF, 0xBF, 0xBF)));
     let base = match &background {
-        Background::Solid(color) => base.bg(hsla(*color)),
-        Background::Gradient(gradient) => {
+        Fill::Gradient(gradient) => {
             let (first, last) = (
                 gradient.stops.first().map_or(Color::BLACK, |s| s.color),
                 gradient.stops.last().map_or(Color::BLACK, |s| s.color),
             );
             base.bg(linear_gradient(
-                (gradient.angle + 90.0).rem_euclid(360.0),
+                (gradient.angle().unwrap_or(0.0) + 90.0).rem_euclid(360.0),
                 linear_color_stop(hsla(first), 0.0),
                 linear_color_stop(hsla(last), 1.0),
             ))
         }
-        Background::Picture(_) => base.bg(hsla(theme.background_color())),
+        other => {
+            let paper = theme.background_color();
+            base.bg(hsla(other.ground(paper, &theme.palette()).unwrap_or(paper)))
+        }
     };
     let bars = theme
         .colors
