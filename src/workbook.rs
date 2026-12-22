@@ -393,6 +393,12 @@ impl WorkbookWindow {
                     this.open_context_menu(hit, position, window, cx)
                 });
             }
+            GridEvent::FillRequested { from, to } => {
+                let (from, to) = (*from, *to);
+                cx.defer_in(window, move |this, window, cx| {
+                    this.fill_by_handle(from, to, window, cx)
+                });
+            }
             GridEvent::ZoomBy(notches) => {
                 let now = grid.read(cx).zoom() * 100.;
                 // Excel's Ctrl+wheel moves by 15% a notch.
