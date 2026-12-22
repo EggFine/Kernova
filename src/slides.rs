@@ -9,6 +9,7 @@
 mod autosave;
 mod backstage;
 mod design;
+mod fill_menu;
 mod find;
 mod insert;
 mod notes;
@@ -18,6 +19,7 @@ mod presenter;
 mod print;
 mod ribbon;
 mod shape_format;
+mod shape_looks;
 mod show;
 #[cfg(test)]
 mod tests;

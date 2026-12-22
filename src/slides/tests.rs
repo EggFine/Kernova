@@ -3420,7 +3420,7 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
     assert_eq!(look_of(&shown, rect, cx).0, None);
     let red = Color::rgb(0xC0, 0x00, 0x00);
     act(window, &shown, cx, move |this, window, cx| {
-        this.fill_shapes(Some(red), window, cx)
+        this.fill_shapes(Fill::Solid(red), window, cx)
     });
     assert_eq!(look_of(&shown, rect, cx).0, Some(red));
     // 粗细 and 虚线 change the line; 箭头 is for lines only.
@@ -3490,12 +3490,12 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
     });
     let green = Color::rgb(0x00, 0xB0, 0x50);
     act(window, &shown, cx, move |this, window, cx| {
-        this.fill_shapes(Some(green), window, cx)
+        this.fill_shapes(Fill::Solid(green), window, cx)
     });
     assert_eq!(fills(cx), [None, None, None, Some(green)]);
     act(window, &shown, cx, |this, _, cx| this.stop_editing(cx));
     act(window, &shown, cx, move |this, window, cx| {
-        this.fill_shapes(Some(red), window, cx)
+        this.fill_shapes(Fill::Solid(red), window, cx)
     });
     assert_eq!(fills(cx), [Some(red); 4]);
     // Its tab goes when the shapes do.
@@ -3503,6 +3503,107 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
         this.select_shapes(Vec::new(), cx)
     });
     cx.update(|cx| assert_ne!(shown.read(cx).home.tab, SHAPE_FORMAT));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn shape_format_galleries_give_gradients_patterns_lines_and_effects(cx: &mut TestAppContext) {
+    use kernova_slides::{Compound, Effects, Glow, Join, Pattern, Shadow, ThemeSlot};
+    let (dir, window, shown) = sample_window("shape-galleries", cx).await;
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    let rect = cx
+        .update_window(window, |_, window, cx| {
+            shown.update(cx, |this, cx| {
+                let slide = this.presentation.slides()[this.current].id;
+                let made = this.try_edit(window, cx, |tx| {
+                    tx.add_geometry(slide, "rect", inches(1.0, 1.0, 2.0, 1.0))
+                });
+                made.expect("the shape is added")
+            })
+        })
+        .expect("window is open");
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![rect], cx)
+    });
+    click_label(window, "形状格式", cx);
+    let geometry = |cx: &mut TestAppContext| {
+        cx.update(
+            |cx| match shown.read(cx).presentation.shape(rect).map(|s| &s.kind) {
+                Some(ShapeKind::Geometry(geometry)) => geometry.clone(),
+                _ => panic!("not a geometry"),
+            },
+        )
+    };
+    // 形状填充 → 渐变: 浅色变体 of its accent, which stays the theme's.
+    click_id(window, "shape-fill", cx);
+    click_label(window, "渐变", cx);
+    click_id(window, ("shape-fill-light-variation", 1usize), cx);
+    let Fill::Gradient(gradient) = geometry(cx).fill else {
+        panic!("no gradient: {:?}", geometry(cx).fill);
+    };
+    assert_eq!(gradient.angle(), Some(90.0));
+    assert!(
+        gradient
+            .stops
+            .iter()
+            .all(|stop| { stop.color.theme_color().map(|c| c.slot) == Some(ThemeSlot::Accent1) })
+    );
+    // 图案: the first of PowerPoint's 48, then its 背景 colour.
+    click_label(window, "图案", cx);
+    click_id(window, ("shape-fill-pattern", 0usize), cx);
+    let Fill::Pattern(pattern) = geometry(cx).fill else {
+        panic!("no pattern");
+    };
+    assert_eq!(pattern.pattern, Pattern::Percent5);
+
+    // 形状轮廓: 由粗到细 and 斜接.
+    press(window, "escape", cx);
+    click_id(window, "shape-outline", cx);
+    click_label(window, "由粗到细", cx);
+    click_label(window, "斜接", cx);
+    let line = geometry(cx).outline.expect("a line");
+    assert_eq!(line.compound, Compound::ThickThin);
+    assert!(matches!(line.join, Join::Miter(_)));
+    // 渐变线 makes the line's ink a gradient.
+    click_label(window, "渐变线", cx);
+    click_id(window, ("shape-outline-dark", 0usize), cx);
+    assert!(matches!(
+        geometry(cx).outline.unwrap().ink,
+        Fill::Gradient(_)
+    ));
+
+    // 形状效果: 偏移：右下, then 内部 in its place; 发光 beside it.
+    press(window, "escape", cx);
+    click_id(window, "shape-effects", cx);
+    click_id(window, ("shape-shadow", 1usize), cx);
+    assert_eq!(geometry(cx).effects.shadow, Some(Shadow::default()));
+    click_id(window, "shape-effects", cx);
+    click_id(window, ("shape-shadow", 10usize), cx);
+    let effects = geometry(cx).effects;
+    assert!(effects.shadow.is_none() && effects.inner_shadow.is_some());
+    click_id(window, "shape-effects", cx);
+    click_label(window, "发光", cx);
+    click_id(window, ("shape-glow", 1usize), cx);
+    let glow: Option<Glow> = geometry(cx).effects.glow;
+    assert_eq!(glow.map(|glow| glow.radius), Some(5 * 12_700));
+    assert!(geometry(cx).effects.inner_shadow.is_some());
+    // One step undoes each.
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    assert!(geometry(cx).effects.glow.is_none());
+    // 柔化边缘 and 无柔化边缘.
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![rect], cx)
+    });
+    click_id(window, "shape-effects", cx);
+    click_label(window, "柔化边缘", cx);
+    click_id(window, ("shape-soft-edge", 3usize), cx);
+    assert_eq!(geometry(cx).effects.soft_edge, Some(5 * 12_700));
+    click_id(window, "shape-effects", cx);
+    click_id(window, ("shape-soft-edge", 0usize), cx);
+    assert_eq!(geometry(cx).effects.soft_edge, None);
+    assert_ne!(geometry(cx).effects, Effects::default());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3590,14 +3691,14 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
     press(window, "escape", cx);
     let bytes = gradient().bytes.to_vec();
     act(window, &shown, cx, |this, window, cx| {
-        this.set_background_picture(bytes, window, cx)
+        this.fill_with_picture(super::fill_menu::FillTarget::Background, bytes, window, cx)
     });
     let Some(Fill::Picture(picture)) = background(&shown, cx) else {
         panic!("no picture");
     };
     assert_eq!(picture.mode, PictureMode::default());
     click_id(window, "format-background", cx);
-    cx.update(|cx| assert_eq!(shown.read(cx).home.background_kind, 2));
+    cx.update(|cx| assert_eq!(shown.read(cx).home.background.kind, 2));
     click_label(window, "平铺", cx);
     let Some(Fill::Picture(tiled)) = background(&shown, cx) else {
         panic!("no picture");

@@ -118,16 +118,12 @@ pub(super) struct TextTools {
     pub(super) shapes_open: bool,
     pub(super) table_open: bool,
     pub(super) table_hover: Option<(usize, usize)>,
-    /// Whether 设置背景格式 is open, and the background colours used
-    /// lately.
-    pub(super) background_open: bool,
-    pub(super) background_recent: Vec<Hex>,
-    /// Which fill 设置背景格式 shows: 纯色, 渐变 or 图片; and whether its
-    /// gradient's colour menu is for the end rather than the start.
-    pub(super) background_kind: usize,
-    pub(super) gradient_end: bool,
-    /// 形状格式's colour menus.
+    /// 设置背景格式's fill menu.
+    pub(super) background: super::fill_menu::FillMenu,
+    /// 形状格式's menus.
     pub(super) shape: super::shape_format::ShapeTools,
+    /// The fill and effect galleries' pictures.
+    pub(super) previews: super::fill_menu::Previews,
 }
 
 impl TextTools {
@@ -146,11 +142,9 @@ impl TextTools {
             shapes_open: false,
             table_open: false,
             table_hover: None,
-            background_open: false,
-            background_recent: Vec::new(),
-            background_kind: 0,
-            gradient_end: false,
+            background: Default::default(),
             shape: Default::default(),
+            previews: Default::default(),
         }
     }
 }
