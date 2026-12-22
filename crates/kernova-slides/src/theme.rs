@@ -10,9 +10,9 @@
 //! A slide's background, and the master's, is a [`Fill`] as a shape's is.
 
 use crate::EditError;
-use crate::shape::check_fill;
 use kernova_document::Color;
 use kernova_drawing::style::Fill;
+use kernova_shapes::check_fill;
 use kernova_theme::{DEFAULT_THEME_NAME, Palette, ThemeColors, ThemeFonts};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

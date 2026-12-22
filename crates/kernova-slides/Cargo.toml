@@ -10,6 +10,7 @@ license.workspace = true
 kernova-document.workspace = true
 kernova-drawing.workspace = true
 kernova-history.workspace = true
+kernova-shapes.workspace = true
 kernova-theme.workspace = true
 serde.workspace = true
 thiserror.workspace = true
