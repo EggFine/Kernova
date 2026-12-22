@@ -1,7 +1,7 @@
 //! Worksheets.
 
 use crate::{AutoFilter, Cell, CellRange, CellRef};
-use kernova_document::Color;
+use kernova_theme::Color;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;

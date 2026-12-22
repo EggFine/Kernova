@@ -299,6 +299,10 @@ impl Presentation {
         self.meta = meta;
     }
 
+    pub(crate) fn theme_mut(&mut self) -> &mut Theme {
+        &mut self.theme
+    }
+
     pub(crate) fn set_theme_raw(&mut self, theme: Theme) {
         self.theme = theme;
     }
@@ -315,6 +319,15 @@ impl Presentation {
             None => {
                 self.images.remove(&id);
             }
+        }
+    }
+
+    /// An empty presentation that gives out the ids this one would.
+    pub(crate) fn numbered_alike(&self) -> Presentation {
+        Presentation {
+            next_slide_id: self.next_slide_id,
+            next_shape_id: self.next_shape_id,
+            ..Presentation::new()
         }
     }
 
@@ -490,6 +503,7 @@ impl PresentationBuilder {
             next_shape_id: 1,
         };
         presentation.recount();
+        presentation.resolve_colors();
         debug_assert_eq!(presentation.check(), Ok(()));
         presentation
     }
@@ -529,6 +543,7 @@ impl TryFrom<PresentationData> for Presentation {
         }
         presentation.check()?;
         presentation.recount();
+        presentation.resolve_colors();
         Ok(presentation)
     }
 }

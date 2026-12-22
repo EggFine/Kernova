@@ -3,6 +3,7 @@
 //! answering MCP agents.
 
 mod agent_dialog;
+mod assistant;
 mod autosave;
 mod backstage;
 #[cfg(test)]
@@ -60,7 +61,8 @@ actions!(
         ExportPdf,
         Print,
         CloseDocument,
-        ShowContextMenu
+        ShowContextMenu,
+        ToggleAssistant
     ]
 );
 
@@ -144,6 +146,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f4", FindNext, Some(CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(find_bar::CONTEXT)),
         KeyBinding::new(key("cmd-f1", "ctrl-f1"), ToggleRibbon, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-alt-i", "alt-i"), ToggleAssistant, Some(CONTEXT)),
     ]);
     if cfg!(target_os = "macos") {
         // Cmd+G and Cmd+Shift+G find, as every Mac app does.
@@ -200,6 +203,7 @@ pub struct Workspace {
     format: FormatControls,
     ribbon: RibbonState,
     find_bar: FindBar,
+    sidebar: assistant::Sidebar,
     /// Where the unsaved document is copied for after a crash.
     recovery: Option<Arc<crate::recovery::RecoverySession>>,
     /// Whether the document changed since the last copy.
@@ -276,6 +280,7 @@ impl Workspace {
             format,
             ribbon: RibbonState::new(),
             find_bar,
+            sidebar: assistant::Sidebar::new(cx),
             recovery: live
                 .then(crate::recovery::RecoveryDir::for_user)
                 .flatten()
@@ -402,7 +407,7 @@ impl Workspace {
         match next {
             AfterSave::NewDocument => {
                 self.file = None;
-                self.mcp.document_replaced();
+                self.document_replaced(cx);
                 self.editor
                     .update(cx, |editor, cx| editor.set_document(Document::new(), cx));
                 self.update_title(window, cx);
@@ -417,6 +422,13 @@ impl Workspace {
                 window.remove_window();
             }
         }
+    }
+
+    /// Another document is about to take the place of the open one: agents
+    /// and the assistant know only the old one.
+    fn document_replaced(&mut self, cx: &mut Context<Self>) {
+        self.mcp.document_replaced();
+        self.sidebar.document_replaced(cx);
     }
 
     // ----- Opening ---------------------------------------------------------
@@ -477,7 +489,7 @@ impl Workspace {
                             format,
                             dropped: imported.warnings.clone(),
                         });
-                        this.mcp.document_replaced();
+                        this.document_replaced(cx);
                         this.editor
                             .update(cx, |editor, cx| editor.set_document(imported.document, cx));
                         this.update_title(window, cx);
@@ -856,6 +868,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_ribbon))
             .on_action(cx.listener(Self::close_document))
             .on_action(cx.listener(Self::show_context_menu))
+            .on_action(cx.listener(Self::toggle_assistant))
             .on_drop(cx.listener(Self::on_drop))
             .child(title_bar)
             .map(|this| match self.backstage {
@@ -871,16 +884,20 @@ impl Render for Workspace {
                     .child(self.ribbon(window, cx))
                     .children(self.find_bar(cx))
                     .child(
-                        div()
-                            .id("document-area")
-                            .flex_1()
-                            .min_h_0()
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(Self::document_right_click),
-                            )
-                            .child(self.editor.clone())
-                            .test_support(),
+                        div().flex_1().min_h_0().child(
+                            self.sidebar.beside(
+                                div()
+                                    .id("document-area")
+                                    .size_full()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(Self::document_right_click),
+                                    )
+                                    .child(self.editor.clone())
+                                    .test_support()
+                                    .into_any_element(),
+                            ),
+                        ),
                     )
                     .child(self.status_bar(window, cx))
                     .children(self.context_menu_layer()),

@@ -64,6 +64,13 @@ gpui_kit::assets::icon_assets!(
         FileUp,
         Globe,
         RotateCcw,
+        // The AI assistant, its keys, and showing one as it is typed.
+        Sparkles,
+        SquarePen,
+        Pencil,
+        KeyRound,
+        Eye,
+        EyeOff,
         // 幻灯片放映's 从头开始 and 从当前幻灯片开始.
         Play,
         MonitorPlay,

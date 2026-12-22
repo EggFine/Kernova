@@ -40,6 +40,11 @@ impl<T> PerBlock<T> {
     }
 }
 
+/// How many words a document has, counted as [`words`] does.
+pub fn count_words(doc: &Document) -> usize {
+    doc.blocks().iter().map(words).sum()
+}
+
 /// A block's words as Word counts them for Chinese: each Chinese, Japanese
 /// or Korean character, plus each run of other letters and digits.
 pub(super) fn words(block: &Block) -> usize {

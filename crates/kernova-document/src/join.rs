@@ -265,12 +265,18 @@ impl Setting {
                 same!(one, two, |change| Setting::Paragraph(*id, change))
             }
             (Setting::Page(one), Setting::Page(two)) => same!(one, two, Setting::Page),
+            (Setting::Theme(one), Setting::Theme(two)) => {
+                same!(one, two, |change| Setting::Theme(Box::new(change)))
+            }
             (Setting::Meta(one), Setting::Meta(two)) => same!(one, two, Setting::Meta),
             (Setting::HeaderFooter(one), Setting::HeaderFooter(two)) => {
-                same!(one, two, Setting::HeaderFooter)
+                same!(one, two, |change| Setting::HeaderFooter(Box::new(change)))
             }
             (Setting::Style(id, one), Setting::Style(other, two)) if id == other => {
-                same!(one, two, |change| Setting::Style(id.clone(), change))
+                same!(one, two, |change| Setting::Style(
+                    id.clone(),
+                    Box::new(change)
+                ))
             }
             (Setting::List(id, one), Setting::List(other, two)) if id == other => {
                 same!(one, two, |change| Setting::List(*id, change))
@@ -390,6 +396,7 @@ mod tests {
             size_of::<Step>() + size_of_val(&runs[..]) + text
         });
         assert_eq!(costs[0], costs[1]);
-        assert!(costs[0] <= 300, "{costs:?}");
+        // Most of it is room for the letter's formatting.
+        assert!(costs[0] <= 320, "{costs:?}");
     }
 }

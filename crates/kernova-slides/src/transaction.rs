@@ -5,7 +5,8 @@ use crate::shape::{Crop, Frame, Geometry, Outline, Picture, Shape, ShapeKind, Ta
 use crate::slide::{Layout, Slide, SlideProps};
 use crate::text::{RunFormat, TextBody, TextParagraph, paragraphs_from_text};
 use crate::{Background, EditError, Presentation, ShapeId, SlideId, SlideSize, Theme};
-use kernova_document::{Color, ImageData, ImageId, Metadata, Origin};
+use kernova_document::{ImageData, ImageId, Metadata, Origin};
+use kernova_theme::{Color, Share, ThemeColor, ThemeSlot};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -310,6 +311,7 @@ impl Presentation {
                 self.set_image_raw(*id, new.as_deref().cloned());
             }
         }
+        self.resolve_colors_of(step);
         Ok(())
     }
 
@@ -667,8 +669,8 @@ impl Tx<'_> {
     }
 
     /// Adds a shape of a preset geometry, such as `rect` or `ellipse`,
-    /// filled and outlined as PowerPoint's default shape style looks: blue
-    /// with a darker blue line.
+    /// filled and outlined as PowerPoint's default shape style is: in the
+    /// theme's first accent, with a darker line.
     pub fn add_geometry(
         &mut self,
         slide: SlideId,
@@ -677,18 +679,18 @@ impl Tx<'_> {
     ) -> Result<ShapeId, EditError> {
         let number = self.shape_number(slide)?;
         let line = preset == "line" || preset.contains("Connector");
-        let accent = self.pres.theme().accent1();
+        let darker = ThemeColor {
+            shade: Share(50_000),
+            ..ThemeSlot::Accent1.into()
+        };
         let shape = Shape::new(
             ShapeId(0),
             format!("{} {number}", if line { "Connector" } else { "Shape" }),
             frame,
             ShapeKind::Geometry(Geometry {
                 preset: preset.to_owned(),
-                fill: (!line).then_some(accent),
-                outline: Some(Outline::new(
-                    crate::shade(accent, crate::LINE_SHADE),
-                    12_700,
-                )),
+                fill: (!line).then(|| Color::theme(ThemeSlot::Accent1)),
+                outline: Some(Outline::new(Color::theme(darker), 12_700)),
                 ..Geometry::default()
             }),
         );

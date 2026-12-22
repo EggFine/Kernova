@@ -33,6 +33,9 @@ pub struct Changes {
     pub styles: BTreeSet<StyleId>,
     /// Whether the paper or the margins changed.
     pub page: bool,
+    /// Whether the theme changed. Anything may look different then, so every
+    /// block and style is among those changed.
+    pub theme: bool,
     /// Whether the headers or footers changed.
     pub header_footer: bool,
     /// Stories beside the body that were added, changed or removed.
@@ -52,6 +55,7 @@ impl Changes {
         self.lists.extend(later.lists);
         self.styles.extend(later.styles);
         self.page |= later.page;
+        self.theme |= later.theme;
         self.header_footer |= later.header_footer;
         self.stories.extend(later.stories);
     }
@@ -71,6 +75,7 @@ impl Transaction {
                 Step::Set(setting) => match setting {
                     Setting::Paragraph(id, _) => written.extend(after.place_of(*id)),
                     Setting::Page(_) => changes.page = true,
+                    Setting::Theme(_) => changes.theme = true,
                     Setting::HeaderFooter(_) => changes.header_footer = true,
                     Setting::Meta(_) => {}
                     Setting::Style(id, _) => drop(changes.styles.insert(id.clone())),
@@ -97,6 +102,13 @@ impl Transaction {
             }
         }
         self.rearranged(after, &mut changes);
+        if changes.theme {
+            changes.header_footer = true;
+            changes.stories.extend(after.stories().map(|(id, _)| id));
+            let styles = after.styles().iter().map(|style| style.id.clone());
+            changes.styles.extend(styles);
+            written = (0..after.blocks().len()).collect();
+        }
         // What is still there and changed only in place, at the end.
         for index in written {
             if index >= after.blocks().len() {
@@ -262,6 +274,7 @@ mod tests {
                 }
             }
             let changes = all.changes(&doc);
+            assert!(changes.theme || before.theme() == doc.theme());
             check(&before, &changes, &doc);
             check(&doc, &all.inverted().changes(&before), &before);
             assert!(changes.page || before.page() == doc.page());

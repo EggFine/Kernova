@@ -26,6 +26,7 @@
 mod cell;
 pub mod csv;
 mod error;
+mod excerpt;
 pub mod format;
 pub mod formula;
 mod history;
@@ -34,6 +35,7 @@ mod series;
 mod sheet;
 mod sort;
 mod style;
+mod themed;
 mod trail;
 mod transaction;
 mod workbook;
@@ -62,6 +64,9 @@ pub use transaction::{Step, Transaction, Tx, is_evaluable, normalize_formula};
 pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 
 // The types the model shares with Kernova's documents.
-pub use kernova_document::{Color, Metadata, Origin, SourceFile};
+pub use kernova_document::{Metadata, Origin, SourceFile};
+pub use kernova_theme::{
+    Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
+};
 // What the three kinds of file share for undo.
 pub use kernova_history::{RequestId, RequestState, Revision};
