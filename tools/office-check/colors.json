@@ -1,0 +1,944 @@
+{
+  "docx": [
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background1\"/>",
+      "kernova": "FFFFFF"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text1\"/>",
+      "kernova": "000000"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background2\"/>",
+      "kernova": "E7E6E6"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text2\"/>",
+      "kernova": "44546A"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent1\"/>",
+      "kernova": "4472C4"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent2\"/>",
+      "kernova": "ED7D31"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent3\"/>",
+      "kernova": "A5A5A5"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent4\"/>",
+      "kernova": "FFC000"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent5\"/>",
+      "kernova": "5B9BD5"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent6\"/>",
+      "kernova": "70AD47"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background1\" w:themeShade=\"F2\"/>",
+      "kernova": "F2F2F2"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text1\" w:themeTint=\"80\"/>",
+      "kernova": "808080"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background2\" w:themeShade=\"E6\"/>",
+      "kernova": "D0CECE"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text2\" w:themeTint=\"33\"/>",
+      "kernova": "D6DCE5"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent1\" w:themeTint=\"33\"/>",
+      "kernova": "DAE3F3"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent2\" w:themeTint=\"33\"/>",
+      "kernova": "FBE5D6"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent3\" w:themeTint=\"33\"/>",
+      "kernova": "EDEDED"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent4\" w:themeTint=\"33\"/>",
+      "kernova": "FFF2CC"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent5\" w:themeTint=\"33\"/>",
+      "kernova": "DEEBF7"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent6\" w:themeTint=\"33\"/>",
+      "kernova": "E2F0D9"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background1\" w:themeShade=\"D9\"/>",
+      "kernova": "D9D9D9"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text1\" w:themeTint=\"A6\"/>",
+      "kernova": "595959"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background2\" w:themeShade=\"BF\"/>",
+      "kernova": "AFABAB"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text2\" w:themeTint=\"66\"/>",
+      "kernova": "ADB9CA"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent1\" w:themeTint=\"66\"/>",
+      "kernova": "B4C7E7"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent2\" w:themeTint=\"66\"/>",
+      "kernova": "F8CBAD"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent3\" w:themeTint=\"66\"/>",
+      "kernova": "DBDBDB"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent4\" w:themeTint=\"66\"/>",
+      "kernova": "FFE699"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent5\" w:themeTint=\"66\"/>",
+      "kernova": "BDD7EE"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent6\" w:themeTint=\"66\"/>",
+      "kernova": "C5E0B4"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background1\" w:themeShade=\"BF\"/>",
+      "kernova": "BFBFBF"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text1\" w:themeTint=\"BF\"/>",
+      "kernova": "404040"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background2\" w:themeShade=\"80\"/>",
+      "kernova": "767171"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text2\" w:themeTint=\"99\"/>",
+      "kernova": "8497B0"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent1\" w:themeTint=\"99\"/>",
+      "kernova": "8FAADC"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent2\" w:themeTint=\"99\"/>",
+      "kernova": "F4B183"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent3\" w:themeTint=\"99\"/>",
+      "kernova": "C9C9C9"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent4\" w:themeTint=\"99\"/>",
+      "kernova": "FFD966"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent5\" w:themeTint=\"99\"/>",
+      "kernova": "9DC3E6"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent6\" w:themeTint=\"99\"/>",
+      "kernova": "A9D18E"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background1\" w:themeShade=\"A6\"/>",
+      "kernova": "A6A6A6"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text1\" w:themeTint=\"D9\"/>",
+      "kernova": "262626"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background2\" w:themeShade=\"40\"/>",
+      "kernova": "3B3838"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text2\" w:themeShade=\"BF\"/>",
+      "kernova": "333F50"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent1\" w:themeShade=\"BF\"/>",
+      "kernova": "2F5597"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent2\" w:themeShade=\"BF\"/>",
+      "kernova": "C55A11"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent3\" w:themeShade=\"BF\"/>",
+      "kernova": "7C7C7C"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent4\" w:themeShade=\"BF\"/>",
+      "kernova": "BF9000"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent5\" w:themeShade=\"BF\"/>",
+      "kernova": "2E75B6"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent6\" w:themeShade=\"BF\"/>",
+      "kernova": "548235"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background1\" w:themeShade=\"80\"/>",
+      "kernova": "808080"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text1\" w:themeTint=\"F2\"/>",
+      "kernova": "0D0D0D"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"background2\" w:themeShade=\"1A\"/>",
+      "kernova": "181717"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"text2\" w:themeShade=\"80\"/>",
+      "kernova": "222A35"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent1\" w:themeShade=\"80\"/>",
+      "kernova": "203864"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent2\" w:themeShade=\"80\"/>",
+      "kernova": "843C0B"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent3\" w:themeShade=\"80\"/>",
+      "kernova": "535353"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent4\" w:themeShade=\"80\"/>",
+      "kernova": "806000"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent5\" w:themeShade=\"80\"/>",
+      "kernova": "1F4E79"
+    },
+    {
+      "file": "<w:color w:val=\"FF00FF\" w:themeColor=\"accent6\" w:themeShade=\"80\"/>",
+      "kernova": "385724"
+    }
+  ],
+  "pptx": [
+    {
+      "file": "<a:schemeClr val=\"bg1\"></a:schemeClr>",
+      "kernova": "FFFFFF"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx1\"></a:schemeClr>",
+      "kernova": "000000"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg2\"></a:schemeClr>",
+      "kernova": "E7E6E6"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx2\"></a:schemeClr>",
+      "kernova": "44546A"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"></a:schemeClr>",
+      "kernova": "4472C4"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"></a:schemeClr>",
+      "kernova": "ED7D31"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"></a:schemeClr>",
+      "kernova": "A5A5A5"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"></a:schemeClr>",
+      "kernova": "FFC000"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"></a:schemeClr>",
+      "kernova": "5B9BD5"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"></a:schemeClr>",
+      "kernova": "70AD47"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg1\"><a:lumMod val=\"95000\"/></a:schemeClr>",
+      "kernova": "F2F2F2"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx1\"><a:lumMod val=\"50000\"/><a:lumOff val=\"50000\"/></a:schemeClr>",
+      "kernova": "808080"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg2\"><a:lumMod val=\"90000\"/></a:schemeClr>",
+      "kernova": "D0CECE"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx2\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>",
+      "kernova": "D6DCE5"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>",
+      "kernova": "DAE3F3"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>",
+      "kernova": "FBE5D6"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>",
+      "kernova": "EDEDED"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>",
+      "kernova": "FFF2CC"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>",
+      "kernova": "DEEBF7"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:schemeClr>",
+      "kernova": "E2F0D9"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg1\"><a:lumMod val=\"85000\"/></a:schemeClr>",
+      "kernova": "D9D9D9"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx1\"><a:lumMod val=\"65000\"/><a:lumOff val=\"35000\"/></a:schemeClr>",
+      "kernova": "595959"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg2\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "AFABAB"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx2\"><a:lumMod val=\"40000\"/><a:lumOff val=\"60000\"/></a:schemeClr>",
+      "kernova": "ADB9CA"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:lumMod val=\"40000\"/><a:lumOff val=\"60000\"/></a:schemeClr>",
+      "kernova": "B4C7E7"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:lumMod val=\"40000\"/><a:lumOff val=\"60000\"/></a:schemeClr>",
+      "kernova": "F8CBAD"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:lumMod val=\"40000\"/><a:lumOff val=\"60000\"/></a:schemeClr>",
+      "kernova": "DBDBDB"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:lumMod val=\"40000\"/><a:lumOff val=\"60000\"/></a:schemeClr>",
+      "kernova": "FFE699"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:lumMod val=\"40000\"/><a:lumOff val=\"60000\"/></a:schemeClr>",
+      "kernova": "BDD7EE"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:lumMod val=\"40000\"/><a:lumOff val=\"60000\"/></a:schemeClr>",
+      "kernova": "C5E0B4"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg1\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "BFBFBF"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx1\"><a:lumMod val=\"75000\"/><a:lumOff val=\"25000\"/></a:schemeClr>",
+      "kernova": "404040"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg2\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "767171"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx2\"><a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/></a:schemeClr>",
+      "kernova": "8497B0"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/></a:schemeClr>",
+      "kernova": "8FAADC"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/></a:schemeClr>",
+      "kernova": "F4B183"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/></a:schemeClr>",
+      "kernova": "C9C9C9"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/></a:schemeClr>",
+      "kernova": "FFD966"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/></a:schemeClr>",
+      "kernova": "9DC3E6"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/></a:schemeClr>",
+      "kernova": "A9D18E"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg1\"><a:lumMod val=\"65000\"/></a:schemeClr>",
+      "kernova": "A6A6A6"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx1\"><a:lumMod val=\"85000\"/><a:lumOff val=\"15000\"/></a:schemeClr>",
+      "kernova": "262626"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg2\"><a:lumMod val=\"25000\"/></a:schemeClr>",
+      "kernova": "3B3838"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx2\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "333F50"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "2F5597"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "C55A11"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "7C7C7C"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "BF9000"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "2E75B6"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:lumMod val=\"75000\"/></a:schemeClr>",
+      "kernova": "548235"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg1\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "808080"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx1\"><a:lumMod val=\"95000\"/><a:lumOff val=\"5000\"/></a:schemeClr>",
+      "kernova": "0D0D0D"
+    },
+    {
+      "file": "<a:schemeClr val=\"bg2\"><a:lumMod val=\"10000\"/></a:schemeClr>",
+      "kernova": "181717"
+    },
+    {
+      "file": "<a:schemeClr val=\"tx2\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "222A35"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "203864"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "843C0B"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "535353"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "806000"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "1F4E79"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:lumMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "385724"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:tint val=\"80000\"/></a:schemeClr>",
+      "kernova": "889CD2"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:tint val=\"40000\"/></a:schemeClr>",
+      "kernova": "CFD5EA"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:shade val=\"80000\"/></a:schemeClr>",
+      "kernova": "3D67B1"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:shade val=\"40000\"/></a:schemeClr>",
+      "kernova": "2A4981"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:satMod val=\"150000\"/></a:schemeClr>",
+      "kernova": "2469E4"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:satMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "647BA4"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:tint val=\"67000\"/><a:satMod val=\"105000\"/><a:lumMod val=\"110000\"/></a:schemeClr>",
+      "kernova": "BEC8E6"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:tint val=\"94000\"/><a:satMod val=\"103000\"/><a:lumMod val=\"102000\"/></a:schemeClr>",
+      "kernova": "6284CB"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent1\"><a:shade val=\"78000\"/><a:satMod val=\"120000\"/><a:lumMod val=\"99000\"/></a:schemeClr>",
+      "kernova": "3061B9"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:tint val=\"80000\"/></a:schemeClr>",
+      "kernova": "F1A382"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:tint val=\"40000\"/></a:schemeClr>",
+      "kernova": "F8D7CD"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:shade val=\"80000\"/></a:schemeClr>",
+      "kernova": "D7712B"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:shade val=\"40000\"/></a:schemeClr>",
+      "kernova": "9D511D"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:satMod val=\"150000\"/></a:schemeClr>",
+      "kernova": "FF7A1F"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:satMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "BE8660"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:tint val=\"67000\"/><a:satMod val=\"105000\"/><a:lumMod val=\"110000\"/></a:schemeClr>",
+      "kernova": "F9D1C2"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:tint val=\"94000\"/><a:satMod val=\"103000\"/><a:lumMod val=\"102000\"/></a:schemeClr>",
+      "kernova": "F18D58"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent2\"><a:shade val=\"78000\"/><a:satMod val=\"120000\"/><a:lumMod val=\"99000\"/></a:schemeClr>",
+      "kernova": "E36B1A"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:tint val=\"80000\"/></a:schemeClr>",
+      "kernova": "BCBCBC"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:tint val=\"40000\"/></a:schemeClr>",
+      "kernova": "E1E1E1"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:shade val=\"80000\"/></a:schemeClr>",
+      "kernova": "959595"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:shade val=\"40000\"/></a:schemeClr>",
+      "kernova": "6C6C6C"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:satMod val=\"150000\"/></a:schemeClr>",
+      "kernova": "A5A5A5"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:satMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "A5A5A5"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:tint val=\"67000\"/><a:satMod val=\"105000\"/><a:lumMod val=\"110000\"/></a:schemeClr>",
+      "kernova": "DDDDDD"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:tint val=\"94000\"/><a:satMod val=\"103000\"/><a:lumMod val=\"102000\"/></a:schemeClr>",
+      "kernova": "B0B0B0"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent3\"><a:shade val=\"78000\"/><a:satMod val=\"120000\"/><a:lumMod val=\"99000\"/></a:schemeClr>",
+      "kernova": "929292"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:tint val=\"80000\"/></a:schemeClr>",
+      "kernova": "FFCF7C"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:tint val=\"40000\"/></a:schemeClr>",
+      "kernova": "FFE8CB"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:shade val=\"80000\"/></a:schemeClr>",
+      "kernova": "E7AE00"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:shade val=\"40000\"/></a:schemeClr>",
+      "kernova": "AA7F00"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:satMod val=\"150000\"/></a:schemeClr>",
+      "kernova": "FFC000"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:satMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "BFA040"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:tint val=\"67000\"/><a:satMod val=\"105000\"/><a:lumMod val=\"110000\"/></a:schemeClr>",
+      "kernova": "FFE8C5"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:tint val=\"94000\"/><a:satMod val=\"103000\"/><a:lumMod val=\"102000\"/></a:schemeClr>",
+      "kernova": "FFC74C"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent4\"><a:shade val=\"78000\"/><a:satMod val=\"120000\"/><a:lumMod val=\"99000\"/></a:schemeClr>",
+      "kernova": "E2AA00"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:tint val=\"80000\"/></a:schemeClr>",
+      "kernova": "91B5DE"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:tint val=\"40000\"/></a:schemeClr>",
+      "kernova": "D2DEEF"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:shade val=\"80000\"/></a:schemeClr>",
+      "kernova": "528CC1"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:shade val=\"40000\"/></a:schemeClr>",
+      "kernova": "3A658D"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:satMod val=\"150000\"/></a:schemeClr>",
+      "kernova": "3C9CF4"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:satMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "7A9AB7"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:tint val=\"67000\"/><a:satMod val=\"105000\"/><a:lumMod val=\"110000\"/></a:schemeClr>",
+      "kernova": "C7D9EE"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:tint val=\"94000\"/><a:satMod val=\"103000\"/><a:lumMod val=\"102000\"/></a:schemeClr>",
+      "kernova": "72A7DB"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent5\"><a:shade val=\"78000\"/><a:satMod val=\"120000\"/><a:lumMod val=\"99000\"/></a:schemeClr>",
+      "kernova": "448AC9"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:tint val=\"80000\"/></a:schemeClr>",
+      "kernova": "9BC189"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:tint val=\"40000\"/></a:schemeClr>",
+      "kernova": "D5E3CF"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:shade val=\"80000\"/></a:schemeClr>",
+      "kernova": "659C3F"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:shade val=\"40000\"/></a:schemeClr>",
+      "kernova": "48722C"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:satMod val=\"150000\"/></a:schemeClr>",
+      "kernova": "6BC72E"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:satMod val=\"50000\"/></a:schemeClr>",
+      "kernova": "759461"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:tint val=\"67000\"/><a:satMod val=\"105000\"/><a:lumMod val=\"110000\"/></a:schemeClr>",
+      "kernova": "C5DBBB"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:tint val=\"94000\"/><a:satMod val=\"103000\"/><a:lumMod val=\"102000\"/></a:schemeClr>",
+      "kernova": "82B663"
+    },
+    {
+      "file": "<a:schemeClr val=\"accent6\"><a:shade val=\"78000\"/><a:satMod val=\"120000\"/><a:lumMod val=\"99000\"/></a:schemeClr>",
+      "kernova": "61A235"
+    }
+  ],
+  "xlsx": [
+    {
+      "file": "theme=\"0\" tint=\"0\"",
+      "kernova": "FFFFFF"
+    },
+    {
+      "file": "theme=\"1\" tint=\"0\"",
+      "kernova": "000000"
+    },
+    {
+      "file": "theme=\"2\" tint=\"0\"",
+      "kernova": "E7E6E6"
+    },
+    {
+      "file": "theme=\"3\" tint=\"0\"",
+      "kernova": "44546A"
+    },
+    {
+      "file": "theme=\"4\" tint=\"0\"",
+      "kernova": "4472C4"
+    },
+    {
+      "file": "theme=\"5\" tint=\"0\"",
+      "kernova": "ED7D31"
+    },
+    {
+      "file": "theme=\"6\" tint=\"0\"",
+      "kernova": "A5A5A5"
+    },
+    {
+      "file": "theme=\"7\" tint=\"0\"",
+      "kernova": "FFC000"
+    },
+    {
+      "file": "theme=\"8\" tint=\"0\"",
+      "kernova": "5B9BD5"
+    },
+    {
+      "file": "theme=\"9\" tint=\"0\"",
+      "kernova": "70AD47"
+    },
+    {
+      "file": "theme=\"0\" tint=\"-0.050000000000000044\"",
+      "kernova": "F2F2F2"
+    },
+    {
+      "file": "theme=\"1\" tint=\"0.5\"",
+      "kernova": "808080"
+    },
+    {
+      "file": "theme=\"2\" tint=\"-0.09999999999999998\"",
+      "kernova": "D0CECE"
+    },
+    {
+      "file": "theme=\"3\" tint=\"0.8\"",
+      "kernova": "D6DCE5"
+    },
+    {
+      "file": "theme=\"4\" tint=\"0.8\"",
+      "kernova": "DAE3F3"
+    },
+    {
+      "file": "theme=\"5\" tint=\"0.8\"",
+      "kernova": "FBE5D6"
+    },
+    {
+      "file": "theme=\"6\" tint=\"0.8\"",
+      "kernova": "EDEDED"
+    },
+    {
+      "file": "theme=\"7\" tint=\"0.8\"",
+      "kernova": "FFF2CC"
+    },
+    {
+      "file": "theme=\"8\" tint=\"0.8\"",
+      "kernova": "DEEBF7"
+    },
+    {
+      "file": "theme=\"9\" tint=\"0.8\"",
+      "kernova": "E2F0D9"
+    },
+    {
+      "file": "theme=\"0\" tint=\"-0.15000000000000002\"",
+      "kernova": "D9D9D9"
+    },
+    {
+      "file": "theme=\"1\" tint=\"0.35\"",
+      "kernova": "595959"
+    },
+    {
+      "file": "theme=\"2\" tint=\"-0.25\"",
+      "kernova": "AFABAB"
+    },
+    {
+      "file": "theme=\"3\" tint=\"0.6\"",
+      "kernova": "ADB9CA"
+    },
+    {
+      "file": "theme=\"4\" tint=\"0.6\"",
+      "kernova": "B4C7E7"
+    },
+    {
+      "file": "theme=\"5\" tint=\"0.6\"",
+      "kernova": "F8CBAD"
+    },
+    {
+      "file": "theme=\"6\" tint=\"0.6\"",
+      "kernova": "DBDBDB"
+    },
+    {
+      "file": "theme=\"7\" tint=\"0.6\"",
+      "kernova": "FFE699"
+    },
+    {
+      "file": "theme=\"8\" tint=\"0.6\"",
+      "kernova": "BDD7EE"
+    },
+    {
+      "file": "theme=\"9\" tint=\"0.6\"",
+      "kernova": "C5E0B4"
+    },
+    {
+      "file": "theme=\"0\" tint=\"-0.25\"",
+      "kernova": "BFBFBF"
+    },
+    {
+      "file": "theme=\"1\" tint=\"0.25\"",
+      "kernova": "404040"
+    },
+    {
+      "file": "theme=\"2\" tint=\"-0.5\"",
+      "kernova": "767171"
+    },
+    {
+      "file": "theme=\"3\" tint=\"0.4\"",
+      "kernova": "8497B0"
+    },
+    {
+      "file": "theme=\"4\" tint=\"0.4\"",
+      "kernova": "8FAADC"
+    },
+    {
+      "file": "theme=\"5\" tint=\"0.4\"",
+      "kernova": "F4B183"
+    },
+    {
+      "file": "theme=\"6\" tint=\"0.4\"",
+      "kernova": "C9C9C9"
+    },
+    {
+      "file": "theme=\"7\" tint=\"0.4\"",
+      "kernova": "FFD966"
+    },
+    {
+      "file": "theme=\"8\" tint=\"0.4\"",
+      "kernova": "9DC3E6"
+    },
+    {
+      "file": "theme=\"9\" tint=\"0.4\"",
+      "kernova": "A9D18E"
+    },
+    {
+      "file": "theme=\"0\" tint=\"-0.35\"",
+      "kernova": "A6A6A6"
+    },
+    {
+      "file": "theme=\"1\" tint=\"0.15\"",
+      "kernova": "262626"
+    },
+    {
+      "file": "theme=\"2\" tint=\"-0.75\"",
+      "kernova": "3B3838"
+    },
+    {
+      "file": "theme=\"3\" tint=\"-0.25\"",
+      "kernova": "333F50"
+    },
+    {
+      "file": "theme=\"4\" tint=\"-0.25\"",
+      "kernova": "2F5597"
+    },
+    {
+      "file": "theme=\"5\" tint=\"-0.25\"",
+      "kernova": "C55A11"
+    },
+    {
+      "file": "theme=\"6\" tint=\"-0.25\"",
+      "kernova": "7C7C7C"
+    },
+    {
+      "file": "theme=\"7\" tint=\"-0.25\"",
+      "kernova": "BF9000"
+    },
+    {
+      "file": "theme=\"8\" tint=\"-0.25\"",
+      "kernova": "2E75B6"
+    },
+    {
+      "file": "theme=\"9\" tint=\"-0.25\"",
+      "kernova": "548235"
+    },
+    {
+      "file": "theme=\"0\" tint=\"-0.5\"",
+      "kernova": "808080"
+    },
+    {
+      "file": "theme=\"1\" tint=\"0.05\"",
+      "kernova": "0D0D0D"
+    },
+    {
+      "file": "theme=\"2\" tint=\"-0.9\"",
+      "kernova": "181717"
+    },
+    {
+      "file": "theme=\"3\" tint=\"-0.5\"",
+      "kernova": "222A35"
+    },
+    {
+      "file": "theme=\"4\" tint=\"-0.5\"",
+      "kernova": "203864"
+    },
+    {
+      "file": "theme=\"5\" tint=\"-0.5\"",
+      "kernova": "843C0B"
+    },
+    {
+      "file": "theme=\"6\" tint=\"-0.5\"",
+      "kernova": "535353"
+    },
+    {
+      "file": "theme=\"7\" tint=\"-0.5\"",
+      "kernova": "806000"
+    },
+    {
+      "file": "theme=\"8\" tint=\"-0.5\"",
+      "kernova": "1F4E79"
+    },
+    {
+      "file": "theme=\"9\" tint=\"-0.5\"",
+      "kernova": "385724"
+    }
+  ]
+}
