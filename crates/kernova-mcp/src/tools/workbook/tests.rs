@@ -436,6 +436,51 @@ fn set_cells_types_a_block_and_tells_what_formulas_show() {
 }
 
 #[test]
+fn set_cells_beside_a_table_takes_on_its_look() {
+    let mut workbook = book(&[
+        &["区域", "一月", "二月", "三月"],
+        &["华东", "12800", "13950", "15210"],
+        &["华南", "9400", "10120", "9980"],
+        &["华北", "7600", "8050", "8420"],
+    ]);
+    for look in [
+        json!({ "range": "A1:D1", "bold": true, "fill": "#DDE8F7", "horizontal_align": "center" }),
+        json!({ "range": "B2:D4", "number_format": "#,##0" }),
+    ] {
+        edit(&mut workbook, "format_cells", look);
+    }
+    let before = workbook.clone();
+    let answer = edit(
+        &mut workbook,
+        "set_cells",
+        json!({ "cell": "E1", "rows": [["合计"], ["=SUM(B2:D2)"], ["=SUM(B3:D3)"], ["=SUM(B4:D4)"]] }),
+    );
+    assert_eq!(answer["formatted_as_beside"], 4);
+    assert_eq!(answer["results"]["E2"], "41,960");
+    let totals = edit(
+        &mut workbook,
+        "set_cells",
+        json!({ "cell": "A5", "rows": [["合计", "=SUM(B2:B4)", 1200, "1,500", "15%"]] }),
+    );
+    assert_eq!(style(&workbook, "E1"), style(&before, "D1"));
+    for cell in ["E4", "B5", "C5", "D5"] {
+        assert_eq!(style(&workbook, cell), style(&before, "D4"), "{cell}");
+    }
+    // What was typed with a format keeps that, and the name of the row is as
+    // plain as the others.
+    assert_eq!(shows(&workbook, "E5"), "15%");
+    assert!(style(&workbook, "A5").is_default());
+    assert_eq!(totals["formatted_as_beside"], 2);
+    // A cell apart from the table is on its own.
+    let apart = edit(
+        &mut workbook,
+        "set_cells",
+        json!({ "cell": "G2", "rows": [[5]] }),
+    );
+    assert_eq!(apart.get("formatted_as_beside"), None);
+}
+
+#[test]
 fn set_cells_tells_of_errors_anywhere_and_unknown_functions() {
     let mut workbook = sales();
     let answer = edit(

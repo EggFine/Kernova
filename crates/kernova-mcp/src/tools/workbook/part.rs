@@ -170,10 +170,11 @@ impl WorkbookPart {
             return false;
         };
         let same = |at: CellRef| {
+            let look = after.cell_style(own, at);
             content(now.cell(at)) == content(alone_now.cell(at))
-                // An empty cell beside the part keeps the look it has.
-                && (!self.contains(own, at)
-                    || after.cell_style(own, at) == alone.cell_style(own, at))
+                // An empty cell beside the part may keep the look it has.
+                && (look == alone.cell_style(own, at)
+                    || !self.contains(own, at) && look == before.cell_style(own, at))
         };
         let new = |at: CellRef| !is_filled(was.cell(at)) && !same_input(was.cell(at), now.cell(at));
         alone_now.cells().all(|(at, _)| same(at))

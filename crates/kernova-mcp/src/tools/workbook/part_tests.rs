@@ -203,6 +203,39 @@ fn cells_brought_along_can_be_worked_on_and_added_to() {
 }
 
 #[test]
+fn only_the_look_of_the_part_goes_on_beside_it() {
+    let mut workbook = shop();
+    let sheet = workbook.sheets()[0].id();
+    let look =
+        |workbook: &Workbook, cell: &str| workbook.cell_style(sheet, cell.parse().unwrap()).clone();
+    workbook
+        .edit(Origin::User, |tx| {
+            tx.update_style(sheet, range("C1:D3"), |style| style.italic = true)?;
+            tx.update_style(sheet, range("F1:F3"), |style| style.bold = true)?;
+            tx.update_style(sheet, range("F1"), |style| style.underline = true)
+        })
+        .unwrap();
+    let mut some = cells(&workbook, "A1:D3");
+    let rows = json!([["备注"], ["好"], ["好"]]);
+    let mut set = |workbook: &mut Workbook, cell: &str| {
+        run(
+            workbook,
+            &mut some,
+            "set_cells",
+            json!({ "cell": cell, "rows": rows }),
+        )
+        .unwrap()
+    };
+    // Beside 底价九成, which was not brought along.
+    let answer = set(&mut workbook, "G1");
+    assert_eq!(answer.get("formatted_as_beside"), None);
+    assert!(look(&workbook, "G1").is_default());
+    let answer = set(&mut workbook, "E1");
+    assert_eq!(answer["formatted_as_beside"], 3);
+    assert_eq!(look(&workbook, "E2"), look(&workbook, "D2"));
+}
+
+#[test]
 fn a_sheet_brought_along_keeps_what_its_formulas_read_elsewhere() {
     let mut workbook = shop();
     let mut part = WorkbookPart::Sheet(workbook.sheets()[0].id());
