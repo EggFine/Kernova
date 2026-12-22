@@ -43,6 +43,7 @@ mod trail;
 mod transaction;
 mod workbook;
 
+pub use calc::Calculation;
 pub use cell::{
     BadAddress, Cell, CellContent, CellError, CellRange, CellRef, MAX_COLS, MAX_ROWS, Value,
     column_name, parse_column,

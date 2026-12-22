@@ -2,8 +2,8 @@
 //! everything gives, whatever the edits.
 
 use kernova_sheet::{
-    CellError, CellRange, CellRef, ColumnFilter, Condition, FilterOp, History, Origin, SheetId,
-    SortKey, SortOptions, Value, Workbook,
+    Calculation, CellError, CellRange, CellRef, ColumnFilter, Condition, FilterOp, History, Origin,
+    SheetId, SortKey, SortOptions, Value, Workbook,
 };
 use std::collections::BTreeMap;
 
@@ -370,10 +370,23 @@ fn run(seed: u64, edits: usize) {
         tx.define_name("表", Some("Sheet1!$A$1:$B$5"), second)
     })
     .unwrap();
+    // Some with other options, whose results depend on what was before:
+    // those are only the same again once the options are the usual ones.
+    let usual = Calculation::default();
+    let options = Calculation {
+        manual: seed % 5 == 2,
+        iterate: seed % 5 == 3,
+        iterations: 20,
+        ..usual
+    };
     for i in 0..edits {
+        wb.set_calculation(options);
         let before = format!("seed {seed}, edit {i}");
         let what = one_edit(&mut random, &mut wb, &mut history);
-        check(&wb, &format!("{before}: {what}"));
+        if options == usual || i % 10 == 9 {
+            wb.set_calculation(usual);
+            check(&wb, &format!("{before}: {what}"));
+        }
     }
 }
 
@@ -458,4 +471,116 @@ fn arrays_spill_and_make_room() {
     // One that reads what it covers goes round in a circle.
     set(&mut wb, "F1", "=F2:F4+1");
     assert_eq!(wb.value(sheet, at("F1")), Value::Error(CellError::Circular));
+}
+
+fn typing(wb: &mut Workbook, cells: &[(&str, &str)]) {
+    let sheet = wb.sheets()[0].id();
+    wb.edit(Origin::User, |tx| {
+        for (cell, text) in cells {
+            tx.set_input(sheet, at(cell), text)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn shows(wb: &Workbook, cell: &str) -> String {
+    wb.display(wb.sheets()[0].id(), at(cell))
+}
+
+#[test]
+fn circles_are_errors_that_can_be_found() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    typing(&mut wb, &[("C3", "=B2+1"), ("B2", "=C3+1"), ("D1", "=C3")]);
+    assert_eq!(shows(&wb, "D1"), "#CIRC!");
+    // What depends on a circle is not part of it.
+    assert_eq!(wb.circle(), Some((sheet, at("B2"))));
+    typing(&mut wb, &[("B2", "5")]);
+    assert_eq!(wb.circle(), None);
+    assert_eq!(shows(&wb, "D1"), "6");
+    typing(&mut wb, &[("A1", "=A1")]);
+    assert_eq!(wb.circle(), Some((sheet, at("A1"))));
+    typing(&mut wb, &[("A1", "")]);
+    assert_eq!(wb.circle(), None);
+}
+
+#[test]
+fn circles_are_worked_out_again_and_again_if_asked() {
+    let mut wb = Workbook::new();
+    wb.set_calculation(Calculation {
+        iterate: true,
+        ..Calculation::default()
+    });
+    // Counting goes on for as often as it may.
+    typing(&mut wb, &[("A1", "=A1+1")]);
+    assert_eq!(shows(&wb, "A1"), "100");
+    wb.calculate();
+    assert_eq!(shows(&wb, "A1"), "200");
+    // Interest on what is left after the interest settles: 1000/1.1.
+    typing(
+        &mut wb,
+        &[("A1", ""), ("B1", "=1000-B2"), ("B2", "=B1*10%")],
+    );
+    let settled = wb.value(wb.sheets()[0].id(), at("B1"));
+    let Value::Number(settled) = settled else {
+        panic!("{settled:?}")
+    };
+    assert!((settled - 1000.0 / 1.1).abs() < 0.001, "{settled}");
+    assert_eq!(wb.circle(), Some((wb.sheets()[0].id(), at("B1"))));
+    // One that only goes round once its condition is met.
+    typing(
+        &mut wb,
+        &[
+            ("B1", ""),
+            ("D1", "=IF(E1>0,D2+1,0)"),
+            ("D2", "=D1"),
+            ("F1", "=D1*2"),
+        ],
+    );
+    assert_eq!(shows(&wb, "D1"), "0");
+    typing(&mut wb, &[("E1", "1")]);
+    assert_eq!(shows(&wb, "D1"), "100");
+    assert_eq!(shows(&wb, "F1"), "200");
+    // Without it they are errors again.
+    wb.set_calculation(Calculation::default());
+    assert_eq!(shows(&wb, "D1"), "#CIRC!");
+}
+
+#[test]
+fn formulas_wait_if_told_to() {
+    let mut wb = Workbook::new();
+    typing(&mut wb, &[("A1", "1"), ("B1", "=A1*2"), ("C1", "=B1+1")]);
+    wb.set_calculation(Calculation {
+        manual: true,
+        ..Calculation::default()
+    });
+    assert!(!wb.is_stale());
+    typing(&mut wb, &[("A1", "5")]);
+    assert_eq!((shows(&wb, "B1").as_str(), wb.is_stale()), ("2", true));
+    // A formula typed is calculated, from what the others have.
+    typing(&mut wb, &[("D1", "=A1+B1")]);
+    assert_eq!(shows(&wb, "D1"), "7");
+    assert_eq!(shows(&wb, "C1"), "3");
+    wb.calculate();
+    assert!(!wb.is_stale());
+    assert_eq!(
+        (shows(&wb, "C1"), shows(&wb, "D1")),
+        ("11".into(), "15".into())
+    );
+    // Lines put in take the values along and calculate nothing.
+    let sheet = wb.sheets()[0].id();
+    typing(&mut wb, &[("A1", "6")]);
+    wb.edit(Origin::User, |tx| tx.insert_rows(sheet, 0, 1))
+        .unwrap();
+    assert_eq!(shows(&wb, "C2"), "11");
+    let mut history = History::default();
+    let ((), added) = wb
+        .edit(Origin::User, |tx| tx.add_sheet(None, None).map(|_| ()))
+        .unwrap();
+    history.record(added);
+    history.undo(&mut wb).unwrap();
+    // Going back to 自动 calculates what waits.
+    wb.set_calculation(Calculation::default());
+    assert_eq!((shows(&wb, "C2").as_str(), wb.is_stale()), ("13", false));
 }

@@ -1,6 +1,6 @@
 //! The workbook: its sheets, shared styles and active sheet.
 
-use crate::calc::{Changes, Engine, Parts};
+use crate::calc::{Calculation, Changes, Engine, Parts};
 use crate::error::InvalidWorkbook;
 use crate::formula::FileFormula;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
@@ -32,6 +32,8 @@ pub struct Workbook {
     /// 定义的名称, by the name in upper case.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) names: BTreeMap<String, DefinedName>,
+    #[serde(default, skip_serializing_if = "Calculation::is_default")]
+    pub(crate) calculation: Calculation,
     #[serde(skip)]
     pub(crate) next_sheet_id: u64,
     /// The file the workbook came from, and how its cells have moved since.
@@ -97,6 +99,7 @@ impl PartialEq for Workbook {
             && self.styles == other.styles
             && self.active == other.active
             && self.names == other.names
+            && self.calculation == other.calculation
     }
 }
 
@@ -273,9 +276,7 @@ impl Workbook {
     /// Recalculates every formula, as Ctrl+Alt+F9 does in Excel. Edits
     /// recalculate what depends on them by themselves.
     pub fn recalculate(&mut self) {
-        let mut engine = std::mem::take(&mut self.engine);
-        engine.recalculate(&mut self.parts());
-        self.engine = engine;
+        self.with_engine(Engine::recalculate);
     }
 
     /// Recalculates what depends on what some steps changed.
@@ -284,9 +285,7 @@ impl Workbook {
         if changes.is_empty() {
             return;
         }
-        let mut engine = std::mem::take(&mut self.engine);
-        engine.update(&mut self.parts(), &changes);
-        self.engine = engine;
+        self.with_engine(|engine, parts| engine.update(parts, &changes));
     }
 
     fn parts(&mut self) -> Parts<'_> {
@@ -294,7 +293,61 @@ impl Workbook {
             sheets: &mut self.sheets,
             names: &self.names,
             styles: &self.styles,
+            options: self.calculation,
         }
+    }
+
+    fn with_engine<T>(&mut self, f: impl FnOnce(&mut Engine, &mut Parts) -> T) -> T {
+        let mut engine = std::mem::take(&mut self.engine);
+        let result = f(&mut engine, &mut self.parts());
+        self.engine = engine;
+        result
+    }
+
+    /// 计算选项: when formulas are calculated and what becomes of those in
+    /// circles.
+    pub fn calculation(&self) -> Calculation {
+        self.calculation
+    }
+
+    /// Changes 计算选项. As in Excel this is no edit and is not undone.
+    pub fn set_calculation(&mut self, options: Calculation) {
+        let (before, now) = (self.calculation, options.sound());
+        self.calculation = now;
+        let circles = (before.iterate, before.iterations, before.least_change)
+            != (now.iterate, now.iterations, now.least_change);
+        if !now.manual && (self.engine.stale || circles) {
+            self.recalculate();
+        }
+    }
+
+    /// Whether something waits to be calculated, as it may with 手动.
+    pub fn is_stale(&self) -> bool {
+        self.engine.stale
+    }
+
+    /// 开始计算 (F9): calculates what waits, and what gives something else
+    /// each time.
+    pub fn calculate(&mut self) {
+        if self.engine.stale {
+            self.recalculate();
+        } else {
+            self.with_engine(Engine::refresh);
+        }
+    }
+
+    /// 计算工作表 (Shift+F9): calculates the formulas of one sheet from what
+    /// the other sheets last gave.
+    pub fn calculate_sheet(&mut self, sheet: SheetId) {
+        if let Some(index) = self.sheet_index(sheet) {
+            self.with_engine(|engine, parts| engine.recalculate_sheet(parts, index));
+        }
+    }
+
+    /// 循环引用: the first formula that goes round in a circle, if one does.
+    pub fn circle(&self) -> Option<(SheetId, CellRef)> {
+        let (sheet, at) = self.engine.circle()?;
+        Some((self.sheets.get(sheet)?.id, at))
     }
 
     /// What a formula gives as if it stood in a cell, without putting it
@@ -377,6 +430,7 @@ pub struct WorkbookBuilder {
     sheets: Vec<(SheetProps, BTreeMap<CellRef, Cell>)>,
     active: usize,
     names: BTreeMap<String, DefinedName>,
+    calculation: Calculation,
 }
 
 impl WorkbookBuilder {
@@ -395,6 +449,12 @@ impl WorkbookBuilder {
     /// Sets the theme, which styles can follow.
     pub fn theme(&mut self, theme: Theme) -> &mut Self {
         self.theme = theme;
+        self
+    }
+
+    /// Sets when formulas are calculated and what becomes of circles.
+    pub fn calculation(&mut self, options: Calculation) -> &mut Self {
+        self.calculation = options.sound();
         self
     }
 
@@ -515,6 +575,7 @@ impl WorkbookBuilder {
             styles: self.styles,
             active,
             names: self.names,
+            calculation: self.calculation,
             source: None,
             trail: Vec::new(),
             engine: Engine::default(),
@@ -583,6 +644,8 @@ struct WorkbookData {
     active: Option<SheetId>,
     #[serde(default)]
     names: BTreeMap<String, DefinedName>,
+    #[serde(default)]
+    calculation: Calculation,
 }
 
 impl TryFrom<WorkbookData> for Workbook {
@@ -644,6 +707,7 @@ impl TryFrom<WorkbookData> for Workbook {
             styles,
             active,
             names,
+            calculation: data.calculation.sound(),
             next_sheet_id,
             source: None,
             trail: Vec::new(),

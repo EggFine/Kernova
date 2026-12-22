@@ -8,6 +8,9 @@ use crate::{Cell, CellContent, CellRef, Sheet, SheetId};
 pub(crate) struct Changes {
     /// Cells that hold something else now, or nothing.
     pub cells: Vec<(SheetId, CellRef)>,
+    /// Those of them that hold another formula now, put there by itself and
+    /// not moved along with others.
+    pub typed: Vec<(SheetId, CellRef)>,
     /// Sheets came, went, or changed their order or names.
     pub sheets: bool,
     /// The names the workbook defines.
@@ -32,6 +35,11 @@ impl Changes {
                 } => {
                     if !same_content(old.as_ref(), new.as_ref()) {
                         changes.cells.push((*sheet, *at));
+                        let text =
+                            |cell: &Option<Cell>| cell.as_ref()?.formula_text().map(str::to_owned);
+                        if text(new).is_some_and(|new| text(old).as_ref() != Some(&new)) {
+                            changes.typed.push((*sheet, *at));
+                        }
                     }
                 }
                 Step::ReplaceSheet { old, new } => {

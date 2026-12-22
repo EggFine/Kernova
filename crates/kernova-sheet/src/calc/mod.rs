@@ -16,10 +16,12 @@ mod changes;
 mod dirty;
 mod groups;
 pub(crate) mod hash;
+mod options;
 mod ranges;
 pub(crate) mod spill;
 
 pub(crate) use changes::Changes;
+pub use options::Calculation;
 
 use crate::formula::eval::{Book, Calc, Outcome, Work};
 use crate::{Cell, CellContent, CellRange, CellRef, CellStyle, DefinedName, Sheet, SheetId, Value};
@@ -28,7 +30,7 @@ use groups::{Changed, Groups, Run};
 use hash::{QuickMap, QuickSet, key};
 use ranges::Ranges;
 use spill::Spills;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// After so many rounds, arrays that still change places because of each
@@ -46,6 +48,10 @@ pub(crate) struct Engine {
     spills: Arc<Spills>,
     /// Some formulas go round in a circle through what they spill.
     circular: bool,
+    /// The formulas that go round in circles, as (sheet, row, column).
+    circles: BTreeSet<(usize, u32, u32)>,
+    /// Something waits to be calculated.
+    pub stale: bool,
 }
 
 impl Clone for Engine {
@@ -54,6 +60,8 @@ impl Clone for Engine {
             loaded: None,
             spills: self.spills.clone(),
             circular: self.circular,
+            circles: self.circles.clone(),
+            stale: self.stale,
         }
     }
 }
@@ -63,6 +71,7 @@ pub(crate) struct Parts<'a> {
     pub sheets: &'a mut [Sheet],
     pub names: &'a BTreeMap<String, DefinedName>,
     pub styles: &'a [CellStyle],
+    pub options: Calculation,
 }
 
 #[derive(Debug)]
@@ -75,6 +84,14 @@ struct Loaded {
     used: Vec<Option<(u32, u32)>>,
     /// Formulas found to read what only their values tell.
     restless: QuickSet<u64>,
+}
+
+/// What a round of calculation leaves for the next.
+struct Round {
+    /// The ranges that arrays cover now and did not, or no longer do.
+    reshaped: Vec<(usize, CellRef, CellRange)>,
+    /// Formulas in circles that may go through what they spill.
+    circles: Vec<(usize, CellRef)>,
 }
 
 impl Engine {
@@ -103,8 +120,46 @@ impl Engine {
         &self.spills
     }
 
+    /// The first formula that goes round in a circle: its sheet's place
+    /// among the sheets, and its cell.
+    pub fn circle(&self) -> Option<(usize, CellRef)> {
+        let &(sheet, row, col) = self.circles.first()?;
+        Some((sheet, CellRef::new(row, col)))
+    }
+
+    /// Calculates what gives something else each time, and what depends on
+    /// it.
+    pub fn refresh(&mut self, parts: &mut Parts) {
+        if self.loaded.is_none() {
+            self.load(parts);
+        }
+        if let Some(loaded) = &mut self.loaded {
+            let mut dirty = Dirty::default();
+            loaded.mark_restless(&mut dirty);
+            self.settle(parts, dirty);
+            self.straighten(parts);
+        }
+    }
+
+    /// Calculates the formulas of one sheet from what the others last gave.
+    pub fn recalculate_sheet(&mut self, parts: &mut Parts, sheet: usize) {
+        self.load(parts);
+        if let Some(loaded) = &self.loaded {
+            let mut dirty = Dirty::default();
+            for (id, group) in loaded
+                .groups
+                .iter()
+                .filter(|(_, group)| group.sheet == sheet)
+            {
+                dirty.add(id, group, group.first, group.last);
+            }
+            self.calculate_only(parts, dirty);
+        }
+    }
+
     /// Calculates every formula, looking through the workbook afresh.
     pub fn recalculate(&mut self, parts: &mut Parts) {
+        self.stale = false;
         self.all(parts);
         self.straighten(parts);
     }
@@ -114,6 +169,7 @@ impl Engine {
         let Some(loaded) = &self.loaded else {
             return;
         };
+        self.circles.clear();
         let mut dirty = Dirty::default();
         for (id, group) in loaded.groups.iter() {
             dirty.add(id, group, group.first, group.last);
@@ -137,7 +193,13 @@ impl Engine {
         if changes.is_empty() {
             return;
         }
-        if changes.sheets || self.circular {
+        let manual = parts.options.manual;
+        if manual && changes.sheets {
+            self.loaded = None;
+            self.stale = true;
+            return;
+        }
+        if changes.sheets || (self.circular && !manual) {
             self.recalculate(parts);
             return;
         }
@@ -163,6 +225,11 @@ impl Engine {
         };
         let mut dirty = Dirty::default();
         let mut disturbed: Vec<(usize, CellRef)> = Vec::new();
+        if !self.circles.is_empty() {
+            for &(sheet, col, row) in &cells {
+                self.circles.remove(&(sheet, row, col));
+            }
+        }
         // What formulas had spilled that have gone or are others now is
         // free again.
         let mut free = Vec::new();
@@ -233,8 +300,72 @@ impl Engine {
         for (sheet, range) in free {
             self.freed(loaded, &mut dirty, sheet, range);
         }
+        if manual {
+            self.stale |= !dirty.is_empty();
+            let mut typed = Dirty::default();
+            for (sheet, at) in &changes.typed {
+                if let Some(&sheet) = places.get(&sheet.0) {
+                    loaded.mark(&mut typed, sheet, *at);
+                }
+            }
+            self.calculate_only(parts, typed);
+            return;
+        }
         self.settle(parts, dirty);
         self.straighten(parts);
+    }
+
+    /// Calculates what is marked and nothing that depends on it.
+    fn calculate_only(&mut self, parts: &mut Parts, dirty: Dirty) {
+        let Some(mut loaded) = self.loaded.take() else {
+            return;
+        };
+        loaded.book.now = crate::formula::clock::now();
+        self.round(parts, &mut loaded, &dirty, &QuickSet::default());
+        self.keep(loaded);
+    }
+
+    /// Calculates some formulas once, and puts what they give in the cells.
+    fn round(
+        &mut self,
+        parts: &mut Parts,
+        loaded: &mut Loaded,
+        dirty: &Dirty,
+        circular: &QuickSet<u64>,
+    ) -> Round {
+        let Outcome {
+            values,
+            used,
+            spills,
+            reshaped,
+            circles,
+            round,
+            restless,
+        } = Calc::new(parts.sheets, &loaded.book, parts.styles)
+            .with_spills(std::mem::take(&mut self.spills), circular)
+            .within(std::mem::take(&mut loaded.used))
+            .iterating(&parts.options)
+            .run(loaded.work(&dirty.runs));
+        loaded.used = used;
+        self.spills = spills;
+        loaded.restless.extend(restless);
+        for (sheet, at, value) in values {
+            if !self.circles.is_empty() {
+                self.circles.remove(&(sheet, at.row, at.col));
+            }
+            set(parts.sheets, sheet, at, value);
+        }
+        self.circles
+            .extend(round.into_iter().map(|(sheet, at)| (sheet, at.row, at.col)));
+        Round { reshaped, circles }
+    }
+
+    /// Keeps what was loaded, unless it is worn: then it is made again when
+    /// it is next needed.
+    fn keep(&mut self, loaded: Loaded) {
+        if !loaded.groups.is_worn() {
+            self.loaded = Some(loaded);
+        }
     }
 
     /// Marks what cells that have been covered or freed concern.
@@ -300,23 +431,7 @@ impl Engine {
                 break;
             }
             dirty.spread(&loaded.groups, &loaded.index, &self.spills);
-            let Outcome {
-                values,
-                used,
-                spills,
-                reshaped,
-                circles,
-                restless,
-            } = Calc::new(parts.sheets, &loaded.book, parts.styles)
-                .with_spills(std::mem::take(&mut self.spills), &circular)
-                .within(std::mem::take(&mut loaded.used))
-                .run(loaded.work(&dirty.runs));
-            loaded.used = used;
-            self.spills = spills;
-            loaded.restless.extend(restless);
-            for (sheet, at, value) in values {
-                set(parts.sheets, sheet, at, value);
-            }
+            let Round { reshaped, circles } = self.round(parts, &mut loaded, &dirty, &circular);
             dirty = Dirty::default();
             for (sheet, at) in circles {
                 if !suspected.insert(key(sheet, at)) {
@@ -335,10 +450,7 @@ impl Engine {
             }
         }
         self.circular = !circular.is_empty();
-        // Worn ones are made again when they are next needed.
-        if !loaded.groups.is_worn() {
-            self.loaded = Some(loaded);
-        }
+        self.keep(loaded);
     }
 }
 

@@ -15,6 +15,7 @@ use super::value::{
     Array, Lambda, MAX_ARRAY, Param, Res, Scope, Stack, Val, compare, number, to_number, to_text,
     zip_arrays,
 };
+use crate::calc::Calculation;
 use crate::calc::hash::{QuickMap, QuickSet, key};
 use crate::calc::spill::{Spill, Spills};
 use crate::format::round15;
@@ -88,6 +89,15 @@ impl Book {
     }
 }
 
+/// What a formula in a circle starts from: what it gave last, unless that
+/// was the error for a circle.
+fn last(cached: &Value) -> &Value {
+    match cached {
+        Value::Error(CellError::Circular) => &Value::Empty,
+        value => value,
+    }
+}
+
 /// How far a formula's calculation has got.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
@@ -125,6 +135,8 @@ pub(crate) struct Outcome {
     /// Formulas in a circle that have spilled, so that it may go through
     /// what they spill.
     pub circles: Vec<(usize, CellRef)>,
+    /// All the formulas in circles.
+    pub round: Vec<(usize, CellRef)>,
     /// Formulas that read what only their values tell.
     pub restless: Vec<u64>,
     /// By sheet, the last row and column in use.
@@ -175,7 +187,11 @@ pub(crate) struct Calc<'a> {
     circular: Option<&'a QuickSet<u64>>,
     reshaped: Vec<(usize, CellRef, CellRange)>,
     circles: Vec<(usize, CellRef)>,
+    round: Vec<(usize, CellRef)>,
     restless: Vec<u64>,
+    /// How often formulas in circles are worked out at most, and the change
+    /// that is worth going on for; `None` if they are errors.
+    iterate: Option<(u32, f64)>,
     /// Per sheet, the last row and column that hold a cell.
     used: Vec<Option<(u32, u32)>>,
     /// Defined names being evaluated, to catch one that refers to itself.
@@ -223,7 +239,9 @@ impl<'a> Calc<'a> {
             circular: None,
             reshaped: Vec::new(),
             circles: Vec::new(),
+            round: Vec::new(),
             restless: Vec::new(),
+            iterate: None,
             used: Vec::new(),
             naming: Vec::new(),
             calls: 0,
@@ -239,6 +257,15 @@ impl<'a> Calc<'a> {
     pub(crate) fn with_spills(mut self, spills: Arc<Spills>, circular: &'a QuickSet<u64>) -> Self {
         self.spills = spills;
         self.circular = Some(circular).filter(|circular| !circular.is_empty());
+        self
+    }
+
+    /// With formulas in circles worked out again and again, as 迭代计算 has
+    /// it.
+    pub(crate) fn iterating(mut self, options: &Calculation) -> Self {
+        self.iterate = options
+            .iterate
+            .then_some((options.iterations, options.least_change));
         self
     }
 
@@ -283,6 +310,7 @@ impl<'a> Calc<'a> {
             spills: self.spills,
             reshaped: self.reshaped,
             circles: self.circles,
+            round: self.round,
             restless: self.restless,
             used: self.used,
         }
@@ -334,7 +362,22 @@ impl<'a> Calc<'a> {
                 self.place(i, spread);
                 continue;
             }
+            let mut members = Vec::new();
             while let Some(member) = self.open.pop() {
+                members.push(member);
+                if member == job {
+                    break;
+                }
+            }
+            for &member in &members {
+                let part = &self.jobs[member as usize];
+                self.round.push((part.sheet, part.at));
+            }
+            if let Some((most, least)) = self.iterate {
+                self.go_round(members, most, least);
+                continue;
+            }
+            for member in members {
                 let part = &mut self.jobs[member as usize];
                 part.state = State::Done;
                 part.value = Value::Error(CellError::Circular);
@@ -343,11 +386,82 @@ impl<'a> Calc<'a> {
                     self.circles.push((sheet, at));
                 }
                 self.place(member as usize, None);
-                if member == job {
-                    break;
-                }
             }
         }
+    }
+
+    /// Works formulas that go round in a circle out from what they last
+    /// gave, sheet by sheet and row by row as Excel does, until they change
+    /// no more or have been worked out `most` times.
+    fn go_round(&mut self, mut members: Vec<u32>, most: u32, least: f64) {
+        for &member in &members {
+            self.start_from_last(member);
+        }
+        members.sort_unstable_by_key(|&job| {
+            let job = &self.jobs[job as usize];
+            (job.sheet, job.at)
+        });
+        let mut spreads: QuickMap<u64, Option<Arc<Array>>> = QuickMap::default();
+        for _ in 0..most {
+            let mut change = 0.0_f64;
+            let mut worked_out: QuickSet<u64> = QuickSet::default();
+            let mut i = 0;
+            while i < members.len() {
+                let mut todo = vec![members[i]];
+                i += 1;
+                while let Some(&job) = todo.last() {
+                    if worked_out.contains(&u64::from(job)) {
+                        todo.pop();
+                        continue;
+                    }
+                    // What was read before is out of date.
+                    self.arrays.clear();
+                    self.arrays_held = 0;
+                    self.indexes = Indexes::default();
+                    let (value, spread) = self.calculate(job as usize);
+                    if self.stopped() {
+                        // It goes another way than before, to formulas that
+                        // may be in the circle too.
+                        for missing in std::mem::take(&mut self.missing) {
+                            self.start_from_last(missing);
+                            members.push(missing);
+                            todo.push(missing);
+                        }
+                        continue;
+                    }
+                    todo.pop();
+                    worked_out.insert(u64::from(job));
+                    let before = std::mem::replace(&mut self.jobs[job as usize].value, value);
+                    change = change.max(match (&before, &self.jobs[job as usize].value) {
+                        (Value::Number(a), Value::Number(b)) => (a - b).abs(),
+                        (a, b) if a == b => 0.0,
+                        _ => f64::INFINITY,
+                    });
+                    spreads.insert(u64::from(job), spread);
+                }
+            }
+            if change < least || change == 0.0 {
+                break;
+            }
+        }
+        for job in members {
+            let part = &self.jobs[job as usize];
+            self.restless.push(key(part.sheet, part.at));
+            let spread = spreads.remove(&u64::from(job)).flatten();
+            self.place(job as usize, spread);
+        }
+        self.arrays.clear();
+        self.arrays_held = 0;
+        self.indexes = Indexes::default();
+    }
+
+    /// Lets others read what a formula gave in the last recalculation.
+    fn start_from_last(&mut self, job: u32) {
+        let part = &mut self.jobs[job as usize];
+        part.state = State::Done;
+        part.value = self.sheets[part.sheet]
+            .cell(part.at)
+            .map_or(Value::Empty, |cell| last(cell.computed()).clone());
     }
 
     /// Everything a formula in a cell gives, from the values the cells
@@ -562,7 +676,11 @@ impl<'a> Calc<'a> {
                             }
                             State::Open { index: low } | State::Held { low } => {
                                 self.low = self.low.min(low);
-                                &circular
+                                if self.iterate.is_some() {
+                                    last(cached)
+                                } else {
+                                    &circular
+                                }
                             }
                         }
                     }

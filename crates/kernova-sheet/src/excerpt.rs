@@ -52,6 +52,7 @@ impl Workbook {
                 .collect(),
             next_sheet_id: self.next_sheet_id,
             theme: self.theme.clone(),
+            calculation: self.calculation,
             // The file it came from holds all the rest.
             source: None,
             trail: Vec::new(),
