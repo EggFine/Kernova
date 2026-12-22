@@ -287,6 +287,24 @@ impl PresentationWindow {
         self.paragraphs_of(id, self.text.as_ref()?.cell)
     }
 
+    /// Whether an input method has text of its own in the shape, not
+    /// confirmed yet.
+    pub(super) fn is_composing(&self) -> bool {
+        self.text.as_ref().is_some_and(|edit| edit.marked.is_some())
+    }
+
+    /// Puts the caret back into the text after that changed under it; stops
+    /// editing when the shape or the cell is gone.
+    pub(super) fn keep_caret_in_text(&mut self, cx: &mut Context<Self>) {
+        let Some(paragraphs) = self.edited_paragraphs() else {
+            return self.stop_editing(cx);
+        };
+        if let Some(edit) = &mut self.text {
+            edit.caret = text_ops::clamp(&paragraphs, edit.caret);
+            edit.anchor = text_ops::clamp(&paragraphs, edit.anchor);
+        }
+    }
+
     /// How many pixels a point of the slide shows as.
     fn slide_scale(&self) -> f32 {
         let bounds = self.objects.bounds.get();

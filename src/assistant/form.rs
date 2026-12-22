@@ -785,12 +785,12 @@ impl ServiceForm {
     }
 
     fn edits_row(&self, prefs: &prefs::AiPrefs, wide: bool) -> SettingRow {
-        SettingRow::new("让它改文档")
+        SettingRow::new("让它改打开的文件")
             .note("要模型支持工具调用。回答总是出错的话，关掉试试，关掉以后它只回答问题。")
             .control(
                 Switch::new("ai-custom-edits")
                     .checked(prefs.custom_edits())
-                    .accessibility_label("让它改文档")
+                    .accessibility_label("让它改打开的文件")
                     .on_click(|on: &bool, _, cx| {
                         let on = *on;
                         prefs::update(cx, |prefs| prefs.set_custom_edits(on));

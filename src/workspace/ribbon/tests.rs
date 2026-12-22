@@ -301,7 +301,7 @@ async fn groups_fold_from_the_right_as_the_window_narrows_and_still_work(cx: &mu
             zoom_part("zoom-out"),
             zoom_part("zoom-in"),
             zoom_part("zoom-level"),
-            ElementId::from("connect-agents"),
+            ElementId::from("assistant-toggle"),
         ] {
             let bounds = window.find(id.clone()).bounds();
             assert!(

@@ -6,6 +6,7 @@
 //! 打开, or Ctrl+O here, each in its own window, and are saved in the
 //! format they came in, or as `.knp` or `.pptx`.
 
+mod assistant;
 mod autosave;
 mod backstage;
 mod design;
@@ -25,6 +26,8 @@ mod text_ops;
 mod themes;
 mod view;
 
+use crate::assistant::{Sidebar, SidebarHost as _};
+use crate::file_window::undo_tooltip;
 use crate::workspace;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -129,6 +132,7 @@ pub fn bind_keys(cx: &mut App) {
     print::bind_keys(cx, key);
     view::bind_keys(cx);
     find::bind_keys(cx);
+    crate::assistant::bind_keys(CONTEXT, cx);
 }
 
 /// Whether a file holds a presentation: by its extension, or by its
@@ -326,6 +330,8 @@ pub struct PresentationWindow {
     /// and the box being drawn, from the press to the pointer.
     placing: Option<insert::Placing>,
     drawing: Option<(crate::frame_edit::Pt, crate::frame_edit::Pt)>,
+    /// The AI assistant beside the slides.
+    sidebar: Sidebar,
     /// The copy kept for after a crash.
     autosave: Option<crate::recovery::Autosave<Revision>>,
     _subscriptions: Vec<Subscription>,
@@ -396,6 +402,7 @@ impl PresentationWindow {
             text: None,
             placing: None,
             drawing: None,
+            sidebar: Sidebar::new(cx),
             autosave: None,
             _subscriptions: vec![picked, appearance, typed],
         };
@@ -404,6 +411,7 @@ impl PresentationWindow {
         this.show_slide(0, cx);
         this.update_title(window, cx);
         this.start_autosave(window, cx);
+        crate::agents::join(window, cx);
         this
     }
 
@@ -438,6 +446,8 @@ impl PresentationWindow {
         self.refresh_slides(cx);
         self.current = usize::MAX;
         self.show_slide(0, cx);
+        crate::agents::file_replaced(cx);
+        self.sidebar.file_replaced(cx);
     }
 
     /// Makes an edit, recorded for undo. `kind` says what it is: one in a
@@ -1027,7 +1037,7 @@ impl PresentationWindow {
             .ghost()
             .icon(IconName::Undo2)
             .accessibility_label("撤销")
-            .tooltip("撤销 (Ctrl+Z)")
+            .tooltip(undo_tooltip(self.history.undo_origin()))
             .disabled(!can_undo)
             .on_click(cx.listener(|this, _, window, cx| this.undo(&UndoEdit, window, cx)));
         let redo = Button::new("redo")
@@ -1043,7 +1053,8 @@ impl PresentationWindow {
             .push_left(save)
             .push_left(undo)
             .push_left(redo)
-            .center(name);
+            .center(name)
+            .push_right(self.sidebar.button(cx));
         if !cfg!(target_os = "linux") {
             return titlebar;
         }
@@ -1506,6 +1517,7 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::print_presentation))
             .map(|root| Self::view_actions(root, cx))
             .map(|root| Self::find_actions(root, cx))
+            .on_action(cx.listener(Self::toggle_assistant))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::start_from_beginning))
@@ -1590,8 +1602,18 @@ impl Render for PresentationWindow {
                 Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
                 None => root
                     .child(ribbon)
-                    .children(find_bar)
-                    .child(work)
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            self.sidebar.beside(
+                                v_flex()
+                                    .size_full()
+                                    .min_w_0()
+                                    .children(find_bar)
+                                    .child(work)
+                                    .into_any_element(),
+                            ),
+                        ),
+                    )
                     .child(status),
             })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))

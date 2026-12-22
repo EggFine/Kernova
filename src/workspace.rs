@@ -1,8 +1,6 @@
 //! The main window: its title bar, the ribbon, the paginated editor and a
-//! status bar, as Word lays them out, with opening and saving files, and
-//! answering MCP agents.
+//! status bar, as Word lays them out, with opening and saving files.
 
-mod agent_dialog;
 mod assistant;
 mod autosave;
 mod backstage;
@@ -14,7 +12,6 @@ mod export;
 mod find_bar;
 mod font_dialog;
 mod link_dialog;
-mod mcp;
 mod page_setup;
 mod paragraph;
 mod ribbon;
@@ -23,6 +20,7 @@ mod title_bar;
 pub(crate) use ribbon::font_options;
 pub(crate) use title_bar::titlebar_options;
 
+use crate::assistant::{Sidebar, SidebarHost as _};
 use find_bar::FindBar;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
@@ -31,8 +29,7 @@ use gpui_kit::*;
 use kernova_document::{Document, Origin};
 use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
-use mcp::McpLink;
-use neo_ui::{Button, Toast, ZoomControl};
+use neo_ui::{Toast, ZoomControl};
 use ribbon::{FormatControls, RibbonState, ToggleRibbon};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,7 +42,6 @@ actions!(
         BrowseDocument,
         SaveDocument,
         SaveDocumentAs,
-        ConnectAgents,
         Find,
         Replace,
         FindNext,
@@ -62,7 +58,6 @@ actions!(
         Print,
         CloseDocument,
         ShowContextMenu,
-        ToggleAssistant
     ]
 );
 
@@ -146,8 +141,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f4", FindNext, Some(CONTEXT)),
         KeyBinding::new("escape", CloseFind, Some(find_bar::CONTEXT)),
         KeyBinding::new(key("cmd-f1", "ctrl-f1"), ToggleRibbon, Some(CONTEXT)),
-        KeyBinding::new(key("cmd-alt-i", "alt-i"), ToggleAssistant, Some(CONTEXT)),
     ]);
+    crate::assistant::bind_keys(CONTEXT, cx);
     if cfg!(target_os = "macos") {
         // Cmd+G and Cmd+Shift+G find, as every Mac app does.
         cx.bind_keys([
@@ -188,7 +183,6 @@ pub struct Workspace {
     /// Set once the user agreed to close, so the next close goes through.
     closing: bool,
     busy: bool,
-    mcp: McpLink,
     /// The document's right-click menu, while it is open.
     context_menu: Option<neo_ui::PointMenu>,
     /// 文件's backstage view and its page, while it is open.
@@ -203,7 +197,7 @@ pub struct Workspace {
     format: FormatControls,
     ribbon: RibbonState,
     find_bar: FindBar,
-    sidebar: assistant::Sidebar,
+    sidebar: Sidebar,
     /// Where the unsaved document is copied for after a crash.
     recovery: Option<Arc<crate::recovery::RecoverySession>>,
     /// Whether the document changed since the last copy.
@@ -270,7 +264,6 @@ impl Workspace {
             file: None,
             closing: false,
             busy: false,
-            mcp: McpLink::new(),
             context_menu: None,
             backstage: None,
             backstage_focus: cx.focus_handle(),
@@ -280,7 +273,7 @@ impl Workspace {
             format,
             ribbon: RibbonState::new(),
             find_bar,
-            sidebar: assistant::Sidebar::new(cx),
+            sidebar: Sidebar::new(cx),
             recovery: live
                 .then(crate::recovery::RecoveryDir::for_user)
                 .flatten()
@@ -303,9 +296,7 @@ impl Workspace {
         }
         this.update_title(window, cx);
         this.sync_format_controls(cx);
-        if live {
-            this.start_mcp(window, cx);
-        }
+        crate::agents::join(window, cx);
         this
     }
 
@@ -427,8 +418,8 @@ impl Workspace {
     /// Another document is about to take the place of the open one: agents
     /// and the assistant know only the old one.
     fn document_replaced(&mut self, cx: &mut Context<Self>) {
-        self.mcp.document_replaced();
-        self.sidebar.document_replaced(cx);
+        crate::agents::file_replaced(cx);
+        self.sidebar.file_replaced(cx);
     }
 
     // ----- Opening ---------------------------------------------------------
@@ -773,7 +764,7 @@ impl Workspace {
     // ----- Rendering -------------------------------------------------------
 
     /// The status bar, as Word's: the page and the word count at the left,
-    /// zoom at the right, then connecting agents and the file's format.
+    /// the AI tools connected, zoom and the file's format at the right.
     /// What only informs gives way first when the window narrows.
     fn status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.editor.read(cx);
@@ -813,26 +804,15 @@ impl Workspace {
                     div()
                         .min_w_0()
                         .truncate()
-                        .child("上一次修改来自 MCP，按 Ctrl+Z 可撤销"),
+                        .child("上一次修改是外部 AI 工具做的，按 Ctrl+Z 可以撤销"),
                 )
             })
             .child(div().flex_1())
             .when(self.busy, |row| {
                 row.child(div().flex_shrink_0().child("正在处理…"))
             })
-            .when_some(self.mcp.status().filter(|_| roomy), |row, status| {
-                row.child(div().min_w_0().truncate().child(status))
-            })
+            .children(crate::agents::status(cx))
             .child(self.zoom_controls(roomy, cx))
-            .child(
-                Button::new("connect-agents")
-                    .ghost()
-                    .xsmall()
-                    .label("连接 AI 智能体…")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.connect_agents(&ConnectAgents, window, cx)
-                    })),
-            )
             .when(wide, |row| row.child(div().flex_shrink_0().child(format)))
     }
 }
@@ -849,7 +829,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_document))
             .on_action(cx.listener(Self::save_document))
             .on_action(cx.listener(Self::save_document_as))
-            .on_action(cx.listener(Self::connect_agents))
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::replace))
             .on_action(cx.listener(Self::find_next))

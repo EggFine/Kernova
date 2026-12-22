@@ -1,129 +1,97 @@
-//! The AI assistant's sidebar at the right of the document: opening and
-//! closing it, and how wide it is.
+//! The document window's file for the AI assistant and for AI tools that
+//! connect to Kernova.
 
-use super::{ToggleAssistant, Workspace};
-use crate::assistant::{self, Assistant, Closed};
-use gpui_kit::*;
-use neo_ui::split::{Split, SplitAxis, SplitEvent, SplitPane, SplitState};
+use super::Workspace;
+use crate::assistant::{Assistant, DocumentSurface, Sidebar, SidebarHost, Surface};
+use crate::file_window::{By, FileWindow};
+use gpui_kit::{App, Context, Subscription, WeakEntity, Window};
+use kernova_document::{Document, EditError, Origin, RequestId, RequestState};
+use kernova_editor::pdf::PdfFile;
+use kernova_mcp::tools::{Open, PreparedEdit};
+use serde_json::Value;
 
-/// How wide the sidebar opens the first time, and how narrow and how wide it
-/// may be made, in logical pixels.
-const WIDTH: f32 = 360.;
-const LEAST: f32 = 280.;
-const MOST: f32 = 640.;
-/// The least left to the document.
-const DOCUMENT: f32 = 180.;
+impl FileWindow for Workspace {
+    type File = Document;
 
-/// The sidebar and what lays it beside the document.
-pub(super) struct Sidebar {
-    /// Made when it is first opened, and kept with its conversation while
-    /// it is closed.
-    view: Option<Entity<Assistant>>,
-    open: bool,
-    split: Entity<SplitState>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl Sidebar {
-    pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
-        let width = assistant::width(cx).unwrap_or(WIDTH).clamp(LEAST, MOST);
-        let split = cx.new(|_| {
-            SplitState::new(SplitAxis::Horizontal)
-                .pane(SplitPane::new().min(px(DOCUMENT)).grows())
-                .pane(
-                    SplitPane::new()
-                        .size(px(width))
-                        .min(px(LEAST))
-                        .max(px(MOST)),
-                )
-        });
-        let resized = cx.subscribe(&split, |_, split, event, cx| {
-            if let SplitEvent::Resized { .. } = event
-                && let Some(width) = split.read(cx).size(1)
-            {
-                assistant::set_width(f32::from(width), cx);
-            }
-        });
-        Sidebar {
-            view: None,
-            open: false,
-            split,
-            _subscriptions: vec![resized],
-        }
+    fn open_file<'a>(&'a self, cx: &'a App) -> Open<'a, Document> {
+        let editor = self.editor.read(cx);
+        Open::new(editor.document(), editor.selection().range())
+            .file_name(self.file_name())
+            .modified(editor.is_modified())
     }
 
-    pub(super) fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// Another document took the place of the open one.
-    pub(super) fn document_replaced(&self, cx: &mut App) {
-        if let Some(view) = &self.view {
-            view.update(cx, |view, cx| view.file_replaced(cx));
-        }
-    }
-
-    /// `document` with the sidebar at its right, while that is open.
-    pub(super) fn beside(&self, document: AnyElement) -> AnyElement {
-        match &self.view {
-            Some(view) if self.open => Split::new("assistant-split", &self.split)
-                .pane(document)
-                .named_pane("AI 助手", view.clone())
-                .size_full()
-                .into_any_element(),
-            _ => document,
-        }
-    }
-}
-
-impl Workspace {
-    /// Alt+I, and the button in the title bar: opens the sidebar and goes to
-    /// it, or closes it and goes back to the document.
-    pub(super) fn toggle_assistant(
+    fn make_edit(
         &mut self,
-        _: &ToggleAssistant,
+        by: By,
+        edit: PreparedEdit<Document>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.sidebar.open {
-            self.sidebar.open = false;
-            self.focus_editor(window, cx);
-        } else {
-            self.open_assistant(window, cx);
-        }
-        cx.notify();
+    ) -> Result<Value, EditError> {
+        self.editor.update(cx, |editor, cx| match by {
+            By::Assistant(request) => {
+                editor.edit_document_for(request, window, cx, |tx| edit.apply(tx))
+            }
+            By::Agent => editor.edit_document(by.origin(), window, cx, |tx| edit.apply(tx)),
+        })
     }
 
-    fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // It is about the document, which 文件's backstage covers.
+    fn request_state(&self, request: RequestId, cx: &App) -> RequestState {
+        self.editor.read(cx).request_state(request)
+    }
+
+    fn take_back(
+        &mut self,
+        request: RequestId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.editor
+            .update(cx, |editor, cx| editor.take_back(request, window, cx))
+    }
+
+    fn undo_origin(&self, cx: &App) -> Option<Origin> {
+        self.editor.read(cx).undo_origin()
+    }
+
+    fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.undo_action(window, cx));
+    }
+
+    fn pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<PdfFile, String> {
+        self.editor
+            .update(cx, |editor, _| editor.export_pdf(window))
+            .map_err(|error| error.to_string())
+    }
+
+    fn focus_file(&self, window: &mut Window, cx: &mut App) {
+        self.focus_editor(window, cx);
+    }
+}
+
+impl SidebarHost for Workspace {
+    fn sidebar(&mut self) -> &mut Sidebar {
+        &mut self.sidebar
+    }
+
+    fn surface(&self, cx: &mut Context<Self>) -> Box<dyn Surface> {
+        Box::new(DocumentSurface::new(self.editor.clone(), cx.weak_entity()))
+    }
+
+    fn uncover_file(&mut self) {
         self.backstage = None;
-        if self.sidebar.view.is_none() {
-            let view = assistant::for_document(self.editor.clone(), cx.weak_entity(), window, cx);
-            let closed = cx.subscribe(&view, |this, _, _: &Closed, cx| {
-                this.sidebar.open = false;
-                cx.notify();
-            });
-            // What is selected and what can be taken back show in it.
-            let shown = view.downgrade();
-            let edited = cx.observe(&self.editor, move |_, _, cx| {
-                let _ = shown.update(cx, |_, cx| cx.notify());
-            });
-            self.sidebar.view = Some(view);
-            self.sidebar._subscriptions.extend([closed, edited]);
-        }
-        self.sidebar.open = true;
-        if let Some(view) = &self.sidebar.view {
-            view.update(cx, |view, cx| view.enter(window, cx));
-        }
+    }
+
+    fn tell(&self, sidebar: WeakEntity<Assistant>, cx: &mut Context<Self>) -> Subscription {
+        cx.observe(&self.editor, move |_, _, cx| {
+            let _ = sidebar.update(cx, |_, cx| cx.notify());
+        })
     }
 }
 
 #[cfg(test)]
 impl Workspace {
-    pub(crate) fn editor_and_assistant(
-        &self,
-    ) -> (Entity<kernova_editor::Editor>, Option<Entity<Assistant>>) {
-        let view = self.sidebar.view.clone().filter(|_| self.sidebar.open);
-        (self.editor.clone(), view)
+    pub(crate) fn editor(&self) -> &gpui_kit::Entity<kernova_editor::Editor> {
+        &self.editor
     }
 }

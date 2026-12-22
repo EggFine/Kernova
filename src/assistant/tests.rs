@@ -15,7 +15,7 @@ use std::sync::mpsc;
 
 const KEY: &str = "sk-test-0123456789abcdef";
 
-pub(super) fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
+pub(crate) fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
     let tag = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());

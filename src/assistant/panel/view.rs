@@ -381,6 +381,7 @@ impl Assistant {
                 "{} 现在忙，{seconds} 秒后再试。",
                 prefs::current(cx).service().label()
             )),
+            End::Running(Doing::AfterYou) => Some("等你把正在输入的写完，再接着改。".into()),
             End::Running(_) | End::Done if !answer.parts.is_empty() || running => None,
             End::Running(_) | End::Done => Some("没有收到内容，可以再问一次。".into()),
             End::Stopped => Some("已停止。".into()),
@@ -614,26 +615,19 @@ impl Assistant {
     /// change it.
     fn bring_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let noun = self.surface.noun();
-        let selected = self.surface.selected(cx);
-        // What it comes to now: with nothing selected, everything.
-        let now = match self.bring {
-            Bring::Selected if selected.is_none() => Bring::Everything,
-            bring => bring,
-        };
-        let (icon, what) = match now {
-            Bring::Selected => (
-                IconName::SquareDashedText,
-                format!("选中的 {}", selected.clone().unwrap_or_default()),
-            ),
-            Bring::Everything => (IconName::FileText, format!("整篇{noun}")),
-            Bring::Nothing => (IconName::EyeOff, format!("不带{noun}")),
-        };
+        let now = self.brings(cx);
+        let choices = self.surface.choices(cx);
+        let (icon, what) = choices
+            .iter()
+            .find(|choice| choice.bring == now)
+            .map(|choice| (choice.icon, choice.now.clone()))
+            .unwrap_or((IconName::FileText, noun.into()));
         let prefs = prefs::current(cx);
         let can_edit = prefs.service() != Service::Custom || prefs.custom_edits();
         let answers_only = self.answers_only || !can_edit;
         let label = match now {
             Bring::Nothing => what,
-            _ if answers_only => format!("{what}，只回答"),
+            _ if answers_only => format!("{what}，只回答").into(),
             _ => what,
         };
         let this = cx.entity().downgrade();
@@ -650,48 +644,35 @@ impl Assistant {
                     let this = this.clone();
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let _ = this.update(cx, |this, cx| {
-                            this.bring = bring;
+                            this.bring = Some(bring);
                             this.enter(window, cx);
                             cx.notify();
                         });
                     }
                 };
                 let toggle = this.clone();
-                menu.label("这次带上")
-                    .item(
-                        MenuItem::new("选中的内容")
-                            .description(match &selected {
-                                Some(count) => SharedString::from(format!("现在选中了 {count}")),
-                                None => format!("先在{noun}里选中一些内容").into(),
-                            })
-                            .checked(now == Bring::Selected)
-                            .disabled(selected.is_none())
-                            .on_click(choose(Bring::Selected)),
-                    )
-                    .item(
-                        MenuItem::new(format!("整篇{noun}"))
-                            .checked(now == Bring::Everything)
-                            .on_click(choose(Bring::Everything)),
-                    )
-                    .item(
-                        MenuItem::new(format!("不带{noun}"))
-                            .description("它看不到也改不了")
-                            .checked(now == Bring::Nothing)
-                            .on_click(choose(Bring::Nothing)),
-                    )
-                    .separator()
-                    .item(
-                        MenuItem::new(format!("可以改{noun}"))
-                            .checked(!answers_only)
-                            .disabled(!can_edit)
-                            .on_click(move |_, window, cx| {
-                                let _ = toggle.update(cx, |this, cx| {
-                                    this.answers_only = !this.answers_only;
-                                    this.enter(window, cx);
-                                    cx.notify();
-                                });
-                            }),
-                    )
+                let menu = choices.iter().fold(menu.label("这次带上"), |menu, choice| {
+                    let item = MenuItem::new(choice.name.clone())
+                        .checked(now == choice.bring)
+                        .disabled(choice.disabled)
+                        .on_click(choose(choice.bring));
+                    menu.item(match &choice.note {
+                        Some(note) => item.description(note.clone()),
+                        None => item,
+                    })
+                });
+                menu.separator().item(
+                    MenuItem::new(format!("可以改{noun}"))
+                        .checked(!answers_only)
+                        .disabled(!can_edit)
+                        .on_click(move |_, window, cx| {
+                            let _ = toggle.update(cx, |this, cx| {
+                                this.answers_only = !this.answers_only;
+                                this.enter(window, cx);
+                                cx.notify();
+                            });
+                        }),
+                )
             })
             // Over the box, at the bottom of the window as it is.
             .anchor(Anchor::BottomLeft);

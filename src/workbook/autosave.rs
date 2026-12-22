@@ -42,7 +42,7 @@ impl WorkbookWindow {
     /// it yet.
     pub(super) fn autosave(&mut self, cx: &mut Context<Self>) {
         let modified = self.is_modified(cx);
-        let version = self.sheet_grid(cx).version();
+        let version = self.sheet_grid(cx).revision();
         let info = RecoveryInfo {
             kind: CopyKind::Workbook,
             name: self.display_name(),
@@ -110,7 +110,7 @@ impl WorkbookWindow {
     /// Opens recovered copies: the first workbook in this window if it
     /// holds nothing yet, the others in windows of their own kind.
     fn recover(&mut self, mut orphans: Vec<Orphan>, window: &mut Window, cx: &mut Context<Self>) {
-        let pristine = self.file.is_none() && self.sheet_grid(cx).version() == 0;
+        let pristine = self.file.is_none() && !self.sheet_grid(cx).can_undo();
         let first = orphans
             .iter()
             .position(|orphan| orphan.info().kind == CopyKind::Workbook);
@@ -160,7 +160,9 @@ impl WorkbookWindow {
             grid.set_selection(GridSelection::cell(Default::default()), cx);
             grid.refresh(cx);
         });
-        let version = self.sheet_grid(cx).version();
+        crate::agents::file_replaced(cx);
+        self.sidebar.file_replaced(cx);
+        let version = self.sheet_grid(cx).revision();
         match &mut self.autosave {
             Some(autosave) => autosave.adopt(orphan, version),
             None => orphan.discard(),

@@ -1,13 +1,16 @@
 //! The document window's side of the assistant.
 
-use super::surface::{Bring, Brought, Mode, Ran, Starter, Step, StepKind, Surface};
+use super::surface::{
+    Bring, Brought, Choice, Mode, Ran, Starter, Step, StepKind, Surface, arguments, found_said,
+    replaced_said, specs, written,
+};
 use crate::workspace::Workspace;
 use gpui_kit::assets::IconName;
-use gpui_kit::{App, Entity, SharedString, WeakEntity, Window};
+use gpui_kit::{App, Entity, WeakEntity, Window};
 use kernova_ai::{ToolCall, ToolSpec};
 use kernova_document::{BlockId, Document, EditError, Range, RequestId, RequestState};
 use kernova_editor::{Editor, count_words};
-use kernova_mcp::tools::{self, DocumentPart, Open, Prepared, Reach};
+use kernova_mcp::tools::{self, DocumentPart, Open, Prepared};
 use serde_json::{Map, Value, json};
 
 /// The most characters of a document that go along whole. A longer one goes
@@ -15,10 +18,6 @@ use serde_json::{Map, Value, json};
 const WHOLE: usize = 30_000;
 /// The same for a model without tools, which can read no more than this.
 const WHOLE_WITHOUT_TOOLS: usize = 100_000;
-
-/// The tools the assistant goes without: undoing is the user's, and the
-/// selection comes with the question, as it was when they asked.
-const NOT_OFFERED: [&str; 2] = ["undo", "get_selection"];
 
 const NOT_BROUGHT: &str = "The user did not bring the document along to this message, so it cannot be read or changed. If you need it, ask them to choose 选中的内容 or 整篇文档 below the message box.";
 const ANSWER_ONLY: &str = "The user wants an answer only this time, so the document stays as it is. Give the text in your answer, and tell them they can switch on 可以改文档 below the message box.";
@@ -48,7 +47,7 @@ enum Allowed {
     Whole,
 }
 
-pub(super) struct DocumentSurface {
+pub(crate) struct DocumentSurface {
     editor: Entity<Editor>,
     /// For the file's name.
     workspace: WeakEntity<Workspace>,
@@ -176,7 +175,7 @@ impl DocumentSurface {
         context["brought"] = json!("selection");
         context["selected_text"] = json!(selected);
         Brought {
-            context: Some(written(context, mode)),
+            context: Some(written("document", context, mode)),
             said: format!("选中的 {count} 段，共 {}", words_said(words)).into(),
         }
     }
@@ -221,7 +220,7 @@ impl DocumentSurface {
         let editor = self.editor.read(cx);
         context["cursor"] = json!(editor.selection().head.block.to_string());
         Brought {
-            context: Some(written(context, mode)),
+            context: Some(written("document", context, mode)),
             said: said.into(),
         }
     }
@@ -248,14 +247,6 @@ fn characters(doc: &Document) -> usize {
         .flat_map(|(_, paragraph)| &paragraph.runs)
         .map(|run| run.text.chars().count())
         .sum()
-}
-
-/// What goes along, as the model reads it.
-fn written(mut document: Value, mode: Mode) -> String {
-    if mode.tools && !mode.edits {
-        document["answer_only"] = json!(true);
-    }
-    json!({ "document": document }).to_string()
 }
 
 /// 1,234 个字, as the status bar counts them.
@@ -349,20 +340,26 @@ impl Surface for DocumentSurface {
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
-        tools::tools_for::<Document>()
-            .filter(|tool| tool.reach() == Reach::OpenFile && !NOT_OFFERED.contains(&tool.name()))
-            .map(|tool| ToolSpec {
-                name: tool.name().to_owned(),
-                description: tool.description().to_owned(),
-                schema: tool.schema(),
-            })
-            .collect()
+        specs::<Document>()
     }
 
-    fn selected(&self, cx: &App) -> Option<SharedString> {
-        let part = self.part(cx)?;
-        let count = part.count(self.editor.read(cx).document());
-        Some(format!("{count} 段").into())
+    fn choices(&self, cx: &App) -> Vec<Choice> {
+        let document = self.editor.read(cx).document();
+        let selected = self
+            .part(cx)
+            .map(|part| format!("{} 段", part.count(document)));
+        vec![
+            Choice::selected("选中的内容", selected.as_deref(), "文档"),
+            Choice::new(Bring::Everything, IconName::FileText, "整篇文档"),
+            Choice::nothing("文档"),
+        ]
+    }
+
+    fn usual(&self, cx: &App) -> Bring {
+        match self.part(cx) {
+            Some(_) => Bring::Selected,
+            None => Bring::Everything,
+        }
     }
 
     fn bring(&mut self, bring: Bring, mode: Mode, cx: &App) -> Brought {
@@ -370,7 +367,7 @@ impl Surface for DocumentSurface {
             Bring::Nothing => {
                 self.allowed = Allowed::Nothing;
                 Brought {
-                    context: Some(written(json!({ "brought": "nothing" }), mode)),
+                    context: Some(written("document", json!({ "brought": "nothing" }), mode)),
                     said: "没带文档".into(),
                 }
             }
@@ -378,7 +375,7 @@ impl Surface for DocumentSurface {
                 Some(part) => self.bring_part(part, mode, cx),
                 None => self.bring_whole(mode, cx),
             },
-            Bring::Everything => self.bring_whole(mode, cx),
+            Bring::Shown | Bring::Everything => self.bring_whole(mode, cx),
         }
     }
 
@@ -394,18 +391,9 @@ impl Surface for DocumentSurface {
         window: &mut Window,
         cx: &mut App,
     ) -> Ran {
-        // The registry has more than was offered, and a model may name any.
-        let offered = tools::tools_for::<Document>().any(|tool| {
-            tool.name() == call.name
-                && tool.reach() == Reach::OpenFile
-                && !NOT_OFFERED.contains(&tool.name())
-        });
-        if !offered {
-            return Ran::refused(format!("There is no tool named `{}`.", call.name));
-        }
-        let args = match &call.arguments {
-            Ok(args) => args.clone(),
-            Err(_) => return Ran::refused("The arguments are not valid JSON."),
+        let args = match arguments::<Document>(call) {
+            Ok(args) => args,
+            Err(refused) => return refused,
         };
         let view = match self.view(cx) {
             Ok(view) => view,
@@ -496,18 +484,6 @@ impl Surface for DocumentSurface {
 
 // ----- What the conversation says a call did -------------------------------
 
-/// The longest piece of text a line quotes, in characters.
-const QUOTED: usize = 12;
-
-fn quoted(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= QUOTED {
-        return format!("“{line}”");
-    }
-    let start: String = line.chars().take(QUOTED).collect();
-    format!("“{}…”", start.trim_end())
-}
-
 /// The paragraph an argument or an answer names.
 fn named(value: &Value) -> Option<BlockId> {
     value.as_str()?.trim().parse().ok()
@@ -546,11 +522,7 @@ fn read_said(tool: &str, args: &Value, answer: &Value, doc: &Document) -> String
                 None => "读了文档".into(),
             }
         }
-        "search" => format!(
-            "查找{}，{} 处",
-            quoted(args["query"].as_str().unwrap_or_default()),
-            answer["total"].as_u64().unwrap_or_default()
-        ),
+        "search" => found_said(args, answer),
         "read_table" => "读了一个表格".into(),
         _ => "读了文档".into(),
     }
@@ -574,13 +546,7 @@ fn edit_said(
             Some(place) => format!("改写了{place}"),
             None => "改写了一段".into(),
         },
-        "replace_text" => {
-            let find = quoted(args["find"].as_str().unwrap_or_default());
-            match args["replace"].as_str().unwrap_or_default() {
-                "" => format!("删了{find}"),
-                text => format!("把{find}换成了{}", quoted(text)),
-            }
-        }
+        "replace_text" => replaced_said(args),
         "delete_paragraphs" => match some(&args["ids"], before) {
             Some(places) => format!("删了{places}"),
             None => "删了内容".into(),

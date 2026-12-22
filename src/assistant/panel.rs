@@ -27,9 +27,13 @@ use kernova_ai::{
 use kernova_document::{RequestId, RequestState};
 use neo_ui::chat::{ChatListState, PromptInputEvent, PromptInputState};
 use neo_ui::{MarkdownState, Toast};
+use std::time::Duration;
 
 /// How many times a model may come back with tool calls for one question.
 const MAX_ROUNDS: usize = 30;
+
+/// How long it waits before it looks again whether the user is done typing.
+const AFTER_YOU: Duration = Duration::from_millis(200);
 
 /// What holds in every window, before what the window says of its file.
 const PROMPT: &str = "\
@@ -62,7 +66,8 @@ pub(crate) struct Assistant {
     entries: Vec<Entry>,
     conversation: Option<Conversation>,
     running: Option<Running>,
-    bring: Bring,
+    /// What the user chose to have go along; the usual until they do.
+    bring: Option<Bring>,
     /// The user wants answers only, and no changes.
     answers_only: bool,
     next_id: u64,
@@ -91,6 +96,8 @@ struct Answer {
     request: RequestId,
     may_edit: bool,
     parts: Vec<Part>,
+    /// The model was asked again: what it writes next begins a part.
+    asked_again: bool,
     end: End,
 }
 
@@ -121,6 +128,8 @@ enum Doing {
     Writing,
     /// The service is busy, and is asked again in so many seconds.
     Waiting(u64),
+    /// The user is typing where it would work, and goes first.
+    AfterYou,
 }
 
 /// The question being answered.
@@ -195,11 +204,23 @@ impl Assistant {
             entries: Vec::new(),
             conversation: None,
             running: None,
-            bring: Bring::default(),
+            bring: None,
             answers_only: false,
             next_id: 0,
             _subscriptions: vec![heard],
         }
+    }
+
+    /// What goes along with the next question: what the user chose, while
+    /// there is any of that.
+    fn brings(&self, cx: &App) -> Bring {
+        let choices = self.surface.choices(cx);
+        self.bring
+            .filter(|chosen| {
+                let mut there = choices.iter().filter(|choice| !choice.disabled);
+                there.any(|choice| choice.bring == *chosen)
+            })
+            .unwrap_or_else(|| self.surface.usual(cx))
     }
 
     /// Whether there is a service to ask.
@@ -288,11 +309,12 @@ impl Assistant {
             let text = "这个模型看不到上面的对话，从这里重新开始。".into();
             self.push(Entry::Note { id, text }, cx);
         }
+        self.surface.settle(window, cx);
         let mode = Mode {
             tools: asked.tools,
             edits: asked.tools && !self.answers_only,
         };
-        let brought = self.surface.bring(self.bring, mode, cx);
+        let brought = self.surface.bring(self.brings(cx), mode, cx);
         let surface = &self.surface;
         self.conversation
             .get_or_insert_with(|| {
@@ -316,6 +338,7 @@ impl Assistant {
             request: RequestId::new(),
             may_edit: mode.edits,
             parts: Vec::new(),
+            asked_again: false,
             end: End::Running(Doing::Thinking),
         };
         self.push(Entry::Answer(answer), cx);
@@ -345,6 +368,11 @@ impl Assistant {
                         return;
                     }
                 };
+                while let Ok(false) =
+                    this.update_in(cx, |this, window, cx| this.may_go_on(&reply, window, cx))
+                {
+                    cx.background_executor().timer(AFTER_YOU).await;
+                }
                 let more = this.update_in(cx, |this, window, cx| this.answered(reply, window, cx));
                 if !matches!(more, Ok(true)) {
                     return;
@@ -368,6 +396,9 @@ impl Assistant {
             return None;
         };
         self.doing(Doing::Thinking, cx);
+        if let Some(answer) = self.last() {
+            answer.asked_again = true;
+        }
         let conversation = self.conversation.as_ref()?;
         Some(kernova_ai::ask(
             &asked.endpoint,
@@ -411,7 +442,7 @@ impl Assistant {
             return;
         };
         let writing = match answer.parts.last() {
-            Some(Part::Text(writing)) => writing.clone(),
+            Some(Part::Text(writing)) if !answer.asked_again => writing.clone(),
             _ => {
                 // The blank lines some models begin with would leave a gap.
                 if text.trim().is_empty() {
@@ -419,6 +450,7 @@ impl Assistant {
                 }
                 let writing = cx.new(MarkdownState::new);
                 answer.parts.push(Part::Text(writing.clone()));
+                answer.asked_again = false;
                 writing
             }
         };
@@ -431,6 +463,16 @@ impl Assistant {
         {
             writing.clone().update(cx, |writing, cx| writing.finish(cx));
         }
+    }
+
+    /// Whether what an answer calls can be run now, or the user is typing
+    /// in the file and is let finish.
+    fn may_go_on(&mut self, reply: &Reply, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ready = reply.calls.is_empty() || self.surface.settle(window, cx);
+        if !ready {
+            self.doing(Doing::AfterYou, cx);
+        }
+        ready
     }
 
     /// Takes in a whole answer and runs its calls. True when the model is

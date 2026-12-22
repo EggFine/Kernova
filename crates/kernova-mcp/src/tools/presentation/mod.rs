@@ -16,6 +16,7 @@ mod slides;
 mod tables;
 mod text;
 
+use super::Kind;
 use super::args::{Args, ToolError};
 use super::files::Files;
 use super::registry::{self, File, Hints, Open, Reach, Run, Tool};
@@ -27,6 +28,8 @@ use kernova_slides::{
 use serde_json::{Value, json};
 
 impl File for Presentation {
+    const KIND: Kind = Kind::Presentation;
+
     type Selection = PresentationSelection;
     type Tx<'a> = Tx<'a>;
     type EditError = EditError;

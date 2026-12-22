@@ -141,6 +141,8 @@ pub struct AppState {
     pub updates: crate::settings::UpdatePrefs,
     /// The AI assistant's service and model. Its keys are not here.
     pub ai: crate::assistant::AiPrefs,
+    /// Whether AI tools outside Kernova may work on the open files.
+    pub agents: crate::agents::AgentPrefs,
 }
 
 /// The file the state is kept in, and the state as last read or changed.

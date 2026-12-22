@@ -24,18 +24,19 @@ use std::time::Duration;
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-const INSTRUCTIONS: &str = "Kernova is a word processor. These tools read and edit one document. \
-While the user has a Kernova window open, it is the document in that window: edits show there at once, the user can undo each tool call with Ctrl+Z, and the user opens and saves files. \
-Without a window, the tools work headless on a document of their own: open a .knd, .docx or .md file with open_document, or start with new_document, edit it, and write it with save_document; nothing is saved until you do. \
-get_document says which: its `mode` is \"window\" or \"headless\". \
-Paragraphs have stable ids such as \"b12\": get them from get_document, read_paragraphs, search or get_selection, and pass them to the editing tools. \
-For changes inside a paragraph prefer replace_text, which keeps its formatting; insert_paragraphs and replace_paragraph take Markdown. undo takes back the last change made through these tools.";
+const INSTRUCTIONS: &str = "Kernova is an office app for documents, workbooks and presentations. These tools read and edit the files open in its windows: edits show there at once, the user can undo each tool call with Ctrl+Z, and the user opens and saves files. \
+get_document, get_workbook and get_presentation tell what the user has open of that kind, in the window they used last, and its file's name. The other tools then work on that same file, even when the user goes to another window; when they ask about another file, call the get_ tool again. \
+Documents: paragraphs have stable ids such as \"b12\", from get_document, read_paragraphs, search or get_selection. For changes inside a paragraph prefer replace_text, which keeps its formatting; insert_paragraphs and replace_paragraph take Markdown. \
+Workbooks: cells go by their addresses, such as \"B2:D10\"; write formulas rather than numbers you worked out. \
+Presentations: slides have ids such as \"s3\" and shapes such as \"sh12\", from get_presentation and read_slides. \
+undo takes back the last change made through these tools. \
+Without a window, the tools for documents work headless on a document of their own: open a .knd, .docx or .md file with open_document, or start with new_document, edit it, and write it with save_document; nothing is saved until you do. get_document says which it is: its `mode` is \"window\" or \"headless\".";
 
-const READ_FIRST: &str = "This session's calls now go to a Kernova window it has not read yet: the window opened after you worked on the headless document, or the connection to Kernova was made again. So that a change does not land in a document you have not seen, read it first with get_document or read_paragraphs, then make the change.";
+const READ_FIRST: &str = "This session's calls now go to a Kernova window it has not read yet: the window opened after you worked on the headless document, or the connection to Kernova was made again. So that a change does not land in a document you have not seen, read it first with get_document, get_workbook or get_presentation, then make the change.";
 
-const NOT_RUNNING: &str = "The Kernova window this session works with has closed. Ask the user to open Kernova and the document again, then read it before editing.";
-const LOST: &str = "The connection to Kernova broke before it answered, so the change may or may not have been made. Read the document to check before trying again.";
-const TIMED_OUT: &str = "Kernova did not answer within 60 seconds; it may be waiting for the user in a dialog. Ask the user to check the Kernova window, and read the document before trying again.";
+const NOT_RUNNING: &str = "Kernova has closed since this session began. Ask the user to open it and the file again, then read the file before editing it.";
+const LOST: &str = "The connection to Kernova broke before it answered, so the change may or may not have been made. Read the file to check before trying again.";
+const TIMED_OUT: &str = "Kernova did not answer within 60 seconds; it may be waiting for the user in a dialog. Ask the user to check the Kernova window, and read the file before trying again.";
 
 /// Runs `kernova mcp` until standard input closes and returns the process's
 /// exit code. With `headless`, the session never looks for a window.
