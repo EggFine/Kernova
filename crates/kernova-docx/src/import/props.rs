@@ -70,6 +70,8 @@ impl RawParagraph {
             match child.name.as_str() {
                 "w:pStyle" => raw.style = child.attr("w:val").map(|id| id.trim().to_owned()),
                 "w:keepNext" => raw.props.keep_with_next = on_off(child),
+                "w:keepLines" => raw.props.keep_lines = on_off(child),
+                "w:widowControl" => raw.props.widow_control = on_off(child),
                 "w:pageBreakBefore" => raw.props.page_break_before = on_off(child),
                 "w:numPr" => raw.num = Some(NumPr::parse(child)),
                 "w:spacing" => raw.spacing(child),
