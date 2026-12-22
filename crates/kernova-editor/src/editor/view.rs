@@ -122,16 +122,21 @@ impl Editor {
             .size
             .width
             .max(self.content_size(layout).width);
-        let room = room - self.comment_room(layout);
+        let room = room - self.comment_room();
         (room - layout.pages[page].geometry.width * self.zoom) / 2.
     }
 
     pub(super) fn content_size(&self, layout: &DocumentLayout) -> gpui_kit::Size<Pixels> {
-        let gaps = PAGE_GAP * (layout.page_count() + 1) as f32;
         gpui_kit::size(
-            layout.width() * self.zoom + PAGE_GAP * 2. + self.comment_room(layout),
-            layout.height() * self.zoom + gaps,
+            layout.width() * self.zoom + PAGE_GAP * 2. + self.comment_room(),
+            self.pages_height(layout).max(self.comment_reach()),
         )
+    }
+
+    /// How high all the pages are, with the gaps around them.
+    pub(super) fn pages_height(&self, layout: &DocumentLayout) -> Pixels {
+        let gaps = PAGE_GAP * (layout.page_count() + 1) as f32;
+        layout.height() * self.zoom + gaps
     }
 
     /// The last page that starts at or above a height in content
@@ -328,6 +333,7 @@ impl Editor {
                     props,
                 ))
             });
+        self.make_comment_room(&layout, window, cx);
         if self.autoscroll {
             self.autoscroll = false;
             self.reveal(&layout, self.selection.head, self.selection.upstream);

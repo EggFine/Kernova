@@ -4,10 +4,14 @@
 //! cells when none is. Pictures take neither, and tables take no outline.
 
 use super::PresentationWindow;
-use super::ribbon::{arrange_menu, to_color, to_hex};
+use super::fill_menu::{FillMenu, FillTarget};
+use super::ribbon::arrange_menu;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use kernova_slides::{Color, Dash, Fill, LineEndKind, Outline, Shape, ShapeId, ShapeKind};
+use kernova_slides::{
+    Color, Dash, Fill, LineEndKind, Outline, Shape, ShapeId, ShapeKind, Share, ThemeColor,
+    ThemeSlot,
+};
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
 use neo_ui::{Button, ColourMenu, DropdownMenu as _, MenuItem, Popover};
@@ -16,8 +20,13 @@ use neo_ui::{Button, ColourMenu, DropdownMenu as _, MenuItem, Popover};
 pub(super) const SHAPE_FORMAT: &str = "shape-format";
 
 /// The colour a shape's line gets when it had none: PowerPoint's default
-/// shape style's darker blue.
-const DEFAULT_LINE: Color = Color::rgb(0x2F, 0x52, 0x8F);
+/// shape style's, the theme's first accent darker.
+fn default_line() -> Color {
+    Color::theme(ThemeColor {
+        shade: Share(50_000),
+        ..ThemeSlot::Accent1.into()
+    })
+}
 
 /// The line weights 粗细 offers, in points, as PowerPoint's.
 const WEIGHTS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0];
@@ -46,16 +55,26 @@ const ARROWS: [(LineEndKind, LineEndKind, &str); 8] = [
     (LineEndKind::None, LineEndKind::Diamond, "末端菱形"),
 ];
 
-/// Whether the tab's colour menus are open, and the colours used lately.
+/// The tab's menus: 形状填充's, and whether 形状轮廓's is open with the
+/// line colours used lately.
 #[derive(Default)]
 pub(super) struct ShapeTools {
-    fill_open: bool,
-    outline_open: bool,
-    recent: Vec<Hex>,
+    pub(super) fill: FillMenu,
+    pub(super) outline_open: bool,
+    /// 形状轮廓's tab: 实线 or 渐变线.
+    pub(super) outline_kind: usize,
+    pub(super) recent: Vec<Hex>,
+    /// Whether 形状效果 is open, and its tab: 阴影, 映像, 发光 or 柔化边缘.
+    pub(super) effects_open: bool,
+    pub(super) effects_kind: usize,
 }
 
+/// A shape 形状填充 fills: its id, whether it is a table, and the table's
+/// cell edited, if any.
+pub(super) type Filled = (ShapeId, bool, Option<(usize, usize)>);
+
 /// Whether a geometry is a line, which takes no fill but may take arrows.
-fn is_line(preset: &str) -> bool {
+pub(super) fn is_line(preset: &str) -> bool {
     preset == "line" || preset == "lineInv" || preset.contains("Connector")
 }
 
@@ -69,7 +88,7 @@ fn takes_fill(shape: &Shape) -> bool {
 }
 
 /// Whether a shape takes 形状轮廓: any shape drawn from a geometry.
-fn takes_outline(shape: &Shape) -> bool {
+pub(super) fn takes_outline(shape: &Shape) -> bool {
     matches!(shape.kind, ShapeKind::Geometry(_))
 }
 
@@ -81,7 +100,7 @@ fn weight_text(points: f32) -> String {
 
 impl PresentationWindow {
     /// The selected shapes on the slide shown.
-    fn selected_on_slide(&self) -> Vec<&Shape> {
+    pub(super) fn selected_on_slide(&self) -> Vec<&Shape> {
         self.selected_shapes()
             .into_iter()
             .filter_map(|id| self.shape_on_slide(id))
@@ -96,27 +115,31 @@ impl PresentationWindow {
             .any(|shape| takes_fill(shape) || takes_outline(shape))
     }
 
-    /// The fill shown: of the cell edited, or of the first selected shape
-    /// that takes one.
-    fn fill_shown(&self) -> Option<Color> {
+    /// The fill 形状填充 shows: of the cell edited, or of the first
+    /// selected shape that takes one; a table's first cell's.
+    pub(super) fn shape_fill_seen(&self) -> Fill {
         if let Some((id, row, column)) = self.editing_cell() {
-            return match &self.shape_on_slide(id)?.kind {
-                ShapeKind::Table(table) => table.cell(row, column)?.fill.as_ref()?.color(),
-                _ => None,
+            return match &self.shape_on_slide(id).map(|shape| &shape.kind) {
+                Some(ShapeKind::Table(table)) => table
+                    .cell(row, column)
+                    .and_then(|cell| cell.fill.clone())
+                    .unwrap_or_default(),
+                _ => Fill::None,
             };
         }
         self.selected_on_slide()
             .into_iter()
             .find(|shape| takes_fill(shape))
             .and_then(|shape| match &shape.kind {
-                ShapeKind::Geometry(geometry) => geometry.fill.color(),
-                ShapeKind::Table(table) => table.cell(0, 0)?.fill.as_ref()?.color(),
+                ShapeKind::Geometry(geometry) => Some(geometry.fill.clone()),
+                ShapeKind::Table(table) => table.cell(0, 0)?.fill.clone(),
                 ShapeKind::Picture(_) => None,
             })
+            .unwrap_or_default()
     }
 
     /// The line shown: of the first selected shape that takes one.
-    fn outline_shown(&self) -> Option<Outline> {
+    pub(super) fn outline_shown(&self) -> Option<Outline> {
         self.selected_on_slide()
             .into_iter()
             .find_map(|shape| match &shape.kind {
@@ -133,50 +156,58 @@ impl PresentationWindow {
         })
     }
 
-    /// 形状填充: the selected shapes filled with `fill`, or with `None`
-    /// unfilled; in a table, the cell edited or else all its cells.
-    pub(super) fn fill_shapes(
-        &mut self,
-        fill: Option<Color>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cell = self
-            .editing_cell()
-            .map(|(id, row, column)| (id, (row, column)));
-        let ids: Vec<(ShapeId, bool)> = self
-            .selected_on_slide()
+    /// What 形状填充 fills: each selected shape that takes a fill, with,
+    /// for a table, the cell edited in it, if any.
+    pub(super) fn shapes_to_fill(&self, _: &App) -> Vec<Filled> {
+        let cell = self.editing_cell();
+        self.selected_on_slide()
             .into_iter()
             .filter(|shape| takes_fill(shape))
-            .map(|shape| (shape.id, matches!(shape.kind, ShapeKind::Table(_))))
-            .collect();
-        if ids.is_empty() {
-            return;
-        }
-        self.try_edit(window, cx, |tx| {
-            for (id, table) in ids {
-                if !table {
-                    // A shape's fill keeps the colour as it looks for now;
-                    // a table cell's follows the theme.
-                    tx.set_fill(id, fill.map(Color::fixed))?;
-                    continue;
-                }
-                tx.update_shape(id, |shape| {
-                    if let ShapeKind::Table(table) = &mut shape.kind {
-                        for (r, row) in table.rows.iter_mut().enumerate() {
-                            for (c, each) in row.cells.iter_mut().enumerate() {
-                                let edited =
-                                    cell.is_none_or(|(at, cell)| at != id || cell == (r, c));
-                                if edited {
-                                    each.fill = fill.map(Fill::Solid);
-                                }
+            .map(|shape| {
+                let table = matches!(shape.kind, ShapeKind::Table(_));
+                let edited = cell
+                    .filter(|(at, _, _)| *at == shape.id)
+                    .map(|(_, row, column)| (row, column));
+                (shape.id, table, edited)
+            })
+            .collect()
+    }
+
+    /// Fills each of `filled` with `fill`: a shape, or a table's cell
+    /// edited or else all its cells.
+    pub(super) fn fill_each(
+        tx: &mut kernova_slides::Tx<'_>,
+        filled: &[Filled],
+        fill: &Fill,
+    ) -> Result<(), kernova_slides::EditError> {
+        for &(id, table, edited) in filled {
+            if !table {
+                tx.set_fill(id, fill.clone())?;
+                continue;
+            }
+            tx.update_shape(id, |shape| {
+                if let ShapeKind::Table(table) = &mut shape.kind {
+                    for (r, row) in table.rows.iter_mut().enumerate() {
+                        for (c, each) in row.cells.iter_mut().enumerate() {
+                            if edited.is_none_or(|cell| cell == (r, c)) {
+                                each.fill = Some(fill.clone());
                             }
                         }
                     }
-                })?;
-            }
-            Ok(())
-        });
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// 形状填充: the selected shapes filled with `fill`; in a table, the
+    /// cell edited or else all its cells.
+    pub(super) fn fill_shapes(&mut self, fill: Fill, window: &mut Window, cx: &mut Context<Self>) {
+        let filled = self.shapes_to_fill(cx);
+        if filled.is_empty() {
+            return;
+        }
+        self.try_edit(window, cx, move |tx| Self::fill_each(tx, &filled, &fill));
     }
 
     /// 形状轮廓: `change` gets each selected shape's line, `None` for no
@@ -209,26 +240,22 @@ impl PresentationWindow {
 
     /// A line for a shape that may have none: the one it has, or the
     /// default shape style's.
-    fn some_line(outline: &mut Option<Outline>) -> &mut Outline {
-        outline.get_or_insert_with(|| Outline::new(DEFAULT_LINE, 12_700))
+    pub(super) fn some_line(outline: &mut Option<Outline>) -> &mut Outline {
+        outline.get_or_insert_with(|| Outline::new(default_line(), 12_700))
     }
 
-    fn pick_fill(&mut self, colour: Option<Hex>, window: &mut Window, cx: &mut Context<Self>) {
-        self.home.shape.fill_open = false;
+    pub(super) fn pick_outline(
+        &mut self,
+        colour: Option<Hex>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.home.shape.outline_open = false;
         if let Some(colour) = colour {
             ColourMenu::remember(&mut self.home.shape.recent, colour);
         }
         let theme = self.presentation.theme();
         let picked = colour.map(|colour| super::ribbon::theme_color(theme, colour));
-        self.fill_shapes(picked, window, cx);
-    }
-
-    fn pick_outline(&mut self, colour: Option<Hex>, window: &mut Window, cx: &mut Context<Self>) {
-        self.home.shape.outline_open = false;
-        if let Some(colour) = colour {
-            ColourMenu::remember(&mut self.home.shape.recent, colour);
-        }
-        let picked = colour.map(to_color);
         self.outline_shapes(window, cx, move |outline| match picked {
             Some(color) => Self::some_line(outline).ink = color.into(),
             None => *outline = None,
@@ -246,28 +273,39 @@ impl PresentationWindow {
         let fills = shapes.iter().any(|shape| takes_fill(shape));
         let lines = shapes.iter().any(|shape| takes_outline(shape));
         let outline = self.outline_shown();
-        let fill_button = self.colour_popover(
-            "shape-fill",
-            "形状填充",
-            IconName::PaintBucket,
-            "形状填充：给所选形状或表格单元格换一种填充颜色",
-            self.home.shape.fill_open,
-            self.fill_shown(),
-            "无填充",
-            fills,
-            cx,
-        );
-        let outline_button = self.colour_popover(
-            "shape-outline",
-            "形状轮廓",
-            IconName::PenLine,
-            "形状轮廓：所选形状线条的颜色",
-            self.home.shape.outline_open,
-            outline.as_ref().and_then(Outline::color),
-            "无轮廓",
-            lines,
-            cx,
-        );
+        let open = self.home.shape.fill.open;
+        let fill_button = Popover::new("shape-fill-popover")
+            .open(open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.open_fill_menu(FillTarget::Shapes, *open);
+                cx.notify();
+            }))
+            .trigger(
+                RibbonButton::new("shape-fill", IconName::PaintBucket, "形状填充")
+                    .caret()
+                    .tooltip("形状填充：给所选形状或表格单元格换纯色、渐变、图片或图案")
+                    .disabled(!fills)
+                    .selected(open),
+            )
+            .p_2()
+            .child(self.fill_panel(FillTarget::Shapes, cx));
+        let open = self.home.shape.outline_open;
+        let outline_button = Popover::new("shape-outline-popover")
+            .open(open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.open_outline_menu(*open);
+                cx.notify();
+            }))
+            .trigger(
+                RibbonButton::new("shape-outline", IconName::PenLine, "形状轮廓")
+                    .caret()
+                    .tooltip("形状轮廓：所选形状线条的颜色、渐变和线型")
+                    .disabled(!lines)
+                    .selected(open),
+            )
+            .p_2()
+            .child(self.outline_panel(cx));
+        let effects_button = self.effects_button(lines, cx);
         let shown = cx.entity().downgrade();
         let width_now = outline.as_ref().map(|line| line.width);
         let weight = Button::new("shape-weight")
@@ -350,68 +388,13 @@ impl PresentationWindow {
             .icon(IconName::PaintBucket)
             .child(fill_button)
             .child(outline_button)
+            .child(effects_button)
             .child(
                 ribbon_rows()
                     .child(ribbon_row().child(weight))
                     .child(ribbon_row().child(dash))
                     .child(ribbon_row().child(arrows)),
             )
-    }
-
-    /// A button that opens a colour menu, with a row for no colour.
-    #[allow(clippy::too_many_arguments)]
-    fn colour_popover(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        icon: IconName,
-        tip: &'static str,
-        open: bool,
-        now: Option<Color>,
-        none: &'static str,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let fill = id == "shape-fill";
-        let shown = cx.entity().downgrade();
-        let menu = ColourMenu::new(SharedString::from(format!("{id}-menu")))
-            .theme(super::ribbon::theme_rows(self.presentation.theme()))
-            .standard(neo_look::standard_colours())
-            .recent(self.home.shape.recent.clone())
-            .none(none)
-            .more("其他颜色…")
-            .selected(now.map(to_hex))
-            .accessibility_label(label)
-            .on_pick(move |colour, _, window, cx| {
-                let _ = shown.update(cx, |this, cx| {
-                    if fill {
-                        this.pick_fill(colour, window, cx)
-                    } else {
-                        this.pick_outline(colour, window, cx)
-                    }
-                });
-            });
-        let on_open_change = cx.listener(move |this, open: &bool, _, cx| {
-            if fill {
-                this.home.shape.fill_open = *open;
-            } else {
-                this.home.shape.outline_open = *open;
-            }
-            cx.notify();
-        });
-        Popover::new(SharedString::from(format!("{id}-popover")))
-            .open(open)
-            .on_open_change(on_open_change)
-            .trigger(
-                RibbonButton::new(id, icon, label)
-                    .caret()
-                    .tooltip(tip)
-                    .disabled(!enabled)
-                    .selected(open),
-            )
-            .p_2()
-            .child(menu)
-            .into_any_element()
     }
 
     /// 排列, as 开始's 绘图 has it.

@@ -1,13 +1,16 @@
-//! Drawing on a PDF's page.
+//! Drawing on a PDF's page: [`PdfCanvas`] for shapes and charts, and
+//! `PdfShapes` for shapes with their pictures and text.
 //!
 //! Paths, gradients and text stay what they are, sharp at any size;
 //! patterns, blurred shadows and pictures are pictures in the PDF too.
 
 use super::one_line;
 use crate::fonts::FontBook;
-use crate::pdf::GlyphWriter;
+use crate::pdf::{GlyphWriter, pdf_image};
+use crate::shape_draw::{Images, ShapeCanvas};
 use crate::text_box::{TextBox, draw_text_box};
 use gpui_kit::WindowTextSystem;
+use kernova_document::ImageId;
 use kernova_drawing::canvas::{Bitmap, Canvas, Font, Paint, Stroke};
 use kernova_drawing::style::{Cap, Join};
 use kernova_drawing::{Affine, Path, Rect, Rgba, Segment, raster};
@@ -376,5 +379,73 @@ impl Canvas for PdfCanvas<'_, '_, '_> {
         if let Some(line) = laid.lines.first() {
             self.text_box(&laid, x, y - line.baseline);
         }
+    }
+}
+
+/// The pictures of a file as a PDF holds them, each made once for the whole
+/// PDF, and the dots of those that fill shapes.
+#[derive(Default)]
+pub(crate) struct PdfImages {
+    images: HashMap<ImageId, Option<Image>>,
+    dots: HashMap<ImageId, Option<Arc<Bitmap>>>,
+}
+
+/// A PDF page to draw shapes on, with their pictures and text.
+pub(crate) struct PdfShapes<'a, 's, 'g> {
+    pub(crate) canvas: PdfCanvas<'a, 's, 'g>,
+    pub(crate) made: &'a mut PdfImages,
+    /// The pictures of the file.
+    pub(crate) images: &'a Images,
+}
+
+impl PdfShapes<'_, '_, '_> {
+    /// A picture's file as the PDF holds it.
+    fn image(&mut self, image: ImageId) -> Option<Image> {
+        let make = || self.images.get(&image).and_then(pdf_image);
+        self.made.images.entry(image).or_insert_with(make).clone()
+    }
+}
+
+impl ShapeCanvas for PdfShapes<'_, '_, '_> {
+    fn canvas(&mut self) -> &mut dyn Canvas {
+        &mut self.canvas
+    }
+
+    fn picture(&mut self, image: ImageId, shown: (f32, f32), whole: Rect, clipped: bool) {
+        let image = self.image(image);
+        let (Some(image), Some(size)) = (image, Size::from_wh(whole.width, whole.height)) else {
+            return;
+        };
+        if clipped {
+            let shown = Rect::new(0.0, 0.0, shown.0, shown.1);
+            self.canvas.push_clip(&Path::rect(shown));
+        }
+        let surface = &mut *self.canvas.surface;
+        surface.push_transform(&Transform::from_translate(whole.x, whole.y));
+        surface.draw_image(image, size);
+        surface.pop();
+        if clipped {
+            self.canvas.pop();
+        }
+    }
+
+    fn dots(&mut self, image: ImageId) -> Option<Arc<Bitmap>> {
+        if let Some(read) = self.made.dots.get(&image) {
+            return read.clone();
+        }
+        let read = self.images.get(&image).and_then(|data| {
+            let dots = image::load_from_memory(&data.bytes).ok()?.to_rgba8();
+            let (width, height) = dots.dimensions();
+            Bitmap::from_straight(width, height, dots.into_raw()).map(Arc::new)
+        });
+        if let (Some(bitmap), Some(file)) = (&read, self.image(image)) {
+            self.canvas.pictures.keep_file(bitmap, file);
+        }
+        self.made.dots.insert(image, read.clone());
+        read
+    }
+
+    fn text(&mut self, text: &TextBox, x: f32, y: f32) {
+        self.canvas.text_box(text, x, y);
     }
 }
