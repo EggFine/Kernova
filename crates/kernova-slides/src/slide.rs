@@ -2,7 +2,7 @@
 
 use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind};
 use crate::text::TextBody;
-use crate::{Background, EditError, FileOrigin, ShapeId, SlideId, SlideSize};
+use crate::{Advance, Background, EditError, FileOrigin, ShapeId, SlideId, SlideSize, Transition};
 use serde::{Deserialize, Serialize};
 
 /// The layout a slide was made from, which says what placeholders it
@@ -147,6 +147,12 @@ pub struct Slide {
     /// Left out of the slide show.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// How the slide comes on in the show; `None` at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
+    /// When the show goes on from the slide.
+    #[serde(default, skip_serializing_if = "Advance::is_default")]
+    pub advance: Advance,
     /// The slide of a PowerPoint file it was read from.
     #[serde(skip)]
     pub origin: FileOrigin,
@@ -160,6 +166,8 @@ pub struct SlideProps {
     pub notes: String,
     pub background: Option<Background>,
     pub hidden: bool,
+    pub transition: Option<Transition>,
+    pub advance: Advance,
 }
 
 impl Slide {
@@ -172,6 +180,8 @@ impl Slide {
             notes: String::new(),
             background: None,
             hidden: false,
+            transition: None,
+            advance: Advance::default(),
             origin: FileOrigin::default(),
         }
     }
@@ -182,6 +192,8 @@ impl Slide {
             notes: self.notes.clone(),
             background: self.background.clone(),
             hidden: self.hidden,
+            transition: self.transition,
+            advance: self.advance,
         }
     }
 
@@ -190,6 +202,8 @@ impl Slide {
         self.notes = props.notes;
         self.background = props.background;
         self.hidden = props.hidden;
+        self.transition = props.transition;
+        self.advance = props.advance;
     }
 
     pub fn shape(&self, id: ShapeId) -> Option<&Shape> {
@@ -260,6 +274,10 @@ impl Slide {
     /// The notes lose control characters other than tabs and line breaks.
     pub fn normalize(&mut self) {
         self.notes = crate::text::clean_plain_text(&self.notes, true);
+        if let Some(transition) = &mut self.transition {
+            transition.repair();
+        }
+        self.advance.repair();
         if let Some(background) = &mut self.background {
             background.repair();
         }
@@ -272,6 +290,10 @@ impl Slide {
         if let Some(background) = &self.background {
             background.check()?;
         }
+        if let Some(transition) = &self.transition {
+            transition.check()?;
+        }
+        self.advance.check()?;
         self.shapes.iter().try_for_each(Shape::check)
     }
 }

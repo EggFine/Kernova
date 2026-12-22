@@ -41,6 +41,11 @@ fn fonts(heading: (&str, &str), body: (&str, &str)) -> ThemeFonts {
 
 /// Kernova's themes, with the names 主题 shows them by. The first is the
 /// one presentations start with.
+///
+/// The first three accents of each are dark enough that the theme's light
+/// text reads better on them than its dark text, as in Office's own themes,
+/// so a shape or a table's header row filled with one takes light text. A
+/// pale yellow or orange among them stays as it is and takes dark text.
 pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
     let theme = |name: &str, colors, fonts, dark, background| Theme {
         name: name.to_owned(),
@@ -58,7 +63,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["1B2A3A", "1F4E79"],
                     ["FFFFFF", "E3EEF7"],
-                    ["1F77B4", "17BECF", "2CA58D", "F4A259", "5B8E7D", "BC4B51"],
+                    ["1F77B4", "0C8D9A", "089079", "F4A259", "5B8E7D", "BC4B51"],
                     ["1F77B4", "7F5A83"],
                 ),
                 fonts(("Arial", "微软雅黑"), ("Arial", "微软雅黑")),
@@ -77,7 +82,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["1E2B1E", "2E4A2E"],
                     ["FFFFFF", "EEF3E6"],
-                    ["4E7D3A", "A3B86C", "D9A441", "7A5C3E", "3E7C7A", "C26D3A"],
+                    ["4E7D3A", "74873C", "D9A441", "7A5C3E", "3E7C7A", "C26D3A"],
                     ["3E7C7A", "7A5C3E"],
                 ),
                 fonts(("Georgia", "宋体"), ("Calibri", "等线")),
@@ -92,7 +97,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["3B1F1F", "5A2A27"],
                     ["FFFFFF", "FDF0E6"],
-                    ["E4572E", "F3A712", "A8C686", "669BBC", "8E6C88", "D95D39"],
+                    ["DD5027", "F3A712", "6C884B", "669BBC", "8E6C88", "D95D39"],
                     ["669BBC", "8E6C88"],
                 ),
                 fonts(("Cambria", "宋体"), ("Calibri", "等线")),
@@ -111,7 +116,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["2D2440", "4B3F72"],
                     ["FFFFFF", "F1EDF8"],
-                    ["7B61FF", "B084CC", "E07A9F", "5DA9E9", "6CC5A0", "F2C14E"],
+                    ["7B61FF", "9A6FB5", "C36085", "5DA9E9", "6CC5A0", "F2C14E"],
                     ["5DA9E9", "B084CC"],
                 ),
                 fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
@@ -126,7 +131,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["3E3428", "6B5B45"],
                     ["FFFFFF", "F3ECE0"],
-                    ["C08552", "8C6E54", "DDA15E", "606C38", "BC6C25", "7F5539"],
+                    ["B47A47", "8C6E54", "DDA15E", "606C38", "BC6C25", "7F5539"],
                     ["BC6C25", "7F5539"],
                 ),
                 fonts(("Georgia", "楷体"), ("Calibri", "等线")),
@@ -141,7 +146,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["20232A", "3A3F4B"],
                     ["F2F2F2", "D9DCE1"],
-                    ["4FC3F7", "FFB74D", "81C784", "E57373", "BA68C8", "FFD54F"],
+                    ["0282AF", "FFB74D", "438848", "D06061", "A756B4", "FFD54F"],
                     ["80D8FF", "CE93D8"],
                 ),
                 fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
@@ -156,7 +161,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["0B1026", "1B2450"],
                     ["EEF2FF", "C7D2FE"],
-                    ["38BDF8", "A78BFA", "F472B6", "FBBF24", "34D399", "F87171"],
+                    ["007BA8", "7E60CB", "C14389", "FBBF24", "01BF87", "E35E5F"],
                     ["7DD3FC", "C4B5FD"],
                 ),
                 fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
@@ -261,20 +266,36 @@ fn colour_row(theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// The gallery's tile for a theme that is none of Kernova's own.
+const CURRENT: &str = "current";
+
 impl PresentationWindow {
     /// 主题 and 变体.
     pub(super) fn theme_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
         let current = self.presentation.theme().clone();
         let themes = gallery();
-        let selected = themes
+        let own = themes
             .iter()
-            .position(|(_, theme)| theme.name == current.name)
-            .map(|at| format!("{at}"));
-        let shown = cx.entity().downgrade();
-        let items = themes.iter().enumerate().map(|(at, (label, theme))| {
+            .position(|(_, theme)| theme.name == current.name);
+        // The theme in use comes first, as PowerPoint shows it, so that it
+        // is always in sight; one that is none of these, as from a file,
+        // shows as 此演示文稿.
+        let mut order: Vec<usize> = own.into_iter().collect();
+        order.extend((0..themes.len()).filter(|at| Some(*at) != own));
+        let mut items: Vec<RibbonGalleryItem> = Vec::new();
+        if own.is_none() {
+            let theme = current.clone();
+            items.push(
+                RibbonGalleryItem::new(CURRENT, "此演示文稿").preview(move |_, _| preview(&theme)),
+            );
+        }
+        items.extend(order.into_iter().map(|at| {
+            let (label, theme) = &themes[at];
             let theme = theme.clone();
             RibbonGalleryItem::new(format!("{at}"), *label).preview(move |_, _| preview(&theme))
-        });
+        }));
+        let selected = Some(own.map_or(CURRENT.to_owned(), |at| format!("{at}")));
+        let shown = cx.entity().downgrade();
         let picker = RibbonGallery::new("design-themes", "主题")
             .items(items)
             .selected(selected)
@@ -389,5 +410,44 @@ impl PresentationWindow {
             .map(|(from, to)| (to_color(*from), to_color(*to)))
             .collect();
         self.try_edit(window, cx, move |tx| tx.apply_theme(theme, &shades));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gallery;
+    use kernova_slides::Color;
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let linear = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance =
+            |c: Color| 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn light_text_reads_best_on_the_first_three_accents() {
+        // The pale yellows and oranges, which take dark text.
+        let pale = [("森林", 2), ("日落", 1), ("暖沙", 2), ("石墨", 1)];
+        for (name, theme) in gallery().into_iter().skip(1) {
+            let colors = &theme.colors;
+            for (at, accent) in colors.accents.iter().take(3).enumerate() {
+                let light = contrast(*accent, colors.light1);
+                let dark = contrast(*accent, colors.dark1);
+                if pale.contains(&(name, at)) {
+                    assert!(dark > light, "{name} {at}");
+                } else {
+                    assert!(light > dark && light >= 3.0, "{name} {at}: {light:.2}");
+                }
+            }
+        }
     }
 }

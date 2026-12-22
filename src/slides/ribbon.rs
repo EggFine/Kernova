@@ -213,6 +213,8 @@ impl PresentationWindow {
             self.insert_groups(cx)
         } else if self.home.tab == DESIGN {
             self.design_groups(cx)
+        } else if self.home.tab == super::transitions::TRANSITIONS {
+            self.transition_groups(cx)
         } else if self.home.tab == SHOW {
             self.show_groups(cx)
         } else if self.home.tab == super::view::VIEW {
@@ -232,6 +234,7 @@ impl PresentationWindow {
             .tab(RibbonTab::new(HOME, "开始"))
             .tab(RibbonTab::new(INSERT, "插入"))
             .tab(RibbonTab::new(DESIGN, "设计"))
+            .tab(RibbonTab::new(super::transitions::TRANSITIONS, "切换"))
             .tab(RibbonTab::new(SHOW, "幻灯片放映"))
             .tab(RibbonTab::new(super::view::VIEW, "视图"))
             .tab(
@@ -250,6 +253,7 @@ impl PresentationWindow {
                 this.home.tab = match id.as_ref() {
                     INSERT => INSERT,
                     DESIGN => DESIGN,
+                    super::transitions::TRANSITIONS => super::transitions::TRANSITIONS,
                     SHOW => SHOW,
                     super::view::VIEW => super::view::VIEW,
                     SHAPE_FORMAT => SHAPE_FORMAT,
