@@ -190,7 +190,8 @@ impl<'a> Origins<'a> {
 
 /// Whether two pictures are the same, or cards for the same kind of thing.
 pub(super) fn shows_same(was: &ImageData, now: &ImageData) -> bool {
-    was.bytes == now.bytes || Card::of(&was.bytes).is_some_and(|card| Card::of(&now.bytes) == Some(card))
+    was.bytes == now.bytes
+        || Card::of(&was.bytes).is_some_and(|card| Card::of(&now.bytes) == Some(card))
 }
 
 /// The place of the element that is a shape: the one the model read, or
@@ -222,7 +223,9 @@ pub(super) fn fall_back(elem: &mut Elem, f: &dyn Fn(&Elem) -> bool) {
     for item in std::mem::take(elem.items_mut()) {
         match item {
             Item::Elem(inner) if inner.is("mc:AlternateContent") && f(&inner) => {
-                let fallback = inner.child("mc:Fallback").map(|fallback| fallback.items().to_vec());
+                let fallback = inner
+                    .child("mc:Fallback")
+                    .map(|fallback| fallback.items().to_vec());
                 elem.items_mut().extend(fallback.unwrap_or_default());
             }
             item => elem.items_mut().push(item),
@@ -238,9 +241,7 @@ pub(super) fn fall_back(elem: &mut Elem, f: &dyn Fn(&Elem) -> bool) {
 fn has_old_object(elem: &Elem) -> bool {
     elem.children_named("mc:Choice")
         .any(|choice| choice.attr("Requires") == Some("v"))
-        && elem
-            .at(&["mc:Fallback", "p:oleObj", "p:pic"])
-            .is_some()
+        && elem.at(&["mc:Fallback", "p:oleObj", "p:pic"]).is_some()
 }
 
 /// Whether they show other slides of the deck.
@@ -363,7 +364,10 @@ impl Patch<'_, '_> {
         });
         for id in data {
             let drawing = match rels.iter().find(|rel| rel.id == id) {
-                Some(rel) => from.editor.tree(&rel.target, &[])?.and_then(|tree| drawing_of(&tree.root)),
+                Some(rel) => from
+                    .editor
+                    .tree(&rel.target, &[])?
+                    .and_then(|tree| drawing_of(&tree.root)),
                 None => None,
             };
             let drawing = drawing.and_then(|id| rels.iter().find(|rel| rel.id == id));

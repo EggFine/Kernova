@@ -6,7 +6,7 @@ use crate::PptxError;
 use crate::import::import;
 use kernova_ooxml::edit::new_faults;
 use kernova_slides::{
-    Background, Presentation, Shape, ShapeKind, SourceFile, TextBody,
+    Background, Color, Outline, Presentation, Shape, ShapeKind, SourceFile, TextBody,
 };
 
 /// How far a shape may be from its place, in EMU: a point, lost in groups
@@ -37,10 +37,7 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Presentation) -> Result<(
         if squeezed(&back.notes) != squeezed(&slide.notes) {
             return fault(place("notes"));
         }
-        if !is_like(
-            &read.background_of(back),
-            &now.background_of(slide),
-        ) {
+        if !is_like(&read.background_of(back), &now.background_of(slide)) {
             return fault(place("bg"));
         }
         if back.shapes.len() != slide.shapes.len() {
@@ -63,10 +60,15 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Presentation) -> Result<(
 fn is_like(a: &Background, b: &Background) -> bool {
     match (a, b) {
         (Background::Picture(a), Background::Picture(b)) => a.tile == b.tile,
-        (Background::Solid(a), Background::Solid(b)) => a == b,
+        (Background::Solid(a), Background::Solid(b)) => looks(*a) == looks(*b),
         (Background::Gradient(a), Background::Gradient(b)) => a.stops.len() == b.stops.len(),
         _ => false,
     }
+}
+
+/// A colour of the theme is written as what it looks like.
+fn looks(color: Color) -> [u8; 3] {
+    [color.r, color.g, color.b]
 }
 
 /// Text without what XML has no place for.
@@ -96,10 +98,17 @@ fn difference(
             if back.preset != now.preset || back.adjustments != now.adjustments {
                 return Some("prstGeom");
             }
-            if back.fill != now.fill {
+            if back.fill.map(looks) != now.fill.map(looks) {
                 return Some("fill");
             }
-            if back.outline != now.outline {
+            let line = |line: &Option<Outline>| {
+                let line = line.as_ref()?;
+                Some(Outline {
+                    color: line.color.fixed(),
+                    ..*line
+                })
+            };
+            if line(&back.outline) != line(&now.outline) {
                 return Some("ln");
             }
             text(&back.text, &now.text)
@@ -132,7 +141,7 @@ fn difference(
                     if back.row_span != now.row_span || back.column_span != now.column_span {
                         return Some("gridSpan");
                     }
-                    if back.fill != now.fill {
+                    if back.fill.map(looks) != now.fill.map(looks) {
                         return Some("tcPr");
                     }
                     let found = text(&back.text, &now.text);

@@ -34,9 +34,7 @@ use crate::{Exported, FileKind, PptxError};
 use copies::Origins;
 use kernova_ooxml::edit::Editor;
 use kernova_ooxml::tree::{Elem, Item};
-use kernova_slides::{
-    Background, ImageData, ImageId, Presentation, Shape, Slide, SourceFile,
-};
+use kernova_slides::{Background, ImageData, ImageId, Presentation, Shape, Slide, SourceFile};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
@@ -98,7 +96,8 @@ fn is_same(base: &Read, now: &Presentation, source: &SourceFile) -> bool {
         && is_same_theme(was, now, &pictures)
         && was.slides().len() == now.slides().len()
         && was.slides().iter().zip(now.slides()).all(|(was, now)| {
-            was.origin.id() == now.origin.within(source) && is_same_slide(was, now, source, &pictures)
+            was.origin.id() == now.origin.within(source)
+                && is_same_slide(was, now, source, &pictures)
         })
 }
 

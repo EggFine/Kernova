@@ -67,7 +67,9 @@ impl Warning {
             Warning::Adjustments => "有的形状的调整控点（如圆角的大小）按默认值显示。",
             Warning::Fills => "渐变、图案和图片填充先显示成纯色，或者不显示。",
             Warning::Effects => "阴影、发光、映像和三维效果先不显示。",
-            Warning::Backgrounds => "有的背景只显示成相近的样子（如射线渐变、图案、调整过的图片）。",
+            Warning::Backgrounds => {
+                "有的背景只显示成相近的样子（如射线渐变、图案、调整过的图片）。"
+            }
             Warning::VerticalText => "竖排文字先显示成横排。",
             Warning::Autofit => "自动缩小的文字按原来的字号显示，可能超出文本框。",
             Warning::Columns => "文本框的分栏先不显示。",
@@ -400,7 +402,8 @@ fn note_slide(root: &Element, rels: &Relationships, tools: &mut Tools<'_>) {
     }
     for rel in &rels.list {
         if !rel.external
-            && (rel.kind.ends_with(REL_SUFFIX_COMMENTS) || rel.kind.ends_with("/2018/10/relationships/comments"))
+            && (rel.kind.ends_with(REL_SUFFIX_COMMENTS)
+                || rel.kind.ends_with("/2018/10/relationships/comments"))
             && let Ok(Some(comments)) = read_xml(tools.parts, &rel.target, tools.budget)
         {
             let count = comments
@@ -416,7 +419,9 @@ fn note_slide(root: &Element, rels: &Relationships, tools: &mut Tools<'_>) {
 /// than what plays a video when it is clicked.
 fn has_effects(element: &Element) -> bool {
     element.elements().any(|e| {
-        (e.is("p:cTn") && e.attr("presetClass").is_some_and(|class| class != "mediacall"))
+        (e.is("p:cTn")
+            && e.attr("presetClass")
+                .is_some_and(|class| class != "mediacall"))
             || has_effects(e)
     })
 }

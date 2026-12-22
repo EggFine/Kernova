@@ -195,8 +195,7 @@ impl Theme {
             dark: map.is_dark(),
             background: None,
         };
-        theme.background =
-            background.filter(|b| *b != Background::Solid(theme.background_color()));
+        theme.background = background.filter(|b| *b != Background::Solid(theme.background_color()));
         theme
     }
 
@@ -260,7 +259,12 @@ impl ColorMap {
     pub fn plain(dark: bool) -> ColorMap {
         let mut map = ColorMap::default();
         if dark {
-            for (name, slot) in [("bg1", "dk1"), ("tx1", "lt1"), ("bg2", "dk2"), ("tx2", "lt2")] {
+            for (name, slot) in [
+                ("bg1", "dk1"),
+                ("tx1", "lt1"),
+                ("bg2", "dk2"),
+                ("tx2", "lt2"),
+            ] {
                 map.map.insert(name.to_owned(), slot.to_owned());
             }
         }
@@ -290,7 +294,11 @@ impl ColorContext<'_> {
     /// The colour "background 1" is.
     pub fn background(&self) -> Color {
         let slot = self.map.slot("bg1");
-        self.theme.colors.get(slot).copied().unwrap_or(Color::rgb(255, 255, 255))
+        self.theme
+            .colors
+            .get(slot)
+            .copied()
+            .unwrap_or(Color::rgb(255, 255, 255))
     }
 
     /// The colour of the first colour element inside `parent`, such as an

@@ -563,8 +563,7 @@ impl WorkbookWindow {
                             dropped: Vec::new(),
                             stamp,
                         });
-                        let told =
-                            workspace::told_on_opening(&imported.kept, &imported.warnings);
+                        let told = workspace::told_on_opening(&imported.kept, &imported.warnings);
                         this.views.clear();
                         this.grid.update(cx, |grid, cx| {
                             *grid.delegate_mut() = SheetGrid::new(imported.workbook);

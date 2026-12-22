@@ -286,10 +286,14 @@ impl Build<'_> {
         for held in &self.plan.held[number] {
             match held {
                 Held::Node(node) => {
-                    after = place_of.get(&(false, *node)).map_or(after, |place| place + 1);
+                    after = place_of
+                        .get(&(false, *node))
+                        .map_or(after, |place| place + 1);
                 }
                 Held::Group(group) => {
-                    after = place_of.get(&(true, *group)).map_or(after, |place| place + 1);
+                    after = place_of
+                        .get(&(true, *group))
+                        .map_or(after, |place| place + 1);
                 }
                 Held::Unknown(known) if known.is("p:extLst") => last.push(known.clone().into()),
                 Held::Unknown(known) => {
@@ -335,8 +339,8 @@ impl Build<'_> {
                 None => Some((false, entries[range.start].node?)),
             })
             .collect();
-        let is_same = holds.len() == held.len()
-            && held.iter().all(|one| holds.contains(&Some(*one)));
+        let is_same =
+            holds.len() == held.len() && held.iter().all(|one| holds.contains(&Some(*one)));
         if !is_same && let Some(id) = id_of(&elem) {
             self.changed.insert(id);
         }
@@ -488,7 +492,8 @@ mod tests {
         let letters: Vec<char> = from.chars().filter(|c| c.is_lowercase()).collect();
         let place = |ch: char| letters.iter().position(|c| *c == ch).unwrap();
         let made = |name: &str| {
-            let markup = format!("<p:sp><p:nvSpPr><p:cNvPr id=\"99\" name=\"{name}\"/></p:nvSpPr></p:sp>");
+            let markup =
+                format!("<p:sp><p:nvSpPr><p:cNvPr id=\"99\" name=\"{name}\"/></p:nvSpPr></p:sp>");
             let Some(Item::Elem(elem)) = root.fragment(&markup, "").into_iter().next() else {
                 panic!()
             };

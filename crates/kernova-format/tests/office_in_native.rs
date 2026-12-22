@@ -310,7 +310,10 @@ fn a_chart_made_larger_is_still_a_chart_after_the_stay() {
         assert_eq!(part(&pptx(&again), CHART_SLIDE), part(&direct, CHART_SLIDE));
         edit(&mut again, Frame::new(0, 0, 6_000_000, 2_000_000), "又改");
         let slide = part(&pptx(&again), CHART_SLIDE);
-        assert!(slide.contains("<c:chart ") && slide.contains("又改"), "{slide}");
+        assert!(
+            slide.contains("<c:chart ") && slide.contains("又改"),
+            "{slide}"
+        );
         assert!(slide.contains("cx=\"6000000\" cy=\"2000000\""));
         assert!(slide.contains("p14:prism"));
     }
@@ -377,7 +380,12 @@ fn a_damaged_note_about_the_powerpoint_file_is_left_alone() {
     let slides = |shapes: &str| {
         let counts = presentation.slides().iter().map(|slide| slide.shapes.len());
         let slides: Vec<String> = counts
-            .map(|count| format!("{{\"from\":99,\"shapes\":[{}]}}", vec![shapes; count].join(",")))
+            .map(|count| {
+                format!(
+                    "{{\"from\":99,\"shapes\":[{}]}}",
+                    vec![shapes; count].join(",")
+                )
+            })
             .collect();
         format!("{{\"slides\":[{}]}}", slides.join(","))
     };

@@ -315,7 +315,13 @@ fn what_the_file_holds_is_told() {
 fn an_edit_changes_what_it_is_about() {
     let mut deck = Deck::rich();
     let shape = deck.shape(3, "山 17").id;
-    deck.edit(|tx| tx.set_frame(shape, Frame::new(6_600_000, 1_600_000, 2_500_000, 2_000_000)).unwrap());
+    deck.edit(|tx| {
+        tx.set_frame(
+            shape,
+            Frame::new(6_600_000, 1_600_000, 2_500_000, 2_000_000),
+        )
+        .unwrap()
+    });
     assert_eq!(deck.changed(), set(&[SLIDE_4]));
     let (before, after) = (unpack(&deck.source), deck.save());
     assert_eq!(
@@ -371,7 +377,10 @@ fn letters_keep_the_run_they_are_in() {
     let old = paragraphs[0].text();
     assert_eq!(old, "回到封面，或者看网页");
     let runs = &mut paragraphs[0].runs;
-    let at = runs.iter().position(|run| run.text.contains("封面")).unwrap();
+    let at = runs
+        .iter()
+        .position(|run| run.text.contains("封面"))
+        .unwrap();
     runs[at].text = runs[at].text.replace("封面", "封面页");
     deck.edit(|tx| tx.set_paragraphs(links.id, paragraphs).unwrap());
     let slide = xml(&deck.save(), SLIDE_4);
@@ -383,6 +392,27 @@ fn letters_keep_the_run_they_are_in() {
     assert_eq!(linked, ["封面", "网页"]);
 }
 
+#[test]
+fn new_shapes_go_in_front() {
+    let mut deck = Deck::rich();
+    let slide = deck.id(3);
+    deck.edit(|tx| {
+        let frame = Frame::new(0, 0, 900_000, 900_000);
+        tx.add_geometry(slide, "ellipse", frame).unwrap();
+        tx.add_text_box(slide, frame, "新的").unwrap();
+    });
+    assert_eq!(deck.changed(), set(&[SLIDE_4]));
+    let bytes = deck.bytes();
+    let whole = "[方块 方块 [小块 小块] 藏起来的] 连接线 山 链接 下一张 Shape TextBox";
+    assert_eq!(names(tree(&xml(&unpack(&bytes), SLIDE_4))), whole);
+    let read = Deck::open(bytes);
+    let color = |deck: &Deck| match &deck.slide(3).shapes.iter().nth_back(1).unwrap().kind {
+        ShapeKind::Geometry(ellipse) => ellipse.fill.unwrap().to_hex(),
+        _ => panic!("no ellipse"),
+    };
+    assert_eq!(color(&read), color(&deck));
+}
+
 // ----- Animations and transitions ---------------------------------------------
 
 #[test]
@@ -390,7 +420,10 @@ fn animations_follow_paragraphs() {
     let mut deck = Deck::rich();
     let body = deck.shape(1, "内容 2").clone();
     let paragraphs = body.text().unwrap().paragraphs.clone();
-    assert_eq!(animated(&xml(&unpack(&deck.source), SLIDE_2)), "3:0 3:1 | 3:2 | 3:3");
+    assert_eq!(
+        animated(&xml(&unpack(&deck.source), SLIDE_2)),
+        "3:0 3:1 | 3:2 | 3:3"
+    );
     let mut animated_with = |change: &dyn Fn(&mut Vec<TextParagraph>)| {
         let mut paragraphs = paragraphs.clone();
         change(&mut paragraphs);
@@ -518,7 +551,9 @@ fn copies_have_their_own_chart_diagram_and_object() {
     assert_eq!(objects.len(), 3);
     assert_ne!(of(&objects[0]), of(&objects[2]));
     // The picture is the same, and there once.
-    let pictures = parts.keys().filter(|name| name.starts_with("ppt/media/image"));
+    let pictures = parts
+        .keys()
+        .filter(|name| name.starts_with("ppt/media/image"));
     assert_eq!(pictures.count(), 2);
 }
 
@@ -549,7 +584,10 @@ fn old_drawings_of_objects_are_copied_with_them() {
     assert_eq!(attrs(&drawing, "o:idmap", "data"), ["2"]);
     assert_eq!(attrs(&drawing, "v:shape", "id"), ["_x0000_s2049"]);
     assert_eq!(attrs(&drawing, "v:shapetype", "id"), ["_x0000_t75"]);
-    assert_eq!(target(&parts, &new, "image").unwrap(), "ppt/media/image2.png");
+    assert_eq!(
+        target(&parts, &new, "image").unwrap(),
+        "ppt/media/image2.png"
+    );
 }
 
 #[test]
@@ -607,15 +645,27 @@ fn groups_hold_together() {
     // It is where it was put, and the others are where they were.
     let read = Deck::open(bytes);
     let near = |a: Frame, b: Frame| {
-        assert!((a.x - b.x).abs() < 9 && (a.y - b.y).abs() < 9, "{a:?} {b:?}");
-        assert!((a.width - b.width).abs() < 9 && a.rotation == b.rotation, "{a:?} {b:?}");
+        assert!(
+            (a.x - b.x).abs() < 9 && (a.y - b.y).abs() < 9,
+            "{a:?} {b:?}"
+        );
+        assert!(
+            (a.width - b.width).abs() < 9 && a.rotation == b.rotation,
+            "{a:?} {b:?}"
+        );
     };
     for shape in &deck.slide(3).shapes {
         near(shape.frame, read.shape(3, &shape.name).frame);
     }
     // The group is as large as what is in it again.
     let group = all(&slide, "p:grpSpPr")[1].child("a:xfrm").unwrap();
-    let height: i64 = group.child("a:ext").unwrap().attr("cy").unwrap().parse().unwrap();
+    let height: i64 = group
+        .child("a:ext")
+        .unwrap()
+        .attr("cy")
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(height > 2_000_000);
 
     // In front of everything it is not in its group any more, and the group
@@ -662,12 +712,23 @@ fn a_deleted_slide_is_gone_everywhere() {
         tx.delete_slide(fourth).unwrap();
     });
     let parts = deck.save();
-    assert_eq!(slides(&parts), [SLIDE_1, SLIDE_3, SLIDE_5, "ppt/slides/slide6.xml"]);
-    for gone in [SLIDE_2, SLIDE_4, "ppt/comments/comment1.xml", "ppt/tags/tag2.xml"] {
+    assert_eq!(
+        slides(&parts),
+        [SLIDE_1, SLIDE_3, SLIDE_5, "ppt/slides/slide6.xml"]
+    );
+    for gone in [
+        SLIDE_2,
+        SLIDE_4,
+        "ppt/comments/comment1.xml",
+        "ppt/tags/tag2.xml",
+    ] {
         assert!(!parts.contains_key(gone), "{gone}");
         assert!(!text(&parts, "[Content_Types].xml").contains(gone));
     }
-    assert_eq!(sections_of(&parts), [vec!["256", "260"], vec!["261", "262"]]);
+    assert_eq!(
+        sections_of(&parts),
+        [vec!["256", "260"], vec!["261", "262"]]
+    );
     // A show without slides is none, and the deck does not start with it.
     let root = xml(&parts, DECK);
     assert_eq!(attrs(&root, "p:custShow", "name"), ["简短版"]);
@@ -685,10 +746,21 @@ fn a_deleted_slide_is_gone_everywhere() {
     assert!(all(&last, "mc:AlternateContent").is_empty());
     assert_eq!(names(tree(&last)), "标题 幻灯片缩放");
     let app = xml(&parts, "docProps/app.xml");
-    let titles: Vec<String> = all(&app, "vt:lpstr").into_iter().map(Element::text).collect();
+    let titles: Vec<String> = all(&app, "vt:lpstr")
+        .into_iter()
+        .map(Element::text)
+        .collect();
     assert_eq!(
         titles[3..],
-        ["青山", "落日", "山里的春天", "图表和图示", "表格和影片", "先不放", "简短版"]
+        [
+            "青山",
+            "落日",
+            "山里的春天",
+            "图表和图示",
+            "表格和影片",
+            "先不放",
+            "简短版"
+        ]
     );
     assert!(text(&parts, "docProps/app.xml").contains("<Slides>4</Slides>"));
 }
@@ -733,15 +805,24 @@ fn a_copy_of_a_slide_has_everything_but_comments() {
     let parts = deck.save();
     let order = slides(&parts);
     assert_eq!(order.len(), 9);
-    assert_eq!((order[0].as_str(), order[2].as_str(), order[4].as_str()), (SLIDE_1, SLIDE_2, SLIDE_3));
+    assert_eq!(
+        (order[0].as_str(), order[2].as_str(), order[4].as_str()),
+        (SLIDE_1, SLIDE_2, SLIDE_3)
+    );
     // Notes of its own, about it.
     let notes = target(&parts, &order[1], "notesSlide").unwrap();
     assert_ne!(notes, "ppt/notesSlides/notesSlide1.xml");
     assert_eq!(target(&parts, &notes, "slide").unwrap(), order[1]);
-    assert_eq!(target(&parts, &order[1], "slideLayout").unwrap(), "ppt/slideLayouts/slideLayout1.xml");
+    assert_eq!(
+        target(&parts, &order[1], "slideLayout").unwrap(),
+        "ppt/slideLayouts/slideLayout1.xml"
+    );
     assert!(target(&parts, &order[3], "comments").is_none());
     assert_eq!(animated(&xml(&parts, &order[3])), "3:0 3:1 | 3:2 | 3:3");
-    assert_ne!(target(&parts, &order[5], "chart"), target(&parts, SLIDE_3, "chart"));
+    assert_ne!(
+        target(&parts, &order[5], "chart"),
+        target(&parts, SLIDE_3, "chart")
+    );
     assert!(text(&parts, &order[5]).contains("p14:prism"));
     // It is another slide, so it has no mark of when this one was made.
     assert!(text(&parts, SLIDE_3).contains("p14:creationId"));
@@ -774,16 +855,28 @@ fn new_slides_look_like_the_deck() {
     // The file has no layout for the start of a section: it gets one.
     let new = layout(3);
     assert_eq!(xml(&parts, &new).attr("type"), Some("secHead"));
-    assert_eq!(target(&parts, &new, "slideMaster").unwrap(), "ppt/slideMasters/slideMaster1.xml");
+    assert_eq!(
+        target(&parts, &new, "slideMaster").unwrap(),
+        "ppt/slideMasters/slideMaster1.xml"
+    );
     let master = xml(&parts, "ppt/slideMasters/slideMaster1.xml");
     let ids = attrs(&master, "p:sldLayoutId", "id");
-    assert_eq!(ids, ["2147483649", "2147483650", "2147483651", "2147483662"]);
+    assert_eq!(
+        ids,
+        ["2147483649", "2147483650", "2147483651", "2147483662"]
+    );
     assert_eq!(layout(6), "ppt/slideLayouts/slideLayout4.xml");
-    assert_eq!(target(&parts, &layout(7), "slideMaster").unwrap(), "ppt/slideMasters/slideMaster2.xml");
-    assert_eq!(sections_of(&parts), [
-        vec!["256", "257", "263", "264", "260"],
-        vec!["258", "265", "266", "261", "262"]
-    ]);
+    assert_eq!(
+        target(&parts, &layout(7), "slideMaster").unwrap(),
+        "ppt/slideMasters/slideMaster2.xml"
+    );
+    assert_eq!(
+        sections_of(&parts),
+        [
+            vec!["256", "257", "263", "264", "260"],
+            vec!["258", "265", "266", "261", "262"]
+        ]
+    );
 }
 
 #[test]
@@ -795,8 +888,17 @@ fn another_layout_is_the_file_s_own() {
     // Its master has none of the kind, and does not take another one's.
     let layout = target(&parts, SLIDE_5, "slideLayout").unwrap();
     assert_eq!(xml(&parts, &layout).attr("type"), Some("titleOnly"));
-    assert_eq!(target(&parts, &layout, "slideMaster").unwrap(), "ppt/slideMasters/slideMaster1.xml");
-    assert_eq!(rels(&parts, SLIDE_5).iter().filter(|rel| rel.1 == "slideLayout").count(), 1);
+    assert_eq!(
+        target(&parts, &layout, "slideMaster").unwrap(),
+        "ppt/slideMasters/slideMaster1.xml"
+    );
+    assert_eq!(
+        rels(&parts, SLIDE_5)
+            .iter()
+            .filter(|rel| rel.1 == "slideLayout")
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -807,10 +909,12 @@ fn hidden_slides_notes_and_backgrounds() {
     deck.edit(|tx| {
         tx.set_hidden(ids[1], true).unwrap();
         tx.set_hidden(ids[5], false).unwrap();
-        tx.set_notes(ids[0], "先问好，再慢慢介绍。\n讲三分钟。\n谢谢。").unwrap();
+        tx.set_notes(ids[0], "先问好，再慢慢介绍。\n讲三分钟。\n谢谢。")
+            .unwrap();
         tx.set_notes(ids[2], "看图").unwrap();
         tx.set_background(ids[5], None).unwrap();
-        tx.set_background(ids[4], Some(Background::Solid(Color::rgb(1, 2, 3)))).unwrap();
+        tx.set_background(ids[4], Some(Background::Solid(Color::rgb(1, 2, 3))))
+            .unwrap();
     });
     let parts = deck.save();
     assert_eq!(xml(&parts, SLIDE_2).attr("show"), Some("0"));
@@ -820,11 +924,20 @@ fn hidden_slides_notes_and_backgrounds() {
     assert!(notes.contains("<a:t>，再慢慢介绍。</a:t>"));
     assert!(notes.contains("<a:t>谢谢。</a:t>"));
     let new = target(&parts, SLIDE_3, "notesSlide").unwrap();
-    assert_eq!(target(&parts, &new, "notesMaster").unwrap(), "ppt/notesMasters/notesMaster1.xml");
+    assert_eq!(
+        target(&parts, &new, "notesMaster").unwrap(),
+        "ppt/notesMasters/notesMaster1.xml"
+    );
     // The picture that was behind it is still the logo.
-    assert!(!rels(&parts, "ppt/slides/slide6.xml").iter().any(|rel| rel.2.ends_with("image1.png")));
+    assert!(
+        !rels(&parts, "ppt/slides/slide6.xml")
+            .iter()
+            .any(|rel| rel.2.ends_with("image1.png"))
+    );
     assert!(parts.contains_key("ppt/media/image1.png"));
-    assert!(text(&parts, SLIDE_5).contains("<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"010203\"/>"));
+    assert!(
+        text(&parts, SLIDE_5).contains("<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"010203\"/>")
+    );
     let read = import(&deck.bytes()).unwrap().presentation;
     assert_eq!(read.slides()[0].notes, deck.slide(0).notes);
     assert_eq!(read.slides()[2].notes, "看图");
@@ -834,18 +947,26 @@ fn hidden_slides_notes_and_backgrounds() {
 fn a_file_without_notes_gets_a_notes_master() {
     let blank = export(&{
         let mut pres = Presentation::new();
-        pres.edit(Origin::User, |tx| tx.add_slide(0, Layout::Title)).unwrap();
+        pres.edit(Origin::User, |tx| tx.add_slide(0, Layout::Title))
+            .unwrap();
         pres
     })
     .unwrap();
     let mut deck = Deck::open(blank);
-    assert!(!deck.save().contains_key("ppt/notesMasters/notesMaster1.xml"));
+    assert!(
+        !deck
+            .save()
+            .contains_key("ppt/notesMasters/notesMaster1.xml")
+    );
     let slide = deck.id(0);
     deck.edit(|tx| tx.set_notes(slide, "说这个").unwrap());
     let parts = deck.save();
     assert!(parts.contains_key("ppt/notesMasters/notesMaster1.xml"));
     assert_eq!(all(&xml(&parts, DECK), "p:notesMasterId").len(), 1);
-    assert_eq!(import(&deck.bytes()).unwrap().presentation.slides()[0].notes, "说这个");
+    assert_eq!(
+        import(&deck.bytes()).unwrap().presentation.slides()[0].notes,
+        "说这个"
+    );
 }
 
 // ----- Theme and size --------------------------------------------------------------
@@ -871,7 +992,10 @@ fn what_the_theme_colours_follows_another_theme() {
     // The words that glow are still coloured by the theme.
     let before = unpack(&deck.source);
     assert_eq!(parts[SLIDE_2], before[SLIDE_2]);
-    assert_eq!(parts["ppt/theme/theme2.xml"], before["ppt/theme/theme2.xml"]);
+    assert_eq!(
+        parts["ppt/theme/theme2.xml"],
+        before["ppt/theme/theme2.xml"]
+    );
 }
 
 #[test]
@@ -883,7 +1007,9 @@ fn another_size_scales_the_layouts() {
     assert_eq!(attrs(&size, "p:sldSz", "cx"), ["9144000"]);
     assert_eq!(attrs(&size, "p:sldSz", "cy"), ["6858000"]);
     let master = text(&parts, "ppt/slideMasters/slideMaster1.xml");
-    assert!(master.contains("<a:off x=\"450000\" y=\"300000\"/><a:ext cx=\"8175000\" cy=\"900000\"/>"));
+    assert!(
+        master.contains("<a:off x=\"450000\" y=\"300000\"/><a:ext cx=\"8175000\" cy=\"900000\"/>")
+    );
 }
 
 // ----- Tables ------------------------------------------------------------------------
@@ -916,7 +1042,10 @@ fn tables_keep_what_kernova_does_not_show() {
             .unwrap();
     });
     let slide = xml(&deck.save(), SLIDE_5);
-    assert_eq!(attrs(&slide, "a:gridCol", "w"), ["1500000", "2000000", "800000", "2500000"]);
+    assert_eq!(
+        attrs(&slide, "a:gridCol", "w"),
+        ["1500000", "2000000", "800000", "2500000"]
+    );
     // What was there has its number still, and what is new has none.
     assert_eq!(attrs(&slide, "a16:rowId", "val"), ["1", "2", "3"]);
     assert_eq!(attrs(&slide, "a16:colId", "val").len(), 3);
@@ -957,7 +1086,8 @@ fn slides_from_another_file_bring_what_is_theirs() {
     let other = Deck::rich();
     let blank = export(&{
         let mut pres = Presentation::new();
-        pres.edit(Origin::User, |tx| tx.add_slide(0, Layout::Title)).unwrap();
+        pres.edit(Origin::User, |tx| tx.add_slide(0, Layout::Title))
+            .unwrap();
         pres
     })
     .unwrap();
@@ -991,7 +1121,13 @@ fn slides_from_another_file_bring_what_is_theirs() {
     // Its layout is this file's.
     let layout = target(&parts, &slide, "slideLayout").unwrap();
     assert_eq!(xml(&parts, &layout).attr("type"), Some("obj"));
-    assert_eq!(parts.keys().filter(|name| name.contains("slideMaster1.xml")).count(), 2);
+    assert_eq!(
+        parts
+            .keys()
+            .filter(|name| name.contains("slideMaster1.xml"))
+            .count(),
+        2
+    );
     // The table's own style is known here as well.
     let styles = text(&parts, "ppt/tableStyles.xml");
     assert!(styles.contains("{11111111-2222-4333-8444-555555555555}"));
@@ -1081,7 +1217,11 @@ fn a_signature_goes_with_the_first_change() {
         signature_removed,
     } = export_as(&deck.pres, FileKind::Presentation).unwrap();
     assert!(signature_removed);
-    assert!(!unpack(&bytes).keys().any(|name| name.contains("_xmlsignatures")));
+    assert!(
+        !unpack(&bytes)
+            .keys()
+            .any(|name| name.contains("_xmlsignatures"))
+    );
 }
 
 /// A slide that cannot be read is not shown, and is not lost either.

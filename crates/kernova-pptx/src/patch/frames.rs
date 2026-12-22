@@ -56,12 +56,7 @@ pub(super) fn distance(a: &Frame, b: &Frame) -> Option<i64> {
     if a.flip_h != b.flip_h || a.flip_v != b.flip_v || turned.min(360.0 - turned) > 0.001 {
         return None;
     }
-    let sides = [
-        a.x - b.x,
-        a.y - b.y,
-        a.width - b.width,
-        a.height - b.height,
-    ];
+    let sides = [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height];
     sides.iter().map(|side| side.abs()).max()
 }
 
@@ -158,7 +153,9 @@ fn bounds(elem: &Elem) -> Option<[f64; 4]> {
         "p:graphicFrame" => elem.child("p:xfrm"),
         "p:contentPart" => elem.child("p14:xfrm"),
         "mc:AlternateContent" => {
-            return elem.elements().find_map(|branch| branch.elements().find_map(bounds));
+            return elem
+                .elements()
+                .find_map(|branch| branch.elements().find_map(bounds));
         }
         _ => None,
     }?;

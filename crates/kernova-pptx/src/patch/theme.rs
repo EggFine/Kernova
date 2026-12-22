@@ -106,8 +106,10 @@ impl Patch<'_, '_> {
                         background_fill(&mut w, self.now, background, &mut rels);
                         w.finish()
                     }
-                    None => "<p:bg><p:bgRef idx=\"1001\"><a:schemeClr val=\"bg1\"/></p:bgRef></p:bg>"
-                        .to_owned(),
+                    None => {
+                        "<p:bg><p:bgRef idx=\"1001\"><a:schemeClr val=\"bg1\"/></p:bgRef></p:bg>"
+                            .to_owned()
+                    }
                 };
                 if let Some(Item::Elem(mut background)) =
                     data.fragment(&markup, "").into_iter().next()
@@ -176,9 +178,7 @@ impl Patch<'_, '_> {
 
 /// Whether a colour is "background 1" as it is.
 fn is_plain_background(color: &Elem) -> bool {
-    color.is("a:schemeClr")
-        && color.attr("val") == Some("bg1")
-        && color.elements().next().is_none()
+    color.is("a:schemeClr") && color.attr("val") == Some("bg1") && color.elements().next().is_none()
 }
 
 /// Does something to the frames of the shapes that are on a page, a group

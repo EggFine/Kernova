@@ -471,13 +471,15 @@ impl TextPatch<'_> {
                     push_tokens(&mut changed.tokens, run);
                 }
                 match run {
-                    Some((run, own)) if changed.tokens.len() > start => changed.pieces.push(Piece {
-                        elem: child.clone(),
-                        format: run.format,
-                        own,
-                        tokens: start..changed.tokens.len(),
-                        level: usize::from(sources[index].paragraph.level),
-                    }),
+                    Some((run, own)) if changed.tokens.len() > start => {
+                        changed.pieces.push(Piece {
+                            elem: child.clone(),
+                            format: run.format,
+                            own,
+                            tokens: start..changed.tokens.len(),
+                            level: usize::from(sources[index].paragraph.level),
+                        })
+                    }
                     _ => changed.unknown.push(Unknown {
                         item: child.clone().into(),
                         paragraph: index,
@@ -497,9 +499,7 @@ impl TextPatch<'_> {
     fn pieces(&self, paragraph: &Element, level: u8) -> Vec<(usize, (TextRun, RunFormat))> {
         let mut quiet = Warnings::default();
         let (theirs, ours) = (self.inherited)(usize::from(level));
-        let pieces = self
-            .context
-            .pieces(paragraph, self.font_color, &mut quiet);
+        let pieces = self.context.pieces(paragraph, self.font_color, &mut quiet);
         let mut pieces: Vec<(usize, (TextRun, RunFormat))> = pieces
             .into_iter()
             .map(|(place, run)| {
@@ -565,11 +565,11 @@ impl TextPatch<'_> {
         }
         self.run_props(&mut props, &was, stretch.format)?;
         elem.put(props, &["a:rPr", "a:pPr", "a:t"]);
-        if let Some(field) = stretch.field {
-            if elem.attr("type") != Some(field) {
-                elem.set_attr("id", field_id(field));
-                elem.set_attr("type", field);
-            }
+        if let Some(field) = stretch.field
+            && elem.attr("type") != Some(field)
+        {
+            elem.set_attr("id", field_id(field));
+            elem.set_attr("type", field);
         }
         if !stretch.is_break {
             elem.child_or_insert("a:t", &["a:rPr", "a:pPr", "a:t"])
@@ -691,7 +691,10 @@ impl TextPatch<'_> {
             let level = (now.level > 0).then(|| now.level.to_string());
             props.put_attr("lvl", level.as_deref());
             // A margin of its own moves along, a tab stop for each level.
-            if let Some(margin) = props.attr("marL").and_then(|m| m.trim().parse::<i64>().ok()) {
+            if let Some(margin) = props
+                .attr("marL")
+                .and_then(|m| m.trim().parse::<i64>().ok())
+            {
                 let levels = i64::from(now.level) - i64::from(was.level);
                 let margin = (margin + levels * LEVEL_INDENT).clamp(0, 51_206_400);
                 props.set_attr("marL", margin.to_string());
@@ -930,7 +933,9 @@ fn stretches<'n>(
                     _ => false,
                 };
             last.kept = match (last.kept.take(), stretch.kept) {
-                (Some(last), Some(next)) => Some(last.start.min(next.start)..last.end.max(next.end)),
+                (Some(last), Some(next)) => {
+                    Some(last.start.min(next.start)..last.end.max(next.end))
+                }
                 (last, next) => last.or(next),
             };
             continue;

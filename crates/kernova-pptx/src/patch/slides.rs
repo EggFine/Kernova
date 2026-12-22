@@ -20,7 +20,13 @@ use kernova_slides::{
 use std::collections::{HashMap, HashSet};
 
 /// The children of `p:cSld`.
-const SLIDE_DATA: &[&str] = &["p:bg", "p:spTree", "p:custDataLst", "p:controls", "p:extLst"];
+const SLIDE_DATA: &[&str] = &[
+    "p:bg",
+    "p:spTree",
+    "p:custDataLst",
+    "p:controls",
+    "p:extLst",
+];
 
 /// Where a slide of the presentation comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +34,10 @@ pub(super) enum Home {
     /// It is this slide of the file.
     Own(usize),
     /// It is a copy of one of this file, or another.
-    Copy { origin: usize, slide: usize },
+    Copy {
+        origin: usize,
+        slide: usize,
+    },
     New,
 }
 
@@ -76,7 +85,10 @@ impl<'a> Patch<'_, 'a> {
                 Home::Copy { origin, slide } if origin == OWN => {
                     self.copy_slide(origin, slide, None)?
                 }
-                Home::Copy { origin, slide: from } => {
+                Home::Copy {
+                    origin,
+                    slide: from,
+                } => {
                     let near = self.near(&parts, &homes);
                     let layout = self.layout(slide.layout, near.as_deref())?;
                     self.copy_table_styles(origin)?;
@@ -407,7 +419,9 @@ impl<'a> Patch<'_, 'a> {
             if sources[at].card
                 && let (ShapeKind::Picture(was), ShapeKind::Picture(now)) =
                     (&was.kind, &mut shape.kind)
-                && self.origins.shows_card(&now_shape.origin, now.image, self.now)
+                && self
+                    .origins
+                    .shows_card(&now_shape.origin, now.image, self.now)
             {
                 // A card is drawn for the size it has, and says nothing of
                 // what is there.
@@ -550,7 +564,11 @@ impl<'a> Patch<'_, 'a> {
         for (at, shape) in now.shapes.iter().enumerate() {
             let was = read.slide.shapes[at].placeholder;
             let stays = matches!(takes[at], Take::Own(_)) && !relayout;
-            fixed.push(shape.placeholder.filter(|_| stays && was == shape.placeholder));
+            fixed.push(
+                shape
+                    .placeholder
+                    .filter(|_| stays && was == shape.placeholder),
+            );
         }
         let mut claimed: Vec<Placeholder> = fixed.iter().flatten().copied().collect();
         let mut changed = false;
@@ -604,8 +622,7 @@ impl<'a> Patch<'_, 'a> {
         let mut rels = SlideRels::from(1_000_000_000);
         let mut w = Writer::fragment();
         background_fill(&mut w, self.now, now, &mut rels);
-        if let Some(Item::Elem(mut background)) =
-            data.fragment(&w.finish(), "").into_iter().next()
+        if let Some(Item::Elem(mut background)) = data.fragment(&w.finish(), "").into_iter().next()
         {
             self.out(part).settle(&mut background, &rels)?;
             data.insert_ordered(background, SLIDE_DATA);
@@ -635,8 +652,7 @@ impl<'a> Patch<'_, 'a> {
                 gone.extend(super::copies::drawing_of(&data.root));
             }
         }
-        self.editor
-            .unrelate(part, |rel| gone.contains(&rel.id))?;
+        self.editor.unrelate(part, |rel| gone.contains(&rel.id))?;
         Ok(())
     }
 }
@@ -694,9 +710,8 @@ fn fit(wanted: Placeholder, layout: &LayoutInfo, claimed: &[Placeholder]) -> Pla
             .iter()
             .any(|known| known.index == index && (index != 0 || known.kind == kind))
     };
-    let same_kind = |kind: PlaceholderKind| {
-        kind == wanted.kind || (kind.is_title() && wanted.kind.is_title())
-    };
+    let same_kind =
+        |kind: PlaceholderKind| kind == wanted.kind || (kind.is_title() && wanted.kind.is_title());
     let free = || {
         layout
             .placeholders
@@ -706,9 +721,7 @@ fn fit(wanted: Placeholder, layout: &LayoutInfo, claimed: &[Placeholder]) -> Pla
     let found = free()
         .find(|known| known.index == wanted.index && same_kind(known.kind))
         .or_else(|| free().find(|known| same_kind(known.kind)))
-        .or_else(|| {
-            free().find(|known| is_content(known.kind) && is_content(wanted.kind))
-        });
+        .or_else(|| free().find(|known| is_content(known.kind) && is_content(wanted.kind)));
     match found {
         Some(known) => Placeholder {
             // A picture stays one in a place for anything.

@@ -3,10 +3,10 @@
 pub(crate) mod slide;
 pub(crate) mod template;
 
-use crate::{FileKind, PptxError};
 use crate::package::PackageWriter;
 use crate::vocab::*;
 use crate::xml::Writer;
+use crate::{FileKind, PptxError};
 use kernova_slides::{ImageId, Layout, Presentation};
 use slide::SlideRels;
 use std::collections::BTreeMap;
@@ -28,7 +28,10 @@ pub(crate) fn export(pres: &Presentation, kind: FileKind) -> Result<Vec<u8>, Ppt
     let has_notes = pres.slides().iter().any(|slide| !slide.notes.is_empty());
 
     let mut package = PackageWriter::new();
-    package.add("[Content_Types].xml", &content_types(&pres, kind, has_notes))?;
+    package.add(
+        "[Content_Types].xml",
+        &content_types(&pres, kind, has_notes),
+    )?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(&pres))?;
     package.add("docProps/app.xml", &app_properties(&pres))?;
@@ -41,10 +44,7 @@ pub(crate) fn export(pres: &Presentation, kind: FileKind) -> Result<Vec<u8>, Ppt
     package.add("ppt/viewProps.xml", &template::view_props())?;
     package.add("ppt/tableStyles.xml", &template::table_styles())?;
     let theme = pres.theme();
-    package.add(
-        "ppt/theme/theme1.xml",
-        &template::theme(theme, &theme.name),
-    )?;
+    package.add("ppt/theme/theme1.xml", &template::theme(theme, &theme.name))?;
     // The master has the theme's background.
     let mut master_rels = SlideRels::from(Layout::ALL.len() + 2);
     let background = theme.background.as_ref().map(|background| {

@@ -6,13 +6,15 @@
 use super::cards::Card;
 use super::images::Images;
 use super::master::LayoutInfo;
+use super::styles::{Levels, levels};
 use super::text::{TextContext, first_gradient_color};
 use super::theme::ColorContext;
-use super::styles::{Levels, levels};
 use super::{Budget, Kept, Tools, Warning, Warnings};
 use crate::package::{Parts, Relationships};
 use crate::units::{coordinate, emu, is_true, length, parse_number, percentage};
-use crate::vocab::{DASHES, LINE_ENDS, URI_CHART, URI_CHARTEX, URI_DIAGRAM, URI_TABLE, placeholder_kind};
+use crate::vocab::{
+    DASHES, LINE_ENDS, URI_CHART, URI_CHARTEX, URI_DIAGRAM, URI_TABLE, placeholder_kind,
+};
 use crate::xml::Element;
 use kernova_slides::{
     Adjustment, Color, Crop, Dash, Frame, Geometry, LineEnd, MAX_ADJUSTMENTS, MAX_LINE_WIDTH,
@@ -241,11 +243,7 @@ pub(crate) struct ShapeReader<'s> {
 }
 
 impl<'s> ShapeReader<'s> {
-    pub fn new(
-        rels: &'s Relationships,
-        layout: &'s LayoutInfo,
-        tools: &'s mut Tools<'_>,
-    ) -> Self {
+    pub fn new(rels: &'s Relationships, layout: &'s LayoutInfo, tools: &'s mut Tools<'_>) -> Self {
         ShapeReader {
             package: &mut *tools.parts,
             rels,
@@ -316,13 +314,7 @@ impl<'s> ShapeReader<'s> {
     }
 
     /// Puts a card where the file has something Kernova has no shape for.
-    fn card(
-        &mut self,
-        card: Card,
-        name: String,
-        placeholder: Option<Placeholder>,
-        frame: Frame,
-    ) {
+    fn card(&mut self, card: Card, name: String, placeholder: Option<Placeholder>, frame: Frame) {
         if let Some(image) = self.images.card(card, frame.width, frame.height) {
             let picture = Picture {
                 image,

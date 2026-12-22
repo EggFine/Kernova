@@ -188,8 +188,7 @@ impl Patch<'_, '_> {
                         .is_some_and(|ph| ph.attr("type") == Some("body"))
                 })
             });
-            if let (Some(shape), Some(shapes)) =
-                (shape, tree.root.at_mut(&["p:cSld", "p:spTree"]))
+            if let (Some(shape), Some(shapes)) = (shape, tree.root.at_mut(&["p:cSld", "p:spTree"]))
             {
                 let mut shape = shape.portable(shapes.scope());
                 super::arrange::renumber(&mut shape, &mut next);
@@ -306,9 +305,12 @@ mod tests {
         let now = dressed(&was, "Say hello\nto all on 1");
         assert_eq!(now.len(), 1);
         assert!(now[0].runs.iter().all(|run| run.field.is_none()));
-        assert_eq!(dressed(&was, ""), [TextParagraph {
-            runs: Vec::new(),
-            ..was[1].clone()
-        }]);
+        assert_eq!(
+            dressed(&was, ""),
+            [TextParagraph {
+                runs: Vec::new(),
+                ..was[1].clone()
+            }]
+        );
     }
 }

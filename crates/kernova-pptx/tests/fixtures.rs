@@ -64,7 +64,10 @@ fn geometry(shape: &kernova_slides::Shape) -> &kernova_slides::Geometry {
 #[test]
 fn python_pptx_sample() {
     let imported = fixture("python-pptx-sample.pptx");
-    assert_eq!(imported.warnings, ["组合里的形状在这里各是各的，存回去还是组合。"]);
+    assert_eq!(
+        imported.warnings,
+        ["组合里的形状在这里各是各的，存回去还是组合。"]
+    );
     let pres = imported.presentation;
     assert_eq!(pres.slide_size(), kernova_slides::SlideSize::STANDARD);
     assert_eq!(pres.meta().title.as_deref(), Some("Fixture deck"));

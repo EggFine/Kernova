@@ -5,8 +5,7 @@
 use crate::vocab::{NS_A, NS_P, NS_R, placeholder_type};
 use crate::xml::Writer;
 use kernova_slides::{
-    DEFAULT_TABLE_STYLE, Frame, Layout, PlaceholderKind, PlaceholderTemplate, SlideSize,
-    Theme,
+    DEFAULT_TABLE_STYLE, Frame, Layout, PlaceholderKind, PlaceholderTemplate, SlideSize, Theme,
 };
 
 /// The id of the slide master in `p:sldMasterIdLst`; layouts follow it.

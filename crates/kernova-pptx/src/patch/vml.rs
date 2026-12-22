@@ -108,7 +108,10 @@ impl Patch<'_, '_> {
                 .attrs()
                 .filter_map(|(name, value)| {
                     let (before, old, after) = number(value)?;
-                    Some((name.to_owned(), format!("{before}{}{after}", numbers.get(&old)?)))
+                    Some((
+                        name.to_owned(),
+                        format!("{before}{}{after}", numbers.get(&old)?),
+                    ))
                 })
                 .collect();
             for (name, value) in changed {
@@ -162,9 +165,8 @@ impl Patch<'_, '_> {
                 kinds.push(kind.to_owned());
             }
         });
-        let is_kind = |elem: &Elem, kind: &str| {
-            elem.is("v:shapetype") && elem.attr("id") == Some(kind)
-        };
+        let is_kind =
+            |elem: &Elem, kind: &str| elem.is("v:shapetype") && elem.attr("id") == Some(kind);
         for kind in kinds {
             let known = tree.root.any(&|elem| is_kind(elem, &kind))
                 || copy.any(&|elem| is_kind(elem, &kind));
@@ -197,7 +199,8 @@ impl Patch<'_, '_> {
         if !rules.is_empty()
             && let Some(layout) = tree.root.child_mut("o:shapelayout")
         {
-            let there = layout.child_or_insert("o:rules", &["o:idmap", "o:regrouptable", "o:rules"]);
+            let there =
+                layout.child_or_insert("o:rules", &["o:idmap", "o:regrouptable", "o:rules"]);
             there.put_attr("v:ext", Some("edit"));
             let mut count = there.elements().count();
             for mut rule in rules {

@@ -48,9 +48,8 @@ fn in_place(holder: &mut Elem, alive: &HashSet<u32>, moved: &HashMap<u32, Moved>
     let Some(timing) = holder.child_mut("p:timing") else {
         return;
     };
-    let touches = timing.any(&|elem| {
-        spid(elem).is_some_and(|id| !alive.contains(&id) || moved.contains_key(&id))
-    });
+    let touches = timing
+        .any(&|elem| spid(elem).is_some_and(|id| !alive.contains(&id) || moved.contains_key(&id)));
     if !touches {
         return;
     }
@@ -124,10 +123,7 @@ fn prune(list: &mut Elem, alive: &HashSet<u32>) {
     });
     list.prune(&mut |elem| {
         (EFFECTS.contains(&elem.name()) && target(elem).is_some_and(is_dead))
-            || (elem.is("p:cond")
-                && elem
-                    .at(&["p:tgtEl", "p:spTgt"])
-                    .is_some_and(is_dead))
+            || (elem.is("p:cond") && elem.at(&["p:tgtEl", "p:spTgt"]).is_some_and(is_dead))
     });
     tidy(list);
 }
@@ -191,11 +187,7 @@ fn is_for(node: &Elem, shape: u32, place: usize) -> bool {
 
 /// Gives new paragraphs the effects of the ones before them, where a
 /// shape's paragraphs come in one by one.
-fn add_paragraphs(
-    list: &mut Elem,
-    moved: &HashMap<u32, Moved>,
-    by_paragraph: &HashSet<u32>,
-) {
+fn add_paragraphs(list: &mut Elem, moved: &HashMap<u32, Moved>, by_paragraph: &HashSet<u32>) {
     let mut next = 1;
     list.walk(&mut |elem| {
         if elem.is("p:cTn")

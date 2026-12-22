@@ -4,7 +4,7 @@
 
 use super::copies::{fall_back, is_link, is_zoom};
 use super::slides::Home;
-use super::{Patch, is_same_slide, Pictures};
+use super::{Patch, Pictures, is_same_slide};
 use crate::PptxError;
 use crate::vocab::REL_SLIDE;
 use kernova_ooxml::edit::key;
@@ -74,7 +74,9 @@ impl Patch<'_, '_> {
             .collect();
         let target = |entry: &Elem| {
             let id = entry.attr("r:id")?;
-            rels.iter().find(|rel| rel.id == id).map(|rel| key(&rel.target))
+            rels.iter()
+                .find(|rel| rel.id == id)
+                .map(|rel| key(&rel.target))
         };
         let list = tree.root.child_or_insert("p:sldIdLst", PRESENTATION);
         let old: Vec<Entry> = list
@@ -199,15 +201,13 @@ impl Patch<'_, '_> {
             let has = |bytes: &[u8], mark: &[u8]| bytes.windows(mark.len()).any(|at| at == mark);
             let leads = is_slide
                 && self.editor.read(&part)?.is_some_and(|bytes| {
-                    has(&bytes, b"sldId=")
-                        || (!shows.is_empty() && has(&bytes, b"//customshow?"))
+                    has(&bytes, b"sldId=") || (!shows.is_empty() && has(&bytes, b"//customshow?"))
                 });
             if dead.is_empty() && !leads {
                 continue;
             }
             if let Some(mut tree) = self.editor.tree(&part, &[])? {
-                let is_dead =
-                    |elem: &Elem| elem.attr("r:id").is_some_and(|id| dead.contains(id));
+                let is_dead = |elem: &Elem| elem.attr("r:id").is_some_and(|id| dead.contains(id));
                 tree.root.prune(&mut |elem| {
                     let is_link = is_link(elem.name());
                     ((is_link || elem.is("p:sld")) && is_dead(elem))
@@ -245,9 +245,9 @@ impl Patch<'_, '_> {
             .child("p:custShow")
             .and_then(|show| show.attr("id"))
             .is_some_and(|id| gone.contains_key(id))
-            || show.child("p:sldRg").is_some_and(|range| {
-                place(range, "st").is_none_or(|start| start > count.max(1))
-            });
+            || show
+                .child("p:sldRg")
+                .is_some_and(|range| place(range, "st").is_none_or(|start| start > count.max(1)));
         if is_gone {
             let all = Elem::new(show.scope(), "p:sldAll");
             for item in show.items_mut() {
@@ -325,9 +325,8 @@ fn app(root: &mut Elem, was: &[Slide], now: &[Slide], homes: &[Home], shows: &Sh
             elem.set_text(&now.to_string());
         }
     }
-    let titles = |slides: &[Slide]| -> Vec<Option<String>> {
-        slides.iter().map(Slide::title).collect()
-    };
+    let titles =
+        |slides: &[Slide]| -> Vec<Option<String>> { slides.iter().map(Slide::title).collect() };
     let (was_titles, now_titles) = (titles(was), titles(now));
     if was_titles == now_titles && homes.len() == was.len() {
         return;
@@ -456,8 +455,7 @@ fn drop_from_shows(root: &mut Elem, gone: &HashSet<String>) -> Shows {
             return true;
         };
         let before = slides.elements().count();
-        slides
-            .prune(&mut |slide| slide.attr("r:id").is_some_and(|id| gone.contains(id)));
+        slides.prune(&mut |slide| slide.attr("r:id").is_some_and(|id| gone.contains(id)));
         if before > 0 && slides.elements().next().is_none() {
             empty.insert(id, name);
             return false;
@@ -499,16 +497,18 @@ fn stay(sections: &[Option<usize>]) -> Vec<bool> {
 /// Puts the slides, by their ids in order, into the sections of the deck.
 /// One that was moved or is new is in the section of the one before it.
 fn sections(root: &mut Elem, order: &[u32]) {
-    let list = root
-        .child_mut("p:extLst")
-        .and_then(|list| {
-            list.elements_mut()
-                .find_map(|ext| ext.child_mut("p14:sectionLst"))
-        });
+    let list = root.child_mut("p:extLst").and_then(|list| {
+        list.elements_mut()
+            .find_map(|ext| ext.child_mut("p14:sectionLst"))
+    });
     let Some(list) = list else { return };
     let mut was: HashMap<u32, usize> = HashMap::new();
     for (section, elem) in list.children_named("p14:section").enumerate() {
-        for slide in elem.child("p14:sldIdLst").into_iter().flat_map(Elem::elements) {
+        for slide in elem
+            .child("p14:sldIdLst")
+            .into_iter()
+            .flat_map(Elem::elements)
+        {
             if let Some(id) = id_of(slide) {
                 was.insert(id, section);
             }
@@ -570,7 +570,10 @@ mod tests {
         xml.push_str("</p14:sectionLst></p:ext></p:extLst></p:presentation>");
         let mut tree = Tree::parse(xml.as_bytes(), &[]).unwrap();
         sections(&mut tree.root, order);
-        let list = tree.root.at(&["p:extLst", "p:ext", "p14:sectionLst"]).unwrap();
+        let list = tree
+            .root
+            .at(&["p:extLst", "p:ext", "p14:sectionLst"])
+            .unwrap();
         list.elements()
             .map(|section| {
                 let slides = section.child("p14:sldIdLst").unwrap();
@@ -583,10 +586,22 @@ mod tests {
     fn slides_are_in_the_section_they_are_moved_to() {
         let from: &[&[u32]] = &[&[1, 2], &[3, 4], &[], &[5]];
         assert_eq!(sorted(from, &[1, 2, 3, 4, 5]), from);
-        assert_eq!(sorted(from, &[1, 9, 2, 3, 5]), [vec![1, 9, 2], vec![3], vec![], vec![5]]);
+        assert_eq!(
+            sorted(from, &[1, 9, 2, 3, 5]),
+            [vec![1, 9, 2], vec![3], vec![], vec![5]]
+        );
         // The last one to the front, the first to the end.
-        assert_eq!(sorted(from, &[5, 1, 2, 3, 4]), [vec![5, 1, 2], vec![3, 4], vec![], vec![]]);
-        assert_eq!(sorted(from, &[2, 3, 4, 5, 1]), [vec![2], vec![3, 4], vec![], vec![5, 1]]);
-        assert_eq!(sorted(from, &[]), [vec![], vec![], vec![], Vec::<u32>::new()]);
+        assert_eq!(
+            sorted(from, &[5, 1, 2, 3, 4]),
+            [vec![5, 1, 2], vec![3, 4], vec![], vec![]]
+        );
+        assert_eq!(
+            sorted(from, &[2, 3, 4, 5, 1]),
+            [vec![2], vec![3, 4], vec![], vec![5, 1]]
+        );
+        assert_eq!(
+            sorted(from, &[]),
+            [vec![], vec![], vec![], Vec::<u32>::new()]
+        );
     }
 }

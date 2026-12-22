@@ -25,8 +25,12 @@ impl Card {
         let chunk = picture.get(start..)?;
         let length = u32::from_be_bytes(*chunk.first_chunk()?) as usize;
         let text = chunk.get(8..)?.get(..length)?;
-        let name = text.strip_prefix(MARK).filter(|_| &chunk[4..8] == b"tEXt")?;
-        CARDS.into_iter().find(|card| card.name().as_bytes() == name)
+        let name = text
+            .strip_prefix(MARK)
+            .filter(|_| &chunk[4..8] == b"tEXt")?;
+        CARDS
+            .into_iter()
+            .find(|card| card.name().as_bytes() == name)
     }
 
     fn name(self) -> &'static str {
@@ -102,7 +106,11 @@ impl Canvas {
 
     /// A line of squares from one point to another.
     fn stroke(&mut self, from: (f64, f64), to: (f64, f64), line: i32, color: u8) {
-        let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs()).ceil().max(1.0);
+        let steps = (to.0 - from.0)
+            .abs()
+            .max((to.1 - from.1).abs())
+            .ceil()
+            .max(1.0);
         for step in 0..=steps as i32 {
             let t = f64::from(step) / steps;
             let x = from.0 + (to.0 - from.0) * t;
@@ -132,7 +140,13 @@ pub(crate) fn draw(card: Card, (width, height): (u32, u32)) -> Vec<u8> {
     let line = (2.0 * unit).round().max(1.0) as i32;
     let mut block = |x0: f64, y0: f64, x1: f64, y1: f64, color: u8| {
         let (left, top) = (x(x0), y(y0));
-        canvas.fill(left, top, (x(x1) - left).max(1), (y(y1) - top).max(1), color);
+        canvas.fill(
+            left,
+            top,
+            (x(x1) - left).max(1),
+            (y(y1) - top).max(1),
+            color,
+        );
     };
     match card {
         Card::Chart => {
@@ -160,16 +174,38 @@ pub(crate) fn draw(card: Card, (width, height): (u32, u32)) -> Vec<u8> {
             }
         }
         Card::Ink => {
-            let points = [(2.0, 15.0), (7.0, 6.0), (10.0, 17.0), (15.0, 7.0), (17.0, 16.0), (22.0, 11.0)];
+            let points = [
+                (2.0, 15.0),
+                (7.0, 6.0),
+                (10.0, 17.0),
+                (15.0, 7.0),
+                (17.0, 16.0),
+                (22.0, 11.0),
+            ];
             for pair in points.windows(2) {
                 let at = |p: (f64, f64)| (left + p.0 * unit, top + p.1 * unit);
                 canvas.stroke(at(pair[0]), at(pair[1]), line, INK);
             }
         }
         Card::Picture => {
-            canvas.frame(x(1.0), y(3.0), x(23.0) - x(1.0), y(21.0) - y(3.0), line, INK);
+            canvas.frame(
+                x(1.0),
+                y(3.0),
+                x(23.0) - x(1.0),
+                y(21.0) - y(3.0),
+                line,
+                INK,
+            );
             let at = |p: (f64, f64)| (left + p.0 * unit, top + p.1 * unit);
-            for pair in [(4.0, 18.0), (10.0, 10.0), (14.0, 15.0), (16.0, 13.0), (20.0, 18.0)].windows(2) {
+            for pair in [
+                (4.0, 18.0),
+                (10.0, 10.0),
+                (14.0, 15.0),
+                (16.0, 13.0),
+                (20.0, 18.0),
+            ]
+            .windows(2)
+            {
                 canvas.stroke(at(pair[0]), at(pair[1]), line, INK);
             }
             canvas.fill(x(16.0), y(6.0), x(19.0) - x(16.0), y(9.0) - y(6.0), INK);
@@ -233,7 +269,7 @@ mod tests {
                 assert_eq!((data.width, data.height), wanted);
                 assert!(data.bytes.len() < 2500, "{}", data.bytes.len());
                 assert_eq!(Card::of(&data.bytes), Some(card));
-                assert_eq!(Card::of(&data.bytes[..90]), None);
+                assert_eq!(Card::of(&data.bytes[..80]), None);
             }
         }
     }

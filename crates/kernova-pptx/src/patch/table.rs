@@ -59,8 +59,14 @@ pub(super) fn patch(
     set_props(table, was, now);
     let columns = columns(was, now);
     let from_rows = align(
-        &was.rows.iter().map(|row| texts(&row.cells)).collect::<Vec<_>>(),
-        &now.rows.iter().map(|row| texts(&row.cells)).collect::<Vec<_>>(),
+        &was.rows
+            .iter()
+            .map(|row| texts(&row.cells))
+            .collect::<Vec<_>>(),
+        &now.rows
+            .iter()
+            .map(|row| texts(&row.cells))
+            .collect::<Vec<_>>(),
         was.columns.len() == now.columns.len(),
     );
 
@@ -88,7 +94,11 @@ pub(super) fn patch(
             mend(&mut elem, was.columns.len());
             elem
         });
-        if from.and_then(|from| was.rows.get(from)).map(|row| row.height) != Some(row.height) {
+        if from
+            .and_then(|from| was.rows.get(from))
+            .map(|row| row.height)
+            != Some(row.height)
+        {
             elem.set_attr("h", row.height.to_string());
         }
         let cells: Vec<Elem> = elem.children_named("a:tc").cloned().collect();
@@ -112,7 +122,10 @@ pub(super) fn patch(
                 None => {
                     // It looks like the one it was made from, and is empty.
                     clear(&mut elem);
-                    let like = was.cell(from.or(last_row).unwrap_or(0), column.or(last_cell).unwrap_or(0));
+                    let like = was.cell(
+                        from.or(last_row).unwrap_or(0),
+                        column.or(last_cell).unwrap_or(0),
+                    );
                     blank = TableCell {
                         text: TextBody {
                             anchor: like.and_then(|cell| cell.text.anchor),

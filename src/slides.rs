@@ -759,8 +759,7 @@ impl PresentationWindow {
                         this.fit_to_window(cx);
                         this.update_title(window, cx);
                         window.focus(&this.focus, cx);
-                        let told =
-                            workspace::told_on_opening(&imported.kept, &imported.warnings);
+                        let told = workspace::told_on_opening(&imported.kept, &imported.warnings);
                         if let Some(told) = told {
                             this.notify(told, window, cx);
                         }

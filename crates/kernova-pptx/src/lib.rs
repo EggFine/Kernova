@@ -103,9 +103,7 @@ impl FileKind {
             FileKind::Show => {
                 "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml"
             }
-            FileKind::MacroShow => {
-                "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml"
-            }
+            FileKind::MacroShow => "application/vnd.ms-powerpoint.slideshow.macroEnabled.main+xml",
         }
     }
 

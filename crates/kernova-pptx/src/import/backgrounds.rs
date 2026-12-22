@@ -5,9 +5,7 @@ use super::{Tools, Warning};
 use crate::package::Relationships;
 use crate::units::{parse_number, percentage};
 use crate::xml::Element;
-use kernova_slides::{
-    Background, BackgroundPicture, Gradient, GradientStop, MAX_GRADIENT_STOPS,
-};
+use kernova_slides::{Background, BackgroundPicture, Gradient, GradientStop, MAX_GRADIENT_STOPS};
 
 /// The background a slide, layout or master sets itself; `None` leaves it
 /// to what it takes after. `rels` are its part's relationships.
@@ -76,8 +74,11 @@ fn gradient(
         .children_named("a:gs")
         .filter_map(|stop| {
             Some(GradientStop {
-                position: stop.attr("pos").and_then(percentage).unwrap_or(0.0).clamp(0.0, 1.0)
-                    as f32,
+                position: stop
+                    .attr("pos")
+                    .and_then(percentage)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0) as f32,
                 color: colors.resolve_in(stop)?,
             })
         })
@@ -133,7 +134,9 @@ fn picture(element: &Element, rels: &Relationships, tools: &mut Tools<'_>) -> Op
             || !matches!(tile.attr("flip"), None | Some("none"))
             || !matches!(tile.attr("algn"), None | Some("tl"))
     });
-    let stretched = element.child("a:stretch").and_then(|s| s.child("a:fillRect"));
+    let stretched = element
+        .child("a:stretch")
+        .and_then(|s| s.child("a:fillRect"));
     // What the picture is drawn with: paler, in other colours, cut.
     let effects = blip.elements().any(|effect| !effect.is("a:extLst"));
     if tiled_otherwise || effects || changes(element.child("a:srcRect")) || changes(stretched) {
@@ -144,4 +147,3 @@ fn picture(element: &Element, rels: &Relationships, tools: &mut Tools<'_>) -> Op
         tile: tile.is_some(),
     }))
 }
-
