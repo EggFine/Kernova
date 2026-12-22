@@ -18,6 +18,7 @@ mod editor;
 mod element;
 pub mod fonts;
 pub mod layout;
+pub mod legible;
 pub mod links;
 pub mod numbering;
 mod paint_text;

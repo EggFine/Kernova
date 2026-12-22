@@ -14,6 +14,7 @@ use kernova_document::{
 use kernova_editor::actions as editor_actions;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_editor::layout::to_hsla;
+use kernova_editor::legible::legible;
 use kernova_editor::{CaseChange, Formatting};
 use neo_look::Hex;
 use neo_ui::ribbon::{
@@ -762,9 +763,9 @@ impl Workspace {
                     run.color
                         .filter(|color| *color != Color::BLACK)
                         .map_or(foreground, |color| {
-                            grounds.iter().fold(to_hsla(color), |color, ground| {
-                                colours::legible(color, *ground)
-                            })
+                            grounds
+                                .iter()
+                                .fold(to_hsla(color), |color, ground| legible(color, *ground))
                         });
                 let (bold, italic) = (run.bold == Some(true), run.italic == Some(true));
                 RibbonGalleryItem::new(SharedString::from(id.as_str().to_owned()), title).preview(

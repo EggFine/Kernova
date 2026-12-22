@@ -3,6 +3,7 @@
 
 use crate::editor::{EdgeMark, Editor, Frame, MarkLook, ParagraphMarks, SCROLLBAR_WIDTH, thumb};
 use crate::layout::{CellBox, Page, PlacedLine, TextPiece};
+use crate::legible::{ink_on, legible};
 use crate::paint_text::{hairline, paint_highlights, paint_piece};
 use gpui_kit::accesskit::Action;
 use gpui_kit::component::ActiveTheme as _;
@@ -70,15 +71,12 @@ fn gridline_color() -> Hsla {
     rgba(0x0000002E).into()
 }
 
-/// Where a dragged column edge will go.
-fn guide_color() -> Hsla {
-    rgb(0x3B82F6).into()
-}
-
-/// The tags at the edges of the body while headers and footers are edited:
-/// white text on it has a contrast of 5.2 to 1.
-fn tag_color() -> Hsla {
-    rgb(0x2563EB).into()
+/// The lines and tags that are drawn over the pages for the person at work:
+/// where a dragged column edge will go, and where headers and footers are.
+/// It is the accent, dark enough for the paper, which is white in every
+/// look.
+fn guide_color(cx: &App) -> Hsla {
+    legible(cx.theme().primary, page_color())
 }
 
 /// A formatting mark's colour: that of the character it stands for, as
@@ -369,7 +367,7 @@ fn paint_pages(
         if let Some((_, x, top, bottom)) = frame.column_guide.filter(|guide| guide.0 == index) {
             window.paint_quad(fill(
                 Bounds::new(view.at(x, top), size(px(1.), (bottom - top) * frame.zoom)),
-                guide_color(),
+                guide_color(cx),
             ));
         }
 
@@ -664,14 +662,13 @@ fn paint_edge_mark(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let color = guide_color(cx);
+    let ink = ink_on(color, cx.theme().primary_foreground);
     let y = view.at(px(0.), mark.y).y;
     let mut x = page.left();
     while x < page.right() {
         let dash = px(4.).min(page.right() - x);
-        window.paint_quad(fill(
-            Bounds::new(point(x, y), size(dash, px(1.))),
-            guide_color(),
-        ));
+        window.paint_quad(fill(Bounds::new(point(x, y), size(dash, px(1.))), color));
         x += px(7.);
     }
     let mut tag = |text: SharedString, right: bool| {
@@ -679,7 +676,7 @@ fn paint_edge_mark(
         let run = TextRun {
             len: text.len(),
             font: window.text_style().font(),
-            color: rgb(0xFFFFFF).into(),
+            color: ink,
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -711,7 +708,7 @@ fn paint_edge_mark(
             PageEdge::Footer => y + px(1.) - size.height,
         };
         let bounds = Bounds::new(point(left, top), size);
-        window.paint_quad(fill(bounds, tag_color()));
+        window.paint_quad(fill(bounds, color));
         let line_height = px(14.);
         let at = bounds.origin + point(px(6.), (size.height - line_height) / 2.);
         let _ = shaped.paint(at, line_height, TextAlign::Left, None, window, cx);
