@@ -17,7 +17,7 @@ use super::files::Files;
 use super::registry::{self, File, Hints, Open, Reach, Run, Tool};
 use super::text::{self, round2};
 use kernova_document::{
-    Alignment, BlockId, CellRef, Document, EditError, Range, TableId, Tx, find_in_text,
+    Alignment, BlockId, CellRef, Document, EditError, Origin, Range, TableId, Tx, find_in_text,
 };
 use serde_json::{Value, json};
 use std::ops::Range as Bytes;
@@ -37,6 +37,10 @@ impl File for Document {
         Files::<Self>::TOOLS,
         Files::<Self>::HEADLESS,
     ];
+
+    fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {
+        Ok(self.edit(Origin::Ai, |tx| edit.apply(tx))?.0)
+    }
 }
 
 type OpenDocument<'a> = Open<'a, Document>;

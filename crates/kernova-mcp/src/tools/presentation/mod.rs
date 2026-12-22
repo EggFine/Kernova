@@ -7,6 +7,9 @@
 
 mod add;
 mod measure;
+pub mod part;
+#[cfg(test)]
+mod part_tests;
 mod read;
 mod shapes;
 mod slides;
@@ -37,6 +40,10 @@ impl File for Presentation {
         tables::TOOLS,
         Files::<Self>::TOOLS,
     ];
+
+    fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {
+        Ok(self.edit(Origin::Ai, |tx| edit.apply(tx))?.0)
+    }
 }
 
 /// What the user has selected in a presentation.

@@ -26,6 +26,7 @@
 mod cell;
 pub mod csv;
 mod error;
+mod excerpt;
 pub mod format;
 pub mod formula;
 mod history;

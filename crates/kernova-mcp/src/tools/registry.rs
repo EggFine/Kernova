@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 
 /// A kind of file the tools work on: a document, a workbook or a
 /// presentation.
-pub trait File: Sized + 'static {
+pub trait File: Clone + 'static {
     /// What the user has selected in it.
-    type Selection;
+    type Selection: Clone;
     /// What an edit writes to.
     type Tx<'a>;
     /// Why an edit could not be made.
@@ -25,6 +25,9 @@ pub trait File: Sized + 'static {
 
     /// Its tools, by group, in the order agents see them.
     const GROUPS: &'static [&'static [Tool<Self>]];
+
+    /// Makes a prepared edit, as the assistant, and gives the tool's answer.
+    fn make(&mut self, edit: PreparedEdit<Self>) -> Result<Value, Self::EditError>;
 }
 
 /// The open file as the tools see it: its content, the user's selection and
