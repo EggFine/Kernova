@@ -4817,7 +4817,7 @@ dependencies = [
 [[package]]
 name = "neo-i18n"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=cc9d0edb61317b6046d15d1f944a7f6e62597fe5#cc9d0edb61317b6046d15d1f944a7f6e62597fe5"
+source = "git+https://github.com/EggFine/neo-ui?rev=3dab303466ac387418b90215e7d453f59c08bf62#3dab303466ac387418b90215e7d453f59c08bf62"
 dependencies = [
  "gpui-kit",
  "rust-i18n",
@@ -4826,7 +4826,7 @@ dependencies = [
 [[package]]
 name = "neo-look"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=cc9d0edb61317b6046d15d1f944a7f6e62597fe5#cc9d0edb61317b6046d15d1f944a7f6e62597fe5"
+source = "git+https://github.com/EggFine/neo-ui?rev=3dab303466ac387418b90215e7d453f59c08bf62#3dab303466ac387418b90215e7d453f59c08bf62"
 dependencies = [
  "gpui-kit",
  "image",
@@ -4837,7 +4837,7 @@ dependencies = [
 [[package]]
 name = "neo-ui"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=cc9d0edb61317b6046d15d1f944a7f6e62597fe5#cc9d0edb61317b6046d15d1f944a7f6e62597fe5"
+source = "git+https://github.com/EggFine/neo-ui?rev=3dab303466ac387418b90215e7d453f59c08bf62#3dab303466ac387418b90215e7d453f59c08bf62"
 dependencies = [
  "gpui-kit",
  "neo-i18n",
