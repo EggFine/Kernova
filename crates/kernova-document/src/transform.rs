@@ -19,7 +19,8 @@
 //! - both set the same thing: [`Priority::wins`] stays;
 //! - one joins two paragraphs and the other puts something between them: the
 //!   paragraphs stay apart;
-//! - one removes a style, list or picture the other uses: it stays.
+//! - one removes a style, list or picture the other uses: it stays;
+//! - one removes a story and the other puts something in it: that goes too.
 //!
 //! Tables may be left with holes, as where a new row meets a new column:
 //! [`Document::settle`](crate::Document::settle) fills them.
@@ -638,6 +639,20 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
         }
 
         // Whole blocks.
+        (
+            Step::InsertBlocks { after, blocks },
+            Step::DeleteBlocks {
+                after: start,
+                blocks: gone,
+            },
+        ) if goes_with_story(*after, blocks, gone) => {
+            let at = gone.iter().position(|block| Some(block.id) == *after);
+            let mut gone = gone.clone();
+            let at = at.map_or(0, |index| index + 1);
+            gone.splice(at..at, blocks.iter().cloned());
+            let (after, blocks) = (*start, gone);
+            Met::both([], [Step::DeleteBlocks { after, blocks }]).losing()
+        }
         (Step::InsertBlocks { .. }, Step::InsertBlocks { .. })
         | (Step::InsertBlocks { .. }, Step::DeleteBlocks { .. })
         | (Step::DeleteBlocks { .. }, Step::DeleteBlocks { .. }) => {
@@ -647,8 +662,17 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                         matches!(a, Step::InsertBlocks { .. }),
                         matches!(b, Step::InsertBlocks { .. }),
                     );
-                    let (first, second) =
-                        meet_placed((a_inserts, &one), (b_inserts, &other), priority.left);
+                    // A story starts after what is put at the end of the one
+                    // before it.
+                    let starts_story = |placed: &Placed<Block>| {
+                        placed.items.first().is_some_and(Block::is_boundary)
+                    };
+                    let left = match (starts_story(&one), starts_story(&other)) {
+                        (true, false) => Side::B,
+                        (false, true) => Side::A,
+                        _ => priority.left,
+                    };
+                    let (first, second) = meet_placed((a_inserts, &one), (b_inserts, &other), left);
                     let step = |inserts: bool| {
                         move |Placed { after, items }: Placed<Block>| match inserts {
                             true => Step::InsertBlocks {
@@ -1267,8 +1291,16 @@ fn block_of(id: BlockId, paragraph: Paragraph) -> Block {
     }
 }
 
-fn holds(blocks: &[Block], id: BlockId) -> bool {
+pub(crate) fn holds(blocks: &[Block], id: BlockId) -> bool {
     blocks.iter().any(|block| block.id == id)
+}
+
+/// Whether blocks put in after another are in a story that goes: then they
+/// go with it. Blocks that start a story themselves stay.
+fn goes_with_story(after: Option<BlockId>, blocks: &[Block], gone: &[Block]) -> bool {
+    let place = gone.iter().position(|block| Some(block.id) == after);
+    let starts_story = blocks.first().is_some_and(Block::is_boundary);
+    place.is_some_and(|place| gone[..=place].iter().any(Block::is_boundary)) && !starts_story
 }
 
 /// The block `after` once `tail` is joined to the one before it.

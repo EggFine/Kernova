@@ -7,7 +7,9 @@
 //! lengths of the groups before its own and look through that one; to put
 //! one in or take one out changes one group, whatever stands after it.
 
-use crate::{Block, BlockId};
+use crate::story::{END, SavedStory};
+use crate::{Block, BlockContent, BlockId};
+use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,9 +18,12 @@ use std::ops::Range;
 /// joined to a neighbour when both have fewer together.
 const GROUP: usize = 128;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Blocks {
+    /// The body's, the one that ends it, and those of the stories.
     list: Vec<Block>,
+    /// How many are the body's.
+    body: usize,
     groups: Vec<Group>,
     /// The key of the group each id is in.
     group_of: HashMap<BlockId, u32>,
@@ -32,14 +37,33 @@ struct Group {
 }
 
 impl Blocks {
-    /// The blocks in this order. Their ids must differ.
-    pub(crate) fn new(list: Vec<Block>) -> Self {
-        let mut blocks = Blocks::default();
-        blocks.insert(0, list);
+    /// The blocks of the body and of the stories, in this order. Their ids
+    /// must differ.
+    pub(crate) fn new(body: Vec<Block>, stories: Vec<Block>) -> Self {
+        let mut blocks = Blocks {
+            list: Vec::new(),
+            body: 0,
+            groups: Vec::new(),
+            group_of: HashMap::new(),
+            next_key: 0,
+        };
+        let end = Block {
+            id: END,
+            content: BlockContent::End,
+        };
+        blocks.insert(0, std::iter::once(end).chain(stories).collect());
+        blocks.body = 0;
+        blocks.insert(0, body);
         blocks
     }
 
-    pub(crate) fn as_slice(&self) -> &[Block] {
+    /// The body's blocks.
+    pub(crate) fn body(&self) -> &[Block] {
+        &self.list[..self.body]
+    }
+
+    /// All blocks: the body's, the one that ends it and the stories'.
+    pub(crate) fn all(&self) -> &[Block] {
         &self.list
     }
 
@@ -73,6 +97,10 @@ impl Blocks {
         }
         let ids: Vec<BlockId> = blocks.iter().map(|block| block.id).collect();
         self.list.splice(index..index, blocks);
+        // Right before the block that ends the body is still the body.
+        if index <= self.body {
+            self.body += ids.len();
+        }
         // Into the group the block before it is in, if there is one.
         let (mut at, mut start) = (0, 0);
         while at < self.groups.len() && start + self.groups[at].ids.len() < index {
@@ -111,6 +139,7 @@ impl Blocks {
     /// Takes the blocks of a range out of the list.
     pub(crate) fn remove(&mut self, range: Range<usize>) -> Vec<Block> {
         let removed: Vec<Block> = self.list.splice(range.clone(), []).collect();
+        self.body -= range.end.min(self.body) - range.start.min(self.body);
         for block in &removed {
             self.group_of.remove(&block.id);
         }
@@ -162,9 +191,17 @@ impl PartialEq for Blocks {
     }
 }
 
+/// As fields of the document: `blocks`, and `stories` if there are any.
 impl Serialize for Blocks {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.list.serialize(serializer)
+        let stories = SavedStory::all_of(&self.list[self.body..]);
+        let count = 1 + usize::from(!stories.is_empty());
+        let mut fields = serializer.serialize_struct("Blocks", count)?;
+        fields.serialize_field("blocks", self.body())?;
+        if !stories.is_empty() {
+            fields.serialize_field("stories", &stories)?;
+        }
+        fields.end()
     }
 }
 
@@ -197,7 +234,7 @@ mod tests {
     #[test]
     fn ids_are_found_after_many_random_changes() {
         let mut rng = Rng::new(7);
-        let mut blocks = Blocks::new((1..=1000).map(block).collect());
+        let mut blocks = Blocks::new((1..=1000).map(block).collect(), Vec::new());
         let mut next = 1001;
         check(&blocks);
         for round in 0..4_000 {
@@ -231,10 +268,10 @@ mod tests {
 
     #[test]
     fn an_emptied_list_fills_again() {
-        let mut blocks = Blocks::new((1..=500).map(block).collect());
+        let mut blocks = Blocks::new((1..=500).map(block).collect(), Vec::new());
         blocks.remove(0..500);
         check(&blocks);
-        assert!(blocks.as_slice().is_empty());
+        assert!(blocks.body().is_empty());
         blocks.insert(0, vec![block(3)]);
         blocks.insert(1, vec![block(4)]);
         blocks.insert(0, vec![block(2)]);

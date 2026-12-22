@@ -3,7 +3,8 @@
 //! A [`Document`] is a list of [`Block`]s, each with a stable [`BlockId`].
 //! Paragraphs hold [`Run`]s of text with character formatting, a paragraph
 //! style and direct paragraph formatting, at the level of detail DOCX needs.
-//! Tables are paragraphs marked with their cell; see [`TableDef`].
+//! Tables are paragraphs marked with their cell; see [`TableDef`]. Notes,
+//! comments and other texts beside the body are stories; see [`StoryId`].
 //! Markdown maps onto a subset of it.
 //!
 //! Every change goes through [`Document::edit`], which records a
@@ -33,6 +34,7 @@ mod paragraph;
 mod search;
 mod settle;
 mod step;
+mod story;
 mod style;
 mod table;
 #[cfg(test)]
@@ -60,6 +62,7 @@ pub use page::{Margins, PageSetup, PaperSize};
 pub use paragraph::{Paragraph, Run};
 pub use search::find_in_text;
 pub use step::{Lines, Part, Setting, Step, Stretch};
+pub use story::{StoryId, StoryKind};
 pub use style::{
     Alignment, Color, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style,
     StyleKind, Styles, VerticalAlign,

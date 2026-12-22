@@ -1,8 +1,10 @@
 //! What a transaction changed, for views that keep results for each block,
 //! such as an editor's layout, and want to redo only those it touched.
 
-use crate::{BlockId, Document, ListId, Part, Setting, Step, StyleId, TableId, Transaction};
-use std::collections::BTreeSet;
+use crate::{
+    BlockId, Document, ListId, Part, Setting, Step, StoryId, StyleId, TableId, Transaction,
+};
+use std::collections::{BTreeSet, HashSet};
 
 /// Blocks that took the place of others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +35,8 @@ pub struct Changes {
     pub page: bool,
     /// Whether the headers or footers changed.
     pub header_footer: bool,
+    /// Stories beside the body that were added, changed or removed.
+    pub stories: BTreeSet<StoryId>,
 }
 
 impl Changes {
@@ -49,12 +53,13 @@ impl Changes {
         self.styles.extend(later.styles);
         self.page |= later.page;
         self.header_footer |= later.header_footer;
+        self.stories.extend(later.stories);
     }
 }
 
 impl Transaction {
-    /// What this transaction changed, told by the document it left. A block
-    /// it changed several times is there once.
+    /// What this transaction changed, told by the document it left. Of the
+    /// body's blocks, each it changed is there, if several times, once.
     pub fn changes(&self, after: &Document) -> Changes {
         let mut changes = Changes::default();
         let mut written = BTreeSet::new();
@@ -62,9 +67,9 @@ impl Transaction {
             match step {
                 Step::InsertText { at, .. }
                 | Step::DeleteText { at, .. }
-                | Step::FormatText { at, .. } => written.extend(after.index_of(at.block)),
+                | Step::FormatText { at, .. } => written.extend(after.place_of(at.block)),
                 Step::Set(setting) => match setting {
-                    Setting::Paragraph(id, _) => written.extend(after.index_of(*id)),
+                    Setting::Paragraph(id, _) => written.extend(after.place_of(*id)),
                     Setting::Page(_) => changes.page = true,
                     Setting::HeaderFooter(_) => changes.header_footer = true,
                     Setting::Meta(_) => {}
@@ -91,9 +96,15 @@ impl Transaction {
                 | Step::MoveBlocks { .. } => {}
             }
         }
-        changes.blocks = self.rearranged(after);
+        self.rearranged(after, &mut changes);
         // What is still there and changed only in place, at the end.
         for index in written {
+            if index >= after.blocks().len() {
+                changes
+                    .stories
+                    .extend(after.story_of(after.all_blocks()[index].id));
+                continue;
+            }
             match changes.blocks.last_mut() {
                 Some(last)
                     if last.removed == last.inserted && last.index + last.removed == index =>
@@ -111,10 +122,10 @@ impl Transaction {
         changes
     }
 
-    /// The blocks that came, went or were cut or joined, in the order it
+    /// Adds the blocks that came, went or were cut or joined, in the order it
     /// happened. The steps name blocks by their ids; where those were is
     /// found by going back from how the blocks stand after the last step.
-    fn rearranged(&self, after: &Document) -> Vec<BlocksReplaced> {
+    fn rearranged(&self, after: &Document, changes: &mut Changes) {
         let is_rearranging = |step: &&Step| {
             matches!(
                 step,
@@ -126,38 +137,42 @@ impl Transaction {
             )
         };
         let mut steps = self.steps.iter().rev().filter(is_rearranging).peekable();
-        let mut blocks = Vec::new();
         // The ids as they stood after the step at hand, once one was undone.
         let mut ids: Option<Vec<BlockId>> = None;
+        // Which ids start a story, and how many blocks the body has.
+        let mut heads: HashSet<BlockId> = after.stories().map(|(id, _)| id.0).collect();
+        let mut body = after.blocks().len();
         while let Some(step) = steps.next() {
-            let index_of = |id: BlockId| match &ids {
+            let place_of = |id: BlockId| match &ids {
                 Some(ids) => ids.iter().position(|other| *other == id),
-                None => after.index_of(id),
+                None => after.place_of(id),
             };
-            let index_after = |after: Option<BlockId>| match after {
-                Some(id) => index_of(id).map_or(0, |index| index + 1),
+            let place_after = |after: Option<BlockId>| match after {
+                Some(id) => place_of(id).map_or(0, |place| place + 1),
                 None => 0,
             };
             // Backwards: what stands there now, and what stood there before.
             let mut undone: Vec<(usize, usize, Vec<BlockId>)> = Vec::new();
             match step {
                 Step::Split { at, .. } => {
-                    undone.push((index_of(at.block).unwrap_or(0), 2, vec![at.block]));
+                    undone.push((place_of(at.block).unwrap_or(0), 2, vec![at.block]));
                 }
                 Step::Join { at, tail, .. } => {
-                    let index = index_of(at.block).unwrap_or(0);
-                    undone.push((index, 1, vec![at.block, *tail]));
+                    let place = place_of(at.block).unwrap_or(0);
+                    undone.push((place, 1, vec![at.block, *tail]));
                 }
                 Step::InsertBlocks { after, blocks } => {
-                    undone.push((index_after(*after), blocks.len(), Vec::new()));
+                    undone.push((place_after(*after), blocks.len(), Vec::new()));
                 }
                 Step::DeleteBlocks { after, blocks } => {
+                    let starts = blocks.iter().filter(|block| block.is_boundary());
+                    heads.extend(starts.map(|block| block.id));
                     let gone = blocks.iter().map(|block| block.id).collect();
-                    undone.push((index_after(*after), 0, gone));
+                    undone.push((place_after(*after), 0, gone));
                 }
                 Step::MoveBlocks { blocks, from, to } => {
-                    let (len, back) = (blocks.len(), index_after(*to));
-                    let mut start = index_after(*from);
+                    let (len, back) = (blocks.len(), place_after(*to));
+                    let mut start = place_after(*from);
                     if start > back {
                         start -= len;
                     }
@@ -166,21 +181,38 @@ impl Transaction {
                 }
                 _ => {}
             }
-            for (index, inserted, before) in undone {
-                blocks.push(BlocksReplaced {
-                    index,
-                    removed: before.len(),
-                    inserted,
-                });
+            for (place, inserted, before) in undone {
+                let removed = before.len();
+                if place + inserted <= body && place <= body {
+                    changes.blocks.push(BlocksReplaced {
+                        index: place,
+                        removed,
+                        inserted,
+                    });
+                    body = body + removed - inserted;
+                } else {
+                    // Of stories: those that start here, or the one it is in.
+                    let now = |place: usize| match &ids {
+                        Some(ids) => ids[place],
+                        None => after.all_blocks()[place].id,
+                    };
+                    let here = (place..place + inserted).map(now);
+                    let starts = here.chain(before.iter().copied());
+                    let starts: Vec<BlockId> = starts.filter(|id| heads.contains(id)).collect();
+                    let around = || (0..place).rev().map(now).find(|id| heads.contains(id));
+                    match starts.is_empty() {
+                        true => changes.stories.extend(around().map(StoryId)),
+                        false => changes.stories.extend(starts.into_iter().map(StoryId)),
+                    }
+                }
                 if steps.peek().is_some() {
-                    let all = || after.blocks().iter().map(|block| block.id).collect();
+                    let all = || after.all_blocks().iter().map(|block| block.id).collect();
                     ids.get_or_insert_with(all)
-                        .splice(index..index + inserted, before);
+                        .splice(place..place + inserted, before);
                 }
             }
         }
-        blocks.reverse();
-        blocks
+        changes.blocks.reverse();
     }
 }
 
@@ -238,6 +270,10 @@ mod tests {
             }
             for (id, list) in doc.lists() {
                 assert!(changes.lists.contains(id) || before.list(*id) == Some(list));
+            }
+            for (id, _) in doc.stories().chain(before.stories()) {
+                let known = changes.stories.contains(&id);
+                assert!(known || before.story(id) == doc.story(id));
             }
             for style in doc.styles().iter() {
                 let known = changes.styles.contains(&style.id);

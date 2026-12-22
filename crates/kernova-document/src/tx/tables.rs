@@ -3,9 +3,9 @@
 use super::{Tx, block_before, cell_of};
 use crate::step::{Lines, Part, Setting, Step};
 use crate::{
-    Attribute, Block, BlockId, CellRef, ColumnAttribute, Document, EditError, LineId, LineSpacing,
-    MAX_TABLE_SIZE, Paragraph, ParagraphAttribute, ParagraphProps, Position, RowAttribute,
-    TableAttribute, TableDef, TableId,
+    Attribute, Block, BlockContent, BlockId, CellRef, ColumnAttribute, Document, EditError, LineId,
+    LineSpacing, MAX_TABLE_SIZE, Paragraph, ParagraphAttribute, ParagraphProps, Position,
+    RowAttribute, TableAttribute, TableDef, TableId,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -52,7 +52,7 @@ impl Tx<'_> {
             return Err(EditError::TableInTable);
         }
         let len = paragraph.len();
-        let before = block_before(self.doc.blocks(), index);
+        let before = block_before(self.doc.all_blocks(), index);
         let id = self.add_table(table)?;
         let after = if at.offset == 0 {
             before
@@ -65,15 +65,15 @@ impl Tx<'_> {
         let cells: Vec<CellRef> = self.grid(id)?.cells(id).collect();
         let mut blocks: Vec<Block> = cells
             .into_iter()
-            .map(|cell| self.new_block(cell_paragraph(cell, None)))
+            .map(|cell| self.new_block(BlockContent::Paragraph(cell_paragraph(cell, None))))
             .collect();
         let first = Position::new(blocks[0].id, 0);
         let index = after
-            .and_then(|id| self.doc.index_of(id))
+            .and_then(|id| self.doc.place_of(id))
             .map_or(0, |index| index + 1);
-        let next = self.doc.blocks().get(index);
-        if next.is_none_or(|block| cell_of(block).is_some()) {
-            blocks.push(self.new_block(Paragraph::new()));
+        let next = self.doc.all_blocks().get(index);
+        if next.is_none_or(|block| block.is_boundary() || cell_of(block).is_some()) {
+            blocks.push(self.new_block(BlockContent::Paragraph(Paragraph::new())));
         }
         self.insert_blocks(after, blocks)?;
         Ok((id, first))
@@ -356,7 +356,7 @@ impl Tx<'_> {
         let range = self.table_range(id)?;
         let mut order: Vec<CellRef> = Vec::new();
         let mut by_cell: HashMap<CellRef, Vec<Block>> = HashMap::new();
-        for block in &self.doc.blocks()[range.clone()] {
+        for block in &self.doc.all_blocks()[range.clone()] {
             let Some(cell) = cell_of(block) else { continue };
             by_cell
                 .entry(cell)
@@ -396,7 +396,7 @@ impl Tx<'_> {
             }
             if blocks.is_empty() {
                 let paragraph = fill(&*self.doc, cell);
-                blocks.push(self.new_block(paragraph));
+                blocks.push(self.new_block(BlockContent::Paragraph(paragraph)));
             }
             arranged.extend(blocks);
         }
@@ -413,8 +413,8 @@ impl Tx<'_> {
         range: std::ops::Range<usize>,
         blocks: Vec<Block>,
     ) -> Result<(), EditError> {
-        let before = block_before(self.doc.blocks(), range.start);
-        let old: Vec<Block> = self.doc.blocks()[range.clone()].to_vec();
+        let before = block_before(self.doc.all_blocks(), range.start);
+        let old: Vec<Block> = self.doc.all_blocks()[range.clone()].to_vec();
         let kept: HashSet<BlockId> = blocks.iter().map(|block| block.id).collect();
         let mut end = range.end;
         while end > range.start {
@@ -458,8 +458,8 @@ impl Tx<'_> {
             self.insert_blocks(after, std::mem::take(&mut added))?;
             after = last.or(after);
             if !staying.contains(place) {
-                let index = self.doc.index_of(id).ok_or(EditError::BlockNotFound(id))?;
-                let from = block_before(self.doc.blocks(), index);
+                let index = self.doc.place_of(id).ok_or(EditError::BlockNotFound(id))?;
+                let from = block_before(self.doc.all_blocks(), index);
                 if from != after {
                     self.push(Step::MoveBlocks {
                         blocks: vec![id],
@@ -478,21 +478,21 @@ impl Tx<'_> {
     pub fn remove_table(&mut self, id: TableId) -> Result<Position, EditError> {
         let old = self.grid(id)?;
         let range = self.table_range(id)?;
-        let before = block_before(self.doc.blocks(), range.start);
-        if range.len() == self.doc.blocks().len() {
-            let last = self.doc.blocks().last().map(|block| block.id);
-            let block = self.new_block(Paragraph::new());
+        let before = block_before(self.doc.all_blocks(), range.start);
+        let is_story = before.is_none_or(|id| self.doc.block(id).is_some_and(Block::is_boundary))
+            && self.doc.story_end(range.start) == range.end;
+        if is_story {
+            let last = self
+                .doc
+                .all_blocks()
+                .get(range.end - 1)
+                .map(|block| block.id);
+            let block = self.new_block(BlockContent::Paragraph(Paragraph::new()));
             self.insert_blocks(last, vec![block])?;
         }
         self.delete_blocks(range)?;
         self.push(Step::Remove(Box::new(Part::Table(id, old))))?;
-        let index = before
-            .and_then(|id| self.doc.index_of(id))
-            .map_or(0, |index| index + 1);
-        Ok(match self.doc.blocks().get(index) {
-            Some(block) => Position::new(block.id, 0),
-            None => self.doc.end(),
-        })
+        Ok(self.doc.place_after(before))
     }
 
     /// Deletes a range whose paragraphs are in different cells, or some in a
@@ -504,8 +504,8 @@ impl Tx<'_> {
         start_index: usize,
         end_index: usize,
     ) -> Result<Position, EditError> {
-        let before = block_before(self.doc.blocks(), start_index);
-        let blocks = self.doc.blocks()[start_index..=end_index].to_vec();
+        let before = block_before(self.doc.all_blocks(), start_index);
+        let blocks = self.doc.all_blocks()[start_index..=end_index].to_vec();
         let last = blocks.len() - 1;
         let end_len = blocks[last].as_paragraph().map_or(0, Paragraph::len);
         // Tables covered whole by a range that reaches beyond them go.
@@ -562,23 +562,18 @@ impl Tx<'_> {
         }
         if groups.is_empty() {
             let last = blocks.last().map(|block| block.id);
-            let block = self.new_block(Paragraph::new());
+            let block = self.new_block(BlockContent::Paragraph(Paragraph::new()));
             self.insert_blocks(last, vec![block])?;
         }
         for (id, count) in left {
-            let index = self.doc.index_of(id).ok_or(EditError::BlockNotFound(id))?;
+            let index = self.doc.place_of(id).ok_or(EditError::BlockNotFound(id))?;
             self.delete_blocks(index..index + count)?;
         }
         let at = match groups.first() {
             Some(&(_, first, _)) => {
                 Position::new(blocks[first].id, if first == 0 { start.offset } else { 0 })
             }
-            None => {
-                let index = before
-                    .and_then(|id| self.doc.index_of(id))
-                    .map_or(0, |index| index + 1);
-                Position::new(self.doc.blocks()[index].id, 0)
-            }
+            None => self.doc.place_after(before),
         };
         for (_, first, final_) in groups {
             let len = blocks[final_].as_paragraph().map_or(0, Paragraph::len);
@@ -598,7 +593,7 @@ impl Tx<'_> {
 
     /// The blocks of a table's paragraphs.
     fn table_range(&self, id: TableId) -> Result<std::ops::Range<usize>, EditError> {
-        self.doc.table_blocks(id).ok_or(EditError::BrokenTable(id))
+        self.doc.table_places(id).ok_or(EditError::BrokenTable(id))
     }
 }
 

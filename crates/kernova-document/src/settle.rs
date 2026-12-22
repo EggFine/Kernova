@@ -40,15 +40,16 @@ impl Document {
             None => true,
         };
         let paragraphs_fit = self
-            .paragraphs()
+            .all_paragraphs()
             .all(|(_, paragraph)| self.names_styles_right(paragraph));
-        let ends_well = self
-            .blocks()
-            .last()
-            .is_some_and(|block| cell_of(block).is_none());
-        ends_well
+        let blocks = self.all_blocks();
+        let ends_well = |(index, block): (usize, &Block)| {
+            !block.is_boundary() || !lacks_end(index.checked_sub(1).map(|index| &blocks[index]))
+        };
+        blocks.iter().enumerate().all(ends_well)
+            && !lacks_end(blocks.last())
             && paragraphs_fit
-            && self.blocks().iter().all(named)
+            && blocks.iter().all(named)
             && self.validate_tables(&tables).is_ok()
     }
 }
@@ -72,7 +73,7 @@ impl Tx<'_> {
     fn settle_styles(&mut self) -> Result<(), EditError> {
         let doc = self.doc();
         let wrong: Vec<BlockId> = doc
-            .paragraphs()
+            .all_paragraphs()
             .filter(|(_, paragraph)| !doc.names_styles_right(paragraph))
             .map(|(id, _)| id)
             .collect();
@@ -99,7 +100,7 @@ impl Tx<'_> {
         self.settle_grids()?;
         self.settle_styles()?;
         let blocks = self.settled_blocks();
-        self.arrange(0..self.doc().blocks().len(), blocks)
+        self.arrange(0..self.doc().all_blocks().len(), blocks)
     }
 
     /// Splits merged cells that overlap others, and removes grids without
@@ -163,7 +164,7 @@ impl Tx<'_> {
         let mut cells: HashMap<CellRef, Vec<Block>> = HashMap::new();
         let mut last_cell: HashMap<TableId, CellRef> = HashMap::new();
         let mut homeless: HashMap<TableId, Vec<Block>> = HashMap::new();
-        for block in doc.blocks() {
+        for block in doc.all_blocks() {
             let Some(cell) = cell_of(block) else {
                 pieces.push(Piece::Block(block.clone()));
                 continue;
@@ -199,10 +200,10 @@ impl Tx<'_> {
             }
         }
 
-        let mut settled = Vec::with_capacity(doc.blocks().len());
+        let mut settled = Vec::with_capacity(doc.all_blocks().len());
         let mut made = HashSet::new();
         let mut new_block = |parts: &[u64], paragraph: Paragraph| {
-            let is_taken = |id| made.contains(&id) || doc.index_of(BlockId(id)).is_some();
+            let is_taken = |id| made.contains(&id) || doc.place_of(BlockId(id)).is_some();
             let id = settled_id(parts, is_taken);
             made.insert(id);
             Block {
@@ -213,6 +214,9 @@ impl Tx<'_> {
         for piece in pieces {
             let id = match piece {
                 Piece::Block(block) => {
+                    if block.is_boundary() {
+                        end_story(&mut settled, &mut new_block);
+                    }
                     settled.push(block);
                     continue;
                 }
@@ -232,11 +236,27 @@ impl Tx<'_> {
                 }
             }
         }
-        if settled.last().is_none_or(|block| cell_of(block).is_some()) {
-            let last = settled.last().map_or(0, |block| block.id.0);
-            settled.push(new_block(&[2, last], Paragraph::new()));
-        }
+        end_story(&mut settled, &mut new_block);
         settled
+    }
+}
+
+/// Whether a story that ends in `last`, or is empty and starts with it,
+/// lacks the paragraph it must end in.
+fn lacks_end(last: Option<&Block>) -> bool {
+    last.is_none_or(|last| match last.content {
+        BlockContent::Paragraph(_) => cell_of(last).is_some(),
+        BlockContent::Story(_) => true,
+        // No story starts right after the body.
+        BlockContent::End => false,
+    })
+}
+
+/// Puts a paragraph at the end of a story that lacks one.
+fn end_story(settled: &mut Vec<Block>, new_block: &mut impl FnMut(&[u64], Paragraph) -> Block) {
+    if lacks_end(settled.last()) {
+        let last = settled.last().map_or(0, |block| block.id.0);
+        settled.push(new_block(&[2, last], Paragraph::new()));
     }
 }
 

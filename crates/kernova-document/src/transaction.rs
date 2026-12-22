@@ -1,7 +1,8 @@
 //! Edits: [`Document::edit`], and the [`Transaction`]s it records.
 
 use crate::step::{Step, runs_len};
-use crate::{BlockId, Document, EditError, Origin, Position, Range, Tx};
+use crate::transform::holds;
+use crate::{Block, BlockId, Document, EditError, Origin, Position, Range, Tx};
 
 /// The steps of one edit, applied together and undone together.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -54,13 +55,7 @@ impl Transaction {
     pub fn map_position(&self, doc: &Document, at: Position) -> Position {
         match Place::follow(at, &self.steps) {
             Place::Text { at, .. } => clamp_to_paragraph(doc, at),
-            Place::After(block) => {
-                let index = block.and_then(|id| doc.index_of(id)).map_or(0, |i| i + 1);
-                match doc.blocks().get(index) {
-                    Some(block) => Position::new(block.id, 0),
-                    None => doc.end(),
-                }
-            }
+            Place::After(block) => doc.place_after(block),
         }
     }
 }
@@ -118,10 +113,8 @@ impl Place {
                     Step::Join { at: end, tail, .. } if *tail == at.block => {
                         to(end.block, end.offset + at.offset)
                     }
-                    Step::DeleteBlocks { after, blocks }
-                        if blocks.iter().any(|block| block.id == at.block) =>
-                    {
-                        Place::After(*after)
+                    Step::DeleteBlocks { after, blocks } if holds(blocks, at.block) => {
+                        Place::After(before_deleted(*after, blocks, at.block))
                     }
                     _ => self,
                 }
@@ -130,15 +123,24 @@ impl Place {
             Place::After(Some(id)) => match step {
                 Step::Split { at, tail, .. } if at.block == id => Place::After(Some(*tail)),
                 Step::Join { at, tail, .. } if *tail == id => Place::After(Some(at.block)),
-                Step::DeleteBlocks { after, blocks }
-                    if blocks.iter().any(|block| block.id == id) =>
-                {
-                    Place::After(*after)
+                Step::DeleteBlocks { after, blocks } if holds(blocks, id) => {
+                    Place::After(before_deleted(*after, blocks, id))
                 }
                 _ => self,
             },
         }
     }
+}
+
+/// The block that stands before one of those that go, once they are gone. If
+/// its story goes too, the start of the body stands in for it.
+fn before_deleted(after: Option<BlockId>, blocks: &[Block], id: BlockId) -> Option<BlockId> {
+    let mut until = blocks.iter().take_while(|block| block.id != id);
+    let story_goes = until.any(Block::is_boundary)
+        || blocks
+            .iter()
+            .any(|block| block.id == id && block.is_boundary());
+    after.filter(|_| !story_goes)
 }
 
 /// Where a selection is after steps. An end whose paragraph they removed

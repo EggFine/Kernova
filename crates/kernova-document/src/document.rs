@@ -1,10 +1,11 @@
 use crate::blocks::Blocks;
 use crate::id::IdCounter;
 use crate::step::Part;
+use crate::story::{END, SavedStory};
 use crate::{
     AreaGrid, BlockId, CellRef, EditError, HeaderFooter, ImageData, ImageId, LineId, ListDef,
-    ListId, MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, Style, StyleId,
-    StyleKind, Styles, TableDef, TableId,
+    ListId, MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, StoryId,
+    StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -42,6 +43,13 @@ pub struct Imported {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BlockContent {
     Paragraph(Paragraph),
+    /// Starts a [story](StoryId), whose blocks follow it. It is in steps,
+    /// but not among the blocks a document gives.
+    #[serde(skip)]
+    Story(StoryKind),
+    /// Ends the body. It is in steps only by its id.
+    #[serde(skip)]
+    End,
 }
 
 /// A top-level piece of the document with a stable id.
@@ -56,12 +64,14 @@ impl Block {
     pub fn as_paragraph(&self) -> Option<&Paragraph> {
         match &self.content {
             BlockContent::Paragraph(paragraph) => Some(paragraph),
+            BlockContent::Story(_) | BlockContent::End => None,
         }
     }
 
     pub fn as_paragraph_mut(&mut self) -> Option<&mut Paragraph> {
         match &mut self.content {
             BlockContent::Paragraph(paragraph) => Some(paragraph),
+            BlockContent::Story(_) | BlockContent::End => None,
         }
     }
 }
@@ -103,7 +113,8 @@ impl Range {
 /// A Kernova document.
 ///
 /// Read it through the accessors and change it through [`Document::edit`].
-/// It always holds at least one block, and block ids are unique within it.
+/// Its body always holds at least one block, as does each
+/// [story](StoryId) beside it, and block ids are unique within it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "DocumentData")]
 pub struct Document {
@@ -117,6 +128,7 @@ pub struct Document {
     images: BTreeMap<ImageId, ImageData>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     tables: BTreeMap<TableId, TableDef>,
+    #[serde(flatten)]
     blocks: Blocks,
     #[serde(skip)]
     ids: Ids,
@@ -182,7 +194,7 @@ impl Document {
 
     /// The pictures some paragraph shows, which are the ones worth saving.
     pub fn referenced_images(&self) -> BTreeSet<ImageId> {
-        self.paragraphs()
+        self.all_paragraphs()
             .flat_map(|(_, paragraph)| paragraph.images().map(|(_, image)| image.image))
             .collect()
     }
@@ -193,7 +205,7 @@ impl Document {
     pub fn without_unused(&self) -> Document {
         let images = self.referenced_images();
         let tables: BTreeSet<TableId> = self
-            .paragraphs()
+            .all_paragraphs()
             .filter_map(|(_, paragraph)| Some(paragraph.cell?.table))
             .collect();
         let mut doc = self.clone();
@@ -212,12 +224,18 @@ impl Document {
     }
 
     /// The range of indices in [`Document::blocks`] that a table's
-    /// paragraphs take up, or `None` if no paragraph is in it.
+    /// paragraphs take up, or `None` if no paragraph of the body is in it.
     pub fn table_blocks(&self, id: TableId) -> Option<std::ops::Range<usize>> {
+        self.table_places(id)
+            .filter(|range| range.end <= self.blocks().len())
+    }
+
+    /// Like [`Document::table_blocks`], among all blocks.
+    pub(crate) fn table_places(&self, id: TableId) -> Option<std::ops::Range<usize>> {
         let in_table =
             |block: &Block| block.as_paragraph().and_then(|p| p.cell).map(|c| c.table) == Some(id);
-        let start = self.blocks().iter().position(in_table)?;
-        let len = self.blocks()[start..]
+        let start = self.all_blocks().iter().position(in_table)?;
+        let len = self.all_blocks()[start..]
             .iter()
             .take_while(|block| in_table(block))
             .count();
@@ -226,10 +244,10 @@ impl Document {
 
     /// The ids of the paragraphs in a cell, in order.
     pub fn cell_blocks(&self, cell: CellRef) -> Vec<BlockId> {
-        let Some(range) = self.table_blocks(cell.table) else {
+        let Some(range) = self.table_places(cell.table) else {
             return Vec::new();
         };
-        self.blocks()[range]
+        self.all_blocks()[range]
             .iter()
             .filter(|block| block.as_paragraph().and_then(|p| p.cell) == Some(cell))
             .map(|block| block.id)
@@ -245,31 +263,53 @@ impl Document {
         }
     }
 
+    /// The body's blocks.
     pub fn blocks(&self) -> &[Block] {
-        self.blocks.as_slice()
+        self.blocks.body()
     }
 
-    /// Index of the block in [`Document::blocks`].
+    /// The body's blocks, the one that ends it, and for each story the one
+    /// that starts it and its blocks.
+    pub(crate) fn all_blocks(&self) -> &[Block] {
+        self.blocks.all()
+    }
+
+    /// Index of a block of the body in [`Document::blocks`].
     pub fn index_of(&self, id: BlockId) -> Option<usize> {
+        self.place_of(id)
+            .filter(|place| *place < self.blocks().len())
+    }
+
+    /// Index of a block in [`Document::all_blocks`].
+    pub(crate) fn place_of(&self, id: BlockId) -> Option<usize> {
         self.blocks.index_of(id)
     }
 
+    /// A block of the body or a story.
     pub fn block(&self, id: BlockId) -> Option<&Block> {
-        self.blocks().get(self.index_of(id)?)
+        self.all_blocks().get(self.place_of(id)?)
     }
 
+    /// A paragraph of the body or a story.
     pub fn paragraph(&self, id: BlockId) -> Option<&Paragraph> {
         self.block(id).and_then(Block::as_paragraph)
     }
 
-    /// Iterates over the paragraphs with their ids.
+    /// Iterates over the body's paragraphs with their ids.
     pub fn paragraphs(&self) -> impl Iterator<Item = (BlockId, &Paragraph)> {
         self.blocks()
             .iter()
             .filter_map(|block| Some((block.id, block.as_paragraph()?)))
     }
 
-    /// The document's text, one line per paragraph.
+    /// Iterates over the paragraphs of the body and of every story.
+    pub fn all_paragraphs(&self) -> impl Iterator<Item = (BlockId, &Paragraph)> {
+        self.all_blocks()
+            .iter()
+            .filter_map(|block| Some((block.id, block.as_paragraph()?)))
+    }
+
+    /// The body's text, one line per paragraph.
     pub fn plain_text(&self) -> String {
         let lines: Vec<String> = self.paragraphs().map(|(_, p)| p.text()).collect();
         lines.join("\n")
@@ -291,11 +331,17 @@ impl Document {
     }
 
     /// Orders two positions in reading order. `None` if either block does not
-    /// exist.
+    /// exist, or if they are in different stories.
     pub fn compare(&self, a: Position, b: Position) -> Option<Ordering> {
-        let a_index = self.index_of(a.block)?;
-        let b_index = self.index_of(b.block)?;
-        Some(a_index.cmp(&b_index).then(a.offset.cmp(&b.offset)))
+        let a_place = self.place_of(a.block)?;
+        let b_place = self.place_of(b.block)?;
+        let (first, last) = (a_place.min(b_place), a_place.max(b_place));
+        // Both in the body, or no other story starts between them.
+        let together = last < self.blocks().len()
+            || !self.all_blocks()[first..=last]
+                .iter()
+                .any(Block::is_boundary);
+        together.then(|| a_place.cmp(&b_place).then(a.offset.cmp(&b.offset)))
     }
 
     /// Paragraph formatting after applying the paragraph's style.
@@ -344,7 +390,7 @@ impl Document {
             start_paragraph.len(),
         )];
         fragment.extend(
-            self.blocks()[start_index + 1..end_index]
+            self.all_blocks()[start_index + 1..end_index]
                 .iter()
                 .filter_map(Block::as_paragraph)
                 .cloned(),
@@ -359,22 +405,21 @@ impl Document {
             Some(Ordering::Greater) => Ok((range.end, range.start)),
             Some(_) => Ok((range.start, range.end)),
             None => {
-                let missing = if !self.blocks.contains(range.start.block) {
-                    range.start.block
-                } else {
-                    range.end.block
-                };
-                Err(EditError::BlockNotFound(missing))
+                let mut ends = [range.start.block, range.end.block].into_iter();
+                match ends.find(|id| !self.blocks.contains(*id)) {
+                    Some(missing) => Err(EditError::BlockNotFound(missing)),
+                    None => Err(EditError::AcrossStories),
+                }
             }
         }
     }
 
-    /// The index and paragraph of a valid position.
+    /// The index among all blocks and the paragraph of a valid position.
     pub(crate) fn checked(&self, at: Position) -> Result<(usize, &Paragraph), EditError> {
         let index = self
-            .index_of(at.block)
+            .place_of(at.block)
             .ok_or(EditError::BlockNotFound(at.block))?;
-        let paragraph = self.blocks()[index]
+        let paragraph = self.all_blocks()[index]
             .as_paragraph()
             .ok_or(EditError::NotAParagraph(at.block))?;
         if !paragraph.is_char_boundary(at.offset) {
@@ -437,7 +482,7 @@ impl Document {
         // The index of each table's first and last paragraph, and its cells
         // in document order.
         let mut found: HashMap<TableId, (usize, usize, Vec<CellRef>)> = HashMap::new();
-        for (index, block) in self.blocks().iter().enumerate() {
+        for (index, block) in self.all_blocks().iter().enumerate() {
             let Some(cell) = block.as_paragraph().and_then(|p| p.cell) else {
                 continue;
             };
@@ -497,7 +542,7 @@ impl Document {
         let session = self.ids.session;
         self.ids = Ids {
             session,
-            blocks: IdCounter::new(session, self.blocks().iter().map(|block| block.id.0)),
+            blocks: IdCounter::new(session, self.all_blocks().iter().map(|block| block.id.0)),
             lists: IdCounter::new(session, self.lists.keys().map(|id| id.0)),
             images: IdCounter::new(session, self.images.keys().map(|id| id.0)),
             tables: IdCounter::new(session, self.tables.keys().map(|id| id.0)),
@@ -641,6 +686,8 @@ pub struct DocumentBuilder {
     pub images: BTreeMap<ImageId, ImageData>,
     pub tables: BTreeMap<TableId, TableDef>,
     pub paragraphs: Vec<Paragraph>,
+    /// The texts beside the body; see [`DocumentBuilder::add_story`].
+    pub stories: Vec<(StoryKind, Vec<Paragraph>)>,
 }
 
 impl DocumentBuilder {
@@ -666,6 +713,13 @@ impl DocumentBuilder {
         id
     }
 
+    /// Adds a text beside the body and returns its id, for what shows it to
+    /// name.
+    pub fn add_story(&mut self, kind: StoryKind, paragraphs: Vec<Paragraph>) -> StoryId {
+        self.stories.push((kind, paragraphs));
+        StoryId(BlockId(self.stories.len() as u64))
+    }
+
     pub fn push(&mut self, paragraph: Paragraph) -> &mut Self {
         self.paragraphs.push(paragraph);
         self
@@ -674,10 +728,9 @@ impl DocumentBuilder {
     pub fn build(self) -> Document {
         let mut styles = self.styles;
         let mut lists = self.lists;
-        let mut paragraphs = self.paragraphs;
-        if paragraphs.is_empty() {
-            paragraphs.push(Paragraph::new());
-        }
+        let (kinds, mut texts): (Vec<StoryKind>, Vec<Vec<Paragraph>>) =
+            self.stories.into_iter().unzip();
+        texts.insert(0, self.paragraphs);
         if !styles.contains(&StyleId::NORMAL)
             && let Some(normal) = Styles::builtin().get(&StyleId::NORMAL)
         {
@@ -685,11 +738,13 @@ impl DocumentBuilder {
         }
         let images = self.images;
         let mut tables = self.tables;
-        repair_tables(&mut paragraphs, &mut tables);
-        if paragraphs.last().is_some_and(|p| p.cell.is_some()) {
-            paragraphs.push(Paragraph::new());
+        repair_tables(&mut texts, &mut tables);
+        for paragraphs in &mut texts {
+            if paragraphs.last().is_none_or(|p| p.cell.is_some()) {
+                paragraphs.push(Paragraph::new());
+            }
         }
-        for paragraph in &mut paragraphs {
+        for paragraph in texts.iter_mut().flatten() {
             // An image of a picture the builder lacks has nothing to show.
             paragraph.runs.retain(|run| {
                 run.props
@@ -714,13 +769,24 @@ impl DocumentBuilder {
             }
         }
         styles.drop_dangling_next();
-        let blocks: Vec<Block> = paragraphs
-            .into_iter()
-            .zip(1..)
-            .map(|(paragraph, id)| Block {
-                id: BlockId(id),
+        // The stories have the first ids, as the builder gave them out.
+        let mut ids = (kinds.len() as u64 + 1..).map(BlockId);
+        let mut texts = texts.into_iter().map(|paragraphs| {
+            let blocks = paragraphs.into_iter().zip(&mut ids);
+            let blocks = blocks.map(|(paragraph, id)| Block {
+                id,
                 content: BlockContent::Paragraph(paragraph),
-            })
+            });
+            blocks.collect::<Vec<Block>>()
+        });
+        let blocks = texts.next().unwrap_or_default();
+        let heads = (1..).zip(kinds).map(|(id, kind)| Block {
+            id: BlockId(id),
+            content: BlockContent::Story(kind),
+        });
+        let stories = heads
+            .zip(texts)
+            .flat_map(|(head, blocks)| std::iter::once(head).chain(blocks))
             .collect();
         for table in tables.values_mut() {
             table.sort_merges();
@@ -733,7 +799,7 @@ impl DocumentBuilder {
             lists,
             images,
             tables,
-            blocks: Blocks::new(blocks),
+            blocks: Blocks::new(blocks, stories),
             ids: Ids::default(),
         };
         document.count_ids();
@@ -741,15 +807,15 @@ impl DocumentBuilder {
     }
 }
 
-/// Makes the tables of built paragraphs follow the document's rules. A
+/// Makes the tables of built texts follow the document's rules. A
 /// paragraph naming a missing table, row or column leaves the table; a
 /// table's paragraphs apart from its first ones leave it too. Each table's
 /// paragraphs are put in reading order, a cell without any gets an empty
 /// one, and tables without paragraphs or with an unusable grid are dropped.
-fn repair_tables(paragraphs: &mut Vec<Paragraph>, tables: &mut BTreeMap<TableId, TableDef>) {
+fn repair_tables(texts: &mut [Vec<Paragraph>], tables: &mut BTreeMap<TableId, TableDef>) {
     tables.retain(|_, table| table.is_valid());
     if tables.is_empty() {
-        for paragraph in paragraphs.iter_mut() {
+        for paragraph in texts.iter_mut().flatten() {
             paragraph.cell = None;
         }
         return;
@@ -761,51 +827,53 @@ fn repair_tables(paragraphs: &mut Vec<Paragraph>, tables: &mut BTreeMap<TableId,
         .map(|(id, table)| (*id, table.area_grid()))
         .collect();
     let mut seen = HashSet::new();
-    let mut current = None;
-    for paragraph in paragraphs.iter_mut() {
-        // A paragraph of a cell a merged cell covers goes into the merged
-        // cell; one of a cell the grid lacks leaves the table.
-        if let Some(cell) = paragraph.cell {
-            paragraph.cell = tables
-                .get(&cell.table)
-                .and_then(|t| t.anchor_in(&grids[&cell.table], cell));
-        }
-        let table = paragraph.cell.map(|cell| cell.table);
-        if table != current {
-            if let Some(id) = table
-                && !seen.insert(id)
-            {
-                paragraph.cell = None;
+    for paragraphs in texts {
+        let mut current = None;
+        for paragraph in paragraphs.iter_mut() {
+            // A paragraph of a cell a merged cell covers goes into the merged
+            // cell; one of a cell the grid lacks leaves the table.
+            if let Some(cell) = paragraph.cell {
+                paragraph.cell = tables
+                    .get(&cell.table)
+                    .and_then(|t| t.anchor_in(&grids[&cell.table], cell));
             }
-            current = paragraph.cell.map(|cell| cell.table);
+            let table = paragraph.cell.map(|cell| cell.table);
+            if table != current {
+                if let Some(id) = table
+                    && !seen.insert(id)
+                {
+                    paragraph.cell = None;
+                }
+                current = paragraph.cell.map(|cell| cell.table);
+            }
         }
+        let mut repaired = Vec::with_capacity(paragraphs.len());
+        let mut rest = std::mem::take(paragraphs).into_iter().peekable();
+        while let Some(paragraph) = rest.next() {
+            let Some(id) = paragraph.cell.map(|cell| cell.table) else {
+                repaired.push(paragraph);
+                continue;
+            };
+            let table = &tables[&id];
+            let grid = &grids[&id];
+            let mut run = vec![paragraph];
+            while let Some(next) = rest.next_if(|p| p.cell.is_some_and(|cell| cell.table == id)) {
+                run.push(next);
+            }
+            run.sort_by_key(|p| p.cell.and_then(|cell| grid.cell_index(cell)));
+            let mut run = run.into_iter().peekable();
+            for cell in table.cells(id) {
+                let before = repaired.len();
+                while let Some(p) = run.next_if(|p| p.cell == Some(cell)) {
+                    repaired.push(p);
+                }
+                if repaired.len() == before {
+                    repaired.push(Paragraph::new().with_cell(cell));
+                }
+            }
+        }
+        *paragraphs = repaired;
     }
-    let mut repaired = Vec::with_capacity(paragraphs.len());
-    let mut rest = std::mem::take(paragraphs).into_iter().peekable();
-    while let Some(paragraph) = rest.next() {
-        let Some(id) = paragraph.cell.map(|cell| cell.table) else {
-            repaired.push(paragraph);
-            continue;
-        };
-        let table = &tables[&id];
-        let grid = &grids[&id];
-        let mut run = vec![paragraph];
-        while let Some(next) = rest.next_if(|p| p.cell.is_some_and(|cell| cell.table == id)) {
-            run.push(next);
-        }
-        run.sort_by_key(|p| p.cell.and_then(|cell| grid.cell_index(cell)));
-        let mut run = run.into_iter().peekable();
-        for cell in table.cells(id) {
-            let before = repaired.len();
-            while let Some(p) = run.next_if(|p| p.cell == Some(cell)) {
-                repaired.push(p);
-            }
-            if repaired.len() == before {
-                repaired.push(Paragraph::new().with_cell(cell));
-            }
-        }
-    }
-    *paragraphs = repaired;
     tables.retain(|id, _| seen.contains(id));
 }
 
@@ -828,17 +896,24 @@ struct DocumentData {
     #[serde(default)]
     tables: BTreeMap<TableId, TableDef>,
     blocks: Vec<Block>,
+    #[serde(default)]
+    stories: Vec<SavedStory>,
 }
 
 impl TryFrom<DocumentData> for Document {
     type Error = String;
 
     fn try_from(data: DocumentData) -> Result<Self, Self::Error> {
-        if data.blocks.is_empty() {
+        if data.blocks.is_empty() || data.stories.iter().any(SavedStory::is_empty) {
             return Err("a document must have at least one block".into());
         }
-        let mut seen = std::collections::HashSet::new();
-        for block in &data.blocks {
+        let mut stories: Vec<Block> = data
+            .stories
+            .into_iter()
+            .flat_map(SavedStory::into_blocks)
+            .collect();
+        let mut seen = HashSet::from([END]);
+        for block in data.blocks.iter().chain(&stories) {
             if !seen.insert(block.id) {
                 return Err(format!("block id {} is used more than once", block.id));
             }
@@ -846,7 +921,7 @@ impl TryFrom<DocumentData> for Document {
         // Edits count on neighbouring runs to differ, and on merged cells to
         // be in order.
         let mut blocks = data.blocks;
-        for block in &mut blocks {
+        for block in blocks.iter_mut().chain(&mut stories) {
             if let Some(paragraph) = block.as_paragraph_mut() {
                 paragraph.normalize();
             }
@@ -866,11 +941,11 @@ impl TryFrom<DocumentData> for Document {
             lists: data.lists,
             images: data.images,
             tables,
-            blocks: Blocks::new(blocks),
+            blocks: Blocks::new(blocks, stories),
             ids: Ids::default(),
         };
         document.count_ids();
-        for (_, paragraph) in document.paragraphs() {
+        for (_, paragraph) in document.all_paragraphs() {
             document
                 .validate_paragraph(paragraph)
                 .map_err(|error| error.to_string())?;

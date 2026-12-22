@@ -6,6 +6,7 @@ pub(crate) use tables::cell_paragraph;
 
 use crate::diff::{format_step, paragraph_steps};
 use crate::step::{Part, Setting, Step, format_of};
+use crate::story::END;
 use crate::{
     Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, HeaderFooter,
     HeaderFooterAttribute, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListAttribute, ListDef,
@@ -38,16 +39,31 @@ impl<'a> Tx<'a> {
         self.steps
     }
 
-    /// Ends the edit: puts a paragraph after a table that ends the document,
+    /// Ends the edit: puts a paragraph after a table that ends a story,
     /// and checks the tables that changed.
     pub(crate) fn finish(&mut self) -> Result<(), EditError> {
-        if let Some(last) = self.doc.blocks().last()
-            && cell_of(last).is_some()
-            && !self.steps.is_empty()
-        {
-            let after = Some(last.id);
-            let block = self.new_block(Paragraph::new());
-            self.insert_blocks(after, vec![block])?;
+        let ends_in_table = |blocks: &[Block]| {
+            let last = blocks.last();
+            last.filter(|block| cell_of(block).is_some())
+                .map(|last| last.id)
+        };
+        let mut ends = Vec::new();
+        if !self.steps.is_empty() {
+            ends.extend(ends_in_table(self.doc.blocks()));
+        }
+        // A story ends in a table only once an edit was made around it.
+        for id in &self.tables {
+            let table = self.doc.table_places(*id);
+            let Some(end) = table.map(|places| places.end) else {
+                continue;
+            };
+            if end > self.doc.blocks().len() && self.doc.story_end(end - 1) == end {
+                ends.push(self.doc.all_blocks()[end - 1].id);
+            }
+        }
+        for last in ends {
+            let block = self.new_block(BlockContent::Paragraph(Paragraph::new()));
+            self.insert_blocks(Some(last), vec![block])?;
         }
         self.doc.validate_tables(&self.tables)
     }
@@ -107,7 +123,7 @@ impl<'a> Tx<'a> {
         if start == end {
             return Ok(start);
         }
-        let blocks = &self.doc.blocks()[start_index..=end_index];
+        let blocks = &self.doc.all_blocks()[start_index..=end_index];
         if blocks
             .iter()
             .any(|block| cell_of(block) != start_paragraph.cell)
@@ -193,7 +209,7 @@ impl<'a> Tx<'a> {
             return Ok(());
         }
         let mut steps = Vec::new();
-        for (index, block) in (start_index..).zip(&self.doc.blocks()[start_index..=end_index]) {
+        for (index, block) in (start_index..).zip(&self.doc.all_blocks()[start_index..=end_index]) {
             let Some(paragraph) = block.as_paragraph() else {
                 continue;
             };
@@ -252,57 +268,74 @@ impl<'a> Tx<'a> {
     }
 
     /// Inserts whole paragraphs after a block, or at the start with `None`,
-    /// and returns their new ids.
+    /// and returns their new ids. See [`StoryId::start`](crate::StoryId::start)
+    /// for the start of a story.
     pub fn insert_paragraphs(
         &mut self,
         after: Option<BlockId>,
         paragraphs: Vec<Paragraph>,
     ) -> Result<Vec<BlockId>, EditError> {
         if let Some(id) = after
-            && self.doc.index_of(id).is_none()
+            && (id == END || self.doc.place_of(id).is_none())
         {
             return Err(EditError::BlockNotFound(id));
         }
-        for paragraph in &paragraphs {
-            self.doc.validate_paragraph(paragraph)?;
-        }
-        let blocks: Vec<Block> = paragraphs
-            .into_iter()
-            .map(|mut paragraph| {
-                paragraph.normalize();
-                self.new_block(paragraph)
-            })
-            .collect();
+        let blocks = self.new_blocks(paragraphs)?;
         let ids = blocks.iter().map(|block| block.id).collect();
         self.insert_blocks(after, blocks)?;
         Ok(ids)
     }
 
-    /// Removes a block. The last block of a document cannot be removed.
+    /// Checks paragraphs to put in, and gives each its id.
+    pub(crate) fn new_blocks(
+        &mut self,
+        paragraphs: Vec<Paragraph>,
+    ) -> Result<Vec<Block>, EditError> {
+        for paragraph in &paragraphs {
+            self.doc.validate_paragraph(paragraph)?;
+        }
+        let blocks = paragraphs.into_iter().map(|mut paragraph| {
+            paragraph.normalize();
+            self.new_block(BlockContent::Paragraph(paragraph))
+        });
+        Ok(blocks.collect())
+    }
+
+    /// Removes a block. The last block of the document or of a story cannot
+    /// be removed.
     pub fn remove_block(&mut self, id: BlockId) -> Result<(), EditError> {
-        let index = self.doc.index_of(id).ok_or(EditError::BlockNotFound(id))?;
-        if self.doc.blocks().len() == 1 {
+        let index = self.doc.place_of(id).ok_or(EditError::BlockNotFound(id))?;
+        if self.doc.all_blocks()[index].is_boundary() {
+            return Err(EditError::NotAParagraph(id));
+        }
+        if self.doc.is_alone(index) {
             return Err(EditError::LastBlock);
         }
         self.delete_blocks(index..index + 1)
     }
 
     /// Moves the blocks from `first` to `last` to after a block that is none
-    /// of them, or to the start with `None`. A table moves only whole.
+    /// of them, or to the start with `None`. A table moves only whole, and
+    /// blocks move only within their story.
     pub fn move_blocks(
         &mut self,
         first: BlockId,
         last: BlockId,
         after: Option<BlockId>,
     ) -> Result<(), EditError> {
-        let index = |id: BlockId| self.doc.index_of(id).ok_or(EditError::BlockNotFound(id));
+        let index = |id: BlockId| self.doc.place_of(id).ok_or(EditError::BlockNotFound(id));
         let (start, end) = (index(first)?, index(last)?);
         let to = after.map(index).transpose()?;
         let range = start.min(end)..start.max(end) + 1;
         if to.is_some_and(|to| range.contains(&to)) {
             return Err(EditError::Mismatch);
         }
-        let blocks = self.doc.blocks();
+        let blocks = self.doc.all_blocks();
+        let goes_from = range.start.min(to.map_or(0, |to| to + 1));
+        let goes_to = range.end.max(to.map_or(0, |to| to + 1));
+        if blocks[goes_from..goes_to].iter().any(Block::is_boundary) {
+            return Err(EditError::AcrossStories);
+        }
         let from = block_before(blocks, range.start);
         if from == after {
             return Ok(());
@@ -340,7 +373,9 @@ impl<'a> Tx<'a> {
         // What was after `at` goes on in the last paragraph pasted.
         let tail = self.split(at, format_of(&last))?;
         self.insert_runs(at, first.runs)?;
-        let blocks = middle.map(|paragraph| self.new_block(paragraph)).collect();
+        let blocks = middle
+            .map(|paragraph| self.new_block(BlockContent::Paragraph(paragraph)))
+            .collect();
         self.insert_blocks(Some(at.block), blocks)?;
         self.insert_runs(tail, last.runs)
     }
@@ -453,7 +488,7 @@ impl<'a> Tx<'a> {
         steps.into_iter().try_for_each(|step| self.push(step))
     }
 
-    fn insert_blocks(
+    pub(crate) fn insert_blocks(
         &mut self,
         after: Option<BlockId>,
         blocks: Vec<Block>,
@@ -465,11 +500,11 @@ impl<'a> Tx<'a> {
     }
 
     /// Removes the blocks of a range of indices.
-    fn delete_blocks(&mut self, range: std::ops::Range<usize>) -> Result<(), EditError> {
+    pub(crate) fn delete_blocks(&mut self, range: std::ops::Range<usize>) -> Result<(), EditError> {
         if range.is_empty() {
             return Ok(());
         }
-        let blocks = self.doc.blocks();
+        let blocks = self.doc.all_blocks();
         self.push(Step::DeleteBlocks {
             after: block_before(blocks, range.start),
             blocks: blocks[range].to_vec(),
@@ -491,12 +526,12 @@ impl<'a> Tx<'a> {
     fn note_tables(&mut self, step: &Step) {
         let doc = &*self.doc;
         let around = |id: Option<BlockId>| {
-            let index = id.and_then(|id| doc.index_of(id));
+            let index = id.and_then(|id| doc.place_of(id));
             let next = index.map_or(0, |index| index + 1);
             [index, Some(next)]
                 .into_iter()
                 .flatten()
-                .filter_map(|index| cell_of(doc.blocks().get(index)?))
+                .filter_map(|index| cell_of(doc.all_blocks().get(index)?))
         };
         let cells: Vec<CellRef> = match step {
             Step::Split { at, .. } | Step::Join { at, .. } => around(Some(at.block)).collect(),
@@ -534,15 +569,15 @@ impl<'a> Tx<'a> {
         self.tables.extend(cells.into_iter().map(|cell| cell.table));
     }
 
-    fn new_block(&mut self, paragraph: Paragraph) -> Block {
+    pub(crate) fn new_block(&mut self, content: BlockContent) -> Block {
         Block {
             id: self.doc.alloc_block_id(),
-            content: BlockContent::Paragraph(paragraph),
+            content,
         }
     }
 }
 
-/// The block before the one at an index.
+/// The block before the one at an index, if only one that starts a story.
 pub(crate) fn block_before(blocks: &[Block], index: usize) -> Option<BlockId> {
     Some(blocks.get(index.checked_sub(1)?)?.id)
 }

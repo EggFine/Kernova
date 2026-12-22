@@ -240,7 +240,7 @@ impl Document {
                 paragraph.change_format(at.offset, stretches)?;
             }
             Step::Split { at, tail, format } => {
-                if self.index_of(*tail).is_some() || !format.runs.is_empty() {
+                if self.place_of(*tail).is_some() || !format.runs.is_empty() {
                     return Err(EditError::Mismatch);
                 }
                 let paragraph = self.text_at(*at, 0)?;
@@ -255,17 +255,18 @@ impl Document {
                 self.insert_blocks(Some(at.block), vec![block])?;
             }
             Step::Join { at, tail, format } => {
-                let index = self.index_of(at.block).ok_or(EditError::Mismatch)?;
-                let fits = self.blocks().get(index + 1).is_some_and(|block| {
+                let index = self.place_of(at.block).ok_or(EditError::Mismatch)?;
+                let fits = self.all_blocks().get(index + 1).is_some_and(|block| {
                     block.id == *tail && block.as_paragraph().is_some_and(|p| p.is_like(format))
                 });
-                let len = self.blocks()[index].as_paragraph().map(Paragraph::len);
+                let len = self.all_blocks()[index].as_paragraph().map(Paragraph::len);
                 if !fits || len != Some(at.offset) {
                     return Err(EditError::Mismatch);
                 }
                 let removed = self.remove_blocks(index + 1..index + 2);
                 let runs = removed.into_iter().map(|block| match block.content {
                     BlockContent::Paragraph(paragraph) => paragraph.runs,
+                    BlockContent::Story(_) | BlockContent::End => Vec::new(),
                 });
                 let runs: Vec<Run> = runs.flatten().collect();
                 self.text_at(*at, 0)?.append(runs);
@@ -276,7 +277,7 @@ impl Document {
             Step::DeleteBlocks { after, blocks } => {
                 let start = self.index_after(*after)?;
                 let end = start + blocks.len();
-                if self.blocks().get(start..end) != Some(&blocks[..]) {
+                if self.all_blocks().get(start..end) != Some(&blocks[..]) {
                     return Err(EditError::Mismatch);
                 }
                 self.remove_blocks(start..end);
@@ -284,7 +285,7 @@ impl Document {
             Step::MoveBlocks { blocks, from, to } => {
                 let start = self.index_after(*from)?;
                 let end = start + blocks.len();
-                let stands = self.blocks().get(start..end).is_some_and(|found| {
+                let stands = self.all_blocks().get(start..end).is_some_and(|found| {
                     found
                         .iter()
                         .map(|block| block.id)
@@ -339,7 +340,7 @@ impl Document {
     fn index_after(&self, after: Option<BlockId>) -> Result<usize, EditError> {
         match after {
             None => Ok(0),
-            Some(id) => Ok(self.index_of(id).ok_or(EditError::Mismatch)? + 1),
+            Some(id) => Ok(self.place_of(id).ok_or(EditError::Mismatch)? + 1),
         }
     }
 
@@ -349,7 +350,7 @@ impl Document {
         blocks: Vec<Block>,
     ) -> Result<(), EditError> {
         let index = self.index_after(after)?;
-        if blocks.iter().any(|block| self.index_of(block.id).is_some()) {
+        if blocks.iter().any(|block| self.place_of(block.id).is_some()) {
             return Err(EditError::Mismatch);
         }
         self.add_blocks(index, blocks);

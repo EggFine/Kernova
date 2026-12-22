@@ -3,8 +3,8 @@
 
 use crate::{
     Document, EditError, ImageData, InlineImage, ListDef, ListRef, Metadata, Origin, Paragraph,
-    ParagraphProps, Position, Range, Run, RunProps, Style, StyleId, TableDef, TableId, Transaction,
-    Tx,
+    ParagraphProps, Position, Range, Run, RunProps, StoryKind, Style, StyleId, TableDef, TableId,
+    Transaction, Tx,
 };
 
 /// Numbers that look random but are the same every run.
@@ -70,7 +70,13 @@ fn random_props(rng: &mut Rng) -> RunProps {
 }
 
 fn random_position(doc: &Document, rng: &mut Rng) -> Position {
-    let block = &doc.blocks()[rng.below(doc.blocks().len())];
+    let blocks = doc.all_blocks();
+    let block = loop {
+        let block = &blocks[rng.below(blocks.len())];
+        if !block.is_boundary() {
+            break block;
+        }
+    };
     let paragraph = block.as_paragraph().unwrap();
     let mut offset = rng.below(paragraph.len() + 1);
     while !paragraph.is_char_boundary(offset) {
@@ -98,7 +104,7 @@ fn random_range(doc: &Document, rng: &mut Rng) -> Range {
 /// Makes some edit an editor can make, and returns it. An edit the document
 /// refuses, as one that would break a table, comes out empty.
 pub(crate) fn random_edit(doc: &mut Document, rng: &mut Rng) -> Transaction {
-    let kind = rng.below(28);
+    let kind = rng.below(31);
     let edited = doc.edit(Origin::User, |tx| random_change(tx, kind, rng));
     edited
         .map(|(_, transaction)| transaction)
@@ -217,6 +223,15 @@ fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), Edit
                 }
                 false => tx.split_cell(id, row, column),
             }
+        }
+        (28 | 29, ..) => {
+            let new = (0..rng.below(3)).map(|_| random_paragraph(rng)).collect();
+            let kind = [StoryKind::Footnote, StoryKind::TextBox][rng.below(2)];
+            tx.add_story(kind, new).map(drop)
+        }
+        (30, ..) => {
+            let story = tx.doc().stories().next().map(|(story, _)| story);
+            story.map_or(Ok(()), |story| tx.remove_story(story))
         }
         (27, Some(id), Some(grid)) => match rng.below(3) {
             0 => tx.remove_table(id).map(drop),
