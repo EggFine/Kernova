@@ -167,6 +167,11 @@ impl Editor {
         (page, (at - corner) * (1.0 / self.zoom))
     }
 
+    /// The top-left corner of a page in window coordinates.
+    pub(super) fn page_in_window(&self, layout: &DocumentLayout, page: usize) -> Point<Pixels> {
+        self.viewport.origin - self.scroll + self.page_corner(layout, page)
+    }
+
     /// How far right of a page's left edge a point in window coordinates is,
     /// at 100%, whichever page it is on.
     pub(super) fn x_on_page(
@@ -233,6 +238,27 @@ impl Editor {
         self.scroll.y = self.scroll.y.clamp(px(0.), max_y);
     }
 
+    /// Scrolls as far as it takes for a position to be in view, clear of the
+    /// view's edges.
+    pub(super) fn reveal(&mut self, layout: &DocumentLayout, at: Position, upstream: bool) {
+        let Some(caret) = layout.caret(at, upstream) else {
+            return;
+        };
+        let Point { x, y: top } = self.in_content(layout, caret.page, point(caret.x, caret.top));
+        let bottom = top + caret.height * self.zoom;
+        let margin = px(24.).min(self.viewport.size.height / 4.);
+        if top - margin < self.scroll.y {
+            self.scroll.y = top - margin;
+        } else if bottom + margin > self.scroll.y + self.viewport.size.height {
+            self.scroll.y = bottom + margin - self.viewport.size.height;
+        }
+        if x < self.scroll.x + margin {
+            self.scroll.x = x - margin;
+        } else if x + margin > self.scroll.x + self.viewport.size.width {
+            self.scroll.x = x + margin - self.viewport.size.width;
+        }
+    }
+
     /// Lays out the document if it changed and prepares a frame. Called by
     /// the element before painting.
     pub(crate) fn prepare_frame(
@@ -284,22 +310,7 @@ impl Editor {
         }
         if self.autoscroll {
             self.autoscroll = false;
-            if let Some(caret) = layout.caret(self.selection.head, self.selection.upstream) {
-                let Point { x, y: top } =
-                    self.in_content(&layout, caret.page, point(caret.x, caret.top));
-                let bottom = top + caret.height * self.zoom;
-                let margin = px(24.).min(self.viewport.size.height / 4.);
-                if top - margin < self.scroll.y {
-                    self.scroll.y = top - margin;
-                } else if bottom + margin > self.scroll.y + self.viewport.size.height {
-                    self.scroll.y = bottom + margin - self.viewport.size.height;
-                }
-                if x < self.scroll.x + margin {
-                    self.scroll.x = x - margin;
-                } else if x + margin > self.scroll.x + self.viewport.size.width {
-                    self.scroll.x = x + margin - self.viewport.size.width;
-                }
-            }
+            self.reveal(&layout, self.selection.head, self.selection.upstream);
         }
         self.clamp_scroll(&layout);
         let pages = (layout.page_count(), self.current_page());
@@ -308,6 +319,7 @@ impl Editor {
             cx.emit(EditorEvent::PagesChanged);
         }
         let visible = self.visible_pages(&layout);
+        self.describe_text(&layout, &visible, window);
         let composition = self.composition.as_ref().map(|composition| {
             (
                 Position::new(composition.block, composition.range.start),

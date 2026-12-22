@@ -199,6 +199,18 @@ impl TableLayout {
         sum_heights(&self.rows[..self.repeated])
     }
 
+    pub fn height_of(&self, rows: Range<usize>) -> Pixels {
+        sum_heights(&self.rows[rows])
+    }
+
+    /// The first block of a row's own cells, counted from the table's; past
+    /// the last row, how many blocks there are.
+    pub fn first_block(&self, row: usize) -> usize {
+        self.rows
+            .get(row)
+            .map_or(self.blocks, |row| row.first_block)
+    }
+
     /// The rows from `row` on that stay together.
     pub fn band(&self, row: usize) -> Range<usize> {
         let last = (row..self.rows.len())

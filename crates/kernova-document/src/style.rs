@@ -171,6 +171,13 @@ pub struct ParagraphProps {
     /// Keep the paragraph on the same page as the next one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_with_next: Option<bool>,
+    /// Keep the paragraph's lines on one page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_lines: Option<bool>,
+    /// Leave neither the paragraph's first line alone at the bottom of a
+    /// page nor its last one alone at the top.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub widow_control: Option<bool>,
 }
 
 impl ParagraphProps {
@@ -189,6 +196,8 @@ impl ParagraphProps {
         merge_field(&mut self.line_spacing, &over.line_spacing);
         merge_field(&mut self.page_break_before, &over.page_break_before);
         merge_field(&mut self.keep_with_next, &over.keep_with_next);
+        merge_field(&mut self.keep_lines, &over.keep_lines);
+        merge_field(&mut self.widow_control, &over.widow_control);
     }
 }
 
