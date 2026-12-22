@@ -142,6 +142,11 @@ impl<'a> Origins<'a> {
         &self.0[origin]
     }
 
+    /// A file as it was, to read from.
+    pub fn editor(&mut self, origin: usize) -> &mut Editor<'a> {
+        &mut self.0[origin].editor
+    }
+
     /// The number of a file, which is read the first time. `None` for one
     /// that cannot be: then what came from it is written as new.
     pub fn find(&mut self, source: &'a SourceFile) -> Result<Option<usize>, PptxError> {
@@ -306,9 +311,10 @@ impl Patch<'_, '_> {
             fall_back(&mut elem, &is_zoom);
             elem.prune(&mut |inner| {
                 is_link(inner.name())
-                    && inner
-                        .attr("action")
-                        .is_some_and(|action| action.starts_with("ppaction://macro"))
+                    && inner.attr("action").is_some_and(|action| {
+                        action.starts_with("ppaction://macro")
+                            || action.starts_with("ppaction://customshow")
+                    })
             });
         }
 
@@ -374,8 +380,20 @@ impl Patch<'_, '_> {
                 }
             }
         }
-        from.remember(shared);
         elem.walk_mut(&mut |inner| replace_ids(inner, &renamed));
+        // What an old drawing shows comes along with a number of its own.
+        let mut numbers = HashMap::new();
+        for spid in super::vml::drawings_in(&elem) {
+            if let Some(new) = self.copy_drawing(origin, &part, &spid, to, &mut shared)? {
+                numbers.insert(spid, new);
+            }
+        }
+        if numbers.is_empty() && super::vml::is_only_drawing(&elem) {
+            return Ok(None);
+        }
+        super::vml::rename(&mut elem, &numbers);
+        self.drop_dead_links(origin, &shared)?;
+        self.origins.0[origin].remember(shared);
         Ok(Some(elem.portable(there.scope())))
     }
 
@@ -406,33 +424,61 @@ impl Patch<'_, '_> {
             .editor
             .transplant(&mut from.editor, &part, &mut shared)?
             .ok_or_else(|| PptxError::Check(format!("{part}: missing")))?;
+        self.drop_dead_links(origin, &shared)?;
         shared.remove(&key(&part));
         if origin == OWN {
             shared.insert(key(&part), part);
         } else {
             shared.insert(key(&part), String::new());
         }
-        from.remember(shared);
-        let known: HashSet<String> = self
-            .editor
-            .relationships(&new)?
-            .into_iter()
-            .map(|rel| rel.id)
-            .collect();
+        self.origins.0[origin].remember(shared);
         if let Some(mut tree) = self.editor.tree(&new, &[])? {
             forget_creation(&mut tree.root);
             if origin != OWN {
                 fall_back(&mut tree.root, &is_zoom);
             }
+            self.editor.put_tree(&new, &tree)?;
+        }
+        Ok(new)
+    }
+
+    /// Takes links to what was not copied out of the parts that were, such
+    /// as those of a diagram: `went` says which are where.
+    fn drop_dead_links(
+        &mut self,
+        origin: usize,
+        went: &BTreeMap<String, String>,
+    ) -> Result<(), PptxError> {
+        if origin == OWN {
+            return Ok(());
+        }
+        let known = &self.origins.0[origin].shared;
+        let new: Vec<String> = went
+            .iter()
+            .filter(|(from, here)| {
+                !known.contains_key(*from) && here.to_ascii_lowercase().ends_with(".xml")
+            })
+            .map(|(_, here)| here.clone())
+            .collect();
+        for part in new {
+            let Some(mut tree) = self.editor.tree(&part, &[])? else {
+                continue;
+            };
+            let ids: HashSet<String> = self
+                .editor
+                .relationships(&part)?
+                .into_iter()
+                .map(|rel| rel.id)
+                .collect();
             tree.root.prune(&mut |elem| {
                 is_link(elem.name())
                     && elem
                         .attr("r:id")
-                        .is_some_and(|id| !id.is_empty() && !known.contains(id))
+                        .is_some_and(|id| !id.is_empty() && !ids.contains(id))
             });
-            self.editor.put_tree(&new, &tree)?;
+            self.editor.put_tree(&part, &tree)?;
         }
-        Ok(new)
+        Ok(())
     }
 
     /// Adds the styles of tables that this file does not know, for tables

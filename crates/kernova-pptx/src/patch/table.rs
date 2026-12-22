@@ -112,9 +112,13 @@ pub(super) fn patch(
                 None => {
                     // It looks like the one it was made from, and is empty.
                     clear(&mut elem);
+                    let like = was.cell(from.or(last_row).unwrap_or(0), column.or(last_cell).unwrap_or(0));
                     blank = TableCell {
-                        text: TextBody::default(),
-                        fill: from_neighbour(was, from.or(last_row), column.or(last_cell)),
+                        text: TextBody {
+                            anchor: like.and_then(|cell| cell.text.anchor),
+                            ..TextBody::default()
+                        },
+                        fill: like.and_then(|cell| cell.fill),
                         ..TableCell::default()
                     };
                     &blank
@@ -203,14 +207,6 @@ fn take_after(old: &[Elem], from: Option<usize>, last: &mut Option<usize>) -> Op
     // Rows and columns have ids that PowerPoint gives out.
     copy.remove("a:extLst");
     Some(copy)
-}
-
-fn from_neighbour(
-    was: &Table,
-    row: Option<usize>,
-    column: Option<usize>,
-) -> Option<kernova_slides::Color> {
-    was.cell(row.unwrap_or(0), column.unwrap_or(0))?.fill
 }
 
 /// Gives a row as many cells as the table has columns.

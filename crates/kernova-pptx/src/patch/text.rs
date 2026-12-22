@@ -117,7 +117,7 @@ struct Piece {
 impl Piece {
     /// Whether it has to say itself how it looks on a level.
     fn needs(&self, level: &StyleLevel) -> bool {
-        format_at_level(&self.format, &self.own, level) != self.format
+        format_at_level(&self.format, &self.own, level, &self.format) != self.format
     }
 
     /// Whether it leads somewhere the model does not know: to another slide
@@ -151,23 +151,40 @@ struct Source {
 }
 
 /// What text that goes to a level looked like, for finding out what has to
-/// be said there: what the layout gave it is left to the level it is on now,
-/// as long as that has something to say.
-fn at_level<T: Clone>(was: &Option<T>, own: &Option<T>, level: &Option<T>) -> Option<T> {
-    was.clone().filter(|_| own.is_some() || level.is_some())
+/// be said there for it to look like `now`. What its layout gave it is left
+/// to the level it is on now, as long as that has something to say.
+fn at_level<T: Clone + PartialEq>(
+    was: &Option<T>,
+    own: &Option<T>,
+    level: &Option<T>,
+    now: &Option<T>,
+) -> Option<T> {
+    if own.is_some() {
+        was.clone()
+    } else if now == level {
+        now.clone()
+    } else {
+        was.clone().filter(|_| level.is_some())
+    }
 }
 
-fn format_at_level(was: &RunFormat, own: &RunFormat, level: &StyleLevel) -> RunFormat {
+fn format_at_level(
+    was: &RunFormat,
+    own: &RunFormat,
+    level: &StyleLevel,
+    now: &RunFormat,
+) -> RunFormat {
     RunFormat {
-        bold: at_level(&was.bold, &own.bold, &level.bold),
-        italic: at_level(&was.italic, &own.italic, &level.italic),
-        size: at_level(&was.size, &own.size, &level.size),
-        color: at_level(&was.color, &own.color, &level.color),
-        font: at_level(&was.font, &own.font, &level.font),
+        bold: at_level(&was.bold, &own.bold, &level.bold, &now.bold),
+        italic: at_level(&was.italic, &own.italic, &level.italic, &now.italic),
+        size: at_level(&was.size, &own.size, &level.size, &now.size),
+        color: at_level(&was.color, &own.color, &level.color, &now.color),
+        font: at_level(&was.font, &own.font, &level.font, &now.font),
         font_east_asian: at_level(
             &was.font_east_asian,
             &own.font_east_asian,
             &level.font_east_asian,
+            &now.font_east_asian,
         ),
         ..was.clone()
     }
@@ -368,11 +385,19 @@ impl TextPatch<'_> {
                     &source.paragraph.alignment,
                     &source.own.0,
                     &theirs.alignment,
+                    &paragraph.alignment,
                 ),
-                bullet: at_level(&source.paragraph.bullet, &source.own.1, &theirs.bullet),
+                bullet: at_level(
+                    &source.paragraph.bullet,
+                    &source.own.1,
+                    &theirs.bullet,
+                    &paragraph.bullet,
+                ),
                 ..source.paragraph.clone()
             };
-            if let Some(props) = self.paragraph_props(of("a:pPr"), &was, paragraph, elem.scope())
+            let own = source.own.1.as_ref();
+            if let Some(props) =
+                self.paragraph_props(of("a:pPr"), &was, own, paragraph, elem.scope())
             {
                 children.push(props.into());
             }
@@ -525,7 +550,7 @@ impl TextPatch<'_> {
         let (props, was) = match piece {
             Some(piece) => {
                 let (theirs, _) = (self.inherited)(usual.level);
-                let was = format_at_level(&piece.format, &piece.own, &theirs);
+                let was = format_at_level(&piece.format, &piece.own, &theirs, stretch.format);
                 (piece.elem.child("a:rPr").cloned(), was)
             }
             None => self.usual_props(usual),
@@ -641,11 +666,13 @@ impl TextPatch<'_> {
     }
 
     /// Changes `a:pPr` from what its paragraph was read as to what it is
-    /// now; `None` for one that says nothing.
+    /// now; `None` for one that says nothing. `own` is the bullet it says
+    /// itself it has.
     fn paragraph_props(
         &self,
         props: Option<Elem>,
         was: &TextParagraph,
+        own: Option<&Bullet>,
         now: &TextParagraph,
         scope: &Arc<Scope>,
     ) -> Option<Elem> {
@@ -693,13 +720,19 @@ impl TextPatch<'_> {
             }
         }
         if was.bullet != now.bullet {
-            self.bullet(&mut props, was.bullet.as_ref(), now);
+            self.bullet(&mut props, was.bullet.as_ref(), own, now);
         }
         let says = props.attrs().next().is_some() || props.elements().next().is_some();
         (had || says).then_some(props)
     }
 
-    fn bullet(&self, props: &mut Elem, was: Option<&Bullet>, now: &TextParagraph) {
+    fn bullet(
+        &self,
+        props: &mut Elem,
+        was: Option<&Bullet>,
+        own: Option<&Bullet>,
+        now: &TextParagraph,
+    ) {
         for name in BULLETS {
             props.remove(name);
         }
@@ -707,7 +740,7 @@ impl TextPatch<'_> {
             Some(Bullet::Char { font, .. }) => font.clone(),
             _ => None,
         };
-        if font(was) != font(now.bullet.as_ref()) {
+        if font(own) != font(now.bullet.as_ref()) {
             props.remove("a:buFont");
             props.remove("a:buFontTx");
             if let Some(font) = font(now.bullet.as_ref()) {

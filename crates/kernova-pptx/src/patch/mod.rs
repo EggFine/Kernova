@@ -24,6 +24,7 @@ mod table;
 mod text;
 mod theme;
 mod timing;
+mod vml;
 
 use crate::export::slide::{SlideRels, shape_part};
 use crate::import::{Read, import, is_macro};

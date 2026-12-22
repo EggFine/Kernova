@@ -43,6 +43,9 @@ pub(crate) const REL_IMAGE: &str =
 pub(crate) const REL_HYPERLINK: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
 
+pub(crate) const REL_VML: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing";
+
 /// Relationship type suffixes the importer looks for, beyond the ones
 /// `kernova_ooxml::package::rel_type` names. Transitional and Strict files
 /// share them.

@@ -104,8 +104,8 @@ impl<'a> Patch<'_, 'a> {
             }
             self.slide(slide, *home, &parts[index], &mut reader)?;
         }
-        self.deck(&homes, &parts)?;
-        self.properties(&homes)
+        let shows = self.deck(&homes, &parts)?;
+        self.properties(&homes, &shows)
     }
 
     /// Where each slide comes from. Of several that were one slide of the

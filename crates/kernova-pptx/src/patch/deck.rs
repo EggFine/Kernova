@@ -10,7 +10,7 @@ use crate::vocab::REL_SLIDE;
 use kernova_ooxml::edit::key;
 use kernova_ooxml::tree::{Elem, Item};
 use kernova_slides::{Metadata, Slide};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// The children of `p:presentation`.
 pub(super) const PRESENTATION: &[&str] = &[
@@ -38,13 +38,17 @@ struct Entry {
     slide: Option<usize>,
 }
 
+/// Custom shows by their number, with their names.
+pub(super) type Shows = BTreeMap<String, String>;
+
 fn id_of(entry: &Elem) -> Option<u32> {
     entry.attr("id")?.trim().parse().ok()
 }
 
 impl Patch<'_, '_> {
-    /// Lists the slides as they are now, each in its part.
-    pub(super) fn deck(&mut self, homes: &[Home], parts: &[String]) -> Result<(), PptxError> {
+    /// Lists the slides as they are now, each in its part. Gives the custom
+    /// shows that are no more because their slides are gone.
+    pub(super) fn deck(&mut self, homes: &[Home], parts: &[String]) -> Result<Shows, PptxError> {
         let known = self.origins.own().read.slides.len();
         let is_same = homes.len() == known
             && homes
@@ -52,11 +56,11 @@ impl Patch<'_, '_> {
                 .enumerate()
                 .all(|(at, home)| *home == Home::Own(at));
         if is_same {
-            return Ok(());
+            return Ok(Shows::new());
         }
         let main = self.origins.main().to_owned();
         let Some(mut tree) = self.editor.tree(&main, &[])? else {
-            return Ok(());
+            return Ok(Shows::new());
         };
         let rels = self.editor.relationships(&main)?;
         let slide_of: HashMap<String, usize> = self
@@ -154,10 +158,10 @@ impl Patch<'_, '_> {
         if !gone.is_empty() {
             self.editor
                 .unrelate(&main, |rel| gone_rels.contains(&rel.id))?;
-            self.unlink(&main, &gone_parts, &gone_ids)?;
+            self.unlink(&main, &gone_parts, &gone_ids, &shows)?;
         }
         self.shows(&main, &shows, new.len())?;
-        Ok(())
+        Ok(shows)
     }
 
     /// Takes out what leads to slides that are gone.
@@ -166,7 +170,13 @@ impl Patch<'_, '_> {
         main: &str,
         parts: &HashSet<String>,
         ids: &HashSet<u32>,
+        shows: &Shows,
     ) -> Result<(), PptxError> {
+        let leads_to_show = |elem: &Elem| {
+            elem.attr("action")
+                .and_then(|action| action.strip_prefix("ppaction://customshow?id="))
+                .is_some_and(|id| shows.contains_key(id.split('&').next().unwrap_or(id)))
+        };
         for part in self.editor.parts() {
             if part.ends_with(".rels") || parts.contains(&key(&part)) || key(&part) == key(main) {
                 continue;
@@ -186,19 +196,22 @@ impl Patch<'_, '_> {
                 .editor
                 .content_type(&part)
                 .is_some_and(|kind| kind.ends_with("presentationml.slide+xml"));
-            let zooms = is_slide
+            let has = |bytes: &[u8], mark: &[u8]| bytes.windows(mark.len()).any(|at| at == mark);
+            let leads = is_slide
                 && self.editor.read(&part)?.is_some_and(|bytes| {
-                    const MARK: &[u8] = b"sldId=";
-                    bytes.windows(MARK.len()).any(|window| window == MARK)
+                    has(&bytes, b"sldId=")
+                        || (!shows.is_empty() && has(&bytes, b"//customshow?"))
                 });
-            if dead.is_empty() && !zooms {
+            if dead.is_empty() && !leads {
                 continue;
             }
             if let Some(mut tree) = self.editor.tree(&part, &[])? {
                 let is_dead =
                     |elem: &Elem| elem.attr("r:id").is_some_and(|id| dead.contains(id));
                 tree.root.prune(&mut |elem| {
-                    (is_link(elem.name()) || elem.is("p:sld")) && is_dead(elem)
+                    let is_link = is_link(elem.name());
+                    ((is_link || elem.is("p:sld")) && is_dead(elem))
+                        || (is_link && leads_to_show(elem))
                 });
                 // A preview of a slide that is gone is a picture.
                 fall_back(&mut tree.root, &|elem| {
@@ -217,7 +230,7 @@ impl Patch<'_, '_> {
 
     /// Lets the settings of the slide show follow: `gone` are the numbers
     /// of custom shows that are no more, and there are `count` slides.
-    fn shows(&mut self, main: &str, gone: &HashSet<String>, count: usize) -> Result<(), PptxError> {
+    fn shows(&mut self, main: &str, gone: &Shows, count: usize) -> Result<(), PptxError> {
         let Some(part) = self.editor.related(main, "/presProps")? else {
             return Ok(());
         };
@@ -231,7 +244,7 @@ impl Patch<'_, '_> {
         let is_gone = show
             .child("p:custShow")
             .and_then(|show| show.attr("id"))
-            .is_some_and(|id| gone.contains(id))
+            .is_some_and(|id| gone.contains_key(id))
             || show.child("p:sldRg").is_some_and(|range| {
                 place(range, "st").is_none_or(|start| start > count.max(1))
             });
@@ -252,7 +265,7 @@ impl Patch<'_, '_> {
     }
 
     /// The file's properties.
-    pub(super) fn properties(&mut self, homes: &[Home]) -> Result<(), PptxError> {
+    pub(super) fn properties(&mut self, homes: &[Home], shows: &Shows) -> Result<(), PptxError> {
         let now = self.now;
         let own = self.origins.own();
         let changes = changed(own.read.presentation.meta(), now.meta());
@@ -270,7 +283,7 @@ impl Patch<'_, '_> {
         if let Some(part) = self.editor.related("", "/extended-properties")?
             && let Some(mut tree) = self.editor.tree(&part, &[])?
         {
-            app(&mut tree.root, &was, now.slides(), homes);
+            app(&mut tree.root, &was, now.slides(), homes, shows);
             self.editor.put_tree(&part, &tree)?;
         }
         if first_changed {
@@ -298,7 +311,7 @@ fn changed<'n>(was: &Metadata, now: &'n Metadata) -> Vec<(&'static str, Option<&
 }
 
 /// Counts and lists the slides for the file's properties.
-fn app(root: &mut Elem, was: &[Slide], now: &[Slide], homes: &[Home]) {
+fn app(root: &mut Elem, was: &[Slide], now: &[Slide], homes: &[Home], shows: &Shows) {
     let count = |slides: &[Slide], f: fn(&Slide) -> bool| slides.iter().filter(|s| f(s)).count();
     for (name, f) in [
         ("ap:Slides", (|_| true) as fn(&Slide) -> bool),
@@ -319,7 +332,7 @@ fn app(root: &mut Elem, was: &[Slide], now: &[Slide], homes: &[Home]) {
     if was_titles == now_titles && homes.len() == was.len() {
         return;
     }
-    if list_titles(root, &was_titles, &now_titles, homes).is_none() {
+    if list_titles(root, &was_titles, &now_titles, homes, shows).is_none() {
         // It is only a hint, and better none than a wrong one.
         root.remove("ap:HeadingPairs");
         root.remove("ap:TitlesOfParts");
@@ -346,63 +359,91 @@ fn list_titles(
     was: &[Option<String>],
     now: &[Option<String>],
     homes: &[Home],
+    shows: &Shows,
 ) -> Option<()> {
+    // What the parts are, and how many of them.
     let pairs: Vec<String> = root
         .at(&["ap:HeadingPairs", "vt:vector"])?
         .elements()
-        .map(Elem::text)
-        .collect();
-    let mut start = 0;
-    let mut found = None;
-    for (n, pair) in pairs.chunks(2).enumerate() {
-        let count: usize = pair.get(1)?.trim().parse().ok()?;
-        let is_last = (n + 1) * 2 == pairs.len();
-        if count == was.len() && (SLIDE_TITLES.contains(&pair[0].trim()) || is_last) {
-            found = Some((n, start));
-        }
-        start += count;
+        .map(|variant| variant.elements().next().map(Elem::text))
+        .collect::<Option<_>>()?;
+    let mut groups: Vec<(&str, usize)> = Vec::new();
+    for pair in pairs.chunks(2) {
+        groups.push((pair[0].trim(), pair.get(1)?.trim().parse().ok()?));
     }
-    let (pair, start) = found?;
-    let is_chinese = pairs[pair * 2].starts_with('幻');
+    let fits = |group: &(&str, usize)| group.1 == was.len();
+    let slides = groups
+        .iter()
+        .position(|group| fits(group) && SLIDE_TITLES.contains(&group.0))
+        // In a language that is not listed there may be only one it can be.
+        .or_else(|| {
+            let slides = groups.iter().position(fits)?;
+            (!groups[slides + 1..].iter().any(fits)).then_some(slides)
+        })?;
+    let is_chinese = groups[slides].0.starts_with('幻');
+
     let list = root.at_mut(&["ap:TitlesOfParts", "vt:vector"])?;
-    let old: Vec<Elem> = list.elements().cloned().collect();
-    if old.len() < start + was.len() {
+    let scope = list.scope().clone();
+    let mut old: VecDeque<Elem> = list.elements().cloned().collect();
+    if old.len() != groups.iter().map(|group| group.1).sum::<usize>() {
         return None;
     }
-    let mut new: Vec<Item> = old[..start].iter().cloned().map(Item::from).collect();
-    for (title, home) in now.iter().zip(homes) {
-        let known = match home {
-            Home::Own(slide) if was.get(*slide) == Some(title) => old.get(start + slide),
-            _ => None,
-        };
-        new.push(match known {
-            Some(known) => known.clone().into(),
-            None => {
-                let mut elem = Elem::new(list.scope(), "vt:lpstr");
-                elem.set_text(title.as_deref().unwrap_or(if is_chinese {
-                    "PowerPoint 演示文稿"
-                } else {
-                    "PowerPoint Presentation"
-                }));
-                elem.into()
+    let mut new: Vec<Item> = Vec::new();
+    let mut counts: Vec<usize> = Vec::new();
+    for (n, (_, count)) in groups.iter().enumerate() {
+        let mut group: Vec<Elem> = old.drain(..*count).collect();
+        if n == slides {
+            group = now
+                .iter()
+                .zip(homes)
+                .map(|(title, home)| {
+                    if let Home::Own(slide) = home
+                        && was.get(*slide) == Some(title)
+                    {
+                        return group[*slide].clone();
+                    }
+                    let mut elem = Elem::new(&scope, "vt:lpstr");
+                    elem.set_text(title.as_deref().unwrap_or(if is_chinese {
+                        "PowerPoint 演示文稿"
+                    } else {
+                        "PowerPoint Presentation"
+                    }));
+                    elem
+                })
+                .collect();
+        } else if n > slides {
+            // Custom shows come after the slides.
+            for name in shows.values() {
+                if let Some(at) = group.iter().position(|elem| elem.text() == *name) {
+                    group.remove(at);
+                }
             }
-        });
+        }
+        counts.push(group.len());
+        new.extend(group.into_iter().map(Item::from));
     }
-    new.extend(old[start + was.len()..].iter().cloned().map(Item::from));
     list.set_attr("size", new.len().to_string());
     *list.items_mut() = new;
-    root.at_mut(&["ap:HeadingPairs", "vt:vector"])?
-        .elements_mut()
-        .nth(pair * 2 + 1)?
-        .child_mut("vt:i4")?
-        .set_text(&now.len().to_string());
+
+    let list = root.at_mut(&["ap:HeadingPairs", "vt:vector"])?;
+    let mut variants: VecDeque<Elem> = list.elements().cloned().collect();
+    let mut new: Vec<Item> = Vec::new();
+    for (n, count) in counts.into_iter().enumerate() {
+        let (name, mut number) = (variants.pop_front()?, variants.pop_front()?);
+        if count > 0 || n == slides {
+            number.child_mut("vt:i4")?.set_text(&count.to_string());
+            new.extend([name.into(), number.into()]);
+        }
+    }
+    list.set_attr("size", new.len().to_string());
+    *list.items_mut() = new;
     Some(())
 }
 
 /// Takes slides out of custom shows, and shows without any out of the list.
-/// Gives the numbers of those.
-fn drop_from_shows(root: &mut Elem, gone: &HashSet<String>) -> HashSet<String> {
-    let mut empty = HashSet::new();
+/// Gives those.
+fn drop_from_shows(root: &mut Elem, gone: &HashSet<String>) -> Shows {
+    let mut empty = Shows::new();
     let Some(list) = root.child_mut("p:custShowLst") else {
         return empty;
     };
@@ -410,7 +451,7 @@ fn drop_from_shows(root: &mut Elem, gone: &HashSet<String>) -> HashSet<String> {
         let Some(show) = item.as_elem_mut().filter(|elem| elem.is("p:custShow")) else {
             return true;
         };
-        let id = show.attr("id").unwrap_or_default().to_owned();
+        let [id, name] = ["id", "name"].map(|name| show.attr(name).unwrap_or_default().to_owned());
         let Some(slides) = show.child_mut("p:sldLst") else {
             return true;
         };
@@ -418,7 +459,7 @@ fn drop_from_shows(root: &mut Elem, gone: &HashSet<String>) -> HashSet<String> {
         slides
             .prune(&mut |slide| slide.attr("r:id").is_some_and(|id| gone.contains(id)));
         if before > 0 && slides.elements().next().is_none() {
-            empty.insert(id);
+            empty.insert(id, name);
             return false;
         }
         true
