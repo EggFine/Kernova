@@ -33,6 +33,7 @@ mod logical;
 mod lookup;
 mod math;
 mod search;
+mod special;
 mod stats;
 mod text;
 mod web;
@@ -228,7 +229,15 @@ const LISTS: &[&[Func]] = &[
     logical::FUNCS,
     lookup::FUNCS,
     math::FUNCS,
-    stats::FUNCS,
+    stats::averages::FUNCS,
+    stats::continuous::FUNCS,
+    stats::discrete::FUNCS,
+    stats::ets::FUNCS,
+    stats::linest::FUNCS,
+    stats::order::FUNCS,
+    stats::pairs::FUNCS,
+    stats::spread::FUNCS,
+    stats::testing::FUNCS,
     text::FUNCS,
     web::FUNCS,
 ];
