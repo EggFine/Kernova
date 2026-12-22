@@ -6,9 +6,10 @@ use crate::workspace::page_setup::cm_text;
 use crate::workspace::{EditPageSetup, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use kernova_document::{Margins, PageSetup, PaperSize};
+use kernova_document::{Margins, PageSetup, PaperSize, SectionStart};
+use kernova_editor::Editor;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup};
-use neo_ui::{DropdownMenu as _, MenuItem};
+use neo_ui::{DropdownMenu as _, Menu, MenuItem};
 
 /// One of Word's margin presets: top, bottom, left and right in points,
 /// whole inches and their halves and quarters as Word defines them, and
@@ -99,6 +100,77 @@ impl MarginPreset {
     }
 }
 
+/// 分节符's rows: where the text after the break goes on, and Word's words
+/// for it.
+const SECTION_BREAKS: [(SectionStart, &str, &str); 4] = [
+    (
+        SectionStart::NextPage,
+        "下一页",
+        "新的一节从下一页开始，可以有自己的纸张方向和页眉页脚",
+    ),
+    (
+        SectionStart::Continuous,
+        "连续",
+        "新的一节在同一页上接着开始",
+    ),
+    (
+        SectionStart::EvenPage,
+        "偶数页",
+        "新的一节从下一个偶数页开始",
+    ),
+    (
+        SectionStart::OddPage,
+        "奇数页",
+        "新的一节从下一个奇数页开始，如书里新的一章",
+    ),
+];
+
+/// What an item of 分隔符's menu does.
+type Break = Box<dyn Fn(&mut Editor, &mut Window, &mut Context<Editor>)>;
+
+/// 分隔符's menu.
+fn breaks_menu(menu: Menu, editor: &Entity<Editor>, cx: &App) -> Menu {
+    let item = |label: &'static str, about: &'static str, run: Break| {
+        let editor = editor.clone();
+        MenuItem::new(label)
+            .description(about)
+            .on_click(move |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    run(editor, window, cx);
+                    window.focus(&editor.focus_handle(cx), cx);
+                })
+            })
+    };
+    let (in_text, can_end) = {
+        let editor = editor.read(cx);
+        (
+            !editor.is_editing_page_text(),
+            editor.can_insert_section_break(),
+        )
+    };
+    let page_break = item(
+        "分页符",
+        "后面的文字从下一页开始 (Ctrl+Enter)",
+        Box::new(|editor, window, cx| editor.insert_page_break_action(window, cx)),
+    );
+    let menu = menu
+        .label("分页符")
+        .item(page_break.disabled(!in_text))
+        .separator()
+        .label("分节符");
+    SECTION_BREAKS
+        .iter()
+        .fold(menu, |menu, (start, label, about)| {
+            let start = *start;
+            let run = Box::new(
+                move |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+                    editor.insert_section_break(start, window, cx)
+                },
+            );
+            menu.item(item(label, about, run).disabled(!can_end))
+        })
+}
+
 /// A paper's line in the 纸张大小 menu: its name and its size.
 fn paper_label(paper: &PaperSize) -> String {
     format!(
@@ -111,15 +183,15 @@ fn paper_label(paper: &PaperSize) -> String {
 
 impl Workspace {
     pub(super) fn layout_groups(&mut self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
-        let page = *self.editor.read(cx).document().page();
+        // The section's the cursor is in, as in Word.
+        let page = self.editor.read(cx).page_settings().page;
         let editor = self.editor.clone();
         let workspace = cx.entity().downgrade();
         let set_page = move |change: Box<dyn Fn(PageSetup) -> PageSetup>| {
             let editor = editor.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 editor.update(cx, |editor, cx| {
-                    let page = change(*editor.document().page());
-                    editor.set_page_setup(page, window, cx);
+                    editor.change_page(&change, window, cx);
                     window.focus(&editor.focus_handle(cx), cx);
                 });
             }
@@ -194,19 +266,8 @@ impl Workspace {
             let editor = self.editor.clone();
             RibbonButton::new("breaks", IconName::SeparatorHorizontal, "分隔符")
                 .caret()
-                .tooltip("插入分页符")
-                .dropdown_menu(move |menu, _, _| {
-                    let editor = editor.clone();
-                    menu.label("分页符")
-                        .item(MenuItem::new("分页符 (Ctrl+Enter)").on_click(
-                            move |_, window, cx| {
-                                editor.update(cx, |editor, cx| {
-                                    editor.insert_page_break_action(window, cx);
-                                    window.focus(&editor.focus_handle(cx), cx);
-                                })
-                            },
-                        ))
-                })
+                .tooltip("插入分页符和分节符")
+                .dropdown_menu(move |menu, _, cx| breaks_menu(menu, &editor, cx))
         };
         vec![
             group("page-setup", "页面设置", IconName::Proportions)

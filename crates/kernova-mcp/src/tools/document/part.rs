@@ -7,7 +7,7 @@
 //! edit goes through only if [`DocumentPart::holds`] finds everything else
 //! as it was, whatever the tool meant to do.
 
-use kernova_document::{Block, BlockId, Document, Range};
+use kernova_document::{Block, BlockId, Document, Range, Section, SectionId};
 use std::collections::BTreeSet;
 
 /// The paragraphs of a document the assistant may work on.
@@ -84,8 +84,8 @@ impl DocumentPart {
 
     /// Whether everything outside the part is in `after` as it was in
     /// `before`: the other paragraphs, their order and their tables, the
-    /// texts beside the body, the page, the header and footer, and the
-    /// styles; and whether whatever is new is where the part is.
+    /// texts beside the body, the sections with their pages and headers, and
+    /// the styles; and whether whatever is new is where the part is.
     pub fn holds(&self, before: &Document, after: &Document) -> bool {
         // The places between the paragraphs outside, counted from the
         // start, that something of the part is in.
@@ -134,8 +134,8 @@ impl DocumentPart {
             && tables_kept
             && lists_kept
             && styles_kept
-            && before.page() == after.page()
-            && before.header_footer() == after.header_footer()
+            && sections(before) == sections(after)
+            && before.settings() == after.settings()
             && before.meta() == after.meta()
     }
 
@@ -145,4 +145,10 @@ impl DocumentPart {
         let new = after.blocks().iter().map(|block| block.id);
         self.0.extend(new.filter(|id| !known.contains(id)));
     }
+}
+
+/// A document's sections in order, with their settings.
+fn sections(doc: &Document) -> Vec<(SectionId, Option<&Section>)> {
+    let spans = doc.section_spans().into_iter();
+    spans.map(|span| (span.id, doc.section(span.id))).collect()
 }

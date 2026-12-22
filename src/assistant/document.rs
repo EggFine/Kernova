@@ -566,6 +566,10 @@ fn edit_said(
         },
         "set_page_setup" => "改了页面设置".into(),
         "set_header_footer" => "改了页眉页脚".into(),
+        "set_page_numbering" => "改了页码".into(),
+        "insert_section_break" => "加了一个分节符".into(),
+        "remove_section_break" => "去掉了一个分节符".into(),
+        "insert_field" => "插入了页码".into(),
         _ => "改了文档".into(),
     }
 }

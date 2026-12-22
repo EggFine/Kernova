@@ -137,6 +137,16 @@ impl Document {
         Some(StoryId(head.id))
     }
 
+    /// The story a block is in, and which of the story's blocks it is.
+    pub fn place_in_story(&self, block: BlockId) -> Option<(StoryId, usize)> {
+        let story = self.story_of(block)?;
+        let place = self.place_of(block)?;
+        let first = story
+            .start()
+            .map_or(Some(0), |head| Some(self.place_of(head)? + 1))?;
+        Some((story, place.checked_sub(first)?))
+    }
+
     /// Where the story that has the block at `place` ends among all blocks.
     pub(crate) fn story_end(&self, place: usize) -> usize {
         let after = &self.all_blocks()[place..];
@@ -177,12 +187,51 @@ impl Tx<'_> {
         if paragraphs.is_empty() {
             paragraphs.push(Paragraph::new());
         }
-        let mut blocks = self.new_blocks(paragraphs)?;
+        let mut blocks = self.new_blocks(paragraphs, false)?;
         let head = self.new_block(BlockContent::Story(kind));
         let id = StoryId(head.id);
         blocks.insert(0, head);
         self.insert_blocks(Some(END), blocks)?;
         Ok(id)
+    }
+
+    /// Puts other paragraphs in a story, beside the body, in place of its
+    /// own. Its first paragraph keeps its id.
+    pub fn replace_story(
+        &mut self,
+        id: StoryId,
+        paragraphs: Vec<Paragraph>,
+    ) -> Result<(), EditError> {
+        let blocks = self.doc().story(id).filter(|_| id != StoryId::BODY);
+        let blocks = blocks.ok_or(EditError::StoryNotFound(id))?;
+        let (mut old, mut tables) = (Vec::new(), Vec::new());
+        for block in blocks {
+            match block.as_paragraph().and_then(|paragraph| paragraph.cell) {
+                Some(cell) if tables.contains(&cell.table) => {}
+                Some(cell) => tables.push(cell.table),
+                None => old.push(block.id),
+            }
+        }
+        let last = blocks.last().map(|block| block.id);
+        let mut new = paragraphs.into_iter();
+        let first = new.next().unwrap_or_default();
+        match old.first().copied() {
+            Some(keep) => {
+                self.update_paragraph(keep, |paragraph| *paragraph = first)?;
+                self.insert_paragraphs(last, new.collect())?;
+                old.remove(0);
+            }
+            None => {
+                self.insert_paragraphs(last, std::iter::once(first).chain(new).collect())?;
+            }
+        }
+        for table in tables {
+            self.remove_table(table)?;
+        }
+        for id in old {
+            self.remove_block(id)?;
+        }
+        Ok(())
     }
 
     /// Removes a story with its text.
@@ -234,6 +283,11 @@ mod tests {
 
         let first = doc.story(note).unwrap()[0].id;
         assert_eq!(doc.story_of(first), Some(note));
+        let second = doc.story(note).unwrap()[1].id;
+        assert_eq!(doc.place_in_story(second), Some((note, 1)));
+        let last = doc.blocks()[1].id;
+        assert_eq!(doc.place_in_story(last), Some((StoryId::BODY, 1)));
+        assert_eq!(doc.place_in_story(note.0), None);
         assert_eq!(doc.story_of(doc.start().block), Some(StoryId::BODY));
         // Not one of the body's blocks, but a paragraph like them.
         assert_eq!(doc.index_of(first), None);

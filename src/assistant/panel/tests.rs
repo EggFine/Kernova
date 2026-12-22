@@ -13,7 +13,9 @@ use crate::workspace::Workspace;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, EntityInputHandler as _, Focusable as _, TestAppContext};
 use kernova_ai::ErrorKind;
-use kernova_document::{Alignment, BlockId, Document, Origin, PageText, Paragraph, Position};
+use kernova_document::{
+    BlockId, Document, Origin, PageEdge, PageKind, Paragraph, Position, SectionId,
+};
 use kernova_editor::Editor;
 use seat::{Does, Model, Seat, choose, results, retry, take_back};
 use serde_json::{Value, json};
@@ -68,9 +70,8 @@ fn closed_desk(cx: &mut TestAppContext) -> Desk {
     let mut document = builder.build();
     document
         .edit(Origin::User, |tx| {
-            let mut texts = tx.doc().header_footer().clone();
-            texts.header = Some(PageText::from_template("机密", Alignment::Right));
-            tx.set_header_footer(texts)
+            let header = vec![Paragraph::with_text("机密")];
+            tx.add_page_story(SectionId::LAST, PageEdge::Header, PageKind::Usual, header)
         })
         .expect("a header");
     editor.update(cx, |editor, cx| editor.set_document(document, cx));

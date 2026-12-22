@@ -201,6 +201,10 @@ gpui_kit::assets::icon_assets!(
         // The presentation's 视图.
         LayoutPanelLeft,
         NotebookText,
+        // 页眉和页脚's 总页数, 本节页数 and 链接到前一节.
+        Files,
+        FileStack,
+        Link2,
     ]
 );
 

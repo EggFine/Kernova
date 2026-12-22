@@ -12,6 +12,7 @@ mod export;
 mod find_bar;
 mod font_dialog;
 mod link_dialog;
+mod page_numbers;
 mod page_setup;
 mod paragraph;
 mod ribbon;
@@ -271,7 +272,7 @@ impl Workspace {
             window_save: None,
             last_bounds: None,
             format,
-            ribbon: RibbonState::new(),
+            ribbon: RibbonState::new(window, cx),
             find_bar,
             sidebar: Sidebar::new(cx),
             recovery: live

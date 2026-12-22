@@ -90,7 +90,8 @@ actions!(
 /// The key context the editor's bindings apply in.
 pub const CONTEXT: &str = "KernovaEditor";
 
-/// The key context of a header or footer being edited on the page.
+/// The key context the editor has besides while a header or footer is being
+/// edited on the page.
 pub const PAGE_TEXT_CONTEXT: &str = "KernovaPageText";
 
 /// Registers the editor's key bindings.
@@ -101,7 +102,6 @@ pub fn bind_keys(cx: &mut App) {
     let key = |mac_key: &'static str, other: &'static str| if mac { mac_key } else { other };
 
     let bindings = vec![
-        KeyBinding::new("escape", EndPageTextEdit, Some(PAGE_TEXT_CONTEXT)),
         KeyBinding::new("left", MoveLeft, context),
         KeyBinding::new("right", MoveRight, context),
         KeyBinding::new("up", MoveUp, context),
@@ -214,6 +214,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f3", ChangeCase, context),
         KeyBinding::new(key("cmd-alt-c", "ctrl-alt-c"), CopyFormat, context),
         KeyBinding::new(key("cmd-alt-v", "ctrl-alt-v"), PasteFormat, context),
+        // The format painter is put down first, then a header left.
+        KeyBinding::new("escape", EndPageTextEdit, Some(PAGE_TEXT_CONTEXT)),
         KeyBinding::new("escape", CancelFormatPainter, context),
         KeyBinding::new(
             key("cmd-alt-shift-v", "ctrl-shift-v"),

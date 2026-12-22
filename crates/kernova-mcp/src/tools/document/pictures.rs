@@ -47,7 +47,10 @@ fn insert_image(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolEr
             let (_, column) = table.cell_index(cell)?;
             Some(table.columns[column].width - 10.8)
         })
-        .unwrap_or_else(|| doc.page().content_width())
+        .unwrap_or_else(|| {
+            let page = after.map_or(doc.page(), |after| doc.page_of(after));
+            page.content_width()
+        })
         .max(10.0);
     Ok(PreparedEdit::new(move |tx| {
         let mut shown = InlineImage::fitting(ImageId(0), &picture, max_width);

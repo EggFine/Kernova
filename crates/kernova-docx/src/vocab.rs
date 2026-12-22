@@ -1,6 +1,6 @@
 //! Names and values shared by import and export.
 
-use kernova_document::{Color, StyleId, StyleKind};
+use kernova_document::{Color, FieldKind, NumberFormat, StyleId, StyleKind};
 
 pub(crate) const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -69,6 +69,8 @@ pub(crate) fn word_builtin_name(id: &StyleId) -> Option<String> {
         "Title" => "Title",
         "Quote" => "Quote",
         "Hyperlink" => "Hyperlink",
+        "Header" => "header",
+        "Footer" => "footer",
         other => {
             let level = other.strip_prefix("Heading")?;
             let level: u8 = level.parse().ok()?;
@@ -93,6 +95,8 @@ pub(crate) fn builtin_for_name(name: &str, kind: StyleKind) -> Option<StyleId> {
         "normal" | "正文" => Some(StyleId::NORMAL),
         "title" | "标题" => Some(StyleId::TITLE),
         "quote" | "引用" => Some(StyleId::QUOTE),
+        "header" | "页眉" => Some(StyleId::HEADER),
+        "footer" | "页脚" => Some(StyleId::FOOTER),
         _ => ["heading", "标题"].iter().find_map(|prefix| {
             let level: u8 = key.strip_prefix(prefix)?.parse().ok()?;
             (1..=6).contains(&level).then(|| StyleId::heading(level))
@@ -104,6 +108,133 @@ pub(crate) fn builtin_for_name(name: &str, kind: StyleKind) -> Option<StyleId> {
             matches!(key.as_str(), "hyperlink" | "超链接").then_some(StyleId::HYPERLINK)
         }
     }
+}
+
+/// How each number format is named in `w:fmt`, and by a field's `\*` switch,
+/// if there is one for it.
+const NUMBER_FORMATS: [(NumberFormat, &str, Option<&str>); 14] = [
+    (NumberFormat::Decimal, "decimal", Some("Arabic")),
+    (NumberFormat::DecimalZero, "decimalZero", None),
+    (
+        NumberFormat::DecimalFullWidth,
+        "decimalFullWidth",
+        Some("DBCHAR"),
+    ),
+    (
+        NumberFormat::NumberInDash,
+        "numberInDash",
+        Some("ArabicDash"),
+    ),
+    (
+        NumberFormat::DecimalEnclosedCircle,
+        "decimalEnclosedCircle",
+        Some("CIRCLENUM"),
+    ),
+    (NumberFormat::UpperRoman, "upperRoman", Some("ROMAN")),
+    (NumberFormat::LowerRoman, "lowerRoman", Some("roman")),
+    (NumberFormat::UpperLetter, "upperLetter", Some("ALPHABETIC")),
+    (NumberFormat::LowerLetter, "lowerLetter", Some("alphabetic")),
+    (
+        NumberFormat::ChineseCountingThousand,
+        "chineseCountingThousand",
+        Some("CHINESENUM3"),
+    ),
+    (
+        NumberFormat::ChineseCounting,
+        "chineseCounting",
+        Some("CHINESENUM1"),
+    ),
+    (
+        NumberFormat::ChineseLegalSimplified,
+        "chineseLegalSimplified",
+        Some("CHINESENUM2"),
+    ),
+    (
+        NumberFormat::IdeographTraditional,
+        "ideographTraditional",
+        Some("ZODIAC1"),
+    ),
+    (
+        NumberFormat::IdeographZodiac,
+        "ideographZodiac",
+        Some("ZODIAC2"),
+    ),
+];
+
+/// The number format `w:fmt` names. Those Kernova lacks become the nearest it
+/// has.
+pub(crate) fn number_format(name: &str) -> NumberFormat {
+    let named = NUMBER_FORMATS.iter().find(|(_, known, _)| *known == name);
+    match (named, name) {
+        (Some((format, ..)), _) => *format,
+        (_, "decimalFullWidth2") => NumberFormat::DecimalFullWidth,
+        (_, "decimalEnclosedCircleChinese") => NumberFormat::DecimalEnclosedCircle,
+        (_, "japaneseCounting" | "taiwaneseCountingThousand") => {
+            NumberFormat::ChineseCountingThousand
+        }
+        (_, "japaneseDigitalTenThousand" | "taiwaneseCounting" | "ideographDigital") => {
+            NumberFormat::ChineseCounting
+        }
+        _ => NumberFormat::Decimal,
+    }
+}
+
+pub(crate) fn number_format_name(format: NumberFormat) -> &'static str {
+    let (_, name, _) = NUMBER_FORMATS
+        .iter()
+        .find(|(known, ..)| *known == format)
+        .expect("every format has a name");
+    name
+}
+
+/// The number format a field's `\*` switch names. The case of its first
+/// letter says whether `roman` and `alphabetic` are written in capitals.
+pub(crate) fn field_format(name: &str) -> Option<NumberFormat> {
+    let capital = name.starts_with(char::is_uppercase);
+    if name.eq_ignore_ascii_case("roman") {
+        return Some(match capital {
+            true => NumberFormat::UpperRoman,
+            false => NumberFormat::LowerRoman,
+        });
+    }
+    if name.eq_ignore_ascii_case("alphabetic") {
+        return Some(match capital {
+            true => NumberFormat::UpperLetter,
+            false => NumberFormat::LowerLetter,
+        });
+    }
+    let named = |switch: &Option<&str>| switch.is_some_and(|s| s.eq_ignore_ascii_case(name));
+    let (format, ..) = (NUMBER_FORMATS.iter()).find(|(_, _, switch)| named(switch))?;
+    Some(*format)
+}
+
+/// What a field's instruction says of how its number is written.
+pub(crate) fn field_switch(format: NumberFormat) -> String {
+    let switch = (NUMBER_FORMATS.iter()).find(|(known, ..)| *known == format);
+    match switch.and_then(|(_, _, switch)| *switch) {
+        Some(switch) => format!(" \\* {switch}"),
+        None => " \\# \"00\"".into(),
+    }
+}
+
+const FIELDS: [(FieldKind, &str); 4] = [
+    (FieldKind::PageNumber, "PAGE"),
+    (FieldKind::PageCount, "NUMPAGES"),
+    (FieldKind::SectionPageCount, "SECTIONPAGES"),
+    (FieldKind::SectionNumber, "SECTION"),
+];
+
+/// The field that a keyword of field instructions names.
+pub(crate) fn field_kind(keyword: &str) -> Option<FieldKind> {
+    let named = FIELDS
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case(keyword));
+    named.map(|(kind, _)| *kind)
+}
+
+pub(crate) fn field_keyword(kind: FieldKind) -> &'static str {
+    let (_, name) = (FIELDS.iter().find(|(known, _)| *known == kind)).expect("every field has one");
+    name
 }
 
 #[cfg(test)]
