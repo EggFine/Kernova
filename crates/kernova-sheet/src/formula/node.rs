@@ -298,34 +298,3 @@ impl Compiler<'_> {
         }
     }
 }
-
-impl Node {
-    /// Calls `f` on this and every part of it.
-    pub fn visit(&self, f: &mut impl FnMut(&Node)) {
-        f(self);
-        match self {
-            Node::Unary(_, e) | Node::Percent(e) | Node::Spilled(e) => e.visit(f),
-            Node::Binary(_, a, b) | Node::Last(_, a, b) => {
-                a.visit(f);
-                b.visit(f);
-            }
-            Node::Call(_, args) => args.iter().for_each(|arg| arg.visit(f)),
-            Node::Apply(e, args) => {
-                e.visit(f);
-                args.iter().for_each(|arg| arg.visit(f));
-            }
-            Node::Let(given, body) => {
-                given.iter().for_each(|(_, value)| value.visit(f));
-                body.visit(f);
-            }
-            Node::Lambda(_, body) => body.visit(f),
-            Node::Value(_)
-            | Node::Array(_)
-            | Node::Ref(_)
-            | Node::Local(_)
-            | Node::Defined(_)
-            | Node::Function(_)
-            | Node::Missing => {}
-        }
-    }
-}

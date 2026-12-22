@@ -2102,8 +2102,8 @@ async fn insert_function_finds_a_function_by_what_it_does(cx: &mut TestAppContex
     go_to(window, &book, "C10", cx);
     click_label(window, "公式", cx);
     click_id(window, gpui_kit::ElementId::from("functions-text"), cx);
-    click_menu_item(window, "LEN", cx);
-    assert_eq!(typed(&book, cx).as_deref(), Some("=LEN("));
+    click_menu_item(window, "CLEAN", cx);
+    assert_eq!(typed(&book, cx).as_deref(), Some("=CLEAN("));
     press(window, "escape", cx);
     let _ = std::fs::remove_dir_all(dir);
 }

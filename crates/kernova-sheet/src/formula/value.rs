@@ -3,7 +3,6 @@
 
 use super::functions::Func;
 use super::node::Node;
-use crate::cell::{MAX_COLS, MAX_ROWS};
 use crate::format::round15;
 use crate::{CellError, CellRange, Value};
 use std::cmp::Ordering;
@@ -536,15 +535,6 @@ impl Drop for Scope {
         }
     }
 }
-
-/// The whole sheet.
-pub(crate) const WHOLE_SHEET: CellRange = CellRange {
-    start: crate::CellRef { row: 0, col: 0 },
-    end: crate::CellRef {
-        row: MAX_ROWS - 1,
-        col: MAX_COLS - 1,
-    },
-};
 
 /// A finite number as a value, anything else `#NUM!`.
 pub(crate) fn number(n: f64) -> Value {
