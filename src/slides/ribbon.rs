@@ -30,7 +30,6 @@ use neo_ui::ribbon::{
 };
 use neo_ui::{
     Button, ColourMenu, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize,
-    theme_shades,
 };
 use std::rc::Rc;
 
@@ -169,25 +168,20 @@ pub(super) fn to_hex(color: Color) -> Hex {
     Hex::new(color.r, color.g, color.b)
 }
 
-/// The ten colours a colour menu's 主题颜色 rows shade, in PowerPoint's
-/// order: the first light and dark colours, the second ones, then the six
-/// accents.
-pub(super) fn theme_palette(theme: &kernova_slides::Theme) -> [Hex; 10] {
-    let colors = &theme.colors;
-    let [a1, a2, a3, a4, a5, a6] = colors.accents;
-    [
-        colors.light1,
-        colors.dark1,
-        colors.light2,
-        colors.dark2,
-        a1,
-        a2,
-        a3,
-        a4,
-        a5,
-        a6,
-    ]
-    .map(to_hex)
+/// The theme's colours as a colour menu shows them under 主题颜色: a row of
+/// the colours themselves, then five rows of each lighter or darker.
+pub(super) fn theme_rows(theme: &kernova_slides::Theme) -> Vec<Vec<Hex>> {
+    let rows = theme.palette().rows();
+    rows.iter()
+        .map(|row| row.iter().map(|color| to_hex(*color)).collect())
+        .collect()
+}
+
+/// A colour a menu gave back: the theme's colour it shows there, so that
+/// it changes with the theme, or else that colour as it is.
+pub(super) fn theme_color(theme: &kernova_slides::Theme, hex: Hex) -> Color {
+    let color = to_color(hex);
+    theme.palette().picked(color.r, color.g, color.b)
 }
 
 pub(super) fn to_color(hex: Hex) -> Color {
@@ -596,7 +590,7 @@ impl PresentationWindow {
         let open = self.home.color_open;
         let shown = cx.entity().downgrade();
         let menu = ColourMenu::new("font-color-menu")
-            .theme(theme_shades(&theme_palette(self.presentation.theme())))
+            .theme(theme_rows(self.presentation.theme()))
             .standard(neo_look::standard_colours())
             .recent(self.home.color_recent.clone())
             .more("其他颜色…")
@@ -632,7 +626,8 @@ impl PresentationWindow {
         if let Some(colour) = colour {
             ColourMenu::remember(&mut self.home.color_recent, colour);
         }
-        let picked = colour.map(to_color);
+        let theme = self.presentation.theme();
+        let picked = colour.map(|colour| theme_color(theme, colour));
         self.format_runs(window, cx, move |format| format.color = picked);
     }
 
