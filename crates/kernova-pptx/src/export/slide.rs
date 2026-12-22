@@ -94,6 +94,32 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     w.finish()
 }
 
+/// The element of one shape, for a slide that has others. `None` for a
+/// picture without its data.
+pub(crate) fn shape_part(
+    pres: &Presentation,
+    shape: &Shape,
+    id: u32,
+    rels: &mut SlideRels,
+) -> Option<String> {
+    let mut w = Writer::fragment();
+    let mut writer = ShapeWriter {
+        w: &mut w,
+        rels,
+        fields: &mut FieldIds::default(),
+    };
+    let id = id.to_string();
+    match &shape.kind {
+        ShapeKind::Geometry(geometry) => writer.geometry(&id, shape, geometry),
+        ShapeKind::Picture(picture) => {
+            pres.image(picture.image)?;
+            writer.picture(&id, shape, picture);
+        }
+        ShapeKind::Table(table) => writer.table(&id, shape, table),
+    }
+    Some(w.finish())
+}
+
 /// Gives each field its own id, a GUID as `a:fld` requires.
 #[derive(Default)]
 struct FieldIds {
@@ -455,7 +481,7 @@ impl ShapeWriter<'_> {
     }
 }
 
-fn anchor_value(anchor: VerticalAnchor) -> &'static str {
+pub(crate) fn anchor_value(anchor: VerticalAnchor) -> &'static str {
     match anchor {
         VerticalAnchor::Top => "t",
         VerticalAnchor::Middle => "ctr",

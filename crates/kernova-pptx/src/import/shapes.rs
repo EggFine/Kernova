@@ -159,6 +159,55 @@ impl GroupTransform {
             flip_v,
         }
     }
+
+    /// Maps a frame in the group's parent's coordinates to those of its
+    /// children: what [`GroupTransform::apply`] makes this frame of.
+    pub fn undo(&self, frame: RawFrame) -> RawFrame {
+        let g = &self.frame;
+        let scale = |outer: f64, inner: f64| {
+            if inner > 0.0 && outer > 0.0 {
+                outer / inner
+            } else {
+                1.0
+            }
+        };
+        let sx = scale(g.width, self.child_width);
+        let sy = scale(g.height, self.child_height);
+        let (gx, gy) = (g.x + g.width / 2.0, g.y + g.height / 2.0);
+        let mut cx = frame.x + frame.width / 2.0;
+        let mut cy = frame.y + frame.height / 2.0;
+        let mut rotation = frame.rotation;
+        let (mut flip_h, mut flip_v) = (frame.flip_h, frame.flip_v);
+        if g.rotation != 0.0 {
+            let (sin, cos) = (-g.rotation).to_radians().sin_cos();
+            let (dx, dy) = (cx - gx, cy - gy);
+            cx = gx + dx * cos - dy * sin;
+            cy = gy + dx * sin + dy * cos;
+            rotation -= g.rotation;
+        }
+        if g.flip_v {
+            cy = 2.0 * gy - cy;
+            rotation = -rotation;
+            flip_v = !flip_v;
+        }
+        if g.flip_h {
+            cx = 2.0 * gx - cx;
+            rotation = -rotation;
+            flip_h = !flip_h;
+        }
+        let quarter = (rotation.rem_euclid(180.0) - 90.0).abs() < 45.0;
+        let (sw, sh) = if quarter { (sy, sx) } else { (sx, sy) };
+        let (width, height) = (frame.width / sw, frame.height / sh);
+        RawFrame {
+            x: self.child_x + (cx - g.x) / sx - width / 2.0,
+            y: self.child_y + (cy - g.y) / sy - height / 2.0,
+            width,
+            height,
+            rotation: rotation.rem_euclid(360.0),
+            flip_h,
+            flip_v,
+        }
+    }
 }
 
 /// Where a shape was read from.
@@ -887,6 +936,32 @@ mod tests {
         assert_eq!((out.x, out.y), (150.0, 0.0));
         assert!(out.flip_h && !out.flip_v);
         assert_eq!(out.rotation, 330.0);
+    }
+
+    #[test]
+    fn what_groups_do_can_be_undone() {
+        for turn in [0.0, 30.0, 90.0, 200.0, 270.0] {
+            for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut frame = raw(1000.0, -500.0, 300.0, 800.0);
+                (frame.rotation, frame.flip_h, frame.flip_v) = (turn, flip_h, flip_v);
+                let g = group(frame, (50.0, 60.0, 600.0, 200.0));
+                for child_turn in [0.0, 45.5, 100.0, 315.0] {
+                    let mut child = raw(70.0, 80.0, 90.0, 40.0);
+                    (child.rotation, child.flip_h) = (child_turn, flip_v);
+                    let back = g.undo(g.apply(child));
+                    for (a, b) in [
+                        (child.x, back.x),
+                        (child.y, back.y),
+                        (child.width, back.width),
+                        (child.height, back.height),
+                        (child.rotation, back.rotation),
+                    ] {
+                        assert!((a - b).abs() < 1e-6, "{child:?} {back:?}");
+                    }
+                    assert_eq!((child.flip_h, child.flip_v), (back.flip_h, back.flip_v));
+                }
+            }
+        }
     }
 
     #[test]

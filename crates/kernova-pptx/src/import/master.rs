@@ -408,6 +408,17 @@ fn placeholders(root: &Element, colors: ColorContext<'_>) -> (Vec<PlaceholderInf
     (list, art)
 }
 
+/// The kind of a slide layout.
+pub(crate) fn kind_of(root: &Element) -> Layout {
+    let map = ColorMap::default();
+    let colors = ColorContext {
+        theme: &Theme::default(),
+        map: &map,
+        placeholder: None,
+    };
+    layout_kind(root.attr("type"), &placeholders(root, colors).0)
+}
+
 /// The layout a `p:sldLayout`'s `type` names, or one guessed from its
 /// placeholders.
 fn layout_kind(kind: Option<&str>, placeholders: &[PlaceholderInfo]) -> Layout {

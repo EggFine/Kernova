@@ -7,7 +7,7 @@
 //! byte for byte.
 
 use crate::package::{Package, Parts, Relationship, Relationships, rels_part, resolve, split_part};
-use crate::tree::{Elem, Tree};
+use crate::tree::{Elem, Scope, Tree};
 use crate::{OpcError, xml};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Write};
@@ -19,7 +19,7 @@ const CT_ORDER: &[&str] = &["ct:Default", "ct:Override"];
 const SIGNATURES: &str = "/digital-signature/origin";
 
 /// A part's name as names are compared: without regard to case.
-fn key(part: &str) -> String {
+pub fn key(part: &str) -> String {
     part.trim_start_matches('/').to_ascii_lowercase()
 }
 
@@ -505,8 +505,8 @@ impl<'a> Editor<'a> {
 
     /// Copies a part of another package into this one, with everything it
     /// is related to, and returns its new name. Parts named in `shared`
-    /// (from there, to here) are not copied: the relationship goes to the
-    /// one given.
+    /// (from there, by [`key`], to here) are not copied: the relationship
+    /// goes to the one given, or is left out where that is empty.
     pub fn transplant(
         &mut self,
         from: &mut Editor<'_>,
@@ -514,7 +514,7 @@ impl<'a> Editor<'a> {
         shared: &mut BTreeMap<String, String>,
     ) -> Result<Option<String>, OpcError> {
         if let Some(here) = shared.get(&key(part)) {
-            return Ok(Some(here.clone()));
+            return Ok(Some(here.clone()).filter(|here| !here.is_empty()));
         }
         let Some(bytes) = from.read(part)? else {
             return Ok(None);
@@ -564,6 +564,56 @@ impl<'a> Editor<'a> {
             rels.changed = true;
         }
         Ok(())
+    }
+
+    /// Changes what the file's properties say, such as `dc:title`; `None`
+    /// takes one out. A file without any gets them.
+    pub fn set_core_properties(
+        &mut self,
+        changes: &[(&str, Option<&str>)],
+    ) -> Result<(), OpcError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        const CORE: &str =
+            "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+        let known = self
+            .related("", "/metadata/core-properties")?
+            .filter(|part| self.has_part(part));
+        let (part, tree) = match known {
+            Some(part) => {
+                let tree = self.tree(&part, &[])?;
+                (part, tree)
+            }
+            None => {
+                let part = self.add(
+                    "docProps/core.xml",
+                    "application/vnd.openxmlformats-package.core-properties+xml",
+                    Vec::new(),
+                )?;
+                self.relate("", CORE, &part, false)?;
+                (part, None)
+            }
+        };
+        let mut tree = tree.unwrap_or_else(|| {
+            let scope = Scope::of(&["cp", "dc", "dcterms"]);
+            Tree::new(Elem::new(&scope, "cp:coreProperties"))
+        });
+        let root = &mut tree.root;
+        for (name, value) in changes {
+            match value {
+                Some(text) => {
+                    if root.child(name).is_none() {
+                        root.push(Elem::new(&root.scope().clone(), name));
+                    }
+                    if let Some(elem) = root.child_mut(name) {
+                        elem.set_text(text);
+                    }
+                }
+                None => root.remove(name),
+            }
+        }
+        self.put_tree(&part, &tree)
     }
 
     /// The file. One in which nothing was changed is the source itself.

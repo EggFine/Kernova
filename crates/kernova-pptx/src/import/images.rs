@@ -14,6 +14,8 @@ pub(crate) const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct Images {
     by_part: HashMap<String, Option<ImageId>>,
+    /// The names of the parts they were read from, as the file has them.
+    names: HashMap<ImageId, String>,
     cards: HashMap<(Card, (u32, u32)), ImageId>,
     total: u64,
     pub data: BTreeMap<ImageId, ImageData>,
@@ -35,6 +37,9 @@ impl Images {
         }
         let id = self.read(package, part, warnings);
         self.by_part.insert(key, id);
+        if let Some(id) = id {
+            self.names.insert(id, part.to_owned());
+        }
         id
     }
 
@@ -79,10 +84,7 @@ impl Images {
     }
 
     /// The part each picture was read from.
-    pub fn parts(&self) -> HashMap<ImageId, String> {
-        self.by_part
-            .iter()
-            .filter_map(|(part, id)| Some(((*id)?, part.clone())))
-            .collect()
+    pub fn parts(&self) -> &HashMap<ImageId, String> {
+        &self.names
     }
 }

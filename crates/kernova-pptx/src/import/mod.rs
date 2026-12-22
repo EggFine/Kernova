@@ -15,11 +15,11 @@ use crate::xml::{self, Element};
 use crate::{OpcError, PptxError};
 use images::Images;
 use kernova_slides::{
-    FileOrigin, Metadata, Presentation, Shape, Slide, SlideId, SlideSize, SourceFile,
+    FileOrigin, ImageId, Metadata, Presentation, Slide, SlideId, SlideSize, SourceFile,
 };
 use master::{LayoutInfo, Masters};
 use shapes::{ShapeReader, ShapeSource};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use text::TextContext;
 
@@ -228,9 +228,10 @@ pub(crate) struct Read {
     pub presentation: Presentation,
     /// The presentation part.
     pub main: String,
-    pub core: String,
     /// The slides, in order: their numbers from 1 are their origins' ids.
     pub slides: Vec<SlideSource>,
+    /// The parts of the pictures that are not cards.
+    pub image_parts: HashMap<ImageId, String>,
     pub warnings: Vec<String>,
     pub kept: Vec<String>,
 }
@@ -245,8 +246,6 @@ pub(crate) struct SlideSource {
 /// A slide read from its part.
 pub(crate) struct SlideRead {
     pub slide: Slide,
-    /// The shapes before their text was given what their layout says.
-    pub raw: Vec<Shape>,
     pub sources: Vec<ShapeSource>,
     pub layout: Rc<LayoutInfo>,
 }
@@ -296,6 +295,12 @@ impl Reader {
             warnings,
             size,
         }
+    }
+
+    /// Lets it read as much again as it was allowed to at first.
+    pub fn refill(&mut self) {
+        self.budget.left = MAX_XML_BYTES;
+        self.budget.cells = MAX_CELLS;
     }
 
     /// Reads one slide, or `None` if its part is missing or broken.
@@ -349,7 +354,6 @@ impl Reader {
             slide.shapes = reader.shapes;
             sources = reader.sources;
         }
-        let raw = slide.shapes.clone();
         // Text keeps the look its layout and master give it.
         let ours = masters.ours(slide.layout);
         for (shape, source) in slide.shapes.iter_mut().zip(&sources) {
@@ -371,7 +375,6 @@ impl Reader {
         }
         Some(SlideRead {
             slide,
-            raw,
             sources,
             layout,
         })
@@ -514,14 +517,15 @@ pub(crate) fn import(source: &SourceFile) -> Result<Read, PptxError> {
         }
         builder.slides.push(slide);
     }
+    let image_parts = reader.images.parts().clone();
     builder.images = reader.images.data;
     builder.source = Some(source.clone());
 
     Ok(Read {
         presentation: builder.build(),
         main,
-        core,
         slides,
+        image_parts,
         warnings: reader.warnings.messages(),
         kept: reader.warnings.kept(),
     })

@@ -295,7 +295,7 @@ fn layout_prompts(layout: Layout, size: SlideSize) -> Vec<Prompt<'static>> {
 }
 
 /// `p:sldLayout`'s `type` for each layout.
-fn layout_type(layout: Layout) -> &'static str {
+pub(crate) fn layout_type(layout: Layout) -> &'static str {
     match layout {
         Layout::Title => "title",
         Layout::TitleAndContent => "obj",

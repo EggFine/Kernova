@@ -1,9 +1,9 @@
 //! Writing a presentation as a PPTX package.
 
-mod slide;
+pub(crate) mod slide;
 pub(crate) mod template;
 
-use crate::PptxError;
+use crate::{FileKind, PptxError};
 use crate::package::PackageWriter;
 use crate::vocab::*;
 use crate::xml::Writer;
@@ -15,7 +15,7 @@ use template::MASTER_ID;
 /// The first id of `p:sldIdLst`; PowerPoint wants at least 256.
 const FIRST_SLIDE_ID: usize = 256;
 
-pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
+pub(crate) fn export(pres: &Presentation, kind: FileKind) -> Result<Vec<u8>, PptxError> {
     let pres = pres.without_unused();
     let size = pres.slide_size();
     // Each picture is one part, however many slides show it.
@@ -28,7 +28,7 @@ pub(crate) fn export(pres: &Presentation) -> Result<Vec<u8>, PptxError> {
     let has_notes = pres.slides().iter().any(|slide| !slide.notes.is_empty());
 
     let mut package = PackageWriter::new();
-    package.add("[Content_Types].xml", &content_types(&pres, has_notes))?;
+    package.add("[Content_Types].xml", &content_types(&pres, kind, has_notes))?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(&pres))?;
     package.add("docProps/app.xml", &app_properties(&pres))?;
@@ -205,7 +205,7 @@ fn relationships(rels: &[(String, &str, String, bool)]) -> String {
     w.finish()
 }
 
-fn content_types(pres: &Presentation, has_notes: bool) -> String {
+fn content_types(pres: &Presentation, kind: FileKind, has_notes: bool) -> String {
     let mut w = Writer::new();
     w.open("Types", &[("xmlns", NS_CONTENT_TYPES)]);
     let formats: BTreeMap<&str, &str> = pres
@@ -228,7 +228,7 @@ fn content_types(pres: &Presentation, has_notes: bool) -> String {
         &[("Extension", "xml"), ("ContentType", "application/xml")],
     );
     let mut parts: Vec<(String, &str)> = vec![
-        ("/ppt/presentation.xml".into(), CT_PRESENTATION),
+        ("/ppt/presentation.xml".into(), kind.content_type()),
         ("/ppt/slideMasters/slideMaster1.xml".into(), CT_SLIDE_MASTER),
         ("/ppt/presProps.xml".into(), CT_PRES_PROPS),
         ("/ppt/viewProps.xml".into(), CT_VIEW_PROPS),
