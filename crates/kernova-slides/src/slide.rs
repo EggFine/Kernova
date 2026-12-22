@@ -1,9 +1,10 @@
 //! Slides and the layouts they start from.
 
-use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind, check_fill};
-use crate::text::TextBody;
+use crate::shape::{Placeholder, PlaceholderKind, Shape, ShapeKind};
 use crate::{Advance, EditError, ShapeId, SlideId, SlideSize, Transition};
 use kernova_drawing::style::Fill;
+use kernova_shapes::text::TextBody;
+use kernova_shapes::{Frame, Geometry, check_fill};
 use serde::{Deserialize, Serialize};
 
 /// The layout a slide was made from, which says what placeholders it
@@ -270,7 +271,7 @@ impl Slide {
     /// Puts the slide in canonical form: see [`Shape::normalize`].
     /// The notes lose control characters other than tabs and line breaks.
     pub fn normalize(&mut self) {
-        self.notes = crate::text::clean_plain_text(&self.notes, true);
+        self.notes = kernova_shapes::text::clean_plain_text(&self.notes, true);
         if let Some(transition) = &mut self.transition {
             transition.repair();
         }

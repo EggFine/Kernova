@@ -4367,6 +4367,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-shapes"
+version = "0.2.0"
+dependencies = [
+ "kernova-document",
+ "kernova-drawing",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kernova-sheet"
 version = "0.2.0"
 dependencies = [
@@ -4385,6 +4396,7 @@ dependencies = [
  "kernova-document",
  "kernova-drawing",
  "kernova-history",
+ "kernova-shapes",
  "kernova-theme",
  "serde",
  "serde_json",
