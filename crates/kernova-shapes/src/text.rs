@@ -4,7 +4,7 @@
 //! styles for a placeholder (a title's size and font, a body's bullets),
 //! and from the presentation's defaults for other text.
 
-use crate::EditError;
+use crate::ShapeError;
 use kernova_document::{Alignment, Color, VerticalAlign};
 use serde::{Deserialize, Serialize};
 
@@ -153,15 +153,21 @@ impl TextBody {
         }
     }
 
-    pub(crate) fn check(&self) -> Result<(), EditError> {
+    /// Goes through every colour its text has of its own.
+    pub fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
+        let runs = self.paragraphs.iter_mut().flat_map(|p| &mut p.runs);
+        runs.filter_map(|run| run.format.color.as_mut()).for_each(f);
+    }
+
+    pub fn check(&self) -> Result<(), ShapeError> {
         if self.paragraphs.is_empty() {
-            return Err(EditError::Invalid("text must have at least one paragraph"));
+            return Err(ShapeError::Invalid("text must have at least one paragraph"));
         }
         self.paragraphs.iter().try_for_each(TextParagraph::check)
     }
 
     /// Clamps or drops whatever [`TextBody::check`] would refuse.
-    pub(crate) fn repair(&mut self) {
+    pub fn repair(&mut self) {
         self.normalize();
         for paragraph in &mut self.paragraphs {
             paragraph.repair();
@@ -171,7 +177,7 @@ impl TextBody {
 
 /// Splits plain text into paragraphs formatted like `like`, with runs in
 /// `format`.
-pub(crate) fn paragraphs_from_text(
+pub fn paragraphs_from_text(
     text: &str,
     like: &TextParagraph,
     format: &RunFormat,
@@ -249,27 +255,27 @@ impl Bullet {
         }
     }
 
-    fn check(&self) -> Result<(), EditError> {
+    fn check(&self) -> Result<(), ShapeError> {
         match self {
             Bullet::None => Ok(()),
             Bullet::Char { char, font } => {
                 if char.is_empty() || char.chars().count() > 4 || char.chars().any(char::is_control)
                 {
-                    return Err(EditError::Invalid(
+                    return Err(ShapeError::Invalid(
                         "a bullet must be one to four printable characters",
                     ));
                 }
                 if font.as_ref().is_some_and(|font| font.trim().is_empty()) {
-                    return Err(EditError::Invalid("a bullet's font must have a name"));
+                    return Err(ShapeError::Invalid("a bullet's font must have a name"));
                 }
                 Ok(())
             }
             Bullet::Numbered { scheme, start } => {
                 if !NUMBER_SCHEMES.contains(&scheme.as_str()) {
-                    return Err(EditError::Invalid("unknown numbering scheme"));
+                    return Err(ShapeError::Invalid("unknown numbering scheme"));
                 }
                 if !(1..=MAX_NUMBER_START).contains(start) {
-                    return Err(EditError::Invalid(
+                    return Err(ShapeError::Invalid(
                         "a numbered list must start between 1 and 32767",
                     ));
                 }
@@ -347,9 +353,9 @@ impl TextParagraph {
         self.runs = runs;
     }
 
-    fn check(&self) -> Result<(), EditError> {
+    fn check(&self) -> Result<(), ShapeError> {
         if self.level > MAX_LEVEL {
-            return Err(EditError::Invalid("a paragraph level must be 0 to 8"));
+            return Err(ShapeError::Invalid("a paragraph level must be 0 to 8"));
         }
         if let Some(bullet) = &self.bullet {
             bullet.check()?;
@@ -359,7 +365,7 @@ impl TextParagraph {
             .flatten()
         {
             if !spacing.is_valid() {
-                return Err(EditError::Invalid("paragraph spacing is out of range"));
+                return Err(ShapeError::Invalid("paragraph spacing is out of range"));
             }
         }
         self.runs.iter().try_for_each(TextRun::check)
@@ -403,7 +409,7 @@ fn clean_text(text: &str, field: bool) -> String {
 /// Plain text, such as notes or a shape's name, in canonical form:
 /// `"\r\n"` and `'\r'` become `'\n'`, and other control characters but
 /// tabs (and, if `lines`, line breaks) are removed.
-pub(crate) fn clean_plain_text(text: &str, lines: bool) -> String {
+pub fn clean_plain_text(text: &str, lines: bool) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     text.chars()
         .filter(|&ch| match ch {
@@ -456,15 +462,15 @@ impl RunFormat {
         *self == RunFormat::default()
     }
 
-    fn check(&self) -> Result<(), EditError> {
+    fn check(&self) -> Result<(), ShapeError> {
         if let Some(size) = self.size
             && !(size.is_finite() && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size))
         {
-            return Err(EditError::Invalid("a font size must be 1 to 4000 points"));
+            return Err(ShapeError::Invalid("a font size must be 1 to 4000 points"));
         }
         for font in [&self.font, &self.font_east_asian].into_iter().flatten() {
             if font.trim().is_empty() {
-                return Err(EditError::Invalid("a font must have a name"));
+                return Err(ShapeError::Invalid("a font must have a name"));
             }
         }
         if self
@@ -472,7 +478,7 @@ impl RunFormat {
             .as_ref()
             .is_some_and(|link| link.trim().is_empty())
         {
-            return Err(EditError::Invalid("a link must have a target"));
+            return Err(ShapeError::Invalid("a link must have a target"));
         }
         Ok(())
     }
@@ -527,11 +533,11 @@ impl TextRun {
         }
     }
 
-    fn check(&self) -> Result<(), EditError> {
+    fn check(&self) -> Result<(), ShapeError> {
         if let Some(field) = &self.field
             && !is_field_type(field)
         {
-            return Err(EditError::Invalid(
+            return Err(ShapeError::Invalid(
                 "a field type must be 1 to 32 ASCII letters, digits or dashes",
             ));
         }

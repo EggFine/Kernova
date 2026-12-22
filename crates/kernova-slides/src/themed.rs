@@ -5,18 +5,17 @@
 //! changes the theme, makes it look right here, so that it always does.
 
 use crate::step::{Step, TextPlace};
-use crate::{Advance, Presentation, Shape, ShapeId, ShapeKind, TextBody};
-use kernova_drawing::style::{Fill, Outline};
+use crate::{Advance, Presentation, Shape, ShapeId, ShapeKind};
 use kernova_theme::Color;
 
 impl Shape {
     /// Goes through every colour of the shape, its text and its cells.
     fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
+        if let ShapeKind::Geometry(geometry) = &mut self.kind {
+            return geometry.each_color(f);
+        }
         for fill in self.fills_mut() {
             fill.each_color(f);
-        }
-        if let ShapeKind::Geometry(geometry) = &mut self.kind {
-            geometry.effects.each_color(f);
         }
         for text in self.text_bodies_mut() {
             text.each_color(f);
@@ -26,26 +25,14 @@ impl Shape {
     /// Whether its surfaces are all as shapes first were: filled with a
     /// colour or nothing, lined with a colour, and without effects.
     fn is_plain(&self) -> bool {
-        let plain = |fill: &Fill| fill.is_none() || fill.color().is_some();
         match &self.kind {
-            ShapeKind::Geometry(geometry) => {
-                plain(&geometry.fill)
-                    && geometry.outline.iter().all(Outline::is_plain)
-                    && geometry.effects.is_none()
-            }
+            ShapeKind::Geometry(geometry) => geometry.is_plain(),
             ShapeKind::Table(table) => {
                 let mut cells = table.rows.iter().flat_map(|row| &row.cells);
                 cells.all(|cell| cell.fill.iter().all(|fill| fill.color().is_some()))
             }
             ShapeKind::Picture(_) => true,
         }
-    }
-}
-
-impl TextBody {
-    fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
-        let runs = self.paragraphs.iter_mut().flat_map(|p| &mut p.runs);
-        runs.filter_map(|run| run.format.color.as_mut()).for_each(f);
     }
 }
 

@@ -34,7 +34,6 @@ mod slide;
 mod step;
 #[cfg(test)]
 mod testing;
-mod text;
 mod theme;
 mod themed;
 mod transaction;
@@ -45,6 +44,8 @@ pub use attribute::{
     SlideAttribute, ThemeAttribute,
 };
 pub use delta::{Piece, TextDelta, TextOp};
+use kernova_shapes::text;
+
 pub use error::EditError;
 pub use history::History;
 pub use id::{ShapeId, SlideId};
@@ -53,17 +54,11 @@ pub use presentation::{
     Presentation, PresentationBuilder, SlideSize,
 };
 pub use shape::{
-    Adjustment, Crop, DEFAULT_TABLE_STYLE, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE,
-    MAX_LINE_WIDTH, MAX_TABLE_SIZE, PRESET_GEOMETRIES, Picture, Placeholder, PlaceholderKind,
-    Shape, ShapeKind, Table, TableCell, TableRow, image_of, is_guid, is_preset_geometry,
-    picture_fill,
+    DEFAULT_TABLE_STYLE, MAX_TABLE_SIZE, Placeholder, PlaceholderKind, Shape, ShapeKind, Table,
+    TableCell, TableRow, is_guid,
 };
 pub use slide::{Layout, PlaceholderTemplate, Slide, SlideProps};
 pub use step::{Listed, Step, TextPlace};
-pub use text::{
-    Bullet, MAX_FONT_SIZE, MAX_LEVEL, MAX_NUMBER_START, MIN_FONT_SIZE, NUMBER_SCHEMES, RunFormat,
-    Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,
-};
 pub use theme::{BAND_TINT, LIGHT_BAND_TINT, LINE_SHADE, Recolor, Theme, shade, tint};
 pub use transaction::{Transaction, Tx, ZOrder};
 
@@ -79,6 +74,14 @@ pub use kernova_drawing::style::{
     PatternFill, PictureFill, PictureId, PictureMode, Reflection, Shadow, Stop,
 };
 pub use kernova_history::{Attribute, Change, Priority, RequestId, RequestState, Revision};
+pub use kernova_shapes::text::{
+    Bullet, MAX_FONT_SIZE, MAX_LEVEL, MAX_NUMBER_START, MIN_FONT_SIZE, NUMBER_SCHEMES, RunFormat,
+    Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,
+};
+pub use kernova_shapes::{
+    Adjustment, Crop, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH,
+    PRESET_GEOMETRIES, Picture, image_of, is_preset_geometry, picture_fill,
+};
 pub use kernova_theme::{
     DEFAULT_THEME_NAME, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };
