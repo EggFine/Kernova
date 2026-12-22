@@ -60,6 +60,11 @@ gpui_kit::assets::icon_assets!(
         // neo-ui's settings pages: 纯黑 on 外观, 去反馈 and the others on 关于.
         MoonStar,
         MessageSquareText,
+        // 审阅's comments.
+        MessageSquarePlus,
+        MessageSquareX,
+        MessageSquare,
+        Check,
         FileArchive,
         FileUp,
         Globe,

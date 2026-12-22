@@ -5,7 +5,8 @@
 
 use super::{EditKind, Editor, EditorEvent, PAGE_GAP, Selection, navigation, per_block::PerBlock};
 use crate::layout::DocumentLayout;
-use gpui_kit::{Bounds, Context, Hsla, Pixels, Point, Window, hsla, point, px};
+use gpui_kit::base::{ReducedMotion, Transition, TransitionState};
+use gpui_kit::{App, Bounds, Context, Hsla, Pixels, Point, Window, point, px, rgb};
 use kernova_document::{
     Author, Block, Changes, Comment, CommentThread, Document, Paragraph, Position, Range, StoryId,
     Transaction,
@@ -24,11 +25,40 @@ pub(super) struct Comments {
     authors: Vec<Author>,
     /// The thread at work in.
     active: Option<StoryId>,
-    /// What a comment being written is to be on.
-    draft: Option<Range>,
+    /// What a comment being written is to be on, and who writes it.
+    draft: Option<(Range, Author)>,
+    /// The thread the pointer is on the card of.
+    hovered: Option<StoryId>,
     are_hidden: bool,
-    /// How wide the cards beside the pages are, with the space around them.
-    column: Pixels,
+    cards: CardColumn,
+    /// The room for the cards now, which grows as the pages move out of
+    /// their way.
+    room: Pixels,
+    moving: TransitionState<f32>,
+    /// Which of the authors' colours the first one gets.
+    first_color: usize,
+}
+
+/// The column the cards are in beside the pages, as their owner says.
+#[derive(Clone)]
+pub struct CardColumn {
+    /// How wide it is, with the space around the cards.
+    pub width: Pixels,
+    /// How far down the cards reach, from the top of the first page's gap.
+    /// The pages scroll at least that far.
+    pub reach: Pixels,
+    /// How the pages move to make room for it.
+    pub motion: Transition,
+}
+
+impl Default for CardColumn {
+    fn default() -> Self {
+        CardColumn {
+            width: px(0.),
+            reach: px(0.),
+            motion: Transition::new(std::time::Duration::ZERO),
+        }
+    }
 }
 
 type CommentRanges = Vec<(StoryId, std::ops::Range<usize>)>;
@@ -48,6 +78,8 @@ pub struct CommentAnchor {
     pub bottom: Pixels,
     /// Where its text ends on that line.
     pub end: Pixels,
+    /// The right edge of the page it is on.
+    pub page_right: Pixels,
 }
 
 /// Where the comments on the pages in view are, and the room for their
@@ -57,8 +89,10 @@ pub struct CommentPlaces {
     pub anchors: Vec<CommentAnchor>,
     /// The view the pages scroll in.
     pub view: Bounds<Pixels>,
-    /// The right edge of the widest page in view.
-    pub page_right: Pixels,
+    /// Where what scrolls in it starts and ends, but for how far the cards
+    /// reach.
+    pub top: Pixels,
+    pub bottom: Pixels,
     /// Whether there is room for the cards beside the pages. If not they go
     /// over them.
     pub is_beside: bool,
@@ -71,15 +105,22 @@ pub(crate) struct CommentTint {
     pub color: Hsla,
 }
 
-/// The hue each author gets, in the order they come, as far apart as eight
-/// can be told.
-const HUES: [f32; 8] = [330., 210., 145., 35., 270., 185., 5., 60.];
+/// The colour of each author's comments and changes, in the order they
+/// come. On white each has a contrast of at least 4.5 to 1, and two that
+/// follow each other can be told apart without seeing red and green.
+const AUTHOR_COLORS: [u32; 8] = [
+    0x307E6E, 0x4D2489, 0xB93131, 0x14527B, 0x603010, 0x951863, 0x71601E, 0x9E31B9,
+];
 
 /// The colour of an author's comments: on the paper, and where the cards say
 /// who it was.
 pub fn author_color(index: usize) -> Hsla {
-    hsla(HUES[index % HUES.len()] / 360., 0.65, 0.45, 1.)
+    rgb(AUTHOR_COLORS[index % AUTHOR_COLORS.len()]).into()
 }
+
+/// How near two hues may be, of the whole circle, before the colours look
+/// the same.
+const SAME_HUE: f32 = 0.09;
 
 impl Editor {
     /// The threads of comments on the body, in the order of the text they
@@ -111,17 +152,46 @@ impl Editor {
         cx.notify();
     }
 
-    /// Sets how wide the cards beside the pages are, with the space around
-    /// them.
-    pub fn set_comment_column(&mut self, width: Pixels) {
-        self.comments.column = width;
+    /// The column the cards beside the pages take.
+    pub fn comment_column(&self) -> &CardColumn {
+        &self.comments.cards
     }
 
-    /// Which colour of [`author_color`] an author has.
-    pub fn author_index(&self, author: &Author) -> usize {
+    /// Says what column the cards beside the pages take.
+    pub fn set_comment_column(&mut self, cards: CardColumn, cx: &mut Context<Self>) {
+        let was = &self.comments.cards;
+        if (was.width, was.reach) != (cards.width, cards.reach) {
+            cx.notify();
+        }
+        self.comments.cards = cards;
+    }
+
+    /// Makes the first author's colour another one than `taken`, which
+    /// means something else around the pages.
+    pub fn keep_author_colors_off(&mut self, taken: Hsla) {
+        let is_free = |index: &usize| {
+            let apart = (author_color(*index).h - taken.h).abs();
+            taken.s < 0.1 || apart.min(1. - apart) > SAME_HUE
+        };
+        let free = (0..AUTHOR_COLORS.len()).find(is_free);
+        self.comments.first_color = free.unwrap_or(0);
+    }
+
+    /// The colour of an author's comments. Someone who has written none has
+    /// the one they would get.
+    pub fn color_of(&self, author: &Author) -> Hsla {
         let mut authors = self.comments.authors.iter();
         let known = authors.position(|known| known == author);
-        known.unwrap_or(self.comments.authors.len())
+        let index = known.unwrap_or(self.comments.authors.len());
+        author_color(self.comments.first_color + index)
+    }
+
+    /// Says which thread the pointer is on the card of, whose text shows it.
+    pub fn hover_comment(&mut self, id: Option<StoryId>, cx: &mut Context<Self>) {
+        if self.comments.hovered != id {
+            self.comments.hovered = id;
+            cx.notify();
+        }
     }
 
     /// Lines the comments up again after the document changed.
@@ -146,7 +216,8 @@ impl Editor {
     pub(super) fn find_comments(&mut self) {
         let known = Comments {
             are_hidden: self.comments.are_hidden,
-            column: self.comments.column,
+            cards: self.comments.cards.clone(),
+            first_color: self.comments.first_color,
             ..Comments::default()
         };
         self.comments = known;
@@ -176,7 +247,7 @@ impl Editor {
 
     /// Keeps what a comment being written is to be on in step with an edit.
     pub(super) fn follow_comment_draft(&mut self, transaction: &Transaction) {
-        if let Some(on) = &mut self.comments.draft {
+        if let Some((on, _)) = &mut self.comments.draft {
             on.start = transaction.map_position(&self.doc, on.start);
             on.end = transaction.map_position(&self.doc, on.end);
         }
@@ -198,14 +269,44 @@ impl Editor {
         on.max_by_key(|(_, on)| on.start).map(|(id, _)| id)
     }
 
-    /// The room the cards take beside the pages, if there is any for them.
-    pub(super) fn comment_room(&self, layout: &DocumentLayout) -> Pixels {
+    /// The room the cards take beside the pages now.
+    pub(super) fn comment_room(&self) -> Pixels {
+        self.comments.room
+    }
+
+    /// The room the cards take beside the pages once these have moved: none
+    /// if there are no cards, or if it is not there.
+    fn comment_room_wanted(&self, layout: &DocumentLayout) -> Pixels {
         let comments = &self.comments;
         let has_any = !comments.threads.is_empty() || comments.draft.is_some();
+        let width = comments.cards.width;
         let pages = layout.width() * self.zoom() + PAGE_GAP * 2.;
-        let fits = self.viewport.size.width >= pages + comments.column;
+        let fits = self.viewport.size.width >= pages + width;
         match has_any && !comments.are_hidden && fits {
-            true => comments.column,
+            true => width,
+            false => px(0.),
+        }
+    }
+
+    /// Moves the pages out of the way of the cards, or back. Only sideways:
+    /// the line the cursor is on stays at its height.
+    pub(super) fn make_comment_room(
+        &mut self,
+        layout: &DocumentLayout,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let wanted = f32::from(self.comment_room_wanted(layout));
+        let motion = self.comments.cards.motion.clone();
+        let motion = motion.reduced_motion(ReducedMotion::Finish);
+        let now = self.comments.moving.sample(wanted, motion, window, cx);
+        self.comments.room = px(now.value);
+    }
+
+    /// How far down the cards reach, if there are any.
+    pub(super) fn comment_reach(&self) -> Pixels {
+        match self.comments.room > px(0.) {
+            true => self.comments.cards.reach,
             false => px(0.),
         }
     }
@@ -224,7 +325,7 @@ impl Editor {
         let mut anchors: Vec<CommentAnchor> = threads
             .filter_map(|thread| self.comment_anchor(layout, Some(thread.id), thread.on, &near))
             .collect();
-        let draft = comments.draft;
+        let draft = comments.draft.as_ref().map(|(on, _)| *on);
         if let Some(on) = draft.and_then(|on| self.comment_anchor(layout, None, on, &near)) {
             let place = anchors.partition_point(|anchor| anchor.top <= on.top);
             anchors.insert(place, on);
@@ -232,15 +333,13 @@ impl Editor {
         if anchors.is_empty() {
             return None;
         }
-        let right = |page: usize| {
-            let width = layout.pages[page].geometry.width;
-            self.page_in_window(layout, page).x + width * self.zoom()
-        };
+        let top = self.viewport.top() - self.scroll.y;
         Some(CommentPlaces {
             anchors,
             view: self.viewport,
-            page_right: pages.map(right).fold(px(0.), Pixels::max),
-            is_beside: self.comment_room(layout) > px(0.),
+            top,
+            bottom: top + self.pages_height(layout),
+            is_beside: self.comment_room_wanted(layout) > px(0.),
         })
     }
 
@@ -257,14 +356,15 @@ impl Editor {
         }
         let first = layout.range_rects(on.start, on.end, caret.page..caret.page + 1);
         let end = first.first().map_or(caret.x, |(_, rect)| rect.right());
-        let at = |x, y| -> Point<Pixels> {
-            self.page_in_window(layout, caret.page) + point(x, y) * self.zoom()
-        };
+        let corner = self.page_in_window(layout, caret.page);
+        let width = layout.pages[caret.page].geometry.width;
+        let at = |x, y| -> Point<Pixels> { corner + point(x, y) * self.zoom() };
         Some(CommentAnchor {
             id,
             top: at(caret.x, caret.top).y,
             bottom: at(caret.x, caret.top + caret.height).y,
             end: at(end, caret.top).x,
+            page_right: at(width, caret.top).x,
         })
     }
 
@@ -284,17 +384,19 @@ impl Editor {
         };
         let threads = comments.threads.iter().filter_map(|thread| {
             let comment = self.doc.comment(thread.id)?;
-            let strength = match (comments.active == Some(thread.id), comment.done) {
+            let is = |which: Option<StoryId>| which == Some(thread.id);
+            let strength = match (is(comments.active), is(comments.hovered)) {
                 (true, _) => 0.32,
+                (false, true) => 0.22,
+                (false, false) if comment.done => return None,
                 (false, false) => 0.14,
-                (false, true) => return None,
             };
-            let color = author_color(self.author_index(&comment.by.author));
+            let color = self.color_of(&comment.by.author);
             tint(thread.on, color.opacity(strength))
         });
         let mut tints: Vec<CommentTint> = threads.collect();
-        if let Some(on) = comments.draft {
-            tints.extend(tint(on, author_color(0).opacity(0.32)));
+        if let Some((on, by)) = &comments.draft {
+            tints.extend(tint(*on, self.color_of(by).opacity(0.32)));
         }
         tints
     }
@@ -323,12 +425,17 @@ impl Editor {
 
     /// Starts a comment on the selection, which its owner has a card for
     /// until it is [added](Self::add_comment) or [dropped](Self::drop_comment_draft).
-    pub fn begin_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn begin_comment(
+        &mut self,
+        by: Author,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.can_comment() {
             return false;
         }
         self.commit_composition();
-        self.comments.draft = Some(self.to_comment_on());
+        self.comments.draft = Some((self.to_comment_on(), by));
         self.comments.active = None;
         self.comments.are_hidden = false;
         if let Some(layout) = self.layout.clone() {
@@ -356,7 +463,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<StoryId> {
-        let on = self.comments.draft.take()?;
+        let (on, _) = self.comments.draft.take()?;
         self.comment_edit(window, cx, |tx| tx.add_comment(on, comment, paragraphs))
     }
 
@@ -493,4 +600,91 @@ pub fn comment_text(doc: &Document, id: StoryId) -> String {
         .filter_map(|block| Some(block.as_paragraph()?.text()))
         .collect();
     texts.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How light a part of a colour is, from how it is written.
+    fn linear(part: f64) -> f64 {
+        match part <= 0.04045 {
+            true => part / 12.92,
+            false => ((part + 0.055) / 1.055).powf(2.4),
+        }
+    }
+
+    fn parts(color: u32) -> [f64; 3] {
+        [16, 8, 0].map(|shift| linear(f64::from(color >> shift & 0xFF) / 255.))
+    }
+
+    /// As someone sees a colour who does not see `red` or else green: the
+    /// matrices of Machado, Oliveira and Fernandes (2009).
+    fn seen_without(red: bool, color: [f64; 3]) -> [f64; 3] {
+        let matrix = match red {
+            true => [
+                [0.152286, 1.052583, -0.204868],
+                [0.114503, 0.786281, 0.099216],
+                [-0.003882, -0.048116, 1.051998],
+            ],
+            false => [
+                [0.367322, 0.860646, -0.227968],
+                [0.280085, 0.672501, 0.047413],
+                [-0.011820, 0.042940, 0.968881],
+            ],
+        };
+        matrix.map(|row| {
+            let mixed: f64 = row.iter().zip(color).map(|(of, part)| of * part).sum();
+            mixed.clamp(0., 1.)
+        })
+    }
+
+    /// A colour's place in CIE Lab, where distances are as seen.
+    fn lab([r, g, b]: [f64; 3]) -> [f64; 3] {
+        let f = |t: f64| match t > 0.008856 {
+            true => t.cbrt(),
+            false => 7.787 * t + 16. / 116.,
+        };
+        let x = f((0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047);
+        let y = f(0.2126729 * r + 0.7151522 * g + 0.0721750 * b);
+        let z = f((0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883);
+        [116. * y - 16., 500. * (x - y), 200. * (y - z)]
+    }
+
+    fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let (a, b) = (lab(a), lab(b));
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    }
+
+    #[test]
+    fn authors_colors_can_be_read_on_paper() {
+        for color in AUTHOR_COLORS {
+            let [r, g, b] = parts(color);
+            let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let contrast = 1.05 / (light + 0.05);
+            assert!(contrast >= 4.5, "{color:06X}: {contrast:.2}");
+        }
+    }
+
+    #[test]
+    fn two_authors_in_a_row_can_be_told_apart_without_seeing_red_or_green() {
+        let count = AUTHOR_COLORS.len();
+        for at in 0..count {
+            let pair = [at, (at + 1) % count].map(|at| parts(AUTHOR_COLORS[at]));
+            let distances = [
+                apart(pair[0], pair[1]),
+                apart(seen_without(true, pair[0]), seen_without(true, pair[1])),
+                apart(seen_without(false, pair[0]), seen_without(false, pair[1])),
+            ];
+            // 2.3 is the least anyone sees.
+            assert!(
+                distances.iter().all(|far| *far > 20.),
+                "{at}: {distances:?}"
+            );
+        }
+    }
 }

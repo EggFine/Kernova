@@ -8,6 +8,7 @@ mod autosave;
 mod backstage;
 #[cfg(test)]
 mod backstage_tests;
+mod comments;
 mod confirm;
 mod context_menu;
 mod export;
@@ -64,7 +65,10 @@ actions!(
         Print,
         CloseDocument,
         ShowContextMenu,
-        ToggleAssistant
+        ToggleAssistant,
+        NewComment,
+        GoToComment,
+        LeaveComment
     ]
 );
 
@@ -149,6 +153,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseFind, Some(find_bar::CONTEXT)),
         KeyBinding::new(key("cmd-f1", "ctrl-f1"), ToggleRibbon, Some(CONTEXT)),
         KeyBinding::new(key("cmd-alt-i", "alt-i"), ToggleAssistant, Some(CONTEXT)),
+        // Word's: a new comment, and to and fro between the text and the
+        // comment on it.
+        KeyBinding::new(key("cmd-alt-a", "ctrl-alt-m"), NewComment, Some(CONTEXT)),
+        KeyBinding::new("alt-f12", GoToComment, Some(CONTEXT)),
+        KeyBinding::new("escape", LeaveComment, Some(comments::CONTEXT)),
     ]);
     if cfg!(target_os = "macos") {
         // Cmd+G and Cmd+Shift+G find, as every Mac app does.
@@ -206,6 +215,7 @@ pub struct Workspace {
     ribbon: RibbonState,
     find_bar: FindBar,
     sidebar: assistant::Sidebar,
+    comments: Entity<comments::CommentCards>,
     /// Where the unsaved document is copied for after a crash.
     recovery: Option<Arc<crate::recovery::RecoverySession>>,
     /// Whether the document changed since the last copy.
@@ -238,6 +248,7 @@ impl Workspace {
             this.sync_ribbon(cx);
             cx.notify();
         });
+        let comments = cx.new(|cx| comments::CommentCards::new(&editor, window, cx));
         let format = FormatControls::new(window);
         let find_bar = FindBar::new(window, cx);
         // The look follows the system from light to dark and back, unless
@@ -283,6 +294,7 @@ impl Workspace {
             ribbon: RibbonState::new(window, cx),
             find_bar,
             sidebar: assistant::Sidebar::new(cx),
+            comments,
             recovery: live
                 .then(crate::recovery::RecoveryDir::for_user)
                 .flatten()
@@ -871,6 +883,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_document))
             .on_action(cx.listener(Self::show_context_menu))
             .on_action(cx.listener(Self::toggle_assistant))
+            .on_action(cx.listener(Self::new_comment))
+            .on_action(cx.listener(Self::go_to_comment))
             .on_drop(cx.listener(Self::on_drop))
             .child(title_bar)
             .map(|this| match self.backstage {
@@ -890,12 +904,14 @@ impl Render for Workspace {
                             self.sidebar.beside(
                                 div()
                                     .id("document-area")
+                                    .relative()
                                     .size_full()
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(Self::document_right_click),
                                     )
                                     .child(self.editor.clone())
+                                    .child(self.comments.clone())
                                     .test_support()
                                     .into_any_element(),
                             ),

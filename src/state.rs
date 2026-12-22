@@ -143,6 +143,8 @@ pub struct AppState {
     pub ai: crate::assistant::AiPrefs,
     /// 演示文稿's choices kept from one show to the next.
     pub slides: crate::slides::SlidePrefs,
+    /// Whose name comments and changes made here have.
+    pub author: crate::author::AuthorPrefs,
 }
 
 /// The file the state is kept in, and the state as last read or changed.
