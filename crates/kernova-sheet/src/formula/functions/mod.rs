@@ -285,6 +285,16 @@ pub(crate) fn file_prefix(name: &str) -> &'static str {
     }
 }
 
+/// What files call a function that Excel's Chinese version has another name
+/// for. Excel does not know the Chinese one in a file.
+pub(crate) fn file_name(name: &str) -> &str {
+    match name.to_ascii_uppercase().as_str() {
+        "RMB" => "DOLLAR",
+        "WIDECHAR" => "DBCS",
+        _ => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +305,14 @@ mod tests {
         assert_eq!(counts("number 数字"), (1, 1));
         assert_eq!(counts("a 甲|b 乙|[c] 丙"), (2, 3));
         assert_eq!(counts("a 甲|[b] 乙|..."), (1, MOST));
+    }
+
+    #[test]
+    fn files_have_the_names_every_excel_knows() {
+        let in_file = |text: &str| crate::formula::parse(text).unwrap().to_file_text();
+        assert_eq!(in_file("RMB(A1,2)&WIDECHAR(A2)"), "DOLLAR(A1,2)&DBCS(A2)");
+        assert_eq!(in_file("DAYS(A1,A2)"), "_xlfn.DAYS(A1,A2)");
+        assert_eq!(in_file("NETWORKDAYS.INTL(A1,A2)"), "NETWORKDAYS.INTL(A1,A2)");
     }
 
     #[test]

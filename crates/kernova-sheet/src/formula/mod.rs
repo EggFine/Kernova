@@ -10,7 +10,7 @@ mod node;
 mod parse;
 pub(crate) mod refs;
 mod scan;
-mod text_value;
+pub(crate) mod text_value;
 mod value;
 
 pub use ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};

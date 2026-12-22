@@ -506,7 +506,9 @@ impl<'a> Calc<'a> {
             Node::Unary(op, e) => {
                 let val = self.eval(e);
                 match op {
-                    UnaryOp::Plus => val,
+                    // Changes no value, but makes values of a reference, which is
+                    // how arrays are given to functions that refuse ranges.
+                    UnaryOp::Plus => self.settled(val),
                     UnaryOp::At => self.lined_up(val),
                     UnaryOp::Neg => self.each(val, |value| match to_number(value) {
                         Ok(n) => number(-n),
@@ -718,6 +720,9 @@ impl<'a> Calc<'a> {
                 let single = |i: usize| pattern_at(pattern, i) == b'v';
                 for (i, val) in vals.iter_mut().enumerate() {
                     if single(i) {
+                        if func.no_ranges() && val.is_reference() && val.is_many() {
+                            return Val::err(CellError::Value);
+                        }
                         let given = std::mem::replace(val, Val::Missing);
                         *val = self.settled(given);
                     }
