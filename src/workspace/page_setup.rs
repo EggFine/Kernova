@@ -2,13 +2,16 @@
 
 use super::{EditPageSetup, Workspace};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{Alignment, FieldNames, HeaderFooter, PageSetup, PageText, PaperSize};
 use kernova_editor::Editor;
-use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Input, Segmented, field, fields};
+use neo_ui::{
+    Button, Checkbox, Dialog, DialogFooter, Input, Segmented, Select, SelectOption, SelectSize,
+    field, fields,
+};
+use std::rc::Rc;
 
 /// Word's centimetre: 567 twips, so 28.35 points, which is why Word shows
 /// 90 points (1.25 inches) as 3.17 cm rather than 3.18.
@@ -17,24 +20,6 @@ const POINTS_PER_CM: f64 = 28.35;
 const MIN_TEXT_CM: f32 = 2.0;
 /// The value of the paper list's entry for a size that is not standard.
 const CUSTOM: &str = "custom";
-
-#[derive(Clone)]
-struct PaperChoice {
-    title: SharedString,
-    name: SharedString,
-}
-
-impl SelectItem for PaperChoice {
-    type Value = SharedString;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &SharedString {
-        &self.name
-    }
-}
 
 /// A length in points as Word's page setup shows it in centimetres: to two
 /// places, without trailing zeros, as `2.54`, `3.17`, `1.9` or `21`.
@@ -52,7 +37,9 @@ pub(super) fn points_from_cm(cm: f32) -> f32 {
 struct PageSetupForm {
     /// The page as the form now describes it, apart from margins being typed.
     draft: PageSetup,
-    paper: Entity<SelectState<Vec<PaperChoice>>>,
+    /// The paper list, each paper by its name, and the one chosen.
+    papers: Rc<[SelectOption<SharedString>]>,
+    paper: SharedString,
     /// Top, bottom, left and right, in centimetres.
     margins: [Entity<InputState>; 4],
     /// The header and footer templates, and how each is aligned.
@@ -62,7 +49,6 @@ struct PageSetupForm {
     footer_alignment: Alignment,
     different_first_page: bool,
     error: Option<SharedString>,
-    _subscriptions: Vec<Subscription>,
 }
 
 /// The alignments a header or footer can have, in the order the form lists
@@ -80,43 +66,33 @@ impl PageSetupForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut choices: Vec<PaperChoice> = PaperSize::ALL
+        let mut papers: Vec<SelectOption<SharedString>> = PaperSize::ALL
             .iter()
-            .map(|paper| PaperChoice {
-                title: format!(
+            .map(|paper| {
+                let title = format!(
                     "{}（{} × {} 厘米）",
                     paper.name(),
                     cm_text(paper.width()),
                     cm_text(paper.height())
-                )
-                .into(),
-                name: paper.name().into(),
+                );
+                SelectOption::new(SharedString::from(paper.name()), title)
             })
             .collect();
-        let current: SharedString = match page.paper_size() {
+        let paper: SharedString = match page.paper_size() {
             Some(paper) => paper.name().into(),
             None => {
-                choices.push(PaperChoice {
-                    title: format!(
-                        "自定义（{} × {} 厘米）",
-                        cm_text(page.width.min(page.height)),
-                        cm_text(page.width.max(page.height))
-                    )
-                    .into(),
-                    name: CUSTOM.into(),
-                });
+                let title = format!(
+                    "自定义（{} × {} 厘米）",
+                    cm_text(page.width.min(page.height)),
+                    cm_text(page.width.max(page.height))
+                );
+                papers.push(SelectOption::new(SharedString::from(CUSTOM), title));
                 CUSTOM.into()
             }
         };
-        let selected = choices
-            .iter()
-            .position(|choice| choice.name == current)
-            .map(|row| IndexPath::default().row(row));
-        let paper = cx.new(|cx| SelectState::new(choices, selected, window, cx));
         let m = page.margins;
         let margins = [m.top, m.bottom, m.left, m.right]
             .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(cm_text(value))));
-        let subscriptions = vec![cx.subscribe_in(&paper, window, Self::on_paper_chosen)];
         let mut template = |text: &Option<PageText>, placeholder: &'static str| {
             let value = text
                 .as_ref()
@@ -136,6 +112,7 @@ impl PageSetupForm {
         };
         PageSetupForm {
             draft: page,
+            papers: papers.into(),
             paper,
             margins,
             header_alignment: alignment(&header_footer.header),
@@ -144,24 +121,15 @@ impl PageSetupForm {
             footer,
             different_first_page: header_footer.different_first_page,
             error: None,
-            _subscriptions: subscriptions,
         }
     }
 
-    fn on_paper_chosen(
-        &mut self,
-        _: &Entity<SelectState<Vec<PaperChoice>>>,
-        event: &SelectEvent<Vec<PaperChoice>>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SelectEvent::Confirm(Some(name)) = event else {
-            return;
-        };
+    fn choose_paper(&mut self, name: &SharedString, cx: &mut Context<Self>) {
+        self.paper = name.clone();
         if let Some(paper) = PaperSize::named(name) {
             self.draft = self.draft.with_paper(paper);
-            cx.notify();
         }
+        cx.notify();
     }
 
     /// Turns the page, with the margins as typed so far.
@@ -309,9 +277,15 @@ impl Render for PageSetupForm {
         let [top, bottom, left, right] = &self.margins;
         fields()
             .child(
-                field()
-                    .label("纸张")
-                    .child(neo_ui::select_small(&self.paper, cx).accessibility_label("纸张")),
+                field().label("纸张").child(
+                    Select::new("paper", self.papers.clone())
+                        .size(SelectSize::Small)
+                        .selected(Some(self.paper.clone()))
+                        .accessibility_label("纸张")
+                        .on_change(cx.listener(|this, name: &SharedString, _, cx| {
+                            this.choose_paper(name, cx)
+                        })),
+                ),
             )
             .child(
                 field().label("方向").child(

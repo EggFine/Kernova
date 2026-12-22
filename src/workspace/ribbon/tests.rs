@@ -3,11 +3,11 @@
 
 use super::insert::{PageNumberAt, with_page_number, without_page_numbers};
 use super::layout::MARGIN_PRESETS;
-use crate::workspace::{Workspace, fraction_to_zoom, zoom_to_fraction};
+use crate::workspace::{Workspace, zoom_asked};
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, MouseButton, Role, TestAppContext, Window,
-    WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Focusable as _, MouseButton, Role,
+    SharedString, TestAppContext, Window, WindowBounds, WindowOptions, px, size,
 };
 use kernova_document::{Alignment, HeaderFooter, PagePart, PageSetup, PageText};
 use neo_look::{Look, Motion};
@@ -124,20 +124,46 @@ fn page_numbers_go_in_the_header_or_footer_and_come_out_again() {
 
 #[::core::prelude::v1::test]
 fn the_zoom_slider_has_100_per_cent_in_the_middle() {
-    assert_eq!(zoom_to_fraction(100.), 0.5);
-    assert_eq!(zoom_to_fraction(kernova_editor::MIN_ZOOM * 100.), 0.);
-    assert_eq!(zoom_to_fraction(kernova_editor::MAX_ZOOM * 100.), 1.);
+    use neo_ui::{fraction_to_zoom, zoom_to_fraction};
+    let (least, most) = (
+        kernova_editor::MIN_ZOOM * 100.,
+        kernova_editor::MAX_ZOOM * 100.,
+    );
+    let at = |percent| zoom_to_fraction(percent, least, 100., most);
+    assert_eq!(at(100.), 0.5);
+    assert_eq!(at(least), 0.);
+    assert_eq!(at(most), 1.);
     for percent in [25., 50., 75., 100., 150., 300., 500.] {
-        let back = fraction_to_zoom(zoom_to_fraction(percent));
+        let back = fraction_to_zoom(at(percent), least, 100., most);
         assert!(
             (back - percent).abs() < 0.01,
             "{percent} came back as {back}"
         );
     }
-    assert!(zoom_to_fraction(60.) < zoom_to_fraction(90.));
+    assert!(at(60.) < at(90.));
+}
+
+#[::core::prelude::v1::test]
+fn a_key_on_the_zoom_slider_moves_to_the_next_zoom_the_editor_keeps() {
+    // The slider's arrow keys move by 1%; the editor keeps steps of 5%.
+    assert_eq!(zoom_asked(100., 101., true), 105.);
+    assert_eq!(zoom_asked(100., 99., true), 95.);
+    assert_eq!(zoom_asked(105., 106., true), 110.);
+    // Page Up, Home and End already move far enough.
+    assert_eq!(zoom_asked(100., 110., true), 110.);
+    assert_eq!(zoom_asked(100., 10., true), 10.);
+    // A drag lands where it was let go, and the editor rounds it.
+    assert_eq!(zoom_asked(100., 101., false), 101.);
+    assert_eq!(zoom_asked(100., 100., true), 100.);
 }
 
 // ----- In a window ----------------------------------------------------------
+
+/// A part of the status bar's zoom: neo-ui's zoom control names its parts
+/// after its own id.
+fn zoom_part(part: &'static str) -> ElementId {
+    (ElementId::from("zoom"), part).into()
+}
 
 pub(in crate::workspace) async fn open(
     width: f32,
@@ -268,16 +294,16 @@ async fn groups_fold_from_the_right_as_the_window_narrows_and_still_work(cx: &mu
     cx.update_window(window, |_, window, _| {
         let width = window.viewport_size().width;
         for id in [
-            "quick-save",
-            "undo",
-            "redo",
-            "find",
-            "zoom-out",
-            "zoom-in",
-            "zoom-reset",
-            "connect-agents",
+            ElementId::from("quick-save"),
+            ElementId::from("undo"),
+            ElementId::from("redo"),
+            ElementId::from("find"),
+            zoom_part("zoom-out"),
+            zoom_part("zoom-in"),
+            zoom_part("zoom-level"),
+            ElementId::from("connect-agents"),
         ] {
-            let bounds = window.find(id).bounds();
+            let bounds = window.find(id.clone()).bounds();
             assert!(
                 bounds.right() <= width && bounds.size.width > px(0.),
                 "{id} at {bounds:?}"
@@ -425,17 +451,32 @@ async fn the_quick_commands_and_the_status_bar_zoom(cx: &mut TestAppContext) {
         assert_eq!(workspace.read(cx).editor.read(cx).word_count(), 0);
     });
     cx.update_window(window, |_, window, cx| {
-        assert_eq!(window.find("zoom-reset").label(), Some("缩放级别"));
-        window.click("zoom-in", cx);
+        assert_eq!(
+            window.find(zoom_part("zoom-level")).label(),
+            Some("缩放级别")
+        );
+        window.click(zoom_part("zoom-in"), cx);
     })
     .expect("window is open");
     settle(window, cx);
-    cx.update(|cx| {
+    cx.update_window(window, |_, window, cx| {
         let zoom = workspace.read(cx).editor.read(cx).zoom();
         assert!((zoom - 1.1).abs() < 0.001, "{zoom}");
-        let slider = workspace.read(cx).zoom_slider.read(cx).value().start();
-        assert_eq!(slider, 110.);
-    });
+        let slider = window.find(zoom_part("zoom-slider"));
+        assert_eq!(slider.value(), Some("110%"));
+        assert_eq!(slider.numeric_value(), Some(110.));
+        // A click leaves the caret in the document.
+        let editor = workspace.read(cx).editor.read(cx).focus_handle(cx);
+        assert!(editor.is_focused(window));
+    })
+    .expect("window is open");
+    // The level goes back to 100%.
+    cx.update_window(window, |_, window, cx| {
+        window.click(zoom_part("zoom-level"), cx)
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| assert_eq!(workspace.read(cx).editor.read(cx).zoom(), 1.0));
     // 视图's 页宽 fits the page to the window, 100% goes back.
     cx.update_window(window, |_, window, cx| window.click("ribbon-tab-view", cx))
         .expect("window is open");
@@ -537,6 +578,134 @@ async fn the_font_dialog_applies_only_what_changed(cx: &mut TestAppContext) {
                 .all(|run| run.props.bold.is_none() && run.props.font_size.is_none())
         );
     });
+}
+
+/// Opens the ribbon's list `list` and picks its choice at `at`.
+fn pick_from(list: &'static str, at: usize, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    let face: ElementId = (ElementId::from(list), "select-face").into();
+    cx.update_window(window, |_, window, cx| window.click(face, cx))
+        .expect("window is open");
+    settle(window, cx);
+    let rows: ElementId = (ElementId::from(list), "select-list").into();
+    let row: ElementId = (rows, SharedString::from(format!("option-{at}"))).into();
+    cx.update_window(window, |_, window, cx| window.click(row, cx))
+        .expect("window is open");
+    settle(window, cx);
+}
+
+#[gpui_kit::test]
+async fn picking_the_size_shown_applies_it_to_a_selection_in_two_sizes(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "标题文字", window, cx);
+        // The first character in 一号, the rest in 正文's 五号.
+        window.press("home", cx);
+        window.press("shift-right", cx);
+        workspace.update(cx, |this, cx| {
+            this.editor.update(cx, |editor, cx| {
+                editor.format_selection(window, cx, |props| props.font_size = Some(26.))
+            })
+        });
+        window.press("ctrl-a", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    // The list shows the size where the selection starts, 一号.
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("font-size").value(), Some("一号"));
+    })
+    .expect("window is open");
+    // Picking 一号, the size shown, still makes the whole selection 一号.
+    pick_from("font-size", 2, window, cx);
+    cx.update(|cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        let doc = editor.document();
+        let sizes: Vec<Option<f32>> = doc
+            .paragraphs()
+            .flat_map(|(_, paragraph)| paragraph.runs.iter().map(|run| run.props.font_size))
+            .collect();
+        assert!(
+            sizes.iter().all(|size| *size == Some(26.)),
+            "every run is 一号: {sizes:?}"
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn the_size_list_applies_a_size_and_follows_the_cursor(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "标题", window, cx);
+        window.press("ctrl-a", cx);
+        let size = window.find("font-size");
+        assert_eq!(size.label(), Some("字号"));
+        assert_eq!(size.value(), Some("五号"), "正文 is 10.5 points");
+        assert_eq!(window.find("font-family").label(), Some("字体"));
+    })
+    .expect("window is open");
+    // 一号, the third of the named sizes.
+    pick_from("font-size", 2, window, cx);
+    cx.update_window(window, |_, window, cx| {
+        let editor = workspace.read(cx).editor.read(cx);
+        assert_eq!(editor.formatting().font_size, 26.);
+        assert!(
+            editor.focus_handle(cx).is_focused(window),
+            "back to the text"
+        );
+        assert_eq!(window.find("font-size").value(), Some("一号"));
+    })
+    .expect("window is open");
+    // 12 by its number, which is 小四 too, with the keys: it stays shown as
+    // 12. The list draws only the rows in sight.
+    let from_end = super::home::POINT_SIZES
+        .iter()
+        .rev()
+        .position(|points| *points == 12.)
+        .expect("12 is listed");
+    let face: ElementId = (ElementId::from("font-size"), "select-face").into();
+    cx.update_window(window, |_, window, cx| {
+        window.click(face, cx);
+        window.press("end", cx);
+        for _ in 0..from_end {
+            window.press("up", cx);
+        }
+        window.press("enter", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("font-size").value(), Some("12"));
+    })
+    .expect("window is open");
+    cx.update(|cx| {
+        assert_eq!(
+            workspace.read(cx).editor.read(cx).formatting().font_size,
+            12.
+        );
+    });
+    // The list follows the formatting at the cursor.
+    cx.update_window(window, |_, window, cx| {
+        window.press("home", cx);
+        window.press("shift-right", cx);
+        workspace.update(cx, |this, cx| {
+            this.editor.update(cx, |editor, cx| {
+                editor.format_selection(window, cx, |props| props.font_size = Some(16.))
+            })
+        });
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("font-size").value(), Some("三号"));
+    })
+    .expect("window is open");
+    cx.update_window(window, |_, window, cx| window.press("end", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("font-size").value(), Some("小四"));
+    })
+    .expect("window is open");
 }
 
 #[gpui_kit::test]
