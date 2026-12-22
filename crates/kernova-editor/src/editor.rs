@@ -13,9 +13,10 @@ use gpui_kit::{
 };
 use kernova_document::{
     Block, BlockId, Changes, Document, EditError, History, ImageId, Origin, Paragraph, Position,
-    Range, RequestId, Revision, RunProps, Transaction, Tx,
+    Range, RequestId, Revision, RunProps, StyleId, Transaction, Tx,
 };
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,6 +37,7 @@ mod pictures;
 mod requests;
 mod search;
 mod sections;
+mod styles;
 mod tables;
 mod text_view;
 mod view;
@@ -61,6 +63,7 @@ pub use page_text::PageTextPlace;
 pub use per_block::count_words;
 pub use search::SearchStatus;
 pub use sections::{PageScope, PageSettings};
+pub use styles::{StyleLook, goes_round, new_style_id, style_to_look};
 pub use tables::{TableCommand, TablePlace};
 pub(crate) use text_view::TextView;
 pub(crate) use view::{Frame, MarkLook, ParagraphMarks};
@@ -176,6 +179,8 @@ pub struct Editor {
     pages_reported: (usize, usize),
     /// The words of each block.
     words: PerBlock<usize>,
+    /// The styles something is in, once they were asked for.
+    styles_used: RefCell<Option<Rc<BTreeSet<StyleId>>>>,
     search: Option<Search>,
     comments: Comments,
     /// The document's pictures as GPUI images, kept while their bytes stay
@@ -226,6 +231,7 @@ impl Editor {
             not_laid_out: Changes::default(),
             accessible_text: SharedText::default(),
             pages_reported: (0, 0),
+            styles_used: RefCell::default(),
             search: None,
             comments: Comments::default(),
             images: Rc::new(HashMap::new()),
@@ -257,6 +263,7 @@ impl Editor {
         self.layout = None;
         self.not_laid_out = Changes::default();
         self.words = PerBlock::new(&self.doc, words);
+        self.styles_used.take();
         self.find_matches();
         self.find_comments();
         self.autoscroll = true;
@@ -488,6 +495,7 @@ impl Editor {
     fn follow(&mut self, changes: Changes) {
         if !changes.blocks.is_empty() {
             self.words.update(&self.doc, &changes, words);
+            self.styles_used.take();
             self.follow_matches(&changes);
         }
         self.follow_comments(&changes);
