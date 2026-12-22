@@ -3279,3 +3279,138 @@ async fn an_unsaved_presentation_is_copied_and_offered_back_after_a_crash(cx: &m
     assert!(RecoveryDir::at(recovery).orphans().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The geometry of the shape `id`: its fill and its line.
+fn look_of(
+    shown: &Entity<PresentationWindow>,
+    id: ShapeId,
+    cx: &mut TestAppContext,
+) -> (Option<Color>, Option<Outline>) {
+    cx.update(
+        |cx| match shown.read(cx).presentation.shape(id).map(|s| &s.kind) {
+            Some(ShapeKind::Geometry(geometry)) => (geometry.fill, geometry.outline),
+            _ => (None, None),
+        },
+    )
+}
+
+#[gpui_kit::test]
+async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut TestAppContext) {
+    use super::shape_format::SHAPE_FORMAT;
+    use kernova_slides::{Dash, LineEnd};
+    let (dir, window, shown) = sample_window("shape-format", cx).await;
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    let (rect, line) = cx
+        .update_window(window, |_, window, cx| {
+            shown.update(cx, |this, cx| {
+                let slide = this.presentation.slides()[this.current].id;
+                let made = this.try_edit(window, cx, |tx| {
+                    let rect = tx.add_geometry(slide, "rect", inches(1.0, 1.0, 2.0, 1.0))?;
+                    let line = tx.add_geometry(slide, "line", inches(4.0, 1.0, 2.0, 1.0))?;
+                    Ok((rect, line))
+                });
+                made.expect("the shapes are added")
+            })
+        })
+        .expect("window is open");
+    // Nothing selected: no 形状格式.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    cx.update(|cx| assert!(!shown.read(cx).shape_format_shown()));
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![rect], cx)
+    });
+    click_label(window, "形状格式", cx);
+    cx.update(|cx| assert_eq!(shown.read(cx).home.tab, SHAPE_FORMAT));
+    // 形状填充 → 无填充, then a colour.
+    click_id(window, "shape-fill", cx);
+    click_label(window, "无填充", cx);
+    assert_eq!(look_of(&shown, rect, cx).0, None);
+    let red = Color::rgb(0xC0, 0x00, 0x00);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.fill_shapes(Some(red), window, cx)
+    });
+    assert_eq!(look_of(&shown, rect, cx).0, Some(red));
+    // 粗细 and 虚线 change the line; 箭头 is for lines only.
+    click_id(window, "shape-weight", cx);
+    click_label(window, "3 磅", cx);
+    click_id(window, "shape-dash", cx);
+    click_label(window, "短划线", cx);
+    let outline = look_of(&shown, rect, cx).1.expect("a line");
+    assert_eq!((outline.width, outline.dash), (38_100, Dash::Dash));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("shape-arrows").disabled(), Some(true));
+    })
+    .expect("window is open");
+    // 形状轮廓 → 无轮廓 takes the line away; 粗细 brings one back.
+    click_id(window, "shape-outline", cx);
+    click_label(window, "无轮廓", cx);
+    assert_eq!(look_of(&shown, rect, cx).1, None);
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![line], cx)
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("shape-fill").disabled(),
+            Some(true),
+            "a line takes no fill"
+        );
+    })
+    .expect("window is open");
+    click_id(window, "shape-arrows", cx);
+    click_label(window, "末端箭头", cx);
+    let outline = look_of(&shown, line, cx).1.expect("a line");
+    assert_eq!(
+        (outline.head, outline.tail),
+        (LineEnd::None, LineEnd::Triangle)
+    );
+    // In a table, the cell edited, or with none edited, every cell.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(2, 2, window, cx)
+    });
+    let table = cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .find(|shape| matches!(shape.kind, ShapeKind::Table(_)))
+            .map(|shape| shape.id)
+            .expect("the table")
+    });
+    let fills = |cx: &mut TestAppContext| -> Vec<Option<Color>> {
+        cx.update(
+            |cx| match shown.read(cx).presentation.shape(table).map(|s| &s.kind) {
+                Some(ShapeKind::Table(table)) => table
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.cells.iter().map(|cell| cell.fill))
+                    .collect(),
+                _ => Vec::new(),
+            },
+        )
+    };
+    act(window, &shown, cx, move |this, _, cx| {
+        this.start_editing_cell(table, (1, 1), (0, 0), (0, 0), cx)
+    });
+    let green = Color::rgb(0x00, 0xB0, 0x50);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.fill_shapes(Some(green), window, cx)
+    });
+    assert_eq!(fills(cx), [None, None, None, Some(green)]);
+    act(window, &shown, cx, |this, _, cx| this.stop_editing(cx));
+    act(window, &shown, cx, move |this, window, cx| {
+        this.fill_shapes(Some(red), window, cx)
+    });
+    assert_eq!(fills(cx), [Some(red); 4]);
+    // Its tab goes when the shapes do.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    cx.update(|cx| assert_ne!(shown.read(cx).home.tab, SHAPE_FORMAT));
+    let _ = std::fs::remove_dir_all(dir);
+}

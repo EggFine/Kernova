@@ -16,6 +16,7 @@ mod objects;
 mod operations;
 mod print;
 mod ribbon;
+mod shape_format;
 mod show;
 #[cfg(test)]
 mod tests;

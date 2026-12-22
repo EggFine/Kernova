@@ -4,7 +4,7 @@
 //! 删除), 字体 and 段落 (for the text being edited, or all the text of the
 //! selected shapes) and 绘图's 排列 (the order, alignment and turning of the
 //! selected shapes). 插入 is in `insert`, 设计 in `design`, 幻灯片放映 in
-//! `show`.
+//! `show`, 形状格式 in `shape_format`.
 
 use super::insert::{
     HeaderFooter, InsertLink, InsertPicture, InsertTableDialog, InsertTextBox, Placing, SHAPES,
@@ -123,6 +123,8 @@ pub(super) struct TextTools {
     /// lately.
     pub(super) background_open: bool,
     pub(super) background_recent: Vec<Hex>,
+    /// 形状格式's colour menus.
+    pub(super) shape: super::shape_format::ShapeTools,
 }
 
 impl TextTools {
@@ -143,6 +145,7 @@ impl TextTools {
             table_hover: None,
             background_open: false,
             background_recent: Vec::new(),
+            shape: Default::default(),
         }
     }
 }
@@ -171,7 +174,15 @@ const LINE_SPACINGS: [f32; 6] = [1.0, 1.5, 2.0, 2.5, 3.0, 0.9];
 
 impl PresentationWindow {
     pub(super) fn ribbon(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let groups = if self.home.tab == INSERT {
+        use super::shape_format::SHAPE_FORMAT;
+        // 形状格式 goes with the shapes it is for.
+        let shapes = self.shape_format_shown();
+        if self.home.tab == SHAPE_FORMAT && !shapes {
+            self.home.tab = HOME;
+        }
+        let groups = if self.home.tab == SHAPE_FORMAT {
+            self.shape_format_groups(cx)
+        } else if self.home.tab == INSERT {
             self.insert_groups(cx)
         } else if self.home.tab == DESIGN {
             self.design_groups(cx)
@@ -196,6 +207,11 @@ impl PresentationWindow {
             .tab(RibbonTab::new(DESIGN, "设计"))
             .tab(RibbonTab::new(SHOW, "幻灯片放映"))
             .tab(RibbonTab::new(super::view::VIEW, "视图"))
+            .tab(
+                RibbonTab::new(SHAPE_FORMAT, "形状格式")
+                    .contextual()
+                    .hidden(!shapes),
+            )
             .selected(self.home.tab)
             // 文件 opens the backstage, at 打开.
             .on_app(move |_, window, cx| {
@@ -209,6 +225,7 @@ impl PresentationWindow {
                     DESIGN => DESIGN,
                     SHOW => SHOW,
                     super::view::VIEW => super::view::VIEW,
+                    SHAPE_FORMAT => SHAPE_FORMAT,
                     _ => HOME,
                 };
                 window.focus(&this.focus, cx);
@@ -1036,7 +1053,10 @@ impl PresentationWindow {
 }
 
 /// 排列's menu: 排列对象 (the order), 放置对象 (对齐 and 旋转).
-fn arrange_menu(menu: neo_ui::Menu, shown: WeakEntity<PresentationWindow>) -> neo_ui::Menu {
+pub(super) fn arrange_menu(
+    menu: neo_ui::Menu,
+    shown: WeakEntity<PresentationWindow>,
+) -> neo_ui::Menu {
     let order = |label: &'static str, icon: IconName, order: ZOrder| {
         let shown = shown.clone();
         MenuItem::new(label)
