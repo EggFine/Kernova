@@ -6,6 +6,7 @@
 //! and are saved in the format they came in, or as `.kns`, `.xlsx` or
 //! `.csv`.
 
+mod autosave;
 mod find;
 mod formulas;
 mod grid;
@@ -181,6 +182,8 @@ pub struct WorkbookWindow {
     formula_bar_shown: bool,
     /// Where the sheet was last drawn, for 缩放到选定区域.
     sheet_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The copy kept for after a crash.
+    autosave: Option<crate::recovery::Autosave>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -231,7 +234,7 @@ impl WorkbookWindow {
         window.focus(&grid.focus_handle(cx), cx);
         #[cfg(test)]
         tests::OPENED.with(|opened| opened.borrow_mut().push(cx.entity().downgrade()));
-        let this = WorkbookWindow {
+        let mut this = WorkbookWindow {
             grid,
             file: None,
             busy: false,
@@ -246,9 +249,11 @@ impl WorkbookWindow {
             print: print::PrintState::new(cx),
             formula_bar_shown: true,
             sheet_bounds: Rc::default(),
+            autosave: None,
             _subscriptions: vec![heard, changed, typed, appearance],
         };
         this.update_title(window, cx);
+        this.start_autosave(window, cx);
         this
     }
 

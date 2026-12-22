@@ -2,7 +2,7 @@
 //! the copies a crash left behind.
 
 use super::{FileInfo, Workspace};
-use crate::recovery::{self, Orphan, RecoveryDir, RecoveryInfo};
+use crate::recovery::{self, CopyKind, Orphan, RecoveryDir, RecoveryInfo};
 use gpui_kit::*;
 use kernova_format::Format;
 use std::time::Duration;
@@ -27,6 +27,7 @@ impl Workspace {
         }
         let doc = editor.document().clone();
         let info = RecoveryInfo {
+            kind: CopyKind::Document,
             name: self.display_name(),
             file: self.file.as_ref().map(|file| file.path.clone()),
             dropped: self
@@ -60,22 +61,9 @@ impl Workspace {
         if orphans.is_empty() {
             return;
         }
-        let list: Vec<String> = orphans
-            .iter()
-            .map(|orphan| {
-                let info = orphan.info();
-                format!(
-                    "· {}（{}自动保存）",
-                    info.name,
-                    recovery::age(info.saved_at)
-                )
-            })
-            .collect();
-        let mut detail = vec![format!("找到 {} 份没有保存的文档：", orphans.len())];
-        detail.extend(list);
-        detail.push("恢复后请记得保存。放弃后这些内容将无法找回。".into());
+        let (title, detail) = recovery::question(&orphans);
         let question = super::confirm::Question {
-            title: "Kernova 上次没有正常关闭".into(),
+            title,
             detail,
             choices: vec![
                 super::confirm::Choice::primary("恢复"),
@@ -97,31 +85,31 @@ impl Workspace {
         });
     }
 
-    /// Opens recovered documents: the first in this window if it holds
-    /// nothing yet, the others in windows of their own.
+    /// Opens recovered copies: the first document in this window if it
+    /// holds nothing yet, the others in windows of their own kind.
     fn recover(&mut self, orphans: Vec<Orphan>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut orphans = orphans.into_iter();
+        let mut orphans: Vec<Orphan> = orphans;
         let pristine = self.file.is_none()
             && !self.editor.read(cx).is_modified()
             && self.editor.read(cx).document().plain_text().is_empty();
-        if pristine && let Some(orphan) = orphans.next() {
+        let first = orphans
+            .iter()
+            .position(|orphan| orphan.info().kind == CopyKind::Document);
+        if pristine && let Some(at) = first {
+            let orphan = orphans.remove(at);
             self.recover_one(orphan, window, cx);
         }
         for orphan in orphans {
-            let opening = super::open_window(cx);
-            cx.spawn(async move |_, cx| {
-                let (handle, workspace) = opening.await?;
-                handle.update(cx, |_, window, cx| {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.recover_one(orphan, window, cx)
-                    })
-                })
-            })
-            .detach_and_log_err(cx);
+            recovery::open_in_new_window(orphan, cx);
         }
     }
 
-    fn recover_one(&mut self, orphan: Orphan, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn recover_one(
+        &mut self,
+        orphan: Orphan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let doc = match orphan.load() {
             Ok(doc) => doc,
             Err(error) => {

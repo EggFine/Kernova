@@ -6,6 +6,7 @@
 //! 打开, or Ctrl+O here, each in its own window, and are saved in the
 //! format they came in, or as `.knp` or `.pptx`.
 
+mod autosave;
 mod backstage;
 mod design;
 mod find;
@@ -327,6 +328,8 @@ pub struct PresentationWindow {
     /// and the box being drawn, from the press to the pointer.
     placing: Option<insert::Placing>,
     drawing: Option<(crate::frame_edit::Pt, crate::frame_edit::Pt)>,
+    /// The copy kept for after a crash.
+    autosave: Option<crate::recovery::Autosave>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -397,12 +400,14 @@ impl PresentationWindow {
             text: None,
             placing: None,
             drawing: None,
+            autosave: None,
             _subscriptions: vec![picked, appearance, typed],
         };
         let watched = this.watch_find(window, cx);
         this._subscriptions.extend(watched);
         this.show_slide(0, cx);
         this.update_title(window, cx);
+        this.start_autosave(window, cx);
         this
     }
 

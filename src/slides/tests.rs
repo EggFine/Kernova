@@ -3223,3 +3223,59 @@ async fn table_cells_take_typing_tab_arrows_formatting_and_find(cx: &mut TestApp
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui_kit::test]
+async fn an_unsaved_presentation_is_copied_and_offered_back_after_a_crash(cx: &mut TestAppContext) {
+    use crate::recovery::{Autosave, RecoveryDir};
+    let (dir, window, shown) = sample_window("recover", cx).await;
+    let recovery = dir.join("recovery");
+    let kept = recovery.clone();
+    act(window, &shown, cx, move |this, _, _| {
+        this.autosave = Autosave::start(Some(RecoveryDir::at(kept)));
+    });
+    // Nothing changed yet: nothing is copied.
+    act(window, &shown, cx, |this, _, cx| this.autosave(cx));
+    assert!(RecoveryDir::at(recovery.clone()).orphans().is_empty());
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    act(window, &shown, cx, |this, _, cx| this.autosave(cx));
+    let (count, path) = cx.update(|cx| {
+        let this = shown.read(cx);
+        (
+            this.presentation.slides().len(),
+            this.file.as_ref().map(|file| file.path.clone()),
+        )
+    });
+    // Kernova ends without closing the window.
+    act(window, &shown, cx, |this, _, _| {
+        if let Some(autosave) = this.autosave.take() {
+            autosave.abandon();
+        }
+    });
+    // The next presentation window offers the copy back, and takes it.
+    let (second, other) = open_slides(cx).await;
+    let kept = recovery.clone();
+    act(second, &other, cx, move |this, window, cx| {
+        this.autosave = Autosave::start(Some(RecoveryDir::at(kept)));
+        this.offer_recovery(window, cx);
+    });
+    click_label(second, "恢复", cx);
+    cx.update(|cx| {
+        let this = other.read(cx);
+        assert_eq!(this.presentation.slides().len(), count);
+        assert!(this.is_modified(), "a recovered presentation is unsaved");
+        assert_eq!(this.file.as_ref().map(|file| file.path.clone()), path);
+        assert_eq!(this.display_name(), "规划.knp");
+    });
+    // Saving it removes the copy.
+    press(second, "ctrl-s", cx);
+    cx.update(|cx| assert!(!other.read(cx).is_modified()));
+    act(second, &other, cx, |this, _, cx| this.autosave(cx));
+    act(second, &other, cx, |this, _, _| {
+        if let Some(autosave) = this.autosave.take() {
+            autosave.abandon();
+        }
+    });
+    assert!(RecoveryDir::at(recovery).orphans().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
