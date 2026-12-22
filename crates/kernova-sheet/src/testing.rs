@@ -214,6 +214,14 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditE
     }
 }
 
+/// The seeds a random test runs with: `count` of them, or as many as
+/// `KERNOVA_SEEDS` says, from `KERNOVA_FIRST_SEED` on.
+pub(crate) fn seeds(count: u64) -> std::ops::Range<u64> {
+    let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
+    let first = number("KERNOVA_FIRST_SEED").unwrap_or(1);
+    first..first + number("KERNOVA_SEEDS").unwrap_or(count)
+}
+
 /// Makes a random edit of up to three changes, or none where the workbook
 /// refuses it.
 pub(crate) fn random_edit(book: &mut Workbook, rng: &mut Rng, mark: &str) -> Transaction {

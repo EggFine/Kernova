@@ -5,6 +5,7 @@
 //! fit. None is bigger than what it changes: moving cells about is one
 //! small step however many there are, see [`Rearrange`].
 
+use crate::changes::Changes;
 use crate::rearrange::{Follow, Rearrange};
 use crate::settings::SheetSetting;
 use crate::trail::{Change, unwind};
@@ -290,9 +291,13 @@ pub(crate) enum Making {
 
 impl Workbook {
     /// Applies steps in order, or none of them if one does not fit.
-    pub(crate) fn apply_steps(&mut self, steps: &[Step]) -> Result<(), EditError> {
+    pub(crate) fn apply_steps(
+        &mut self,
+        steps: &[Step],
+        changes: &mut Changes,
+    ) -> Result<(), EditError> {
         for (applied, step) in steps.iter().enumerate() {
-            if let Err(error) = self.apply_step(step, Making::Again) {
+            if let Err(error) = self.apply_step(step, Making::Again, changes) {
                 self.rollback(&steps[..applied]);
                 return Err(error);
             }
@@ -302,7 +307,7 @@ impl Workbook {
 
     pub(crate) fn rollback(&mut self, applied: &[Step]) {
         for step in applied.iter().rev() {
-            self.apply_step(&step.inverted(), Making::Again)
+            self.apply_step(&step.inverted(), Making::Again, &mut Changes::default())
                 .expect("the inverse of an applied step applies");
         }
     }
@@ -311,11 +316,20 @@ impl Workbook {
         self.index_of(sheet).ok_or(EditError::SheetNotFound(sheet))
     }
 
-    pub(crate) fn apply_step(&mut self, step: &Step, making: Making) -> Result<(), EditError> {
+    /// Makes a step, and notes in `changes` what formulas can tell of it.
+    pub(crate) fn apply_step(
+        &mut self,
+        step: &Step,
+        making: Making,
+        changes: &mut Changes,
+    ) -> Result<(), EditError> {
         match step {
-            Step::Cells(cells) => self.set_cells(cells)?,
+            Step::Cells(cells) => {
+                self.set_cells(cells)?;
+                changes.set_cells(cells);
+            }
             Step::Rearrange(change) => {
-                self.rearrange(change)?;
+                self.rearrange(change, changes)?;
                 if self.source.is_some() {
                     let change = change.change.clone();
                     match making {
@@ -336,6 +350,7 @@ impl Workbook {
                     return Err(EditError::Mismatch);
                 }
                 new.put(props);
+                changes.set(*sheet, old, new);
             }
             Step::Rename { sheet, old, new } => {
                 let index = self.at(*sheet)?;
@@ -344,9 +359,13 @@ impl Workbook {
                     return Err(EditError::Mismatch);
                 }
                 self.sheets[index].props.name.clone_from(new);
-                self.follow(&Follow::Name { old, new });
+                self.follow(&Follow::Name { old, new }, changes);
+                changes.renamed(*sheet);
             }
-            Step::Sheets(list) => self.set_sheets(list)?,
+            Step::Sheets(list) => {
+                self.set_sheets(list)?;
+                changes.set_sheets(list);
+            }
             Step::AddStyle { id, style } => {
                 let at = id.0 as usize;
                 if at == 0 || at > self.styles.len() {
@@ -400,6 +419,7 @@ impl Workbook {
                     Some(defined) => self.names.insert(key.clone(), defined.clone()),
                     None => self.names.remove(key),
                 };
+                changes.names = true;
             }
         }
         self.resolve_colors_of(step);
@@ -431,20 +451,22 @@ impl Workbook {
     }
 
     /// Lets every formula and name follow a change to where things are.
-    fn follow(&mut self, follow: &Follow) {
+    fn follow(&mut self, follow: &Follow, changes: &mut Changes) {
         for sheet in &mut self.sheets {
-            sheet.reword(follow, Some(sheet.id));
+            let id = sheet.id;
+            sheet.reword(follow, Some(id), |at| changes.cells.push((id, at)));
         }
         for defined in self.names.values_mut() {
             if let Some(text) = follow.after(&defined.refers_to, None, None) {
                 defined.refers_to = text;
+                changes.names = true;
             }
         }
     }
 
     /// Moves the cells. What the change would take away must have gone
     /// before; see [`Workbook::clear_the_way`].
-    fn rearrange(&mut self, step: &Rearrange) -> Result<(), EditError> {
+    fn rearrange(&mut self, step: &Rearrange, changes: &mut Changes) -> Result<(), EditError> {
         let (from, to) = step.change.sheets();
         let (fi, ti) = (self.at(from)?, self.at(to)?);
         if self.sheets[fi].name() != step.from || self.sheets[ti].name() != step.to {
@@ -453,9 +475,16 @@ impl Workbook {
         match &step.change {
             Change::Shift { .. } => {
                 self.sheets[fi].shift(step)?;
-                self.follow(&Follow::of(step));
+                changes.moved(&step.change);
+                self.follow(&Follow::of(step), changes);
             }
-            Change::Sort { .. } => self.sheets[fi].sort(step)?,
+            Change::Sort { .. } => {
+                self.sheets[fi].sort(step)?;
+                changes.moved(&step.change);
+                let formulas = step.reworded.iter();
+                let formulas = formulas.filter_map(|f| step.change.cell(from, f.at));
+                changes.cells.extend(formulas);
+            }
             Change::Move { range, at, .. } => {
                 if !step.change.is_possible() {
                     return Err(EditError::Mismatch);
@@ -471,15 +500,22 @@ impl Workbook {
                 let cols = i64::from(at.col) - i64::from(range.start.col);
                 let follow = Follow::of(step);
                 let mut moved = self.sheets[fi].cells.take(*range);
+                changes.moved(&step.change);
+                // Nobody knows yet what a sheet just put in has.
+                let unknown = changes.sheets.added.contains(&from);
                 for (at, cell) in &mut moved {
                     *at = at.offset(rows, cols).expect("a possible cut");
+                    if unknown {
+                        changes.cells.push((to, *at));
+                    }
                     if let CellContent::Formula { text, .. } = &mut cell.content
                         && let Some(new) = follow.after(text, Some(from), Some(to))
                     {
                         *text = new;
+                        changes.cells.push((to, *at));
                     }
                 }
-                self.follow(&follow);
+                self.follow(&follow, changes);
                 self.sheets[ti].cells.extend(moved);
                 self.move_merges(&step.change, fi, ti);
             }
@@ -611,14 +647,22 @@ impl Sheet {
             Change::Sort { .. } => return self.sort(step).is_ok(),
             _ => return false,
         }
-        self.reword(&Follow::of(step), own);
+        self.reword(&Follow::of(step), own, |_| {});
         true
     }
 
-    /// Lets the sheet's formulas follow a change.
-    pub(crate) fn reword(&mut self, follow: &Follow, own: Option<SheetId>) {
-        self.cells
-            .rewrite_formulas(|text| follow.after(text, own, own));
+    /// Lets the sheet's formulas follow a change, and tells which do.
+    pub(crate) fn reword(
+        &mut self,
+        follow: &Follow,
+        own: Option<SheetId>,
+        mut tell: impl FnMut(CellRef),
+    ) {
+        self.cells.rewrite_formulas(|at, text| {
+            let new = follow.after(text, own, own)?;
+            tell(at);
+            Some(new)
+        });
     }
 
     /// Whether both have the same input, whatever their formulas last gave.

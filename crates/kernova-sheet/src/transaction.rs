@@ -1,6 +1,7 @@
 //! Undoable edits: [`Workbook::edit`], its [`Tx`] and the [`Transaction`]
 //! of [`Step`]s it records.
 
+use crate::changes::Changes;
 use crate::format::date_kind;
 use crate::formula::eval::evaluable;
 use crate::formula::refs::{Axis, transpose_formula};
@@ -60,13 +61,12 @@ impl Workbook {
         let mut tx = Tx {
             wb: self,
             steps: Vec::new(),
+            changes: Changes::default(),
         };
         match f(&mut tx) {
             Ok(value) => {
-                let steps = tx.steps;
-                if !steps.is_empty() {
-                    self.recalculate();
-                }
+                let Tx { steps, changes, .. } = tx;
+                self.recalculate_after(changes.finished());
                 Ok((value, Transaction { origin, steps }))
             }
             Err(error) => {
@@ -80,14 +80,13 @@ impl Workbook {
     /// Applies a recorded transaction, such as an undo. If a step does not
     /// match the workbook, nothing is changed.
     pub fn apply(&mut self, transaction: &Transaction) -> Result<(), EditError> {
-        self.apply_steps(&transaction.steps)?;
+        let mut changes = Changes::default();
+        self.apply_steps(&transaction.steps, &mut changes)?;
         if self.settling().is_some() {
             self.rollback(&transaction.steps);
             return Err(EditError::Mismatch);
         }
-        if !transaction.steps.is_empty() {
-            self.recalculate();
-        }
+        self.recalculate_after(changes.finished());
         Ok(())
     }
 
@@ -95,13 +94,14 @@ impl Workbook {
     /// carried to this one, and gives them with what it took to settle: a
     /// workbook always shows a sheet, and one that is there.
     pub(crate) fn apply_carried(&mut self, steps: Vec<Step>) -> Result<Vec<Step>, EditError> {
-        self.apply_steps(&steps)?;
+        let mut changes = Changes::default();
+        self.apply_steps(&steps, &mut changes)?;
         let mut steps = steps;
         while let Some(step) = self.settling() {
-            self.apply_step(&step, Making::New)?;
+            self.apply_step(&step, Making::New, &mut changes)?;
             steps.push(step);
         }
-        self.recalculate();
+        self.recalculate_after(changes.finished());
         Ok(steps)
     }
 
@@ -205,6 +205,7 @@ impl Workbook {
 pub struct Tx<'a> {
     wb: &'a mut Workbook,
     steps: Vec<Step>,
+    changes: Changes,
 }
 
 impl Tx<'_> {
@@ -215,7 +216,7 @@ impl Tx<'_> {
     }
 
     fn push(&mut self, step: Step) -> Result<(), EditError> {
-        self.wb.apply_step(&step, Making::New)?;
+        self.wb.apply_step(&step, Making::New, &mut self.changes)?;
         push_joined(&mut self.steps, step);
         Ok(())
     }

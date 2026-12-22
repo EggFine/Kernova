@@ -25,6 +25,7 @@
 
 mod cell;
 mod cells;
+mod changes;
 pub mod csv;
 mod error;
 pub mod format;
@@ -51,6 +52,7 @@ pub use cell::{
     column_name, parse_column,
 };
 pub use cells::Cells;
+pub use changes::{Changes, SheetChanges};
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
 pub use input::{Input, parse_input, parse_number};

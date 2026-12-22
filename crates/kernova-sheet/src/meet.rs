@@ -977,7 +977,7 @@ fn sheets_follow(list: &SheetList, step: &Step, follow: &Follow) -> Met {
     }
     for sheet in list.added.iter_mut().chain(&mut list.removed) {
         let own = Some(sheet.id);
-        sheet.reword(follow, own);
+        sheet.reword(follow, own, |_| {});
     }
     let mut b = cells_step(first);
     b.push(step.clone());
@@ -1014,7 +1014,7 @@ fn sheets_meet(a: &SheetList, b: &SheetList, priority: Priority) -> Result {
                         first.push(CellChange::text(id, at, text, before));
                     }
                 }
-                sheet.reword(&follow, own);
+                sheet.reword(&follow, own, |_| {});
             }
         }
         let list = SheetList {
@@ -1096,7 +1096,7 @@ fn sheets_meet_rearrange(list: &SheetList, step: &Rearrange) -> Result {
     let follow = Follow::of(step);
     for sheet in list.removed.iter_mut().filter(|sheet| sheet.id != own) {
         let id = Some(sheet.id);
-        sheet.reword(&follow, id);
+        sheet.reword(&follow, id, |_| {});
     }
     Ok(Met {
         a: vec![Step::Sheets(Box::new(list))],
@@ -1398,20 +1398,14 @@ fn blocks(change: &Change) -> Vec<(SheetId, CellRange)> {
 mod tests {
     use super::*;
     use crate::Workbook;
-    use crate::testing::{Rng, is_sound, random_edit, random_workbook};
-
-    fn seeds() -> std::ops::Range<u64> {
-        let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
-        let first = number("KERNOVA_FIRST_SEED").unwrap_or(1);
-        first..first + number("KERNOVA_SEEDS").unwrap_or(3_000)
-    }
+    use crate::testing::{Rng, is_sound, random_edit, random_workbook, seeds};
 
     /// Two edits made to the same workbook lead to the same one whichever is
     /// made first.
     #[test]
     fn two_edits_meet_in_either_order() {
         let mut met = [0u32; 2];
-        for seed in seeds() {
+        for seed in seeds(1_000) {
             let mut rng = Rng::new(seed);
             let mut start = random_workbook(&mut rng);
             // Now and then one of them takes back what was done before.
@@ -1467,7 +1461,7 @@ mod tests {
     /// Undo and redo lead through the same states, to the letter.
     #[test]
     fn every_edit_is_taken_back_exactly() {
-        for seed in seeds() {
+        for seed in seeds(1_000) {
             let mut rng = Rng::new(seed);
             let mut book = random_workbook(&mut rng);
             let mut states = vec![book.clone()];

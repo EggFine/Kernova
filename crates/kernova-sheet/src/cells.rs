@@ -363,7 +363,7 @@ impl Cells {
     }
 
     /// Rewrites the text of every formula that `f` gives another for.
-    pub(crate) fn rewrite_formulas(&mut self, mut f: impl FnMut(&str) -> Option<String>) {
+    pub(crate) fn rewrite_formulas(&mut self, mut f: impl FnMut(CellRef, &str) -> Option<String>) {
         for block in &mut self.blocks {
             if block.held.formulas == 0 {
                 continue;
@@ -371,9 +371,9 @@ impl Cells {
             // Blocks whose formulas all stay go on being shared.
             let mut new = Vec::new();
             for (r, line) in block.held.rows.iter().enumerate() {
-                for (c, (_, cell)) in line.cells.iter().enumerate() {
+                for (c, (col, cell)) in line.cells.iter().enumerate() {
                     if let CellContent::Formula { text, .. } = &cell.content
-                        && let Some(text) = f(text)
+                        && let Some(text) = f(CellRef::new(block.start + line.row, *col), text)
                     {
                         new.push((r, c, text));
                     }

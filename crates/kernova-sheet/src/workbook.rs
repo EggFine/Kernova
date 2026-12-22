@@ -1,5 +1,6 @@
 //! The workbook: its sheets, shared styles and active sheet.
 
+use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
 use crate::formula::eval::recalculate;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
@@ -246,6 +247,16 @@ impl Workbook {
     /// Recalculates every formula. Edits do this themselves.
     pub(crate) fn recalculate(&mut self) {
         recalculate(&mut self.sheets, &self.names);
+    }
+
+    /// Recalculates what an edit can have changed: for now every formula,
+    /// if any can give something else at all.
+    pub(crate) fn recalculate_after(&mut self, changes: Changes) {
+        if !changes.is_empty() {
+            self.recalculate();
+        }
+        #[cfg(test)]
+        crate::changes::LAST.set(changes);
     }
 
     /// The names the workbook defines, by name.
