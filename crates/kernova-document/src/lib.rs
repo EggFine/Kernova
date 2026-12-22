@@ -41,6 +41,7 @@ mod style;
 mod table;
 #[cfg(test)]
 mod testing;
+mod themed;
 mod transaction;
 mod transform;
 mod tx;
@@ -48,7 +49,7 @@ mod tx;
 pub use attributes::{
     Attribute, Change, ColumnAttribute, HeaderFooterAttribute, ListAttribute, MetaAttribute,
     PageAttribute, ParagraphAttribute, ParagraphPropsAttribute, RowAttribute, RunAttribute,
-    StyleAttribute, TableAttribute,
+    StyleAttribute, TableAttribute, ThemeAttribute,
 };
 pub use changes::{BlocksReplaced, Changes};
 pub use document::{
@@ -67,8 +68,8 @@ pub use source::SourceFile;
 pub use step::{Lines, Part, Setting, Step, Stretch};
 pub use story::{StoryId, StoryKind};
 pub use style::{
-    Alignment, Color, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style,
-    StyleKind, Styles, VerticalAlign,
+    Alignment, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style, StyleKind,
+    Styles, VerticalAlign,
 };
 pub use table::{
     Area, AreaGrid, CellMerge, CellRef, LineId, MAX_TABLE_SIZE, TableColumn, TableDef, TableId,
@@ -78,8 +79,11 @@ pub use transaction::Transaction;
 pub use transform::{Priority, Side};
 pub use tx::Tx;
 
-// What the three kinds of file share for undo.
+// What the three kinds of file share for undo, and for themes.
 pub use kernova_history::{Origin, RequestId, RequestState, Revision};
+pub use kernova_theme::{
+    Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
+};
 
 /// The line-break character in run text.
 pub const LINE_BREAK: char = '\n';

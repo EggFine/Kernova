@@ -25,7 +25,7 @@
 
 use kernova_document::{Document, ImageData, ImageId, Imported};
 use kernova_ooxml::{OfficeKind, office_kind};
-use kernova_sheet::{CellRef, CellStyle, Change, SheetId, SourceFile, StyleId, Workbook};
+use kernova_sheet::{CellRef, Change, SheetId, SourceFile, StyleId, Workbook};
 use kernova_slides::Presentation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -44,8 +44,9 @@ pub const MIME_TYPE: &str = PackageKind::Document.mime_type();
 ///
 /// - 1: the first.
 /// - 2: Kernova 0.3. Texts beside a document's body: footnotes, comments,
-///   text boxes. A workbook whose first style, which cells without one of
-///   their own have, is not the plain one.
+///   text boxes. Themes, and colors and fonts that follow them. A workbook
+///   whose first style, which cells without one of their own have, is not
+///   the plain one.
 pub const FORMAT_VERSION: u32 = 2;
 
 /// Entries bigger than this are refused, so a damaged or hostile file cannot
@@ -190,10 +191,7 @@ pub enum NativeError {
 /// document, so saving an unchanged document gives the same bytes.
 pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
     let doc = doc.without_unused();
-    let version = match doc.stories().next() {
-        Some(_) => 2,
-        None => 1,
-    };
+    let version = doc.format_version();
     write_package(PackageKind::Document, version, &doc, doc.images())
 }
 
@@ -269,10 +267,7 @@ fn write_workbook(
         extra.push((OFFICE_NOTES, notes));
         extra.push((OFFICE_WORKBOOK, bytes));
     }
-    // Older versions take the first style for the usual one and refuse a
-    // workbook where it is not, as Excel files have it.
-    let usual = workbook.styles().first().is_none_or(CellStyle::is_default);
-    let version = if usual { 1 } else { 2 };
+    let version = workbook.format_version();
     write_package_with(kind, version, workbook, &BTreeMap::new(), &extra)
 }
 
@@ -301,7 +296,7 @@ pub fn export_presentation(presentation: &Presentation) -> Result<Vec<u8>, Nativ
     let presentation = presentation.without_unused();
     write_package(
         PackageKind::Presentation,
-        1,
+        presentation.format_version(),
         &presentation,
         presentation.images(),
     )

@@ -46,6 +46,7 @@ impl Workbook {
                 .map(|(key, defined)| (key.clone(), defined.clone()))
                 .collect(),
             next_sheet_id: self.next_sheet_id,
+            theme: self.theme.clone(),
             // The file it came from holds all the rest.
             source: None,
             trail: Vec::new(),

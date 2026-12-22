@@ -16,7 +16,8 @@ use crate::{
     Cell, CellContent, CellError, CellRange, CellRef, CellStyle, Change, EditError, MAX_COLS,
     MAX_ROWS, PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
 };
-use kernova_document::{Color, Metadata, Origin};
+use kernova_document::{Metadata, Origin};
+use kernova_theme::{Color, Theme};
 use std::collections::BTreeMap;
 
 /// Ranges with more cells than this are styled or cleared only where cells
@@ -69,6 +70,10 @@ pub enum Step {
     SetMeta {
         old: Box<Metadata>,
         new: Box<Metadata>,
+    },
+    SetTheme {
+        old: Box<Theme>,
+        new: Box<Theme>,
     },
     /// Defines (`new` is `Some`) or removes a name, by the name in upper
     /// case.
@@ -129,6 +134,10 @@ impl Step {
                 new: *old,
             },
             Step::SetMeta { old, new } => Step::SetMeta {
+                old: new.clone(),
+                new: old.clone(),
+            },
+            Step::SetTheme { old, new } => Step::SetTheme {
                 old: new.clone(),
                 new: old.clone(),
             },
@@ -322,6 +331,12 @@ impl Workbook {
                 }
                 self.meta = (**new).clone();
             }
+            Step::SetTheme { old, new } => {
+                if self.theme != **old {
+                    return Err(EditError::Mismatch);
+                }
+                self.theme = (**new).clone();
+            }
             Step::SetName { key, old, new } => {
                 if self.names.get(key) != old.as_ref() {
                     return Err(EditError::Mismatch);
@@ -339,6 +354,7 @@ impl Workbook {
                 self.trail.pop();
             }
         }
+        self.resolve_colors_of(step);
         Ok(())
     }
 }
@@ -1953,6 +1969,18 @@ impl Tx<'_> {
         self.push(Step::SetMeta {
             old,
             new: Box::new(meta),
+        })
+    }
+
+    /// Changes the theme, and with it how everything looks that follows it.
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), EditError> {
+        if self.wb.theme == theme {
+            return Ok(());
+        }
+        let old = Box::new(self.wb.theme.clone());
+        self.push(Step::SetTheme {
+            old,
+            new: Box::new(theme),
         })
     }
 }

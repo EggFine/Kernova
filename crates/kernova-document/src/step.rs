@@ -7,7 +7,7 @@
 use crate::attributes::{
     Attribute, Change, ColumnAttribute, HeaderFooterAttribute, ListAttribute, MetaAttribute,
     PageAttribute, ParagraphAttribute, RowAttribute, RunAttribute, StyleAttribute, TableAttribute,
-    make,
+    ThemeAttribute, make,
 };
 use crate::{
     Block, BlockContent, BlockId, Document, EditError, ImageData, ImageId, LineId, ListDef, ListId,
@@ -96,9 +96,10 @@ pub struct Stretch {
 pub enum Setting {
     Paragraph(BlockId, Change<ParagraphAttribute>),
     Page(Change<PageAttribute>),
+    Theme(Box<Change<ThemeAttribute>>),
     Meta(Change<MetaAttribute>),
-    HeaderFooter(Change<HeaderFooterAttribute>),
-    Style(StyleId, Change<StyleAttribute>),
+    HeaderFooter(Box<Change<HeaderFooterAttribute>>),
+    Style(StyleId, Box<Change<StyleAttribute>>),
     List(ListId, Change<ListAttribute>),
     Table(TableId, Change<TableAttribute>),
     Row(TableId, LineId, Change<RowAttribute>),
@@ -179,9 +180,10 @@ impl Setting {
         match self {
             Setting::Paragraph(id, change) => Setting::Paragraph(id, change.inverted()),
             Setting::Page(change) => Setting::Page(change.inverted()),
+            Setting::Theme(change) => Setting::Theme(Box::new(change.inverted())),
             Setting::Meta(change) => Setting::Meta(change.inverted()),
-            Setting::HeaderFooter(change) => Setting::HeaderFooter(change.inverted()),
-            Setting::Style(id, change) => Setting::Style(id, change.inverted()),
+            Setting::HeaderFooter(change) => Setting::HeaderFooter(Box::new(change.inverted())),
+            Setting::Style(id, change) => Setting::Style(id, Box::new(change.inverted())),
             Setting::List(id, change) => Setting::List(id, change.inverted()),
             Setting::Table(id, change) => Setting::Table(id, change.inverted()),
             Setting::Row(id, row, change) => Setting::Row(id, row, change.inverted()),
@@ -322,6 +324,7 @@ impl Document {
                 table.delete_lines(*after, lines)?;
             }
         }
+        self.resolve_colors_of(step);
         Ok(())
     }
 
@@ -364,6 +367,7 @@ impl Document {
                 .and_then(Block::as_paragraph_mut)
                 .is_some_and(|paragraph| make(change, paragraph)),
             Setting::Page(change) => make(change, self.page_mut()),
+            Setting::Theme(change) => make(change, self.theme_mut()),
             Setting::Meta(change) => make(change, self.meta_mut()),
             Setting::HeaderFooter(change) => make(change, self.header_footer_mut()),
             Setting::Style(id, change) => self
