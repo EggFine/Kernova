@@ -149,6 +149,7 @@ impl PresentationWindow {
                 format: PresentationFormat::from_path(path)?,
                 path: path.clone(),
                 dropped: info.dropped.clone(),
+                stamp: None,
             })
         });
         self.replace(presentation, cx);

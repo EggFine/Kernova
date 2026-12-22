@@ -31,6 +31,7 @@ impl Presentation {
             hidden: slide.hidden,
             transition: slide.transition,
             advance: slide.advance,
+            origin: slide.origin.clone(),
         }]))
     }
 

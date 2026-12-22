@@ -1,7 +1,7 @@
 //! Importing files written by other programs.
 
 use kernova_pptx::ImportedPresentation;
-use kernova_slides::{Color, Frame, Layout, Presentation, ShapeKind};
+use kernova_slides::{Color, Fill, Frame, Layout, Presentation, ShapeKind, ThemeSlot};
 
 fn fixture(name: &str) -> ImportedPresentation {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -66,7 +66,10 @@ fn geometry(shape: &kernova_slides::Shape) -> &kernova_slides::Geometry {
 #[test]
 fn python_pptx_sample() {
     let imported = fixture("python-pptx-sample.pptx");
-    assert_eq!(imported.warnings, ["组合已拆开为单独的形状，位置不变。"]);
+    assert_eq!(
+        imported.warnings,
+        ["组合里的形状在这里各是各的，存回去还是组合。"]
+    );
     let pres = imported.presentation;
     assert_eq!(pres.slide_size(), kernova_slides::SlideSize::STANDARD);
     assert_eq!(pres.meta().title.as_deref(), Some("Fixture deck"));
@@ -94,12 +97,14 @@ fn python_pptx_sample() {
     assert_eq!(slides[0].title().as_deref(), Some("季度报告"));
     // The text keeps the look the file's master gave it where Kernova's
     // master would give another: its title's 44 points (Kernova's title
-    // slide has 60) and theme fonts, centred titles, and the body's sizes
-    // and dashes for second-level bullets.
+    // slide has 60), centred titles, and the body's sizes and dashes for
+    // second-level bullets. Its fonts are the theme's.
     let format = &geometry(title).text.paragraphs[0].runs[0].format;
     assert_eq!(format.size, Some(44.0));
-    assert_eq!(format.font.as_deref(), Some("Calibri"));
-    assert_eq!(format.font_east_asian.as_deref(), Some("宋体"));
+    assert_eq!((&format.font, &format.font_east_asian), (&None, &None));
+    let fonts = &pres.theme().fonts;
+    assert_eq!(fonts.heading.latin, "Calibri");
+    assert_eq!(fonts.heading.east_asian, "宋体");
     let agenda = &geometry(&slides[1].shapes[0]).text.paragraphs[0];
     assert_eq!(agenda.alignment, Some(kernova_slides::Alignment::Center));
     assert_eq!(agenda.runs[0].format.size, None);
@@ -151,15 +156,15 @@ fn python_pptx_sample() {
     assert_eq!(rounded.fill.color(), Some(Color::rgb(0x11, 0x22, 0x33)));
     assert_eq!(rounded.outline.as_ref().unwrap().width, 25_400);
     // The style's font colour, white, for text that sets none.
-    let accent = Color::rgb(0x4F, 0x81, 0xBD);
-    let white = Some(Color::rgb(255, 255, 255));
+    let palette = pres.theme().palette();
+    let accent = Color::theme(ThemeSlot::Accent1).resolved(&palette);
+    assert_eq!(accent.to_hex(), "4F81BD");
+    let white = Some(Color::theme(ThemeSlot::Light1));
     assert_eq!(rounded.text.paragraphs[0].runs[0].format.color, white);
     let oval = geometry(&shapes[1]);
-    assert_eq!(
-        (oval.preset.as_str(), oval.fill.color()),
-        ("ellipse", Some(accent))
-    );
-    assert_eq!(oval.outline.as_ref().unwrap().color(), Some(accent));
+    assert_eq!(oval.preset, "ellipse");
+    let line = oval.outline.as_ref().unwrap().color().unwrap();
+    assert_eq!(line.theme_color().unwrap().slot, ThemeSlot::Accent1);
     let connector = geometry(&shapes[2]);
     assert_eq!(
         (connector.preset.as_str(), connector.fill.is_none()),
@@ -212,28 +217,24 @@ fn python_pptx_sample() {
 
 /// `libreoffice-resaved.pptx` is `python-pptx-sample.pptx` opened in
 /// LibreOffice Impress 24.2, saved as ODF and then as PPTX: LibreOffice
-/// writes every placeholder's frame and every run's formatting out, turns
-/// the theme's fills into gradients and shadows, and gives every slide an
-/// empty transition.
+/// writes every placeholder's frame and every run's formatting out, writes
+/// the theme's gradients and shadows into the shapes, and gives every slide
+/// an empty transition.
 #[test]
 fn libreoffice_resaved() {
     let imported = fixture("libreoffice-resaved.pptx");
-    for warning in [
-        "阴影、发光、映像和三维效果没有导入。",
-        "渐变、图案和图片填充已改为纯色或去掉。",
-        "组合已拆开为单独的形状，位置不变。",
-    ] {
-        assert!(
-            imported.warnings.contains(&warning.to_owned()),
-            "{warning}: {:?}",
-            imported.warnings
-        );
-    }
+    assert_eq!(
+        imported.warnings,
+        [
+            "组合里的形状在这里各是各的，存回去还是组合。",
+            "表格单元格各自的边框先显示成表格样式的边框。"
+        ]
+    );
     // LibreOffice's empty transitions are no animation.
     assert!(
-        !imported.warnings.iter().any(|w| w.contains("动画")),
+        !imported.kept.iter().any(|w| w.contains("切换")),
         "{:?}",
-        imported.warnings
+        imported.kept
     );
     let pres = imported.presentation;
     let slides = pres.slides();
@@ -266,11 +267,13 @@ fn libreoffice_resaved() {
     let rounded = &slides[2].shapes[0];
     assert_eq!(rounded.frame.rotation, 30.0);
     assert_eq!(geometry(rounded).adjustments[0].value, 16_667);
-    // The gradient the theme gave the oval stands as its first colour.
-    assert_eq!(
-        geometry(&slides[2].shapes[1]).fill.color(),
-        Some(Color::rgb(0x3E, 0x7F, 0xCC))
-    );
+    // The gradient and the shadow the theme gave the oval.
+    let oval = geometry(&slides[2].shapes[1]);
+    let Fill::Gradient(gradient) = &oval.fill else {
+        panic!("{:?}", oval.fill)
+    };
+    assert_eq!(gradient.stops[0].color, Color::rgb(0x3E, 0x7F, 0xCC));
+    assert!(oval.effects.shadow.is_some());
     assert!(matches!(slides[2].shapes[3].kind, ShapeKind::Picture(_)));
     let ShapeKind::Table(table) = &slides[2].shapes[7].kind else {
         panic!()

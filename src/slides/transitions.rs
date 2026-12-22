@@ -69,7 +69,7 @@ impl PresentationWindow {
             .iter()
             .position(|effect| match (effect, transition) {
                 (None, None) => true,
-                (Some(effect), Some(now)) => effect.same_kind(now.effect),
+                (Some(effect), Some(now)) => now.is(*effect),
                 _ => false,
             })
             .map(|at| format!("{at}"));
@@ -110,7 +110,11 @@ impl PresentationWindow {
         )
         .caret()
         .tooltip("效果选项：这个切换的方向或做法")
-        .disabled(transition.is_none_or(|now| now.effect.options().len() < 2))
+        // An effect that only the file knows has its own, which are not
+        // those of the one played in its place.
+        .disabled(
+            transition.is_none_or(|now| now.other.is_some() || now.effect.options().len() < 2),
+        )
         .dropdown_menu(move |menu, _, _| {
             let Some(now) = transition else {
                 return menu;
@@ -124,7 +128,7 @@ impl PresentationWindow {
                             let _ = shown.update(cx, |this, cx| {
                                 this.change_transitions(window, cx, move |transition| {
                                     if let Some(transition) = transition {
-                                        transition.effect = option;
+                                        *transition = transition.with_effect(option);
                                     }
                                 })
                             });
@@ -262,7 +266,7 @@ impl PresentationWindow {
         self.change_transitions(window, cx, move |transition| {
             *transition = match (effect, *transition) {
                 (None, _) => None,
-                (Some(effect), Some(now)) if now.effect.same_kind(effect) => Some(now),
+                (Some(effect), Some(now)) if now.is(effect) => Some(now),
                 (Some(effect), _) => Some(Transition::new(effect)),
             };
         });

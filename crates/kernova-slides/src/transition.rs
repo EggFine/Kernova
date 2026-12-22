@@ -254,6 +254,12 @@ impl Effect {
     }
 }
 
+/// An effect of a PowerPoint file that Kernova does not have, such as 溶解:
+/// a number that only this effect with these options has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OtherEffect(pub u32);
+
 /// How a slide comes on: its effect and how long it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -262,6 +268,10 @@ pub struct Transition {
     pub effect: Effect,
     /// Seconds, 0.01 to [`MAX_TRANSITION_SECONDS`].
     pub seconds: f32,
+    /// What it really is when Kernova does not have the effect: `effect` is
+    /// played in its place, and a PowerPoint file keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<OtherEffect>,
 }
 
 impl Transition {
@@ -270,6 +280,21 @@ impl Transition {
         Transition {
             effect,
             seconds: effect.default_seconds(),
+            other: None,
+        }
+    }
+
+    /// Whether it is this effect, whatever its options.
+    pub fn is(&self, effect: Effect) -> bool {
+        self.other.is_none() && self.effect.same_kind(effect)
+    }
+
+    /// The same with another effect, taking as long as before.
+    pub fn with_effect(self, effect: Effect) -> Self {
+        Transition {
+            effect,
+            other: None,
+            ..self
         }
     }
 
@@ -387,6 +412,7 @@ mod tests {
         let transition = Transition {
             effect: Effect::Push { from: Side::Left },
             seconds: 1.25,
+            other: None,
         };
         let json = serde_json::to_value(transition).unwrap();
         assert_eq!(
@@ -416,6 +442,7 @@ mod tests {
         let mut long = Transition {
             effect: Effect::Flash,
             seconds: 90.0,
+            other: None,
         };
         assert!(long.check().is_err());
         long.repair();
@@ -425,6 +452,7 @@ mod tests {
                 through_black: false,
             },
             seconds: f32::NAN,
+            other: None,
         };
         broken.repair();
         assert_eq!(broken.seconds, 0.7);

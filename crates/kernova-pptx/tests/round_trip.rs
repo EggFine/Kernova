@@ -3,7 +3,7 @@
 mod common;
 
 use common::{full_presentation, part, unzip};
-use kernova_slides::{Color, Layout, Origin, Presentation, ShapeKind, SlideId};
+use kernova_slides::{Layout, Origin, Presentation, ShapeKind, SlideId};
 
 /// Writes the file where `KERNOVA_PPTX_OUT` points, for checking it in
 /// other programs by hand.
@@ -122,7 +122,7 @@ fn empty_presentations_round_trip() {
 #[test]
 fn edited_presentations_round_trip() {
     let mut pres = Presentation::new();
-    let edited = pres.edit(Origin::User, |tx| {
+    pres.edit(Origin::User, |tx| {
         for (index, layout) in Layout::ALL.into_iter().enumerate() {
             tx.add_slide(index, layout)?;
         }
@@ -133,7 +133,7 @@ fn edited_presentations_round_trip() {
             kernova_slides::Frame::new(0, 0, 4_000_000, 1_000_000),
             "文本框",
         )?;
-        let ellipse = tx.add_geometry(
+        tx.add_geometry(
             SlideId(6),
             "ellipse",
             kernova_slides::Frame::new(0, 0, 1_000_000, 1_000_000),
@@ -145,27 +145,13 @@ fn edited_presentations_round_trip() {
             kernova_slides::Frame::new(0, 2_000_000, 4_000_000, 740_000),
         )?;
         tx.set_cell_text(table, 0, 1, "表头")?;
-        tx.set_notes(SlideId(2), "备注")?;
-        Ok(ellipse)
-    });
-    let (ellipse, _) = edited.unwrap();
+        tx.set_notes(SlideId(2), "备注")
+    })
+    .unwrap();
     let bytes = kernova_pptx::export(&pres).unwrap();
     keep("edited.pptx", &bytes);
     let back = kernova_pptx::import(&bytes).unwrap();
     assert!(back.warnings.is_empty(), "{:?}", back.warnings);
-    // Colours of the theme are written as what they look like.
-    pres.edit(Origin::User, |tx| {
-        tx.update_shape(ellipse, |shape| {
-            if let ShapeKind::Geometry(ellipse) = &mut shape.kind {
-                let fix = &mut |color: &mut Color| *color = color.fixed();
-                ellipse.fill.each_color(fix);
-                if let Some(line) = &mut ellipse.outline {
-                    line.each_color(fix);
-                }
-            }
-        })
-    })
-    .unwrap();
     assert_eq!(back.presentation, pres);
 }
 
@@ -225,6 +211,36 @@ fn gradient_and_picture_backgrounds_are_written() {
     kernova_pptx::import(&bytes).unwrap();
 }
 
+#[test]
+fn transitions_round_trip() {
+    use kernova_slides::{Advance, Effect, Transition};
+    let effects: Vec<Effect> = Effect::ALL.into_iter().flat_map(Effect::options).collect();
+    let mut pres = Presentation::new();
+    pres.edit(Origin::User, |tx| {
+        for (index, effect) in effects.iter().enumerate() {
+            let slide = tx.add_slide(index, Layout::Title)?;
+            tx.set_transition(slide, Some(Transition::new(*effect)))?;
+        }
+        let last = tx.add_slide(effects.len(), Layout::Title)?;
+        let advance = Advance {
+            on_click: false,
+            after: Some(61.5),
+        };
+        tx.set_advance(last, advance)
+    })
+    .unwrap();
+    let bytes = kernova_pptx::export(&pres).unwrap();
+    keep("transitions.pptx", &bytes);
+    let back = kernova_pptx::import(&bytes).unwrap();
+    assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+    assert!(back.kept.is_empty(), "{:?}", back.kept);
+    assert_eq!(back.presentation, pres);
+    let last = format!("ppt/slides/slide{}.xml", effects.len() + 1);
+    let last = part(&bytes, &last).unwrap();
+    let written = "</p:clrMapOvr><p:transition advClick=\"0\" advTm=\"61500\"/></p:sld>";
+    assert!(last.contains(written), "{last}");
+}
+
 /// Text without a colour of its own is written on a filled shape in what can
 /// be read there. Office would write it in the slide's text colour, so the
 /// file says it; and what an Office file leaves to that colour stays it.
@@ -256,12 +272,12 @@ fn text_on_filled_shapes_is_the_same_in_office() {
             .into_iter()
             .find(|text| !text.is_empty());
         let color = written.unwrap().paragraphs[0].runs[0].format.color;
-        assert_eq!(color, Some(Color::WHITE), "{}", shape.name);
+        assert_eq!(color.unwrap().to_hex(), "FFFFFF", "{}", shape.name);
     }
 
     // Without what Kernova says of it, it is black in Office, and here.
     let slide = part(&bytes, "ppt/slides/slide1.xml").unwrap();
-    let white = "<a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill>";
+    let white = "<a:solidFill><a:schemeClr val=\"lt1\"/></a:solidFill>";
     assert_eq!(slide.matches(white).count(), 2, "{slide}");
     let slide = slide.replace(white, "");
     let parts = unzip(&bytes);
@@ -279,6 +295,6 @@ fn text_on_filled_shapes_is_the_same_in_office() {
             .into_iter()
             .find(|text| !text.is_empty());
         let color = written.unwrap().paragraphs[0].runs[0].format.color;
-        assert_eq!(color, Some(Color::BLACK), "{}", shape.name);
+        assert_eq!(color.unwrap().to_hex(), "000000", "{}", shape.name);
     }
 }

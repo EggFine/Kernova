@@ -149,25 +149,6 @@ pub fn open_window(
     })
 }
 
-/// What to say when a file opens that holds more than shows here, or that
-/// shows otherwise than in Excel.
-fn told_on_opening(kept: &[String], otherwise: &[String]) -> Option<Toast> {
-    let mut lines = Vec::new();
-    if !kept.is_empty() {
-        lines.push(format!(
-            "这里还不显示：{}。保存时会原样留在文件里。",
-            kept.join("、")
-        ));
-    }
-    lines.extend_from_slice(otherwise);
-    let title = if kept.is_empty() {
-        "有些内容和原来的样子不同"
-    } else {
-        "有些内容这里还看不到"
-    };
-    (!lines.is_empty()).then(|| Toast::info(lines.join("\n")).title(title))
-}
-
 /// The file a workbook came from or was saved to.
 #[derive(Clone, Debug)]
 struct SheetFile {
@@ -583,7 +564,7 @@ impl WorkbookWindow {
                             dropped: Vec::new(),
                             stamp,
                         });
-                        let told = told_on_opening(&imported.kept, &imported.warnings);
+                        let told = workspace::told_on_opening(&imported.kept, &imported.warnings);
                         this.views.clear();
                         this.grid.update(cx, |grid, cx| {
                             *grid.delegate_mut() = SheetGrid::new(imported.workbook);
