@@ -27,6 +27,8 @@ thiserror.workspace = true
 unicode-segmentation = "1"
 
 [dev-dependencies]
+# Reads the accessibility tree as the platforms' adapters do.
+accesskit_consumer = "0.39"
 gpui-kit = { workspace = true, features = ["test-support"] }
 # Read back the PDFs the tests write, and the presentations they print.
 kernova-pdf.workspace = true

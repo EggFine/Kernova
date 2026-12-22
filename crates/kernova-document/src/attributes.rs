@@ -155,7 +155,7 @@ attributes! {
     /// A setting of [`ParagraphProps`].
     ParagraphPropsAttribute of ParagraphProps, all ParagraphProps {
         alignment, indent_left, indent_right, first_line_indent, space_before, space_after,
-        line_spacing, page_break_before, keep_with_next,
+        line_spacing, page_break_before, keep_with_next, keep_lines, widow_control,
     } =>
     Alignment(Option<Alignment>) = alignment;
     IndentLeft(Option<f32>) = indent_left;
@@ -166,6 +166,8 @@ attributes! {
     LineSpacing(Option<LineSpacing>) = line_spacing;
     PageBreakBefore(Option<bool>) = page_break_before;
     KeepWithNext(Option<bool>) = keep_with_next;
+    KeepLines(Option<bool>) = keep_lines;
+    WidowControl(Option<bool>) = widow_control;
 }
 
 attributes! {

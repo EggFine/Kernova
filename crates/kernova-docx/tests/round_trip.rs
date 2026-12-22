@@ -199,6 +199,8 @@ fn full_document() -> Document {
             line_spacing: Some(LineSpacing::Multiple(1.5)),
             page_break_before: Some(false),
             keep_with_next: Some(true),
+            keep_lines: Some(true),
+            widow_control: Some(false),
         },
         ParagraphProps {
             alignment: Some(Alignment::Center),
@@ -206,6 +208,8 @@ fn full_document() -> Document {
             line_spacing: Some(LineSpacing::AtLeast(14.0)),
             page_break_before: Some(true),
             keep_with_next: Some(false),
+            keep_lines: Some(false),
+            widow_control: Some(true),
             ..Default::default()
         },
         ParagraphProps {
