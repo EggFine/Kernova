@@ -35,10 +35,14 @@ fn init(cx: &mut TestAppContext) -> PathBuf {
 }
 
 /// A tag of the test's own for its folder.
-fn rand_tag() -> u64 {
-    std::time::SystemTime::now()
+fn rand_tag() -> String {
+    // Counted, for two tests can start in the same tick of the clock.
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos() as u64)
+        .map_or(0, |since| since.as_nanos());
+    format!("{nanos}-{count}")
 }
 
 fn settle(cx: &mut TestAppContext) {
