@@ -14,7 +14,7 @@ use gpui_kit::*;
 use kernova_slides::{
     Color, Fill, Frame, Gradient, MAX_FONT_SIZE, MAX_SLIDE_SIDE, MIN_FONT_SIZE, MIN_SLIDE_SIDE,
     PictureMode, RunFormat, Shape, ShapeId, ShapeKind, SlideId, SlideSize, Spacing, TextBody,
-    picture_fill, tint,
+    picture_fill, shade, tint,
 };
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
@@ -405,25 +405,30 @@ impl PresentationWindow {
         }
     }
 
-    /// The gradients offered ready-made: each of the first four accents
-    /// from light to full, the theme's light colours, and its dark ones.
+    /// The gradients offered ready-made, each between two near shades of
+    /// one colour so that text stays readable on all of it: in a light
+    /// theme, light tints of the first four accents and the two light
+    /// colours, under its dark text; in a dark theme, the two dark colours
+    /// and deep shades of the first accents, under its light text.
     fn gradient_presets(&self) -> Vec<Gradient> {
         let theme = self.presentation.theme();
-        let mut presets: Vec<Gradient> = theme.colors.accents[..4]
-            .iter()
-            .map(|accent| Gradient::linear(tint(*accent, 0.2), *accent, 90.0))
-            .collect();
-        presets.push(Gradient::linear(
-            theme.colors.light1,
-            theme.colors.light2,
-            90.0,
-        ));
-        presets.push(Gradient::linear(
-            theme.colors.dark2,
-            theme.colors.dark1,
-            90.0,
-        ));
-        presets
+        let colors = &theme.colors;
+        if theme.dark {
+            let mut presets = vec![Gradient::linear(colors.dark1, colors.dark2, 90.0)];
+            presets.extend(
+                colors.accents[..4].iter().map(|accent| {
+                    Gradient::linear(shade(*accent, 0.12), shade(*accent, 0.3), 90.0)
+                }),
+            );
+            presets
+        } else {
+            let mut presets: Vec<Gradient> = colors.accents[..4]
+                .iter()
+                .map(|accent| Gradient::linear(tint(*accent, 0.15), tint(*accent, 0.45), 90.0))
+                .collect();
+            presets.push(Gradient::linear(colors.light1, colors.light2, 90.0));
+            presets
+        }
     }
 
     /// 设置背景格式: 纯色填充, 渐变填充 or 图片填充 for the chosen slides.

@@ -14,6 +14,7 @@ mod insert;
 mod notes;
 mod objects;
 mod operations;
+mod presenter;
 mod print;
 mod ribbon;
 mod shape_format;
@@ -23,6 +24,7 @@ mod tests;
 mod text_edit;
 mod text_ops;
 mod themes;
+mod transitions;
 mod view;
 
 use crate::workspace;
@@ -306,6 +308,9 @@ pub struct PresentationWindow {
     context_menu: Option<neo_ui::PointMenu>,
     notes: notes::NotesPane,
     ribbon_collapsed: bool,
+    /// 使用演示者视图: with two screens, the show goes on the other one and
+    /// 演示者视图 on this one.
+    use_presenter_view: bool,
     /// 文件's page while its backstage is open, and the files it lists.
     backstage: Option<backstage::BackstagePage>,
     backstage_focus: FocusHandle,
@@ -385,6 +390,7 @@ impl PresentationWindow {
             context_menu: None,
             notes,
             ribbon_collapsed: false,
+            use_presenter_view: true,
             backstage: None,
             backstage_focus: cx.focus_handle(),
             recent: Vec::new(),
@@ -1510,6 +1516,7 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::start_from_beginning))
             .on_action(cx.listener(Self::start_from_current))
+            .on_action(cx.listener(Self::start_presenter_view))
             .on_action(cx.listener(Self::next_slide))
             .on_action(cx.listener(Self::previous_slide))
             .on_action(cx.listener(Self::first_slide))

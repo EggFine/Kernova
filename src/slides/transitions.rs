@@ -1,0 +1,356 @@
+//! PowerPoint's 切换 tab: 切换到此幻灯片 (the effect), 效果选项, and 计时
+//! (持续时间, 应用到全部, and 换片方式: 单击鼠标时 and 设置自动换片时间),
+//! for the slides chosen in the slide pane.
+
+use super::PresentationWindow;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+use kernova_slides::{Advance, Effect, SlideId, Transition};
+use neo_ui::ribbon::{RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup, ribbon_rows};
+use neo_ui::{Checkbox, DropdownMenu as _, MenuItem, Select, SelectOption, SelectSize};
+use std::rc::Rc;
+
+pub(super) const TRANSITIONS: &str = "transitions";
+
+/// The durations 持续时间 offers, in seconds.
+const DURATIONS: [f32; 12] = [
+    0.25, 0.5, 0.7, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0,
+];
+
+/// The waits 设置自动换片时间 offers, in seconds.
+const WAITS: [f32; 12] = [
+    0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 120.0,
+];
+
+/// Seconds as 持续时间 shows them: 01.25.
+pub(super) fn seconds_text(seconds: f32) -> String {
+    format!("{seconds:05.2}")
+}
+
+/// Seconds as 设置自动换片时间 shows them: 00:05.00.
+pub(super) fn wait_text(seconds: f32) -> String {
+    let minutes = (seconds / 60.0).floor();
+    format!("{:02}:{:05.2}", minutes as u32, seconds - minutes * 60.0)
+}
+
+/// The icon of an effect in 切换到此幻灯片, `None` being 无.
+fn icon(effect: Option<Effect>) -> IconName {
+    match effect {
+        None => IconName::Ban,
+        Some(Effect::Cut { .. }) => IconName::Scissors,
+        Some(Effect::Fade { .. }) => IconName::Blend,
+        Some(Effect::Push { .. }) => IconName::ArrowRightToLine,
+        Some(Effect::Wipe { .. }) => IconName::Eraser,
+        Some(Effect::Split { .. }) => IconName::SquareSplitHorizontal,
+        Some(Effect::Uncover { .. }) => IconName::PanelRightOpen,
+        Some(Effect::Cover { .. }) => IconName::PanelLeftClose,
+        Some(Effect::Flash) => IconName::Zap,
+    }
+}
+
+impl PresentationWindow {
+    /// The transition of the slide shown, which 切换 shows.
+    fn transition_shown(&self) -> (Option<Transition>, Advance) {
+        self.presentation
+            .slides()
+            .get(self.current)
+            .map(|slide| (slide.transition, slide.advance))
+            .unwrap_or_default()
+    }
+
+    /// 切换's groups: 切换到此幻灯片 and 计时.
+    pub(super) fn transition_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
+        let any = self.slide_count() > 0;
+        let (transition, advance) = self.transition_shown();
+        let effects: Vec<Option<Effect>> = std::iter::once(None)
+            .chain(Effect::ALL.into_iter().map(Some))
+            .collect();
+        let selected = effects
+            .iter()
+            .position(|effect| match (effect, transition) {
+                (None, None) => true,
+                (Some(effect), Some(now)) => effect.same_kind(now.effect),
+                _ => false,
+            })
+            .map(|at| format!("{at}"));
+        let items = effects.iter().enumerate().map(|(at, effect)| {
+            let label = effect.map_or("无", Effect::name);
+            let icon = icon(*effect);
+            RibbonGalleryItem::new(format!("{at}"), label).preview(move |_, cx| {
+                let muted = cx.theme().muted;
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .bg(muted)
+                    .child(gpui_kit::component::Icon::new(icon).size_5())
+                    .into_any_element()
+            })
+        });
+        let shown = cx.entity().downgrade();
+        let gallery = RibbonGallery::new("transition-gallery", "切换到此幻灯片")
+            .items(items)
+            .selected(selected)
+            .visible(6)
+            .on_select(move |id, window, cx| {
+                let Some(at) = id.parse::<usize>().ok() else {
+                    return;
+                };
+                let effect = std::iter::once(None)
+                    .chain(Effect::ALL.into_iter().map(Some))
+                    .nth(at)
+                    .flatten();
+                let _ = shown.update(cx, |this, cx| this.pick_effect(effect, window, cx));
+            });
+
+        let shown = cx.entity().downgrade();
+        let options = RibbonButton::new(
+            "transition-options",
+            IconName::SlidersHorizontal,
+            "效果选项",
+        )
+        .caret()
+        .tooltip("效果选项：这个切换的方向或做法")
+        .disabled(transition.is_none_or(|now| now.effect.options().len() < 2))
+        .dropdown_menu(move |menu, _, _| {
+            let Some(now) = transition else {
+                return menu;
+            };
+            now.effect.options().into_iter().fold(menu, |menu, option| {
+                let shown = shown.clone();
+                menu.item(
+                    MenuItem::new(option.option_name())
+                        .checked(option == now.effect)
+                        .on_click(move |_, window, cx| {
+                            let _ = shown.update(cx, |this, cx| {
+                                this.change_transitions(window, cx, move |transition| {
+                                    if let Some(transition) = transition {
+                                        transition.effect = option;
+                                    }
+                                })
+                            });
+                        }),
+                )
+            })
+        });
+
+        vec![
+            RibbonGroup::new("transition-effects", "切换到此幻灯片")
+                .icon(IconName::Blend)
+                .fold_order(2)
+                .child(gallery)
+                .child(options),
+            self.timing_group(transition, advance, any, cx),
+        ]
+    }
+
+    /// 计时: 持续时间, 应用到全部, and 换片方式.
+    fn timing_group(
+        &self,
+        transition: Option<Transition>,
+        advance: Advance,
+        any: bool,
+        cx: &mut Context<Self>,
+    ) -> RibbonGroup {
+        let seconds = transition.map(|transition| transition.seconds);
+        let durations: Rc<[SelectOption<usize>]> = DURATIONS
+            .iter()
+            .enumerate()
+            .map(|(at, seconds)| SelectOption::new(at, seconds_text(*seconds)))
+            .collect();
+        let duration = Select::new("transition-duration", durations)
+            .size(SelectSize::Compact)
+            .disabled(seconds.is_none())
+            .selected(
+                seconds.and_then(|now| DURATIONS.iter().position(|s| (s - now).abs() < 0.005)),
+            )
+            .shown_text(
+                seconds
+                    .map(seconds_text)
+                    .unwrap_or_else(|| seconds_text(0.0)),
+            )
+            .accessibility_label("持续时间（秒）")
+            .on_change(cx.listener(|this, at: &usize, window, cx| {
+                let seconds = DURATIONS[*at];
+                this.change_transitions(window, cx, move |transition| {
+                    if let Some(transition) = transition {
+                        transition.seconds = seconds;
+                    }
+                });
+            }));
+        let waits: Rc<[SelectOption<usize>]> = WAITS
+            .iter()
+            .enumerate()
+            .map(|(at, seconds)| SelectOption::new(at, wait_text(*seconds)))
+            .collect();
+        let after = advance.after;
+        let wait = Select::new("transition-wait", waits)
+            .size(SelectSize::Compact)
+            .disabled(!any || after.is_none())
+            .selected(after.and_then(|now| WAITS.iter().position(|s| (s - now).abs() < 0.005)))
+            .shown_text(wait_text(after.unwrap_or(0.0)))
+            .accessibility_label("自动换片时间")
+            .on_change(cx.listener(|this, at: &usize, window, cx| {
+                let seconds = WAITS[*at];
+                this.change_advances(window, cx, move |advance| advance.after = Some(seconds));
+            }));
+        let label = |text: &'static str| div().text_xs().w(rems(4.5)).child(text);
+        let on_click = Checkbox::new("transition-on-click")
+            .label("单击鼠标时")
+            .checked(advance.on_click)
+            .disabled(!any)
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
+                let on = *on;
+                this.change_advances(window, cx, move |advance| advance.on_click = on);
+            }));
+        let timed = Checkbox::new("transition-after")
+            .label("设置自动换片时间")
+            .checked(after.is_some())
+            .disabled(!any)
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
+                let on = *on;
+                this.change_advances(window, cx, move |advance| {
+                    advance.after = on.then_some(advance.after.unwrap_or(0.0));
+                });
+            }));
+        let apply_all = neo_ui::Button::new("transition-apply-all")
+            .ghost()
+            .compact()
+            .icon(IconName::CopyCheck)
+            .label("应用到全部")
+            .tooltip("应用到全部：所有幻灯片都用这张幻灯片的切换和计时")
+            .disabled(!any)
+            .on_click(cx.listener(|this, _, window, cx| this.apply_transition_to_all(window, cx)));
+        RibbonGroup::new("transition-timing", "计时")
+            .icon(IconName::Timer)
+            .fold_order(1)
+            .child(
+                ribbon_rows()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(label("持续时间:"))
+                            .child(div().w(rems(5.)).child(duration)),
+                    )
+                    .child(apply_all),
+            )
+            .child(
+                ribbon_rows()
+                    .child(div().text_xs().child("换片方式"))
+                    .child(on_click)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(timed)
+                            .child(div().w(rems(6.5)).child(wait)),
+                    ),
+            )
+    }
+
+    /// Gives the chosen slides `effect` (`None` takes theirs off), taking
+    /// as long as PowerPoint makes it, or keeping the time they had when
+    /// it is the same effect.
+    pub(super) fn pick_effect(
+        &mut self,
+        effect: Option<Effect>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_transitions(window, cx, move |transition| {
+            *transition = match (effect, *transition) {
+                (None, _) => None,
+                (Some(effect), Some(now)) if now.effect.same_kind(effect) => Some(now),
+                (Some(effect), _) => Some(Transition::new(effect)),
+            };
+        });
+    }
+
+    /// Changes the chosen slides' transitions with `f`, in one step to
+    /// undo.
+    pub(super) fn change_transitions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Option<Transition>) + 'static,
+    ) {
+        let chosen = self.chosen_slides(cx);
+        let slides: Vec<(SlideId, Option<Transition>)> = self
+            .presentation
+            .slides()
+            .iter()
+            .filter(|slide| chosen.contains(&slide.id))
+            .map(|slide| {
+                let mut transition = slide.transition;
+                f(&mut transition);
+                (slide.id, transition)
+            })
+            .collect();
+        self.try_edit(window, cx, move |tx| {
+            for (slide, transition) in slides {
+                tx.set_transition(slide, transition)?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Changes when the show goes on from the chosen slides, in one step.
+    pub(super) fn change_advances(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Advance) + 'static,
+    ) {
+        let chosen = self.chosen_slides(cx);
+        let slides: Vec<(SlideId, Advance)> = self
+            .presentation
+            .slides()
+            .iter()
+            .filter(|slide| chosen.contains(&slide.id))
+            .map(|slide| {
+                let mut advance = slide.advance;
+                f(&mut advance);
+                (slide.id, advance)
+            })
+            .collect();
+        self.try_edit(window, cx, move |tx| {
+            for (slide, advance) in slides {
+                tx.set_advance(slide, advance)?;
+            }
+            Ok(())
+        });
+    }
+
+    /// 应用到全部: every slide gets the transition and timing of the slide
+    /// shown.
+    fn apply_transition_to_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (transition, advance) = self.transition_shown();
+        let all: Vec<SlideId> = self.presentation.slides().iter().map(|s| s.id).collect();
+        self.try_edit(window, cx, move |tx| {
+            for slide in all {
+                tx.set_transition(slide, transition)?;
+                tx.set_advance(slide, advance)?;
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{seconds_text, wait_text};
+
+    #[test]
+    fn times_read_as_powerpoint_writes_them() {
+        assert_eq!(seconds_text(0.7), "00.70");
+        assert_eq!(seconds_text(1.25), "01.25");
+        assert_eq!(wait_text(5.0), "00:05.00");
+        assert_eq!(wait_text(75.5), "01:15.50");
+    }
+}
