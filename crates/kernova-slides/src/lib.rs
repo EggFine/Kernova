@@ -65,6 +65,7 @@ pub use kernova_document::{
 };
 // What the three kinds of file share for how shapes look, for undo, and for
 // themes.
+pub use kernova_drawing::custom::{CustomGeometry, Freeform};
 pub use kernova_drawing::style::{
     Cap, Compound, Corner, Dash, Effects, EndSize, Fill, Glow, Gradient, GradientShape,
     InnerShadow, Insets, Join, LineEnd, LineEndKind, MAX_STOPS, Mirror, Outline, Pattern,

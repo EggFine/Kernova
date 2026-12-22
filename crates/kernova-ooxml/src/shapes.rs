@@ -1,4 +1,5 @@
-//! How shapes look, as DrawingML has it: fills, lines and effects.
+//! How shapes look, as DrawingML has it: fills, lines and effects, and in
+//! [`form`] what they are drawn as.
 //! Presentations read and write their shapes with it, and what all three
 //! kinds of file hold alike, such as charts, can too.
 //!
@@ -6,6 +7,7 @@
 //! pictures names them by relationships of its own, so what fills with one
 //! asks for its id.
 
+pub mod form;
 mod merge;
 mod read;
 mod spelled;

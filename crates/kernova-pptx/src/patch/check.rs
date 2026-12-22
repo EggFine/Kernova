@@ -141,6 +141,9 @@ fn difference(
             if back.preset != now.preset || back.adjustments != now.adjustments {
                 return Some("prstGeom");
             }
+            if back.custom != now.custom {
+                return Some("custGeom");
+            }
             let names = &mut Names::default();
             let fill = |fill, data, names: &mut Names| written(Some(fill), data, names);
             if fill(&back.fill, read, names) != fill(&now.fill, this, names) {
