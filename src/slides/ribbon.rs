@@ -409,15 +409,7 @@ impl PresentationWindow {
     ) {
         let (format, _, paragraph) = self.current_format();
         let shape = self.formatted_shape();
-        let defaults = shape.and_then(|id| {
-            kernova_editor::slide_view::shape_defaults(
-                &self.presentation,
-                self.current,
-                id,
-                paragraph.level,
-                &format,
-            )
-        });
+        let defaults = self.formatted_defaults(paragraph.level, &format);
         let (style, alignment, anchor) =
             defaults.unwrap_or((BoxStyle::default(), Alignment::Left, VerticalAnchor::Top));
         let anchor = shape

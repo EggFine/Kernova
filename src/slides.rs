@@ -269,6 +269,8 @@ enum EditKind {
     Notes(SlideId),
     /// Typing in a shape's text.
     Text(kernova_slides::ShapeId),
+    /// Typing in a table cell's text.
+    Cell(kernova_slides::ShapeId, usize, usize),
 }
 
 pub struct PresentationWindow {
@@ -1149,7 +1151,9 @@ impl PresentationWindow {
         let shown = cx.entity().downgrade();
         let area = self.area.clone();
         let overlay = self.objects_overlay(self.text_marks(window));
-        let typing = self.is_editing().then(|| (self.focus.clone(), cx.entity()));
+        // Typing goes into the text edited, or into a selected table.
+        let typing = (self.is_editing() || self.typing_table().is_some())
+            .then(|| (self.focus.clone(), cx.entity()));
         let placing = self.placing().is_some();
         let context = if placing {
             "SlideView Placing"

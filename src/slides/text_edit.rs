@@ -8,6 +8,12 @@
 //! cut and paste the text, and Esc stops, leaving the shape selected. A
 //! burst of typing in one shape is one step to undo.
 //!
+//! A table's cells are edited the same way: a click in a cell puts the
+//! caret there, typing with the table selected goes into its first cell,
+//! Tab and Shift+Tab go to the next and previous cell (taking its text,
+//! and Tab in the last cell adds a row), and the arrow keys go on into the
+//! cell beside when the caret is at the edge of its text.
+//!
 //! Formatting (Ctrl+B and the 开始 tab's 字体 and 段落) goes to the text
 //! selected, or to what is typed next at the caret, or, when no text is
 //! being edited, to all the text of the selected shapes.
@@ -15,7 +21,7 @@
 use super::text_ops::{self, Spot};
 use super::{EditKind, PresentationWindow};
 use gpui_kit::*;
-use kernova_editor::slide_view::{ShapeText, shape_text};
+use kernova_editor::slide_view::{ShapeText, cell_at, cell_text, shape_text, table_heights};
 use kernova_slides::{
     Alignment, Bullet, MAX_LEVEL, RunFormat, Shape, ShapeId, ShapeKind, SlideId, Spacing,
     TextParagraph, VerticalAnchor,
@@ -138,6 +144,8 @@ pub(super) fn bind_keys(cx: &mut App, key: impl Fn(&'static str, &'static str) -
 /// the selection, and what typing takes.
 pub(super) struct TextEdit {
     pub(super) shape: ShapeId,
+    /// The row and column of the table cell edited, in a table.
+    pub(super) cell: Option<(usize, usize)>,
     slide: SlideId,
     pub(super) caret: Spot,
     pub(super) anchor: Spot,
@@ -177,17 +185,49 @@ pub(super) struct TextMarks {
     pub(super) composing: Vec<[(f32, f32); 4]>,
 }
 
-/// Whether a shape has text of its own to edit.
+/// Where the caret goes in a cell moved to.
+#[derive(Clone, Copy)]
+enum Landing {
+    /// All its text selected, as Tab does.
+    All,
+    Start,
+    End,
+    /// On its first line, or its last, nearest `x` on the slide.
+    Near {
+        x: f32,
+        top: bool,
+    },
+}
+
+/// Which cell beside the one edited.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Before,
+    After,
+    Up,
+    Down,
+}
+
+/// Whether a shape has text to edit: its own, or its table's cells.
 pub(super) fn has_text(shape: &Shape) -> bool {
-    matches!(shape.kind, ShapeKind::Geometry(_))
+    matches!(shape.kind, ShapeKind::Geometry(_) | ShapeKind::Table(_))
 }
 
 /// Whether a click on the shape, without a drag, puts the caret in its
-/// text: placeholders and text boxes, as in PowerPoint.
+/// text: placeholders, text boxes and tables' cells, as in PowerPoint.
 pub(super) fn clicks_into_text(shape: &Shape) -> bool {
     match &shape.kind {
         ShapeKind::Geometry(geometry) => shape.placeholder.is_some() || geometry.text_box,
-        _ => false,
+        ShapeKind::Table(_) => true,
+        ShapeKind::Picture(_) => false,
+    }
+}
+
+/// The table a shape is, if it is one.
+fn table_of(shape: &Shape) -> Option<&kernova_slides::Table> {
+    match &shape.kind {
+        ShapeKind::Table(table) => Some(table),
+        _ => None,
     }
 }
 
@@ -217,30 +257,76 @@ impl PresentationWindow {
         self.editing_shape().is_some()
     }
 
-    fn edited_paragraphs(&self) -> Option<Vec<TextParagraph>> {
+    /// The table and the cell in it whose text is edited.
+    pub(super) fn editing_cell(&self) -> Option<(ShapeId, usize, usize)> {
         let id = self.editing_shape()?;
-        let slide = self.presentation.slides().get(self.current)?;
-        let mut paragraphs = slide.shape(id)?.text()?.paragraphs.clone();
+        let (row, column) = self.text.as_ref()?.cell?;
+        Some((id, row, column))
+    }
+
+    /// The paragraphs of a shape's text, or of one of its table's cells.
+    fn paragraphs_of(
+        &self,
+        id: ShapeId,
+        cell: Option<(usize, usize)>,
+    ) -> Option<Vec<TextParagraph>> {
+        let shape = self.shape_on_slide(id)?;
+        let body = match cell {
+            Some((row, column)) => &table_of(shape)?.cell(row, column)?.text,
+            None => shape.text()?,
+        };
+        let mut paragraphs = body.paragraphs.clone();
         if paragraphs.is_empty() {
             paragraphs.push(TextParagraph::default());
         }
         Some(paragraphs)
     }
 
+    fn edited_paragraphs(&self) -> Option<Vec<TextParagraph>> {
+        let id = self.editing_shape()?;
+        self.paragraphs_of(id, self.text.as_ref()?.cell)
+    }
+
+    /// How many pixels a point of the slide shows as.
+    fn slide_scale(&self) -> f32 {
+        let bounds = self.objects.bounds.get();
+        let (width, _) = kernova_editor::slide_view::slide_points(&self.presentation);
+        (f32::from(bounds.size.width) / width.max(1.0)).max(0.01)
+    }
+
+    /// Where a shape's text, or one of its cells', lies on the slide.
+    fn layout_of(
+        &self,
+        id: ShapeId,
+        cell: Option<(usize, usize)>,
+        window: &Window,
+    ) -> Option<ShapeText> {
+        let scale = self.slide_scale();
+        match cell {
+            Some(cell) => cell_text(
+                &self.presentation,
+                self.current,
+                id,
+                cell,
+                &self.fonts,
+                scale,
+                window,
+            ),
+            None => shape_text(
+                &self.presentation,
+                self.current,
+                id,
+                &self.fonts,
+                scale,
+                window,
+            ),
+        }
+    }
+
     /// The edited text's lines on the slide, as the slide shows them now.
     fn edited_layout(&self, window: &Window) -> Option<ShapeText> {
         let id = self.editing_shape()?;
-        let bounds = self.objects.bounds.get();
-        let (width, _) = kernova_editor::slide_view::slide_points(&self.presentation);
-        let scale = f32::from(bounds.size.width) / width.max(1.0);
-        shape_text(
-            &self.presentation,
-            self.current,
-            id,
-            &self.fonts,
-            scale.max(0.01),
-            window,
-        )
+        self.layout_of(id, self.text.as_ref()?.cell, window)
     }
 
     /// Starts editing `shape`'s text, selecting from `anchor` to `caret`.
@@ -251,23 +337,51 @@ impl PresentationWindow {
         caret: Spot,
         cx: &mut Context<Self>,
     ) {
+        self.start_editing_in(shape, None, anchor, caret, cx);
+    }
+
+    /// Starts editing the text of a table's cell, selecting from `anchor`
+    /// to `caret`.
+    pub(super) fn start_editing_cell(
+        &mut self,
+        shape: ShapeId,
+        (row, column): (usize, usize),
+        anchor: Spot,
+        caret: Spot,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_editing_in(shape, Some((row, column)), anchor, caret, cx);
+    }
+
+    fn start_editing_in(
+        &mut self,
+        shape: ShapeId,
+        cell: Option<(usize, usize)>,
+        anchor: Spot,
+        caret: Spot,
+        cx: &mut Context<Self>,
+    ) {
         let Some(slide) = self.presentation.slides().get(self.current) else {
             return;
         };
-        let Some(paragraphs) = slide
-            .shape(shape)
-            .and_then(|s| s.text())
-            .map(|t| &t.paragraphs)
-        else {
+        let slide_id = slide.id;
+        // A table's text is in its cells, the first of them unless another
+        // is named.
+        let cell = self
+            .shape_on_slide(shape)
+            .and_then(table_of)
+            .map(|table| cell.map_or((0, 0), |(r, c)| table.owner(r, c)));
+        let Some(paragraphs) = self.paragraphs_of(shape, cell) else {
             return;
         };
         let (anchor, caret) = (
-            text_ops::clamp(paragraphs, anchor),
-            text_ops::clamp(paragraphs, caret),
+            text_ops::clamp(&paragraphs, anchor),
+            text_ops::clamp(&paragraphs, caret),
         );
         self.text = Some(TextEdit {
             shape,
-            slide: slide.id,
+            cell,
+            slide: slide_id,
             caret,
             anchor,
             goal: None,
@@ -298,7 +412,15 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_editing(shape, (0, 0), (0, 0), cx);
+        let cell = cell_at(
+            &self.presentation,
+            self.current,
+            shape,
+            at,
+            &self.fonts,
+            window,
+        );
+        self.start_editing_in(shape, cell, (0, 0), (0, 0), cx);
         let Some(layout) = self.edited_layout(window) else {
             return;
         };
@@ -328,6 +450,24 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // In a table, a press in another cell edits that one.
+        if let Some((id, row, column)) = self.editing_cell() {
+            let pressed = cell_at(
+                &self.presentation,
+                self.current,
+                id,
+                at,
+                &self.fonts,
+                window,
+            );
+            if pressed.is_some_and(|cell| cell != (row, column)) {
+                self.edit_at(id, at, clicks == 2, window, cx);
+                if let Some(edit) = &mut self.text {
+                    edit.selecting = clicks < 2;
+                }
+                return;
+            }
+        }
         let Some(layout) = self.edited_layout(window) else {
             return;
         };
@@ -441,19 +581,34 @@ impl PresentationWindow {
         }
         edit.caret = text_ops::clamp(&paragraphs, edit.caret);
         edit.anchor = text_ops::clamp(&paragraphs, edit.anchor);
-        let kind = if typing {
-            EditKind::Text(id)
-        } else {
-            EditKind::Other
+        let cell = edit.cell;
+        let kind = match (typing, cell) {
+            (false, _) => EditKind::Other,
+            (true, None) => EditKind::Text(id),
+            (true, Some((row, column))) => EditKind::Cell(id, row, column),
         };
-        let fitted = self.fitted_frame(id, &paragraphs, window);
-        let result = self.edit(kind, window, cx, |tx| {
-            tx.set_paragraphs(id, paragraphs)?;
-            if let Some(frame) = fitted {
-                tx.set_frame(id, frame)?;
+        let result = match cell {
+            None => {
+                let fitted = self.fitted_frame(id, &paragraphs, window);
+                self.edit(kind, window, cx, |tx| {
+                    tx.set_paragraphs(id, paragraphs)?;
+                    if let Some(frame) = fitted {
+                        tx.set_frame(id, frame)?;
+                    }
+                    Ok(())
+                })
             }
-            Ok(())
-        });
+            Some(cell) => {
+                let fitted = self.fitted_table(id, cell, &paragraphs, window);
+                self.edit(kind, window, cx, |tx| {
+                    tx.set_cell_paragraphs(id, cell.0, cell.1, paragraphs)?;
+                    if let Some(frame) = fitted {
+                        tx.set_frame(id, frame)?;
+                    }
+                    Ok(())
+                })
+            }
+        };
         self.text = Some(edit);
         if let Err(error) = result {
             self.notify(super::Toast::error(error.to_string()), window, cx);
@@ -489,6 +644,31 @@ impl PresentationWindow {
         // The text, and PowerPoint's insets of 0.05 inch above and below.
         let wanted = ((layout.height() + 7.2) * 12_700.0).round() as i64;
         let frame = shape.frame;
+        ((wanted - frame.height).abs() > 6_350).then_some(kernova_slides::Frame {
+            height: wanted.max(12_700),
+            ..frame
+        })
+    }
+
+    /// A table's frame as tall as its rows will be with a cell's text made
+    /// `paragraphs`: rows grow to fit their cells' text, and shrink back
+    /// to their own height. `None` when it fits already.
+    fn fitted_table(
+        &self,
+        id: ShapeId,
+        (row, column): (usize, usize),
+        paragraphs: &[TextParagraph],
+        window: &Window,
+    ) -> Option<kernova_slides::Frame> {
+        let frame = self.shape_on_slide(id)?.frame;
+        let mut trial = (*self.presentation).clone();
+        trial
+            .edit(kernova_slides::Origin::User, |tx| {
+                tx.set_cell_paragraphs(id, row, column, paragraphs.to_vec())
+            })
+            .ok()?;
+        let heights = table_heights(&trial, self.current, id, &self.fonts, window)?;
+        let wanted = (heights.iter().sum::<f32>() * 12_700.0).round() as i64;
         ((wanted - frame.height).abs() > 6_350).then_some(kernova_slides::Frame {
             height: wanted.max(12_700),
             ..frame
@@ -617,6 +797,10 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_cell().is_some() {
+            self.tab_to_cell(true, window, cx);
+            return;
+        }
         self.change_level(true, window, cx);
     }
 
@@ -626,7 +810,185 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_cell().is_some() {
+            self.tab_to_cell(false, window, cx);
+            return;
+        }
         self.change_level(false, window, cx);
+    }
+
+    // ----- Going from cell to cell -----------------------------------------------
+
+    /// Edits another cell of the table edited, with the caret where
+    /// `landing` puts it.
+    fn go_to_cell(
+        &mut self,
+        cell: (usize, usize),
+        landing: Landing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((id, ..)) = self.editing_cell() else {
+            return;
+        };
+        let Some(paragraphs) = self.paragraphs_of(id, Some(cell)) else {
+            return;
+        };
+        let end = text_ops::end(&paragraphs);
+        let (anchor, caret) = match landing {
+            Landing::All => ((0, 0), end),
+            Landing::Start => ((0, 0), (0, 0)),
+            Landing::End => (end, end),
+            Landing::Near { .. } => ((0, 0), (0, 0)),
+        };
+        self.start_editing_cell(id, cell, anchor, caret, cx);
+        if let Landing::Near { x, top } = landing
+            && let Some(layout) = self.layout_of(id, Some(cell), window)
+        {
+            let line = if top { (0, 0) } else { end };
+            if let Some(((_, upper), (_, lower))) = layout.caret(line) {
+                let spot = text_ops::clamp(&paragraphs, layout.spot_at(x, (upper + lower) / 2.0));
+                if let Some(edit) = &mut self.text {
+                    edit.anchor = spot;
+                    edit.caret = spot;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Tab and Shift+Tab in a table: the next or the previous cell, its
+    /// text selected. Tab in the last cell adds a row, as PowerPoint does.
+    fn tab_to_cell(&mut self, onward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, row, column)) = self.editing_cell() else {
+            return;
+        };
+        let Some(table) = self.shape_on_slide(id).and_then(table_of) else {
+            return;
+        };
+        let cells = table.shown_cells();
+        let Some(at) = cells.iter().position(|cell| *cell == (row, column)) else {
+            return;
+        };
+        let next = if onward {
+            cells.get(at + 1).copied()
+        } else {
+            at.checked_sub(1).and_then(|at| cells.get(at).copied())
+        };
+        match next {
+            Some(cell) => self.go_to_cell(cell, Landing::All, window, cx),
+            None if onward => {
+                let rows = table.rows.len();
+                if self.add_table_row(id, window, cx) {
+                    self.go_to_cell((rows, 0), Landing::All, window, cx);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Adds a row at the end of a table, like its last one but empty, and
+    /// makes the table that much taller.
+    fn add_table_row(&mut self, id: ShapeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(shape) = self.shape_on_slide(id) else {
+            return false;
+        };
+        let Some(table) = table_of(shape) else {
+            return false;
+        };
+        let Some(last) = table.rows.last() else {
+            return false;
+        };
+        let covered = table.covered();
+        let last_covered = covered.last().cloned().unwrap_or_default();
+        let empty = |cell: &kernova_slides::TableCell, keep_span: bool| {
+            let mut cell = cell.clone();
+            let first = cell.text.paragraphs.first().cloned().unwrap_or_default();
+            cell.text.paragraphs = vec![TextParagraph {
+                runs: Vec::new(),
+                ..first
+            }];
+            cell.row_span = 1;
+            if !keep_span {
+                cell.column_span = 1;
+            }
+            cell
+        };
+        let spanned = kernova_slides::TableRow {
+            height: last.height,
+            cells: last
+                .cells
+                .iter()
+                .zip(&last_covered)
+                .map(|(cell, covered)| empty(cell, !covered))
+                .collect(),
+        };
+        let plain = kernova_slides::TableRow {
+            height: last.height,
+            cells: last.cells.iter().map(|cell| empty(cell, false)).collect(),
+        };
+        let mut frame = shape.frame;
+        frame.height += last.height.max(0);
+        let added = |row: kernova_slides::TableRow| {
+            move |shape: &mut Shape| {
+                if let ShapeKind::Table(table) = &mut shape.kind {
+                    table.rows.push(row);
+                }
+                shape.frame = frame;
+            }
+        };
+        let done = self.edit(EditKind::Other, window, cx, |tx| {
+            tx.update_shape(id, added(spanned))
+                .or_else(|_| tx.update_shape(id, added(plain)))
+        });
+        match done {
+            Ok(()) => {
+                // The new row's text may make it taller than its height.
+                if let Some(heights) =
+                    table_heights(&self.presentation, self.current, id, &self.fonts, window)
+                {
+                    let wanted = (heights.iter().sum::<f32>() * 12_700.0).round() as i64;
+                    if (wanted - frame.height).abs() > 6_350 {
+                        let fitted = kernova_slides::Frame {
+                            height: wanted.max(12_700),
+                            ..frame
+                        };
+                        let _ =
+                            self.edit(EditKind::Other, window, cx, |tx| tx.set_frame(id, fitted));
+                        self.last_edit = None;
+                    }
+                }
+                true
+            }
+            Err(error) => {
+                self.notify(super::Toast::error(error.to_string()), window, cx);
+                false
+            }
+        }
+    }
+
+    /// The cell beside the one edited: before or after it in the table's
+    /// order, or above or below it.
+    fn cell_beside(&self, way: Way) -> Option<(usize, usize)> {
+        let (id, row, column) = self.editing_cell()?;
+        let table = self.shape_on_slide(id).and_then(table_of)?;
+        let cell = table.cell(row, column)?;
+        match way {
+            Way::Before | Way::After => {
+                let cells = table.shown_cells();
+                let at = cells.iter().position(|each| *each == (row, column))?;
+                if way == Way::After {
+                    cells.get(at + 1).copied()
+                } else {
+                    cells.get(at.checked_sub(1)?).copied()
+                }
+            }
+            Way::Up => Some(table.owner(row.checked_sub(1)?, column)),
+            Way::Down => {
+                let below = row + cell.row_span.max(1) as usize;
+                (below < table.rows.len()).then(|| table.owner(below, column))
+            }
+        }
     }
 
     // ----- Moving ------------------------------------------------------------------
@@ -657,6 +1019,25 @@ impl PresentationWindow {
     }
 
     fn step(&mut self, onward: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // At the start or end of a cell's text, an arrow goes on into the
+        // cell before or after.
+        if !extend
+            && let (Some(edit), Some(paragraphs)) = (&self.text, self.edited_paragraphs())
+            && edit.cell.is_some()
+            && edit.collapsed()
+        {
+            let at_edge = if onward {
+                edit.caret == text_ops::end(&paragraphs)
+            } else {
+                edit.caret == (0, 0)
+            };
+            let way = if onward { Way::After } else { Way::Before };
+            if at_edge && let Some(cell) = self.cell_beside(way) {
+                let landing = if onward { Landing::Start } else { Landing::End };
+                self.go_to_cell(cell, landing, window, cx);
+                return;
+            }
+        }
         self.move_caret(extend, window, cx, |paragraphs, _, edit| {
             let (from, to) = edit.selection();
             let spot = match (onward, extend || edit.collapsed()) {
@@ -671,6 +1052,21 @@ impl PresentationWindow {
     }
 
     fn line_step(&mut self, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // On the first or last line of a cell, up and down go on into the
+        // cell above or below, near where the caret was across.
+        if !extend
+            && let Some(edit) = &self.text
+            && edit.cell.is_some()
+            && let Some(layout) = self.edited_layout(window)
+            && layout.vertical(edit.caret, edit.goal, down).is_none()
+        {
+            let x = layout.caret(edit.caret).map(|((x, _), _)| x);
+            let way = if down { Way::Down } else { Way::Up };
+            if let (Some(x), Some(cell)) = (x, self.cell_beside(way)) {
+                self.go_to_cell(cell, Landing::Near { x, top: down }, window, cx);
+                return;
+            }
+        }
         self.move_caret(extend, window, cx, |paragraphs, layout, edit| {
             let Some(layout) = layout else {
                 return (edit.caret, None);
@@ -826,11 +1222,42 @@ impl PresentationWindow {
         if !has_text(shape) {
             return;
         }
-        let end = shape
-            .text()
-            .map(|text| text_ops::end(&text.paragraphs))
+        let id = *id;
+        let end = self
+            .paragraphs_of(id, table_of(shape).map(|_| (0, 0)))
+            .map(|paragraphs| text_ops::end(&paragraphs))
             .unwrap_or_default();
-        self.start_editing(*id, (0, 0), end, cx);
+        self.start_editing(id, (0, 0), end, cx);
+    }
+
+    /// The one table selected while no text is edited, whose first cell
+    /// what is typed goes into.
+    pub(super) fn typing_table(&self) -> Option<ShapeId> {
+        if self.is_editing() {
+            return None;
+        }
+        let selected = self.selected_shapes();
+        let [id] = selected.as_slice() else {
+            return None;
+        };
+        self.shape_on_slide(*id).and_then(table_of).map(|_| *id)
+    }
+
+    /// Whether typing has text to go into: the text edited, or the first
+    /// cell of the table selected, which it starts editing at the end.
+    fn begin_typing(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_editing() {
+            return true;
+        }
+        let Some(id) = self.typing_table() else {
+            return false;
+        };
+        let end = self
+            .paragraphs_of(id, Some((0, 0)))
+            .map(|paragraphs| text_ops::end(&paragraphs))
+            .unwrap_or_default();
+        self.start_editing_cell(id, (0, 0), end, end, cx);
+        self.is_editing()
     }
 
     pub(super) fn stop_editing_text(
@@ -904,12 +1331,12 @@ impl PresentationWindow {
             .collect();
         let formats: Vec<RunFormat> = shapes
             .iter()
-            .filter_map(|shape| shape.text())
+            .flat_map(|shape| shape.text_bodies())
             .flat_map(|text| text.runs().map(|run| run.format.clone()))
             .collect();
         let paragraph = shapes
             .first()
-            .and_then(|shape| shape.text())
+            .and_then(|shape| shape.text_bodies().into_iter().next())
             .and_then(|text| text.paragraphs.first().cloned())
             .unwrap_or_default();
         let formats = if formats.is_empty() {
@@ -1056,11 +1483,24 @@ impl PresentationWindow {
         if ids.is_empty() {
             return;
         }
+        // In a table, the cell edited, or all its cells.
+        let cell = self.editing_cell().map(|(_, row, column)| (row, column));
         self.try_edit(window, cx, |tx| {
             for id in &ids {
-                tx.update_shape(*id, |shape| {
-                    if let Some(text) = shape.text_mut() {
-                        text.anchor = Some(anchor);
+                tx.update_shape(*id, |shape| match &mut shape.kind {
+                    ShapeKind::Table(table) => {
+                        for (r, row) in table.rows.iter_mut().enumerate() {
+                            for (c, each) in row.cells.iter_mut().enumerate() {
+                                if cell.is_none_or(|cell| cell == (r, c)) {
+                                    each.text.anchor = Some(anchor);
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(text) = shape.text_mut() {
+                            text.anchor = Some(anchor);
+                        }
                     }
                 })?;
             }
@@ -1084,18 +1524,56 @@ impl PresentationWindow {
         self.format_runs(window, cx, move |format| set(format, !all_on));
     }
 
-    fn inherited_bold(&self) -> bool {
-        let Some(id) = self.formatted_shape() else {
-            return false;
-        };
+    /// How the formatted text shows where its runs leave things unset, at
+    /// a paragraph's `level`: from the master, or for a table's cells from
+    /// its style (whose header row is bold).
+    fn inherited_style(&self, level: u8) -> Option<kernova_editor::text_box::BoxStyle> {
+        self.formatted_defaults(level, &RunFormat::default())
+            .map(|(style, _, _)| style)
+    }
+
+    /// How text in `format` shows in the formatted shape at `level`, with
+    /// the alignment and anchor its paragraphs and box leave unset get:
+    /// in a table's cell, as its style and its own anchor say.
+    pub(super) fn formatted_defaults(
+        &self,
+        level: u8,
+        format: &RunFormat,
+    ) -> Option<(
+        kernova_editor::text_box::BoxStyle,
+        Alignment,
+        VerticalAnchor,
+    )> {
+        let id = self.formatted_shape()?;
+        let shape = self.shape_on_slide(id)?;
+        if let Some(table) = table_of(shape) {
+            let (row, column) = self
+                .editing_cell()
+                .map_or((0, 0), |(_, row, column)| (row, column));
+            let style = kernova_editor::slide_view::cell_defaults(
+                &self.presentation,
+                self.current,
+                id,
+                row,
+                format,
+            )?;
+            let anchor = table
+                .cell(row, column)
+                .and_then(|cell| cell.text.anchor)
+                .unwrap_or(VerticalAnchor::Top);
+            return Some((style, Alignment::Left, anchor));
+        }
         kernova_editor::slide_view::shape_defaults(
             &self.presentation,
             self.current,
             id,
-            0,
-            &RunFormat::default(),
+            level,
+            format,
         )
-        .is_some_and(|(style, _, _)| style.bold)
+    }
+
+    fn inherited_bold(&self) -> bool {
+        self.inherited_style(0).is_some_and(|style| style.bold)
     }
 
     pub(super) fn toggle_bold(
@@ -1143,17 +1621,7 @@ impl PresentationWindow {
 
     /// The size the master gives the shape's text at `level`.
     fn default_size(&self, level: u8) -> f32 {
-        self.formatted_shape()
-            .and_then(|id| {
-                kernova_editor::slide_view::shape_defaults(
-                    &self.presentation,
-                    self.current,
-                    id,
-                    level,
-                    &RunFormat::default(),
-                )
-            })
-            .map_or(18.0, |(style, _, _)| style.size)
+        self.inherited_style(level).map_or(18.0, |style| style.size)
     }
 
     /// 增大字号 and 减小字号: each size a step along PowerPoint's list.
@@ -1375,6 +1843,9 @@ impl EntityInputHandler for PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.begin_typing(cx) {
+            return;
+        }
         let Some(paragraphs) = self.edited_paragraphs() else {
             return;
         };
@@ -1407,6 +1878,9 @@ impl EntityInputHandler for PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.begin_typing(cx) {
+            return;
+        }
         let Some(paragraphs) = self.edited_paragraphs() else {
             return;
         };
