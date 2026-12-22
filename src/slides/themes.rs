@@ -261,20 +261,36 @@ fn colour_row(theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// The gallery's tile for a theme that is none of Kernova's own.
+const CURRENT: &str = "current";
+
 impl PresentationWindow {
     /// 主题 and 变体.
     pub(super) fn theme_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
         let current = self.presentation.theme().clone();
         let themes = gallery();
-        let selected = themes
+        let own = themes
             .iter()
-            .position(|(_, theme)| theme.name == current.name)
-            .map(|at| format!("{at}"));
-        let shown = cx.entity().downgrade();
-        let items = themes.iter().enumerate().map(|(at, (label, theme))| {
+            .position(|(_, theme)| theme.name == current.name);
+        // The theme in use comes first, as PowerPoint shows it, so that it
+        // is always in sight; one that is none of these, as from a file,
+        // shows as 此演示文稿.
+        let mut order: Vec<usize> = own.into_iter().collect();
+        order.extend((0..themes.len()).filter(|at| Some(*at) != own));
+        let mut items: Vec<RibbonGalleryItem> = Vec::new();
+        if own.is_none() {
+            let theme = current.clone();
+            items.push(
+                RibbonGalleryItem::new(CURRENT, "此演示文稿").preview(move |_, _| preview(&theme)),
+            );
+        }
+        items.extend(order.into_iter().map(|at| {
+            let (label, theme) = &themes[at];
             let theme = theme.clone();
             RibbonGalleryItem::new(format!("{at}"), *label).preview(move |_, _| preview(&theme))
-        });
+        }));
+        let selected = Some(own.map_or(CURRENT.to_owned(), |at| format!("{at}")));
+        let shown = cx.entity().downgrade();
         let picker = RibbonGallery::new("design-themes", "主题")
             .items(items)
             .selected(selected)

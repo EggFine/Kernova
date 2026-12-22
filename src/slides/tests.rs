@@ -3477,7 +3477,11 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
         panic!("no gradient: {:?}", background(&shown, cx));
     };
     assert_eq!(preset.stops.len(), 2);
-    assert_eq!(preset.stops[1].color, before.accent1());
+    // Two near tints of the first accent, which dark text reads on.
+    assert_eq!(
+        preset.stops[1].color,
+        kernova_slides::tint(before.accent1(), 0.45)
+    );
     click_id(window, "background-direction-0", cx);
     let Some(Background::Gradient(turned)) = background(&shown, cx) else {
         panic!("no gradient");
@@ -3518,4 +3522,118 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
         .expect("the slide with its background");
     assert_eq!(slide.background, Some(Background::Picture(tiled)));
     assert!(again.presentation.image(tiled.image).is_some());
+}
+
+#[gpui_kit::test]
+async fn transitions_go_on_the_chosen_slides_and_the_show_plays_them_and_goes_on(
+    cx: &mut TestAppContext,
+) {
+    use kernova_slides::{Advance, Effect, Side, Transition};
+    let (dir, window, shown) = sample_window("transitions", cx).await;
+    let transitions = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            shown
+                .read(cx)
+                .presentation
+                .slides()
+                .iter()
+                .map(|slide| (slide.transition, slide.advance))
+                .collect::<Vec<_>>()
+        })
+    };
+    let count = transitions(&shown, cx).len();
+    click_id(window, "ribbon-tab-transitions", cx);
+    // 推入 on the first slide, taking PowerPoint's second, from the bottom.
+    click_id(window, "transition-gallery-3", cx);
+    let pushed = Transition::new(Effect::Push { from: Side::Bottom });
+    assert_eq!(pushed.seconds, 1.0);
+    assert_eq!(transitions(&shown, cx)[0].0, Some(pushed));
+    assert!(
+        transitions(&shown, cx)[1..]
+            .iter()
+            .all(|(t, _)| t.is_none())
+    );
+    // 效果选项: 自左侧.
+    click_id(window, "transition-options", cx);
+    click_label(window, "自左侧", cx);
+    assert_eq!(
+        transitions(&shown, cx)[0].0.map(|t| t.effect),
+        Some(Effect::Push { from: Side::Left })
+    );
+    // 设置自动换片时间, then 应用到全部.
+    click_id(window, "transition-after", cx);
+    assert_eq!(transitions(&shown, cx)[0].1.after, Some(0.0));
+    act(window, &shown, cx, |this, window, cx| {
+        this.change_advances(window, cx, |advance| advance.after = Some(2.0))
+    });
+    click_id(window, "transition-apply-all", cx);
+    let all = transitions(&shown, cx);
+    let wanted = (
+        Some(Transition {
+            effect: Effect::Push { from: Side::Left },
+            seconds: 1.0,
+        }),
+        Advance {
+            on_click: true,
+            after: Some(2.0),
+        },
+    );
+    assert_eq!(all, vec![wanted; count]);
+    // 无 takes the first slide's off; each change one step to undo.
+    click_id(window, "transition-gallery-0", cx);
+    assert_eq!(transitions(&shown, cx)[0].0, None);
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(transitions(&shown, cx), vec![wanted; count]);
+
+    // The show: the first slide comes on out of black with its push, and
+    // goes on by itself once the push and the two seconds are over.
+    press(window, "f5", cx);
+    settle_all(cx);
+    let (show, view) = the_show(cx).expect("F5 opens the show");
+    let playing = cx.update(|cx| view.read(cx).playing);
+    let playing = playing.expect("the first slide's push plays");
+    assert_eq!(playing.from, None);
+    assert_eq!(playing.effect, Effect::Push { from: Side::Left });
+    cx.update_window(show, |_, window, _| {
+        assert!(window.try_find("show-transition").is_some());
+    })
+    .expect("the show is open");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs_f32(3.1));
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(1));
+    let playing = cx.update(|cx| view.read(cx).playing);
+    assert_eq!(playing.map(|playing| playing.from), Some(Some(0)));
+    // Going back shows the slide at once.
+    press(show, "left", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    assert!(cx.update(|cx| view.read(cx).playing).is_none());
+    press_in_show(show, "escape", cx);
+
+    // A slide not to go on with a click waits for the keyboard.
+    act(window, &shown, cx, |this, window, cx| {
+        this.change_advances(window, cx, |advance| {
+            *advance = Advance {
+                on_click: false,
+                after: None,
+            }
+        })
+    });
+    focus_slide(window, &shown, cx);
+    press(window, "f5", cx);
+    settle_all(cx);
+    let (show, view) = the_show(cx).expect("F5 opens the show");
+    cx.update_window(show, |_, window, cx| {
+        let at = gpui_kit::point(px(300.), px(300.));
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("the show is open");
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    press(show, "space", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(1));
+    press_in_show(show, "escape", cx);
+    let _ = std::fs::remove_dir_all(dir);
 }

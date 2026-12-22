@@ -7,6 +7,10 @@
 //! After the last slide comes 放映结束，单击鼠标退出。, and Esc ends the
 //! show at any time, the window then showing the slide the show was on.
 //! The pointer hides after three seconds still, and shows when it moves.
+//! A slide with a transition (切换) comes on with it when the show goes
+//! forward to it, and one set to go on after a time (设置自动换片时间) goes
+//! on by itself; one not set to go on with a click (单击鼠标时) waits for
+//! the keyboard.
 
 use super::PresentationWindow;
 use gpui_kit::assets::IconName;
@@ -15,11 +19,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_editor::fonts::FontBook;
 use kernova_editor::slide_view::{SlidePictures, link_at, paint_slide, slide_points};
-use kernova_slides::Presentation;
+use kernova_slides::{Effect, Presentation, Side, Way};
 use neo_ui::ribbon::{RibbonButton, RibbonGroup};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 actions!(
     kernova_show,
@@ -157,6 +161,23 @@ pub(super) fn fitted(bounds: Bounds<Pixels>, (width, height): (f32, f32)) -> Bou
     )
 }
 
+/// A transition being played: from the slide shown before, or black at
+/// the start, to the slide shown now.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Playing {
+    pub(super) from: Option<usize>,
+    pub(super) effect: Effect,
+    started: Instant,
+    seconds: f32,
+}
+
+impl Playing {
+    /// How far it has got, from 0 to 1.
+    fn progress(&self) -> f32 {
+        (self.started.elapsed().as_secs_f32() / self.seconds.max(0.01)).clamp(0.0, 1.0)
+    }
+}
+
 /// The show's window.
 pub(super) struct SlideShow {
     owner: WeakEntity<PresentationWindow>,
@@ -179,6 +200,10 @@ pub(super) struct SlideShow {
     /// Hides the pointer once it has been still for a while.
     idle: Option<Task<()>>,
     pub(super) pointer_hidden: bool,
+    /// The transition the slide shown is coming on with.
+    pub(super) playing: Option<Playing>,
+    /// Goes on by itself when the slide shown is set to.
+    advancing: Option<Task<()>>,
 }
 
 impl SlideShow {
@@ -197,8 +222,9 @@ impl SlideShow {
         if let Ok(number) = self.typed.parse::<usize>() {
             self.typed.clear();
             self.blank = None;
+            let before = self.run.at;
             self.run.go_to(number);
-            cx.notify();
+            self.arrived(before, true, window, cx);
             return;
         }
         self.forward(window, cx);
@@ -208,30 +234,107 @@ impl SlideShow {
         if self.unblank(cx) {
             return;
         }
+        let before = self.run.at;
         if self.run.next() {
-            cx.notify();
+            self.arrived(before, true, window, cx);
         } else {
             self.end(window, cx);
         }
     }
 
-    fn previous(&mut self, _: &ShowPrevious, _: &mut Window, cx: &mut Context<Self>) {
+    fn previous(&mut self, _: &ShowPrevious, window: &mut Window, cx: &mut Context<Self>) {
         if !self.unblank(cx) {
+            let before = self.run.at;
             self.run.previous();
-            cx.notify();
+            self.arrived(before, false, window, cx);
         }
     }
 
-    fn first(&mut self, _: &ShowFirst, _: &mut Window, cx: &mut Context<Self>) {
+    fn first(&mut self, _: &ShowFirst, window: &mut Window, cx: &mut Context<Self>) {
         self.unblank(cx);
+        let before = self.run.at;
         self.run.first();
+        self.arrived(before, false, window, cx);
+    }
+
+    fn last(&mut self, _: &ShowLast, window: &mut Window, cx: &mut Context<Self>) {
+        self.unblank(cx);
+        let before = self.run.at;
+        self.run.last();
+        self.arrived(before, false, window, cx);
+    }
+
+    /// After the show moved from `before`: the slide it is on now comes on
+    /// with its transition when the show went forward to it, and goes on by
+    /// itself when it is set to. `before` is `None` at the start of the
+    /// show, which comes out of black.
+    pub(super) fn arrived(
+        &mut self,
+        before: impl Into<Option<Place>>,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = before.into();
+        self.advancing = None;
+        self.playing = None;
+        let Place::Slide(index) = self.run.at else {
+            cx.notify();
+            return;
+        };
+        let Some(slide) = self.presentation.slides().get(index) else {
+            return;
+        };
+        let moved = before != Some(self.run.at);
+        if forward
+            && moved
+            && let Some(transition) = slide.transition
+        {
+            let seconds = match transition.effect {
+                // A moment of black, however short the cut is set to be.
+                Effect::Cut {
+                    through_black: true,
+                } => transition.seconds.max(0.4),
+                _ => transition.seconds,
+            };
+            self.playing = Some(Playing {
+                from: match before {
+                    Some(Place::Slide(from)) => Some(from),
+                    _ => None,
+                },
+                effect: transition.effect,
+                started: Instant::now(),
+                seconds,
+            });
+        }
+        if let Some(after) = slide.advance.after {
+            let wait = after + self.playing.map_or(0.0, |playing| playing.seconds);
+            let place = self.run.at;
+            self.advancing = Some(cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs_f32(wait.max(0.0)))
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.run.at == place && this.blank.is_none() && !this.ended {
+                        this.forward(window, cx);
+                    }
+                });
+            }));
+        }
         cx.notify();
     }
 
-    fn last(&mut self, _: &ShowLast, _: &mut Window, cx: &mut Context<Self>) {
-        self.unblank(cx);
-        self.run.last();
-        cx.notify();
+    /// Whether a click on the slide shown goes on: not when the slide is
+    /// set to go on only by the keyboard or by itself.
+    fn click_goes_on(&self) -> bool {
+        match (self.run.at, self.blank) {
+            (Place::Slide(index), None) => self
+                .presentation
+                .slides()
+                .get(index)
+                .is_none_or(|slide| slide.advance.on_click),
+            _ => true,
+        }
     }
 
     fn toggle(&mut self, blank: Blank, cx: &mut Context<Self>) {
@@ -313,7 +416,9 @@ impl SlideShow {
             cx.open_url(&address);
             return;
         }
-        self.forward(window, cx);
+        if self.click_goes_on() {
+            self.forward(window, cx);
+        }
     }
 
     /// Hides the pointer once it has been still for [`HIDE_POINTER_AFTER`];
@@ -372,8 +477,50 @@ impl SlideShow {
 }
 
 impl Render for SlideShow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self
+            .playing
+            .is_some_and(|playing| playing.progress() >= 1.0)
+        {
+            self.playing = None;
+        }
+        let playing = match (self.blank, self.run.at, self.playing) {
+            (None, Place::Slide(index), Some(playing)) => Some((index, playing)),
+            _ => None,
+        };
         let screen: AnyElement = match (self.blank, self.run.at) {
+            _ if playing.is_some() => {
+                let (index, playing) = playing.expect("checked above");
+                window.request_animation_frame();
+                let viewport = window.viewport_size();
+                let slide = fitted(
+                    Bounds::new(Point::default(), viewport),
+                    slide_points(&self.presentation),
+                );
+                let layer = |at: usize| {
+                    let (presentation, fonts, pictures) = (
+                        self.presentation.clone(),
+                        self.fonts.clone(),
+                        self.pictures.clone(),
+                    );
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            paint_slide(&presentation, at, bounds, &fonts, &pictures, window, cx);
+                        },
+                    )
+                    .size_full()
+                    .into_any_element()
+                };
+                transition_screen(
+                    playing.effect,
+                    playing.progress(),
+                    slide,
+                    playing.from,
+                    index,
+                    &layer,
+                )
+            }
             (Some(Blank::Black), _) => div().into_any_element(),
             (Some(Blank::White), _) => div().size_full().bg(gpui_kit::white()).into_any_element(),
             (None, Place::End) => div()
@@ -427,6 +574,183 @@ impl Render for SlideShow {
             .on_scroll(cx.listener(Self::scrolled))
             .child(screen)
     }
+}
+
+/// Smoothly from 0 to 1, slow at both ends, as PowerPoint's transitions
+/// move.
+fn ease(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn way_of(side: Side) -> Way {
+    side.into()
+}
+
+/// The screen while a transition plays, `t` of the way through: the old
+/// slide (`None` for black) and the new one, each drawn by `layer`, moved,
+/// clipped or faded over the place on the screen the slide takes.
+///
+/// This is the one place a transition is drawn: given the two pages and
+/// how far it has got, it draws. The effects here move, clip and fade
+/// layers of elements. Effects that need a page as one picture (立方体,
+/// 翻页, 溶解) take the drawing lane's off-screen pages when they come,
+/// behind this same call. Fading a layer fades each shape on its own, so
+/// where shapes overlap the one underneath shows through for the moment;
+/// PowerPoint fades the page as one, which waits for those pages too.
+fn transition_screen(
+    effect: Effect,
+    t: f32,
+    slide: Bounds<Pixels>,
+    old: Option<usize>,
+    new: usize,
+    layer: &dyn Fn(usize) -> AnyElement,
+) -> AnyElement {
+    let mut old = old.map(layer);
+    let new_layer = || layer(new);
+    let (w, h) = (f32::from(slide.size.width), f32::from(slide.size.height));
+    let e = ease(t);
+    // A slide at an offset from its place.
+    let placed = |element: AnyElement, dx: f32, dy: f32| {
+        div()
+            .absolute()
+            .left(px(dx))
+            .top(px(dy))
+            .w(px(w))
+            .h(px(h))
+            .child(element)
+            .into_any_element()
+    };
+    // The part (x, y, width, height) of a slide at its place.
+    let clipped = |element: AnyElement, (x, y, cw, ch): (f32, f32, f32, f32)| {
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(cw.max(0.0)))
+            .h(px(ch.max(0.0)))
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(-x))
+                    .top(px(-y))
+                    .w(px(w))
+                    .h(px(h))
+                    .child(element),
+            )
+            .into_any_element()
+    };
+    let faded = |element: AnyElement, opacity: f32| {
+        div()
+            .absolute()
+            .size_full()
+            .opacity(opacity.clamp(0.0, 1.0))
+            .child(element)
+            .into_any_element()
+    };
+    let white = |opacity: f32| {
+        div()
+            .absolute()
+            .size_full()
+            .bg(gpui_kit::white().opacity(opacity.clamp(0.0, 1.0)))
+            .into_any_element()
+    };
+    let mut layers: Vec<AnyElement> = Vec::new();
+    let mut keep_old = |layers: &mut Vec<AnyElement>| {
+        if let Some(old) = old.take() {
+            layers.push(placed(old, 0.0, 0.0));
+        }
+    };
+    match effect {
+        Effect::Cut { through_black } => {
+            if !through_black || t >= 1.0 {
+                layers.push(placed(new_layer(), 0.0, 0.0));
+            }
+        }
+        Effect::Fade {
+            through_black: false,
+        } => {
+            keep_old(&mut layers);
+            layers.push(faded(new_layer(), t));
+        }
+        Effect::Fade {
+            through_black: true,
+        } => {
+            if t < 0.5 {
+                if let Some(old) = old.take() {
+                    layers.push(faded(old, 1.0 - 2.0 * t));
+                }
+            } else {
+                layers.push(faded(new_layer(), 2.0 * t - 1.0));
+            }
+        }
+        Effect::Push { from } => {
+            let (vx, vy) = way_of(from).vector();
+            if let Some(old) = old.take() {
+                layers.push(placed(old, -vx * e * w, -vy * e * h));
+            }
+            layers.push(placed(new_layer(), vx * (1.0 - e) * w, vy * (1.0 - e) * h));
+        }
+        Effect::Wipe { from } => {
+            keep_old(&mut layers);
+            let part = match from {
+                Side::Right => (w * (1.0 - e), 0.0, w * e, h),
+                Side::Left => (0.0, 0.0, w * e, h),
+                Side::Top => (0.0, 0.0, w, h * e),
+                Side::Bottom => (0.0, h * (1.0 - e), w, h * e),
+            };
+            layers.push(clipped(new_layer(), part));
+        }
+        Effect::Split { vertical, outward } => {
+            keep_old(&mut layers);
+            let (size, across) = if vertical { (w, true) } else { (h, false) };
+            let part = |from: f32, length: f32| match across {
+                true => (from, 0.0, length, h),
+                false => (0.0, from, w, length),
+            };
+            if outward {
+                layers.push(clipped(new_layer(), part(size / 2.0 * (1.0 - e), size * e)));
+            } else {
+                // From both edges in: the new slide drawn twice, a part from
+                // each edge.
+                let half = size / 2.0 * e;
+                layers.push(clipped(new_layer(), part(0.0, half)));
+                layers.push(clipped(new_layer(), part(size - half, half)));
+            }
+        }
+        Effect::Uncover { to } => {
+            let (vx, vy) = to.vector();
+            layers.push(placed(new_layer(), 0.0, 0.0));
+            if let Some(old) = old.take() {
+                layers.push(placed(old, vx * e * w, vy * e * h));
+            }
+        }
+        Effect::Cover { from } => {
+            let (vx, vy) = from.vector();
+            keep_old(&mut layers);
+            layers.push(placed(new_layer(), vx * (1.0 - e) * w, vy * (1.0 - e) * h));
+        }
+        Effect::Flash => {
+            if t < 0.5 {
+                keep_old(&mut layers);
+                layers.push(white(2.0 * t));
+            } else {
+                layers.push(placed(new_layer(), 0.0, 0.0));
+                layers.push(white(2.0 - 2.0 * t));
+            }
+        }
+    }
+    div()
+        .id("show-transition")
+        .absolute()
+        .left(slide.origin.x)
+        .top(slide.origin.y)
+        .w(slide.size.width)
+        .h(slide.size.height)
+        .overflow_hidden()
+        .children(layers)
+        .test_support()
+        .into_any_element()
 }
 
 impl PresentationWindow {
@@ -504,6 +828,8 @@ impl PresentationWindow {
                     ended: false,
                     idle: None,
                     pointer_hidden: false,
+                    playing: None,
+                    advancing: None,
                 }
             })
         });
@@ -517,7 +843,11 @@ impl PresentationWindow {
                 if !window.is_fullscreen() {
                     window.toggle_fullscreen();
                 }
-                show.update(cx, |show, cx| show.wait_to_hide_pointer(window, cx));
+                show.update(cx, |show, cx| {
+                    show.wait_to_hide_pointer(window, cx);
+                    // The first slide comes on out of black.
+                    show.arrived(None, true, window, cx);
+                });
             });
         })
         .detach();

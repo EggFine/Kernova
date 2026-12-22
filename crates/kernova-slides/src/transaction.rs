@@ -1043,7 +1043,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn update_props(
+    pub(crate) fn update_props(
         &mut self,
         slide: SlideId,
         f: impl FnOnce(&mut SlideProps),

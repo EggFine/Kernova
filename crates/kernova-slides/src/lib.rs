@@ -28,6 +28,7 @@ mod slide;
 mod text;
 mod theme;
 mod transaction;
+mod transition;
 
 pub use error::EditError;
 pub use history::History;
@@ -60,3 +61,6 @@ pub use kernova_document::{
 };
 // What the three kinds of file share for undo.
 pub use kernova_history::{RequestId, RequestState, Revision};
+pub use transition::{
+    Advance, Effect, MAX_ADVANCE_SECONDS, MAX_TRANSITION_SECONDS, Side, Transition, Way,
+};
