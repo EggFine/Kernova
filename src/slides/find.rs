@@ -154,15 +154,16 @@ pub(super) fn find_all(presentation: &Presentation, query: &Query) -> Vec<Found>
         for (shape_at, shape) in slide.shapes.iter().enumerate() {
             match &shape.kind {
                 ShapeKind::Table(table) => {
-                    for (row, cells) in table.rows.iter().enumerate() {
-                        for (column, cell) in cells.cells.iter().enumerate() {
-                            paragraphs(
-                                Place::Cell(shape.id, row, column),
-                                (shape_at, row, column),
-                                &cell.text.paragraphs,
-                                &mut all,
-                            );
-                        }
+                    // A covered cell's text does not show, so it is not
+                    // looked in.
+                    for (row, column) in table.shown_cells() {
+                        let cell = &table.rows[row].cells[column];
+                        paragraphs(
+                            Place::Cell(shape.id, row, column),
+                            (shape_at, row, column),
+                            &cell.text.paragraphs,
+                            &mut all,
+                        );
                     }
                 }
                 _ => {
@@ -318,7 +319,8 @@ impl PresentationWindow {
                 .get(slide)
                 .and_then(|s| s.shapes.iter().position(|shape| shape.id == edit.shape))
         {
-            return (slide, at, 0, 0, edit.caret.0, edit.caret.1);
+            let (row, column) = edit.cell.unwrap_or_default();
+            return (slide, at, row, column, edit.caret.0, edit.caret.1);
         }
         (slide, 0, 0, 0, 0, 0)
     }
@@ -341,7 +343,13 @@ impl PresentationWindow {
                 );
                 self.start_editing(shape, from, to, cx);
             }
-            Place::Cell(shape, ..) => self.select_shapes(vec![shape], cx),
+            Place::Cell(shape, row, column) => {
+                let (from, to) = (
+                    (found.paragraph, found.range.start),
+                    (found.paragraph, found.range.end),
+                );
+                self.start_editing_cell(shape, (row, column), from, to, cx);
+            }
             Place::Notes => {
                 self.select_shapes(Vec::new(), cx);
                 self.notes.shown = true;

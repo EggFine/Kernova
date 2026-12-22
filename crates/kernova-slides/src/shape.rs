@@ -630,6 +630,41 @@ impl Table {
         covered
     }
 
+    /// The cell shown at a row and column: itself, or the cell whose span
+    /// covers it. Outside the table, the nearest cell inside it.
+    pub fn owner(&self, row: usize, column: usize) -> (usize, usize) {
+        let row = row.min(self.rows.len().saturating_sub(1));
+        let column = column.min(self.columns.len().saturating_sub(1));
+        for (r, cells) in self.rows.iter().enumerate().take(row + 1) {
+            for (c, cell) in cells.cells.iter().enumerate().take(column + 1) {
+                let rows = r + cell.row_span.max(1) as usize;
+                let columns = c + cell.column_span.max(1) as usize;
+                if (cell.row_span > 1 || cell.column_span > 1)
+                    && (r..rows).contains(&row)
+                    && (c..columns).contains(&column)
+                {
+                    return (r, c);
+                }
+            }
+        }
+        (row, column)
+    }
+
+    /// The cells shown, row by row: every cell another's span does not
+    /// cover.
+    pub fn shown_cells(&self) -> Vec<(usize, usize)> {
+        let covered = self.covered();
+        let mut shown = Vec::new();
+        for (r, flags) in covered.iter().enumerate() {
+            for (c, flag) in flags.iter().enumerate() {
+                if !flag {
+                    shown.push((r, c));
+                }
+            }
+        }
+        shown
+    }
+
     /// The table's text: cells separated by tabs, rows by line breaks.
     /// Covered cells are left out.
     pub fn plain_text(&self) -> String {

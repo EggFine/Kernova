@@ -113,11 +113,13 @@ pub fn import(
         WorkbookFormat::Native => Ok(ImportedWorkbook {
             workbook: native::import_workbook(bytes)?,
             warnings: Vec::new(),
+            kept: Vec::new(),
         }),
         WorkbookFormat::Xlsx => Ok(kernova_xlsx::import(bytes)?),
         WorkbookFormat::Csv => Ok(ImportedWorkbook {
             workbook: import_csv(bytes, name)?,
             warnings: Vec::new(),
+            kept: Vec::new(),
         }),
     }
 }
@@ -157,6 +159,7 @@ pub fn open(path: &Path) -> Result<(WorkbookFormat, ImportedWorkbook), FormatErr
             ImportedWorkbook {
                 workbook: kernova_sheet::Workbook::new(),
                 warnings: Vec::new(),
+                kept: Vec::new(),
             },
         ));
     }
@@ -178,14 +181,46 @@ pub fn open(path: &Path) -> Result<(WorkbookFormat, ImportedWorkbook), FormatErr
 ///
 /// A file named `.xlsm` is written as a macro-enabled workbook, which is
 /// the only kind Excel opens under that name.
-pub fn save(path: &Path, format: WorkbookFormat, workbook: &Workbook) -> Result<(), FormatError> {
+pub fn save(
+    path: &Path,
+    format: WorkbookFormat,
+    workbook: &Workbook,
+) -> Result<Saved, FormatError> {
+    let mut saved = Saved::default();
     save_with(path, || {
-        if format == WorkbookFormat::Xlsx && is_macro_enabled(path) {
-            Ok(kernova_xlsx::export_macro_enabled(workbook)?)
-        } else {
-            export(format, workbook)
+        if format != WorkbookFormat::Xlsx {
+            return export(format, workbook);
         }
-    })
+        let kind = if is_macro_enabled(path) {
+            kernova_xlsx::FileKind::MacroWorkbook
+        } else {
+            kernova_xlsx::FileKind::Workbook
+        };
+        let file = kernova_xlsx::export_as(workbook, kind)?;
+        saved.signature_removed = file.signature_removed;
+        Ok(file.bytes)
+    })?;
+    Ok(saved)
+}
+
+/// What there is to tell about a file that was saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Saved {
+    /// The file was digitally signed. The signature was for what it said
+    /// before, so it is not in it any more.
+    pub signature_removed: bool,
+}
+
+/// Whether saving under this name leaves out macros of the Excel file the
+/// workbook came from: only a file named `.xlsm` may hold them.
+pub fn loses_macros(path: &Path, format: WorkbookFormat, workbook: &Workbook) -> bool {
+    format == WorkbookFormat::Xlsx && !is_macro_enabled(path) && kernova_xlsx::has_macros(workbook)
+}
+
+/// Saves a workbook as a `.kns` file to read back after a crash; see
+/// [`native::export_workbook_copy`].
+pub fn save_copy(path: &Path, workbook: &Workbook) -> Result<(), FormatError> {
+    save_with(path, || Ok(native::export_workbook_copy(workbook)?))
 }
 
 /// Whether the file's name says it is a macro-enabled Excel workbook.

@@ -1,113 +1,62 @@
+use crate::join::push_joined;
 use crate::{Document, EditError, Origin, Transaction};
+use kernova_history::Undoable;
 
-/// Undo and redo stacks of transactions.
-#[derive(Clone, Debug)]
-pub struct History {
-    undo: Vec<Transaction>,
-    redo: Vec<Transaction>,
-    limit: usize,
-}
+/// Undo and redo stacks of a document's transactions.
+pub type History = kernova_history::History<Transaction>;
 
-impl Default for History {
-    fn default() -> Self {
-        History::new(1000)
-    }
-}
+impl Undoable for Transaction {
+    type Content = Document;
+    type Error = EditError;
 
-impl History {
-    /// A history that keeps at most `limit` undoable transactions.
-    pub fn new(limit: usize) -> Self {
-        History {
-            undo: Vec::new(),
-            redo: Vec::new(),
-            limit: limit.max(1),
-        }
+    fn is_empty(&self) -> bool {
+        self.steps.is_empty()
     }
 
-    /// Records a transaction that was just made. Empty transactions are
-    /// ignored; any other clears the redo stack.
-    pub fn record(&mut self, transaction: Transaction) {
-        if transaction.is_empty() {
-            return;
-        }
-        self.redo.clear();
-        self.undo.push(transaction);
-        if self.undo.len() > self.limit {
-            let excess = self.undo.len() - self.limit;
-            self.undo.drain(..excess);
-        }
+    fn origin(&self) -> Origin {
+        self.origin
     }
 
-    /// Records a transaction as part of the previous one if both have the
-    /// same origin, so that a burst of typing is undone in one step. The
-    /// caller decides what counts as a burst. The merged transaction keeps
-    /// the first one's `selection_before` and this one's `selection_after`.
-    pub fn record_merged(&mut self, transaction: Transaction) {
-        if transaction.is_empty() {
-            return;
+    fn inverted(&self) -> Self {
+        Transaction::inverted(self)
+    }
+
+    fn apply_to(&self, doc: &mut Document) -> Result<(), EditError> {
+        doc.apply(self)
+    }
+
+    /// Keeps the selection from before this transaction, and takes the one
+    /// after `next`.
+    fn absorb(&mut self, next: Self) {
+        for step in next.steps {
+            push_joined(&mut self.steps, step);
         }
-        match self.undo.last_mut() {
-            Some(last) if last.origin == transaction.origin => {
-                self.redo.clear();
-                last.steps.extend(transaction.steps);
-                last.selection_after = transaction.selection_after;
+        self.selection_after = next.selection_after;
+    }
+
+    fn carry(&mut self, next: &Self) -> bool {
+        Transaction::carry(self, next)
+    }
+
+    fn apply_carried(mut self, doc: &mut Document) -> Result<Self, EditError> {
+        doc.apply_steps(&self.steps)?;
+        match doc.settle() {
+            Ok(steps) => self.steps.extend(steps),
+            Err(error) => {
+                doc.rollback(&self.steps);
+                return Err(error);
             }
-            _ => self.record(transaction),
         }
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    /// Who made the change [`History::undo`] would undo next.
-    pub fn undo_origin(&self) -> Option<Origin> {
-        self.undo.last().map(|transaction| transaction.origin)
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
-    /// Undoes the last transaction and returns the transaction that was
-    /// applied to do it, or `None` if there is nothing to undo.
-    pub fn undo(&mut self, doc: &mut Document) -> Result<Option<Transaction>, EditError> {
-        let Some(transaction) = self.undo.pop() else {
-            return Ok(None);
-        };
-        let inverse = transaction.inverted();
-        if let Err(error) = doc.apply(&inverse) {
-            self.undo.push(transaction);
-            return Err(error);
-        }
-        self.redo.push(transaction);
-        Ok(Some(inverse))
-    }
-
-    /// Redoes the last undone transaction and returns it, or `None` if there
-    /// is nothing to redo.
-    pub fn redo(&mut self, doc: &mut Document) -> Result<Option<Transaction>, EditError> {
-        let Some(transaction) = self.redo.pop() else {
-            return Ok(None);
-        };
-        if let Err(error) = doc.apply(&transaction) {
-            self.redo.push(transaction);
-            return Err(error);
-        }
-        self.undo.push(transaction.clone());
-        Ok(Some(transaction))
-    }
-
-    pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
+        Ok(self)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Origin, Position};
+    use crate::testing::{Rng, random_document, random_edit};
+    use crate::{Origin, Paragraph, Position, Range, RequestId, RequestState, StyleId, Tx};
+    use std::collections::HashMap;
 
     fn type_text(doc: &mut Document, text: &str) -> Transaction {
         let end = doc.end();
@@ -172,5 +121,173 @@ mod tests {
         .unwrap();
         assert_eq!(history.undo(&mut doc), Err(EditError::Mismatch));
         assert!(history.can_undo());
+    }
+
+    /// Words of the assistant's under words of the person's.
+    #[test]
+    fn a_request_is_taken_back_and_what_was_typed_since_stays() {
+        let mut builder = Document::builder();
+        for line in ["First paragraph", "Second paragraph", "Third paragraph"] {
+            builder.push(Paragraph::with_text(line));
+        }
+        let mut doc = builder.build();
+        let mut history = History::default();
+        let ids: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+        let request = RequestId::new();
+        let mut ask = |doc: &mut Document, f: &dyn Fn(&mut Tx<'_>) -> Result<(), EditError>| {
+            let (_, tx) = doc.edit(Origin::Ai, |tx| f(tx)).unwrap();
+            history.record_for(request, tx);
+        };
+        let second = Range::new(Position::new(ids[1], 0), Position::new(ids[1], 6));
+        ask(&mut doc, &|tx| {
+            let at = tx.delete(second)?;
+            tx.insert_text(at, "Better").map(drop)
+        });
+        ask(&mut doc, &|tx| {
+            let new = vec![Paragraph::with_text("Added")];
+            tx.insert_paragraphs(Some(ids[1]), new).map(drop)
+        });
+        ask(&mut doc, &|tx| {
+            tx.set_paragraph_style(ids[2], StyleId::heading(1))
+        });
+
+        // Typed in the same paragraph, in another, and Enter at its end.
+        for (block, offset, text) in [(ids[1], 16, "!"), (ids[0], 0, ">"), (ids[2], 5, "ly")] {
+            let at = Position::new(block, offset);
+            let (_, tx) = doc
+                .edit(Origin::User, |tx| tx.insert_text(at, text))
+                .unwrap();
+            history.record(tx);
+        }
+        let end = doc.end();
+        history.record(doc.edit(Origin::User, |tx| tx.split_block(end)).unwrap().1);
+        let before = doc.clone();
+        assert_eq!(
+            doc.plain_text(),
+            ">First paragraph\nBetter paragraph!\nAdded\nThirdly paragraph\n"
+        );
+        assert_eq!(history.request_state(request), RequestState::Ready);
+        history.take_back(request, &mut doc).unwrap().unwrap();
+        assert_eq!(
+            doc.plain_text(),
+            ">First paragraph\nSecond paragraph!\nThirdly paragraph\n"
+        );
+        assert_eq!(doc.paragraph(ids[2]).unwrap().style, StyleId::NORMAL);
+        assert_eq!(history.request_state(request), RequestState::Undone);
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn what_was_typed_into_a_request_keeps_it_from_being_taken_back() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let request = RequestId::new();
+        let start = doc.start().block;
+        let new = vec![Paragraph::with_text("Added")];
+        let (_, tx) = doc
+            .edit(Origin::Ai, |tx| tx.insert_paragraphs(Some(start), new))
+            .unwrap();
+        history.record_for(request, tx);
+        // Made bold, the paragraph can still go.
+        let added = doc.end().block;
+        let all = Range::new(Position::new(added, 0), Position::new(added, 5));
+        let (_, tx) = doc
+            .edit(Origin::User, |tx| {
+                tx.format_text(all, |props| props.bold = Some(true))
+            })
+            .unwrap();
+        history.record(tx);
+        assert_eq!(history.request_state(request), RequestState::Ready);
+        let end = doc.end();
+        let (_, tx) = doc
+            .edit(Origin::User, |tx| tx.insert_text(end, " mine"))
+            .unwrap();
+        history.record(tx);
+        assert_eq!(history.request_state(request), RequestState::Covered);
+        let before = doc.clone();
+        assert_eq!(history.take_back(request, &mut doc), Ok(None));
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn a_request_is_taken_back_though_nothing_else_is_left() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let request = RequestId::new();
+        let first = doc.start().block;
+        let new = vec![Paragraph::with_text("Added")];
+        let (_, tx) = doc
+            .edit(Origin::Ai, |tx| tx.insert_paragraphs(Some(first), new))
+            .unwrap();
+        history.record_for(request, tx);
+        let (_, tx) = doc.edit(Origin::User, |tx| tx.remove_block(first)).unwrap();
+        history.record(tx);
+        let before = doc.clone();
+        assert!(history.take_back(request, &mut doc).unwrap().is_some());
+        assert_eq!((doc.blocks().len(), doc.plain_text().as_str()), (1, ""));
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc, before);
+    }
+
+    /// Whether every table and style is as it must be, which is so if there
+    /// is nothing to settle.
+    fn is_settled(doc: &Document) -> bool {
+        doc.clone().settle().unwrap().is_empty()
+    }
+
+    #[test]
+    fn a_thousand_random_edits_follow_the_snapshots() {
+        let (mut taken_back, mut covered, mut known) = (0, 0, 0);
+        for seed in 0..8 {
+            let mut rng = Rng::new(seed);
+            let mut doc = random_document(&mut rng);
+            let mut history = History::default();
+            let mut request = RequestId::new();
+            // The document in each state the history names.
+            let mut states = HashMap::from([(history.revision(), doc.clone())]);
+            for step in 0..1000 {
+                let context = || format!("seed {seed}, step {step}");
+                match rng.below(20) {
+                    0..=11 => {
+                        let edit = random_edit(&mut doc, &mut rng);
+                        match rng.below(3) {
+                            0 => history.record(edit),
+                            1 => history.record_merged(edit),
+                            _ => history.record_for(request, edit),
+                        }
+                    }
+                    12..=14 => {
+                        let undone = history.undo(&mut doc);
+                        undone.unwrap_or_else(|error| panic!("{}: {error}", context()));
+                    }
+                    15..=17 => {
+                        let redone = history.redo(&mut doc);
+                        redone.unwrap_or_else(|error| panic!("{}: {error}", context()));
+                    }
+                    _ => {
+                        let state = history.request_state(request);
+                        let taken = history.take_back(request, &mut doc);
+                        let taken = taken.unwrap_or_else(|error| panic!("{}: {error}", context()));
+                        assert_eq!(taken.is_some(), state == RequestState::Ready);
+                        taken_back += usize::from(taken.is_some());
+                        covered += usize::from(state == RequestState::Covered);
+                        request = RequestId::new();
+                    }
+                }
+                match states.get(&history.revision()) {
+                    Some(state) => {
+                        assert!(doc == *state, "{}", context());
+                        known += 1;
+                    }
+                    None => drop(states.insert(history.revision(), doc.clone())),
+                }
+                assert!(is_settled(&doc), "{}", context());
+            }
+        }
+        assert!(
+            taken_back > 200 && covered > 20 && known > 2000,
+            "{taken_back} {covered} {known}"
+        );
     }
 }

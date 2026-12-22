@@ -23,7 +23,8 @@ use gpui_kit::{
 };
 use kernova_document::ImageFormat;
 use kernova_slides::{
-    Alignment, Color, Frame, ImageId, Outline, Presentation, RunFormat, ShapeId, VerticalAnchor,
+    Alignment, Color, Frame, ImageId, Outline, Presentation, RunFormat, ShapeId, ShapeKind,
+    VerticalAnchor,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -290,7 +291,127 @@ pub fn shape_text(
     };
     let scale = (pixels_per_point / PX_PER_PT).max(f32::EPSILON);
     let placed = painter.shape_text(scale, slide, shape, index + 1)?;
-    let number = (index + 1).to_string();
+    Some(laid_out(placed, body, index + 1, scale))
+}
+
+/// Where the text of a table cell lies on its slide, for editing it, as
+/// [`shape_text`] gives a shape's; `None` when the shape is no table or the
+/// cell is not in it.
+#[allow(clippy::too_many_arguments)]
+pub fn cell_text(
+    presentation: &Presentation,
+    index: usize,
+    shape: ShapeId,
+    cell: (usize, usize),
+    fonts: &FontBook,
+    pixels_per_point: f32,
+    window: &Window,
+) -> Option<ShapeText> {
+    let slide = presentation.slides().get(index)?;
+    let shape = slide.shapes.iter().find(|each| each.id == shape)?;
+    let ShapeKind::Table(table) = &shape.kind else {
+        return None;
+    };
+    let body = &table.cell(cell.0, cell.1)?.text;
+    let text_system = window.text_system().clone();
+    let painter = SlidePainter {
+        presentation,
+        fonts,
+        text_system: &text_system,
+        moved: None,
+        prompts: false,
+        editing: Some(shape.id),
+    };
+    let scale = (pixels_per_point / PX_PER_PT).max(f32::EPSILON);
+    let placed = painter.cell_text(scale, shape, cell, index + 1)?;
+    Some(laid_out(placed, body, index + 1, scale))
+}
+
+/// The row and column of the cell of the table `shape` under a point of
+/// the slide at `index`, in the slide's points; `None` outside it.
+pub fn cell_at(
+    presentation: &Presentation,
+    index: usize,
+    shape: ShapeId,
+    at: (f32, f32),
+    fonts: &FontBook,
+    window: &Window,
+) -> Option<(usize, usize)> {
+    let slide = presentation.slides().get(index)?;
+    let shape = slide.shapes.iter().find(|each| each.id == shape)?;
+    let ShapeKind::Table(table) = &shape.kind else {
+        return None;
+    };
+    let text_system = window.text_system().clone();
+    let painter = SlidePainter {
+        presentation,
+        fonts,
+        text_system: &text_system,
+        moved: None,
+        prompts: false,
+        editing: None,
+    };
+    painter
+        .table_grid(1.0, shape, table, index + 1)
+        .cell_at(table, at)
+}
+
+/// How tall each row of the table `shape` on the slide at `index` is
+/// drawn, in points: as tall as its height, or as its cells' text.
+pub fn table_heights(
+    presentation: &Presentation,
+    index: usize,
+    shape: ShapeId,
+    fonts: &FontBook,
+    window: &Window,
+) -> Option<Vec<f32>> {
+    let slide = presentation.slides().get(index)?;
+    let shape = slide.shapes.iter().find(|each| each.id == shape)?;
+    let ShapeKind::Table(table) = &shape.kind else {
+        return None;
+    };
+    let text_system = window.text_system().clone();
+    let painter = SlidePainter {
+        presentation,
+        fonts,
+        text_system: &text_system,
+        moved: None,
+        prompts: false,
+        editing: None,
+    };
+    Some(painter.table_grid(1.0, shape, table, index + 1).heights())
+}
+
+/// What a cell's text shows as once Kernova's table style fills in what
+/// `format` leaves unset: a header row's text is white and bold.
+pub fn cell_defaults(
+    presentation: &Presentation,
+    index: usize,
+    shape: ShapeId,
+    row: usize,
+    format: &RunFormat,
+) -> Option<BoxStyle> {
+    let slide = presentation.slides().get(index)?;
+    let shape = slide.shapes.iter().find(|each| each.id == shape)?;
+    let ShapeKind::Table(table) = &shape.kind else {
+        return None;
+    };
+    Some(crate::slide_draw::cell_defaults(
+        presentation.theme(),
+        table,
+        row,
+        format,
+    ))
+}
+
+/// Text laid out by the painter, as the places between its characters.
+fn laid_out(
+    placed: crate::slide_draw::PlacedText,
+    body: &kernova_slides::TextBody,
+    number: usize,
+    scale: f32,
+) -> ShapeText {
+    let number = number.to_string();
     let runs = body
         .paragraphs
         .iter()
@@ -313,7 +434,7 @@ pub fn shape_text(
                 .collect()
         })
         .collect();
-    Some(ShapeText {
+    ShapeText {
         lines: placed
             .laid
             .lines
@@ -331,7 +452,7 @@ pub fn shape_text(
         scale,
         runs,
         height: placed.laid.height / scale,
-    })
+    }
 }
 
 /// The address of the link under a point of the slide at `index`, in the
@@ -396,7 +517,11 @@ pub fn shape_defaults(
     let slide = presentation.slides().get(index)?;
     let shape = slide.shapes.iter().find(|each| each.id == shape)?;
     Some(crate::slide_draw::shape_defaults(
-        slide, shape, level, format,
+        presentation.theme(),
+        slide,
+        shape,
+        level,
+        format,
     ))
 }
 
@@ -686,6 +811,32 @@ impl Canvas for ScreenCanvas<'_> {
     fn fill_path(&mut self, path: &ShapePath, color: Color) {
         if let Some(path) = self.build(PathBuilder::fill(), path) {
             self.window.paint_path(path, hsla(color));
+        }
+    }
+
+    /// The screen draws a gradient from its first colour to its last:
+    /// DrawingML's angle runs clockwise from left to right, the screen's
+    /// from the top.
+    fn fill_gradient(
+        &mut self,
+        path: &ShapePath,
+        gradient: &kernova_slides::Gradient,
+        _: (f32, f32),
+    ) {
+        let (Some(first), Some(last)) = (gradient.stops.first(), gradient.stops.last()) else {
+            return;
+        };
+        if let Some(path) = self.build(PathBuilder::fill(), path) {
+            let angle = (gradient.angle + 90.0).rem_euclid(360.0);
+            let turned = self.current.turn_degrees();
+            self.window.paint_path(
+                path,
+                gpui_kit::linear_gradient(
+                    (angle + turned).rem_euclid(360.0),
+                    gpui_kit::linear_color_stop(hsla(first.color), first.position),
+                    gpui_kit::linear_color_stop(hsla(last.color), last.position),
+                ),
+            );
         }
     }
 

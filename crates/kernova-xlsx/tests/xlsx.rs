@@ -165,8 +165,8 @@ fn shared_formulas_and_missing_addresses() {
       <row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2+$A$1</f><v>3</v></c></row>
       <row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/><v>5</v></c></row>
       <row><c><v>3</v></c><c><f t="shared" si="0"/><v>7</v></c><c t="inlineStr"><is><t>inline</t></is></c></row>
-      <row r="5"><c r="A5"><f>_xlfn.STDEV.S(A1:A3)</f><v>1</v></c><c r="B5"><f>{1,2}</f><v>9</v></c><c r="C5"><f t="array" ref="C5:C6">SUM(A1:A3*2)</f><v>12</v></c></row>
-    </sheetData><conditionalFormatting sqref="A1"/><drawing r:id="rId1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></worksheet>"#;
+      <row r="5"><c r="A5"><f>_xlfn.STOCKHISTORY(A1:A3)</f><v>1</v></c><c r="B5"><f>SUM(Table1[Qty])</f><v>9</v></c><c r="C5"><f t="array" ref="C5:C6">SUM(A1:A3*2)</f><v>12</v></c></row>
+    </sheetData><conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>1</formula></cfRule></conditionalFormatting><drawing r:id="rId1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></worksheet>"#;
     let imported = kernova_xlsx::import(&one_sheet(sheet)).unwrap();
     let wb = &imported.workbook;
     let s = wb.sheets()[0].id();
@@ -182,17 +182,16 @@ fn shared_formulas_and_missing_addresses() {
     assert_eq!(wb.value(s, at("B3")), Value::Number(7.0));
     assert_eq!(wb.value(s, at("C3")), Value::Text("inline".into()));
     // Formulas Kernova cannot evaluate keep the file's values.
-    // An unknown function keeps the prefix files give it.
-    assert_eq!(formula("A5").as_deref(), Some("_xlfn.STDEV.S(A1:A3)"));
+    // A function Kernova does not have keeps the prefix files give it.
+    assert_eq!(formula("A5").as_deref(), Some("_xlfn.STOCKHISTORY(A1:A3)"));
     assert_eq!(wb.value(s, at("A5")), Value::Number(1.0));
-    assert_eq!(formula("B5").as_deref(), Some("{1,2}"));
+    assert_eq!(formula("B5").as_deref(), Some("SUM(Table1[Qty])"));
     assert_eq!(wb.value(s, at("B5")), Value::Number(9.0));
     let text = imported.warnings.join("\n");
-    assert!(text.contains("条件格式"), "{text}");
-    assert!(text.contains("图片"), "{text}");
     assert!(text.contains("数组公式"), "{text}");
-    assert!(text.contains("暂不支持"), "{text}");
-    // Each kind of loss is reported once.
+    assert!(text.contains("还不支持"), "{text}");
+    assert_eq!(imported.kept, ["条件格式 1 条"]);
+    // Each kind is reported once.
     let unique: std::collections::HashSet<_> = imported.warnings.iter().collect();
     assert_eq!(unique.len(), imported.warnings.len());
     // A file Kernova writes keeps the formula it could not read.

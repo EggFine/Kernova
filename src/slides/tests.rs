@@ -2325,7 +2325,7 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
                 .presentation
                 .slides()
                 .iter()
-                .map(|slide| slide.background)
+                .map(|slide| slide.background.clone())
                 .collect::<Vec<_>>()
         })
     };
@@ -2347,22 +2347,24 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
         gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-6"))),
         cx,
     );
-    let blue = Some(Color::rgb(0x00, 0xB0, 0xF0));
+    let blue = Some(kernova_slides::Background::Solid(Color::rgb(
+        0x00, 0xB0, 0xF0,
+    )));
     let mut expected = vec![None; count];
-    expected[0] = blue;
+    expected[0] = blue.clone();
     assert_eq!(backgrounds(&shown, cx), expected);
     // 全部应用 gives every slide this one's; 重置背景 takes it off the
     // chosen slide; each one step to undo.
     press(window, "escape", cx);
     click_id(window, "background-apply-all", cx);
-    assert_eq!(backgrounds(&shown, cx), vec![blue; count]);
+    assert_eq!(backgrounds(&shown, cx), vec![blue.clone(); count]);
     click_id(window, "background-reset", cx);
-    expected = vec![blue; count];
+    expected = vec![blue.clone(); count];
     expected[0] = None;
     assert_eq!(backgrounds(&shown, cx), expected);
     focus_slide(window, &shown, cx);
     press(window, "ctrl-z", cx);
-    assert_eq!(backgrounds(&shown, cx), vec![blue; count]);
+    assert_eq!(backgrounds(&shown, cx), vec![blue.clone(); count]);
     press(window, "ctrl-z", cx);
     let mut first = vec![None; count];
     first[0] = blue;
@@ -2984,7 +2986,14 @@ async fn a_new_deck_through_the_nine_steps_saves_and_reopens_as_knp_and_pptx(
             .collect()
     });
     act(window, &shown, cx, move |this, window, cx| {
-        this.set_backgrounds(everyone, Some(Color::rgb(0xDA, 0xE3, 0xF3)), window, cx)
+        this.set_backgrounds(
+            everyone,
+            Some(kernova_slides::Background::Solid(Color::rgb(
+                0xDA, 0xE3, 0xF3,
+            ))),
+            window,
+            cx,
+        )
     });
     // 7: the goals slide hidden from the show.
     act(window, &shown, cx, move |this, window, cx| {
@@ -3046,4 +3055,467 @@ async fn a_new_deck_through_the_nine_steps_saves_and_reopens_as_knp_and_pptx(
         }
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The text of each cell of the table `id`, row by row.
+fn cells_of(
+    shown: &Entity<PresentationWindow>,
+    id: ShapeId,
+    cx: &mut TestAppContext,
+) -> Vec<Vec<String>> {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let Some(shape) = this.presentation.shape(id) else {
+            return Vec::new();
+        };
+        let ShapeKind::Table(table) = &shape.kind else {
+            return Vec::new();
+        };
+        table
+            .rows
+            .iter()
+            .map(|row| {
+                row.cells
+                    .iter()
+                    .map(|cell| cell.text.plain_text())
+                    .collect()
+            })
+            .collect()
+    })
+}
+
+fn edited_cell(
+    shown: &Entity<PresentationWindow>,
+    cx: &mut TestAppContext,
+) -> Option<(usize, usize)> {
+    cx.update(|cx| {
+        shown
+            .read(cx)
+            .editing_cell()
+            .map(|(_, row, column)| (row, column))
+    })
+}
+
+#[gpui_kit::test]
+async fn table_cells_take_typing_tab_arrows_formatting_and_find(cx: &mut TestAppContext) {
+    use super::find::{Query, find_all};
+    let (dir, window, shown) = sample_window("cells", cx).await;
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(3, 3, window, cx)
+    });
+    let (id, frame) = cx.update(|cx| {
+        let this = shown.read(cx);
+        let shape = this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .find(|shape| matches!(shape.kind, ShapeKind::Table(_)))
+            .expect("the table is on the slide");
+        (shape.id, shape.frame)
+    });
+    // A click in a cell, without a drag, puts the caret in it.
+    let cell_centre = |row: f32, column: f32| {
+        (
+            pt(frame.x) + pt(frame.width) * (column + 0.5) / 3.0,
+            pt(frame.y) + pt(frame.height) * (row + 0.5) / 3.0,
+        )
+    };
+    let (x, y) = cell_centre(1.0, 1.0);
+    let at = on_slide(&shown, x, y, cx);
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    click_at(window, at, cx);
+    assert_eq!(edited_cell(&shown, cx), Some((1, 1)));
+    type_in(window, "苹果", cx);
+    // Tab goes to the next cell, Shift+Tab back with its text selected,
+    // which typing replaces.
+    press(window, "tab", cx);
+    assert_eq!(edited_cell(&shown, cx), Some((1, 2)));
+    type_in(window, "12", cx);
+    press(window, "shift-tab", cx);
+    assert_eq!(edited_cell(&shown, cx), Some((1, 1)));
+    type_in(window, "香蕉", cx);
+    assert_eq!(cells_of(&shown, id, cx)[1], ["", "香蕉", "12"]);
+    // At the end of a cell's text, Right goes on into the next; Up and
+    // Down go to the cells above and below.
+    press(window, "right", cx);
+    assert_eq!(edited_cell(&shown, cx), Some((1, 2)));
+    type_in(window, "x", cx);
+    press(window, "up", cx);
+    assert_eq!(edited_cell(&shown, cx), Some((0, 2)));
+    type_in(window, "价格", cx);
+    press(window, "down", cx);
+    press(window, "down", cx);
+    assert_eq!(edited_cell(&shown, cx), Some((2, 2)));
+    press(window, "left", cx);
+    assert_eq!(
+        edited_cell(&shown, cx),
+        Some((2, 1)),
+        "Left at the start goes back"
+    );
+    type_in(window, "z", cx);
+    assert_eq!(
+        cells_of(&shown, id, cx),
+        [["", "", "价格"], ["", "香蕉", "x12"], ["", "z", ""]]
+    );
+    // Tab in the last cell adds a row, and the table grows by it.
+    press(window, "tab", cx);
+    press(window, "tab", cx);
+    assert_eq!(edited_cell(&shown, cx), Some((3, 0)));
+    assert_eq!(cells_of(&shown, id, cx).len(), 4);
+    let grown = cx.update(|cx| shown.read(cx).presentation.shape(id).map(|s| s.frame));
+    assert!(grown.expect("the table").height > frame.height);
+    // A second paragraph in a cell makes its row, and the table, taller.
+    let before = grown.expect("the table").height;
+    type_in(window, "第一行", cx);
+    press(window, "enter", cx);
+    type_in(window, "第二行", cx);
+    let taller = cx.update(|cx| {
+        shown
+            .read(cx)
+            .presentation
+            .shape(id)
+            .map(|s| s.frame.height)
+    });
+    assert!(taller.expect("the table") > before);
+    // Formatting goes to the text selected in the cell.
+    act(window, &shown, cx, move |this, _, cx| {
+        this.start_editing_cell(id, (1, 1), (0, 0), (0, 6), cx)
+    });
+    press(window, "ctrl-b", cx);
+    let bold = cx.update(|cx| {
+        let shape = shown.read(cx).presentation.shape(id).cloned();
+        let Some(ShapeKind::Table(table)) = shape.map(|s| s.kind) else {
+            return false;
+        };
+        table.rows[1].cells[1]
+            .text
+            .runs()
+            .all(|run| run.format.bold == Some(true))
+    });
+    assert!(bold, "Ctrl+B makes the cell's text bold");
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        assert!(this.can_format());
+        assert_eq!(this.current_format().0.bold, Some(true));
+    });
+    // Typing undoes a cell's burst at a time.
+    press(window, "escape", cx);
+    assert!(!editing(&shown, cx));
+    // With the table selected, typing goes into its first cell.
+    type_in(window, "名称", cx);
+    assert_eq!(edited_cell(&shown, cx), Some((0, 0)));
+    assert_eq!(cells_of(&shown, id, cx)[0][0], "名称");
+    press(window, "escape", cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(
+        cells_of(&shown, id, cx)[0][0],
+        "",
+        "one step undoes the burst"
+    );
+    // Find shows a match in a cell with its words selected there.
+    let query = Query {
+        text: "香蕉".into(),
+        case_sensitive: false,
+        whole_word: false,
+    };
+    let found = cx.update(|cx| find_all(&shown.read(cx).presentation, &query));
+    assert_eq!(found.len(), 1);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.show_found(found[0].clone(), window, cx)
+    });
+    assert_eq!(edited_cell(&shown, cx), Some((1, 1)));
+    cx.update(|cx| {
+        assert_eq!(shown.read(cx).selected_text().as_deref(), Some("香蕉"));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn an_unsaved_presentation_is_copied_and_offered_back_after_a_crash(cx: &mut TestAppContext) {
+    use crate::recovery::{Autosave, RecoveryDir};
+    let (dir, window, shown) = sample_window("recover", cx).await;
+    let recovery = dir.join("recovery");
+    let kept = recovery.clone();
+    act(window, &shown, cx, move |this, _, _| {
+        this.autosave = Autosave::start(Some(RecoveryDir::at(kept)));
+    });
+    // Nothing changed yet: nothing is copied.
+    act(window, &shown, cx, |this, _, cx| this.autosave(cx));
+    assert!(RecoveryDir::at(recovery.clone()).orphans().is_empty());
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    act(window, &shown, cx, |this, _, cx| this.autosave(cx));
+    let (count, path) = cx.update(|cx| {
+        let this = shown.read(cx);
+        (
+            this.presentation.slides().len(),
+            this.file.as_ref().map(|file| file.path.clone()),
+        )
+    });
+    // Kernova ends without closing the window.
+    act(window, &shown, cx, |this, _, _| {
+        if let Some(autosave) = this.autosave.take() {
+            autosave.abandon();
+        }
+    });
+    // The next presentation window offers the copy back, and takes it.
+    let (second, other) = open_slides(cx).await;
+    let kept = recovery.clone();
+    act(second, &other, cx, move |this, window, cx| {
+        this.autosave = Autosave::start(Some(RecoveryDir::at(kept)));
+        this.offer_recovery(window, cx);
+    });
+    click_label(second, "恢复", cx);
+    cx.update(|cx| {
+        let this = other.read(cx);
+        assert_eq!(this.presentation.slides().len(), count);
+        assert!(this.is_modified(), "a recovered presentation is unsaved");
+        assert_eq!(this.file.as_ref().map(|file| file.path.clone()), path);
+        assert_eq!(this.display_name(), "规划.knp");
+    });
+    // Saving it removes the copy.
+    press(second, "ctrl-s", cx);
+    cx.update(|cx| assert!(!other.read(cx).is_modified()));
+    act(second, &other, cx, |this, _, cx| this.autosave(cx));
+    act(second, &other, cx, |this, _, _| {
+        if let Some(autosave) = this.autosave.take() {
+            autosave.abandon();
+        }
+    });
+    assert!(RecoveryDir::at(recovery).orphans().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The geometry of the shape `id`: its fill and its line.
+fn look_of(
+    shown: &Entity<PresentationWindow>,
+    id: ShapeId,
+    cx: &mut TestAppContext,
+) -> (Option<Color>, Option<Outline>) {
+    cx.update(
+        |cx| match shown.read(cx).presentation.shape(id).map(|s| &s.kind) {
+            Some(ShapeKind::Geometry(geometry)) => (geometry.fill, geometry.outline),
+            _ => (None, None),
+        },
+    )
+}
+
+#[gpui_kit::test]
+async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut TestAppContext) {
+    use super::shape_format::SHAPE_FORMAT;
+    use kernova_slides::{Dash, LineEnd};
+    let (dir, window, shown) = sample_window("shape-format", cx).await;
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    let (rect, line) = cx
+        .update_window(window, |_, window, cx| {
+            shown.update(cx, |this, cx| {
+                let slide = this.presentation.slides()[this.current].id;
+                let made = this.try_edit(window, cx, |tx| {
+                    let rect = tx.add_geometry(slide, "rect", inches(1.0, 1.0, 2.0, 1.0))?;
+                    let line = tx.add_geometry(slide, "line", inches(4.0, 1.0, 2.0, 1.0))?;
+                    Ok((rect, line))
+                });
+                made.expect("the shapes are added")
+            })
+        })
+        .expect("window is open");
+    // Nothing selected: no 形状格式.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    cx.update(|cx| assert!(!shown.read(cx).shape_format_shown()));
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![rect], cx)
+    });
+    click_label(window, "形状格式", cx);
+    cx.update(|cx| assert_eq!(shown.read(cx).home.tab, SHAPE_FORMAT));
+    // 形状填充 → 无填充, then a colour.
+    click_id(window, "shape-fill", cx);
+    click_label(window, "无填充", cx);
+    assert_eq!(look_of(&shown, rect, cx).0, None);
+    let red = Color::rgb(0xC0, 0x00, 0x00);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.fill_shapes(Some(red), window, cx)
+    });
+    assert_eq!(look_of(&shown, rect, cx).0, Some(red));
+    // 粗细 and 虚线 change the line; 箭头 is for lines only.
+    click_id(window, "shape-weight", cx);
+    click_label(window, "3 磅", cx);
+    click_id(window, "shape-dash", cx);
+    click_label(window, "短划线", cx);
+    let outline = look_of(&shown, rect, cx).1.expect("a line");
+    assert_eq!((outline.width, outline.dash), (38_100, Dash::Dash));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("shape-arrows").disabled(), Some(true));
+    })
+    .expect("window is open");
+    // 形状轮廓 → 无轮廓 takes the line away; 粗细 brings one back.
+    click_id(window, "shape-outline", cx);
+    click_label(window, "无轮廓", cx);
+    assert_eq!(look_of(&shown, rect, cx).1, None);
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![line], cx)
+    });
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(
+            window.find("shape-fill").disabled(),
+            Some(true),
+            "a line takes no fill"
+        );
+    })
+    .expect("window is open");
+    click_id(window, "shape-arrows", cx);
+    click_label(window, "末端箭头", cx);
+    let outline = look_of(&shown, line, cx).1.expect("a line");
+    assert_eq!(
+        (outline.head, outline.tail),
+        (LineEnd::None, LineEnd::Triangle)
+    );
+    // In a table, the cell edited, or with none edited, every cell.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(2, 2, window, cx)
+    });
+    let table = cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .find(|shape| matches!(shape.kind, ShapeKind::Table(_)))
+            .map(|shape| shape.id)
+            .expect("the table")
+    });
+    let fills = |cx: &mut TestAppContext| -> Vec<Option<Color>> {
+        cx.update(
+            |cx| match shown.read(cx).presentation.shape(table).map(|s| &s.kind) {
+                Some(ShapeKind::Table(table)) => table
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.cells.iter().map(|cell| cell.fill))
+                    .collect(),
+                _ => Vec::new(),
+            },
+        )
+    };
+    act(window, &shown, cx, move |this, _, cx| {
+        this.start_editing_cell(table, (1, 1), (0, 0), (0, 0), cx)
+    });
+    let green = Color::rgb(0x00, 0xB0, 0x50);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.fill_shapes(Some(green), window, cx)
+    });
+    assert_eq!(fills(cx), [None, None, None, Some(green)]);
+    act(window, &shown, cx, |this, _, cx| this.stop_editing(cx));
+    act(window, &shown, cx, move |this, window, cx| {
+        this.fill_shapes(Some(red), window, cx)
+    });
+    assert_eq!(fills(cx), [Some(red); 4]);
+    // Its tab goes when the shapes do.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    cx.update(|cx| assert_ne!(shown.read(cx).home.tab, SHAPE_FORMAT));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures(
+    cx: &mut TestAppContext,
+) {
+    use kernova_slides::{Background, ShapeKind};
+    let (dir, window, shown) = sample_window("themes", cx).await;
+    click_id(window, "ribbon-tab-design", cx);
+    let theme = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| shown.read(cx).presentation.theme().clone())
+    };
+    let fills = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            shown
+                .read(cx)
+                .presentation
+                .shapes()
+                .filter_map(|(_, shape)| match &shape.kind {
+                    ShapeKind::Geometry(geometry) => geometry.fill,
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = theme(&shown, cx);
+    let accent = before.accent1();
+    assert!(fills(&shown, cx).contains(&accent));
+    // 海洋, the second theme: its accent takes the old one's place.
+    click_id(window, "design-themes-1", cx);
+    let ocean = theme(&shown, cx);
+    assert!(ocean.name.ends_with("海洋"), "{}", ocean.name);
+    assert!(!fills(&shown, cx).contains(&accent));
+    assert!(fills(&shown, cx).contains(&ocean.accent1()));
+    // One step undoes it all.
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(theme(&shown, cx), before);
+    assert!(fills(&shown, cx).contains(&accent));
+
+    // 设置背景格式's 渐变: a ready-made gradient, then turned to run left to
+    // right, on the slide shown.
+    let background = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let this = shown.read(cx);
+            this.presentation.slides()[this.current].background.clone()
+        })
+    };
+    click_id(window, "format-background", cx);
+    click_label(window, "渐变", cx);
+    click_id(window, ("background-gradient-preset", 0usize), cx);
+    let Some(Background::Gradient(preset)) = background(&shown, cx) else {
+        panic!("no gradient: {:?}", background(&shown, cx));
+    };
+    assert_eq!(preset.stops.len(), 2);
+    assert_eq!(preset.stops[1].color, before.accent1());
+    click_id(window, "background-direction-0", cx);
+    let Some(Background::Gradient(turned)) = background(&shown, cx) else {
+        panic!("no gradient");
+    };
+    assert_eq!(turned.angle, 0.0);
+    assert_eq!(turned.stops, preset.stops);
+
+    // 图片: a picture stretched over the slide, then tiled; 设置背景格式
+    // opens again on 图片.
+    press(window, "escape", cx);
+    let bytes = gradient().bytes.to_vec();
+    act(window, &shown, cx, |this, window, cx| {
+        this.set_background_picture(bytes, window, cx)
+    });
+    let Some(Background::Picture(picture)) = background(&shown, cx) else {
+        panic!("no picture");
+    };
+    assert!(!picture.tile);
+    click_id(window, "format-background", cx);
+    cx.update(|cx| assert_eq!(shown.read(cx).home.background_kind, 2));
+    click_label(window, "平铺", cx);
+    let Some(Background::Picture(tiled)) = background(&shown, cx) else {
+        panic!("no picture");
+    };
+    assert!(tiled.tile);
+    assert_eq!(tiled.image, picture.image);
+    // The picture and the gradient's slide are saved, and come back.
+    press(window, "escape", cx);
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-s", cx);
+    let (_, again) = kernova_format::presentation::open(&dir.join("规划.knp")).expect("read back");
+    let _ = std::fs::remove_dir_all(dir);
+    let slide = again
+        .presentation
+        .slides()
+        .iter()
+        .find(|slide| slide.background.is_some())
+        .expect("the slide with its background");
+    assert_eq!(slide.background, Some(Background::Picture(tiled)));
+    assert!(again.presentation.image(tiled.image).is_some());
 }

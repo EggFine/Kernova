@@ -202,8 +202,8 @@ A1:A2:{10;11}	MROUND(A1:A2,4)	#VALUE!	rule
 -	LCM("-5",6)	#NUM!	ironcalc
 -	GCD(-5,6)	#NUM!	ironcalc
 -	GCD({1,2,3},{4,-5,6})	#NUM!	ironcalc
--	LCM(9007199254740993,6)	#NUM!	ironcalc
--	GCD(9007199254740993,6)	#NUM!	ironcalc
+-	LCM(2^53+2,6)	#NUM!	ironcalc
+-	GCD(2^53+2,6)	#NUM!	ironcalc
 A1:A5:{1;2;3;4;5}	GCD(A:A)	1	ironcalc
 A1:A5:{1;2;3;4;5}	LCM(A:A)	60	ironcalc
 -	GCD(,2)	#N/A	ironcalc
@@ -231,11 +231,11 @@ A1:A2:{7;8}	QUOTIENT(A1:A2,3)	#VALUE!	rule
 -	GCD("12",8)	4	rule
 A1:12 | A3:18	GCD(A1:A3)	6	rule
 -	LCM(3,0)	0	rule
--	LCM(9007199254740991,2)	#NUM!	rule
+-	LCM(2^53-1,2)	#NUM!	rule
 -	LCM("x",2)	#VALUE!	rule
 A1:A2:{4;"x"}	LCM(A1:A2)	#VALUE!	rule
--	MOD(9007199254740991,8193)	1	math
--	MOD(-9007199254740991,8193)	8192	math
+-	MOD(2^53-1,8193)	1	math
+-	MOD(-2^53+1,8193)	8192	math
 ?-	LCM(4,A1:A3)	4	lo：区域里的空格，IronCalc 当 0，所以得 0；LibreOffice 跳过
 ?-	QUOTIENT(19.06,0.01)	1905	ironcalc：二进制里 19.06/0.01 比 1906 小一点；MOD 和 MROUND 在 Excel 里都不修正，这里照样
 # 三角函数
@@ -541,7 +541,7 @@ A1:'mcmxii	ARABIC(A1)	1912	docs
 -	ROMAN({4,9})	{"IV","IX"}	rule
 -	BASE(0,2)	"0"	rule
 -	BASE(35.9,36.9)	"Z"	rule
--	BASE(9007199254740991,36)	"2GOSA7PA2GV"	rule
+-	BASE(2^53-1,36)	"2GOSA7PA2GV"	rule
 -	BASE(2^53,2)	#NUM!	rule
 -	BASE(-1,2)	#NUM!	rule
 -	BASE(5,1)	#NUM!	rule
@@ -805,3 +805,9 @@ A1:A3:{1;2;3}	AGGREGATE(14,4,A1:A3,"x")	#VALUE!	rule
 -	EUROCONVERT(1,"FRF","DEM",TRUE,2)	#VALUE!	rule
 -	EUROCONVERT("x","FRF","DEM")	#VALUE!	rule
 -	EUROCONVERT({1,2},"EUR","ATS")	{13.76,27.52}	rule
+# 公式里写的数字只认前 15 位
+-	1234567890123456	1234567890123450	rule
+-	0.12345678901234567=0.123456789012345	TRUE	rule
+-	98.099999999999994=98.1	TRUE	rule
+-	0.10000000000000001*3	0.3	rule
+-	12345678901234567890=12345678901234500000	TRUE	rule

@@ -4,7 +4,7 @@
 //! 删除), 字体 and 段落 (for the text being edited, or all the text of the
 //! selected shapes) and 绘图's 排列 (the order, alignment and turning of the
 //! selected shapes). 插入 is in `insert`, 设计 in `design`, 幻灯片放映 in
-//! `show`.
+//! `show`, 形状格式 in `shape_format`.
 
 use super::insert::{
     HeaderFooter, InsertLink, InsertPicture, InsertTableDialog, InsertTextBox, Placing, SHAPES,
@@ -123,6 +123,12 @@ pub(super) struct TextTools {
     /// lately.
     pub(super) background_open: bool,
     pub(super) background_recent: Vec<Hex>,
+    /// Which fill 设置背景格式 shows: 纯色, 渐变 or 图片; and whether its
+    /// gradient's colour menu is for the end rather than the start.
+    pub(super) background_kind: usize,
+    pub(super) gradient_end: bool,
+    /// 形状格式's colour menus.
+    pub(super) shape: super::shape_format::ShapeTools,
 }
 
 impl TextTools {
@@ -143,6 +149,9 @@ impl TextTools {
             table_hover: None,
             background_open: false,
             background_recent: Vec::new(),
+            background_kind: 0,
+            gradient_end: false,
+            shape: Default::default(),
         }
     }
 }
@@ -160,6 +169,27 @@ pub(super) fn to_hex(color: Color) -> Hex {
     Hex::new(color.r, color.g, color.b)
 }
 
+/// The ten colours a colour menu's 主题颜色 rows shade, in PowerPoint's
+/// order: the first light and dark colours, the second ones, then the six
+/// accents.
+pub(super) fn theme_palette(theme: &kernova_slides::Theme) -> [Hex; 10] {
+    let colors = &theme.colors;
+    let [a1, a2, a3, a4, a5, a6] = colors.accents;
+    [
+        colors.light1,
+        colors.dark1,
+        colors.light2,
+        colors.dark2,
+        a1,
+        a2,
+        a3,
+        a4,
+        a5,
+        a6,
+    ]
+    .map(to_hex)
+}
+
 pub(super) fn to_color(hex: Hex) -> Color {
     let [r, g, b] = hex.parts();
     let part = |value: f32| (value * 255.).round() as u8;
@@ -171,7 +201,15 @@ const LINE_SPACINGS: [f32; 6] = [1.0, 1.5, 2.0, 2.5, 3.0, 0.9];
 
 impl PresentationWindow {
     pub(super) fn ribbon(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let groups = if self.home.tab == INSERT {
+        use super::shape_format::SHAPE_FORMAT;
+        // 形状格式 goes with the shapes it is for.
+        let shapes = self.shape_format_shown();
+        if self.home.tab == SHAPE_FORMAT && !shapes {
+            self.home.tab = HOME;
+        }
+        let groups = if self.home.tab == SHAPE_FORMAT {
+            self.shape_format_groups(cx)
+        } else if self.home.tab == INSERT {
             self.insert_groups(cx)
         } else if self.home.tab == DESIGN {
             self.design_groups(cx)
@@ -196,6 +234,11 @@ impl PresentationWindow {
             .tab(RibbonTab::new(DESIGN, "设计"))
             .tab(RibbonTab::new(SHOW, "幻灯片放映"))
             .tab(RibbonTab::new(super::view::VIEW, "视图"))
+            .tab(
+                RibbonTab::new(SHAPE_FORMAT, "形状格式")
+                    .contextual()
+                    .hidden(!shapes),
+            )
             .selected(self.home.tab)
             // 文件 opens the backstage, at 打开.
             .on_app(move |_, window, cx| {
@@ -209,6 +252,7 @@ impl PresentationWindow {
                     DESIGN => DESIGN,
                     SHOW => SHOW,
                     super::view::VIEW => super::view::VIEW,
+                    SHAPE_FORMAT => SHAPE_FORMAT,
                     _ => HOME,
                 };
                 window.focus(&this.focus, cx);
@@ -409,15 +453,7 @@ impl PresentationWindow {
     ) {
         let (format, _, paragraph) = self.current_format();
         let shape = self.formatted_shape();
-        let defaults = shape.and_then(|id| {
-            kernova_editor::slide_view::shape_defaults(
-                &self.presentation,
-                self.current,
-                id,
-                paragraph.level,
-                &format,
-            )
-        });
+        let defaults = self.formatted_defaults(paragraph.level, &format);
         let (style, alignment, anchor) =
             defaults.unwrap_or((BoxStyle::default(), Alignment::Left, VerticalAnchor::Top));
         let anchor = shape
@@ -556,7 +592,7 @@ impl PresentationWindow {
         let open = self.home.color_open;
         let shown = cx.entity().downgrade();
         let menu = ColourMenu::new("font-color-menu")
-            .theme(theme_shades(&neo_look::theme_colours()))
+            .theme(theme_shades(&theme_palette(self.presentation.theme())))
             .standard(neo_look::standard_colours())
             .recent(self.home.color_recent.clone())
             .more("其他颜色…")
@@ -1044,7 +1080,10 @@ impl PresentationWindow {
 }
 
 /// 排列's menu: 排列对象 (the order), 放置对象 (对齐 and 旋转).
-fn arrange_menu(menu: neo_ui::Menu, shown: WeakEntity<PresentationWindow>) -> neo_ui::Menu {
+pub(super) fn arrange_menu(
+    menu: neo_ui::Menu,
+    shown: WeakEntity<PresentationWindow>,
+) -> neo_ui::Menu {
     let order = |label: &'static str, icon: IconName, order: ZOrder| {
         let shown = shown.clone();
         MenuItem::new(label)

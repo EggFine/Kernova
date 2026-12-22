@@ -4193,6 +4193,7 @@ dependencies = [
  "kernova-editor",
  "kernova-format",
  "kernova-mcp",
+ "kernova-ooxml",
  "kernova-sheet",
  "kernova-slides",
  "log",
@@ -4207,6 +4208,7 @@ dependencies = [
 name = "kernova-document"
 version = "0.2.0"
 dependencies = [
+ "kernova-history",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4227,6 +4229,7 @@ dependencies = [
 name = "kernova-editor"
 version = "0.2.0"
 dependencies = [
+ "accesskit_consumer 0.39.3",
  "fontdb 0.24.0",
  "gpui-kit",
  "image",
@@ -4263,6 +4266,13 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "kernova-history"
+version = "0.2.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -4323,6 +4333,7 @@ dependencies = [
  "fancy-regex",
  "jiff 1.1.1",
  "kernova-document",
+ "kernova-history",
  "libm",
  "quick-xml 0.42.0",
  "serde",
@@ -4335,6 +4346,7 @@ name = "kernova-slides"
 version = "0.2.0"
 dependencies = [
  "kernova-document",
+ "kernova-history",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4347,6 +4359,7 @@ dependencies = [
  "kernova-document",
  "kernova-ooxml",
  "kernova-sheet",
+ "quick-xml 0.42.0",
  "thiserror 2.0.21",
  "zip",
 ]
@@ -4848,7 +4861,7 @@ dependencies = [
 [[package]]
 name = "neo-i18n"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=85f28bca41a070e2ee8e79f96619426287ba925f#85f28bca41a070e2ee8e79f96619426287ba925f"
+source = "git+https://github.com/EggFine/neo-ui?rev=fa0b85375e9a3c88090ce7d84dbd7d9d057881c7#fa0b85375e9a3c88090ce7d84dbd7d9d057881c7"
 dependencies = [
  "gpui-kit",
  "rust-i18n",
@@ -4857,7 +4870,7 @@ dependencies = [
 [[package]]
 name = "neo-look"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=85f28bca41a070e2ee8e79f96619426287ba925f#85f28bca41a070e2ee8e79f96619426287ba925f"
+source = "git+https://github.com/EggFine/neo-ui?rev=fa0b85375e9a3c88090ce7d84dbd7d9d057881c7#fa0b85375e9a3c88090ce7d84dbd7d9d057881c7"
 dependencies = [
  "gpui-kit",
  "image",
@@ -4868,7 +4881,7 @@ dependencies = [
 [[package]]
 name = "neo-ui"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=85f28bca41a070e2ee8e79f96619426287ba925f#85f28bca41a070e2ee8e79f96619426287ba925f"
+source = "git+https://github.com/EggFine/neo-ui?rev=fa0b85375e9a3c88090ce7d84dbd7d9d057881c7#fa0b85375e9a3c88090ce7d84dbd7d9d057881c7"
 dependencies = [
  "gpui-kit",
  "neo-i18n",
@@ -7384,7 +7397,7 @@ version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
 dependencies = [
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "yazi",
  "zeno",
 ]

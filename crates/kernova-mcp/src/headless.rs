@@ -5,7 +5,7 @@
 //! them, `open_document`, `new_document` and `save_document` handle files,
 //! which in the window the person does.
 
-use crate::tools::{self, Args, DocumentContext, Prepared, ToolError};
+use crate::tools::{self, Args, Open, Prepared, ToolError};
 use kernova_document::{Document, History, Origin, Range};
 use kernova_format::Format;
 use serde_json::{Value, json};
@@ -103,11 +103,11 @@ impl HeadlessDocument {
                 .map(|name| name.to_string_lossy().into_owned())
         });
         let prepared = {
-            let context = DocumentContext::new(&self.doc, Range::collapsed(self.doc.start()))
+            let open = Open::new(&self.doc, Range::collapsed(self.doc.start()))
                 .file_name(file_name)
                 .modified(self.modified)
                 .headless(true);
-            tools::prepare(tool, arguments, &context)
+            tools::prepare(tool, arguments, &open)
         };
         match prepared {
             Err(error) => (Err(error.message().to_owned()), false),

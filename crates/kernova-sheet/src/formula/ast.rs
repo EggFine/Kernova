@@ -326,7 +326,7 @@ pub fn needs_quotes(name: &str) -> bool {
         .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn write_sheet(out: &mut String, name: &str) {
+pub(crate) fn write_sheet(out: &mut String, name: &str) {
     if needs_quotes(name) {
         out.push('\'');
         out.push_str(&name.replace('\'', "''"));
@@ -393,7 +393,13 @@ impl Reference {
             (Some(sheet), None) => write_sheet(out, sheet),
             _ => {}
         }
-        match self.area {
+        self.area.write(out);
+    }
+}
+
+impl Area {
+    pub(crate) fn write(&self, out: &mut String) {
+        match *self {
             Area::Cell(a) => write_addr(out, a),
             Area::Range(a, b) => {
                 write_addr(out, a);

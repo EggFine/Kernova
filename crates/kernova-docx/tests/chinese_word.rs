@@ -279,6 +279,8 @@ fn styles_map_to_builtin_ids() {
     let normal = styles.get(&StyleId::NORMAL).unwrap();
     assert_eq!(normal.name, "Normal");
     assert_eq!(normal.paragraph.alignment, Some(Alignment::Justify));
+    // Off, as it is in Kernova unless a style turns it on.
+    assert_eq!(normal.paragraph.widow_control, None);
     // From the document defaults, with theme fonts ignored.
     assert_eq!(normal.run.font_size, Some(10.5));
     assert_eq!(normal.run.font_family, None);
@@ -295,6 +297,7 @@ fn styles_map_to_builtin_ids() {
     assert_eq!(h1.run.bold, Some(true));
     assert_eq!(h1.run.font_size, Some(22.0));
     assert_eq!(h1.paragraph.keep_with_next, Some(true));
+    assert_eq!(h1.paragraph.keep_lines, Some(true));
     assert_eq!(h1.paragraph.space_before, Some(17.0));
     assert_eq!(h1.paragraph.space_after, Some(16.5));
     let h2 = styles.get(&StyleId::heading(2)).unwrap();

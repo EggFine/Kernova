@@ -61,11 +61,8 @@ fn pattern(pattern: &str, any_case: bool, text: &str) -> Res<Rc<Regex>> {
         .ok_or(CellError::Value)
 }
 
-/// Whether text fits a pattern made ready.
-type Fits = Box<dyn Fn(&str) -> bool>;
-
-/// A pattern for XLOOKUP and XMATCH.
-pub(in crate::formula::functions) fn fits(sought: &str) -> Res<Fits> {
+/// A pattern for XLOOKUP and XMATCH: whether text fits it.
+pub(in crate::formula::functions) fn fits(sought: &str) -> Res<Box<dyn Fn(&str) -> bool>> {
     let sought = sought.to_owned();
     // An unreadable pattern is an error whatever it is used on.
     pattern(&sought, false, "")?;

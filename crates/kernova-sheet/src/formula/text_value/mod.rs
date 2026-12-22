@@ -235,7 +235,25 @@ fn number(chars: &[char]) -> Option<Reading> {
 }
 
 /// How many digits Excel reads; the rest are taken as zeros.
-const PRECISION: usize = 15;
+pub(super) const PRECISION: usize = 15;
+
+/// Digits as Excel reads them, those past the fifteenth taken as zeros.
+pub(super) fn cut(digits: &str) -> String {
+    let mut kept = 0;
+    digits
+        .chars()
+        .map(|c| {
+            if c.is_ascii_digit() && (kept > 0 || c != '0') {
+                kept += 1;
+            }
+            if c.is_ascii_digit() && kept > PRECISION {
+                '0'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
 
 /// `1,234.5e-3`.
 fn digits(scan: &mut Scan) -> Option<Digits> {
@@ -266,20 +284,7 @@ fn digits(scan: &mut Scan) -> Option<Digits> {
     if !plain.bytes().any(|b| b.is_ascii_digit()) {
         return None;
     }
-    let mut kept = 0;
-    let mut plain: String = plain
-        .chars()
-        .map(|c| {
-            if c.is_ascii_digit() && (kept > 0 || c != '0') {
-                kept += 1;
-            }
-            if c.is_ascii_digit() && kept > PRECISION {
-                '0'
-            } else {
-                c
-            }
-        })
-        .collect();
+    let mut plain = cut(&plain);
     let exponent = scan.attempt(|scan| {
         if !(scan.eat('e') || scan.eat('E')) {
             return None;

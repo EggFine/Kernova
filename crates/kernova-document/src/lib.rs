@@ -3,7 +3,8 @@
 //! A [`Document`] is a list of [`Block`]s, each with a stable [`BlockId`].
 //! Paragraphs hold [`Run`]s of text with character formatting, a paragraph
 //! style and direct paragraph formatting, at the level of detail DOCX needs.
-//! Tables are paragraphs marked with their cell; see [`TableDef`].
+//! Tables are paragraphs marked with their cell; see [`TableDef`]. Notes,
+//! comments and other texts beside the body are stories; see [`StoryId`].
 //! Markdown maps onto a subset of it.
 //!
 //! Every change goes through [`Document::edit`], which records a
@@ -15,21 +16,40 @@
 //! UTF-8 character boundaries. In run text, `'\n'` is a line break, `'\t'` a
 //! tab and `'\u{c}'` (form feed) a page break.
 
+mod attributes;
 pub mod base64;
+mod blocks;
+mod changes;
+mod diff;
 mod document;
 mod error;
 mod header_footer;
 mod history;
 mod id;
 mod image;
+mod join;
 mod list;
 mod page;
 mod paragraph;
 mod search;
+mod settle;
+mod source;
+mod step;
+mod story;
 mod style;
 mod table;
+#[cfg(test)]
+mod testing;
 mod transaction;
+mod transform;
+mod tx;
 
+pub use attributes::{
+    Attribute, Change, ColumnAttribute, HeaderFooterAttribute, ListAttribute, MetaAttribute,
+    PageAttribute, ParagraphAttribute, ParagraphPropsAttribute, RowAttribute, RunAttribute,
+    StyleAttribute, TableAttribute,
+};
+pub use changes::{BlocksReplaced, Changes};
 pub use document::{
     Block, BlockContent, Document, DocumentBuilder, Imported, Metadata, Position, Range,
 };
@@ -42,14 +62,23 @@ pub use list::{ListDef, ListKind, ListRef, MAX_LIST_LEVEL};
 pub use page::{Margins, PageSetup, PaperSize};
 pub use paragraph::{Paragraph, Run};
 pub use search::find_in_text;
+pub use source::SourceFile;
+pub use step::{Lines, Part, Setting, Step, Stretch};
+pub use story::{StoryId, StoryKind};
 pub use style::{
     Alignment, Color, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style,
     StyleKind, Styles, VerticalAlign,
 };
 pub use table::{
-    Area, AreaGrid, CellMerge, CellRef, MAX_TABLE_SIZE, TableColumn, TableDef, TableId, TableRow,
+    Area, AreaGrid, CellMerge, CellRef, LineId, MAX_TABLE_SIZE, TableColumn, TableDef, TableId,
+    TableRow,
 };
-pub use transaction::{Origin, Step, Transaction, Tx};
+pub use transaction::Transaction;
+pub use transform::{Priority, Side};
+pub use tx::Tx;
+
+// What the three kinds of file share for undo.
+pub use kernova_history::{Origin, RequestId, RequestState, Revision};
 
 /// The line-break character in run text.
 pub const LINE_BREAK: char = '\n';

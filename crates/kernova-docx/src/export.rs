@@ -502,7 +502,7 @@ fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], cont
         w.empty("w:gridCol", &[("w:w", width)]);
     }
     w.close("w:tblGrid");
-    let in_cell = |paragraph: &&Paragraph, row: u32, column: u32| {
+    let in_cell = |paragraph: &&Paragraph, row: u64, column: u64| {
         paragraph
             .cell
             .is_some_and(|cell| cell.row == row && cell.column == column)
@@ -727,7 +727,9 @@ fn write_paragraph_props(w: &mut Writer, props: &ParagraphProps, extras: Paragra
         p.empty("w:pStyle", &[("w:val", style.as_str())]);
     }
     on_off(&mut p, "w:keepNext", props.keep_with_next);
+    on_off(&mut p, "w:keepLines", props.keep_lines);
     on_off(&mut p, "w:pageBreakBefore", props.page_break_before);
+    on_off(&mut p, "w:widowControl", props.widow_control);
     if let Some((num_id, level)) = extras.list {
         p.open("w:numPr", &[]);
         p.empty("w:ilvl", &[("w:val", &level.to_string())]);
@@ -967,7 +969,12 @@ fn styles_part(doc: &Document) -> String {
     );
     w.close("w:rPr");
     w.close("w:rPrDefault");
-    w.empty("w:pPrDefault", &[]);
+    // Word has widow control on unless told otherwise.
+    w.open("w:pPrDefault", &[]);
+    w.open("w:pPr", &[]);
+    on_off(&mut w, "w:widowControl", Some(false));
+    w.close("w:pPr");
+    w.close("w:pPrDefault");
     w.close("w:docDefaults");
 
     let styles = doc.styles();

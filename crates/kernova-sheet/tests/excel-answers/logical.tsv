@@ -18,7 +18,7 @@ A1:93	IFS(A1>89,"A",A1>79,"B",TRUE,"F")	"A"	docs
 A1:58	IFS(A1>89,"A",A1>79,"B",A1>59,"D",TRUE,"F")	"F"	docs
 -	IFS(FALSE,1,FALSE,2)	#N/A	docs
 -	IFS({1,0,0},"a",{0,1,0},"b",TRUE,"c")	{"a","b","c"}	rule
-#A1:2	SWITCH(WEEKDAY(A1),1,"Sunday",2,"Monday",3,"Tuesday","No match")	"Monday"	docs
+A1:2	SWITCH(WEEKDAY(A1),1,"Sunday",2,"Monday",3,"Tuesday","No match")	"Monday"	docs
 A1:99	SWITCH(A1,1,"Sunday",2,"Monday",3,"Tuesday")	#N/A	docs
 A1:2	SWITCH(A1,1,"Sunday",7,"Saturday","weekday")	"weekday"	docs
 -	SWITCH({1,2,3},1,"a",2,"b","z")	{"a","b","z"}	rule

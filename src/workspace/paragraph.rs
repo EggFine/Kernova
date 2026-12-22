@@ -196,6 +196,8 @@ struct Change {
     line_spacing: Option<LineSpacing>,
     page_break_before: Option<bool>,
     keep_with_next: Option<bool>,
+    keep_lines: Option<bool>,
+    widow_control: Option<bool>,
 }
 
 impl Change {
@@ -229,6 +231,12 @@ impl Change {
         if let Some(keep) = self.keep_with_next {
             props.keep_with_next = Some(keep);
         }
+        if let Some(keep) = self.keep_lines {
+            props.keep_lines = Some(keep);
+        }
+        if let Some(control) = self.widow_control {
+            props.widow_control = Some(control);
+        }
     }
 }
 
@@ -250,6 +258,8 @@ struct ParagraphForm {
     spacing_kinds: Rc<[SelectOption<Spacing>]>,
     page_break_before: (bool, bool),
     keep_with_next: (bool, bool),
+    keep_lines: (bool, bool),
+    widow_control: (bool, bool),
     error: Option<SharedString>,
 }
 
@@ -286,6 +296,8 @@ impl ParagraphForm {
         let alignment = props.alignment.unwrap_or_default();
         let page_break_before = props.page_break_before.unwrap_or(false);
         let keep_with_next = props.keep_with_next.unwrap_or(false);
+        let keep_lines = props.keep_lines.unwrap_or(false);
+        let widow_control = props.widow_control.unwrap_or(false);
         ParagraphForm {
             character_width,
             alignment: (alignment, alignment),
@@ -300,6 +312,8 @@ impl ParagraphForm {
             spacing_kinds,
             page_break_before: (page_break_before, page_break_before),
             keep_with_next: (keep_with_next, keep_with_next),
+            keep_lines: (keep_lines, keep_lines),
+            widow_control: (widow_control, widow_control),
             error: None,
         }
     }
@@ -406,7 +420,30 @@ impl ParagraphForm {
         if self.keep_with_next.1 != self.keep_with_next.0 {
             change.keep_with_next = Some(self.keep_with_next.1);
         }
+        if self.keep_lines.1 != self.keep_lines.0 {
+            change.keep_lines = Some(self.keep_lines.1);
+        }
+        if self.widow_control.1 != self.widow_control.0 {
+            change.widow_control = Some(self.widow_control.1);
+        }
         Ok(change)
+    }
+
+    /// A box to tick for one of the rules on where pages break.
+    fn paging(
+        &mut self,
+        id: &'static str,
+        label: &'static str,
+        cx: &Context<Self>,
+        rule: fn(&mut Self) -> &mut bool,
+    ) -> Checkbox {
+        Checkbox::new(id)
+            .label(label)
+            .checked(*rule(self))
+            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                *rule(this) = *checked;
+                cx.notify();
+            }))
     }
 }
 
@@ -518,25 +555,35 @@ impl Render for ParagraphForm {
             )
             .child(
                 field().label("分页").child(
-                    v_flex()
-                        .gap_2()
+                    // Side by side as in Word: what keeps lines together,
+                    // and what keeps paragraphs together or apart.
+                    h_flex()
+                        .gap_6()
                         .child(
-                            Checkbox::new("page-break-before")
-                                .label("段前分页")
-                                .checked(self.page_break_before.1)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.page_break_before.1 = *checked;
-                                    cx.notify();
+                            v_flex()
+                                .gap_2()
+                                .child(self.paging("widow-control", "孤行控制", cx, |form| {
+                                    &mut form.widow_control.1
+                                }))
+                                .child(self.paging("keep-lines", "段中不分页", cx, |form| {
+                                    &mut form.keep_lines.1
                                 })),
                         )
                         .child(
-                            Checkbox::new("keep-with-next")
-                                .label("与下段同页")
-                                .checked(self.keep_with_next.1)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.keep_with_next.1 = *checked;
-                                    cx.notify();
-                                })),
+                            v_flex()
+                                .gap_2()
+                                .child(self.paging(
+                                    "keep-with-next",
+                                    "与下段同页",
+                                    cx,
+                                    |form| &mut form.keep_with_next.1,
+                                ))
+                                .child(self.paging(
+                                    "page-break-before",
+                                    "段前分页",
+                                    cx,
+                                    |form| &mut form.page_break_before.1,
+                                )),
                         ),
                 ),
             )

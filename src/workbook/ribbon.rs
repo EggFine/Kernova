@@ -12,7 +12,7 @@ use gpui_kit::*;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_sheet::{
     BorderKind, BorderLine, Borders, CellRange, CellStyle, Color, DEFAULT_FONT, DEFAULT_FONT_SIZE,
-    HAlign, PasteOptions, PasteWhat, VAlign,
+    HAlign, PasteOptions, PasteWhat, StyleId, VAlign,
 };
 use neo_look::Hex;
 use neo_ui::grid::{GridRange, PasteCells};
@@ -337,10 +337,11 @@ impl WorkbookWindow {
     pub(super) fn active_style(&self, cx: &App) -> CellStyle {
         let book = self.sheet_grid(cx);
         let at = to_ref(self.grid.read(cx).selection().active());
-        book.current_sheet()
+        let style = book
+            .current_sheet()
             .cell(at)
-            .map(|cell| book.workbook.style(cell.style).clone())
-            .unwrap_or_default()
+            .map_or(StyleId::DEFAULT, |cell| cell.style);
+        book.workbook.style(style).clone()
     }
 
     /// The selection's ranges, as the workbook names them.
@@ -682,7 +683,8 @@ impl WorkbookWindow {
                     match what {
                         Clear::All => tx.clear(sheet, *range)?,
                         Clear::Formats => {
-                            tx.update_style(sheet, *range, |s| *s = CellStyle::default())?
+                            let usual = tx.workbook().style(StyleId::DEFAULT).clone();
+                            tx.update_style(sheet, *range, |s| *s = usual.clone())?
                         }
                         Clear::Contents => tx.clear_contents(sheet, *range)?,
                     }

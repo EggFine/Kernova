@@ -1,0 +1,322 @@
+//! The mouse: clicks, dragging a selection or a scroll bar, and the wheel.
+
+use super::{
+    Editor, SCROLLBAR_WIDTH, Selection, hyperlinks::HoveredLink, navigation::word_at,
+    tables::ColumnBorder,
+};
+use crate::links;
+use gpui_kit::{
+    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    Window, px,
+};
+use kernova_document::Position;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Drag {
+    Text,
+    VerticalScrollbar {
+        grab: Pixels,
+    },
+    HorizontalScrollbar {
+        grab: Pixels,
+    },
+    /// A table column's right edge, now at `x` from its page's left edge, at
+    /// 100%.
+    Column {
+        border: ColumnBorder,
+        x: Pixels,
+    },
+}
+
+impl Editor {
+    fn scrollbar_at(&self, at: Point<Pixels>) -> Option<Drag> {
+        let layout = self.layout.as_ref()?;
+        let content = self.content_size(layout);
+        let viewport = self.viewport;
+        if content.height > viewport.size.height && at.x >= viewport.right() - SCROLLBAR_WIDTH {
+            let (thumb_top, _) = thumb(viewport.size.height, content.height, self.scroll.y);
+            return Some(Drag::VerticalScrollbar {
+                grab: at.y - viewport.top() - thumb_top,
+            });
+        }
+        if content.width > viewport.size.width && at.y >= viewport.bottom() - SCROLLBAR_WIDTH {
+            let (thumb_left, _) = thumb(viewport.size.width, content.width, self.scroll.x);
+            return Some(Drag::HorizontalScrollbar {
+                grab: at.x - viewport.left() - thumb_left,
+            });
+        }
+        None
+    }
+
+    pub(crate) fn mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        self.commit_composition();
+        if let Some(drag) = self.scrollbar_at(event.position) {
+            let (vertical, horizontal) = self.thumb_lengths();
+            let grab_inside = match drag {
+                Drag::VerticalScrollbar { grab } => grab >= px(0.) && grab <= vertical,
+                Drag::HorizontalScrollbar { grab } => grab >= px(0.) && grab <= horizontal,
+                Drag::Text | Drag::Column { .. } => true,
+            };
+            let drag = if grab_inside {
+                drag
+            } else {
+                // A click on the track centers the thumb there.
+                match drag {
+                    Drag::VerticalScrollbar { .. } => Drag::VerticalScrollbar {
+                        grab: vertical / 2.,
+                    },
+                    Drag::HorizontalScrollbar { .. } => Drag::HorizontalScrollbar {
+                        grab: horizontal / 2.,
+                    },
+                    other => other,
+                }
+            };
+            self.drag = Some(drag);
+            self.drag_scrollbar(drag, event.position, cx);
+            return;
+        }
+        if event.modifiers.secondary(cx)
+            && event.click_count == 1
+            && let Some(address) = self.link_at(event.position)
+        {
+            if links::opens(&address) {
+                cx.open_url(&address);
+            }
+            return;
+        }
+        if let Some(border) = self.column_border_at(event.position) {
+            self.drag = Some(Drag::Column {
+                border,
+                x: border.x,
+            });
+            cx.notify();
+            return;
+        }
+        let margin = self.page_margin_at(event.position);
+        if let Some((kind, page)) = margin {
+            // Double-clicking a header or footer edits it, as in Word; while
+            // one is edited, a click goes to whichever is clicked.
+            if event.click_count == 2 || self.page_text.is_some() {
+                self.edit_page_text(kind, page, window, cx);
+                return;
+            }
+        } else if self.page_text.is_some() {
+            // A click in the body ends the editing and goes to the text.
+            self.end_page_text_edit(window, cx);
+        }
+        let Some((pos, upstream)) = self.window_hit(event.position) else {
+            return;
+        };
+        match event.click_count {
+            0 | 1 => self.move_head(pos, upstream, event.modifiers.shift, window, cx),
+            2 => {
+                let text = self.paragraph_text(pos.block);
+                let (start, end) = word_at(&text, pos.offset);
+                self.select(
+                    Selection {
+                        anchor: Position::new(pos.block, start),
+                        head: Position::new(pos.block, end),
+                        upstream: false,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            _ => {
+                let len = self.paragraph_text(pos.block).len();
+                self.select(
+                    Selection {
+                        anchor: Position::new(pos.block, 0),
+                        head: Position::new(pos.block, len),
+                        upstream: false,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+        // A click keeps the view where it is, as in Word, even when the
+        // cursor lands on text out of sight, such as the end of the text
+        // above blank paper. Typing brings the cursor into view.
+        self.autoscroll = false;
+        self.drag = Some(Drag::Text);
+    }
+
+    pub(crate) fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.drag else {
+            let hover = self.column_border_at(event.position);
+            if hover != self.column_hover {
+                self.column_hover = hover;
+                cx.notify();
+            }
+            let ready = event.modifiers.secondary(cx);
+            let link = self.link_at(event.position);
+            let same = match (&self.hovered_link, &link) {
+                (Some(shown), Some(address)) => shown.address == *address && shown.ready == ready,
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                // The address shows where the pointer met the link.
+                let at = match &self.hovered_link {
+                    Some(shown) if link.as_ref() == Some(&shown.address) => shown.at,
+                    _ => event.position - self.viewport.origin,
+                };
+                self.hovered_link = link.map(|address| HoveredLink { address, at, ready });
+                cx.notify();
+            }
+            return;
+        };
+        if self.hovered_link.take().is_some() {
+            cx.notify();
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
+            return;
+        }
+        match drag {
+            Drag::Column { border, .. } => {
+                let Some(layout) = self.layout.as_ref() else {
+                    return;
+                };
+                // From the page the drag started on, wherever the pointer is.
+                let page = border.page.min(layout.page_count() - 1);
+                let width = layout.pages[page].geometry.width;
+                let x = self.x_on_page(layout, page, event.position);
+                let x = x.clamp(px(0.), width);
+                self.drag = Some(Drag::Column { border, x });
+                cx.notify();
+            }
+            Drag::Text => {
+                if let Some((pos, upstream)) = self.window_hit(event.position)
+                    && pos != self.selection.head
+                {
+                    self.move_head(pos, upstream, true, window, cx);
+                    // Dragging past the edge of the view scrolls it.
+                    self.autoscroll = !self.viewport.contains(&event.position);
+                }
+            }
+            _ => self.drag_scrollbar(drag, event.position, cx),
+        }
+    }
+
+    pub(crate) fn mouse_up(
+        &mut self,
+        _: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.drag.take() {
+            Some(Drag::Column { border, x }) => {
+                self.resize_column(border, x - border.x, window, cx);
+                cx.notify();
+            }
+            // Text selected with the format painter in hand takes its format.
+            Some(Drag::Text) => self.paint_selected(window, cx),
+            other => self.drag = other,
+        }
+    }
+
+    pub(crate) fn scroll_wheel(
+        &mut self,
+        event: &ScrollEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta = event.delta.pixel_delta(px(40.));
+        if event.modifiers.control || event.modifiers.platform {
+            let step = if delta.y > px(0.) { 0.1 } else { -0.1 };
+            if delta.y != px(0.) {
+                self.set_zoom(self.zoom + step, cx);
+            }
+            return;
+        }
+        let (dx, dy) = if event.modifiers.shift && delta.x == px(0.) {
+            (delta.y, px(0.))
+        } else {
+            (delta.x, delta.y)
+        };
+        self.scroll.x -= dx;
+        self.scroll.y -= dy;
+        if let Some(layout) = self.layout.clone() {
+            self.clamp_scroll(&layout);
+        }
+        cx.notify();
+    }
+
+    /// Thumb lengths of the vertical and horizontal scroll bars.
+    fn thumb_lengths(&self) -> (Pixels, Pixels) {
+        let Some(layout) = self.layout.as_ref() else {
+            return (px(0.), px(0.));
+        };
+        let content = self.content_size(layout);
+        let (_, vertical) = thumb(self.viewport.size.height, content.height, self.scroll.y);
+        let (_, horizontal) = thumb(self.viewport.size.width, content.width, self.scroll.x);
+        (vertical, horizontal)
+    }
+
+    fn drag_scrollbar(&mut self, drag: Drag, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let content = self.content_size(&layout);
+        match drag {
+            Drag::VerticalScrollbar { grab } => {
+                let track = self.viewport.size.height;
+                let (_, length) = thumb(track, content.height, self.scroll.y);
+                let top = at.y - self.viewport.top() - grab;
+                let ratio = f32::from(top) / f32::from((track - length).max(px(1.)));
+                self.scroll.y = (content.height - track).max(px(0.)) * ratio;
+            }
+            Drag::HorizontalScrollbar { grab } => {
+                let track = self.viewport.size.width;
+                let (_, length) = thumb(track, content.width, self.scroll.x);
+                let left = at.x - self.viewport.left() - grab;
+                let ratio = f32::from(left) / f32::from((track - length).max(px(1.)));
+                self.scroll.x = (content.width - track).max(px(0.)) * ratio;
+            }
+            Drag::Text | Drag::Column { .. } => {}
+        }
+        self.clamp_scroll(&layout);
+        cx.notify();
+    }
+}
+
+/// Start and length of a scroll bar thumb along a track.
+pub(crate) fn thumb(track: Pixels, content: Pixels, scroll: Pixels) -> (Pixels, Pixels) {
+    if content <= track || content <= px(0.) {
+        return (px(0.), track);
+    }
+    let length = (track * (f32::from(track) / f32::from(content)))
+        .max(px(32.))
+        .min(track);
+    let ratio = f32::from(scroll) / f32::from(content - track);
+    ((track - length) * ratio.clamp(0.0, 1.0), length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_thumb() {
+        let (start, length) = thumb(px(100.), px(400.), px(150.));
+        assert_eq!(length, px(32.).max(px(25.)));
+        assert!(start > px(0.) && start < px(100.) - length);
+        assert_eq!(thumb(px(100.), px(50.), px(0.)), (px(0.), px(100.)));
+    }
+}

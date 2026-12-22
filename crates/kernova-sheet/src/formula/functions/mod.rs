@@ -338,7 +338,10 @@ mod tests {
         let in_file = |text: &str| crate::formula::parse(text).unwrap().to_file_text();
         assert_eq!(in_file("RMB(A1,2)&WIDECHAR(A2)"), "DOLLAR(A1,2)&DBCS(A2)");
         assert_eq!(in_file("DAYS(A1,A2)"), "_xlfn.DAYS(A1,A2)");
-        assert_eq!(in_file("NETWORKDAYS.INTL(A1,A2)"), "NETWORKDAYS.INTL(A1,A2)");
+        assert_eq!(
+            in_file("NETWORKDAYS.INTL(A1,A2)"),
+            "NETWORKDAYS.INTL(A1,A2)"
+        );
     }
 
     #[test]

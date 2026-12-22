@@ -3,8 +3,9 @@
 use super::{choice, given, int, part, size, value};
 use crate::formula::eval::Calc;
 use crate::formula::functions::search::{
-    Indexes, Line, Matching, Way, find_exact, find_new, find_sorted, find_sorted_down, regex,
+    Indexes, Line, Matching, Way, find_exact, find_new, find_sorted, find_sorted_down,
 };
+use crate::formula::functions::text::regex::fits;
 use crate::formula::value::{Array, Res, Val, to_bool, to_number};
 use crate::{CellError, Value};
 use std::sync::Arc;
@@ -150,7 +151,7 @@ fn find_place(
     let Value::Text(pattern) = needle else {
         return Ok(None);
     };
-    let fits = regex(pattern)?;
+    let fits = fits(pattern)?;
     Ok(find_new(indexes, needle, line, matching, way, &*fits))
 }
 

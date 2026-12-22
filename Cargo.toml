@@ -27,6 +27,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# Puts parts into Office files that Kernova itself does not write.
+kernova-ooxml.workspace = true
 
 [features]
 # Lets a person or an agent drive the running app from standard input to
@@ -57,6 +59,7 @@ kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-editor = { path = "crates/kernova-editor" }
 kernova-format = { path = "crates/kernova-format" }
+kernova-history = { path = "crates/kernova-history" }
 kernova-mcp = { path = "crates/kernova-mcp" }
 kernova-ooxml = { path = "crates/kernova-ooxml" }
 kernova-pdf = { path = "crates/kernova-pdf" }
@@ -77,6 +80,6 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # such as `{ path = "../../NeoMC/neo-ui/crates/ui" }`, and pin them again
 # once its commits are pushed. Do not run `cargo fmt --all`
 # while they point at a checkout: it formats path dependencies too.
-neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "85f28bca41a070e2ee8e79f96619426287ba925f" }
-neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "85f28bca41a070e2ee8e79f96619426287ba925f" }
-neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "85f28bca41a070e2ee8e79f96619426287ba925f" }
+neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "fa0b85375e9a3c88090ce7d84dbd7d9d057881c7" }
+neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "fa0b85375e9a3c88090ce7d84dbd7d9d057881c7" }
+neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "fa0b85375e9a3c88090ce7d84dbd7d9d057881c7" }

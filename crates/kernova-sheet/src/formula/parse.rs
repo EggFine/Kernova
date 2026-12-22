@@ -1,6 +1,7 @@
 //! Reading formula text into a tree.
 
 use super::ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};
+use super::text_value::{PRECISION, cut};
 use crate::cell::{MAX_COLS, MAX_ROWS, parse_column};
 use crate::{CellError, Value};
 
@@ -444,6 +445,7 @@ impl Parser {
                 self.pos += 1;
             }
         }
+        let power = self.pos;
         if matches!(self.peek(), Some('e' | 'E')) {
             let save = self.pos;
             self.pos += 1;
@@ -458,8 +460,19 @@ impl Parser {
                 self.pos = save;
             }
         }
-        let text: String = self.chars[start..self.pos].iter().collect();
-        match text.parse::<f64>() {
+        let text = |from: usize, to: usize| self.chars[from..to].iter().collect::<String>();
+        let read = |digits: String| (digits + &text(power, self.pos)).parse::<f64>();
+        let number = read(text(start, power)).and_then(|n| {
+            // Files write 98.1 as 98.099999999999994, which is still 98.1.
+            let shortest = format!("{n:e}");
+            let digits = shortest.split('e').next().unwrap_or_default();
+            if digits.bytes().filter(u8::is_ascii_digit).count() > PRECISION {
+                read(cut(&text(start, power)))
+            } else {
+                Ok(n)
+            }
+        });
+        match number {
             Ok(n) if n.is_finite() => Ok(Expr::Number(n)),
             _ => {
                 self.pos = start;

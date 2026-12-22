@@ -18,9 +18,10 @@ use crate::fonts::FontBook;
 use crate::text_box::{BoxParagraph, BoxRun, BoxSpacing, BoxStyle, TextBox, layout_text_box};
 use gpui_kit::WindowTextSystem;
 use kernova_slides::{
-    Alignment, Bullet, Color, Crop, Dash, Frame, Geometry, ImageId, Layout, LineEnd, Outline,
-    Picture, PlaceholderKind, Presentation, RunFormat, Shape, ShapeId, ShapeKind, Slide, Spacing,
-    Table, TextBody, TextParagraph, VerticalAlign, VerticalAnchor,
+    Alignment, BAND_TINT, Background, Bullet, Color, Crop, Dash, Frame, Geometry, Gradient,
+    ImageId, LIGHT_BAND_TINT, Layout, LineEnd, Outline, Picture, PlaceholderKind, Presentation,
+    RunFormat, Shape, ShapeId, ShapeKind, Slide, Spacing, Table, TextBody, TextParagraph, Theme,
+    ThemeFonts, VerticalAlign, VerticalAnchor, tint,
 };
 use std::collections::HashMap;
 
@@ -30,10 +31,6 @@ const PT_PER_EMU: f32 = 1.0 / 12_700.0;
 /// 0.05 inch above and below.
 pub(crate) const INSET_X: f32 = 7.2;
 pub(crate) const INSET_Y: f32 = 3.6;
-/// The theme's colours that defaults use.
-const ACCENT1: Color = Color::rgb(0x44, 0x72, 0xC4);
-const LINK: Color = Color::rgb(0x05, 0x63, 0xC1);
-pub(crate) const WHITE: Color = Color::rgb(0xFF, 0xFF, 0xFF);
 /// The table style "No Style, Table Grid": thin black lines, no fills.
 const TABLE_GRID: &str = "{5940675A-B579-460E-94D1-54222C63F5DA}";
 
@@ -87,6 +84,12 @@ impl Affine {
     pub(crate) fn uniform_scale(self) -> f32 {
         let [a, b, c, d, _, _] = self.0;
         (a * d - b * c).abs().sqrt()
+    }
+
+    /// How far it turns the x axis, in degrees clockwise.
+    pub(crate) fn turn_degrees(self) -> f32 {
+        let [a, b, ..] = self.0;
+        b.atan2(a).to_degrees()
     }
 
     /// Whether it only moves and scales, keeping the axes and their
@@ -225,6 +228,14 @@ pub(crate) trait Canvas {
 
     fn fill_path(&mut self, path: &ShapePath, color: Color);
 
+    /// Fills a path with a linear gradient laid across `(width, height)`,
+    /// the box the path fills. A canvas that draws no gradients fills it
+    /// with the gradient's middle colour.
+    fn fill_gradient(&mut self, path: &ShapePath, gradient: &Gradient, size: (f32, f32)) {
+        let _ = size;
+        self.fill_path(path, gradient.color_at(0.5));
+    }
+
     fn stroke_path(&mut self, path: &ShapePath, outline: &Outline);
 
     /// Draws a picture whose whole is `(x, y, width, height)`, of which
@@ -268,6 +279,68 @@ pub(crate) struct PlacedText {
     pub(crate) y: f32,
 }
 
+/// The most copies of a tiled picture a background draws; a smaller
+/// picture is drawn larger, so a tiny one doesn't slow every frame.
+const MAX_TILES: f32 = 1024.0;
+
+/// Draws a background over a whole slide `(width, height)` points large: a
+/// colour, a gradient, or a picture stretched over it or tiled at its own
+/// size from the top left, over the theme's background colour.
+pub(crate) fn draw_background(
+    presentation: &Presentation,
+    canvas: &mut impl Canvas,
+    background: &Background,
+    (width, height): (f32, f32),
+) {
+    let Some(path) = rect_path(0.0, 0.0, width, height) else {
+        return;
+    };
+    match background {
+        Background::Solid(color) => canvas.fill_path(&path, *color),
+        Background::Gradient(gradient) => canvas.fill_gradient(&path, gradient, (width, height)),
+        Background::Picture(picture) => {
+            canvas.fill_path(&path, presentation.theme().background_color());
+            let Some(image) = presentation.image(picture.image) else {
+                return;
+            };
+            if !picture.tile {
+                canvas.picture(
+                    picture.image,
+                    (width, height),
+                    (0.0, 0.0, width, height),
+                    false,
+                );
+                return;
+            }
+            // At its own size, 96 pixels to the inch.
+            let (w, h) = if image.width == 0 || image.height == 0 {
+                (width, height)
+            } else {
+                image.natural_size()
+            };
+            let (mut w, mut h) = (w.max(1.0), h.max(1.0));
+            let tiles = (width / w).ceil() * (height / h).ceil();
+            if tiles > MAX_TILES {
+                let grow = (tiles / MAX_TILES).sqrt();
+                w *= grow;
+                h *= grow;
+            }
+            let mut y = 0.0;
+            while y < height {
+                let mut x = 0.0;
+                while x < width {
+                    let shown = ((width - x).min(w), (height - y).min(h));
+                    canvas.push_transform(Affine::translate(x, y));
+                    canvas.picture(picture.image, shown, (0.0, 0.0, w, h), true);
+                    canvas.pop_transform();
+                    x += w;
+                }
+                y += h;
+            }
+        }
+    }
+}
+
 /// What an empty placeholder prompts for, as Chinese PowerPoint says it.
 fn prompt(kind: PlaceholderKind) -> Option<&'static str> {
     use PlaceholderKind::*;
@@ -304,10 +377,8 @@ impl SlidePainter<'_> {
         number: usize,
         (width, height): (f32, f32),
     ) {
-        let background = slide.background.unwrap_or(WHITE);
-        if let Some(path) = rect_path(0.0, 0.0, width, height) {
-            canvas.fill_path(&path, background);
-        }
+        let background = self.presentation.background_of(slide);
+        draw_background(self.presentation, canvas, &background, (width, height));
         self.shapes(canvas, slide, number);
     }
 
@@ -433,7 +504,7 @@ impl SlidePainter<'_> {
         };
         let placed = Placed::new(&shape.frame);
         let outline = preset_outline(geometry, placed.width, placed.height);
-        let defaults = TextDefaults::for_shape(slide, shape);
+        let defaults = TextDefaults::for_shape(self.presentation.theme(), slide, shape);
         let (x, y, width, height) = outline.text_rect;
         let shrink = shape.placeholder.is_some_and(|p| shrinks(p.kind));
         Some(self.place_text(
@@ -544,16 +615,23 @@ impl SlidePainter<'_> {
         canvas.pop_transform();
     }
 
-    fn table(&self, canvas: &mut impl Canvas, shape: &Shape, table: &Table, number: usize) {
-        let scale = canvas.text_scale();
-        let (left, top) = (emu(shape.frame.x), emu(shape.frame.y));
+    /// Where a table's rows, columns and cells lie, and its cells' text
+    /// laid out for a canvas whose text scale is `scale`.
+    pub(crate) fn table_grid(
+        &self,
+        scale: f32,
+        shape: &Shape,
+        table: &Table,
+        number: usize,
+    ) -> TableGrid {
         let columns: Vec<f32> = table.columns.iter().map(|w| emu(*w).max(0.0)).collect();
         let mut column_x = vec![0.0f32];
         for width in &columns {
             column_x.push(column_x.last().copied().unwrap_or(0.0) + width);
         }
         let covered = table.covered();
-        let look = TableLook::of(table);
+        let theme = self.presentation.theme();
+        let look = TableLook::of(theme, table);
 
         // Each row is as tall as its height, or as its tallest cell's text.
         let mut laid: HashMap<(usize, usize), TextBox> = HashMap::new();
@@ -566,7 +644,7 @@ impl SlidePainter<'_> {
                 }
                 let span = (cell.column_span.max(1) as usize).min(columns.len() - c);
                 let width = column_x[c + span] - column_x[c] - 2.0 * INSET_X;
-                let defaults = TextDefaults::table_cell(look.header(r));
+                let defaults = TextDefaults::table_cell(theme, look.header(r));
                 let text = self.layout(&cell.text, &defaults, width, number, scale, 1.0);
                 if cell.row_span <= 1 {
                     height = height.max(text.height / scale + 2.0 * INSET_Y);
@@ -579,8 +657,20 @@ impl SlidePainter<'_> {
         for height in &heights {
             row_y.push(row_y.last().copied().unwrap_or(0.0) + height);
         }
+        TableGrid {
+            origin: (emu(shape.frame.x), emu(shape.frame.y)),
+            column_x,
+            row_y,
+            covered,
+            look,
+            laid,
+            scale,
+        }
+    }
 
-        canvas.push_transform(Affine::translate(left, top));
+    fn table(&self, canvas: &mut impl Canvas, shape: &Shape, table: &Table, number: usize) {
+        let grid = self.table_grid(canvas.text_scale(), shape, table, number);
+        canvas.push_transform(Affine::translate(grid.origin.0, grid.origin.1));
         let cells: Vec<(usize, usize, &kernova_slides::TableCell)> = table
             .rows
             .iter()
@@ -591,50 +681,139 @@ impl SlidePainter<'_> {
                     .enumerate()
                     .map(move |(c, cell)| (r, c, cell))
             })
-            .filter(|(r, c, _)| !covered[*r][*c])
+            .filter(|(r, c, _)| !grid.covered[*r][*c])
             .collect();
-        let bounds = |r: usize, c: usize, cell: &kernova_slides::TableCell| {
-            let columns_spanned = (cell.column_span.max(1) as usize).min(columns.len() - c);
-            let rows_spanned = (cell.row_span.max(1) as usize).min(heights.len() - r);
-            (
-                column_x[c],
-                row_y[r],
-                column_x[c + columns_spanned] - column_x[c],
-                row_y[r + rows_spanned] - row_y[r],
-            )
-        };
         // Fills, then lines, then text.
         for &(r, c, cell) in &cells {
-            if let Some(color) = cell.fill.or_else(|| look.fill(r)) {
-                let (x, y, w, h) = bounds(r, c, cell);
+            if let Some(color) = cell.fill.or_else(|| grid.look.fill(r)) {
+                let (x, y, w, h) = grid.bounds(r, c, cell);
                 if let Some(path) = rect_path(x, y, w, h) {
                     canvas.fill_path(&path, color);
                 }
             }
         }
-        if let Some(line) = look.lines {
+        if let Some(line) = &grid.look.lines {
             for &(r, c, cell) in &cells {
-                let (x, y, w, h) = bounds(r, c, cell);
+                let (x, y, w, h) = grid.bounds(r, c, cell);
                 if let Some(path) = rect_path(x, y, w, h) {
-                    canvas.stroke_path(&path, &line);
+                    canvas.stroke_path(&path, line);
                 }
             }
         }
         for &(r, c, cell) in &cells {
-            let Some(text) = laid.get(&(r, c)) else {
+            let Some(text) = grid.laid.get(&(r, c)) else {
                 continue;
             };
-            let (x, y, _, h) = bounds(r, c, cell);
-            let inner = h - 2.0 * INSET_Y;
-            let text_height = text.height / scale;
-            let offset = match cell.text.anchor.unwrap_or(VerticalAnchor::Top) {
-                VerticalAnchor::Top => 0.0,
-                VerticalAnchor::Middle => (inner - text_height) / 2.0,
-                VerticalAnchor::Bottom => inner - text_height,
-            };
-            canvas.text(text, x + INSET_X, y + INSET_Y + offset);
+            let (x, y) = grid.text_at(r, c, cell, text);
+            canvas.text(text, x, y);
         }
         canvas.pop_transform();
+    }
+
+    /// A table cell's text laid out for a canvas whose text scale is
+    /// `scale`, and where it goes in the slide's coordinates.
+    pub(crate) fn cell_text(
+        &self,
+        scale: f32,
+        shape: &Shape,
+        (row, column): (usize, usize),
+        number: usize,
+    ) -> Option<PlacedText> {
+        let ShapeKind::Table(table) = &shape.kind else {
+            return None;
+        };
+        let cell = table.cell(row, column)?;
+        let mut grid = self.table_grid(scale, shape, table, number);
+        let laid = grid.laid.remove(&(row, column))?;
+        let (x, y) = grid.text_at(row, column, cell, &laid);
+        Some(PlacedText {
+            laid,
+            transform: Affine::translate(grid.origin.0, grid.origin.1),
+            x,
+            y,
+        })
+    }
+}
+
+/// Where a table's rows and columns lie, in points from its top left; its
+/// top left on the slide; and its cells' text, laid out.
+pub(crate) struct TableGrid {
+    pub(crate) origin: (f32, f32),
+    /// Where each column starts, and the last one ends.
+    pub(crate) column_x: Vec<f32>,
+    /// Where each row starts, and the last one ends.
+    pub(crate) row_y: Vec<f32>,
+    pub(crate) covered: Vec<Vec<bool>>,
+    look: TableLook,
+    laid: HashMap<(usize, usize), TextBox>,
+    scale: f32,
+}
+
+impl TableGrid {
+    /// A cell's left, top, width and height, over the cells it spans.
+    pub(crate) fn bounds(
+        &self,
+        r: usize,
+        c: usize,
+        cell: &kernova_slides::TableCell,
+    ) -> (f32, f32, f32, f32) {
+        let columns = self.column_x.len() - 1;
+        let rows = self.row_y.len() - 1;
+        let columns_spanned = (cell.column_span.max(1) as usize).min(columns - c);
+        let rows_spanned = (cell.row_span.max(1) as usize).min(rows - r);
+        (
+            self.column_x[c],
+            self.row_y[r],
+            self.column_x[c + columns_spanned] - self.column_x[c],
+            self.row_y[r + rows_spanned] - self.row_y[r],
+        )
+    }
+
+    /// Where a cell's text starts, inside its insets and as its anchor
+    /// puts it.
+    fn text_at(
+        &self,
+        r: usize,
+        c: usize,
+        cell: &kernova_slides::TableCell,
+        text: &TextBox,
+    ) -> (f32, f32) {
+        let (x, y, _, h) = self.bounds(r, c, cell);
+        let inner = h - 2.0 * INSET_Y;
+        let text_height = text.height / self.scale;
+        let offset = match cell.text.anchor.unwrap_or(VerticalAnchor::Top) {
+            VerticalAnchor::Top => 0.0,
+            VerticalAnchor::Middle => (inner - text_height) / 2.0,
+            VerticalAnchor::Bottom => inner - text_height,
+        };
+        (x + INSET_X, y + INSET_Y + offset)
+    }
+
+    /// The row and column of the cell shown at a point of the slide: the
+    /// cell spanning it when another covers it; `None` outside the table.
+    pub(crate) fn cell_at(&self, table: &Table, (x, y): (f32, f32)) -> Option<(usize, usize)> {
+        let (x, y) = (x - self.origin.0, y - self.origin.1);
+        let last_x = *self.column_x.last()?;
+        let last_y = *self.row_y.last()?;
+        if !(0.0..=last_x).contains(&x) || !(0.0..=last_y).contains(&y) {
+            return None;
+        }
+        let column = self
+            .column_x
+            .windows(2)
+            .position(|w| x < w[1])
+            .unwrap_or(self.column_x.len() - 2);
+        let row = self
+            .row_y
+            .windows(2)
+            .position(|w| y < w[1])
+            .unwrap_or(self.row_y.len() - 2);
+        Some(table.owner(row, column))
+    }
+
+    /// Each row's height as drawn, in points.
+    pub(crate) fn heights(&self) -> Vec<f32> {
+        self.row_y.windows(2).map(|w| w[1] - w[0]).collect()
     }
 }
 
@@ -666,28 +845,34 @@ struct TableLook {
     header_row: bool,
     banded: bool,
     lines: Option<Outline>,
+    /// The theme's first accent, and its tints for the bands.
+    accent: Color,
 }
 
 impl TableLook {
-    fn of(table: &Table) -> Self {
+    fn of(theme: &Theme, table: &Table) -> Self {
+        let accent = theme.accent1();
         match table.style.as_deref() {
             None => TableLook {
                 styled: false,
                 header_row: false,
                 banded: false,
                 lines: None,
+                accent,
             },
             Some(style) if style.eq_ignore_ascii_case(TABLE_GRID) => TableLook {
                 styled: false,
                 header_row: false,
                 banded: false,
-                lines: Some(Outline::new(Color::BLACK, 6_350)),
+                lines: Some(Outline::new(theme.colors.dark1, 6_350)),
+                accent,
             },
             Some(_) => TableLook {
                 styled: true,
                 header_row: table.first_row,
                 banded: table.band_rows,
-                lines: Some(Outline::new(WHITE, 12_700)),
+                lines: Some(Outline::new(theme.colors.light1, 12_700)),
+                accent,
             },
         }
     }
@@ -701,13 +886,13 @@ impl TableLook {
             return None;
         }
         if self.header(row) {
-            return Some(ACCENT1);
+            return Some(self.accent);
         }
         let body_row = row - usize::from(self.header_row);
         Some(if self.banded && body_row.is_multiple_of(2) {
-            Color::rgb(0xCF, 0xD5, 0xEA)
+            tint(self.accent, BAND_TINT)
         } else {
-            Color::rgb(0xE9, 0xEB, 0xF5)
+            tint(self.accent, LIGHT_BAND_TINT)
         })
     }
 }
@@ -963,16 +1148,38 @@ fn line_ends(canvas: &mut impl Canvas, outline: &Outline, points: &[(f32, f32); 
 /// leaves unset, at a paragraph's `level`; and the alignment and anchor a
 /// paragraph and the text box leave unset get.
 pub(crate) fn shape_defaults(
+    theme: &Theme,
     slide: &Slide,
     shape: &Shape,
     level: u8,
     format: &RunFormat,
 ) -> (BoxStyle, Alignment, VerticalAnchor) {
-    let defaults = TextDefaults::for_shape(slide, shape);
+    // A table's text is its cells', which its style formats, not the
+    // placeholder it may fill.
+    let defaults = match &shape.kind {
+        ShapeKind::Table(_) => TextDefaults::table_cell(theme, false),
+        _ => TextDefaults::for_shape(theme, slide, shape),
+    };
     (
         box_style(format, &defaults, level),
         defaults.alignment,
         defaults.anchor,
+    )
+}
+
+/// What a run of a table cell's text in `row` shows as once the table's
+/// style fills in what `format` leaves unset.
+pub(crate) fn cell_defaults(
+    theme: &Theme,
+    table: &Table,
+    row: usize,
+    format: &RunFormat,
+) -> BoxStyle {
+    let look = TableLook::of(theme, table);
+    box_style(
+        format,
+        &TextDefaults::table_cell(theme, look.header(row)),
+        0,
     )
 }
 
@@ -994,6 +1201,9 @@ struct TextDefaults {
     line_spacing: Spacing,
     color: Color,
     bold: bool,
+    /// The theme's fonts and its link colour.
+    fonts: ThemeFonts,
+    link: Color,
 }
 
 /// Body text by level, as Kernova's master sizes it.
@@ -1002,7 +1212,7 @@ const BODY_SIZES: [f32; 9] = [28.0, 24.0, 20.0, 18.0, 18.0, 18.0, 18.0, 18.0, 18
 const OTHER_SIZE: f32 = 18.0;
 
 impl TextDefaults {
-    fn other() -> Self {
+    fn other(theme: &Theme) -> Self {
         TextDefaults {
             sizes: [OTHER_SIZE; 9],
             first_level: None,
@@ -1011,23 +1221,33 @@ impl TextDefaults {
             heading_fonts: false,
             body: false,
             line_spacing: Spacing::Lines(1.0),
-            color: Color::BLACK,
+            color: theme.text_color(),
             bold: false,
+            fonts: theme.fonts.clone(),
+            link: theme.colors.link,
         }
     }
 
-    fn table_cell(header: bool) -> Self {
+    /// A table's style writes its body in the theme's first dark colour on
+    /// light tints, and its header in the first light colour on the
+    /// accent, whether the theme is dark or light.
+    fn table_cell(theme: &Theme, header: bool) -> Self {
         TextDefaults {
-            color: if header { WHITE } else { Color::BLACK },
+            color: if header {
+                theme.colors.light1
+            } else {
+                theme.colors.dark1
+            },
             bold: header,
-            ..TextDefaults::other()
+            ..TextDefaults::other(theme)
         }
     }
 
-    fn for_shape(slide: &Slide, shape: &Shape) -> Self {
+    fn for_shape(theme: &Theme, slide: &Slide, shape: &Shape) -> Self {
         use PlaceholderKind::*;
+        let other = TextDefaults::other(theme);
         let Some(placeholder) = shape.placeholder else {
-            return TextDefaults::other();
+            return other;
         };
         let title = |size: f32, alignment: Alignment, anchor: VerticalAnchor| TextDefaults {
             sizes: [size; 9],
@@ -1035,19 +1255,19 @@ impl TextDefaults {
             anchor,
             heading_fonts: true,
             line_spacing: Spacing::Lines(0.9),
-            ..TextDefaults::other()
+            ..other.clone()
         };
         let body = TextDefaults {
             sizes: BODY_SIZES,
             body: true,
             line_spacing: Spacing::Lines(0.9),
-            ..TextDefaults::other()
+            ..other.clone()
         };
         let small = |alignment: Alignment| TextDefaults {
             sizes: [12.0; 9],
             alignment,
             anchor: VerticalAnchor::Middle,
-            ..TextDefaults::other()
+            ..other.clone()
         };
         match (placeholder.kind, slide.layout) {
             (CenterTitle, _) => title(60.0, Alignment::Center, VerticalAnchor::Bottom),
@@ -1065,7 +1285,7 @@ impl TextDefaults {
             (Date, _) => small(Alignment::Left),
             (Footer, _) => small(Alignment::Center),
             (SlideNumber, _) => small(Alignment::Right),
-            (Header | SlideImage, _) => TextDefaults::other(),
+            (Header | SlideImage, _) => other,
             _ => body,
         }
     }
@@ -1085,11 +1305,12 @@ impl TextDefaults {
 
 /// A run's formatting, with what it leaves unset from the defaults.
 fn box_style(format: &RunFormat, defaults: &TextDefaults, level: u8) -> BoxStyle {
-    let (latin, east_asian) = if defaults.heading_fonts {
-        ("Calibri Light", "等线 Light")
+    let fonts = if defaults.heading_fonts {
+        &defaults.fonts.heading
     } else {
-        ("Calibri", "等线")
+        &defaults.fonts.body
     };
+    let (latin, east_asian) = (fonts.latin.as_str(), fonts.east_asian.as_str());
     let link = format.link.is_some();
     BoxStyle {
         size: format.size.unwrap_or_else(|| defaults.size(level)),
@@ -1106,7 +1327,7 @@ fn box_style(format: &RunFormat, defaults: &TextDefaults, level: u8) -> BoxStyle
         strike: format.strike.unwrap_or(false),
         color: format
             .color
-            .unwrap_or(if link { LINK } else { defaults.color }),
+            .unwrap_or(if link { defaults.link } else { defaults.color }),
         vertical_align: format.vertical_align.unwrap_or(VerticalAlign::Baseline),
     }
 }
@@ -1445,6 +1666,113 @@ mod tests {
         assert_eq!(symbol_bullet("·", Some("Symbol")), "•");
         assert_eq!(symbol_bullet("–", Some("Arial")), "–");
         assert_eq!(symbol_bullet("■", None), "■");
+    }
+
+    /// What a background asks a canvas to draw.
+    #[derive(Default)]
+    struct Recorder {
+        fills: Vec<Color>,
+        gradients: Vec<(Gradient, (f32, f32))>,
+        pictures: Vec<((f32, f32), bool)>,
+    }
+
+    impl Canvas for Recorder {
+        fn push_transform(&mut self, _: Affine) {}
+        fn pop_transform(&mut self) {}
+        fn fill_path(&mut self, _: &ShapePath, color: Color) {
+            self.fills.push(color);
+        }
+        fn fill_gradient(&mut self, _: &ShapePath, gradient: &Gradient, size: (f32, f32)) {
+            self.gradients.push((gradient.clone(), size));
+        }
+        fn stroke_path(&mut self, _: &ShapePath, _: &Outline) {}
+        fn picture(
+            &mut self,
+            _: ImageId,
+            shown: (f32, f32),
+            _: (f32, f32, f32, f32),
+            clipped: bool,
+        ) {
+            self.pictures.push((shown, clipped));
+        }
+        fn text(&mut self, _: &TextBox, _: f32, _: f32) {}
+    }
+
+    /// A PNG header of `width` by `height` pixels, all the model reads.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&width.to_be_bytes());
+        png.extend_from_slice(&height.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png
+    }
+
+    #[test]
+    fn backgrounds_fill_tile_and_stretch() {
+        use kernova_slides::{BackgroundPicture, ImageData, Origin};
+        let mut presentation = Presentation::new();
+        let (image, big) = presentation
+            .edit(Origin::User, |tx| {
+                Ok((
+                    tx.add_image(ImageData::from_bytes(png(96, 64)).unwrap())?,
+                    tx.add_image(ImageData::from_bytes(png(2, 2)).unwrap())?,
+                ))
+            })
+            .unwrap()
+            .0;
+        let size = (200.0, 100.0);
+
+        let mut canvas = Recorder::default();
+        let gradient = Gradient::two(Color::BLACK, Color::rgb(0xFF, 0xFF, 0xFF), 45.0);
+        draw_background(
+            &presentation,
+            &mut canvas,
+            &Background::Gradient(gradient.clone()),
+            size,
+        );
+        assert_eq!(canvas.gradients, vec![(gradient, size)]);
+
+        // Stretched: one picture over the whole slide, on the theme's white.
+        let mut canvas = Recorder::default();
+        let stretched = BackgroundPicture { image, tile: false };
+        draw_background(
+            &presentation,
+            &mut canvas,
+            &Background::Picture(stretched),
+            size,
+        );
+        assert_eq!(canvas.fills, vec![Color::rgb(0xFF, 0xFF, 0xFF)]);
+        assert_eq!(canvas.pictures, vec![(size, false)]);
+
+        // Tiled at 72 by 48 points: three across and three down, the last
+        // ones cut at the slide's edges.
+        let mut canvas = Recorder::default();
+        let tiled = BackgroundPicture { image, tile: true };
+        draw_background(
+            &presentation,
+            &mut canvas,
+            &Background::Picture(tiled),
+            size,
+        );
+        assert_eq!(canvas.pictures.len(), 9);
+        assert_eq!(canvas.pictures[0], ((72.0, 48.0), true));
+        assert_eq!(canvas.pictures[2], ((56.0, 48.0), true));
+        assert_eq!(canvas.pictures[8], ((56.0, 4.0), true));
+
+        // A tiny picture is drawn larger rather than tens of thousands of
+        // times.
+        let mut canvas = Recorder::default();
+        let tiny = BackgroundPicture {
+            image: big,
+            tile: true,
+        };
+        draw_background(
+            &presentation,
+            &mut canvas,
+            &Background::Picture(tiny),
+            (960.0, 540.0),
+        );
+        assert!(canvas.pictures.len() <= 1100, "{}", canvas.pictures.len());
     }
 
     #[test]

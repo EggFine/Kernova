@@ -3,9 +3,9 @@
 
 use super::Workspace;
 use gpui_kit::{Context, Window};
-use kernova_document::Origin;
+use kernova_document::{Document, Origin};
 use kernova_mcp::relay::{self, ConnectionId, RelayEvent, ToolCall};
-use kernova_mcp::tools::{self, DocumentContext, Prepared, ToolError};
+use kernova_mcp::tools::{self, Open, Prepared, ToolError};
 use std::collections::BTreeMap;
 
 const NOT_AN_AGENT_CHANGE: &str =
@@ -113,10 +113,10 @@ impl Workspace {
     fn answer_tool_call(&mut self, call: ToolCall, window: &mut Window, cx: &mut Context<Self>) {
         let prepared = {
             let editor = self.editor.read(cx);
-            let context = DocumentContext::new(editor.document(), editor.selection().range())
+            let open = Open::new(editor.document(), editor.selection().range())
                 .file_name(self.file_name())
                 .modified(editor.is_modified());
-            tools::prepare(call.tool(), call.arguments(), &context)
+            tools::prepare(call.tool(), call.arguments(), &open)
         };
         let generation = self.mcp.generation;
         let seen = self
@@ -169,10 +169,10 @@ impl Workspace {
 /// against it, shows that. A refused call must not, or a retry of an edit
 /// based on the earlier document would go through.
 fn decide(
-    prepared: Result<Prepared, ToolError>,
+    prepared: Result<Prepared<Document>, ToolError>,
     seen: Option<u64>,
     generation: u64,
-) -> (Result<Prepared, String>, bool) {
+) -> (Result<Prepared<Document>, String>, bool) {
     match prepared {
         Err(error) => (Err(error.message().to_owned()), false),
         Ok(Prepared::Edit(_)) if seen.is_some_and(|seen| seen != generation) => {
@@ -187,16 +187,16 @@ fn decide(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernova_document::{Document, Range};
+    use kernova_document::Range;
     use serde_json::json;
 
-    fn prepare(tool: &str, arguments: serde_json::Value) -> Result<Prepared, ToolError> {
+    fn prepare(tool: &str, arguments: serde_json::Value) -> Result<Prepared<Document>, ToolError> {
         let doc = Document::new();
-        let context = DocumentContext::new(&doc, Range::collapsed(doc.start()));
-        tools::prepare(tool, &arguments, &context)
+        let open = Open::new(&doc, Range::collapsed(doc.start()));
+        tools::prepare(tool, &arguments, &open)
     }
 
-    fn edit() -> Result<Prepared, ToolError> {
+    fn edit() -> Result<Prepared<Document>, ToolError> {
         prepare("insert_paragraphs", json!({ "markdown": "新段落" }))
     }
 

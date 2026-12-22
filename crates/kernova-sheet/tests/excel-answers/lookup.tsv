@@ -233,6 +233,13 @@ A1:C5:{"China","CN",86;"India","IN",91;"United States","US",1;"Indonesia","ID",6
 -	XLOOKUP(1,{1,2},{1,2,3})	#VALUE!	rule
 -	XLOOKUP(1,{1,2;3,4},{1,2;3,4})	#VALUE!	rule
 -	XLOOKUP(1,{1,2},{1,2},,5)	#VALUE!	rule
+-	XLOOKUP("^b.*s$",{"apples","bananas","berry"},{1,2,3},,3)	2	rule
+-	XLOOKUP("^B",{"apples","bananas"},{1,2},"无",3)	"无"	rule
+-	XLOOKUP("(?i)^B",{"apples","bananas"},{1,2},"无",3)	2	rule
+-	XLOOKUP("a",{"xa","ya"},{1,2},,3,-1)	2	rule
+-	XLOOKUP("(",{"(","b"},{1,2},,3)	#VALUE!	rule
+-	XMATCH("^\d+$",{"a1","12","3"},3)	2	rule
+-	XMATCH(12,{12,"12"},3)	#N/A	rule
 -	XLOOKUP(1,{1,2},{1,2},,0,3)	#VALUE!	rule
 -	XLOOKUP(1,{1,2},{1,2},,0,0)	#VALUE!	rule
 A1:C5:{"China","CN",86;"India","IN",91;"United States","US",1;"Indonesia","ID",62;"Brazil","BR",55}	ISREF(XLOOKUP("India",A1:A5,B1:B5))	TRUE	rule

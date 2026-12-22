@@ -2,7 +2,7 @@
 
 use super::criteria::Pattern;
 use crate::format::round15;
-use crate::formula::value::{Array, Res, compare, folded, sort_order};
+use crate::formula::value::{Array, compare, folded, sort_order};
 use crate::{CellError, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -262,18 +262,6 @@ pub(crate) enum Way {
     Halving {
         down: bool,
     },
-}
-
-/// Whether text fits a regular expression.
-pub(crate) type Fits = Box<dyn Fn(&str) -> bool>;
-
-/// A regular expression made ready, for [`Matching::Regex`].
-///
-/// The engine is that of the REGEX functions, which the text functions
-/// have yet to bring; until then every pattern is `#VALUE!`, as one that
-/// cannot be read is in Excel.
-pub(crate) fn regex(_pattern: &str) -> Res<Fits> {
-    Err(CellError::Value)
 }
 
 /// Where XLOOKUP and XMATCH find `needle`. `regex` tells whether text fits
