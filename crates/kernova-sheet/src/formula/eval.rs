@@ -11,6 +11,7 @@ use super::ast::{BinaryOp, UnaryOp};
 use super::functions::{Args, Call, Func, Indexes, PLACES, pattern_at};
 use super::node::{Names, Node, SheetRef, compile};
 use super::parse::parse;
+use super::totals::Totals;
 use super::value::{
     Array, Lambda, MAX_ARRAY, Param, Res, Scope, Stack, Val, compare, number, to_number, to_text,
     zip_arrays,
@@ -177,7 +178,7 @@ pub(crate) struct Calc<'a> {
     /// to nothing once there are any.
     missing: Vec<u32>,
     /// The earliest open formula the calculation has read, by its index.
-    low: u32,
+    pub(super) low: u32,
     /// Formulas started and not yet done, in the order they were started.
     open: Vec<u32>,
     started: u32,
@@ -201,6 +202,8 @@ pub(crate) struct Calc<'a> {
     /// Big ranges read as arrays, which formulas down a column often share.
     arrays: HashMap<(usize, CellRange), Arc<Array>>,
     arrays_held: usize,
+    /// What ranges came to; see [`totals`](super::totals).
+    pub(super) totals: Totals,
     /// Where values are in the arrays that are searched over and over.
     pub(crate) indexes: Indexes,
 }
@@ -248,6 +251,7 @@ impl<'a> Calc<'a> {
             random: super::clock::seed(),
             arrays: HashMap::new(),
             arrays_held: 0,
+            totals: Totals::default(),
             indexes: Indexes::default(),
         }
     }
@@ -415,9 +419,7 @@ impl<'a> Calc<'a> {
                         continue;
                     }
                     // What was read before is out of date.
-                    self.arrays.clear();
-                    self.arrays_held = 0;
-                    self.indexes = Indexes::default();
+                    self.forget();
                     let (value, spread) = self.calculate(job as usize);
                     if self.stopped() {
                         // It goes another way than before, to formulas that
@@ -450,8 +452,14 @@ impl<'a> Calc<'a> {
             let spread = spreads.remove(&u64::from(job)).flatten();
             self.place(job as usize, spread);
         }
+        self.forget();
+    }
+
+    /// Lets go of what is kept of ranges read before.
+    fn forget(&mut self) {
         self.arrays.clear();
         self.arrays_held = 0;
+        self.totals.clear();
         self.indexes = Indexes::default();
     }
 

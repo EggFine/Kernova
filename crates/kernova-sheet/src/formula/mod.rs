@@ -15,6 +15,7 @@ mod scan;
 mod template;
 pub(crate) mod text_value;
 pub(crate) mod tokens;
+pub(crate) mod totals;
 pub(crate) mod value;
 
 pub use ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};

@@ -29,7 +29,7 @@ fn filled(columns: &[(&str, &str)], rows: u32) -> (Workbook, SheetId) {
 
 /// The best of a few runs of typing something in A1, in milliseconds.
 fn typing(wb: &mut Workbook, sheet: SheetId, cell: &str) -> f64 {
-    (0..7)
+    (0..if cfg!(debug_assertions) { 1 } else { 3 })
         .map(|i| {
             let start = Instant::now();
             wb.edit(Origin::User, |tx| {
@@ -69,31 +69,98 @@ fn a_chain_of_a_hundred_thousand_formulas() {
     assert!(took < 100.0, "{took} ms");
 }
 
+/// Runs one shape after another; `ONLY` picks those with it in their name.
 #[test]
 #[ignore = "only tells the time in a release build"]
 fn other_shapes() {
-    time(
-        "100 000 rows of =A1*2 and a total",
-        &[("A1", "5"), ("B1", "=A1*2"), ("D1", "=SUM($B$1:$B$100000)")],
-        1,
-        "A1",
+    type Shape = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        u32,
+        &'static str,
     );
-    let rows = [("A1", "5"), ("B1", "=A1*2"), ("C1", "=B1+A1")];
-    time("100 000 rows of =A1*2, =B1+A1", &rows, 100_000, "A500");
-    let rows = [("A1", "5"), ("B1", "=SUM(A$1:A1)")];
-    time("20 000 running totals, first changed", &rows, 20_000, "A1");
-    time(
-        "20 000 running totals, last changed",
-        &rows,
-        20_000,
-        "A20000",
-    );
-    let rows = [
-        ("A1", "=ROW()"),
-        ("B1", "7"),
-        ("C1", "=VLOOKUP(ROW(),A$1:B$20000,2,FALSE)"),
+    let shapes: &[Shape] = &[
+        (
+            "100 000 rows of =A1*2, =B1+A1",
+            &[("A1", "5"), ("B1", "=A1*2"), ("C1", "=B1+A1")],
+            100_000,
+            "A500",
+        ),
+        (
+            "20 000 running totals, first changed",
+            &[("A1", "5"), ("B1", "=SUM(A$1:A1)")],
+            20_000,
+            "A1",
+        ),
+        (
+            "20 000 running totals, last changed",
+            &[("A1", "5"), ("B1", "=SUM(A$1:A1)")],
+            20_000,
+            "A20000",
+        ),
+        (
+            "20 000 exact VLOOKUPs in 20 000 rows",
+            &[
+                ("A1", "=ROW()"),
+                ("B1", "7"),
+                ("C1", "=VLOOKUP(ROW(),A$1:B$20000,2,FALSE)"),
+            ],
+            20_000,
+            "B7",
+        ),
+        (
+            "20 000 INDEX and MATCH in 20 000 rows",
+            &[
+                ("A1", "=ROW()"),
+                ("B1", "7"),
+                ("C1", "=INDEX(B$1:B$20000,MATCH(ROW(),A$1:A$20000,0))"),
+            ],
+            20_000,
+            "B7",
+        ),
+        (
+            "10 000 COUNTIFs over 10 000 rows",
+            &[("A1", "5"), ("B1", "=COUNTIF(A$1:A$10000,A1)")],
+            10_000,
+            "A7",
+        ),
+        (
+            "10 000 SUMIFS over 10 000 rows",
+            &[
+                ("A1", "5"),
+                ("B1", "7"),
+                (
+                    "C1",
+                    "=SUMIFS(B$1:B$10000,A$1:A$10000,A1,B$1:B$10000,\">3\")",
+                ),
+            ],
+            10_000,
+            "B7",
+        ),
+        (
+            "2 000 SUMPRODUCTs over 2 000 rows",
+            &[
+                ("A1", "5"),
+                ("B1", "7"),
+                ("C1", "=SUMPRODUCT((A$1:A$2000=A1)*B$1:B$2000)"),
+            ],
+            2_000,
+            "B7",
+        ),
+        (
+            "10 000 RANKs over 10 000 rows",
+            &[
+                ("A1", "=MOD(ROW()*7919,10007)"),
+                ("B1", "=RANK(A1,A$1:A$10000)"),
+            ],
+            10_000,
+            "D1",
+        ),
     ];
-    time("20 000 exact lookups in 20 000 rows", &rows, 20_000, "B7");
-    let rows = [("A1", "5"), ("B1", "=COUNTIF(A$1:A$5000,A1)")];
-    time("5 000 COUNTIFs over 5 000 rows", &rows, 5_000, "A7");
+    let only = std::env::var("ONLY").unwrap_or_default();
+    for (what, columns, rows, cell) in shapes {
+        if what.contains(&only) {
+            time(what, columns, *rows, cell);
+        }
+    }
 }
