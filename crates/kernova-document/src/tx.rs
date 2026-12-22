@@ -9,10 +9,10 @@ use crate::diff::{format_step, paragraph_steps};
 use crate::step::{Part, Setting, Step, format_of};
 use crate::story::END;
 use crate::{
-    Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, Field, IMAGE_CHAR,
-    ImageData, ImageId, InlineImage, ListAttribute, ListDef, ListId, ListRef, MetaAttribute,
-    Metadata, Paragraph, ParagraphAttribute, Position, Range, Run, RunProps, StoryId, Style,
-    StyleAttribute, StyleId, StyleKind, TableId,
+    Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, Field,
+    IMAGE_CHAR, ImageData, ImageId, InlineImage, ListAttribute, ListDef, ListId, ListRef,
+    MetaAttribute, Metadata, Paragraph, ParagraphAttribute, Position, Range, Run, RunProps,
+    StoryId, Style, StyleAttribute, StyleId, StyleKind, TableId,
 };
 use std::collections::BTreeSet;
 

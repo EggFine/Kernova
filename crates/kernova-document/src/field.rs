@@ -30,6 +30,15 @@ pub enum FieldKind {
     SectionNumber,
 }
 
+impl FieldKind {
+    pub const ALL: [FieldKind; 4] = [
+        FieldKind::PageNumber,
+        FieldKind::PageCount,
+        FieldKind::SectionPageCount,
+        FieldKind::SectionNumber,
+    ];
+}
+
 impl From<FieldKind> for Field {
     fn from(kind: FieldKind) -> Self {
         Field { kind, format: None }

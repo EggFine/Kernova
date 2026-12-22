@@ -140,7 +140,7 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 
 | 工具 | 作用 |
 | --- | --- |
-| `get_document` | 文档概况：文件名、是否有未保存的修改、页面设置（纸张、方向、页边距）、段落数、标题大纲、表格、可用的段落样式 |
+| `get_document` | 文档概况：文件名、是否有未保存的修改、每一节的页面设置（纸张、方向、页边距）和页眉页脚、段落数、标题大纲、表格、可用的段落样式 |
 | `read_paragraphs` | 按顺序读取段落，可以分页；可选纯文本或 Markdown |
 | `search` | 查找文字，列出所在段落和上下文 |
 | `read_table` | 按行列读取表格：每个格子的文字和段落编号、标题行、列宽 |
@@ -151,8 +151,11 @@ Antigravity（`~/.gemini/config/mcp_config.json` 的 `mcpServers` 里）：
 | `delete_paragraphs` | 删除段落 |
 | `set_paragraph_format` | 设置段落样式、对齐方式、列表、缩进（以字符计）、段前段后间距、行距、分页 |
 | `format_text` | 设置加粗、倾斜、下划线、删除线、颜色、字号、超链接 |
-| `set_page_setup` | 设置纸张、方向和页边距 |
-| `set_header_footer` | 设置页眉、页脚和页码（`{page}`、`{pages}`），首页是否显示 |
+| `set_page_setup` | 设置整篇文档或某一节的纸张、方向和页边距，以及这一节从哪里开始 |
+| `insert_section_break` / `remove_section_break` | 从某一段起另开一节，或把一节并入下一节；横竖页混排、封面不带页眉都靠分节 |
+| `set_header_footer` | 设置页眉和页脚，可以带页码（`{page}`、`{pages}`、`{section}`、`{section_pages}`）；每一节可以有自己的，首页和偶数页也可以不同 |
+| `set_page_numbering` | 设置一节的页码从几开始、用什么样的数字（1、i、一……） |
+| `insert_field` | 在正文、页眉或页脚的段落里插入页码、总页数、节号 |
 | `insert_image` | 插入图片文件（路径按智能体的工作目录解析）；Markdown 里可以用 `![](kernova:img3)` 再次引用文档中的图片 |
 | `edit_table` | 插入或删除行和列、合并或拆分单元格、设置标题行、边框和列宽，或删除表格 |
 | `export_pdf` | 把文档导出为 PDF（不会覆盖已有文件，除非指定 `overwrite`） |

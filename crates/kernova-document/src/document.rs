@@ -734,8 +734,8 @@ impl Default for Document {
 /// [`DocumentBuilder::build`] repairs what would break the document's rules:
 /// a style or list that a paragraph names but the builder lacks is added, a
 /// table's paragraphs are put in order with an empty one for each cell that
-/// has none, a table that ends the document is followed by an empty
-/// paragraph, a section ends where the last paragraph outside a table names
+/// has none, a table or a section that ends the document is followed by an
+/// empty paragraph, a section ends where the last paragraph outside a table names
 /// it, and an empty document gets one empty paragraph.
 #[derive(Clone, Debug, Default)]
 pub struct DocumentBuilder {
@@ -812,7 +812,8 @@ impl DocumentBuilder {
         let mut tables = self.tables;
         repair_tables(&mut texts, &mut tables);
         for paragraphs in &mut texts {
-            if paragraphs.last().is_none_or(|p| p.cell.is_some()) {
+            let ends = |last: &Paragraph| last.cell.is_none() && last.section.is_none();
+            if !paragraphs.last().is_some_and(ends) {
                 paragraphs.push(Paragraph::new());
             }
         }

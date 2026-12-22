@@ -4,7 +4,7 @@
 use super::markdown::{adopt, parse};
 use super::*;
 use kernova_document::{
-    LineSpacing, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, StyleId, StyleKind, Styles,
+    LineSpacing, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, StoryId, StyleId, StyleKind, Styles,
 };
 use std::collections::BTreeSet;
 
@@ -28,7 +28,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "replace_paragraph",
         title: "Replace a paragraph",
-        description: "Replaces one paragraph with content written in Markdown, which may be several paragraphs, or a table outside tables. In a table cell, the content stays in the cell. The first paragraph keeps the paragraph's id, and its alignment and spacing if its style stays the same. Fonts, colors and sizes not expressible in Markdown are lost; for a change inside a paragraph use replace_text, which keeps them.",
+        description: "Replaces one paragraph with content written in Markdown, which may be several paragraphs, or a table outside tables. In a table cell, the content stays in the cell. The first paragraph keeps the paragraph's id, and its alignment and spacing if its style stays the same. Fonts, colors, sizes and page numbers in the text, not expressible in Markdown, are lost; for a change inside a paragraph use replace_text, which keeps them.",
         properties: || {
             json!({
                 "id": id("Id of the paragraph to replace, such as \"b12\"."),
@@ -247,10 +247,19 @@ fn delete_paragraphs(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, T
         .str_list("ids")?
         .ok_or_else(|| ToolError::new("`ids` is required."))?;
     let ids = paragraph_ids(doc, &written)?;
-    if ids.len() == doc.blocks().len() {
-        return Err(ToolError::new(
-            "A document keeps at least one paragraph. Leave one, or replace it with replace_paragraph.",
-        ));
+    let stories: BTreeSet<StoryId> = ids.iter().filter_map(|id| doc.story_of(*id)).collect();
+    for story in stories {
+        let mut blocks = doc.story(story).unwrap_or_default().iter();
+        if blocks.all(|block| ids.contains(&block.id)) {
+            return Err(ToolError::new(match story {
+                StoryId::BODY => {
+                    "A document keeps at least one paragraph. Leave one, or replace it with replace_paragraph."
+                }
+                _ => {
+                    "A header or footer keeps at least one paragraph. Leave one, or take the whole away with set_header_footer and \"\"."
+                }
+            }));
+        }
     }
     // A table all of whose paragraphs go is removed; a cell all of whose
     // paragraphs go keeps its first one, emptied.
@@ -360,9 +369,8 @@ fn set_paragraph_format(args: &Args, open: &OpenDocument) -> Result<PreparedEdit
     }
     // A new list item continues a list of its kind just above.
     let above = doc
-        .index_of(ids[0])
-        .and_then(|index| index.checked_sub(1))
-        .and_then(|index| doc.blocks()[index].as_paragraph())
+        .place_in_story(ids[0])
+        .and_then(|(story, index)| doc.story(story)?.get(index.checked_sub(1)?)?.as_paragraph())
         .and_then(|p| p.list);
     Ok(PreparedEdit::new(move |tx| {
         if let Some((id, Some(add))) = &style

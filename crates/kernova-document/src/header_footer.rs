@@ -1,7 +1,6 @@
 //! Headers and footers as a template writes them: a line of text at the top
-//! or the bottom of the pages, which may show the page's number and the
-//! number of pages. In a document they are [stories](crate::StoryId) of its
-//! [sections](crate::Section).
+//! or the bottom of the pages, in which fields have names. In a document
+//! they are [stories](crate::StoryId) of its [sections](crate::Section).
 
 use crate::{
     Alignment, Block, BlockContent, Document, FieldKind, PageEdge, Paragraph, ParagraphProps, Run,
@@ -14,10 +13,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub enum PagePart {
     Text(String),
-    /// The number of the page it is on, from 1.
-    PageNumber,
-    /// How many pages the document has.
-    PageCount,
+    #[serde(untagged)]
+    Field(FieldKind),
 }
 
 /// A line of text with fields in it: what a header or footer mostly is, and
@@ -34,8 +31,8 @@ fn is_left(alignment: &Alignment) -> bool {
     *alignment == Alignment::Left
 }
 
-/// How a template names the page number and the page count: in Chinese, as
-/// the window shows them, or in English, as agents write them.
+/// How a template names its fields: in Chinese, as the window shows them,
+/// or in English, as agents write them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldNames {
     Chinese,
@@ -43,54 +40,49 @@ pub enum FieldNames {
 }
 
 impl FieldNames {
-    fn page(self) -> &'static str {
+    /// What stands for a field in a template.
+    pub fn of(self, field: FieldKind) -> &'static str {
+        let [chinese, english] = match field {
+            FieldKind::PageNumber => ["{页码}", "{page}"],
+            FieldKind::PageCount => ["{总页数}", "{pages}"],
+            FieldKind::SectionPageCount => ["{本节页数}", "{section_pages}"],
+            FieldKind::SectionNumber => ["{节号}", "{section}"],
+        };
         match self {
-            FieldNames::Chinese => "{页码}",
-            FieldNames::English => "{page}",
-        }
-    }
-
-    fn pages(self) -> &'static str {
-        match self {
-            FieldNames::Chinese => "{总页数}",
-            FieldNames::English => "{pages}",
+            FieldNames::Chinese => chinese,
+            FieldNames::English => english,
         }
     }
 }
 
 impl PageText {
-    /// Text from a template in which `{页码}` or `{page}` stands for the page
-    /// number and `{总页数}` or `{pages}` for the page count. Line breaks
-    /// become spaces, since a header is one line.
+    /// Text from a template, in which the names of fields in either language
+    /// stand for them. Line breaks become spaces, since it is one line.
     pub fn from_template(template: &str, alignment: Alignment) -> Self {
-        let mut parts = Vec::new();
+        let mut text = PageText {
+            parts: Vec::new(),
+            alignment,
+        };
         let mut rest = template;
-        let mut text = String::new();
-        let fields: [(&str, PagePart); 4] = [
-            ("{页码}", PagePart::PageNumber),
-            ("{page}", PagePart::PageNumber),
-            ("{总页数}", PagePart::PageCount),
-            ("{pages}", PagePart::PageCount),
-        ];
-        'outer: while !rest.is_empty() {
-            for (name, part) in &fields {
-                if let Some(after) = rest.strip_prefix(name) {
-                    if !text.is_empty() {
-                        parts.push(PagePart::Text(std::mem::take(&mut text)));
-                    }
-                    parts.push(part.clone());
+        while let Some(ch) = rest.chars().next() {
+            let named = FieldKind::ALL.into_iter().find_map(|field| {
+                let names = [FieldNames::Chinese, FieldNames::English];
+                let after = names.iter().find_map(|n| rest.strip_prefix(n.of(field)))?;
+                Some((field, after))
+            });
+            match named {
+                Some((field, after)) => {
+                    text.parts.push(PagePart::Field(field));
                     rest = after;
-                    continue 'outer;
+                }
+                None => {
+                    let ch = if ch.is_control() { ' ' } else { ch };
+                    text.push_text(ch.encode_utf8(&mut [0; 4]));
+                    rest = &rest[ch.len_utf8()..];
                 }
             }
-            let ch = rest.chars().next().expect("not empty");
-            text.push(if ch.is_control() { ' ' } else { ch });
-            rest = &rest[ch.len_utf8()..];
         }
-        if !text.is_empty() {
-            parts.push(PagePart::Text(text));
-        }
-        PageText { parts, alignment }
+        text
     }
 
     /// The template [`PageText::from_template`] reads back.
@@ -99,8 +91,7 @@ impl PageText {
             .iter()
             .map(|part| match part {
                 PagePart::Text(text) => text.as_str(),
-                PagePart::PageNumber => names.page(),
-                PagePart::PageCount => names.pages(),
+                PagePart::Field(field) => names.of(*field),
             })
             .collect()
     }
@@ -115,47 +106,46 @@ impl PageText {
         for part in &self.parts {
             paragraph.push(match part {
                 PagePart::Text(text) => Run::new(text),
-                PagePart::PageNumber => Run::field(FieldKind::PageNumber, RunProps::default()),
-                PagePart::PageCount => Run::field(FieldKind::PageCount, RunProps::default()),
+                PagePart::Field(field) => Run::field(*field, RunProps::default()),
             });
         }
         paragraph
     }
 
     /// What a header or footer says, in one line whatever it looks like.
-    /// Pictures, and fields a template has no name for, are left out.
+    /// Pictures are left out.
     pub fn of_story(doc: &Document, story: StoryId) -> Option<Self> {
-        let blocks = doc.story(story)?;
-        let first = blocks.first()?.as_paragraph()?;
-        let mut text = PageText {
-            parts: Vec::new(),
-            alignment: doc
-                .effective_paragraph_props(first)
-                .alignment
-                .unwrap_or_default(),
-        };
-        for (index, block) in blocks.iter().enumerate() {
-            if index > 0 {
-                text.push_text(" ");
-            }
-            for run in &block.as_paragraph()?.runs {
-                let field = match run.props.field {
-                    None if run.props.image.is_some() => continue,
-                    None => {
-                        text.push_text(&run.text.replace(char::is_control, " "));
-                        continue;
-                    }
-                    Some(field) => match field.kind {
-                        FieldKind::PageNumber => PagePart::PageNumber,
-                        FieldKind::PageCount => PagePart::PageCount,
-                        FieldKind::SectionPageCount | FieldKind::SectionNumber => continue,
-                    },
-                };
-                let count = run.text.chars().count();
-                text.parts.extend(std::iter::repeat_n(field, count));
-            }
+        let mut paragraphs = doc.story(story)?.iter().filter_map(Block::as_paragraph);
+        let mut text = PageText::of_paragraph(doc, paragraphs.next()?);
+        for paragraph in paragraphs {
+            text.push_text(" ");
+            text.push_paragraph(paragraph);
         }
         Some(text)
+    }
+
+    /// What one paragraph of it says.
+    pub fn of_paragraph(doc: &Document, paragraph: &Paragraph) -> Self {
+        let alignment = doc.effective_paragraph_props(paragraph).alignment;
+        let mut text = PageText {
+            parts: Vec::new(),
+            alignment: alignment.unwrap_or_default(),
+        };
+        text.push_paragraph(paragraph);
+        text
+    }
+
+    fn push_paragraph(&mut self, paragraph: &Paragraph) {
+        for run in &paragraph.runs {
+            match run.props.field {
+                Some(field) => {
+                    let fields = run.text.chars().map(|_| PagePart::Field(field.kind));
+                    self.parts.extend(fields);
+                }
+                None if run.props.image.is_some() => {}
+                None => self.push_text(&run.text.replace(char::is_control, " ")),
+            }
+        }
     }
 
     fn push_text(&mut self, text: &str) {
@@ -228,9 +218,9 @@ mod tests {
             text.parts,
             [
                 PagePart::Text("第 ".into()),
-                PagePart::PageNumber,
+                PagePart::Field(FieldKind::PageNumber),
                 PagePart::Text(" 页，共 ".into()),
-                PagePart::PageCount,
+                PagePart::Field(FieldKind::PageCount),
                 PagePart::Text(" 页".into()),
             ]
         );

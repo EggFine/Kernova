@@ -4,6 +4,7 @@
 //! Offsets shown to agents count characters, not bytes.
 
 mod characters;
+mod headers;
 mod markdown;
 mod page;
 mod paragraphs;
@@ -16,7 +17,7 @@ use super::args::{Args, ToolError};
 use super::files::Files;
 use super::registry::{self, File, Hints, Open, Reach, Run, Tool};
 use kernova_document::{
-    Alignment, BlockId, CellRef, Document, EditError, Range, TableId, Tx, find_in_text,
+    Alignment, BlockId, CellRef, Document, EditError, Paragraph, Range, TableId, Tx, find_in_text,
 };
 use serde_json::{Value, json};
 use std::ops::Range as Bytes;
@@ -33,6 +34,7 @@ impl File for Document {
         tables::TOOLS,
         pictures::TOOLS,
         page::TOOLS,
+        headers::TOOLS,
         Files::<Self>::TOOLS,
     ];
 }
@@ -87,9 +89,13 @@ fn find_exact(
     if find.is_empty() {
         return Err(ToolError::new("The text to find must not be empty."));
     }
-    let found: Matches = doc
-        .paragraphs()
-        .filter(|(id, _)| scope.is_none_or(|scope| scope == *id))
+    let paragraphs: Vec<(BlockId, &Paragraph)> = match scope {
+        // One of a header or footer as well.
+        Some(id) => doc.paragraph(id).map(|p| (id, p)).into_iter().collect(),
+        None => doc.paragraphs().collect(),
+    };
+    let found: Matches = paragraphs
+        .into_iter()
         .filter_map(|(id, paragraph)| {
             let ranges = find_in_text(&paragraph.text(), find, true);
             (!ranges.is_empty()).then_some((id, ranges))
@@ -149,7 +155,7 @@ fn paragraph_ids(doc: &Document, written: &[&str]) -> Result<Vec<BlockId>, ToolE
         .iter()
         .map(|id| paragraph_id(doc, id))
         .collect::<Result<Vec<_>, _>>()?;
-    ids.sort_by_key(|id| doc.index_of(*id));
+    ids.sort_by_key(|id| (doc.index_of(*id).is_none(), doc.place_in_story(*id)));
     ids.dedup();
     if ids.is_empty() {
         return Err(ToolError::new("Give at least one paragraph id."));
@@ -231,7 +237,7 @@ fn round2(value: f32) -> f64 {
 
 /// One character of `paragraph` in points, the unit indents are counted in
 /// as Chinese Word counts them: the font size of the paragraph's style.
-fn character_width(doc: &Document, paragraph: &kernova_document::Paragraph) -> f32 {
+fn character_width(doc: &Document, paragraph: &Paragraph) -> f32 {
     doc.effective_run_props(paragraph, &kernova_document::RunProps::default())
         .font_size
         .unwrap_or(10.5)

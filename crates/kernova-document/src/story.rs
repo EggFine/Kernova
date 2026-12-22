@@ -141,7 +141,9 @@ impl Document {
     pub fn place_in_story(&self, block: BlockId) -> Option<(StoryId, usize)> {
         let story = self.story_of(block)?;
         let place = self.place_of(block)?;
-        let first = story.start().map_or(Some(0), |head| Some(self.place_of(head)? + 1))?;
+        let first = story
+            .start()
+            .map_or(Some(0), |head| Some(self.place_of(head)? + 1))?;
         Some((story, place.checked_sub(first)?))
     }
 
