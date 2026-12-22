@@ -4,6 +4,7 @@
 //! the other windows.
 
 use super::PresentationWindow;
+use gpui_kit::Focusable as _;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, MouseButton, TestAppContext, Window,
@@ -637,4 +638,270 @@ fn write_the_sample_presentation() {
     let path = PathBuf::from(std::env::var_os("KERNOVA_SAMPLE").expect("KERNOVA_SAMPLE"));
     let format = PresentationFormat::from_path(&path).unwrap_or(PresentationFormat::Native);
     kernova_format::presentation::save(&path, format, &sample()).expect("save");
+}
+
+// ----- 第 2 步: slides and notes --------------------------------------------
+
+/// The slides' titles, in order: "" for one without.
+fn titles(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        shown
+            .read(cx)
+            .presentation
+            .slides()
+            .iter()
+            .map(|slide| slide.title().unwrap_or_default())
+            .collect()
+    })
+}
+
+fn layouts(
+    shown: &Entity<PresentationWindow>,
+    cx: &mut TestAppContext,
+) -> Vec<kernova_slides::Layout> {
+    cx.update(|cx| {
+        shown
+            .read(cx)
+            .presentation
+            .slides()
+            .iter()
+            .map(|slide| slide.layout)
+            .collect()
+    })
+}
+
+fn focus_pane(
+    window: AnyWindowHandle,
+    shown: &Entity<PresentationWindow>,
+    cx: &mut TestAppContext,
+) {
+    cx.update_window(window, |_, window, cx| {
+        let focus = shown.read(cx).thumbnails.focus_handle(cx);
+        window.focus(&focus, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+async fn sample_window(
+    tag: &str,
+    cx: &mut TestAppContext,
+) -> (PathBuf, AnyWindowHandle, Entity<PresentationWindow>) {
+    let dir = folder(tag, cx);
+    let path = write_sample(&dir, "规划.knp", PresentationFormat::Native);
+    let (window, shown) = open_slides(cx).await;
+    load(window, &shown, path, cx);
+    (dir, window, shown)
+}
+
+#[gpui_kit::test]
+async fn new_slides_follow_powerpoints_layouts_and_undo(cx: &mut TestAppContext) {
+    use kernova_slides::Layout;
+    let (dir, window, shown) = sample_window("new", cx).await;
+    // After the title slide, Ctrl+M adds a title and content slide.
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    assert_eq!(place(&shown, cx), (2, 7));
+    assert_eq!(layouts(&shown, cx)[1], Layout::TitleAndContent);
+    assert_eq!(chosen(&shown, cx), Some(2));
+    cx.update(|cx| assert!(shown.read(cx).is_modified()));
+    // After a title only slide, another title only slide.
+    press(window, "end", cx);
+    press(window, "up", cx);
+    press(window, "up", cx);
+    assert_eq!(place(&shown, cx), (5, 7));
+    press(window, "ctrl-m", cx);
+    assert_eq!(layouts(&shown, cx)[5], Layout::TitleOnly);
+    // 新建幻灯片's menu: a layout of one's choice, here 空白.
+    cx.update_window(window, |_, window, cx| {
+        shown.update(cx, |this, cx| {
+            let after = Some(this.current);
+            this.new_slide_after(after, Some(Layout::Blank), window, cx)
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+    assert_eq!(layouts(&shown, cx)[6], Layout::Blank);
+    assert_eq!(place(&shown, cx), (7, 9));
+    // Each is a step back, and back to as it was saved.
+    for _ in 0..3 {
+        press(window, "ctrl-z", cx);
+    }
+    assert_eq!(place(&shown, cx).1, 6);
+    cx.update(|cx| assert!(!shown.read(cx).is_modified(), "as saved"));
+    press(window, "ctrl-y", cx);
+    assert_eq!(place(&shown, cx), (2, 7), "redo shows the slide it adds");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn slides_are_copied_deleted_moved_and_hidden(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("ops", cx).await;
+    let start = titles(&shown, cx);
+    // Ctrl+D copies the chosen slide after it.
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    press(window, "ctrl-d", cx);
+    let after = titles(&shown, cx);
+    assert_eq!(after.len(), 7);
+    assert_eq!(after[2], "今年做了什么");
+    assert_eq!(place(&shown, cx), (3, 7));
+    // Delete in the slide pane deletes it; the next one shows.
+    focus_pane(window, &shown, cx);
+    press(window, "delete", cx);
+    assert_eq!(titles(&shown, cx), start);
+    assert_eq!(place(&shown, cx), (3, 6));
+    // A drag puts slides elsewhere: 季度数据 before 今年做了什么.
+    let (moved, before) = cx.update(|cx| {
+        let slides = shown.read(cx).presentation.slides();
+        (slides[3].id.0, slides[1].id.0)
+    });
+    cx.update_window(window, |_, window, cx| {
+        shown.update(cx, |this, cx| {
+            this.move_slides(&[moved], Some(before), window, cx)
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+    let order = titles(&shown, cx);
+    assert_eq!(&order[1..4], ["季度数据", "今年做了什么", "三条产品线"]);
+    assert_eq!(place(&shown, cx), (2, 6), "the moved slide stays shown");
+    press(window, "ctrl-z", cx);
+    assert_eq!(titles(&shown, cx), start);
+    // 隐藏幻灯片 hides it from the show, and shows it again.
+    click_label(window, "幻灯片 3：三条产品线", cx);
+    click_id(window, "hide-slide", cx);
+    cx.update(|cx| assert!(shown.read(cx).presentation.slides()[2].hidden));
+    click_id(window, "hide-slide", cx);
+    cx.update(|cx| assert!(!shown.read(cx).presentation.slides()[2].hidden));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_new_layout_and_reset_move_the_placeholders(cx: &mut TestAppContext) {
+    use kernova_slides::Layout;
+    let (dir, window, shown) = sample_window("layout", cx).await;
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    cx.update_window(window, |_, window, cx| {
+        shown.update(cx, |this, cx| {
+            this.apply_layout(Layout::TwoContent, window, cx)
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let slide = &shown.read(cx).presentation.slides()[1];
+        assert_eq!(slide.layout, Layout::TwoContent);
+        assert_eq!(slide.shapes.len(), 3, "a second column is added");
+        assert!(slide.plain_text().contains("演示文稿：从这一步开始"));
+    });
+    // 重设 puts the moved content back on 新的界面.
+    click_label(window, "幻灯片 5：新的界面", cx);
+    click_id(window, "reset-slide", cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let slide = &this.presentation.slides()[4];
+        let content = slide
+            .shapes
+            .iter()
+            .find(|shape| {
+                shape
+                    .placeholder
+                    .is_some_and(|p| p.kind == kernova_slides::PlaceholderKind::Object)
+            })
+            .expect("the content");
+        let template = Layout::TitleAndContent.placeholders(this.presentation.slide_size())[1];
+        assert_eq!(content.frame, template.frame);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn slides_cut_and_copied_paste_into_another_window(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("paste", cx).await;
+    // 新的界面 has the picture: it comes along.
+    click_label(window, "幻灯片 5：新的界面", cx);
+    press(window, "ctrl-c", cx);
+    let (other, pasted) = open_slides(cx).await;
+    focus_slide(other, &pasted, cx);
+    press(other, "ctrl-v", cx);
+    assert_eq!(titles(&pasted, cx), ["", "新的界面"]);
+    assert_eq!(place(&pasted, cx), (2, 2));
+    cx.update(|cx| {
+        let this = pasted.read(cx);
+        let picture = this.presentation.slides()[1]
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.kind {
+                ShapeKind::Picture(picture) => Some(picture.image),
+                _ => None,
+            })
+            .expect("a picture");
+        assert!(
+            this.presentation.image(picture).is_some(),
+            "its picture too"
+        );
+    });
+    // Ctrl+X takes it out of the first.
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    press(window, "ctrl-x", cx);
+    assert_eq!(place(&shown, cx).1, 5);
+    focus_slide(other, &pasted, cx);
+    press(other, "ctrl-v", cx);
+    assert_eq!(titles(&pasted, cx), ["", "新的界面", "今年做了什么"]);
+    // Text copied from elsewhere since pastes no slides.
+    cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("别的".into())));
+    press(other, "ctrl-v", cx);
+    assert_eq!(place(&pasted, cx).1, 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn the_notes_pane_types_into_the_slide_shown(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("notes", cx).await;
+    let input = cx.update(|cx| shown.read(cx).notes.input.clone());
+    cx.update_window(window, |_, window, cx| {
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.input("开场先讲", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, cx| window.input("目标", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        assert_eq!(this.presentation.slides()[0].notes, "开场先讲目标");
+        assert!(this.is_modified());
+    });
+    // Another slide shows its own notes, empty.
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    cx.update(|cx| assert_eq!(input.read(cx).value().as_ref(), ""));
+    click_label(window, "幻灯片 1：Kernova 2027 年度规划", cx);
+    cx.update(|cx| assert_eq!(input.read(cx).value().as_ref(), "开场先讲目标"));
+    // The burst of typing is one step to undo.
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        assert_eq!(this.presentation.slides()[0].notes, "");
+        assert!(!this.is_modified());
+        assert_eq!(input.read(cx).value().as_ref(), "");
+    });
+    // 备注 hides the pane and shows it again.
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("notes-pane").is_some())
+    })
+    .expect("window is open");
+    click_id(window, "toggle-notes", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("notes-pane").is_none())
+    })
+    .expect("window is open");
+    click_id(window, "toggle-notes", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("notes-pane").is_some())
+    })
+    .expect("window is open");
+    let _ = std::fs::remove_dir_all(dir);
 }

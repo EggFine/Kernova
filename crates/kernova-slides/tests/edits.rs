@@ -643,3 +643,73 @@ fn tables_and_adjustments_are_checked() {
     .unwrap();
     assert_eq!(pres.shape(table).unwrap().plain_text(), "\t\n\t");
 }
+
+#[test]
+fn a_new_layout_moves_placeholders_and_keeps_what_they_hold() {
+    let mut pres = Presentation::new();
+    let mut history = History::default();
+    let slide = edit(&mut pres, &mut history, |tx| tx.add_slide(0, Layout::Title));
+    let shapes: Vec<ShapeId> = pres.slides()[0].shapes.iter().map(|s| s.id).collect();
+    edit(&mut pres, &mut history, |tx| {
+        tx.set_text(shapes[0], "年度规划")?;
+        tx.set_text(shapes[1], "产品组")?;
+        tx.add_text_box(slide, Frame::new(0, 0, 914_400, 457_200), "备注")
+    });
+    let before = pres.clone();
+
+    // Title Slide to Title and Content: the centred title becomes the
+    // title, the subtitle the content, each at the new layout's place.
+    edit(&mut pres, &mut history, |tx| {
+        tx.apply_layout(slide, Layout::TitleAndContent)
+    });
+    let after = &pres.slides()[0];
+    assert_eq!(after.layout, Layout::TitleAndContent);
+    let templates = Layout::TitleAndContent.placeholders(pres.slide_size());
+    let title = after.shape(shapes[0]).unwrap();
+    assert_eq!(title.placeholder.unwrap().kind, PlaceholderKind::Title);
+    assert_eq!(title.frame, templates[0].frame);
+    assert_eq!(after.title().as_deref(), Some("年度规划"));
+    let content = after.shape(shapes[1]).unwrap();
+    assert_eq!(content.placeholder.unwrap().kind, PlaceholderKind::Object);
+    assert_eq!(content.frame, templates[1].frame);
+    assert!(after.plain_text().contains("产品组"));
+    assert_eq!(after.shapes.len(), 3, "the text box stays");
+
+    // Two Content adds the second column, empty.
+    edit(&mut pres, &mut history, |tx| {
+        tx.apply_layout(slide, Layout::TwoContent)
+    });
+    let two = &pres.slides()[0];
+    assert_eq!(two.shapes.len(), 4);
+    let added = two.shapes.last().unwrap();
+    assert_eq!(added.placeholder.unwrap().index, 2);
+    let added = added.id;
+
+    // Title Only: the empty column goes, the content that holds text stays.
+    edit(&mut pres, &mut history, |tx| {
+        tx.apply_layout(slide, Layout::TitleOnly)
+    });
+    let only = &pres.slides()[0];
+    assert_eq!(only.shapes.len(), 3);
+    assert!(only.shape(shapes[1]).is_some());
+    assert!(only.shape(added).is_none());
+
+    // Its own layout again puts a moved title back: PowerPoint's 重设.
+    edit(&mut pres, &mut history, |tx| {
+        tx.set_frame(shapes[0], Frame::new(12_700, 12_700, 914_400, 914_400))
+    });
+    edit(&mut pres, &mut history, |tx| {
+        tx.apply_layout(slide, Layout::TitleOnly)
+    });
+    let reset = &pres.slides()[0];
+    assert_eq!(
+        reset.shape(shapes[0]).unwrap().frame,
+        Layout::TitleOnly.placeholders(pres.slide_size())[0].frame
+    );
+
+    // Each is one step back.
+    for _ in 0..5 {
+        history.undo(&mut pres).unwrap();
+    }
+    assert_eq!(pres, before);
+}

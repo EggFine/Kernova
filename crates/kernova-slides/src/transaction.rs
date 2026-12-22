@@ -449,6 +449,75 @@ impl Tx<'_> {
         self.update_props(slide, |props| props.layout = layout)
     }
 
+    /// Gives a slide another layout, as PowerPoint's 版式 does. Each of
+    /// the layout's placeholders takes the slide's placeholder of the same
+    /// part, a title for a title and text or other content for text or
+    /// content, moved to the layout's place with what it holds kept; where
+    /// the slide has none, an empty one is added. The slide's placeholders
+    /// the layout has no place for stay where they are if they hold
+    /// something, and go if they are empty. Shapes that are not
+    /// placeholders are left alone. Giving a slide its own layout puts its
+    /// placeholders back in their places, PowerPoint's 重设.
+    pub fn apply_layout(&mut self, slide: SlideId, layout: Layout) -> Result<(), EditError> {
+        let index = self.slide_index(slide)?;
+        let size = self.pres.slide_size();
+        let placeholders: Vec<(ShapeId, crate::Placeholder, bool)> = self.pres.slides()[index]
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let placeholder = shape.placeholder?;
+                Some((shape.id, placeholder, holds_something(shape)))
+            })
+            .collect();
+        let mut taken = vec![false; placeholders.len()];
+        let mut number = self.pres.slides()[index].shapes.len() + 2;
+        for template in layout.placeholders(size) {
+            let wanted = template.placeholder;
+            // The same kind and index first, then the same part.
+            let found = placeholders
+                .iter()
+                .enumerate()
+                .position(|(i, (_, held, _))| !taken[i] && *held == wanted)
+                .or_else(|| {
+                    placeholders
+                        .iter()
+                        .enumerate()
+                        .position(|(i, (_, held, _))| {
+                            !taken[i] && part(held.kind) == part(wanted.kind)
+                        })
+                });
+            match found {
+                Some(i) => {
+                    taken[i] = true;
+                    self.update_shape(placeholders[i].0, |shape| {
+                        shape.frame = template.frame;
+                        shape.placeholder = Some(wanted);
+                    })?;
+                }
+                None => {
+                    let mut shape = Shape::new(
+                        ShapeId(0),
+                        format!("{} {number}", template.name),
+                        template.frame,
+                        ShapeKind::Geometry(Geometry {
+                            text: TextBody::default(),
+                            ..Geometry::default()
+                        }),
+                    );
+                    number += 1;
+                    shape.placeholder = Some(wanted);
+                    self.add_shape(slide, shape)?;
+                }
+            }
+        }
+        for (i, (id, _, holds)) in placeholders.iter().enumerate() {
+            if !taken[i] && !holds {
+                self.remove_shape(*id)?;
+            }
+        }
+        self.set_layout(slide, layout)
+    }
+
     /// Adds a shape in front of the slide's others, giving it a new id, and
     /// returns that id.
     pub fn add_shape(&mut self, slide: SlideId, shape: Shape) -> Result<ShapeId, EditError> {
@@ -877,5 +946,28 @@ impl Tx<'_> {
         self.pres.apply_step(&step)?;
         self.steps.push(step);
         Ok(())
+    }
+}
+
+/// The part of a slide a placeholder is for, which a new layout keeps:
+/// its title, its text or other content, or one of the footers.
+fn part(kind: crate::PlaceholderKind) -> u8 {
+    use crate::PlaceholderKind::*;
+    match kind {
+        Title | CenterTitle => 0,
+        Date => 2,
+        Footer => 3,
+        SlideNumber => 4,
+        Header => 5,
+        SlideImage => 6,
+        Subtitle | Body | Object | Picture | Table | Chart | Diagram | Media | ClipArt => 1,
+    }
+}
+
+/// Whether a placeholder holds something: text, a picture or a table.
+fn holds_something(shape: &Shape) -> bool {
+    match &shape.kind {
+        ShapeKind::Geometry(geometry) => !geometry.text.is_empty(),
+        ShapeKind::Picture(_) | ShapeKind::Table(_) => true,
     }
 }

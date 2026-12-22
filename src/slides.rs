@@ -6,6 +6,9 @@
 //! 打开, or Ctrl+O here, each in its own window, and are saved in the
 //! format they came in, or as `.knp` or `.pptx`.
 
+mod notes;
+mod operations;
+mod ribbon;
 #[cfg(test)]
 mod tests;
 
@@ -19,7 +22,7 @@ use kernova_editor::fonts::FontBook;
 use kernova_editor::layout::PX_PER_PT;
 use kernova_editor::slide_view::{SlidePictures, paint_slide, slide_points};
 use kernova_format::{FileKind, PresentationFormat};
-use kernova_slides::{History, Layout, Origin, Presentation};
+use kernova_slides::{EditError, History, Layout, Origin, Presentation, SlideId, Tx};
 use neo_ui::chrome::Titlebar;
 use neo_ui::{Button, ThumbnailDelegate, ThumbnailEvent, ThumbnailList, Toast, ZoomControl};
 use std::cell::Cell;
@@ -39,7 +42,12 @@ actions!(
         NextSlide,
         PreviousSlide,
         FirstSlide,
-        LastSlide
+        LastSlide,
+        NewSlide,
+        DuplicateSlides,
+        CutSlides,
+        CopySlides,
+        PasteSlides
     ]
 );
 
@@ -87,6 +95,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("left", PreviousSlide, Some(SLIDE_CONTEXT)),
         KeyBinding::new("home", FirstSlide, Some(SLIDE_CONTEXT)),
         KeyBinding::new("end", LastSlide, Some(SLIDE_CONTEXT)),
+        // PowerPoint's: Ctrl+M a new slide after the current one, Ctrl+D a
+        // copy of the chosen ones, and the clipboard's three.
+        KeyBinding::new(key("cmd-m", "ctrl-m"), NewSlide, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-d", "ctrl-d"), DuplicateSlides, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-x", "ctrl-x"), CutSlides, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-c", "ctrl-c"), CopySlides, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-v", "ctrl-v"), PasteSlides, Some(CONTEXT)),
     ]);
 }
 
@@ -223,13 +238,25 @@ fn slide_label(presentation: &Presentation, ix: usize) -> String {
     }
 }
 
+/// What the last edit was: typing in a slide's notes merges into the edit
+/// before, so that a burst of it is undone in one step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditKind {
+    Other,
+    Notes(SlideId),
+}
+
 pub struct PresentationWindow {
     presentation: Rc<Presentation>,
     history: History,
-    /// How many edits away from the file the presentation is: up with each
-    /// edit and redo, down with each undo.
-    changes: i64,
-    saved_changes: i64,
+    /// Which state of the presentation is shown, and which was saved: each
+    /// edit makes a new one; undo and redo go back to earlier ones.
+    revision: u64,
+    saved_revision: u64,
+    next_revision: u64,
+    undo_revisions: Vec<u64>,
+    redo_revisions: Vec<u64>,
+    last_edit: Option<EditKind>,
     file: Option<SlidesFile>,
     busy: bool,
     /// Set once the user agreed to close, so the next close goes through.
@@ -249,6 +276,10 @@ pub struct PresentationWindow {
     wheel: Rc<Cell<f32>>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The right-click menu, while it is open.
+    context_menu: Option<neo_ui::PointMenu>,
+    notes: notes::NotesPane,
+    ribbon_collapsed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -262,11 +293,8 @@ impl PresentationWindow {
             fonts: fonts.clone(),
             pictures: pictures.clone(),
         };
-        let thumbnails = cx.new(|cx| {
-            ThumbnailList::new(thumbs, window, cx)
-                .reorderable(false)
-                .accessibility_label("幻灯片")
-        });
+        let thumbnails =
+            cx.new(|cx| ThumbnailList::new(thumbs, window, cx).accessibility_label("幻灯片"));
         let picked = cx.subscribe_in(&thumbnails, window, Self::thumbnail_event);
         // The look follows the system from light to dark and back.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
@@ -286,11 +314,17 @@ impl PresentationWindow {
         window.focus(&focus, cx);
         #[cfg(test)]
         tests::OPENED.with(|opened| opened.borrow_mut().push(cx.entity().downgrade()));
+        let notes = notes::NotesPane::new(window, cx);
+        let typed = cx.subscribe_in(&notes.input, window, Self::notes_event);
         let mut this = PresentationWindow {
             presentation,
             history: History::new(100),
-            changes: 0,
-            saved_changes: 0,
+            revision: 0,
+            saved_revision: 0,
+            next_revision: 1,
+            undo_revisions: Vec::new(),
+            redo_revisions: Vec::new(),
+            last_edit: None,
             file: None,
             busy: false,
             closing: false,
@@ -304,7 +338,10 @@ impl PresentationWindow {
             wheel: Rc::default(),
             focus,
             scroll: ScrollHandle::new(),
-            _subscriptions: vec![picked, appearance],
+            context_menu: None,
+            notes,
+            ribbon_collapsed: false,
+            _subscriptions: vec![picked, appearance, typed],
         };
         this.show_slide(0, cx);
         this.update_title(window, cx);
@@ -312,7 +349,7 @@ impl PresentationWindow {
     }
 
     fn is_modified(&self) -> bool {
-        self.changes != self.saved_changes
+        self.revision != self.saved_revision
     }
 
     fn display_name(&self) -> String {
@@ -337,11 +374,62 @@ impl PresentationWindow {
     fn replace(&mut self, presentation: Presentation, cx: &mut Context<Self>) {
         self.presentation = Rc::new(presentation);
         self.history.clear();
-        self.changes = 0;
-        self.saved_changes = 0;
+        self.revision = 0;
+        self.saved_revision = 0;
+        self.next_revision = 1;
+        self.undo_revisions.clear();
+        self.redo_revisions.clear();
+        self.last_edit = None;
         self.refresh_slides(cx);
         self.current = usize::MAX;
         self.show_slide(0, cx);
+    }
+
+    /// Makes an edit, recorded for undo. `kind` says what it is: one in a
+    /// slide's notes right after another there merges into it.
+    fn edit<T>(
+        &mut self,
+        kind: EditKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
+        let presentation = Rc::make_mut(&mut self.presentation);
+        let (value, transaction) = presentation.edit(Origin::User, f)?;
+        if transaction.is_empty() {
+            return Ok(value);
+        }
+        let merged = kind != EditKind::Other && self.last_edit == Some(kind);
+        if merged {
+            self.history.record_merged(transaction);
+        } else {
+            self.history.record(transaction);
+            self.undo_revisions.push(self.revision);
+            self.redo_revisions.clear();
+        }
+        self.revision = self.next_revision;
+        self.next_revision += 1;
+        self.last_edit = Some(kind);
+        self.refresh_slides(cx);
+        self.update_title(window, cx);
+        cx.notify();
+        Ok(value)
+    }
+
+    /// Makes an edit, telling the user if it cannot be made.
+    fn try_edit<T>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Option<T> {
+        match self.edit(EditKind::Other, window, cx, f) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.notify(Toast::error(error.to_string()), window, cx);
+                None
+            }
+        }
     }
 
     /// Hands the presentation as it is now to the slide pane.
@@ -385,6 +473,7 @@ impl PresentationWindow {
         if changed {
             self.scroll.set_offset(point(px(0.), px(0.)));
         }
+        self.sync_notes(cx);
         cx.notify();
     }
 
@@ -400,6 +489,7 @@ impl PresentationWindow {
                 let active = list.read(cx).selection().1;
                 if let Some(index) = active.and_then(|key| self.index_of(key)) {
                     self.current = index;
+                    self.sync_notes(cx);
                     cx.notify();
                 }
             }
@@ -409,7 +499,24 @@ impl PresentationWindow {
                     window.focus(&self.focus, cx);
                 }
             }
-            _ => {}
+            ThumbnailEvent::Reorder { keys, before } => {
+                let (keys, before) = (keys.clone(), *before);
+                self.move_slides(&keys, before, window, cx);
+            }
+            ThumbnailEvent::Delete(keys) => {
+                let keys = keys.clone();
+                self.delete_slides(&keys, window, cx);
+            }
+            ThumbnailEvent::Insert { after } => {
+                let after = after.and_then(|key| self.index_of(key));
+                self.new_slide_after(after, None, window, cx);
+            }
+            ThumbnailEvent::ContextMenu { keys, position } => {
+                let (keys, position) = (keys.clone(), *position);
+                cx.defer_in(window, move |this, window, cx| {
+                    this.open_slide_menu(keys, position, window, cx)
+                });
+            }
         }
     }
 
@@ -517,23 +624,39 @@ impl PresentationWindow {
 
     fn undo(&mut self, _: &UndoEdit, window: &mut Window, cx: &mut Context<Self>) {
         let presentation = Rc::make_mut(&mut self.presentation);
-        if let Ok(Some(_)) = self.history.undo(presentation) {
-            self.changes -= 1;
-            self.after_history(window, cx);
+        if let Ok(Some(transaction)) = self.history.undo(presentation) {
+            self.redo_revisions.push(self.revision);
+            self.revision = self.undo_revisions.pop().unwrap_or(0);
+            self.after_history(&transaction, window, cx);
         }
     }
 
     fn redo(&mut self, _: &RedoEdit, window: &mut Window, cx: &mut Context<Self>) {
         let presentation = Rc::make_mut(&mut self.presentation);
-        if let Ok(Some(_)) = self.history.redo(presentation) {
-            self.changes += 1;
-            self.after_history(window, cx);
+        if let Ok(Some(transaction)) = self.history.redo(presentation) {
+            self.undo_revisions.push(self.revision);
+            self.revision = self.redo_revisions.pop().unwrap_or(self.next_revision);
+            self.after_history(&transaction, window, cx);
         }
     }
 
-    fn after_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// After an undo or a redo, the slide it changed is shown, as
+    /// PowerPoint does.
+    fn after_history(
+        &mut self,
+        transaction: &kernova_slides::Transaction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_edit = None;
         self.refresh_slides(cx);
-        self.show_slide(self.current, cx);
+        let changed = transaction
+            .written_slides()
+            .into_iter()
+            .find_map(|slide| self.presentation.slide_index(slide));
+        let shown = changed.unwrap_or(self.current);
+        self.current = usize::MAX;
+        self.show_slide(shown, cx);
         self.update_title(window, cx);
     }
 
@@ -735,7 +858,9 @@ impl PresentationWindow {
     ) {
         file.dropped.clear();
         let presentation = self.presentation.clone();
-        let changes = self.changes;
+        let revision = self.revision;
+        // What is typed after the save is an edit of its own.
+        self.last_edit = None;
         self.busy = true;
         cx.notify();
         let task = cx.background_spawn({
@@ -752,7 +877,7 @@ impl PresentationWindow {
                         crate::state::update(cx, |state| state.recent.add(&file.path));
                         let format = file.format;
                         this.file = Some(file);
-                        this.saved_changes = changes;
+                        this.saved_revision = revision;
                         this.update_title(window, cx);
                         if format == PresentationFormat::Pptx {
                             this.notify(
@@ -1079,6 +1204,16 @@ impl PresentationWindow {
                 row.child(div().flex_shrink_0().child("正在处理…"))
             })
             .child(
+                Button::new("toggle-notes")
+                    .ghost()
+                    .small()
+                    .icon(IconName::StickyNote)
+                    .label("备注")
+                    .tooltip("显示或隐藏备注窗格")
+                    .selected(self.notes.shown)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_notes(window, cx))),
+            )
+            .child(
                 ZoomControl::new("zoom", self.shown_zoom().round())
                     .range(LEAST_ZOOM, MOST_ZOOM)
                     .centred_on(100.)
@@ -1110,9 +1245,12 @@ impl PresentationWindow {
 
 impl Render for PresentationWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.take_pending_notes(window, cx);
         let title_bar = self.title_bar(cx);
+        let ribbon = self.ribbon(cx);
         let pane = self.slide_pane(cx);
         let area = self.slide_area(cx);
+        let notes = self.notes_pane(cx);
         let status = self.status_bar(window, cx);
         v_flex()
             .key_context(CONTEXT)
@@ -1130,15 +1268,29 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::previous_slide))
             .on_action(cx.listener(Self::first_slide))
             .on_action(cx.listener(Self::last_slide))
+            .on_action(cx.listener(Self::new_slide))
+            .on_action(cx.listener(Self::duplicate_slides))
+            .on_action(cx.listener(Self::cut_slides))
+            .on_action(cx.listener(Self::copy_slides))
+            .on_action(cx.listener(Self::paste_slides))
             .child(title_bar)
+            .child(ribbon)
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
                     .child(pane)
-                    .child(area),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(area)
+                            .children(notes),
+                    ),
             )
             .child(status)
+            .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))
     }
 }

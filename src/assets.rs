@@ -98,6 +98,13 @@ gpui_kit::assets::icon_assets!(
         FileSpreadsheet,
         Presentation,
         Maximize,
+        SquarePlus,
+        LayoutTemplate,
+        RotateCcw,
+        CopyPlus,
+        Trash,
+        EyeOff,
+        StickyNote,
         // The workbook's 开始: alignment, wrapping, fill, borders, number
         // formats and clearing.
         AlignVerticalJustifyStart,
