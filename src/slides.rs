@@ -7,6 +7,7 @@
 //! format they came in, or as `.knp` or `.pptx`.
 
 mod backstage;
+mod design;
 mod insert;
 mod notes;
 mod objects;

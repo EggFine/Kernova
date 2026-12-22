@@ -13,8 +13,8 @@ use gpui_kit::{
 use kernova_format::PresentationFormat;
 use kernova_slides::{
     Alignment, Bullet, Color, Crop, Frame, Geometry, ImageData, ImageFormat, LineEnd, Origin,
-    Outline, Picture, Presentation, Shape, ShapeId, ShapeKind, Table, TextBody, TextParagraph,
-    TextRun, VerticalAnchor,
+    Outline, Picture, Presentation, Shape, ShapeId, ShapeKind, SlideSize, Table, TextBody,
+    TextParagraph, TextRun, VerticalAnchor,
 };
 use neo_look::{Look, Motion};
 use std::path::{Path, PathBuf};
@@ -2098,5 +2098,221 @@ async fn the_file_tab_shows_new_and_open_and_escape_goes_back(cx: &mut TestAppCo
     assert!(!cx.did_prompt_for_paths());
     press(window, "ctrl-f12", cx);
     assert!(cx.did_prompt_for_paths());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ----- 第 6 步: 设计 ------------------------------------------------------------
+
+/// Every shape of the presentation, slide by slide: its frame, and the
+/// size of its first run, if it has text.
+fn every_shape(
+    shown: &Entity<PresentationWindow>,
+    cx: &mut TestAppContext,
+) -> Vec<(String, Frame, Option<f32>)> {
+    cx.update(|cx| {
+        shown
+            .read(cx)
+            .presentation
+            .slides()
+            .iter()
+            .flat_map(|slide| slide.shapes.iter())
+            .map(|shape| {
+                let size = shape
+                    .text()
+                    .and_then(|text| text.paragraphs.first())
+                    .and_then(|paragraph| paragraph.runs.first())
+                    .and_then(|run| run.format.size);
+                (shape.plain_text(), shape.frame, size)
+            })
+            .collect()
+    })
+}
+
+fn slide_size(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> SlideSize {
+    cx.update(|cx| shown.read(cx).presentation.slide_size())
+}
+
+fn pick_slide_size(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) {
+    click_id(window, "slide-size", cx);
+    click_label(window, label, cx);
+}
+
+#[gpui_kit::test]
+async fn a_new_slide_size_scales_the_content_as_asked_in_one_step(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("slide-size", cx).await;
+    click_id(window, "ribbon-tab-design", cx);
+    let before = every_shape(&shown, cx);
+    let (wide, standard) = (SlideSize::WIDESCREEN, SlideSize::STANDARD);
+    let named = |shapes: &[(String, Frame, Option<f32>)], text: &str| {
+        shapes
+            .iter()
+            .find(|(each, _, _)| each == text)
+            .cloned()
+            .unwrap_or_else(|| panic!("a shape holding {text:?}"))
+    };
+    // To 4:3, 确保适合: three quarters as large, in the middle top to
+    // bottom; sizes of the master's (the title's 44) and the shape's own
+    // (the box's 28) alike.
+    pick_slide_size(window, "标准 (4:3), 25.4 × 19.05 厘米", cx);
+    click_id(window, answer(0), cx);
+    assert_eq!(slide_size(&shown, cx), standard);
+    let after = every_shape(&shown, cx);
+    let dy = (standard.height as f64 - wide.height as f64 * 0.75) / 2.0;
+    for text in ["文档", "三条产品线"] {
+        let (_, old, _) = named(&before, text);
+        let (_, new, _) = named(&after, text);
+        assert_eq!(new.x, (old.x as f64 * 0.75).round() as i64, "{text}");
+        assert_eq!(new.y, (old.y as f64 * 0.75 + dy).round() as i64, "{text}");
+        assert_eq!(
+            new.width,
+            (old.width as f64 * 0.75).round() as i64,
+            "{text}"
+        );
+    }
+    assert_eq!(named(&after, "文档").2, Some(21.0));
+    assert_eq!(named(&after, "三条产品线").2, Some(33.0));
+    let table = cx.update(|cx| {
+        shown
+            .read(cx)
+            .presentation
+            .slides()
+            .iter()
+            .flat_map(|slide| slide.shapes.iter())
+            .find_map(|shape| match &shape.kind {
+                ShapeKind::Table(table) => Some((shape.frame, table.clone())),
+                _ => None,
+            })
+            .expect("the sample's table")
+    });
+    assert_eq!(table.1.columns, vec![1_828_800; 4]);
+    assert_eq!(table.0.width, 4 * 1_828_800);
+    // One step to undo.
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(slide_size(&shown, cx), wide);
+    assert_eq!(every_shape(&shown, cx), before);
+    // 最大化 keeps the size and cuts as much off each side; 取消 changes
+    // nothing.
+    pick_slide_size(window, "标准 (4:3), 25.4 × 19.05 厘米", cx);
+    click_id(window, answer(2), cx);
+    assert_eq!(slide_size(&shown, cx), wide);
+    pick_slide_size(window, "标准 (4:3), 25.4 × 19.05 厘米", cx);
+    click_id(window, answer(1), cx);
+    let after = every_shape(&shown, cx);
+    let (_, old, old_size) = named(&before, "文档");
+    let (_, new, new_size) = named(&after, "文档");
+    let dx = (standard.width - wide.width) / 2;
+    assert_eq!((new.x, new.y, new.width), (old.x + dx, old.y, old.width));
+    assert_eq!(new_size, old_size);
+    // Back to 16:9 the content fits as it is, so nothing is asked.
+    pick_slide_size(window, "宽屏 (16:9), 33.87 × 19.05 厘米", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find(answer(0)).is_none(), "no question")
+    })
+    .expect("window is open");
+    assert_eq!(slide_size(&shown, cx), wide);
+    assert_eq!(named(&every_shape(&shown, cx), "文档").1, old);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_slide_size_of_ones_own_is_typed_or_turned(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("custom-size", cx).await;
+    click_id(window, "ribbon-tab-design", cx);
+    pick_slide_size(window, "自定义幻灯片大小…", cx);
+    // 纵向 turns the widescreen slide on its side, its sides kept exact.
+    click_label(window, "纵向", cx);
+    click_id(window, "apply-slide-size", cx);
+    click_id(window, answer(0), cx);
+    assert_eq!(
+        slide_size(&shown, cx),
+        SlideSize {
+            width: SlideSize::WIDESCREEN.height,
+            height: SlideSize::WIDESCREEN.width,
+        }
+    );
+    // A side too short is refused, and the dialog stays.
+    let turned = slide_size(&shown, cx);
+    pick_slide_size(window, "自定义幻灯片大小…", cx);
+    click_label(window, "宽度（厘米）", cx);
+    press(window, "ctrl-a", cx);
+    type_in(window, "1", cx);
+    click_id(window, "apply-slide-size", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("apply-slide-size").is_some());
+    })
+    .expect("window is open");
+    assert_eq!(slide_size(&shown, cx), turned);
+    // 20 by 40 centimetres is no preset; larger both ways, the content
+    // fits as it is, so nothing is asked.
+    click_label(window, "宽度（厘米）", cx);
+    press(window, "ctrl-a", cx);
+    type_in(window, "20", cx);
+    click_label(window, "高度（厘米）", cx);
+    press(window, "ctrl-a", cx);
+    type_in(window, "40 厘米", cx);
+    click_id(window, "apply-slide-size", cx);
+    assert_eq!(
+        slide_size(&shown, cx),
+        SlideSize {
+            width: 7_200_000,
+            height: 14_400_000,
+        }
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("background", cx).await;
+    let backgrounds = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            shown
+                .read(cx)
+                .presentation
+                .slides()
+                .iter()
+                .map(|slide| slide.background)
+                .collect::<Vec<_>>()
+        })
+    };
+    let count = backgrounds(&shown, cx).len();
+    click_id(window, "ribbon-tab-design", cx);
+    // 重置背景 has nothing to do yet.
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("background-reset").disabled(), Some(true));
+    })
+    .expect("window is open");
+    // The light blue of the standard colours goes on the slide shown.
+    click_id(window, "format-background", cx);
+    let grid = gpui_kit::ElementId::from((
+        gpui_kit::ElementId::from("background-colour-menu"),
+        "standard",
+    ));
+    click_id(
+        window,
+        gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-6"))),
+        cx,
+    );
+    let blue = Some(Color::rgb(0x00, 0xB0, 0xF0));
+    let mut expected = vec![None; count];
+    expected[0] = blue;
+    assert_eq!(backgrounds(&shown, cx), expected);
+    // 全部应用 gives every slide this one's; 重置背景 takes it off the
+    // chosen slide; each one step to undo.
+    press(window, "escape", cx);
+    click_id(window, "background-apply-all", cx);
+    assert_eq!(backgrounds(&shown, cx), vec![blue; count]);
+    click_id(window, "background-reset", cx);
+    expected = vec![blue; count];
+    expected[0] = None;
+    assert_eq!(backgrounds(&shown, cx), expected);
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(backgrounds(&shown, cx), vec![blue; count]);
+    press(window, "ctrl-z", cx);
+    let mut first = vec![None; count];
+    first[0] = blue;
+    assert_eq!(backgrounds(&shown, cx), first);
     let _ = std::fs::remove_dir_all(dir);
 }

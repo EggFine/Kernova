@@ -3,7 +3,7 @@
 //! slides), 幻灯片 (新建幻灯片 with its layouts, 版式, 重设, 复制幻灯片 and
 //! 删除), 字体 and 段落 (for the text being edited, or all the text of the
 //! selected shapes) and 绘图's 排列 (the order, alignment and turning of the
-//! selected shapes). The other tabs come with the steps that need them.
+//! selected shapes). 插入 is in `insert`, 设计 in `design`.
 
 use super::insert::{
     HeaderFooter, InsertLink, InsertPicture, InsertTableDialog, InsertTextBox, Placing, SHAPES,
@@ -35,6 +35,7 @@ use std::rc::Rc;
 
 const HOME: &str = "home";
 const INSERT: &str = "insert";
+const DESIGN: &str = "design";
 
 /// A small picture of a layout: its placeholders as boxes on a slide, as
 /// PowerPoint's menu of layouts shows them.
@@ -109,13 +110,17 @@ pub(super) struct TextTools {
     /// What the font colour button applies: the colour used last,
     /// PowerPoint's red to begin with; `None` is 自动.
     last_color: Option<Hex>,
-    /// The tab shown: 开始 or 插入.
+    /// The tab shown: 开始, 插入 or 设计.
     pub(super) tab: &'static str,
     /// Whether 形状's gallery and 表格's grid are open, and how many rows
     /// and columns the pointer is over in the grid.
     pub(super) shapes_open: bool,
     pub(super) table_open: bool,
     pub(super) table_hover: Option<(usize, usize)>,
+    /// Whether 设置背景格式 is open, and the background colours used
+    /// lately.
+    pub(super) background_open: bool,
+    pub(super) background_recent: Vec<Hex>,
 }
 
 impl TextTools {
@@ -134,6 +139,8 @@ impl TextTools {
             shapes_open: false,
             table_open: false,
             table_hover: None,
+            background_open: false,
+            background_recent: Vec::new(),
         }
     }
 }
@@ -147,11 +154,11 @@ fn size_text(points: f32) -> String {
     }
 }
 
-fn to_hex(color: Color) -> Hex {
+pub(super) fn to_hex(color: Color) -> Hex {
     Hex::new(color.r, color.g, color.b)
 }
 
-fn to_color(hex: Hex) -> Color {
+pub(super) fn to_color(hex: Hex) -> Color {
     let [r, g, b] = hex.parts();
     let part = |value: f32| (value * 255.).round() as u8;
     Color::rgb(part(r), part(g), part(b))
@@ -164,6 +171,8 @@ impl PresentationWindow {
     pub(super) fn ribbon(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let groups = if self.home.tab == INSERT {
             self.insert_groups(cx)
+        } else if self.home.tab == DESIGN {
+            self.design_groups(cx)
         } else {
             vec![
                 self.clipboard_group(cx),
@@ -178,6 +187,7 @@ impl PresentationWindow {
             .tab(RibbonTab::app("file", "文件"))
             .tab(RibbonTab::new(HOME, "开始"))
             .tab(RibbonTab::new(INSERT, "插入"))
+            .tab(RibbonTab::new(DESIGN, "设计"))
             .selected(self.home.tab)
             // 文件 opens the backstage, at 打开.
             .on_app(move |_, window, cx| {
@@ -186,7 +196,11 @@ impl PresentationWindow {
                 });
             })
             .on_select(cx.listener(|this, id: &SharedString, window, cx| {
-                this.home.tab = if id.as_ref() == INSERT { INSERT } else { HOME };
+                this.home.tab = match id.as_ref() {
+                    INSERT => INSERT,
+                    DESIGN => DESIGN,
+                    _ => HOME,
+                };
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))

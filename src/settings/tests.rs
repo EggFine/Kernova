@@ -206,20 +206,30 @@ async fn choices_on_appearance_go_on_every_window_and_are_kept(cx: &mut TestAppC
     // The file holds it for the next run.
     let read = StateStore::at(Some(dir.join("state.json")));
     assert_eq!(read.state().look.as_ref(), Some(&kept));
-    // Following the system, a change of the system's look comes through;
-    // with 跟随系统 off, it does not. The test window is light.
-    cx.update_window(window, |_, window, cx| {
-        super::system_appearance_changed(window, cx)
-    })
-    .expect("window is open");
+    // Picked by hand, dark holds while the system stays light: a window
+    // opening tells the system's look too, which is no change. The test
+    // windows are light.
+    assert_eq!(kept.system, "light");
+    let system_says = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            super::system_appearance_changed(window, cx)
+        })
+        .expect("window is open");
+    };
+    system_says(window, cx);
+    assert_eq!(cx.update(|cx| neo_look::chosen(cx).mode()), Mode::Dark);
+    // So does it after a restart, the system as it was.
+    assert_eq!(cx.update(|cx| super::starting_look(cx)).mode(), Mode::Dark);
+    // When the system does change, following it, the look comes along; with
+    // 跟随系统 off, it does not.
+    cx.update(|cx| cx.set_global(super::SystemSeen(Mode::Dark)));
+    system_says(window, cx);
     assert_eq!(cx.update(|cx| neo_look::chosen(cx).mode()), Mode::Light);
     click(window, segment("neo-look-mode", "1"), cx);
     click(window, "neo-follow-system", cx);
     assert!(!state(cx).look.expect("kept").follow_system);
-    cx.update_window(window, |_, window, cx| {
-        super::system_appearance_changed(window, cx)
-    })
-    .expect("window is open");
+    cx.update(|cx| cx.set_global(super::SystemSeen(Mode::Dark)));
+    system_says(window, cx);
     assert_eq!(cx.update(|cx| neo_look::chosen(cx).mode()), Mode::Dark);
     // Turned on again, it takes the system's look at once.
     click(window, "neo-follow-system", cx);

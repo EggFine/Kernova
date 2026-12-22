@@ -48,6 +48,8 @@ pub(crate) fn init(cx: &mut App) {
     // From anywhere, as in Word and most apps.
     cx.bind_keys([KeyBinding::new(key, OpenSettings, None)]);
     cx.on_action(|_: &OpenSettings, cx| open_settings(None, cx));
+    let seen = crate::workspace::system_mode(cx.window_appearance());
+    cx.set_global(SystemSeen(seen));
 }
 
 // ----- The look, kept ---------------------------------------------------------------
@@ -58,6 +60,11 @@ pub(crate) fn init(cx: &mut App) {
 #[serde(default, rename_all = "camelCase")]
 pub struct SavedLook {
     pub follow_system: bool,
+    /// The system's light or dark when the look was kept: while it follows
+    /// the system, light or dark picked by hand holds until the system goes
+    /// the other way, after a restart too. Empty in files kept before.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub system: String,
     pub mode: String,
     pub accent: String,
     pub custom_accent: String,
@@ -78,6 +85,7 @@ impl SavedLook {
     pub fn from_look(look: &Look, follow_system: bool) -> Self {
         SavedLook {
             follow_system,
+            system: String::new(),
             mode: look.mode().id().to_owned(),
             accent: look.accent().id().to_owned(),
             custom_accent: look.custom_accent().text(),
@@ -133,25 +141,36 @@ pub(crate) fn follows_system(cx: &App) -> bool {
         .is_none_or(|look| look.follow_system)
 }
 
-/// The look Kernova starts with: the one kept, light or dark as the system
-/// is while it follows the system.
+/// The look Kernova starts with: the one kept; while it follows the system,
+/// light or dark as the system is, unless it was picked by hand and the
+/// system has not changed since.
 pub(crate) fn starting_look(cx: &App) -> Look {
     let saved = state::current(cx).look.unwrap_or_default();
     let look = saved.look();
-    if saved.follow_system {
-        look.with_mode(crate::workspace::system_mode(cx.window_appearance()))
+    let system = crate::workspace::system_mode(cx.window_appearance());
+    if saved.follow_system && saved.system != system.id() {
+        look.with_mode(system)
     } else {
         look
     }
 }
 
+/// The system's light or dark as last seen. A window that opens tells its
+/// appearance as well, which is not the system changing: light or dark
+/// picked by hand stays until the system really goes the other way.
+struct SystemSeen(neo_look::Mode);
+
+impl Global for SystemSeen {}
+
 /// What each window does when the system goes from light to dark or back:
-/// the look follows, unless the person picked light or dark.
+/// the look follows, unless the person turned 跟随系统 off.
 pub(crate) fn system_appearance_changed(window: &Window, cx: &mut App) {
-    if !follows_system(cx) {
+    let mode = crate::workspace::system_mode(window.appearance());
+    let seen = cx.try_global::<SystemSeen>().map(|seen| seen.0);
+    cx.set_global(SystemSeen(mode));
+    if seen.is_none_or(|seen| seen == mode) || !follows_system(cx) {
         return;
     }
-    let mode = crate::workspace::system_mode(window.appearance());
     if neo_look::chosen(cx).mode() != mode {
         neo_look::choose(neo_look::chosen(cx).with_mode(mode), cx);
         cx.refresh_windows();
@@ -161,8 +180,15 @@ pub(crate) fn system_appearance_changed(window: &Window, cx: &mut App) {
 /// Puts `look` on every window, and keeps it.
 fn put_on(look: Look, follow_system: bool, cx: &mut App) {
     neo_look::choose(look.clone(), cx);
+    let system = cx.try_global::<SystemSeen>().map_or_else(
+        || crate::workspace::system_mode(cx.window_appearance()),
+        |seen| seen.0,
+    );
     state::update(cx, |state| {
-        state.look = Some(SavedLook::from_look(&look, follow_system));
+        state.look = Some(SavedLook {
+            system: system.id().to_owned(),
+            ..SavedLook::from_look(&look, follow_system)
+        });
     });
     cx.refresh_windows();
 }
@@ -694,8 +720,11 @@ impl Render for SettingsWindow {
                         let _ = shown.update(cx, |this, cx| this.show(page, cx));
                     }
                 });
+        // The page sits in the header's column, 48rem at most with 1.5rem
+        // each side, so that the title and the page start in one line.
         let rem = window.rem_size();
-        let width = window.viewport_size().width - rem * (SIDEBAR_WIDTH.0 + 4.);
+        let column = (window.viewport_size().width - rem * SIDEBAR_WIDTH.0).min(rem * 48.);
+        let width = column - rem * 3.;
         let content = match page {
             SettingsPage::Appearance => self.appearance_page(width, cx),
             SettingsPage::About => self.about_page(cx),
@@ -726,9 +755,16 @@ impl Render for SettingsWindow {
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()
-                                    .px_8()
-                                    .pb_8()
-                                    .child(content)
+                                    .child(
+                                        div()
+                                            .mx_auto()
+                                            .w_full()
+                                            .max_w(rems(48.))
+                                            .px_6()
+                                            .pt_6()
+                                            .pb_8()
+                                            .child(content),
+                                    )
                                     .test_support(),
                             ),
                     ),
