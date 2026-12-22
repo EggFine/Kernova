@@ -15,6 +15,7 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 
 const CONTENT_TYPES: &str = "[Content_Types].xml";
 const CT_ORDER: &[&str] = &["ct:Default", "ct:Override"];
+const RELATIONSHIPS: &str = "application/vnd.openxmlformats-package.relationships+xml";
 /// The relationship from the package to its digital signatures.
 const SIGNATURES: &str = "/digital-signature/origin";
 
@@ -646,7 +647,12 @@ impl<'a> Editor<'a> {
             if !rels.changed {
                 continue;
             }
-            let part = rels_part(&source);
+            // Beside its part, and spelled like it.
+            let name = match self.written.get(&source) {
+                Some(content) => Some(content.name.clone()),
+                None => self.package.entry_name(&source),
+            };
+            let part = rels_part(name.as_deref().unwrap_or(&source));
             if rels.tree.root.elements().next().is_none() && !source.is_empty() {
                 let id = key(&part);
                 self.written.remove(&id);
@@ -654,6 +660,7 @@ impl<'a> Editor<'a> {
                     self.removed.insert(id);
                 }
             } else {
+                self.set_content_type(&part, RELATIONSHIPS);
                 self.put(&part, rels.tree.write().into_bytes())?;
             }
         }

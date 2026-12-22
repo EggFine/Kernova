@@ -106,11 +106,20 @@ struct Piece {
     elem: Elem,
     /// How it looks, with what its layout gives it.
     format: RunFormat,
+    /// What it says itself of how it looks.
+    own: RunFormat,
     /// Its letters: tokens of the file's text.
     tokens: Range<usize>,
+    /// The level of its paragraph.
+    level: usize,
 }
 
 impl Piece {
+    /// Whether it has to say itself how it looks on a level.
+    fn needs(&self, level: &StyleLevel) -> bool {
+        format_at_level(&self.format, &self.own, level) != self.format
+    }
+
     /// Whether it leads somewhere the model does not know: to another slide
     /// or to a macro.
     fn leads_elsewhere(&self) -> bool {
@@ -137,6 +146,31 @@ struct Source {
     elem: Elem,
     /// The same as the model has it, with what its layout gives it.
     paragraph: TextParagraph,
+    /// What it says itself of its alignment and its bullet.
+    own: (Option<Alignment>, Option<Bullet>),
+}
+
+/// What text that goes to a level looked like, for finding out what has to
+/// be said there: what the layout gave it is left to the level it is on now,
+/// as long as that has something to say.
+fn at_level<T: Clone>(was: &Option<T>, own: &Option<T>, level: &Option<T>) -> Option<T> {
+    was.clone().filter(|_| own.is_some() || level.is_some())
+}
+
+fn format_at_level(was: &RunFormat, own: &RunFormat, level: &StyleLevel) -> RunFormat {
+    RunFormat {
+        bold: at_level(&was.bold, &own.bold, &level.bold),
+        italic: at_level(&was.italic, &own.italic, &level.italic),
+        size: at_level(&was.size, &own.size, &level.size),
+        color: at_level(&was.color, &own.color, &level.color),
+        font: at_level(&was.font, &own.font, &level.font),
+        font_east_asian: at_level(
+            &was.font_east_asian,
+            &own.font_east_asian,
+            &level.font_east_asian,
+        ),
+        ..was.clone()
+    }
 }
 
 /// A stretch of the new text that comes from one piece and looks one way.
@@ -198,11 +232,13 @@ impl TextPatch<'_> {
                 let mut quiet = Warnings::default();
                 let xml = elem.to_xml();
                 let mut paragraph = self.context.paragraph(&xml, self.font_color, &mut quiet);
+                let own = (paragraph.alignment, paragraph.bullet.clone());
                 let (theirs, ours) = (self.inherited)(usize::from(paragraph.level));
                 bake_paragraph(&mut paragraph, &theirs, &ours);
                 Source {
                     elem: elem.clone(),
                     paragraph,
+                    own,
                 }
             })
             .collect();
@@ -220,6 +256,7 @@ impl TextPatch<'_> {
         let blank = Source {
             elem: Elem::new(body.scope(), "a:p"),
             paragraph: TextParagraph::default(),
+            own: (None, None),
         };
         for stretch in same {
             if b < stretch.b {
@@ -324,8 +361,18 @@ impl TextPatch<'_> {
                     .cloned()
             };
             let mut children: Vec<Item> = Vec::new();
-            if let Some(props) =
-                self.paragraph_props(of("a:pPr"), &source.paragraph, paragraph, elem.scope())
+            let (theirs, _) = (self.inherited)(usize::from(paragraph.level));
+            let was = TextParagraph {
+                runs: Vec::new(),
+                alignment: at_level(
+                    &source.paragraph.alignment,
+                    &source.own.0,
+                    &theirs.alignment,
+                ),
+                bullet: at_level(&source.paragraph.bullet, &source.own.1, &theirs.bullet),
+                ..source.paragraph.clone()
+            };
+            if let Some(props) = self.paragraph_props(of("a:pPr"), &was, paragraph, elem.scope())
             {
                 children.push(props.into());
             }
@@ -395,14 +442,16 @@ impl TextPatch<'_> {
                 let run = runs.iter().position(|(at, _)| *at == place);
                 let start = changed.tokens.len();
                 let run = run.map(|run| runs.swap_remove(run).1);
-                if let Some(run) = &run {
+                if let Some((run, _)) = &run {
                     push_tokens(&mut changed.tokens, run);
                 }
                 match run {
-                    Some(run) if changed.tokens.len() > start => changed.pieces.push(Piece {
+                    Some((run, own)) if changed.tokens.len() > start => changed.pieces.push(Piece {
                         elem: child.clone(),
                         format: run.format,
+                        own,
                         tokens: start..changed.tokens.len(),
+                        level: usize::from(sources[index].paragraph.level),
                     }),
                     _ => changed.unknown.push(Unknown {
                         item: child.clone().into(),
@@ -418,14 +467,22 @@ impl TextPatch<'_> {
         changed
     }
 
-    /// The runs, breaks and fields of a paragraph of the file as they look.
-    fn pieces(&self, paragraph: &Element, level: u8) -> Vec<(usize, TextRun)> {
+    /// The runs, breaks and fields of a paragraph of the file as they look,
+    /// and what they say of that themselves.
+    fn pieces(&self, paragraph: &Element, level: u8) -> Vec<(usize, (TextRun, RunFormat))> {
         let mut quiet = Warnings::default();
         let (theirs, ours) = (self.inherited)(usize::from(level));
-        let mut pieces = self
+        let pieces = self
             .context
             .pieces(paragraph, self.font_color, &mut quiet);
-        for (_, run) in &mut pieces {
+        let mut pieces: Vec<(usize, (TextRun, RunFormat))> = pieces
+            .into_iter()
+            .map(|(place, run)| {
+                let own = run.format.clone();
+                (place, (run, own))
+            })
+            .collect();
+        for (_, (run, _)) in &mut pieces {
             bake_format(&mut run.format, &theirs, &ours);
             // The model keeps text without what XML has no place for.
             let mut alone = TextParagraph {
@@ -450,6 +507,7 @@ impl TextPatch<'_> {
             && stretch.whole
             && stretch.kept.as_ref() == Some(&piece.tokens)
             && piece.format == *stretch.format
+            && (piece.level == usual.level || !piece.needs(&(self.inherited)(usual.level).0))
         {
             return Ok(piece.elem.clone());
         }
@@ -465,7 +523,11 @@ impl TextPatch<'_> {
             _ => Elem::new(usual.elem.scope(), name),
         };
         let (props, was) = match piece {
-            Some(piece) => (piece.elem.child("a:rPr").cloned(), piece.format.clone()),
+            Some(piece) => {
+                let (theirs, _) = (self.inherited)(usual.level);
+                let was = format_at_level(&piece.format, &piece.own, &theirs);
+                (piece.elem.child("a:rPr").cloned(), was)
+            }
             None => self.usual_props(usual),
         };
         let mut props = props.unwrap_or_else(|| {

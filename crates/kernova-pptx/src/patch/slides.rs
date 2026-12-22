@@ -397,13 +397,23 @@ impl<'a> Patch<'_, 'a> {
         let shapes = shape_tree(root, part)?;
         let mut sources = read.sources.clone();
         let mut moved: HashMap<u32, Moved> = HashMap::new();
-        for (at, shape) in now.shapes.iter().enumerate() {
+        for (at, now_shape) in now.shapes.iter().enumerate() {
             if takes[at] == Take::New {
                 continue;
             }
             let was = &was.shapes[at];
-            let mut shape = shape.clone();
+            let mut shape = now_shape.clone();
             shape.placeholder = was.placeholder;
+            if sources[at].card
+                && let (ShapeKind::Picture(was), ShapeKind::Picture(now)) =
+                    (&was.kind, &mut shape.kind)
+                && self.origins.shows_card(&now_shape.origin, now.image, self.now)
+            {
+                // A card is drawn for the size it has, and says nothing of
+                // what is there.
+                pictures.regard(was.image, now.image);
+                now.crop = was.crop;
+            }
             if shape::is_same(was, &shape, &pictures) {
                 continue;
             }

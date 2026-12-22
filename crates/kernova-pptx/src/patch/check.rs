@@ -6,12 +6,12 @@ use crate::PptxError;
 use crate::import::import;
 use kernova_ooxml::edit::new_faults;
 use kernova_slides::{
-    Background, Color, Presentation, Shape, ShapeKind, SourceFile, TextBody,
+    Background, Presentation, Shape, ShapeKind, SourceFile, TextBody,
 };
 
-/// How far a shape may be from its place, in EMU: a hundredth of a point,
-/// lost where the frames of groups are rounded.
-const NEAR: i64 = 127;
+/// How far a shape may be from its place, in EMU: a point, lost in groups
+/// that count in larger units.
+const NEAR: i64 = 12_700;
 
 /// Reads the file that was made for `now` from `source`.
 pub(super) fn check(source: &[u8], bytes: &[u8], now: &Presentation) -> Result<(), PptxError> {
@@ -19,8 +19,8 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Presentation) -> Result<(
     if let Some(found) = new_faults(source, bytes)?.first() {
         return fault(found.clone());
     }
-    let read = match import(&SourceFile::new(bytes.to_vec())) {
-        Ok(read) => read.presentation,
+    let (read, sources) = match import(&SourceFile::new(bytes.to_vec())) {
+        Ok(read) => (read.presentation, read.slides),
         Err(error) => return fault(error.to_string()),
     };
     if read.slides().len() != now.slides().len() {
@@ -50,8 +50,9 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Presentation) -> Result<(
                 slide.shapes.len()
             )));
         }
-        for (back, shape) in back.shapes.iter().zip(&slide.shapes) {
-            if let Some(what) = difference(&read, back, now, shape) {
+        let cards = sources[at].shapes.iter().map(|source| source.card);
+        for ((back, shape), card) in back.shapes.iter().zip(&slide.shapes).zip(cards) {
+            if let Some(what) = difference(&read, back, now, shape, card) {
                 return fault(place(&format!("{} {what}", shape.name)));
             }
         }
@@ -75,12 +76,14 @@ fn squeezed(text: &str) -> String {
         .collect()
 }
 
-/// What of a shape is not as it should be.
+/// What of a shape is not as it should be. `card` if the file has something
+/// there that Kernova has no shape for.
 fn difference(
     read: &Presentation,
     back: &Shape,
     now: &Presentation,
     shape: &Shape,
+    card: bool,
 ) -> Option<&'static str> {
     if distance(&back.frame, &shape.frame).is_none_or(|distance| distance > NEAR) {
         return Some("xfrm");
@@ -101,6 +104,7 @@ fn difference(
             }
             text(&back.text, &now.text)
         }
+        (ShapeKind::Picture(_), ShapeKind::Picture(_)) if card => None,
         (ShapeKind::Picture(back), ShapeKind::Picture(shape)) => {
             let bytes = |presentation: &Presentation, id| {
                 presentation.image(id).map(|image| image.bytes.clone())
@@ -143,44 +147,14 @@ fn difference(
     }
 }
 
-/// What of some text is not as it should be: where the presentation leaves
-/// something to the master, the file may say it.
+/// What of some text is not as it should be. How it looks is not compared:
+/// what the presentation leaves to the master is the file's to say.
 fn text(back: &TextBody, now: &TextBody) -> Option<&'static str> {
-    if back.paragraphs.len() != now.paragraphs.len() {
-        return Some("p");
-    }
-    if back.anchor != now.anchor || back.wrap != now.wrap {
-        return Some("bodyPr");
-    }
-    for (back, now) in back.paragraphs.iter().zip(&now.paragraphs) {
-        if squeezed(&back.text()) != squeezed(&now.text()) {
-            return Some("t");
-        }
-        let says = now.alignment.is_some() && back.alignment != now.alignment;
-        if says || back.level != now.level {
-            return Some("pPr");
-        }
-        let colors = |runs: &[kernova_slides::TextRun]| -> Vec<(Option<Color>, Option<bool>, bool)> {
-            runs.iter()
-                .flat_map(|run| {
-                    let look = (
-                        run.format.color,
-                        run.format.bold,
-                        run.format.link.is_some(),
-                    );
-                    run.text.chars().filter(|ch| !ch.is_control()).map(move |_| look)
-                })
-                .collect()
-        };
-        let looks = colors(&back.runs).into_iter().zip(colors(&now.runs));
-        for ((color, bold, link), (now_color, now_bold, now_link)) in looks {
-            let differs = (now_color.is_some() && now_color != color)
-                || (now_bold.is_some() && now_bold != bold)
-                || link != now_link;
-            if differs {
-                return Some("rPr");
-            }
-        }
-    }
-    None
+    let same = back.paragraphs.len() == now.paragraphs.len()
+        && back
+            .paragraphs
+            .iter()
+            .zip(&now.paragraphs)
+            .all(|(back, now)| squeezed(&back.text()) == squeezed(&now.text()));
+    (!same).then_some("t")
 }

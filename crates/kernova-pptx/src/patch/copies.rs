@@ -12,7 +12,7 @@ use crate::import::shapes::ShapeSource;
 use crate::import::{Read, import};
 use kernova_ooxml::edit::{Editor, key};
 use kernova_ooxml::tree::{Elem, Item, Tree};
-use kernova_slides::{ImageData, SourceFile};
+use kernova_slides::{FileOrigin, ImageData, ImageId, Presentation, SourceFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A file something in the presentation was read from, as it was.
@@ -153,6 +153,19 @@ impl<'a> Origins<'a> {
         };
         self.0.push(Origin::new(source, read, false)?);
         Ok(Some(self.0.len() - 1))
+    }
+
+    /// Whether the picture a shape from a file shows is the one it was read
+    /// with, for something Kernova has no shape for.
+    pub fn shows_card(&self, origin: &FileOrigin, image: ImageId, now: &Presentation) -> bool {
+        let was = origin.source().and_then(|source| {
+            let file = self.0.iter().find(|known| known.source.is(source))?;
+            let (slide, place) = file.shape(origin.id()?)?;
+            let was = &file.read.presentation;
+            was.image(was.slides()[slide].shapes[place].image()?)
+        });
+        let now = now.image(image);
+        was.is_some_and(|was| now.is_some_and(|now| was.bytes == now.bytes))
     }
 
     /// The part of the file being saved that has this picture.

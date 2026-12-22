@@ -73,7 +73,8 @@ impl Patch<'_, '_> {
             self.editor.put_tree(&part, &tree)?;
         }
         if let Some(mut tree) = self.editor.tree(&master, &[])? {
-            if was.dark != now.dark
+            // A master can have the second dark colour as its first one.
+            if (was.dark != now.dark || now.background.is_none())
                 && let Some(map) = tree.root.child_mut("p:clrMap")
             {
                 let slots = if now.dark {
@@ -82,10 +83,21 @@ impl Patch<'_, '_> {
                     ["lt1", "dk1", "lt2", "dk2"]
                 };
                 for (name, slot) in ["bg1", "tx1", "bg2", "tx2"].into_iter().zip(slots) {
-                    map.set_attr(name, slot);
+                    if map.attr(name) != Some(slot) {
+                        map.set_attr(name, slot);
+                    }
                 }
             }
-            if !same_background && let Some(data) = tree.root.child_mut("p:cSld") {
+            // One that is the theme's own colour can be so by chance.
+            let follows = now.background.is_some()
+                || was.background_color() == now.background_color()
+                || tree
+                    .root
+                    .at(&["p:cSld", "p:bg"])
+                    .is_none_or(|background| background.any(&|e| is_plain_background(e)));
+            if !(same_background && follows)
+                && let Some(data) = tree.root.child_mut("p:cSld")
+            {
                 data.remove("p:bg");
                 let mut rels = SlideRels::from(1_000_000_000);
                 let markup = match &now.background {
@@ -160,6 +172,13 @@ impl Patch<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// Whether a colour is "background 1" as it is.
+fn is_plain_background(color: &Elem) -> bool {
+    color.is("a:schemeClr")
+        && color.attr("val") == Some("bg1")
+        && color.elements().next().is_none()
 }
 
 /// Does something to the frames of the shapes that are on a page, a group

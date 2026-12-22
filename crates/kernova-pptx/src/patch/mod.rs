@@ -153,6 +153,11 @@ impl<'p> Pictures<'p> {
         }
     }
 
+    /// Takes two for the same.
+    fn regard(&self, was: ImageId, now: ImageId) {
+        self.known.borrow_mut().insert((was, now), true);
+    }
+
     fn is_same(&self, was: ImageId, now: ImageId) -> bool {
         *self
             .known
