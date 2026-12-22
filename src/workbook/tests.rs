@@ -2382,6 +2382,125 @@ fn has_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) -> b
     .expect("window is open")
 }
 
+fn select_range(
+    window: AnyWindowHandle,
+    book: &Entity<WorkbookWindow>,
+    a1: &str,
+    cx: &mut TestAppContext,
+) {
+    let range = range(a1);
+    select_lines(
+        window,
+        book,
+        Some((range.start.row, range.end.row)),
+        Some((range.start.col, range.end.col)),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+async fn ctrl_shift_enter_fills_the_cells_selected_with_one_formula(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    for (at, text) in [("A1", "1"), ("A2", "2"), ("A3", "3")] {
+        go_to(window, &book, at, cx);
+        type_cell(window, text, cx);
+    }
+    select_range(window, &book, "C1:C4", cx);
+    begin_typing(window, &book, "=A1:A3*10", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(typed(&book, cx), None);
+    let column = |cx: &mut TestAppContext| {
+        ["C1", "C2", "C3", "C4"]
+            .map(|at| shown(&book, at, cx))
+            .join(" ")
+    };
+    assert_eq!(column(cx), "10 20 30 #N/A");
+    assert_eq!(selected(&book, cx), range("C1:C4"));
+    // Each of its cells shows it, in braces.
+    for at in ["C1", "C3", "C4"] {
+        go_to(window, &book, at, cx);
+        assert_eq!(bar_text(&book, cx), "{=A1:A3*10}", "{at}");
+    }
+    // Looked at and left, it stays as it is.
+    press(window, "f2 enter", cx);
+    assert_eq!(column(cx), "10 20 30 #N/A");
+
+    // A part of it cannot be typed over, cleared, or cut out of its rows.
+    go_to(window, &book, "C2", cx);
+    begin_typing(window, &book, "5", cx);
+    press(window, "enter", cx);
+    assert_eq!(
+        typed(&book, cx).as_deref(),
+        Some("5"),
+        "still open, saying why"
+    );
+    press(window, "escape", cx);
+    select_range(window, &book, "C2:D3", cx);
+    press(window, "delete", cx);
+    let told = cx.update_window(window, |_, window, cx| {
+        gpui_kit::component::WindowExt::notifications(window, cx).len()
+    });
+    assert_eq!(told.expect("window is open"), 1, "says why not");
+    assert_eq!(column(cx), "10 20 30 #N/A");
+    assert!(!cx.update(|cx| book.read(cx).grid.read(cx).delegate().can_redo()));
+
+    // Entered anew from any of its cells, with or without the braces.
+    go_to(window, &book, "C3", cx);
+    begin_typing(window, &book, "=A1:A3+1", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(column(cx), "2 3 4 #N/A");
+    begin_typing(window, &book, "{=SUM(A1:A3)}", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(column(cx), "6 6 6 6");
+    press(window, "ctrl-z", cx);
+    assert_eq!(column(cx), "2 3 4 #N/A");
+
+    // Nothing else takes a part of it either: a paste, a fill, a row put in
+    // or taken out, a sort.
+    let steps = |cx: &mut TestAppContext| {
+        cx.update(|cx| book.read(cx).grid.read(cx).delegate().last_edit())
+    };
+    let made = steps(cx);
+    select_range(window, &book, "A1:B2", cx);
+    press(window, "ctrl-c", cx);
+    go_to(window, &book, "B3", cx);
+    press(window, "ctrl-v", cx);
+    select_range(window, &book, "C2:C6", cx);
+    press(window, "ctrl-d", cx);
+    select_lines(window, &book, Some((2, 2)), None, cx);
+    act_book(window, &book, cx, |book, window, cx| {
+        book.shift_lines(super::lines::Axis::Rows, true, window, cx);
+        book.shift_lines(super::lines::Axis::Rows, false, window, cx);
+        book.sort_with(range("A1:D4"), Default::default(), window, cx);
+    });
+    assert_eq!(column(cx), "2 3 4 #N/A");
+    assert_eq!(steps(cx), made);
+
+    // All of it at once can go, and come back.
+    select_range(window, &book, "C1:C4", cx);
+    press(window, "delete", cx);
+    assert_eq!(column(cx), "   ");
+    press(window, "ctrl-z", cx);
+    assert_eq!(column(cx), "2 3 4 #N/A");
+
+    // Text typed with Ctrl+Shift+Enter is text.
+    go_to(window, &book, "E1", cx);
+    begin_typing(window, &book, "一", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(shown(&book, "E1", cx), "一");
+    // One cell: an array formula of one value.
+    go_to(window, &book, "E2", cx);
+    begin_typing(window, &book, "=SUM(A1:A3*A1:A3)", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(shown(&book, "E2", cx), "14");
+    assert_eq!(bar_text(&book, cx), "{=SUM(A1:A3*A1:A3)}");
+    // Typed without them, it is an ordinary formula again.
+    begin_typing(window, &book, "=SUM(A1:A3)", cx);
+    press(window, "enter", cx);
+    go_to(window, &book, "E2", cx);
+    assert_eq!(bar_text(&book, cx), "=SUM(A1:A3)");
+}
+
 #[gpui_kit::test]
 async fn arrays_spill_over_the_cells_around_their_formula(cx: &mut TestAppContext) {
     let (window, book) = open_book(cx).await;

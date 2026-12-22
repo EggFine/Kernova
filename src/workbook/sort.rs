@@ -173,7 +173,8 @@ impl WorkbookWindow {
         let result = self.grid.update(cx, |grid, cx| {
             let book = grid.delegate_mut();
             let sheet = book.sheet;
-            let result = book.edit(|tx| tx.sort(sheet, range, &options));
+            let whole = book.sorts(range);
+            let result = whole.and_then(|()| book.edit(|tx| tx.sort(sheet, range, &options)));
             if result.is_ok() {
                 let start = super::grid::to_cell(range.start);
                 let end = super::grid::to_cell(range.end);

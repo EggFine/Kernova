@@ -53,6 +53,8 @@ pub(crate) struct Engine {
     /// The formulas that fill a set number of cells and have those to
     /// themselves.
     fixed: Arc<Fixed>,
+    /// How many more there are that have not.
+    pub broken: usize,
     /// Some formulas go round in a circle through what they spill.
     circular: bool,
     /// The formulas that go round in circles, as (sheet, row, column).
@@ -67,6 +69,7 @@ impl Clone for Engine {
             loaded: None,
             spills: self.spills.clone(),
             fixed: self.fixed.clone(),
+            broken: self.broken,
             circular: self.circular,
             circles: self.circles.clone(),
             stale: self.stale,
@@ -131,6 +134,17 @@ impl Engine {
     /// to itself.
     pub fn fills(&self, sheet: usize, at: CellRef) -> Option<Extent> {
         self.fixed.get(&(sheet, at)).copied()
+    }
+
+    /// The ranges of the array formulas in a sheet that fill several cells.
+    pub fn filled(&self, sheet: usize) -> impl Iterator<Item = CellRange> + '_ {
+        let from = (sheet, CellRef::new(0, 0));
+        let here = self
+            .fixed
+            .range(from..)
+            .take_while(move |(place, _)| place.0 == sheet);
+        let ranges = here.filter_map(|((_, at), extent)| extent.from(*at));
+        ranges.filter(|range| range.len() > 1)
     }
 
     pub fn shared_spills(&self) -> &Arc<Spills> {
@@ -347,6 +361,7 @@ impl Engine {
         // Those that fill a set number of cells, and do or do not as before.
         if !loaded.fixed.is_empty() || !fixed.is_empty() {
             self.fixed = Arc::new(fixed::with_room(&loaded.fixed, parts.sheets));
+            self.broken = loaded.fixed.len() - self.fixed.len();
             for (sheet, range) in fixed::differing(&fixed, &self.fixed) {
                 disturbed.push((sheet, range.start));
                 self.spills.disturbed(sheet, range, &mut disturbed);
@@ -497,6 +512,7 @@ impl Engine {
             used.push(bounds);
         }
         self.fixed = Arc::new(fixed::with_room(&fixed, parts.sheets));
+        self.broken = fixed.len() - self.fixed.len();
         let mut loaded = Loaded {
             book,
             groups,

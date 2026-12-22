@@ -1,7 +1,8 @@
 //! Array formulas entered with Ctrl+Shift+Enter, beside those that spill.
 
 use kernova_sheet::{
-    CellRange, CellRef, EditError, Origin, PasteOptions, PasteWhat, SheetId, Tx, Workbook,
+    Calculation, CellRange, CellRef, EditError, Origin, PasteOptions, PasteWhat, SheetId, Tx,
+    Workbook,
 };
 
 fn at(text: &str) -> CellRef {
@@ -117,6 +118,32 @@ fn without_its_cells_it_spills_as_any_other() {
         .unwrap();
     assert_eq!(book.shown("C1:D3"), "1,1;2,2;#N/A,#N/A");
     assert_eq!(book.0.array_at(book.1, at("D3")), Some(over("C1:D3")));
+}
+
+#[test]
+fn it_is_known_when_one_loses_a_cell() {
+    for manual in [false, true] {
+        let mut book = Book::new(&[("A1", "1"), ("A2", "2")]);
+        book.0.set_calculation(Calculation {
+            manual,
+            ..Calculation::default()
+        });
+        book.enter("C1:D3", "A1:A2").unwrap();
+        book.enter("F1", "SUM(A1:A2*2)").unwrap();
+        let arrays = |book: &Book| book.0.arrays(book.1).collect::<Vec<_>>();
+        assert_eq!(arrays(&book), [over("C1:D3")]);
+        assert_eq!(book.0.broken_arrays(), 0);
+        book.edit(|tx, sheet| tx.set_input(sheet, at("D2"), "x"))
+            .unwrap();
+        assert_eq!((arrays(&book).len(), book.0.broken_arrays()), (0, 1));
+        book.edit(|tx, sheet| tx.clear_contents(sheet, over("D2")))
+            .unwrap();
+        assert_eq!((arrays(&book).len(), book.0.broken_arrays()), (1, 0));
+        // Merged with others they are not its own either.
+        book.edit(|tx, sheet| tx.merge(sheet, over("D3:E3")))
+            .unwrap();
+        assert_eq!((arrays(&book).len(), book.0.broken_arrays()), (0, 1));
+    }
 }
 
 #[test]

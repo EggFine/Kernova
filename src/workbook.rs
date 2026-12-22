@@ -6,6 +6,7 @@
 //! and are saved in the format they came in, or as `.kns`, `.xlsx` or
 //! `.csv`.
 
+mod arrays;
 mod autosave;
 mod calculation;
 mod find;
@@ -87,6 +88,7 @@ pub fn bind_keys(cx: &mut App) {
     find::bind_keys(cx);
     print::bind_keys(cx);
     sort::bind_keys(cx);
+    arrays::bind_keys(cx);
     calculation::bind_keys(cx);
     formulas::bind_keys(cx);
     names::bind_keys(cx);
@@ -1311,6 +1313,7 @@ impl Render for WorkbookWindow {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_action(cx.listener(Self::enter_array))
             .on_action(cx.listener(Self::new_workbook))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save_workbook))

@@ -2,6 +2,7 @@
 //! their looks, read from `kernova_sheet`, and every change the grid asks
 //! for made through `Workbook::edit`, so that it can be undone.
 
+use super::arrays::PART_OF_ARRAY;
 use gpui_kit::*;
 use kernova_sheet::{
     BorderKind, BorderLine, Calculation, CellContent, CellRange, CellRef, CellStyle, Color,
@@ -60,6 +61,9 @@ pub(crate) struct SheetGrid {
     /// The array that the active cell is part of, outlined in this colour.
     pub(super) spill: Option<CellRange>,
     pub(super) spill_colour: Hsla,
+    /// The cells that what is being typed is entered into as an array
+    /// formula.
+    pub(super) entering: Option<CellRange>,
 }
 
 impl SheetGrid {
@@ -83,6 +87,7 @@ impl SheetGrid {
             functions: Vec::new(),
             spill: None,
             spill_colour: Hsla::default(),
+            entering: None,
         };
         grid.rebuild_looks();
         grid.rebuild_completions();
@@ -112,7 +117,12 @@ impl SheetGrid {
         &mut self,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
+        let broken = self.workbook.broken_arrays();
         let (value, transaction) = self.workbook.edit(Origin::User, f)?;
+        if self.workbook.broken_arrays() > broken {
+            self.workbook.apply(&transaction.inverted())?;
+            return Err(EditError::Invalid(PART_OF_ARRAY));
+        }
         self.record(transaction);
         Ok(value)
     }
@@ -130,6 +140,12 @@ impl SheetGrid {
         }
         self.redo_ids.clear();
         self.after_change();
+    }
+
+    /// Another number for each edit made; `None` before the first.
+    #[cfg(test)]
+    pub(super) fn last_edit(&self) -> Option<u64> {
+        self.undo_ids.last().copied()
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -363,7 +379,11 @@ impl SheetGrid {
                         target.start.col.saturating_add(copied.range.cols() - 1),
                     ),
                 );
-                self.edit(|tx| tx.move_range(copied.sheet, copied.range, sheet, target.start))?;
+                self.keeps_arrays(copied.sheet, &[copied.range])?;
+                self.edit_range(|tx| {
+                    tx.move_range(copied.sheet, copied.range, sheet, target.start)?;
+                    Ok(moved)
+                })?;
                 self.copied = Some(Copied {
                     spent: true,
                     ..copied
@@ -371,7 +391,7 @@ impl SheetGrid {
                 Ok(Some(moved))
             }
             Some(copied) => self
-                .edit(|tx| tx.paste(copied.sheet, copied.range, sheet, target, options))
+                .edit_range(|tx| tx.paste(copied.sheet, copied.range, sheet, target, options))
                 .map(Some),
             None => {
                 if matches!(options.what, PasteWhat::Formats | PasteWhat::ColumnWidths) {
@@ -386,14 +406,18 @@ impl SheetGrid {
                 let tall = rows.len().max(1) as u32;
                 let wide = rows.iter().map(Vec::len).max().unwrap_or(0).max(1) as u32;
                 let skip = options.skip_blanks;
-                self.edit(|tx| Self::put_rows(tx, sheet, target.start, &rows, skip))?;
-                Ok(Some(CellRange::new(
+                let pasted = CellRange::new(
                     target.start,
                     CellRef::new(
                         (target.start.row + tall - 1).min(kernova_sheet::MAX_ROWS - 1),
                         (target.start.col + wide - 1).min(kernova_sheet::MAX_COLS - 1),
                     ),
-                )))
+                );
+                self.edit_range(|tx| {
+                    Self::put_rows(tx, sheet, target.start, &rows, skip)?;
+                    Ok(pasted)
+                })
+                .map(Some)
             }
         }
     }
@@ -737,7 +761,8 @@ impl GridDelegate for SheetGrid {
         // 显示公式: formulas as they were typed, values unformatted.
         let (text, kind) = match cell.map(|cell| &cell.content) {
             Some(CellContent::Formula { text, .. }) if self.show_formulas => {
-                (format!("={text}"), CellKind::Text)
+                let text = format!("={text}");
+                (self.array_formula(place).unwrap_or(text), CellKind::Text)
             }
             _ if self.show_formulas => (value.display(), kind),
             _ => (self.workbook.display(self.sheet, place), kind),
@@ -757,6 +782,9 @@ impl GridDelegate for SheetGrid {
     /// over shows that formula.
     fn edit_text(&self, at: GridCell, _: &App) -> SharedString {
         let at = to_ref(at);
+        if let Some(formula) = self.array_formula(at) {
+            return formula.into();
+        }
         match self.current_sheet().cell(at).map(|cell| &cell.content) {
             Some(CellContent::Formula { text, .. }) => format!("={text}").into(),
             Some(CellContent::Value(value)) if !value.is_empty() => value.display().into(),
@@ -770,6 +798,9 @@ impl GridDelegate for SheetGrid {
         _: &mut Window,
         _: &mut Context<DataGrid<Self>>,
     ) -> Result<(), SharedString> {
+        if let Some(done) = self.commit_array(&commit) {
+            return done;
+        }
         // The formula that a cell's value is spilled from is shown there but
         // is not its own: left as it is, nothing changes.
         if !commit.to_selection
@@ -785,13 +816,20 @@ impl GridDelegate for SheetGrid {
         } else {
             vec![commit.cell]
         };
-        self.edit(|tx| {
-            for at in cells {
-                tx.set_input(sheet, to_ref(at), &commit.text)?;
-            }
-            Ok(())
-        })
-        .map_err(|error| SharedString::from(error.to_string()))
+        let ranges: Vec<CellRange> = match commit.to_selection {
+            true => commit.ranges.iter().map(|r| to_cell_range(*r)).collect(),
+            false => Vec::new(),
+        };
+        self.keeps_arrays(sheet, &ranges)
+            .and_then(|()| {
+                self.edit(|tx| {
+                    for at in cells {
+                        tx.set_input(sheet, to_ref(at), &commit.text)?;
+                    }
+                    Ok(())
+                })
+            })
+            .map_err(|error| SharedString::from(error.to_string()))
     }
 
     fn used_range(&self, _: &App) -> Option<GridRange> {
@@ -867,12 +905,16 @@ impl GridDelegate for SheetGrid {
             .iter()
             .map(|range| to_cell_range(*range))
             .collect();
-        let _ = self.edit(|tx| {
-            for range in ranges {
-                tx.clear_contents(sheet, range)?;
-            }
-            Ok(())
+        let whole = self.keeps_arrays(sheet, &ranges);
+        let cleared = whole.and_then(|()| {
+            self.edit(|tx| {
+                for range in ranges {
+                    tx.clear_contents(sheet, range)?;
+                }
+                Ok(())
+            })
         });
+        self.problem = cleared.err().map(|error| error.to_string());
         cx.notify();
     }
 

@@ -12,8 +12,8 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_sheet::{
-    CellRange, CellStyle, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS, MAX_COLUMN_WIDTH,
-    MAX_ROW_HEIGHT, MAX_ROWS, Value,
+    CellRange, CellRef, CellStyle, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS,
+    MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, MAX_ROWS, Value,
 };
 use neo_ui::grid::{CopyCells, CutCells, GridHit, PasteCells};
 use neo_ui::{Button, Dialog, DialogFooter, Input, MenuItem, PointMenu, Toast, field, fields};
@@ -148,6 +148,25 @@ impl WorkbookWindow {
         let result = self.grid.update(cx, |grid, cx| {
             let book = grid.delegate_mut();
             let sheet = book.sheet;
+            let mut whole = spans.iter().map(|&(start, end)| {
+                if insert {
+                    return book.parts_arrays(axis, start);
+                }
+                let last = CellRef::new(kernova_sheet::MAX_ROWS - 1, kernova_sheet::MAX_COLS - 1);
+                let lines = match axis {
+                    Axis::Rows => {
+                        CellRange::new(CellRef::new(start, 0), CellRef::new(end, last.col))
+                    }
+                    Axis::Columns => {
+                        CellRange::new(CellRef::new(0, start), CellRef::new(last.row, end))
+                    }
+                };
+                book.keeps_arrays(sheet, &[lines])
+            });
+            if let Err(error) = whole.try_for_each(|kept| kept) {
+                return Err(error);
+            }
+            drop(whole);
             let result = book.edit(|tx| {
                 // From the last span back, so that each keeps its place.
                 for (start, end) in spans.iter().rev() {

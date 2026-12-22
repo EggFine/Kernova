@@ -15,6 +15,20 @@ impl Workbook {
         let start = self.spill_at(sheet, at).map_or(at, |range| range.start);
         self.engine.fills(index, start)?.from(start)
     }
+
+    /// The cells of every such formula in a sheet that fills more than one.
+    pub fn arrays(&self, sheet: SheetId) -> impl Iterator<Item = CellRange> + '_ {
+        let index = self.sheet_index(sheet);
+        index
+            .into_iter()
+            .flat_map(|index| self.engine.filled(index))
+    }
+
+    /// How many array formulas do not have all the cells they fill to
+    /// themselves, because something else was put into some of them.
+    pub fn broken_arrays(&self) -> usize {
+        self.engine.broken
+    }
 }
 
 impl Tx<'_> {
