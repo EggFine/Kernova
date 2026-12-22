@@ -92,12 +92,12 @@ mod tests {
                 tx.insert_text(Position::new(second, 0), "又一")
             })
             .unwrap();
-        count.update(&doc, &transaction.changes());
+        count.update(&doc, &transaction.changes(&doc));
         assert_eq!(count.total(), 3 + 3 + 1 + 3);
         assert_eq!(count.total(), WordCount::new(&doc).total());
         let undone = transaction.inverted();
         doc.apply(&undone).unwrap();
-        count.update(&doc, &undone.changes());
+        count.update(&doc, &undone.changes(&doc));
         assert_eq!(count.total(), 8);
     }
 }

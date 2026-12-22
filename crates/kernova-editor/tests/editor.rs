@@ -347,6 +347,49 @@ fn what_the_assistant_edits_for_a_request_is_one_step(cx: &mut TestAppContext) {
     assert_eq!(state(cx), RequestState::Undone);
     cx.simulate_keystrokes("ctrl-y");
     assert_eq!(state(cx), RequestState::Ready);
+
+    // What is typed since stays, and the cursor with it.
+    cx.simulate_keystrokes("ctrl-end");
+    type_text(&editor, cx, "。");
+    assert_eq!(text(&editor, cx), "一二正文。");
+    assert_eq!(state(cx), RequestState::Ready);
+    assert!(take_back(cx));
+    assert_eq!(text(&editor, cx), "正文。");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.selection().head.offset, "正文。".len())
+    });
+    type_text(&editor, cx, "新");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "正文。");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text(&editor, cx), "一二正文。");
+}
+
+#[gpui_kit::test]
+fn what_the_assistant_wrote_and_was_typed_into_stays(cx: &mut TestAppContext) {
+    use kernova_document::{Paragraph, RequestId, RequestState};
+
+    let (editor, cx) = open(cx, Document::new());
+    let request = RequestId::new();
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let written = editor.edit_document_for(request, window, cx, |tx| {
+                let first = tx.doc().start().block;
+                tx.insert_paragraphs(Some(first), vec![Paragraph::with_text("写好的")])
+            });
+            written.unwrap();
+        })
+    });
+    cx.simulate_keystrokes("ctrl-end");
+    type_text(&editor, cx, "我加的");
+    assert_eq!(text(&editor, cx), "\n写好的我加的");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.request_state(request), RequestState::Covered);
+            assert!(!editor.take_back(request, window, cx));
+        })
+    });
+    assert_eq!(text(&editor, cx), "\n写好的我加的");
 }
 
 #[gpui_kit::test]

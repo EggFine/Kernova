@@ -276,8 +276,8 @@ impl Editor {
         let rows = first_rows.start.min(last_rows.start)..first_rows.end.max(last_rows.end);
         let columns =
             first_columns.start.min(last_columns.start)..first_columns.end.max(last_columns.end);
-        let row_ids: Vec<u32> = table.rows[rows.clone()].iter().map(|r| r.id).collect();
-        let column_ids: Vec<u32> = table.columns[columns.clone()]
+        let row_ids: Vec<u64> = table.rows[rows.clone()].iter().map(|r| r.id).collect();
+        let column_ids: Vec<u64> = table.columns[columns.clone()]
             .iter()
             .map(|c| c.id)
             .collect();

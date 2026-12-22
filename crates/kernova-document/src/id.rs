@@ -3,6 +3,69 @@ use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
+/// The part of an id that counts is its low 40 bits. The high 24 name the
+/// session that made it, as people editing a document together each have
+/// their own and so never give out the same id. A document edited by one
+/// person alone has session 0, whose ids are just the count.
+const COUNT_BITS: u32 = 40;
+
+/// Gives out ids, each once, for one kind of thing in a document.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct IdCounter {
+    /// The session, in the high bits of its ids.
+    session: u64,
+    /// The highest count seen among the session's ids.
+    last: u64,
+}
+
+impl IdCounter {
+    /// The session of the ids [`settled_id`] makes, which no one has.
+    const SETTLED: u32 = (1 << (64 - COUNT_BITS)) - 1;
+
+    /// A counter for ids of `session` after those of `ids`, which may be of
+    /// any session.
+    pub(crate) fn new(session: u32, ids: impl IntoIterator<Item = u64>) -> Self {
+        let mut counter = IdCounter {
+            session: u64::from(session.min(Self::SETTLED - 1)) << COUNT_BITS,
+            last: 0,
+        };
+        for id in ids {
+            counter.note(id);
+        }
+        counter
+    }
+
+    /// Makes sure an id in use is not given out again.
+    pub(crate) fn note(&mut self, id: u64) {
+        let count = id & ((1 << COUNT_BITS) - 1);
+        if id - count == self.session {
+            self.last = self.last.max(count);
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> u64 {
+        self.last += 1;
+        self.session | self.last
+    }
+}
+
+/// An id for something every copy of a document must add alike, each on its
+/// own: the same for the same `parts`. `is_taken` tells of ids in use.
+pub(crate) fn settled_id(parts: &[u64], is_taken: impl Fn(u64) -> bool) -> u64 {
+    // FNV-1a, which is the same everywhere and every time.
+    let bytes = parts.iter().flat_map(|part| part.to_le_bytes());
+    let hash = bytes.fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+    });
+    let counts = 1 << COUNT_BITS;
+    let session = u64::from(IdCounter::SETTLED) << COUNT_BITS;
+    let mut count = hash % counts;
+    while is_taken(session | count) {
+        count = (count + 1) % counts;
+    }
+    session | count
+}
+
 /// Stable identifier of a block.
 ///
 /// A block keeps its id while it is edited, so the editor, AI tools and MCP
@@ -29,7 +92,7 @@ impl FromStr for BlockId {
 /// Identifier of a list definition in [`Document::lists`](crate::Document::lists).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ListId(pub u32);
+pub struct ListId(pub u64);
 
 impl fmt::Display for ListId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -102,6 +165,33 @@ impl From<String> for StyleId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_never_give_out_the_same_id() {
+        let mut alone = IdCounter::new(0, [3, 1]);
+        let mut other = IdCounter::new(5, [3, 1]);
+        let first = other.next();
+        assert_eq!((alone.next(), alone.next()), (4, 5));
+        assert_eq!(first, (5 << 40) + 1);
+        // Ids of others do not matter to a counter, its own do.
+        alone.note(first);
+        assert_eq!(alone.next(), 6);
+        let mut back = IdCounter::new(5, [4, first]);
+        assert_eq!(back.next(), first + 1);
+        // The highest session still leaves room to count.
+        let mut last = IdCounter::new(u32::MAX, []);
+        assert_eq!(last.next(), (((1 << 24) - 2) << 40) + 1);
+    }
+
+    #[test]
+    fn settled_ids_are_the_same_everywhere_and_nobodys() {
+        let id = settled_id(&[1, 2, 3], |_| false);
+        assert_eq!(id, settled_id(&[1, 2, 3], |_| false));
+        assert_ne!(id, settled_id(&[1, 3, 2], |_| false));
+        assert_eq!(settled_id(&[1, 2, 3], |taken| taken == id), id + 1);
+        let mut last = IdCounter::new(u32::MAX, [id]);
+        assert!(last.next() < id & !((1 << 40) - 1));
+    }
 
     #[test]
     fn block_id_round_trips_through_text() {

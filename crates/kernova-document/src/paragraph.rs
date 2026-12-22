@@ -90,7 +90,6 @@ impl Paragraph {
         self
     }
 
-    /// Appends a run, joining it to the last run if their formatting matches.
     /// Appends a run, joining it to the last one if their formatting is the
     /// same. In a run that shows an image, characters other than
     /// [`IMAGE_CHAR`] lose the image.
@@ -207,16 +206,22 @@ impl Paragraph {
     }
 
     /// Changes the formatting of the text in `range`.
-    pub fn format(&mut self, range: Range<usize>, mut f: impl FnMut(&mut RunProps)) {
+    pub fn format(&mut self, range: Range<usize>, f: impl FnMut(&mut RunProps)) {
         if range.is_empty() {
             return;
         }
+        self.format_pieces(range, f);
+        self.normalize();
+    }
+
+    /// Like [`Paragraph::format`], leaving neighbours that end up with the
+    /// same formatting apart.
+    pub(crate) fn format_pieces(&mut self, range: Range<usize>, mut f: impl FnMut(&mut RunProps)) {
         let start = self.split_at(range.start);
         let end = self.split_at(range.end);
         for run in &mut self.runs[start..end] {
             f(&mut run.props);
         }
-        self.normalize();
     }
 
     /// Cuts the paragraph at `offset` and returns the runs after it.

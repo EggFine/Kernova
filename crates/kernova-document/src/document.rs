@@ -1,7 +1,10 @@
+use crate::blocks::Blocks;
+use crate::id::IdCounter;
+use crate::step::Part;
 use crate::{
-    AreaGrid, BlockId, CellRef, EditError, HeaderFooter, ImageData, ImageId, ListDef, ListId,
-    MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, RunProps, Style, StyleId, StyleKind,
-    Styles, TableDef, TableId,
+    AreaGrid, BlockId, CellRef, EditError, HeaderFooter, ImageData, ImageId, LineId, ListDef,
+    ListId, MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, Style, StyleId,
+    StyleKind, Styles, TableDef, TableId,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -114,9 +117,20 @@ pub struct Document {
     images: BTreeMap<ImageId, ImageData>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     tables: BTreeMap<TableId, TableDef>,
-    blocks: Vec<Block>,
+    blocks: Blocks,
     #[serde(skip)]
-    next_block_id: u64,
+    ids: Ids,
+}
+
+/// What gives out the document's ids. None is given out twice, not even
+/// after what it named was removed or its adding undone.
+#[derive(Clone, Copy, Debug, Default)]
+struct Ids {
+    session: u32,
+    blocks: IdCounter,
+    lists: IdCounter,
+    images: IdCounter,
+    tables: IdCounter,
 }
 
 impl Document {
@@ -202,8 +216,8 @@ impl Document {
     pub fn table_blocks(&self, id: TableId) -> Option<std::ops::Range<usize>> {
         let in_table =
             |block: &Block| block.as_paragraph().and_then(|p| p.cell).map(|c| c.table) == Some(id);
-        let start = self.blocks.iter().position(in_table)?;
-        let len = self.blocks[start..]
+        let start = self.blocks().iter().position(in_table)?;
+        let len = self.blocks()[start..]
             .iter()
             .take_while(|block| in_table(block))
             .count();
@@ -215,7 +229,7 @@ impl Document {
         let Some(range) = self.table_blocks(cell.table) else {
             return Vec::new();
         };
-        self.blocks[range]
+        self.blocks()[range]
             .iter()
             .filter(|block| block.as_paragraph().and_then(|p| p.cell) == Some(cell))
             .map(|block| block.id)
@@ -232,16 +246,16 @@ impl Document {
     }
 
     pub fn blocks(&self) -> &[Block] {
-        &self.blocks
+        self.blocks.as_slice()
     }
 
     /// Index of the block in [`Document::blocks`].
     pub fn index_of(&self, id: BlockId) -> Option<usize> {
-        self.blocks.iter().position(|block| block.id == id)
+        self.blocks.index_of(id)
     }
 
     pub fn block(&self, id: BlockId) -> Option<&Block> {
-        self.blocks.iter().find(|block| block.id == id)
+        self.blocks().get(self.index_of(id)?)
     }
 
     pub fn paragraph(&self, id: BlockId) -> Option<&Paragraph> {
@@ -250,7 +264,7 @@ impl Document {
 
     /// Iterates over the paragraphs with their ids.
     pub fn paragraphs(&self) -> impl Iterator<Item = (BlockId, &Paragraph)> {
-        self.blocks
+        self.blocks()
             .iter()
             .filter_map(|block| Some((block.id, block.as_paragraph()?)))
     }
@@ -263,13 +277,13 @@ impl Document {
 
     /// The position before the first character.
     pub fn start(&self) -> Position {
-        Position::new(self.blocks[0].id, 0)
+        Position::new(self.blocks()[0].id, 0)
     }
 
     /// The position after the last character.
     pub fn end(&self) -> Position {
         let last = self
-            .blocks
+            .blocks()
             .last()
             .expect("a document has at least one block");
         let len = last.as_paragraph().map_or(0, Paragraph::len);
@@ -330,7 +344,7 @@ impl Document {
             start_paragraph.len(),
         )];
         fragment.extend(
-            self.blocks[start_index + 1..end_index]
+            self.blocks()[start_index + 1..end_index]
                 .iter()
                 .filter_map(Block::as_paragraph)
                 .cloned(),
@@ -345,7 +359,7 @@ impl Document {
             Some(Ordering::Greater) => Ok((range.end, range.start)),
             Some(_) => Ok((range.start, range.end)),
             None => {
-                let missing = if self.index_of(range.start.block).is_none() {
+                let missing = if !self.blocks.contains(range.start.block) {
                     range.start.block
                 } else {
                     range.end.block
@@ -360,7 +374,7 @@ impl Document {
         let index = self
             .index_of(at.block)
             .ok_or(EditError::BlockNotFound(at.block))?;
-        let paragraph = self.blocks[index]
+        let paragraph = self.blocks()[index]
             .as_paragraph()
             .ok_or(EditError::NotAParagraph(at.block))?;
         if !paragraph.is_char_boundary(at.offset) {
@@ -375,11 +389,7 @@ impl Document {
     /// Checks that a paragraph's styles and list exist.
     pub(crate) fn validate_paragraph(&self, paragraph: &Paragraph) -> Result<(), EditError> {
         self.validate_style(&paragraph.style, StyleKind::Paragraph)?;
-        for run in &paragraph.runs {
-            if let Some(style) = &run.props.style {
-                self.validate_style(style, StyleKind::Character)?;
-            }
-        }
+        self.validate_runs(&paragraph.runs)?;
         if let Some(list) = paragraph.list {
             if !self.lists.contains_key(&list.list) {
                 return Err(EditError::UnknownList(list.list));
@@ -387,12 +397,6 @@ impl Document {
             if list.level > MAX_LIST_LEVEL {
                 return Err(EditError::InvalidListLevel(list.level));
             }
-        }
-        if let Some((_, image)) = paragraph
-            .images()
-            .find(|(_, image)| !self.images.contains_key(&image.image))
-        {
-            return Err(EditError::UnknownImage(image.image));
         }
         if let Some(cell) = paragraph.cell {
             let table = self
@@ -402,6 +406,21 @@ impl Document {
             // A cell a merged cell covers holds nothing.
             if table.anchor(cell) != Some(cell) {
                 return Err(EditError::BrokenTable(cell.table));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that the character styles and pictures of text exist.
+    pub(crate) fn validate_runs(&self, runs: &[Run]) -> Result<(), EditError> {
+        for run in runs {
+            if let Some(style) = &run.props.style {
+                self.validate_style(style, StyleKind::Character)?;
+            }
+            if let Some(image) = &run.props.image
+                && !self.images.contains_key(&image.image)
+            {
+                return Err(EditError::UnknownImage(image.image));
             }
         }
         Ok(())
@@ -418,7 +437,7 @@ impl Document {
         // The index of each table's first and last paragraph, and its cells
         // in document order.
         let mut found: HashMap<TableId, (usize, usize, Vec<CellRef>)> = HashMap::new();
-        for (index, block) in self.blocks.iter().enumerate() {
+        for (index, block) in self.blocks().iter().enumerate() {
             let Some(cell) = block.as_paragraph().and_then(|p| p.cell) else {
                 continue;
             };
@@ -464,91 +483,127 @@ impl Document {
         }
     }
 
+    /// Makes every id given out from now on one of `session`, a number from
+    /// 0 to 16 777 214. Two people who edit the same document at once must
+    /// have different ones, so that what they add can be told apart; a
+    /// document one person edits has session 0.
+    pub fn set_session(&mut self, session: u32) {
+        self.ids.session = session;
+        self.count_ids();
+    }
+
+    /// Starts giving out ids after those in use.
+    fn count_ids(&mut self) {
+        let session = self.ids.session;
+        self.ids = Ids {
+            session,
+            blocks: IdCounter::new(session, self.blocks().iter().map(|block| block.id.0)),
+            lists: IdCounter::new(session, self.lists.keys().map(|id| id.0)),
+            images: IdCounter::new(session, self.images.keys().map(|id| id.0)),
+            tables: IdCounter::new(session, self.tables.keys().map(|id| id.0)),
+        };
+    }
+
     pub(crate) fn alloc_block_id(&mut self) -> BlockId {
-        let id = BlockId(self.next_block_id);
-        self.next_block_id += 1;
-        id
+        BlockId(self.ids.blocks.next())
     }
 
-    pub(crate) fn next_list_id(&self) -> ListId {
-        ListId(self.lists.keys().next_back().map_or(1, |id| id.0 + 1))
+    pub(crate) fn alloc_list_id(&mut self) -> ListId {
+        ListId(self.ids.lists.next())
     }
 
-    pub(crate) fn next_image_id(&self) -> ImageId {
-        ImageId(self.images.keys().next_back().map_or(1, |id| id.0 + 1))
+    pub(crate) fn alloc_image_id(&mut self) -> ImageId {
+        ImageId(self.ids.images.next())
     }
 
-    pub(crate) fn next_table_id(&self) -> TableId {
-        TableId(self.tables.keys().next_back().map_or(1, |id| id.0 + 1))
+    pub(crate) fn alloc_table_id(&mut self) -> TableId {
+        TableId(self.ids.tables.next())
     }
 
-    pub(crate) fn set_table_raw(&mut self, id: TableId, table: Option<TableDef>) {
-        match table {
-            Some(table) => {
-                self.tables.insert(id, table);
-            }
-            None => {
-                self.tables.remove(&id);
-            }
+    /// Ids for `count` new rows or columns of a table that has `lines`.
+    pub(crate) fn line_ids(
+        &self,
+        lines: impl IntoIterator<Item = LineId>,
+        count: usize,
+    ) -> Vec<LineId> {
+        let mut ids = IdCounter::new(self.ids.session, lines);
+        (0..count).map(|_| ids.next()).collect()
+    }
+
+    pub(crate) fn block_mut(&mut self, id: BlockId) -> Option<&mut Block> {
+        self.blocks.get_mut(id)
+    }
+
+    /// Puts blocks, whose ids no block has, in at an index.
+    pub(crate) fn add_blocks(&mut self, index: usize, blocks: Vec<Block>) {
+        for block in &blocks {
+            self.ids.blocks.note(block.id.0);
         }
+        self.blocks.insert(index, blocks);
     }
 
-    pub(crate) fn set_image_raw(&mut self, id: ImageId, image: Option<ImageData>) {
-        match image {
-            Some(image) => {
-                self.images.insert(id, image);
-            }
-            None => {
-                self.images.remove(&id);
-            }
-        }
+    pub(crate) fn remove_blocks(&mut self, range: std::ops::Range<usize>) -> Vec<Block> {
+        self.blocks.remove(range)
     }
 
-    pub(crate) fn blocks_mut(&mut self) -> &mut Vec<Block> {
-        &mut self.blocks
+    pub(crate) fn page_mut(&mut self) -> &mut PageSetup {
+        &mut self.page
     }
 
-    pub(crate) fn note_block_id(&mut self, id: BlockId) {
-        self.next_block_id = self.next_block_id.max(id.0 + 1);
+    pub(crate) fn header_footer_mut(&mut self) -> &mut HeaderFooter {
+        &mut self.header_footer
     }
 
-    pub(crate) fn set_page_raw(&mut self, page: PageSetup) {
-        self.page = page;
+    pub(crate) fn meta_mut(&mut self) -> &mut Metadata {
+        &mut self.meta
     }
 
-    pub(crate) fn set_header_footer_raw(&mut self, header_footer: HeaderFooter) {
-        self.header_footer = header_footer;
+    pub(crate) fn styles_mut(&mut self) -> &mut Styles {
+        &mut self.styles
     }
 
-    pub(crate) fn set_meta_raw(&mut self, meta: Metadata) {
-        self.meta = meta;
+    pub(crate) fn lists_mut(&mut self) -> &mut BTreeMap<ListId, ListDef> {
+        &mut self.lists
     }
 
-    pub(crate) fn set_style_raw(&mut self, id: &StyleId, style: Option<Style>) {
-        match style {
-            Some(style) => {
+    pub(crate) fn table_mut(&mut self, id: TableId) -> Option<&mut TableDef> {
+        self.tables.get_mut(&id)
+    }
+
+    /// Adds a part, or puts it in place of the one with its id.
+    pub(crate) fn put_part(&mut self, part: Part) {
+        match part {
+            Part::Style(style) => {
                 self.styles.insert(style);
             }
-            None => {
-                self.styles.remove(id);
+            Part::List(id, list) => {
+                self.ids.lists.note(id.0);
+                self.lists.insert(id, list);
+            }
+            Part::Image(id, image) => {
+                self.ids.images.note(id.0);
+                self.images.insert(id, image);
+            }
+            Part::Table(id, table) => {
+                self.ids.tables.note(id.0);
+                self.tables.insert(id, table);
             }
         }
     }
 
-    pub(crate) fn set_list_raw(&mut self, id: ListId, list: Option<ListDef>) {
-        match list {
-            Some(list) => {
-                self.lists.insert(id, list);
-            }
-            None => {
-                self.lists.remove(&id);
-            }
+    /// Removes the part with a part's id.
+    pub(crate) fn take_part(&mut self, part: &Part) {
+        match part {
+            Part::Style(style) => drop(self.styles.remove(&style.id)),
+            Part::List(id, _) => drop(self.lists.remove(id)),
+            Part::Image(id, _) => drop(self.images.remove(id)),
+            Part::Table(id, _) => drop(self.tables.remove(id)),
         }
     }
 }
 
-/// Documents are equal when their content is; the id counter is not part of
-/// it.
+/// Documents are equal when their content is; the id counters are not part
+/// of it.
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         self.meta == other.meta
@@ -667,7 +722,10 @@ impl DocumentBuilder {
                 content: BlockContent::Paragraph(paragraph),
             })
             .collect();
-        Document {
+        for table in tables.values_mut() {
+            table.sort_merges();
+        }
+        let mut document = Document {
             meta: self.meta,
             page: self.page,
             header_footer: self.header_footer.normalized(),
@@ -675,9 +733,11 @@ impl DocumentBuilder {
             lists,
             images,
             tables,
-            next_block_id: blocks.len() as u64 + 1,
-            blocks,
-        }
+            blocks: Blocks::new(blocks),
+            ids: Ids::default(),
+        };
+        document.count_ids();
+        document
     }
 }
 
@@ -783,21 +843,33 @@ impl TryFrom<DocumentData> for Document {
                 return Err(format!("block id {} is used more than once", block.id));
             }
         }
-        let next_block_id = data.blocks.iter().map(|b| b.id.0).max().unwrap_or(0) + 1;
+        // Edits count on neighbouring runs to differ, and on merged cells to
+        // be in order.
+        let mut blocks = data.blocks;
+        for block in &mut blocks {
+            if let Some(paragraph) = block.as_paragraph_mut() {
+                paragraph.normalize();
+            }
+        }
+        let mut tables = data.tables;
+        for table in tables.values_mut() {
+            table.sort_merges();
+        }
         // Files from before `next` was checked may name a missing style.
         let mut styles = data.styles;
         styles.drop_dangling_next();
-        let document = Document {
+        let mut document = Document {
             meta: data.meta,
             page: data.page,
             header_footer: data.header_footer,
             styles,
             lists: data.lists,
             images: data.images,
-            tables: data.tables,
-            blocks: data.blocks,
-            next_block_id,
+            tables,
+            blocks: Blocks::new(blocks),
+            ids: Ids::default(),
         };
+        document.count_ids();
         for (_, paragraph) in document.paragraphs() {
             document
                 .validate_paragraph(paragraph)
@@ -936,7 +1008,7 @@ mod tests {
                 column: 0,
             }));
         let doc = builder.build();
-        let found: Vec<(String, Option<(u32, u32)>)> = doc
+        let found: Vec<(String, Option<(u64, u64)>)> = doc
             .paragraphs()
             .map(|(_, p)| (p.text(), p.cell.map(|c| (c.row, c.column))))
             .collect();

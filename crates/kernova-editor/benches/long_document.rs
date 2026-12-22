@@ -56,7 +56,7 @@ fn layout_only(name: &str, doc: &Document) {
             .edit(Default::default(), |tx| tx.insert_text(at, "字"))
             .expect("the middle takes text");
         let start = Instant::now();
-        let relaid = layout.update(&doc, &fonts, &text_system, &transaction.changes());
+        let relaid = layout.update(&doc, &fonts, &text_system, &transaction.changes(&doc));
         times.push(start.elapsed());
         most = most.max(relaid.pages);
     }

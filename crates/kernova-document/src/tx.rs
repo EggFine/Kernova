@@ -1,0 +1,552 @@
+//! What an edit can do: [`Tx`].
+
+mod tables;
+
+pub(crate) use tables::cell_paragraph;
+
+use crate::diff::{format_step, paragraph_steps};
+use crate::step::{Part, Setting, Step, format_of};
+use crate::{
+    Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, HeaderFooter,
+    HeaderFooterAttribute, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListAttribute, ListDef,
+    ListId, ListRef, MetaAttribute, Metadata, PageAttribute, PageSetup, Paragraph,
+    ParagraphAttribute, Position, Range, Run, RunProps, Style, StyleAttribute, StyleId, StyleKind,
+    TableId,
+};
+use std::collections::BTreeSet;
+
+/// An edit in progress, handed to the closure of [`Document::edit`]. Each
+/// method changes the document at once and records the steps.
+pub struct Tx<'a> {
+    doc: &'a mut Document,
+    steps: Vec<Step>,
+    /// The tables a step changed, or put paragraphs next to, to be checked
+    /// when the edit ends.
+    tables: BTreeSet<TableId>,
+}
+
+impl<'a> Tx<'a> {
+    pub(crate) fn new(doc: &'a mut Document) -> Self {
+        Tx {
+            doc,
+            steps: Vec::new(),
+            tables: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn into_steps(self) -> Vec<Step> {
+        self.steps
+    }
+
+    /// Ends the edit: puts a paragraph after a table that ends the document,
+    /// and checks the tables that changed.
+    pub(crate) fn finish(&mut self) -> Result<(), EditError> {
+        if let Some(last) = self.doc.blocks().last()
+            && cell_of(last).is_some()
+            && !self.steps.is_empty()
+        {
+            let after = Some(last.id);
+            let block = self.new_block(Paragraph::new());
+            self.insert_blocks(after, vec![block])?;
+        }
+        self.doc.validate_tables(&self.tables)
+    }
+
+    /// The document as changed so far.
+    pub fn doc(&self) -> &Document {
+        self.doc
+    }
+
+    /// Inserts text with the formatting of the character before `at`, and
+    /// returns the position after it.
+    pub fn insert_text(&mut self, at: Position, text: &str) -> Result<Position, EditError> {
+        let (_, paragraph) = self.doc.checked(at)?;
+        let props = paragraph.props_at(at.offset);
+        self.insert_text_with(at, text, props)
+    }
+
+    /// Inserts text with the given formatting, and returns the position after
+    /// it.
+    pub fn insert_text_with(
+        &mut self,
+        at: Position,
+        text: &str,
+        props: RunProps,
+    ) -> Result<Position, EditError> {
+        self.insert_runs(at, vec![Run::styled(text, props)])
+    }
+
+    /// Inserts runs of text, and returns the position after them.
+    fn insert_runs(&mut self, at: Position, runs: Vec<Run>) -> Result<Position, EditError> {
+        self.doc.checked(at)?;
+        // As a paragraph holds them.
+        let mut inserted = Paragraph::new();
+        inserted.append(runs);
+        if inserted.is_empty() {
+            return Ok(at);
+        }
+        self.doc.validate_runs(&inserted.runs)?;
+        let end = Position::new(at.block, at.offset + inserted.len());
+        self.push(Step::InsertText {
+            at,
+            runs: inserted.runs,
+        })?;
+        Ok(end)
+    }
+
+    /// Deletes the text in a range, joining the paragraphs at its ends, and
+    /// returns where the range began.
+    ///
+    /// Paragraphs of different table cells are not joined: a range over
+    /// several cells empties the part of each that it covers. A table the
+    /// range covers whole, with text beyond it, is removed.
+    pub fn delete(&mut self, range: Range) -> Result<Position, EditError> {
+        let (start, end) = self.doc.ordered(range)?;
+        let (start_index, start_paragraph) = self.doc.checked(start)?;
+        let (end_index, _) = self.doc.checked(end)?;
+        if start == end {
+            return Ok(start);
+        }
+        let blocks = &self.doc.blocks()[start_index..=end_index];
+        if blocks
+            .iter()
+            .any(|block| cell_of(block) != start_paragraph.cell)
+        {
+            return self.delete_across_cells(start, end, start_index, end_index);
+        }
+        self.delete_and_join(start, end)?;
+        Ok(start)
+    }
+
+    /// Deletes what is between two positions in order, whatever it is, and
+    /// joins the paragraph of `end` to that of `start`.
+    fn delete_and_join(&mut self, start: Position, end: Position) -> Result<(), EditError> {
+        if start.block == end.block {
+            return self.delete_text(start, end.offset);
+        }
+        let (start_index, first) = self.doc.checked(start)?;
+        let first_len = first.len();
+        let (end_index, last) = self.doc.checked(end)?;
+        let format = format_of(last);
+        self.delete_text(start, first_len)?;
+        self.delete_blocks(start_index + 1..end_index)?;
+        self.delete_text(Position::new(end.block, 0), end.offset)?;
+        self.push(Step::Join {
+            at: start,
+            tail: end.block,
+            format,
+        })
+    }
+
+    /// Deletes the text of a paragraph from `at` to the offset `to`.
+    fn delete_text(&mut self, at: Position, to: usize) -> Result<(), EditError> {
+        let (_, paragraph) = self.doc.checked(at)?;
+        if to <= at.offset {
+            return Ok(());
+        }
+        let runs = paragraph.slice(at.offset..to);
+        self.push(Step::DeleteText { at, runs })
+    }
+
+    /// Splits a paragraph in two, as Enter does, and returns the start of the
+    /// second one. Splitting at the end gives the new paragraph the style's
+    /// `next` style, so a heading is followed by body text.
+    pub fn split_block(&mut self, at: Position) -> Result<Position, EditError> {
+        let (_, paragraph) = self.doc.checked(at)?;
+        let mut format = format_of(paragraph);
+        format.props.page_break_before = None;
+        // A `next` naming a style the document lacks keeps the paragraph's
+        // own style.
+        let styles = self.doc.styles();
+        let next = (at.offset == paragraph.len())
+            .then(|| styles.get(&paragraph.style)?.next.clone())
+            .flatten()
+            .filter(|next| {
+                styles
+                    .get(next)
+                    .is_some_and(|s| s.kind == StyleKind::Paragraph)
+            });
+        if let Some(next) = next {
+            format.style = next;
+        }
+        self.split(at, format)
+    }
+
+    /// Splits a paragraph, giving what comes after `at` the settings of
+    /// `format`, and returns the start of it.
+    fn split(&mut self, at: Position, format: Box<Paragraph>) -> Result<Position, EditError> {
+        let tail = self.doc.alloc_block_id();
+        self.push(Step::Split { at, tail, format })?;
+        Ok(Position::new(tail, 0))
+    }
+
+    /// Changes the character formatting of the text in a range.
+    pub fn format_text(
+        &mut self,
+        range: Range,
+        mut f: impl FnMut(&mut RunProps),
+    ) -> Result<(), EditError> {
+        let (start, end) = self.doc.ordered(range)?;
+        let (start_index, _) = self.doc.checked(start)?;
+        let (end_index, _) = self.doc.checked(end)?;
+        if start == end {
+            return Ok(());
+        }
+        let mut steps = Vec::new();
+        for (index, block) in (start_index..).zip(&self.doc.blocks()[start_index..=end_index]) {
+            let Some(paragraph) = block.as_paragraph() else {
+                continue;
+            };
+            let from = if index == start_index {
+                start.offset
+            } else {
+                0
+            };
+            let to = if index == end_index {
+                end.offset
+            } else {
+                paragraph.len()
+            };
+            let old = paragraph.slice(from..to);
+            let mut changed = paragraph.clone();
+            changed.format(from..to, &mut f);
+            let new = changed.slice(from..to);
+            self.doc.validate_runs(&new)?;
+            steps.extend(format_step(Position::new(block.id, from), &old, &new));
+        }
+        self.push_all(steps)
+    }
+
+    /// Changes a paragraph as a whole: its style, formatting, list or runs.
+    /// Text that stays the same keeps its place, for cursors in it and for
+    /// others who change it at the same time.
+    pub fn update_paragraph(
+        &mut self,
+        id: BlockId,
+        f: impl FnOnce(&mut Paragraph),
+    ) -> Result<(), EditError> {
+        let current = self
+            .doc
+            .block(id)
+            .ok_or(EditError::BlockNotFound(id))?
+            .as_paragraph()
+            .ok_or(EditError::NotAParagraph(id))?;
+        let mut paragraph = current.clone();
+        f(&mut paragraph);
+        paragraph.normalize();
+        if paragraph == *current {
+            return Ok(());
+        }
+        self.doc.validate_paragraph(&paragraph)?;
+        let steps = paragraph_steps(id, current, &paragraph);
+        self.push_all(steps)
+    }
+
+    pub fn set_paragraph_style(&mut self, id: BlockId, style: StyleId) -> Result<(), EditError> {
+        self.update_paragraph(id, |paragraph| paragraph.style = style)
+    }
+
+    /// Puts a paragraph in a list, or takes it out with `None`.
+    pub fn set_list(&mut self, id: BlockId, list: Option<ListRef>) -> Result<(), EditError> {
+        self.update_paragraph(id, |paragraph| paragraph.list = list)
+    }
+
+    /// Inserts whole paragraphs after a block, or at the start with `None`,
+    /// and returns their new ids.
+    pub fn insert_paragraphs(
+        &mut self,
+        after: Option<BlockId>,
+        paragraphs: Vec<Paragraph>,
+    ) -> Result<Vec<BlockId>, EditError> {
+        if let Some(id) = after
+            && self.doc.index_of(id).is_none()
+        {
+            return Err(EditError::BlockNotFound(id));
+        }
+        for paragraph in &paragraphs {
+            self.doc.validate_paragraph(paragraph)?;
+        }
+        let blocks: Vec<Block> = paragraphs
+            .into_iter()
+            .map(|mut paragraph| {
+                paragraph.normalize();
+                self.new_block(paragraph)
+            })
+            .collect();
+        let ids = blocks.iter().map(|block| block.id).collect();
+        self.insert_blocks(after, blocks)?;
+        Ok(ids)
+    }
+
+    /// Removes a block. The last block of a document cannot be removed.
+    pub fn remove_block(&mut self, id: BlockId) -> Result<(), EditError> {
+        let index = self.doc.index_of(id).ok_or(EditError::BlockNotFound(id))?;
+        if self.doc.blocks().len() == 1 {
+            return Err(EditError::LastBlock);
+        }
+        self.delete_blocks(index..index + 1)
+    }
+
+    /// Moves the blocks from `first` to `last` to after a block that is none
+    /// of them, or to the start with `None`. A table moves only whole.
+    pub fn move_blocks(
+        &mut self,
+        first: BlockId,
+        last: BlockId,
+        after: Option<BlockId>,
+    ) -> Result<(), EditError> {
+        let index = |id: BlockId| self.doc.index_of(id).ok_or(EditError::BlockNotFound(id));
+        let (start, end) = (index(first)?, index(last)?);
+        let to = after.map(index).transpose()?;
+        let range = start.min(end)..start.max(end) + 1;
+        if to.is_some_and(|to| range.contains(&to)) {
+            return Err(EditError::Mismatch);
+        }
+        let blocks = self.doc.blocks();
+        let from = block_before(blocks, range.start);
+        if from == after {
+            return Ok(());
+        }
+        let blocks = blocks[range].iter().map(|block| block.id).collect();
+        self.push(Step::MoveBlocks {
+            blocks,
+            from,
+            to: after,
+        })
+    }
+
+    /// Pastes paragraphs at a position, as from the clipboard, and returns
+    /// the position after the pasted content. The first paragraph's text joins
+    /// the paragraph at `at`; the last one's text runs into the rest of it.
+    /// The pasted paragraphs go into the cell `at` is in, or into none.
+    pub fn insert_fragment(
+        &mut self,
+        at: Position,
+        mut fragment: Vec<Paragraph>,
+    ) -> Result<Position, EditError> {
+        let (_, paragraph) = self.doc.checked(at)?;
+        for pasted in &mut fragment {
+            pasted.cell = paragraph.cell;
+            pasted.normalize();
+            self.doc.validate_paragraph(pasted)?;
+        }
+        let mut middle = fragment.into_iter();
+        let Some(first) = middle.next() else {
+            return Ok(at);
+        };
+        let Some(last) = middle.next_back() else {
+            return self.insert_runs(at, first.runs);
+        };
+        // What was after `at` goes on in the last paragraph pasted.
+        let tail = self.split(at, format_of(&last))?;
+        self.insert_runs(at, first.runs)?;
+        let blocks = middle.map(|paragraph| self.new_block(paragraph)).collect();
+        self.insert_blocks(Some(at.block), blocks)?;
+        self.insert_runs(tail, last.runs)
+    }
+
+    pub fn set_page(&mut self, page: PageSetup) -> Result<(), EditError> {
+        let changes = PageAttribute::changes(self.doc.page(), &page);
+        self.set_all(changes, Setting::Page)
+    }
+
+    /// Sets the header and footer of every page. One that shows nothing is
+    /// dropped.
+    pub fn set_header_footer(&mut self, header_footer: HeaderFooter) -> Result<(), EditError> {
+        let new = header_footer.normalized();
+        let changes = HeaderFooterAttribute::changes(self.doc.header_footer(), &new);
+        self.set_all(changes, Setting::HeaderFooter)
+    }
+
+    pub fn set_meta(&mut self, meta: Metadata) -> Result<(), EditError> {
+        let changes = MetaAttribute::changes(self.doc.meta(), &meta);
+        self.set_all(changes, Setting::Meta)
+    }
+
+    /// Adds a style or replaces the one with its id. A style's kind cannot
+    /// change, and the style it is based on must exist.
+    pub fn set_style(&mut self, style: Style) -> Result<(), EditError> {
+        let old = self.doc.styles().get(&style.id).cloned();
+        if let Some(old) = &old
+            && old.kind != style.kind
+        {
+            return Err(EditError::WrongStyleKind {
+                id: style.id,
+                expected: old.kind,
+            });
+        }
+        if let Some(base) = &style.based_on
+            && !self.doc.styles().contains(base)
+        {
+            return Err(EditError::UnknownStyle(base.clone()));
+        }
+        // The style for the paragraph after this one must be a paragraph
+        // style; this one may name itself.
+        if let Some(next) = &style.next
+            && *next != style.id
+        {
+            match self.doc.styles().get(next) {
+                None => return Err(EditError::UnknownStyle(next.clone())),
+                Some(found) if found.kind != StyleKind::Paragraph => {
+                    return Err(EditError::WrongStyleKind {
+                        id: next.clone(),
+                        expected: StyleKind::Paragraph,
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        match old {
+            None => self.push(Step::Add(Box::new(Part::Style(style)))),
+            Some(old) => {
+                let changes = StyleAttribute::changes(&old, &style);
+                self.set_all(changes, |change| Setting::Style(style.id.clone(), change))
+            }
+        }
+    }
+
+    /// Adds a list definition and returns its id.
+    pub fn define_list(&mut self, list: ListDef) -> Result<ListId, EditError> {
+        let id = self.doc.alloc_list_id();
+        self.push(Step::Add(Box::new(Part::List(id, list))))?;
+        Ok(id)
+    }
+
+    /// Changes an existing list definition.
+    pub fn update_list(&mut self, id: ListId, list: ListDef) -> Result<(), EditError> {
+        let old = self.doc.list(id).ok_or(EditError::UnknownList(id))?;
+        let changes = ListAttribute::changes(old, &list);
+        self.set_all(changes, |change| Setting::List(id, change))
+    }
+
+    /// Adds a picture for images to show, and returns its id.
+    pub fn add_image(&mut self, image: ImageData) -> Result<ImageId, EditError> {
+        let id = self.doc.alloc_image_id();
+        self.push(Step::Add(Box::new(Part::Image(id, image))))?;
+        Ok(id)
+    }
+
+    /// Inserts an image at `at`, in the formatting of the text before it,
+    /// and returns the position after it. Its picture must be in the
+    /// document.
+    pub fn insert_image(
+        &mut self,
+        at: Position,
+        image: InlineImage,
+    ) -> Result<Position, EditError> {
+        let (_, paragraph) = self.doc.checked(at)?;
+        let mut props = paragraph.props_at(at.offset);
+        props.image = Some(image);
+        self.insert_text_with(at, &IMAGE_CHAR.to_string(), props)
+    }
+
+    /// Records a step for each change of a setting.
+    fn set_all<A>(
+        &mut self,
+        changes: Vec<Change<A>>,
+        setting: impl Fn(Change<A>) -> Setting,
+    ) -> Result<(), EditError> {
+        self.push_all(changes.into_iter().map(|change| Step::Set(setting(change))))
+    }
+
+    fn push_all(&mut self, steps: impl IntoIterator<Item = Step>) -> Result<(), EditError> {
+        steps.into_iter().try_for_each(|step| self.push(step))
+    }
+
+    fn insert_blocks(
+        &mut self,
+        after: Option<BlockId>,
+        blocks: Vec<Block>,
+    ) -> Result<(), EditError> {
+        match blocks.is_empty() {
+            true => Ok(()),
+            false => self.push(Step::InsertBlocks { after, blocks }),
+        }
+    }
+
+    /// Removes the blocks of a range of indices.
+    fn delete_blocks(&mut self, range: std::ops::Range<usize>) -> Result<(), EditError> {
+        if range.is_empty() {
+            return Ok(());
+        }
+        let blocks = self.doc.blocks();
+        self.push(Step::DeleteBlocks {
+            after: block_before(blocks, range.start),
+            blocks: blocks[range].to_vec(),
+        })
+    }
+
+    /// Makes a step's change and records it.
+    pub(crate) fn push(&mut self, step: Step) -> Result<(), EditError> {
+        self.note_tables(&step);
+        self.doc.apply_step(&step)?;
+        self.note_tables(&step);
+        self.steps.push(step);
+        Ok(())
+    }
+
+    /// Notes the tables a step may break, as the document is before or after
+    /// it: those it changes the grid of, and those with paragraphs among or
+    /// next to the ones it adds, removes, moves or gives another cell.
+    fn note_tables(&mut self, step: &Step) {
+        let doc = &*self.doc;
+        let around = |id: Option<BlockId>| {
+            let index = id.and_then(|id| doc.index_of(id));
+            let next = index.map_or(0, |index| index + 1);
+            [index, Some(next)]
+                .into_iter()
+                .flatten()
+                .filter_map(|index| cell_of(doc.blocks().get(index)?))
+        };
+        let cells: Vec<CellRef> = match step {
+            Step::Split { at, .. } | Step::Join { at, .. } => around(Some(at.block)).collect(),
+            Step::InsertBlocks { after, blocks } | Step::DeleteBlocks { after, blocks } => {
+                around(*after)
+                    .chain(blocks.iter().filter_map(cell_of))
+                    .collect()
+            }
+            Step::MoveBlocks { blocks, from, to } => {
+                let moved = blocks.iter().flat_map(|id| around(Some(*id)));
+                around(*from).chain(around(*to)).chain(moved).collect()
+            }
+            Step::Set(Setting::Paragraph(id, change)) => {
+                match matches!(change.new, ParagraphAttribute::Cell(_)) {
+                    true => doc.block(*id).and_then(cell_of).into_iter().collect(),
+                    false => return,
+                }
+            }
+            Step::Set(setting) => {
+                self.tables.extend(setting.table());
+                return;
+            }
+            Step::Add(part) | Step::Remove(part) => {
+                if let Part::Table(id, _) = &**part {
+                    self.tables.insert(*id);
+                }
+                return;
+            }
+            Step::InsertLines { table, .. } | Step::DeleteLines { table, .. } => {
+                self.tables.insert(*table);
+                return;
+            }
+            Step::InsertText { .. } | Step::DeleteText { .. } | Step::FormatText { .. } => return,
+        };
+        self.tables.extend(cells.into_iter().map(|cell| cell.table));
+    }
+
+    fn new_block(&mut self, paragraph: Paragraph) -> Block {
+        Block {
+            id: self.doc.alloc_block_id(),
+            content: BlockContent::Paragraph(paragraph),
+        }
+    }
+}
+
+/// The block before the one at an index.
+pub(crate) fn block_before(blocks: &[Block], index: usize) -> Option<BlockId> {
+    Some(blocks.get(index.checked_sub(1)?)?.id)
+}
+
+pub(crate) fn cell_of(block: &Block) -> Option<CellRef> {
+    block.as_paragraph().and_then(|paragraph| paragraph.cell)
+}
