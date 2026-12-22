@@ -14,33 +14,38 @@
 //! edit's [`Changes`](kernova_document::Changes) where to look.
 //!
 //! A page has a paper of its own and is made of [`Region`]s, the parts of it
-//! that text runs down. Now that is the one between its margins; columns,
-//! footnotes and frames are to be others. Everything on a page is placed
-//! from the page's top-left corner, so only filling pages, and finding the
-//! text at a point, know of regions.
+//! that text runs down: one between its margins, or one below the other for
+//! sections that share the page. Columns, footnotes and frames are to be
+//! others. Everything on a page is placed from the page's top-left corner,
+//! so only filling pages, and finding the text at a point, know of regions.
+//!
+//! Headers and footers are texts of their own, each laid out like a document
+//! of one page that is as tall as it takes ([`PageStory`]).
 //!
 //! Everything is laid out at 100% zoom, whatever the view shows, so lines
 //! break the same at every zoom, on paper and in a PDF.
 
-use gpui_kit::{Hsla, Pixels, px};
+use gpui_kit::{Hsla, Pixels, SharedString, Size, px};
 use kernova_document::{BlockId, Color, Styles, TableId};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-mod page_text;
+mod fields;
 mod pages;
 mod paragraph;
 mod places;
+mod sections;
 mod shaped;
+mod stories;
 mod table;
 mod update;
 
-pub use page_text::{PAGE_TEXT_PT, PageTextLine, page_texts};
 pub use pages::{Page, PageGeometry, PlacedLine, Region, RepeatedRows};
 pub use paragraph::{LineLayout, Marker, ParagraphLayout, PlacedImage, TextPiece, text_metrics};
 pub use places::{Caret, LineRef};
 pub use shaped::Fragment;
 pub(crate) use shaped::{char_xs, slice_runs};
+pub use stories::PageStory;
 pub use table::CellBox;
 pub use update::Relaid;
 
@@ -67,14 +72,18 @@ pub struct DocumentLayout {
     widest: Pixels,
     /// Where each page starts and how far it looked, by the same indices.
     starts: Vec<pages::PageStart>,
+    /// Which page of the document each one is, by the same indices.
+    sheets: Vec<sections::Sheet>,
     /// Each block of the document, in order.
     blocks: Vec<BlockLayout>,
     /// The index in `blocks` of each block.
     index: HashMap<BlockId, usize>,
     tables: HashMap<TableId, Rc<table::TableLayout>>,
-    /// The paper and the styles this was laid out with, to see what a change
-    /// to them touches.
-    geometry: PageGeometry,
+    sections: Vec<sections::SectionLayout>,
+    different_even: bool,
+    stories: stories::Stories,
+    /// The styles this was laid out with, to see what a change to them
+    /// touches.
     styles: Styles,
 }
 
@@ -86,6 +95,11 @@ struct BlockLayout {
     /// The list item it is, and which one it is of those at its level.
     item: Option<crate::numbering::Item>,
     cell: Option<CellPlace>,
+    /// The width of the text around it, and the most height a picture in it
+    /// can take.
+    room: Size<Pixels>,
+    /// What each of its fields shows.
+    fields: Vec<SharedString>,
     /// Its first line.
     first_line: LineRef,
     state: State,

@@ -12,8 +12,8 @@ use gpui_kit::{
     ParentElement, Pixels, Point, Render, Styled, Window, div, px,
 };
 use kernova_document::{
-    BlockId, Changes, Document, EditError, History, ImageId, Origin, PageSetup, Paragraph,
-    Position, Range, RequestId, RunProps, Transaction, Tx,
+    Block, BlockId, Changes, Document, EditError, History, ImageId, Origin, Paragraph, Position,
+    Range, RequestId, RunProps, Transaction, Tx,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -34,7 +34,9 @@ mod per_block;
 mod pictures;
 mod requests;
 mod search;
+mod sections;
 mod tables;
+mod text_view;
 mod view;
 mod word_formatting;
 mod word_keys;
@@ -50,10 +52,13 @@ use tables::ColumnBorder;
 
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
-pub use page_text::PageTextKind;
+pub(crate) use page_text::EdgeMark;
+pub use page_text::PageTextPlace;
 pub use per_block::count_words;
 pub use search::SearchStatus;
+pub use sections::{PageScope, PageSettings};
 pub use tables::{TableCommand, TablePlace};
+pub(crate) use text_view::TextView;
 pub(crate) use view::{Frame, MarkLook, ParagraphMarks};
 pub use word_formatting::{
     CaseChange, CopiedFormat, MAX_FONT_SIZE, MIN_FONT_SIZE, change_case, next_case, next_font_size,
@@ -128,9 +133,6 @@ enum EditKind {
     /// same selection in quick succession, such as while a color slider is
     /// dragged, are undone together.
     Formatting,
-    /// A change to the header or footer being edited on the page. Those of
-    /// one editing are undone together, and leave the view where it is.
-    PageText,
     Other,
 }
 
@@ -154,9 +156,6 @@ pub struct Editor {
     hovered_link: Option<HoveredLink>,
     /// The header or footer being edited on the page.
     page_text: Option<PageTextEdit>,
-    /// Whether the header or footer being edited has been changed yet, so
-    /// that later changes join the same step to undo.
-    page_text_changed: bool,
     last_typing: Option<(Position, Instant)>,
     /// The selection and time of the last [`Editor::format_selection`].
     last_formatting: Option<(Range, Instant)>,
@@ -210,7 +209,6 @@ impl Editor {
             column_hover: None,
             hovered_link: None,
             page_text: None,
-            page_text_changed: false,
             last_typing: None,
             last_formatting: None,
             modified: false,
@@ -236,6 +234,7 @@ impl Editor {
     pub fn set_document(&mut self, doc: Document, cx: &mut Context<Self>) {
         self.selection = Selection::collapsed(doc.start());
         self.doc = doc;
+        self.page_text = None;
         self.history.clear();
         self.composition = None;
         self.pending = None;
@@ -301,6 +300,21 @@ impl Editor {
         }
     }
 
+    /// The blocks of the text the cursor is in.
+    fn text_blocks(&self) -> &[Block] {
+        self.doc.story(self.story()).unwrap_or(self.doc.blocks())
+    }
+
+    /// The blocks from one to another, of whichever text they are in.
+    fn blocks_between(&self, first: BlockId, last: BlockId) -> &[Block] {
+        let place = |block| self.doc.place_in_story(block);
+        let (Some((story, first)), Some((_, last))) = (place(first), place(last)) else {
+            return &[];
+        };
+        let blocks = self.doc.story(story).unwrap_or_default();
+        blocks.get(first..=last).unwrap_or_default()
+    }
+
     fn select(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
         self.selection = selection;
         self.pending = None;
@@ -351,8 +365,8 @@ impl Editor {
                 && self.last_formatting.is_some_and(|(range, time)| {
                     range == before.range() && time.elapsed() < TYPING_GROUP
                 });
-            let continues_page_text = kind == EditKind::PageText && self.page_text_changed;
-            if continues_typing || continues_formatting || continues_page_text {
+            let starts_page_text = self.keep_added_page_text();
+            if continues_typing || continues_formatting || starts_page_text {
                 self.history.record_merged(transaction);
             } else {
                 self.history.record(transaction);
@@ -364,7 +378,7 @@ impl Editor {
         self.last_formatting =
             (kind == EditKind::Formatting).then(|| (after.range(), Instant::now()));
         self.goal_x = None;
-        self.autoscroll = kind != EditKind::PageText;
+        self.autoscroll = true;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
@@ -411,6 +425,12 @@ impl Editor {
         transaction.selection_before = Some(before.range());
         transaction.selection_after = Some(after.range());
         let changes = transaction.changes(&self.doc);
+        self.keep_added_page_text();
+        if let Some(edit) = &mut self.page_text {
+            let body = &mut edit.body;
+            body.anchor = transaction.map_position(&self.doc, body.anchor);
+            body.head = transaction.map_position(&self.doc, body.head);
+        }
         match request {
             Some(request) => self.history.record_for(request, transaction),
             None => self.history.record(transaction),
@@ -468,6 +488,7 @@ impl Editor {
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition();
+        self.drop_added_page_text();
         self.last_typing = None;
         self.last_formatting = None;
         match self.history.undo(&mut self.doc) {
@@ -479,6 +500,7 @@ impl Editor {
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition();
+        self.drop_added_page_text();
         self.last_typing = None;
         self.last_formatting = None;
         match self.history.redo(&mut self.doc) {
@@ -493,34 +515,14 @@ impl Editor {
         &mut self,
         window: &mut Window,
     ) -> Result<crate::pdf::PdfFile, crate::pdf::PdfError> {
-        let fonts = self
-            .fonts
-            .get_or_insert_with(|| FontBook::new(window.text_system().all_font_names()))
-            .clone();
+        let fonts = self.font_book(window);
         crate::pdf::export_pdf(&self.doc, &fonts, window.text_system())
     }
 
-    /// Changes the paper and margins of the document, as one step to undo.
-    pub fn set_page_setup(&mut self, page: PageSetup, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
-            tx.set_page(page)?;
-            Ok(selection)
-        });
-    }
-
-    /// Changes the paper, margins, header and footer, as one step to undo.
-    pub fn set_page_layout(
-        &mut self,
-        page: PageSetup,
-        header_footer: kernova_document::HeaderFooter,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
-            tx.set_page(page)?;
-            tx.set_header_footer(header_footer)?;
-            Ok(selection)
-        });
+    fn font_book(&mut self, window: &Window) -> FontBook {
+        self.fonts
+            .get_or_insert_with(|| FontBook::new(window.text_system().all_font_names()))
+            .clone()
     }
 
     pub fn undo_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -551,12 +553,13 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The header or footer input sits outside the editor's key context,
-        // so typing in it does not reach the body's commands.
-        let overlay = self.page_text_overlay(cx);
+        let context = match self.is_editing_page_text() {
+            true => format!("{CONTEXT} {PAGE_TEXT_CONTEXT}"),
+            false => CONTEXT.to_owned(),
+        };
         let editor = self
             .accessible(div().id("kernova-editor"), cx)
-            .key_context(CONTEXT)
+            .key_context(context.as_str())
             .track_focus(&self.focus_handle)
             .size_full()
             .on_action(cx.listener(Self::move_left))
@@ -629,6 +632,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy_format))
             .on_action(cx.listener(Self::paste_format))
             .on_action(cx.listener(Self::cancel_format_painter))
+            .on_action(cx.listener(Self::end_page_text_action))
             .on_action(cx.listener(Self::paste_text_only))
             .on_action(cx.listener(Self::toggle_formatting_marks))
             .on_action(cx.listener(Self::space_single))
@@ -642,7 +646,6 @@ impl Render for Editor {
             .relative()
             .size_full()
             .child(editor)
-            .when_some(overlay, |this, overlay| this.child(overlay))
             .when_some(link_tip, |this, tip| this.child(tip))
     }
 }

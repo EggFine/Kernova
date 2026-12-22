@@ -2,20 +2,29 @@
 //! paragraphs the change touched, and only the pages it can have moved
 //! something on.
 
+use super::fields::FieldValues;
 use super::pages::{Flow, FlowPoint, PageGeometry, PageStart};
 use super::paragraph::Context;
 use super::places::LineRef;
+use super::sections::{Edges, PAGE_KINDS, SectionLayout, Sheet};
+use super::stories::Stories;
 use super::table::TableLayout;
 use super::{BlockLayout, CellPlace, DocumentLayout, ParagraphLayout, State};
+use crate::breaking::LineEnd;
 use crate::fonts::FontBook;
 use crate::numbering::{Counter, marker};
-use gpui_kit::{WindowTextSystem, px};
+use gpui_kit::{Size, WindowTextSystem, px};
 use kernova_document::{
-    BlockId, BlocksReplaced, Changes, Document, Paragraph, StyleId, Styles, TableId,
+    Block, BlockId, BlocksReplaced, Changes, Document, PageEdge, PageKind, Paragraph, StoryId,
+    StyleId, Styles, TableId,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
+
+/// How many times pages are filled again because a page number in the text
+/// changed, which can move the text and so the number.
+const FIELD_ROUNDS: usize = 4;
 
 /// How much an update laid out again; the rest was kept.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,28 +33,37 @@ pub struct Relaid {
     pub pages: usize,
 }
 
+/// What layouts are made from.
+#[derive(Clone, Copy)]
+pub(super) struct Source<'a> {
+    pub doc: &'a Document,
+    pub fonts: &'a FontBook,
+    pub text_system: &'a WindowTextSystem,
+}
+
 impl DocumentLayout {
     /// Lays out a whole document.
     pub fn new(doc: &Document, fonts: &FontBook, text_system: &WindowTextSystem) -> Self {
-        let mut layout = DocumentLayout {
+        let mut layout = DocumentLayout::empty(doc);
+        layout.update(doc, fonts, text_system, &all_new(doc.blocks()));
+        layout
+    }
+
+    fn empty(doc: &Document) -> Self {
+        DocumentLayout {
             pages: Vec::new(),
             tops: Vec::new(),
             widest: px(0.),
             starts: Vec::new(),
+            sheets: Vec::new(),
             blocks: Vec::new(),
             index: HashMap::new(),
             tables: HashMap::new(),
-            geometry: PageGeometry::new(doc.page()),
+            sections: Vec::new(),
+            different_even: false,
+            stories: Stories::default(),
             styles: doc.styles().clone(),
-        };
-        let mut everything = Changes::default();
-        everything.blocks.push(BlocksReplaced {
-            index: 0,
-            removed: 0,
-            inserted: doc.blocks().len(),
-        });
-        layout.update(doc, fonts, text_system, &everything);
-        layout
+        }
     }
 
     /// Makes this the layout of `doc`, given all that changed since it was
@@ -57,16 +75,13 @@ impl DocumentLayout {
         text_system: &WindowTextSystem,
         changes: &Changes,
     ) -> Relaid {
-        let mut update = Update {
-            layout: self,
+        self.stories.forget(changes);
+        let source = Source {
             doc,
             fonts,
             text_system,
-            lists: !changes.lists.is_empty(),
-            tables: changes.tables.clone(),
-            renamed: false,
-            end_moved: false,
         };
+        let mut update = Update::new(self, source, doc.blocks(), changes);
         for replaced in &changes.blocks {
             update.replace_blocks(*replaced);
         }
@@ -84,23 +99,44 @@ impl DocumentLayout {
         if !changes.styles.is_empty() {
             update.restyle();
         }
-        if changes.page {
-            update.change_page();
-        }
-        update.take_in_blocks();
-        if update.lists {
-            update.number(changes);
-        }
-        let tables = update.lay_out_tables();
-        let paragraphs = update.lay_out_paragraphs();
-        update.measure_tables(tables, changes);
-        let pages = update.fill_pages();
-        if pages > 0 {
-            update.stack_pages();
-        }
-        update.finish();
-        Relaid { paragraphs, pages }
+        let sections = update.sections();
+        update.change_sections(sections, changes);
+        update.lay_out(changes)
     }
+}
+
+impl Source<'_> {
+    /// Lays out a text beside the body, such as a header, for a page.
+    pub fn story(
+        self,
+        blocks: &[Block],
+        page: &PageGeometry,
+        values: FieldValues,
+    ) -> DocumentLayout {
+        let mut layout = DocumentLayout::empty(self.doc);
+        let changes = all_new(blocks);
+        let mut update = Update::new(&mut layout, self, blocks, &changes);
+        update.story = Some(values);
+        for replaced in &changes.blocks {
+            update.replace_blocks(*replaced);
+        }
+        let mut section = SectionLayout::endless(0..blocks.len(), page.content_width);
+        section.geometry.content_height = page.content_height;
+        update.change_sections(vec![section], &changes);
+        update.lay_out(&changes);
+        layout
+    }
+}
+
+/// The changes that make a text of nothing.
+fn all_new(blocks: &[Block]) -> Changes {
+    let mut everything = Changes::default();
+    everything.blocks.push(BlocksReplaced {
+        index: 0,
+        removed: 0,
+        inserted: blocks.len(),
+    });
+    everything
 }
 
 /// A table being laid out again, and its blocks.
@@ -108,9 +144,13 @@ type TableUpdate = (TableId, TableLayout, Range<usize>);
 
 struct Update<'a> {
     layout: &'a mut DocumentLayout,
+    source: Source<'a>,
     doc: &'a Document,
-    fonts: &'a FontBook,
-    text_system: &'a WindowTextSystem,
+    /// The text: the document's own or a story's.
+    blocks: &'a [Block],
+    /// For a story, what its fields show. Those of the body show what the
+    /// page they are on says.
+    story: Option<FieldValues>,
     /// Whether items came, went or changed, so that numbers may differ.
     lists: bool,
     /// Tables to lay out again.
@@ -119,9 +159,61 @@ struct Update<'a> {
     renamed: bool,
     /// Whether the blocks at the document's end went.
     end_moved: bool,
+    /// Whether pages from the first on can be others than they were though
+    /// their text is as it was.
+    renumbered: bool,
 }
 
-impl Update<'_> {
+impl<'a> Update<'a> {
+    fn new(
+        layout: &'a mut DocumentLayout,
+        source: Source<'a>,
+        blocks: &'a [Block],
+        changes: &Changes,
+    ) -> Self {
+        Update {
+            layout,
+            source,
+            doc: source.doc,
+            blocks,
+            story: None,
+            lists: !changes.lists.is_empty(),
+            tables: changes.tables.clone(),
+            renamed: false,
+            end_moved: false,
+            renumbered: false,
+        }
+    }
+
+    /// Lays out what is marked, places it, and says how much it was.
+    fn lay_out(mut self, changes: &Changes) -> Relaid {
+        self.take_in_blocks();
+        if self.lists {
+            self.number(changes);
+        }
+        let mut relaid = Relaid::default();
+        for round in 0..=FIELD_ROUNDS {
+            let tables = self.lay_out_tables();
+            relaid.paragraphs += self.lay_out_paragraphs();
+            self.measure_tables(tables, changes);
+            relaid.pages += self.fill_pages();
+            for block in &mut self.layout.blocks {
+                block.state = State::Clean;
+            }
+            self.tables.clear();
+            self.end_moved = false;
+            self.renumbered = false;
+            if self.story.is_some() || round == FIELD_ROUNDS || !self.renew_fields() {
+                break;
+            }
+        }
+        if relaid.pages > 0 {
+            self.stack_pages();
+        }
+        self.finish();
+        relaid
+    }
+
     /// Puts blocks still to lay out in the place of others.
     fn replace_blocks(&mut self, replaced: BlocksReplaced) {
         let BlocksReplaced {
@@ -152,6 +244,8 @@ impl Update<'_> {
                 paragraph: empty.clone(),
                 item: None,
                 cell: None,
+                room: Size::default(),
+                fields: Vec::new(),
                 first_line: LineRef { page: 0, line: 0 },
                 state: State::Stale,
             })
@@ -178,7 +272,7 @@ impl Update<'_> {
     }
 
     fn paragraph(&self, index: usize) -> Option<&Paragraph> {
-        self.doc.blocks()[index].as_paragraph()
+        self.blocks[index].as_paragraph()
     }
 
     /// Marks the paragraphs whose formatting a change of the styles changes.
@@ -188,7 +282,7 @@ impl Update<'_> {
         if changed.is_empty() {
             return;
         }
-        for (block, content) in self.layout.blocks.iter_mut().zip(self.doc.blocks()) {
+        for (block, content) in self.layout.blocks.iter_mut().zip(self.blocks) {
             let uses = content.as_paragraph().is_some_and(|paragraph| {
                 changed.contains(&paragraph.style)
                     || paragraph.runs.iter().any(|run| {
@@ -205,31 +299,94 @@ impl Update<'_> {
         }
     }
 
-    /// Marks what a change of the paper or the margins changes.
-    fn change_page(&mut self) {
-        let new = PageGeometry::new(self.doc.page());
-        let old = std::mem::replace(&mut self.layout.geometry, new);
-        if old == new {
+    /// The document's sections, with the headers and footers they show.
+    fn sections(&self) -> Vec<SectionLayout> {
+        let doc = self.doc;
+        let spans = doc.section_spans();
+        let sections = spans.iter().enumerate().filter_map(|(index, span)| {
+            let section = doc.section(span.id)?;
+            let geometry = PageGeometry::new(&section.page);
+            let mut layout = SectionLayout::new(span.blocks.clone(), geometry);
+            layout.start = section.start;
+            layout.first_page_number = section.first_page_number;
+            layout.number_format = section.page_number_format;
+            layout.different_first_page = section.different_first_page;
+            for kind in PAGE_KINDS {
+                let shown = match kind {
+                    PageKind::Usual => true,
+                    PageKind::First => section.different_first_page,
+                    PageKind::Even => doc.settings().different_even_pages,
+                };
+                if !shown {
+                    continue;
+                }
+                let story = |edge| doc.page_story(&spans, index, edge, kind);
+                let height = |story: Option<StoryId>| {
+                    story.map_or(px(0.), |story| {
+                        self.layout.story_height(story, &geometry, self.source)
+                    })
+                };
+                let edges = Edges {
+                    header: story(PageEdge::Header),
+                    footer: story(PageEdge::Footer),
+                };
+                let (header, footer) = (height(edges.header), height(edges.footer));
+                layout.set_edges(kind, edges, header, footer);
+            }
+            Some(layout)
+        });
+        sections.collect()
+    }
+
+    /// Takes over the sections of the text, and marks what is to be laid out
+    /// or placed again for them.
+    fn change_sections(&mut self, sections: Vec<SectionLayout>, changes: &Changes) {
+        let different_even = self.doc.settings().different_even_pages;
+        let layout = &mut *self.layout;
+        let old = std::mem::replace(&mut layout.sections, sections);
+        let same = !changes.sections
+            && layout.different_even == different_even
+            && old.len() == layout.sections.len()
+            && (old.iter().zip(&layout.sections)).all(|(old, new)| old.is_like(new));
+        layout.different_even = different_even;
+        if same && !self.renamed {
             return;
         }
-        let same_width = old.content_width == new.content_width;
-        let same_height = old.content_height == new.content_height;
-        for block in &mut self.layout.blocks {
+        let mut sections = layout.sections.iter().peekable();
+        for (index, block) in layout.blocks.iter_mut().enumerate() {
+            while sections
+                .next_if(|section| section.blocks.end <= index)
+                .is_some()
+            {}
+            let Some(section) = sections.peek() else {
+                break;
+            };
+            if !same && index == section.blocks.start {
+                block.state = block.state.max(State::Moved);
+            }
+            let room = section.room();
+            let old = std::mem::replace(&mut block.room, room);
+            if old == room {
+                continue;
+            }
             // Pictures are made to fit the page's height too.
             let has_pictures = || {
                 let mut lines = block.paragraph.lines.iter();
                 lines.any(|line| !line.images.is_empty())
             };
-            let refit = !same_width || (!same_height && has_pictures());
-            let state = if refit { State::Stale } else { State::Moved };
-            block.state = block.state.max(state);
+            if old.width != room.width || has_pictures() {
+                block.state = State::Stale;
+            }
+            if let Some(cell) = block.cell {
+                self.tables.insert(cell.table);
+            }
         }
-        self.tables.extend(self.layout.tables.keys());
+        self.renumbered = !same;
     }
 
     /// Reads what the blocks to lay out are now.
     fn take_in_blocks(&mut self) {
-        for (block, content) in self.layout.blocks.iter_mut().zip(self.doc.blocks()) {
+        for (block, content) in self.layout.blocks.iter_mut().zip(self.blocks) {
             if block.state != State::Stale {
                 debug_assert_eq!(block.id, content.id);
                 continue;
@@ -247,7 +404,7 @@ impl Update<'_> {
     /// Counts the list items again, and marks those whose number changed.
     fn number(&mut self, changes: &Changes) {
         let mut counter = Counter::default();
-        for (block, content) in self.layout.blocks.iter_mut().zip(self.doc.blocks()) {
+        for (block, content) in self.layout.blocks.iter_mut().zip(self.blocks) {
             let list = match block.state {
                 State::Stale => content
                     .as_paragraph()
@@ -292,10 +449,10 @@ impl Update<'_> {
     /// Places the cells of the changed tables across the page, and marks the
     /// paragraphs in cells whose width or place changed.
     fn lay_out_tables(&mut self) -> Vec<TableUpdate> {
-        let width = self.layout.geometry.content_width;
         let mut updates = Vec::new();
         for (id, range) in self.table_blocks() {
-            let cells = self.doc.blocks()[range.clone()]
+            let width = self.layout.blocks[range.start].room.width;
+            let cells = self.blocks[range.clone()]
                 .iter()
                 .filter_map(|block| block.as_paragraph()?.cell);
             let table = self
@@ -338,17 +495,9 @@ impl Update<'_> {
 
     /// Lays out the marked paragraphs, and returns how many.
     fn lay_out_paragraphs(&mut self) -> usize {
-        let geometry = self.layout.geometry;
-        let context = Context {
-            doc: self.doc,
-            fonts: self.fonts,
-            text_system: self.text_system,
-            width: geometry.content_width,
-            height: geometry.content_height,
-        };
         let empty = Paragraph::default();
         let mut count = 0;
-        for (block, content) in self.layout.blocks.iter_mut().zip(self.doc.blocks()) {
+        for (block, content) in self.layout.blocks.iter_mut().zip(self.blocks) {
             if block.state != State::Stale {
                 continue;
             }
@@ -365,11 +514,21 @@ impl Update<'_> {
                 Some(marker(list, item))
             });
             let context = Context {
-                width: block.cell.map_or(context.width, |cell| cell.width),
-                ..context
+                doc: self.doc,
+                fonts: self.source.fonts,
+                text_system: self.source.text_system,
+                width: block.cell.map_or(block.room.width, |cell| cell.width),
+                height: block.room.height,
             };
-            let mut layout = context.layout_paragraph(paragraph, marker.as_deref());
+            if self.story.is_some() || block.fields.len() != paragraph.fields().count() {
+                let values = self.story.unwrap_or(FieldValues::SAMPLE);
+                block.fields = values.texts(paragraph);
+            }
+            let mut layout = context.layout_paragraph(paragraph, marker.as_deref(), &block.fields);
             layout.shift(block.cell.map_or(px(0.), |cell| cell.left));
+            if self.story.is_some() {
+                keep_on_one_page(&mut layout);
+            }
             block.paragraph = Rc::new(layout);
         }
         count
@@ -380,7 +539,8 @@ impl Update<'_> {
     fn measure_tables(&mut self, tables: Vec<TableUpdate>, changes: &Changes) {
         for (id, mut table, range) in tables {
             let blocks = &mut self.layout.blocks[range];
-            table.measure(blocks, self.layout.geometry.content_height);
+            let room = blocks.first().map_or(px(0.), |block| block.room.height);
+            table.measure(blocks, room);
             let headings = table.cells_in(0..table.repeated).end;
             let heading_blocks = table.cells[..headings].last().map_or(0, |c| c.blocks.end);
             let old = self.layout.tables.get(&id);
@@ -416,21 +576,24 @@ impl Update<'_> {
         if self.end_moved {
             marked.push(layout.blocks.len());
         }
-        let Some(&first_marked) = marked.first() else {
+        if marked.is_empty() && !self.renumbered {
             return 0;
-        };
+        }
         // A page is as it was if nothing it looked at changed.
         let kept = |start: &PageStart| {
             let next = marked.partition_point(|&index| index < start.from.block);
             marked.get(next).is_none_or(|&index| index > start.reach)
         };
-        let first = layout
-            .starts
-            .iter()
-            .position(|start| start.reach >= first_marked)
-            .unwrap_or(0);
+        let first = match marked.first() {
+            Some(&marked) if !self.renumbered => {
+                let mut starts = layout.starts.iter();
+                starts.position(|start| start.reach >= marked).unwrap_or(0)
+            }
+            _ => 0,
+        };
         let old_starts = layout.starts.split_off(first);
         let old_pages = layout.pages.split_off(first);
+        layout.sheets.truncate(first);
         let mut next = Some(match old_starts.first() {
             Some(start) if first > 0 => start.from,
             _ => FlowPoint { block: 0, line: 0 },
@@ -438,55 +601,87 @@ impl Update<'_> {
         let mut old = 0;
         let mut filled = 0;
         while let Some(from) = next {
+            let page = layout.pages.len();
+            let before = layout.sheets.last().copied();
+            let sheet = Sheet::at(&layout.sections, layout.different_even, from, before);
+            let frame = layout.sections[sheet.section].frame(sheet.kind);
+            layout.sheets.push(sheet);
             while old_starts.get(old).is_some_and(|start| start.from < from) {
                 old += 1;
-            }
-            let same = match old_starts.get(old..) {
-                Some(starts) if starts.first().is_some_and(|start| start.from == from) => {
-                    starts.iter().take_while(|start| kept(start)).count()
-                }
-                _ => 0,
-            };
-            if same > 0 {
-                let end = old + same;
-                next = old_starts.get(end).map(|start| start.from);
-                let (was, is) = (first + old, layout.pages.len());
-                if was != is {
-                    // Blocks that start on these pages; one that only goes
-                    // on on the first of them started before.
-                    let after = |at: FlowPoint| at.block + usize::from(at.line > 0);
-                    let blocks = after(from)..next.map_or(layout.blocks.len(), after);
-                    for block in &mut layout.blocks[blocks] {
-                        block.first_line.page = block.first_line.page - was + is;
-                    }
-                }
-                layout.starts.extend_from_slice(&old_starts[old..end]);
-                layout.pages.extend_from_slice(&old_pages[old..end]);
-                old = end;
-                continue;
             }
             let flow = Flow {
                 blocks: &layout.blocks,
                 tables: &layout.tables,
-                geometry: layout.geometry,
-                regions: &[layout.geometry.body()],
+                sections: &layout.sections,
             };
-            let page = flow.page(from);
-            for (block, line) in page.first_lines {
-                layout.blocks[block].first_line = LineRef {
-                    page: layout.pages.len(),
-                    line,
-                };
+            let keeps_space = flow.keeps_space(from, sheet);
+            let same = |start: &&PageStart| {
+                (start.from, start.keeps_space) == (from, keeps_space)
+                    && kept(start)
+                    && start.frame == frame
+            };
+            if let Some(start) = old_starts.get(old).filter(same) {
+                next = old_starts.get(old + 1).map(|start| start.from);
+                let was = first + old;
+                if was != page {
+                    // Blocks that start on this page; one that only goes on
+                    // on it started before.
+                    let after = |at: FlowPoint| at.block + usize::from(at.line > 0);
+                    let blocks = after(from)..next.map_or(layout.blocks.len(), after);
+                    for block in &mut layout.blocks[blocks] {
+                        block.first_line.page = page;
+                    }
+                }
+                layout.starts.push(start.clone());
+                layout.pages.push(old_pages[old].clone());
+                old += 1;
+                continue;
+            }
+            let mut new = flow.page(from, sheet);
+            if self.story.is_some() {
+                new.page.end_at(new.bottom);
+            }
+            for (block, line) in new.first_lines {
+                layout.blocks[block].first_line = LineRef { page, line };
             }
             layout.starts.push(PageStart {
                 from,
-                reach: page.reach,
+                frame,
+                keeps_space,
+                reach: new.reach,
             });
-            layout.pages.push(Rc::new(page.page));
-            next = page.next;
+            layout.pages.push(Rc::new(new.page));
+            next = new.next;
             filled += 1;
         }
         filled
+    }
+
+    /// Marks the paragraphs of the body whose fields show something else on
+    /// the pages they are on now, and says whether there are any.
+    fn renew_fields(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.layout.blocks.len() {
+            let block = &self.layout.blocks[index];
+            if block.fields.is_empty() {
+                continue;
+            }
+            let Some(paragraph) = self.blocks[index].as_paragraph() else {
+                continue;
+            };
+            let fields = self.layout.field_texts(block, paragraph);
+            if block.fields == fields {
+                continue;
+            }
+            let block = &mut self.layout.blocks[index];
+            block.fields = fields;
+            block.state = State::Stale;
+            if let Some(cell) = block.cell {
+                self.tables.insert(cell.table);
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// Works out where each page is below the others.
@@ -505,9 +700,6 @@ impl Update<'_> {
 
     fn finish(self) {
         let layout = self.layout;
-        for block in &mut layout.blocks {
-            block.state = State::Clean;
-        }
         if self.renamed {
             layout.index = layout
                 .blocks
@@ -516,13 +708,24 @@ impl Update<'_> {
                 .map(|(index, block)| (block.id, index))
                 .collect();
         }
-        if !self.tables.is_empty() {
+        if !layout.tables.is_empty() {
             let present: BTreeSet<TableId> = layout
                 .blocks
                 .iter()
                 .filter_map(|block| Some(block.cell?.table))
                 .collect();
             layout.tables.retain(|id, _| present.contains(id));
+        }
+    }
+}
+
+/// Makes a page break in a header or a note an ordinary line break, as they
+/// cannot go on on another page.
+fn keep_on_one_page(paragraph: &mut ParagraphLayout) {
+    paragraph.page_break_before = false;
+    for line in &mut paragraph.lines {
+        if line.ends_with == LineEnd::PageBreak {
+            line.ends_with = LineEnd::LineBreak;
         }
     }
 }

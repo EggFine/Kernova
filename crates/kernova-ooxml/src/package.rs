@@ -24,6 +24,7 @@ pub mod rel_type {
     pub const OFFICE_DOCUMENT: &str = "/officeDocument";
     pub const STYLES: &str = "/styles";
     pub const NUMBERING: &str = "/numbering";
+    pub const SETTINGS: &str = "/settings";
     pub const CORE_PROPERTIES: &str = "/core-properties";
     pub const IMAGE: &str = "/image";
     pub const THEME: &str = "/theme";

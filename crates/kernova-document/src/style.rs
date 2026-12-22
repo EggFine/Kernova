@@ -77,11 +77,27 @@ pub struct RunProps {
     /// [`IMAGE_CHAR`](crate::IMAGE_CHAR)s only, one per image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<crate::InlineImage>,
+    /// What this run works out to show. Such a run's text is
+    /// [`IMAGE_CHAR`](crate::IMAGE_CHAR)s only, one per field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<crate::Field>,
 }
 
 impl RunProps {
     pub fn is_empty(&self) -> bool {
         *self == RunProps::default()
+    }
+
+    /// Whether each character of the run is an image or a field.
+    pub fn is_object(&self) -> bool {
+        self.image.is_some() || self.field.is_some()
+    }
+
+    /// The formatting alone: without an image or a field.
+    pub fn without_object(mut self) -> Self {
+        self.image = None;
+        self.field = None;
+        self
     }
 
     /// The colors it sets.
@@ -127,6 +143,7 @@ impl RunProps {
         merge_field(&mut self.highlight, &over.highlight);
         merge_field(&mut self.link, &over.link);
         merge_field(&mut self.image, &over.image);
+        merge_field(&mut self.field, &over.field);
     }
 }
 
@@ -369,6 +386,32 @@ impl Styles {
             run.merge(&style.run);
         }
         run
+    }
+
+    /// The style of the text in headers or footers, which a document gets
+    /// with its first of them: 小五 as in Chinese Word, and in headers
+    /// centered.
+    pub fn page_text(edge: crate::PageEdge) -> Style {
+        let header = edge == crate::PageEdge::Header;
+        let mut style = match header {
+            true => Style::paragraph(StyleId::HEADER, "Header"),
+            false => Style::paragraph(StyleId::FOOTER, "Footer"),
+        };
+        style.run.font_size = Some(9.0);
+        style.paragraph = ParagraphProps {
+            alignment: Some(match header {
+                true => Alignment::Center,
+                false => Alignment::Left,
+            }),
+            indent_left: Some(0.0),
+            indent_right: Some(0.0),
+            first_line_indent: Some(0.0),
+            space_before: Some(0.0),
+            space_after: Some(0.0),
+            line_spacing: Some(LineSpacing::Multiple(1.0)),
+            ..ParagraphProps::default()
+        };
+        style
     }
 
     /// The built-in styles every new document starts with.

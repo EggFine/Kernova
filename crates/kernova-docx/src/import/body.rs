@@ -1,16 +1,19 @@
 //! Reading the paragraphs of `w:body`.
 
+use super::fields::{hyperlink_instruction, page_field};
 use super::numbering::{ListKey, Numbering};
-use super::pictures::Pictures;
+use super::pictures::{Pictures, picture_part};
 use super::props::{RawParagraph, RawRun};
+use super::sections;
 use super::styles::StyleSheet;
 use super::{Warning, Warnings};
 use crate::package::Relationships;
 use crate::units::parse_length;
 use crate::xml::{Element, Node};
 use kernova_document::{
-    CellRef, DocumentBuilder, IMAGE_CHAR, ImageId, InlineImage, ListId, ListRef, Paragraph, Run,
-    RunProps, StyleId, TableColumn, TableDef, TableRow,
+    CellRef, DocumentBuilder, IMAGE_CHAR, ImageId, InlineImage, ListId, ListRef, PageEdge,
+    Paragraph, Run, RunProps, Section, StoryId, StoryKind, StyleId, TableColumn, TableDef,
+    TableRow,
 };
 use std::collections::HashMap;
 
@@ -27,15 +30,31 @@ struct Field {
     phase: Phase,
     instruction: String,
     link: Option<String>,
+    /// What it is to the document, which shows that and not the result in
+    /// the file. The result says what it looks like.
+    shows: Option<kernova_document::Field>,
+    /// Whether it is in the text yet.
+    shown: bool,
 }
 
-/// Walks the body, adding paragraphs and lists to the builder.
+impl Field {
+    /// A field whose instruction comes to an end.
+    fn begin_result(&mut self) {
+        self.phase = Phase::Result;
+        self.link = hyperlink_instruction(&self.instruction);
+        self.shows = page_field(&self.instruction);
+    }
+}
+
+/// Walks the body, and the headers and footers of its sections, adding
+/// paragraphs, sections and lists to the builder.
 pub(crate) struct BodyReader<'a, 'b> {
     pub builder: &'a mut DocumentBuilder,
     pub styles: &'a StyleSheet,
     pub numbering: Option<&'a Numbering>,
-    pub rels: &'a Relationships,
-    /// The pictures the main part relates to, read as they are shown.
+    /// The relationships of the part being read.
+    rels: Relationships,
+    /// The package's pictures, read as they are shown.
     pictures: Pictures<'a, 'b>,
     /// The pictures added to the document so far, by part name.
     picture_ids: HashMap<String, ImageId>,
@@ -44,10 +63,10 @@ pub(crate) struct BodyReader<'a, 'b> {
     pub line_pitch: f32,
     lists: HashMap<ListKey, ListId>,
     fields: Vec<Field>,
-    /// The number of paragraphs before each section break.
-    section_ends: Vec<usize>,
-    /// The `w:type` of each section, in order.
-    section_types: Vec<Option<String>>,
+    /// The headers and footers read so far, by part name.
+    page_texts: HashMap<String, Option<StoryId>>,
+    /// Whether what is being read is one of them.
+    in_page_text: bool,
     /// The cell being read, and the style of its table.
     cell: Option<CellRef>,
     table_style: Option<String>,
@@ -58,7 +77,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         builder: &'a mut DocumentBuilder,
         styles: &'a StyleSheet,
         numbering: Option<&'a Numbering>,
-        rels: &'a Relationships,
+        rels: Relationships,
         pictures: Pictures<'a, 'b>,
         warnings: &'a mut Warnings,
         line_pitch: f32,
@@ -74,40 +93,74 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             line_pitch,
             lists: HashMap::new(),
             fields: Vec::new(),
-            section_ends: Vec::new(),
-            section_types: Vec::new(),
+            page_texts: HashMap::new(),
+            in_page_text: false,
             cell: None,
             table_style: None,
         }
     }
 
     /// Reads the body. `final_section` is its last `w:sectPr`, which holds
-    /// the page setup of the last section.
+    /// the settings of the last section.
     pub fn read(mut self, body: &Element, final_section: Option<&Element>) {
         self.blocks(body);
         if let Some(section) = final_section {
-            self.section(section);
-        }
-        if !self.section_ends.is_empty() {
-            self.warnings.add(Warning::Sections);
-        }
-        // A section that starts on a new page becomes a page break before
-        // its first paragraph.
-        for (index, end) in self.section_ends.iter().enumerate() {
-            let next_type = self.section_types.get(index + 1).cloned().flatten();
-            let new_page = !matches!(next_type.as_deref(), Some("continuous" | "nextColumn"));
-            if new_page && let Some(paragraph) = self.builder.paragraphs.get_mut(*end) {
-                paragraph.props.page_break_before = Some(true);
-            }
+            self.builder.last_section = self.section(section);
+        } else if let Some(last) = self.builder.paragraphs.last_mut()
+            && let Some(id) = last.section.take()
+            && let Some(section) = self.builder.sections.remove(&id)
+        {
+            // Careless generators end the last section like the others.
+            self.builder.last_section = section;
         }
     }
 
-    fn section(&mut self, section: &Element) {
-        let kind = section
-            .child("w:type")
-            .and_then(|kind| kind.attr("w:val"))
-            .map(|kind| kind.trim().to_owned());
-        self.section_types.push(kind);
+    /// The settings of a section, with its headers and footers.
+    fn section(&mut self, element: &Element) -> Section {
+        let mut section = sections::section(element, self.warnings);
+        for (edge, kind, id) in sections::page_texts(element) {
+            let part = self.rels.by_id(id).filter(|rel| !rel.external);
+            let Some(part) = part.map(|rel| rel.target.clone()) else {
+                continue;
+            };
+            let story = match self.page_texts.get(&part) {
+                Some(story) => *story,
+                None => {
+                    let story = self.page_text(&part, edge);
+                    self.page_texts.insert(part, story);
+                    story
+                }
+            };
+            *section.stories_mut(edge).get_mut(kind) = story;
+        }
+        section
+    }
+
+    /// Reads a header or footer part.
+    fn page_text(&mut self, part: &str, edge: PageEdge) -> Option<StoryId> {
+        let root = match self.pictures.package.read_xml(part) {
+            Ok(Some(root)) if root.is("w:hdr") || root.is("w:ftr") => root,
+            _ => {
+                self.warnings.add(Warning::UnreadablePageTexts);
+                return None;
+            }
+        };
+        let rels = self.pictures.package.relationships(part);
+        // What is being read of the body waits.
+        let rels = std::mem::replace(&mut self.rels, rels.unwrap_or_default());
+        let body = std::mem::take(&mut self.builder.paragraphs);
+        let fields = std::mem::take(&mut self.fields);
+        self.in_page_text = true;
+        self.blocks(&root);
+        self.in_page_text = false;
+        self.fields = fields;
+        let paragraphs = std::mem::replace(&mut self.builder.paragraphs, body);
+        self.rels = rels;
+        let kind = match edge {
+            PageEdge::Header => StoryKind::Header,
+            PageEdge::Footer => StoryKind::Footer,
+        };
+        Some(self.builder.add_story(kind, paragraphs))
     }
 
     /// Block-level content: paragraphs, tables and their wrappers.
@@ -327,6 +380,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             props,
             list,
             cell: self.cell,
+            section: None,
             runs: Vec::new(),
         };
         let base = RunProps::default();
@@ -335,11 +389,13 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         // does), instructions do not: one still open is a field that never
         // ends, which must not hide the rest of the document.
         self.fields.retain(|field| field.phase == Phase::Result);
-        self.builder.paragraphs.push(paragraph);
-        if let Some(section) = ppr.and_then(|ppr| ppr.child("w:sectPr")) {
-            self.section_ends.push(self.builder.paragraphs.len());
-            self.section(section);
+        // Sections end only in paragraphs of the body, not of tables.
+        let ends = ppr.and_then(|ppr| ppr.child("w:sectPr"));
+        if let Some(section) = ends.filter(|_| self.cell.is_none() && !self.in_page_text) {
+            let section = self.section(section);
+            paragraph.section = Some(self.builder.add_section(section));
         }
+        self.builder.paragraphs.push(paragraph);
     }
 
     /// The list a paragraph belongs to, from its own `w:numPr` or its
@@ -385,13 +441,41 @@ impl<'a, 'b> BodyReader<'a, 'b> {
 
     /// Adds text with the run's formatting, unless a field instruction
     /// hides it.
-    fn emit(&self, out: &mut Paragraph, text: &str, props: &RunProps, link: Option<&str>) {
+    fn emit(&mut self, out: &mut Paragraph, text: &str, props: &RunProps, link: Option<&str>) {
         if text.is_empty() || self.in_instruction() {
             return;
         }
         let mut props = props.clone();
         props.link = link.or_else(|| self.field_link()).map(str::to_owned);
+        // A field the document works out takes the place of its result.
+        let shows = |field: &&mut Field| field.shows.is_some();
+        if let Some(field) = self.fields.iter_mut().find(shows) {
+            if !std::mem::replace(&mut field.shown, true) {
+                props.image = None;
+                props.field = field.shows;
+                out.push(Run::styled(IMAGE_CHAR.to_string(), props));
+            }
+            return;
+        }
         out.push(Run::styled(text, props));
+    }
+
+    /// Ends the innermost field. One without a result to stand in for goes
+    /// into the text here.
+    fn end_field(&mut self, out: &mut Paragraph, props: &RunProps, link: Option<&str>) {
+        if let Some(field) = self.fields.last_mut()
+            && field.phase == Phase::Instruction
+        {
+            field.begin_result();
+        }
+        if self
+            .fields
+            .last()
+            .is_some_and(|field| field.shows.is_some())
+        {
+            self.emit(out, "0", props, link);
+        }
+        self.fields.pop();
     }
 
     /// A DrawingML drawing: a picture becomes an image; charts, shapes and
@@ -461,8 +545,8 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         props: &RunProps,
         link: Option<&str>,
     ) -> Option<()> {
-        let part = self.pictures.part(id)?;
-        let data = self.pictures.get(id, self.warnings)?;
+        let data = self.pictures.get(&self.rels, id, self.warnings)?;
+        let part = picture_part(&self.rels, id)?;
         let image = match self.picture_ids.get(part) {
             Some(image) => *image,
             None => {
@@ -518,14 +602,17 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     }
                 }
                 "w:fldSimple" => {
-                    let field_link = child.attr("w:instr").and_then(hyperlink_instruction);
-                    self.fields.push(Field {
-                        phase: Phase::Result,
-                        instruction: String::new(),
-                        link: field_link,
-                    });
+                    let mut field = Field {
+                        phase: Phase::Instruction,
+                        instruction: child.attr("w:instr").unwrap_or_default().to_owned(),
+                        link: None,
+                        shows: None,
+                        shown: false,
+                    };
+                    field.begin_result();
+                    self.fields.push(field);
                     self.inline(child, out, base, link);
-                    self.fields.pop();
+                    self.end_field(out, base, link);
                 }
                 "mc:AlternateContent" => {
                     if let Some(content) = alternate(child) {
@@ -626,18 +713,17 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                         phase: Phase::Instruction,
                         instruction: String::new(),
                         link: None,
+                        shows: None,
+                        shown: false,
                     }),
                     Some("separate") => {
                         if let Some(field) = self.fields.last_mut()
                             && field.phase == Phase::Instruction
                         {
-                            field.phase = Phase::Result;
-                            field.link = hyperlink_instruction(&field.instruction);
+                            field.begin_result();
                         }
                     }
-                    Some("end") => {
-                        self.fields.pop();
-                    }
+                    Some("end") => self.end_field(out, props, link),
                     _ => {}
                 },
                 "w:instrText" => {
@@ -842,87 +928,9 @@ fn math_text(element: &Element, out: &mut String) {
     }
 }
 
-/// The target of a `HYPERLINK` field instruction such as
-/// `HYPERLINK "https://example.com" \o "tip"` or `HYPERLINK \l "_Toc1"`.
-fn hyperlink_instruction(instruction: &str) -> Option<String> {
-    let tokens = field_tokens(instruction);
-    let (keyword, args) = tokens.split_first()?;
-    if !keyword.eq_ignore_ascii_case("HYPERLINK") {
-        return None;
-    }
-    let mut url = None;
-    let mut anchor = None;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "\\l" => anchor = args.next().cloned(),
-            "\\o" | "\\t" => {
-                args.next();
-            }
-            switch if switch.starts_with('\\') => {}
-            value if url.is_none() => url = Some(value.to_owned()),
-            _ => {}
-        }
-    }
-    match (
-        url.filter(|u| !u.is_empty()),
-        anchor.filter(|a| !a.is_empty()),
-    ) {
-        (Some(url), Some(anchor)) => Some(format!("{url}#{anchor}")),
-        (Some(url), None) => Some(url),
-        (None, Some(anchor)) => Some(format!("#{anchor}")),
-        (None, None) => None,
-    }
-}
-
-/// Splits a field instruction into words, keeping quoted text together.
-fn field_tokens(instruction: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    let mut had_quotes = false;
-    for ch in instruction.chars() {
-        match ch {
-            '"' => {
-                quoted = !quoted;
-                had_quotes = true;
-            }
-            ch if ch.is_whitespace() && !quoted => {
-                if !current.is_empty() || had_quotes {
-                    tokens.push(std::mem::take(&mut current));
-                }
-                had_quotes = false;
-            }
-            ch => current.push(ch),
-        }
-    }
-    if !current.is_empty() || had_quotes {
-        tokens.push(current);
-    }
-    tokens
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_hyperlink_fields() {
-        assert_eq!(
-            hyperlink_instruction(" HYPERLINK \"https://example.com/a b\" \\o \"tip\" "),
-            Some("https://example.com/a b".into())
-        );
-        assert_eq!(
-            hyperlink_instruction("HYPERLINK \\l \"_Toc123\" \\h"),
-            Some("#_Toc123".into())
-        );
-        assert_eq!(
-            hyperlink_instruction("hyperlink https://x.org \\l top"),
-            Some("https://x.org#top".into())
-        );
-        assert_eq!(hyperlink_instruction("PAGE \\* MERGEFORMAT"), None);
-        assert_eq!(hyperlink_instruction(""), None);
-    }
 
     #[test]
     fn cleans_text() {

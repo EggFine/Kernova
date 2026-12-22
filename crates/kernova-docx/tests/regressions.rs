@@ -4,8 +4,8 @@ mod common;
 
 use common::{Docx, R, W};
 use kernova_document::{
-    CellRef, Document, ImageData, InlineImage, LineSpacing, Paragraph, Run, RunProps, StyleId,
-    TableDef,
+    CellRef, Document, FieldNames, ImageData, InlineImage, LineSpacing, PageEdge, PageKind,
+    PageStories, PageText, Paragraph, Run, RunProps, SectionId, StyleId, TableDef,
 };
 use std::io::{Cursor, Read, Write};
 
@@ -348,11 +348,19 @@ fn headers_and_footers_carry_on_from_earlier_sections() {
         ],
     );
     let imported = kernova_docx::import(&bytes).unwrap();
-    let hf = imported.document.header_footer();
-    assert_eq!(hf.header.as_ref().unwrap().render(1, 1), "公司机密");
-    assert_eq!(hf.footer.as_ref().unwrap().render(3, 9), "3");
-    assert_eq!(
-        imported.warnings,
-        ["文档分成了多个节，现在全文都使用最后一节的页面设置和页眉页脚。"]
-    );
+    // The first section has them; the last one goes on with them.
+    let doc = imported.document;
+    let spans = doc.section_spans();
+    assert_eq!(spans.len(), 2);
+    let text = |edge| {
+        let story = doc.page_story(&spans, 1, edge, PageKind::Usual).unwrap();
+        PageText::of_story(&doc, story)
+            .unwrap()
+            .template(FieldNames::English)
+    };
+    assert_eq!(text(PageEdge::Header), "公司机密");
+    assert_eq!(text(PageEdge::Footer), "{page}");
+    let last = doc.section(SectionId::LAST).unwrap();
+    assert_eq!(last.headers, PageStories::default());
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
 }

@@ -1,12 +1,13 @@
 //! Reading the document: what it holds, its paragraphs, a search, and what
 //! the user has selected.
 
+use super::headers::field_name;
 use super::markdown::to_markdown;
-use super::page::{header_footer_info, page_info};
+use super::page::sections_info;
 use super::tables::table_size;
 use super::text::{char_offset, excerpt};
 use super::*;
-use kernova_document::{ListId, ListKind, MAX_LIST_LEVEL, Paragraph, Position, StyleKind};
+use kernova_document::{Block, ListId, ListKind, MAX_LIST_LEVEL, Position, StoryId, StyleKind};
 use serde_json::Map;
 use std::collections::HashMap;
 
@@ -15,7 +16,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "get_document",
         title: "Get document overview",
-        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, the page setup (paper, orientation, size and margins in centimetres), its header and footer, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines. Call this first.",
+        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines. Call this first.",
         properties: || json!({}),
         required: &[],
         hints: Hints::READ,
@@ -25,7 +26,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "read_paragraphs",
         title: "Read paragraphs",
-        description: "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. A picture in text is the character U+FFFC, and the paragraph lists its pictures under `images`. A paragraph in a table names its `cell`: the table id, and the row and column from 0; read_table shows a table as a grid. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
+        description: "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. A picture in text is the character U+FFFC, and the paragraph lists its pictures under `images`; so is a number the document works out, such as the page number, listed under `fields`. The paragraphs of a header or footer are read by giving the id of its first one, which get_document lists. A paragraph in a table names its `cell`: the table id, and the row and column from 0; read_table shows a table as a grid. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
         properties: || {
             json!({
                 "from": id("Id of the first paragraph to read, such as \"b12\". Omit to start at the beginning."),
@@ -113,12 +114,9 @@ fn get_document(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
             answer.insert(key.into(), json!(value));
         }
     }
-    answer.insert("page".into(), page_info(doc.page()));
-    if !doc.header_footer().is_empty() {
-        answer.insert(
-            "header_footer".into(),
-            header_footer_info(doc.header_footer()),
-        );
+    answer.insert("sections".into(), sections_info(doc));
+    if doc.settings().different_even_pages {
+        answer.insert("different_even_pages".into(), json!(true));
     }
     let paragraphs = doc.paragraphs().count();
     let characters: usize = doc
@@ -170,11 +168,11 @@ fn get_document(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
 
 fn read_paragraphs(args: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     let doc = open.content;
-    let start = match args.str("from")? {
+    let (story, start) = match args.str("from")? {
         Some(from) => doc
-            .index_of(paragraph_id(doc, from)?)
+            .place_in_story(paragraph_id(doc, from)?)
             .expect("paragraph_id checks the id"),
-        None => 0,
+        None => (StoryId::BODY, 0),
     };
     let count = args.integer("count", 1, MAX_READ)?.unwrap_or(DEFAULT_READ) as usize;
     let markdown = match args.str("format")? {
@@ -186,8 +184,10 @@ fn read_paragraphs(args: &Args, open: &OpenDocument) -> Result<Value, ToolError>
             )));
         }
     };
-    let numbers = item_numbers(doc);
-    let blocks = &doc.blocks()[start..];
+    let blocks = doc.story(story).unwrap_or_default();
+    let numbers = item_numbers(doc, blocks);
+    let total = blocks.len();
+    let blocks = &blocks[start..];
     let paragraphs: Vec<Value> = blocks
         .iter()
         .take(count)
@@ -198,7 +198,7 @@ fn read_paragraphs(args: &Args, open: &OpenDocument) -> Result<Value, ToolError>
         .collect();
     let next = blocks.get(count).map(|block| block.id.to_string());
     Ok(json!({
-        "total": doc.blocks().len(),
+        "total": total,
         "paragraphs": paragraphs,
         "next": next,
     }))
@@ -303,6 +303,13 @@ fn describe(
     if !images.is_empty() {
         entry.insert("images".into(), Value::Array(images));
     }
+    let fields: Vec<&str> = paragraph
+        .fields()
+        .map(|(_, field)| field_name(field.kind))
+        .collect();
+    if !fields.is_empty() {
+        entry.insert("fields".into(), json!(fields));
+    }
     if let Some(cell) = paragraph.cell
         && let Some((row, column)) = doc.table(cell.table).and_then(|t| t.cell_index(cell))
     {
@@ -368,10 +375,13 @@ fn get_selection(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
                 .join("\n")
         })
         .unwrap_or_default();
-    let first = doc.index_of(start.block).unwrap_or(0);
-    let last = doc.index_of(end.block).unwrap_or(first);
-    let numbers = item_numbers(doc);
-    let paragraphs: Vec<Value> = doc.blocks()[first..=last]
+    let (story, first) = doc
+        .place_in_story(start.block)
+        .unwrap_or((StoryId::BODY, 0));
+    let last = doc.place_in_story(end.block).map_or(first, |(_, at)| at);
+    let blocks = doc.story(story).unwrap_or_default();
+    let numbers = item_numbers(doc, blocks);
+    let paragraphs: Vec<Value> = blocks[first..=last]
         .iter()
         .take(MAX_SELECTED_PARAGRAPHS)
         .filter_map(|block| {
@@ -392,11 +402,14 @@ fn get_selection(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
 /// The number each item of a numbered list shows, counted as the editor
 /// counts them: per list and level, an item resetting the levels below it,
 /// and only the top level starting at the list's start number.
-fn item_numbers(doc: &Document) -> HashMap<BlockId, u32> {
+fn item_numbers(doc: &Document, blocks: &[Block]) -> HashMap<BlockId, u32> {
     const LEVELS: usize = MAX_LIST_LEVEL as usize + 1;
     let mut counts: HashMap<ListId, [u32; LEVELS]> = HashMap::new();
     let mut numbers = HashMap::new();
-    for (id, paragraph) in doc.paragraphs() {
+    for block in blocks {
+        let (id, Some(paragraph)) = (block.id, block.as_paragraph()) else {
+            continue;
+        };
         let Some(list) = paragraph.list else {
             continue;
         };

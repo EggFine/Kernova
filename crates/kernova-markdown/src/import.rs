@@ -393,7 +393,7 @@ impl<'a> Importer<'a> {
                 let outside = self.props();
                 let picture = self.picture(&dest_url);
                 if let Some(picture) = &picture {
-                    let max_width = self.builder.page.content_width();
+                    let max_width = self.builder.last_section.page.content_width();
                     let id = self.builder.add_image(picture.clone());
                     let mut props = outside.clone();
                     props.image = Some(InlineImage::fitting(id, picture, max_width));
