@@ -2,9 +2,10 @@
 //! of them, and what they share with files from before.
 
 use kernova_slides::{
-    Color, Compound, EditError, Effects, Fill, Frame, Geometry, Glow, Gradient, ImageData, ImageId,
-    Layout, LineEndKind, Origin, Outline, Pattern, PatternFill, PictureFill, Presentation,
-    Reflection, Shadow, Shape, ShapeId, ShapeKind, Theme, ThemeSlot, Tx, picture_fill,
+    Advance, Color, Compound, EditError, Effect, Effects, Fill, Frame, Geometry, Glow, Gradient,
+    ImageData, ImageId, Layout, LineEndKind, Origin, Outline, Pattern, PatternFill, PictureFill,
+    Presentation, Reflection, Shadow, Shape, ShapeId, ShapeKind, Theme, ThemeSlot, Transition, Tx,
+    picture_fill,
 };
 
 fn png(width: u32, height: u32) -> Vec<u8> {
@@ -178,4 +179,28 @@ fn text_on_a_shape_can_be_read_whatever_fills_it() {
     let dusk = Gradient::linear(hex("0B1026"), hex("2B3A67"), 90.0);
     assert_eq!(on(dusk.into()).unwrap(), "FFFFFF");
     assert_eq!(on(Fill::None), None);
+}
+
+#[test]
+fn how_slides_come_on_needs_the_new_format() {
+    let mut pres = Presentation::new();
+    let add = |tx: &mut Tx<'_>| tx.add_slide(0, Layout::Blank);
+    let (slide, _) = pres.edit(Origin::User, add).unwrap();
+    let mut set = |transition: Option<Transition>, advance: Advance| {
+        pres.edit(Origin::User, |tx| {
+            tx.set_transition(slide, transition)?;
+            tx.set_advance(slide, advance)
+        })
+        .unwrap();
+        pres.format_version()
+    };
+    let plain = Advance::default();
+    let after = Some(3.0);
+    let fade = Transition::new(Effect::Fade {
+        through_black: false,
+    });
+    assert_eq!(set(None, plain), 1);
+    assert_eq!(set(None, Advance { after, ..plain }), 2);
+    assert_eq!(set(Some(fade), plain), 2);
+    assert_eq!(set(None, plain), 1);
 }

@@ -5,7 +5,7 @@
 //! changes the theme, makes it look right here, so that it always does.
 
 use crate::transaction::Step;
-use crate::{Presentation, Shape, ShapeId, ShapeKind, TextBody};
+use crate::{Advance, Presentation, Shape, ShapeId, ShapeKind, TextBody};
 use kernova_drawing::style::{Fill, Outline};
 use kernova_theme::Color;
 
@@ -116,7 +116,8 @@ impl Presentation {
 
     /// The oldest version of Kernova's file format that can hold the
     /// presentation whole: 1, or 2 for a theme, fills, lines and backgrounds
-    /// of more than one colour, effects, and colours that follow the theme.
+    /// of more than one colour, effects, colours that follow the theme, and
+    /// how slides come on in the show.
     pub fn format_version(&self) -> u32 {
         let backgrounds = self
             .slides()
@@ -125,6 +126,10 @@ impl Presentation {
         let mut backgrounds = backgrounds.chain(&self.theme().background);
         let mut is_new = !self.theme().is_default()
             || backgrounds.any(|background| background.color().is_none())
+            || self
+                .slides()
+                .iter()
+                .any(|slide| slide.transition.is_some() || slide.advance != Advance::default())
             || !self.shapes().all(|(_, shape)| shape.is_plain());
         let mut copy = self.clone();
         copy.each_color(&mut |color| is_new |= !color.is_plain());
