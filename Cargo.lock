@@ -4182,6 +4182,7 @@ name = "kernova-document"
 version = "0.2.0"
 dependencies = [
  "kernova-history",
+ "kernova-theme",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4303,6 +4304,7 @@ version = "0.2.0"
 dependencies = [
  "kernova-document",
  "kernova-history",
+ "kernova-theme",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4314,9 +4316,18 @@ version = "0.2.0"
 dependencies = [
  "kernova-document",
  "kernova-history",
+ "kernova-theme",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kernova-theme"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

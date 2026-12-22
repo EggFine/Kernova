@@ -27,6 +27,7 @@ mod shape;
 mod slide;
 mod text;
 mod theme;
+mod themed;
 mod transaction;
 
 pub use error::EditError;
@@ -48,9 +49,8 @@ pub use text::{
     Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,
 };
 pub use theme::{
-    BAND_TINT, Background, BackgroundPicture, DEFAULT_THEME_NAME, FontPair, Gradient, GradientStop,
-    LIGHT_BAND_TINT, LINE_SHADE, MAX_GRADIENT_STOPS, Recolor, Theme, ThemeColors, ThemeFonts,
-    shade, tint,
+    BAND_TINT, Background, BackgroundPicture, Gradient, GradientStop, LIGHT_BAND_TINT, LINE_SHADE,
+    MAX_GRADIENT_STOPS, Recolor, Theme, shade, tint,
 };
 pub use transaction::{Step, Transaction, Tx, ZOrder};
 
@@ -58,5 +58,8 @@ pub use transaction::{Step, Transaction, Tx, ZOrder};
 pub use kernova_document::{
     Alignment, Color, ImageData, ImageFormat, ImageId, Metadata, Origin, VerticalAlign,
 };
-// What the three kinds of file share for undo.
+// What the three kinds of file share for undo, and for themes.
 pub use kernova_history::{RequestId, RequestState, Revision};
+pub use kernova_theme::{
+    DEFAULT_THEME_NAME, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
+};

@@ -12,6 +12,7 @@
 
 use crate::EditError;
 use kernova_document::{Color, ImageId};
+use kernova_theme::{DEFAULT_THEME_NAME, Palette, ThemeColors, ThemeFonts};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -201,67 +202,6 @@ impl Background {
     }
 }
 
-/// The colours of a theme.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThemeColors {
-    /// Text on a light background, and a light theme's text.
-    pub dark1: Color,
-    /// The background of a light theme.
-    pub light1: Color,
-    pub dark2: Color,
-    pub light2: Color,
-    pub accents: [Color; 6],
-    pub link: Color,
-    pub followed_link: Color,
-}
-
-impl ThemeColors {
-    /// Each colour, by the name DrawingML gives its slot.
-    pub fn slots(&self) -> [(&'static str, Color); 12] {
-        let [a1, a2, a3, a4, a5, a6] = self.accents;
-        [
-            ("dk1", self.dark1),
-            ("lt1", self.light1),
-            ("dk2", self.dark2),
-            ("lt2", self.light2),
-            ("accent1", a1),
-            ("accent2", a2),
-            ("accent3", a3),
-            ("accent4", a4),
-            ("accent5", a5),
-            ("accent6", a6),
-            ("hlink", self.link),
-            ("folHlink", self.followed_link),
-        ]
-    }
-}
-
-/// A font for Latin text and one for Chinese, as a theme names them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FontPair {
-    pub latin: String,
-    pub east_asian: String,
-}
-
-impl FontPair {
-    pub fn new(latin: &str, east_asian: &str) -> Self {
-        FontPair {
-            latin: latin.to_owned(),
-            east_asian: east_asian.to_owned(),
-        }
-    }
-}
-
-/// A theme's fonts: for titles, and for the rest.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThemeFonts {
-    pub heading: FontPair,
-    pub body: FontPair,
-}
-
 /// A presentation's theme.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -279,36 +219,14 @@ pub struct Theme {
     pub background: Option<Background>,
 }
 
-/// The name of the theme presentations start with.
-pub const DEFAULT_THEME_NAME: &str = "Office";
-
 impl Default for Theme {
     /// PowerPoint's own theme: its colours, Calibri for Latin text and
     /// 等线 for Chinese, white slides.
     fn default() -> Self {
-        let hex = |hex: &str| Color::from_hex(hex).unwrap_or(Color::BLACK);
         Theme {
             name: DEFAULT_THEME_NAME.into(),
-            colors: ThemeColors {
-                dark1: hex("000000"),
-                light1: hex("FFFFFF"),
-                dark2: hex("44546A"),
-                light2: hex("E7E6E6"),
-                accents: [
-                    hex("4472C4"),
-                    hex("ED7D31"),
-                    hex("A5A5A5"),
-                    hex("FFC000"),
-                    hex("5B9BD5"),
-                    hex("70AD47"),
-                ],
-                link: hex("0563C1"),
-                followed_link: hex("954F72"),
-            },
-            fonts: ThemeFonts {
-                heading: FontPair::new("Calibri Light", "等线 Light"),
-                body: FontPair::new("Calibri", "等线"),
-            },
+            colors: ThemeColors::default(),
+            fonts: ThemeFonts::default(),
             dark: false,
             background: None,
         }
@@ -318,6 +236,11 @@ impl Default for Theme {
 impl Theme {
     pub(crate) fn is_default(&self) -> bool {
         *self == Theme::default()
+    }
+
+    /// What the colours that follow the theme look like.
+    pub fn palette(&self) -> Palette {
+        self.colors.palette(self.dark)
     }
 
     /// The colour text takes where it sets none.

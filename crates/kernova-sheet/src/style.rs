@@ -1,6 +1,6 @@
 //! Cell styles, kept once in the workbook and shared by id.
 
-use kernova_document::Color;
+use kernova_theme::Color;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

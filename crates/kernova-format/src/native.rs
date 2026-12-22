@@ -39,8 +39,8 @@ pub const MIME_TYPE: &str = PackageKind::Document.mime_type();
 /// they can.
 ///
 /// - 1: the first.
-/// - 2: Kernova 0.3. Texts beside a document's body: footnotes, comments,
-///   text boxes.
+/// - 2: Kernova 0.3. Texts beside a document's body, such as footnotes, and
+///   colors and fonts that follow a theme.
 pub const FORMAT_VERSION: u32 = 2;
 
 /// Entries bigger than this are refused, so a damaged or hostile file cannot
@@ -164,10 +164,7 @@ pub enum NativeError {
 /// document, so saving an unchanged document gives the same bytes.
 pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
     let doc = doc.without_unused();
-    let version = match doc.stories().next() {
-        Some(_) => 2,
-        None => 1,
-    };
+    let version = doc.format_version();
     write_package(PackageKind::Document, version, &doc, doc.images())
 }
 
@@ -191,7 +188,12 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
 /// Writes a workbook as a `.kns` package. Formula results are saved with
 /// their formulas, so a reader shows them without recalculating.
 pub fn export_workbook(workbook: &Workbook) -> Result<Vec<u8>, NativeError> {
-    write_package(PackageKind::Spreadsheet, 1, workbook, &BTreeMap::new())
+    write_package(
+        PackageKind::Spreadsheet,
+        workbook.format_version(),
+        workbook,
+        &BTreeMap::new(),
+    )
 }
 
 /// Reads a `.kns` package. The workbook is recalculated as it is read.
@@ -206,7 +208,7 @@ pub fn export_presentation(presentation: &Presentation) -> Result<Vec<u8>, Nativ
     let presentation = presentation.without_unused();
     write_package(
         PackageKind::Presentation,
-        1,
+        presentation.format_version(),
         &presentation,
         presentation.images(),
     )

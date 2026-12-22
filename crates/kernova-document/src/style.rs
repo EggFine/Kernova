@@ -1,51 +1,7 @@
 use crate::StyleId;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use kernova_theme::{Color, Palette, ThemeFonts};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-/// An sRGB color.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Color {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
-
-impl Color {
-    pub const BLACK: Color = Color::rgb(0, 0, 0);
-
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Color { r, g, b }
-    }
-
-    /// Parses `RRGGBB`, with or without a leading `#`.
-    pub fn from_hex(hex: &str) -> Option<Self> {
-        let hex = hex.strip_prefix('#').unwrap_or(hex);
-        if hex.len() != 6 || !hex.is_ascii() {
-            return None;
-        }
-        let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-        Some(Color::rgb(channel(0)?, channel(2)?, channel(4)?))
-    }
-
-    /// Formats as `RRGGBB` in upper case, without `#`, as DOCX writes colors.
-    pub fn to_hex(self) -> String {
-        format!("{:02X}{:02X}{:02X}", self.r, self.g, self.b)
-    }
-}
-
-impl Serialize for Color {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&format!("#{}", self.to_hex()))
-    }
-}
-
-impl<'de> Deserialize<'de> for Color {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let hex = String::deserialize(deserializer)?;
-        Color::from_hex(&hex)
-            .ok_or_else(|| serde::de::Error::custom(format!("invalid color {hex:?}")))
-    }
-}
 
 /// Horizontal alignment of a paragraph's lines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -97,7 +53,9 @@ pub struct RunProps {
     pub strikethrough: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vertical_align: Option<VerticalAlign>,
-    /// Font for Latin and other non-East-Asian text.
+    /// Font for Latin and other non-East-Asian text. This one and the next
+    /// may be one of the theme's: see
+    /// [`ThemeFonts::resolve`](kernova_theme::ThemeFonts::resolve).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
     /// Font for Chinese, Japanese and Korean text. DOCX sets it apart from
@@ -124,6 +82,34 @@ pub struct RunProps {
 impl RunProps {
     pub fn is_empty(&self) -> bool {
         *self == RunProps::default()
+    }
+
+    /// The colors it sets.
+    pub(crate) fn colors(&self) -> impl Iterator<Item = &Color> {
+        [&self.color, &self.highlight].into_iter().flatten()
+    }
+
+    /// The fonts it sets.
+    pub(crate) fn fonts(&self) -> impl Iterator<Item = &String> {
+        [&self.font_family, &self.font_family_east_asia]
+            .into_iter()
+            .flatten()
+    }
+
+    /// Makes the colors that follow the theme look as in a palette.
+    pub(crate) fn resolve_colors(&mut self, palette: &Palette) {
+        for color in [&mut self.color, &mut self.highlight] {
+            *color = color.map(|color| color.resolved(palette));
+        }
+    }
+
+    /// Puts the names of the theme's fonts where it follows them.
+    pub(crate) fn resolve_fonts(&mut self, fonts: &ThemeFonts) {
+        for font in [&mut self.font_family, &mut self.font_family_east_asia] {
+            if let Some(name) = font.as_mut().filter(|name| ThemeFonts::is_theme_font(name)) {
+                *name = fonts.resolve(name).to_owned();
+            }
+        }
     }
 
     /// Overrides each field that `over` sets.
@@ -326,6 +312,10 @@ impl Styles {
         self.styles.values()
     }
 
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Style> {
+        self.styles.values_mut()
+    }
+
     pub fn len(&self) -> usize {
         self.styles.len()
     }
@@ -460,16 +450,6 @@ impl From<Styles> for Vec<Style> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn color_hex_round_trip() {
-        let color = Color::from_hex("#0563c1").unwrap();
-        assert_eq!(color, Color::rgb(0x05, 0x63, 0xC1));
-        assert_eq!(color.to_hex(), "0563C1");
-        assert_eq!(Color::from_hex("12345"), None);
-        assert_eq!(Color::from_hex("zz0000"), None);
-        assert_eq!(Color::from_hex("é0000"), None);
-    }
 
     #[test]
     fn heading_inherits_from_normal() {
