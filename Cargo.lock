@@ -4202,10 +4202,12 @@ dependencies = [
 name = "kernova-drawing"
 version = "0.2.0"
 dependencies = [
+ "fontdb 0.24.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tiny-skia",
+ "ttf-parser",
 ]
 
 [[package]]

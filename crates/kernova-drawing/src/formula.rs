@@ -170,10 +170,6 @@ impl Names {
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.names.len()
-    }
-
     /// Where the latest value called `name` is.
     pub(crate) fn find(&self, name: &str) -> Option<Slot> {
         self.names
@@ -444,7 +440,7 @@ pub(crate) fn drawingml_value(text: &str, names: &Names) -> Result<Expr, Formula
 }
 
 /// DrawingML's angles, in 1/60000 of a degree, as degrees.
-fn degrees(angle: Expr) -> Expr {
+pub(crate) fn degrees(angle: Expr) -> Expr {
     Expr::two(Two::Divide, angle, Expr::Number(60_000.0))
 }
 

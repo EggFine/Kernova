@@ -11,10 +11,12 @@
 use crate::affine::Affine;
 use crate::formula::{Expr, FormulaError, Names, Reader};
 use crate::path::{Path, Rect};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// How a path is filled, as DrawingML shades parts of a shape.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Shade {
     /// Not at all: lines drawn over the shape.
     None,
