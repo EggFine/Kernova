@@ -2,9 +2,9 @@
 //! input to it.
 
 use crate::editor::{
-    Editor, Frame, MarkLook, PAGE_GAP, PageTextKind, ParagraphMarks, SCROLLBAR_WIDTH, thumb,
+    Editor, Frame, MarkLook, PageTextKind, ParagraphMarks, SCROLLBAR_WIDTH, thumb,
 };
-use crate::layout::{CellBox, PlacedLine, TextPiece};
+use crate::layout::{CellBox, PageGeometry, PlacedLine, TextPiece};
 use crate::paint_text::{hairline, paint_highlights, paint_piece};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -257,11 +257,8 @@ fn paint_pages(
     cx: &mut App,
 ) {
     let layout = &frame.layout;
-    let geometry = layout.geometry;
     let zoom = frame.zoom;
-    let page_size = size(geometry.width * zoom, geometry.height * zoom);
-    let stride = page_size.height + PAGE_GAP;
-    let origin = bounds.origin - frame.scroll + point(frame.page_left, PAGE_GAP);
+    let origin = bounds.origin - frame.scroll;
 
     let on_pages = |start, end| layout.range_rects(start, end, frame.pages.clone());
     let selection_rects = if frame.selection.is_collapsed() {
@@ -291,10 +288,11 @@ fn paint_pages(
             caret
         });
 
-    for index in frame.pages.clone() {
+    for (index, corner) in frame.pages.clone().zip(&frame.corners) {
         let page = &layout.pages[index];
+        let page_size = size(page.geometry.width * zoom, page.geometry.height * zoom);
         let view = PageView {
-            origin: origin + point(px(0.), stride * index as f32),
+            origin: origin + *corner,
             zoom,
         };
         let page_bounds = Bounds::new(view.origin, page_size);
@@ -311,14 +309,12 @@ fn paint_pages(
             .lines
             .iter()
             .chain(repeated())
-            .map(|placed| Line::new(frame, placed, view))
+            .map(|placed| Line::new(placed, view))
             .filter(|line| line.may_show(bounds))
             .collect();
         let repeated_cells = page.repeated.iter().flat_map(|rows| &rows.cells);
         for cell in page.cells.iter().chain(repeated_cells) {
-            let mut on_page = cell.bounds;
-            on_page.origin += point(geometry.margin_left, geometry.margin_top);
-            paint_cell_edges(cell, view.bounds(on_page), window);
+            paint_cell_edges(cell, view.bounds(cell.bounds), window);
         }
         for line in &lines {
             line.paint_highlights(window);
@@ -351,7 +347,7 @@ fn paint_pages(
         }
 
         if frame.page_text_edit.is_some() {
-            paint_page_text_mode(frame, page_bounds, window, cx);
+            paint_page_text_mode(frame, &page.geometry, page_bounds, window, cx);
         }
 
         for (_, rect) in composition_rects.iter().filter(|(page, _)| *page == index) {
@@ -403,28 +399,23 @@ fn paint_page_text(frame: &Frame, page: usize, view: PageView, window: &mut Wind
 struct Line<'a> {
     placed: &'a PlacedLine,
     zoom: f32,
-    /// The left edge of the page's text.
-    margin: Pixels,
-    content_width: Pixels,
+    /// The top of the line at the left edge of what it is in.
+    at: Point<Pixels>,
     /// Where its text starts.
     left: Pixels,
-    top: Pixels,
     baseline: Pixels,
 }
 
 impl<'a> Line<'a> {
-    fn new(frame: &Frame, placed: &'a PlacedLine, view: PageView) -> Self {
-        let geometry = frame.layout.geometry;
+    fn new(placed: &'a PlacedLine, view: PageView) -> Self {
         let line = placed.layout();
-        let corner = view.at(geometry.margin_left, geometry.margin_top + placed.y);
+        let at = view.at(placed.at.x, placed.at.y);
         Line {
             placed,
             zoom: view.zoom,
-            margin: corner.x,
-            content_width: geometry.content_width * view.zoom,
-            left: corner.x + line.left * view.zoom,
-            top: corner.y,
-            baseline: corner.y + line.baseline * view.zoom,
+            at,
+            left: at.x + line.left * view.zoom,
+            baseline: at.y + line.baseline * view.zoom,
         }
     }
 
@@ -433,7 +424,7 @@ impl<'a> Line<'a> {
     fn may_show(&self, view: Bounds<Pixels>) -> bool {
         let line = self.placed.layout();
         let height = line.height.max(line.ascent + line.descent) * self.zoom;
-        self.top + height * 2. > view.top() && self.top - height < view.bottom()
+        self.at.y + height * 2. > view.top() && self.at.y - height < view.bottom()
     }
 
     fn paint_highlights(&self, window: &mut Window) {
@@ -470,18 +461,14 @@ impl<'a> Line<'a> {
         }
         let paragraph = &self.placed.paragraph;
         if let Some(marker) = &paragraph.marker {
-            let at = point(self.margin + marker.piece.x * self.zoom, self.baseline);
+            let at = point(self.at.x + marker.piece.x * self.zoom, self.baseline);
             paint_piece(&marker.piece, at, self.zoom, window);
         }
-        if paragraph.rule {
-            let y = self.top + line.height * self.zoom / 2.;
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(self.margin, y),
-                    size(self.content_width, hairline(self.zoom)),
-                ),
-                rgb(0x999999),
-            ));
+        if let Some(rule) = &paragraph.rule {
+            let at = self.at + point(rule.start, line.height / 2.) * self.zoom;
+            let width = (rule.end - rule.start) * self.zoom;
+            let bounds = Bounds::new(at, size(width, hairline(self.zoom)));
+            window.paint_quad(fill(bounds, rgb(0x999999)));
         }
     }
 }
@@ -539,8 +526,13 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
 
 /// While a header or footer is edited, the body text fades and dashed
 /// lines with their names mark where the header and the footer are.
-fn paint_page_text_mode(frame: &Frame, page: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    let geometry = frame.layout.geometry;
+fn paint_page_text_mode(
+    frame: &Frame,
+    geometry: &PageGeometry,
+    page: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let zoom = frame.zoom;
     let body = Bounds::new(
         page.origin + point(px(0.), geometry.margin_top * zoom),

@@ -1,7 +1,7 @@
 //! Where things are in a layout: from positions in the document to places on
 //! its pages, and back.
 
-use super::pages::{Page, PlacedLine};
+use super::pages::{Page, PlacedLine, Region};
 use super::table::CellBox;
 use super::{BlockLayout, DocumentLayout, LineLayout, PARAGRAPH_MARK_PT, pt};
 use crate::breaking::LineEnd;
@@ -47,6 +47,22 @@ impl PlacedLine {
 impl DocumentLayout {
     pub fn page_count(&self) -> usize {
         self.pages.len()
+    }
+
+    /// How tall the pages before page `page` are together.
+    pub fn page_top(&self, page: usize) -> Pixels {
+        self.tops[page]
+    }
+
+    /// The width of the widest page.
+    pub fn width(&self) -> Pixels {
+        self.widest
+    }
+
+    /// The height of all the pages together.
+    pub fn height(&self) -> Pixels {
+        let last = self.pages.len() - 1;
+        self.tops[last] + self.pages[last].geometry.height
     }
 
     pub fn line(&self, at: LineRef) -> &PlacedLine {
@@ -114,10 +130,10 @@ impl DocumentLayout {
         let at = self.placed_line(pos, upstream)?;
         let placed = self.line(at);
         let line = placed.layout();
-        let baseline = self.geometry.margin_top + placed.y + line.baseline;
+        let baseline = placed.at.y + line.baseline;
         Some(Caret {
             page: at.page,
-            x: self.geometry.margin_left + line.left + line.x_of(pos.offset),
+            x: placed.at.x + line.left + line.x_of(pos.offset),
             top: baseline - line.ascent,
             height: line.ascent + line.descent,
             baseline,
@@ -134,25 +150,18 @@ impl DocumentLayout {
     /// A point in a table cell finds a position in that cell.
     pub fn hit(&self, page: usize, at: Point<Pixels>) -> Option<(Position, bool)> {
         let content = self.pages.get(page)?;
-        if content.lines.is_empty() {
-            return None;
-        }
-        let local = at - point(self.geometry.margin_left, self.geometry.margin_top);
-        let cell = content
-            .cells
-            .iter()
-            .find(|cell| cell.bounds.contains(&local));
+        let cell = content.cells.iter().find(|cell| cell.bounds.contains(&at));
         let lines = match cell {
             Some(cell) if !cell.lines.is_empty() => cell.lines.clone(),
-            _ => 0..content.lines.len(),
+            _ => content.region_near(at)?.lines.clone(),
         };
         let mut best = lines.start;
         let mut best_distance = (f32::MAX, f32::MAX);
         for index in lines {
             let placed = &content.lines[index];
-            let dy = distance_outside(local.y, placed.y, placed.y + placed.layout().height);
+            let dy = distance_outside(at.y, placed.at.y, placed.at.y + placed.layout().height);
             let (left, right) = span(content, placed);
-            let dx = distance_outside(local.x, left, right);
+            let dx = distance_outside(at.x, left, right);
             if (dy, dx) < best_distance {
                 best = index;
                 best_distance = (dy, dx);
@@ -196,7 +205,6 @@ impl DocumentLayout {
     /// keeps to the column: from a cell's last line down is the cell below,
     /// and from the table's last row down is what follows the table.
     pub fn vertical(&self, current: LineRef, down: bool, x: Pixels) -> Option<LineRef> {
-        let x = x - self.geometry.margin_left;
         let beside = |at: LineRef| {
             if down {
                 self.next_line(at)
@@ -249,6 +257,7 @@ impl DocumentLayout {
             return Some(next);
         };
         let row = table.cells[place.cell].row;
+        let x = x - self.line(next).at.x;
         let nearest = table
             .cells
             .iter()
@@ -269,7 +278,7 @@ impl DocumentLayout {
         let placed = self.line(at);
         let line = placed.layout();
         let is_last = placed.ends_paragraph();
-        let local = x - self.geometry.margin_left - line.left;
+        let local = x - placed.at.x - line.left;
         let mut candidates = line.positions.as_slice();
         if !is_last && line.ends_with != LineEnd::Wrap && candidates.len() > 1 {
             candidates = &candidates[..candidates.len() - 1];
@@ -348,10 +357,7 @@ impl DocumentLayout {
                 if x1 <= x0 {
                     continue;
                 }
-                let origin = point(
-                    self.geometry.margin_left + line.left + x0,
-                    self.geometry.margin_top + placed.y,
-                );
+                let origin = placed.at + point(line.left + x0, px(0.));
                 rects.push((page, Bounds::new(origin, size(x1 - x0, line.height))));
             }
         }
@@ -359,8 +365,24 @@ impl DocumentLayout {
     }
 }
 
-/// The left and right edges of what a line may fill, from the content
-/// area's left edge: its cell, or anywhere.
+impl Page {
+    /// The region with text nearest to a point on the page.
+    fn region_near(&self, at: Point<Pixels>) -> Option<&Region> {
+        let distance = |region: &Region| {
+            let bounds = region.bounds;
+            let dx = distance_outside(at.x, bounds.left(), bounds.right());
+            let dy = distance_outside(at.y, bounds.top(), bounds.bottom());
+            dx.hypot(dy)
+        };
+        self.regions
+            .iter()
+            .filter(|region| !region.lines.is_empty())
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    }
+}
+
+/// The left and right edges of what a line may fill on its page: its cell,
+/// or anywhere.
 fn span(page: &Page, line: &PlacedLine) -> (Pixels, Pixels) {
     let cell: Option<&CellBox> = line.cell.and_then(|cell| page.cells.get(cell));
     cell.map_or((px(f32::MIN), px(f32::MAX)), |cell| {

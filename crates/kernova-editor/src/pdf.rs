@@ -8,7 +8,7 @@
 
 use crate::fonts::FontBook;
 use crate::layout::{
-    self, CellBox, DocumentLayout, Fragment, PX_PER_PT, PageGeometry, PlacedLine, TextPiece,
+    self, CellBox, DocumentLayout, Fragment, PX_PER_PT, Page, PlacedLine, TextPiece,
 };
 use gpui_kit::{
     FontId, FontStyle, Hsla, LineLayout as GlyphLayout, Pixels, ShapedLine, TextRun,
@@ -47,16 +47,17 @@ pub fn export_pdf(
     let layout = DocumentLayout::new(doc, fonts, text_system);
     let mut writer = Writer::new(doc, text_system);
     let mut pdf = krilla::Document::new();
-    let geometry = layout.geometry;
-    let (width, height) = (pt(geometry.width), pt(geometry.height));
-    for page in 0..layout.page_count() {
+    let pages = layout.page_count();
+    for (index, page) in layout.pages.iter().enumerate() {
+        let geometry = &page.geometry;
+        let (width, height) = (pt(geometry.width), pt(geometry.height));
         let Some(settings) = PageSettings::from_wh(width, height) else {
             return Err(PdfError::Write("页面大小不对".into()));
         };
         let mut pdf_page = pdf.start_page_with(settings);
         let mut surface = pdf_page.surface();
-        writer.page(&mut surface, &layout, page);
-        for line in layout::page_texts(doc, fonts, text_system, page, layout.page_count()) {
+        writer.page(&mut surface, page);
+        for line in layout::page_texts(doc, fonts, text_system, geometry, index, pages) {
             writer
                 .glyphs
                 .piece(&mut surface, &line.piece, &line.text, px(0.), line.baseline);
@@ -81,10 +82,7 @@ pub fn export_pdf(
     let bytes = pdf
         .finish()
         .map_err(|error| PdfError::Write(format!("{error:?}")))?;
-    Ok(PdfFile {
-        bytes,
-        pages: layout.page_count(),
-    })
+    Ok(PdfFile { bytes, pages })
 }
 
 /// A length in the layout's pixels, at 100%, in points.
@@ -135,36 +133,27 @@ impl<'a> Writer<'a> {
 
     /// The body of a page: table lines, then each line's text, pictures,
     /// list marker and rule, then a table's heading rows drawn again.
-    fn page(&mut self, surface: &mut Surface<'_>, layout: &DocumentLayout, page: usize) {
-        let geometry = &layout.geometry;
-        let page = &layout.pages[page];
-        self.lines(surface, geometry, &page.cells, &page.lines);
+    fn page(&mut self, surface: &mut Surface<'_>, page: &Page) {
+        self.lines(surface, &page.cells, &page.lines);
         for repeated in &page.repeated {
-            self.lines(surface, geometry, &repeated.cells, &repeated.lines);
+            self.lines(surface, &repeated.cells, &repeated.lines);
         }
     }
 
-    fn lines(
-        &mut self,
-        surface: &mut Surface<'_>,
-        geometry: &PageGeometry,
-        cells: &[CellBox],
-        lines: &[PlacedLine],
-    ) {
+    fn lines(&mut self, surface: &mut Surface<'_>, cells: &[CellBox], lines: &[PlacedLine]) {
         for cell in cells {
-            self.cell_edges(surface, cell, geometry);
+            self.cell_edges(surface, cell);
         }
         for line in lines {
-            self.line(surface, geometry, line);
+            self.line(surface, line);
         }
     }
 
-    fn line(&mut self, surface: &mut Surface<'_>, geometry: &PageGeometry, placed: &PlacedLine) {
+    fn line(&mut self, surface: &mut Surface<'_>, placed: &PlacedLine) {
         let paragraph = &placed.paragraph;
         let line = placed.layout();
-        let top = geometry.margin_top + placed.y;
-        let left = geometry.margin_left + line.left;
-        let baseline = top + line.baseline;
+        let left = placed.at.x + line.left;
+        let baseline = placed.at.y + line.baseline;
         for piece in &line.pieces {
             let text = &paragraph.text[piece.range.clone()];
             self.glyphs.piece(surface, piece, text, left, baseline);
@@ -188,15 +177,14 @@ impl<'a> Writer<'a> {
             if let Some(marker) = &paragraph.marker {
                 let text = &marker.text;
                 self.glyphs
-                    .piece(surface, &marker.piece, text, geometry.margin_left, baseline);
+                    .piece(surface, &marker.piece, text, placed.at.x, baseline);
             }
-            if paragraph.rule {
-                let y = top + line.height / 2.;
+            if let Some(rule) = &paragraph.rule {
                 rect(
                     surface,
-                    pt(geometry.margin_left),
-                    pt(y),
-                    pt(geometry.content_width),
+                    pt(placed.at.x + rule.start),
+                    pt(placed.at.y + line.height / 2.),
+                    pt(rule.end - rule.start),
                     0.75,
                     fill(gpui_kit::rgb(0x999999).into()),
                 );
@@ -206,14 +194,14 @@ impl<'a> Writer<'a> {
 
     /// A table cell's top and left edges, and its right and bottom ones
     /// where no neighbour draws them. Tables without borders print none.
-    fn cell_edges(&mut self, surface: &mut Surface<'_>, cell: &CellBox, geometry: &PageGeometry) {
+    fn cell_edges(&mut self, surface: &mut Surface<'_>, cell: &CellBox) {
         if !cell.borders {
             return;
         }
         let line = 0.5;
         let black = fill(gpui_kit::black());
-        let x = pt(geometry.margin_left + cell.bounds.left());
-        let y = pt(geometry.margin_top + cell.bounds.top());
+        let x = pt(cell.bounds.left());
+        let y = pt(cell.bounds.top());
         let (w, h) = (pt(cell.bounds.size.width), pt(cell.bounds.size.height));
         let across = w + if cell.right_edge { line } else { 0.0 };
         rect(surface, x, y, across, line, black.clone());

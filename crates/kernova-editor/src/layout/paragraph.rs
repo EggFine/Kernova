@@ -181,8 +181,9 @@ pub struct ParagraphLayout {
     pub keep_with_next: bool,
     /// The list marker, placed on the first line's baseline.
     pub marker: Option<Marker>,
-    /// Drawn as a horizontal rule across the content width.
-    pub rule: bool,
+    /// Where a horizontal rule goes across, from the content area's left
+    /// edge, if the paragraph is drawn as one.
+    pub rule: Option<Range<Pixels>>,
     /// The paragraph's text, which the lines' ranges are of.
     pub text: SharedString,
 }
@@ -199,6 +200,9 @@ impl ParagraphLayout {
         }
         if let Some(marker) = &mut self.marker {
             marker.piece.x += x;
+        }
+        if let Some(rule) = &mut self.rule {
+            *rule = rule.start + x..rule.end + x;
         }
     }
 }
@@ -596,7 +600,7 @@ impl Context<'_> {
             page_break_before: props.page_break_before == Some(true),
             keep_with_next: props.keep_with_next == Some(true),
             marker: marker_piece,
-            rule: paragraph.style == StyleId::HORIZONTAL_RULE,
+            rule: (paragraph.style == StyleId::HORIZONTAL_RULE).then(|| px(0.)..self.width),
             text: text.into(),
         }
     }

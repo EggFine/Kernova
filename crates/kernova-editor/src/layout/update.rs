@@ -28,14 +28,15 @@ impl DocumentLayout {
     /// Lays out a whole document.
     pub fn new(doc: &Document, fonts: &FontBook, text_system: &WindowTextSystem) -> Self {
         let mut layout = DocumentLayout {
-            geometry: PageGeometry::new(doc.page()),
             pages: Vec::new(),
+            tops: Vec::new(),
+            widest: px(0.),
             starts: Vec::new(),
             blocks: Vec::new(),
             index: HashMap::new(),
             tables: HashMap::new(),
+            geometry: PageGeometry::new(doc.page()),
             styles: doc.styles().clone(),
-            page_setup: *doc.page(),
         };
         let mut everything = Changes::default();
         everything.blocks.push(BlocksReplaced {
@@ -94,6 +95,9 @@ impl DocumentLayout {
         let paragraphs = update.lay_out_paragraphs();
         update.measure_tables(tables, changes);
         let pages = update.fill_pages();
+        if pages > 0 {
+            update.stack_pages();
+        }
         update.finish();
         Relaid { paragraphs, pages }
     }
@@ -203,18 +207,20 @@ impl Update<'_> {
 
     /// Marks what a change of the paper or the margins changes.
     fn change_page(&mut self) {
-        self.layout.page_setup = *self.doc.page();
-        let old = self.layout.geometry;
         let new = PageGeometry::new(self.doc.page());
-        self.layout.geometry = new;
-        let same_width = old.content_width == new.content_width;
-        if same_width && old.content_height == new.content_height {
+        let old = std::mem::replace(&mut self.layout.geometry, new);
+        if old == new {
             return;
         }
+        let same_width = old.content_width == new.content_width;
+        let same_height = old.content_height == new.content_height;
         for block in &mut self.layout.blocks {
             // Pictures are made to fit the page's height too.
-            let refit =
-                !same_width || (block.paragraph.lines.iter()).any(|line| !line.images.is_empty());
+            let has_pictures = || {
+                let mut lines = block.paragraph.lines.iter();
+                lines.any(|line| !line.images.is_empty())
+            };
+            let refit = !same_width || (!same_height && has_pictures());
             let state = if refit { State::Stale } else { State::Moved };
             block.state = block.state.max(state);
         }
@@ -462,7 +468,8 @@ impl Update<'_> {
             let flow = Flow {
                 blocks: &layout.blocks,
                 tables: &layout.tables,
-                height: layout.geometry.content_height,
+                geometry: layout.geometry,
+                regions: &[layout.geometry.body()],
             };
             let page = flow.page(from);
             for (block, line) in page.first_lines {
@@ -480,6 +487,20 @@ impl Update<'_> {
             filled += 1;
         }
         filled
+    }
+
+    /// Works out where each page is below the others.
+    fn stack_pages(&mut self) {
+        let layout = &mut *self.layout;
+        // Added up in f64, as f32 would drift over thousands of pages.
+        let mut top = 0.0;
+        layout.tops.clear();
+        layout.widest = px(0.);
+        for page in &layout.pages {
+            layout.tops.push(px(top as f32));
+            top += f64::from(f32::from(page.geometry.height));
+            layout.widest = layout.widest.max(page.geometry.width);
+        }
     }
 
     fn finish(self) {

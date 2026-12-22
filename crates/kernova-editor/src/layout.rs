@@ -13,11 +13,17 @@
 //! the rest are kept. [`DocumentLayout::update`] does that, told by the
 //! edit's [`Changes`](kernova_document::Changes) where to look.
 //!
+//! A page has a paper of its own and is made of [`Region`]s, the parts of it
+//! that text runs down. Now that is the one between its margins; columns,
+//! footnotes and frames are to be others. Everything on a page is placed
+//! from the page's top-left corner, so only filling pages, and finding the
+//! text at a point, know of regions.
+//!
 //! Everything is laid out at 100% zoom, whatever the view shows, so lines
 //! break the same at every zoom, on paper and in a PDF.
 
 use gpui_kit::{Hsla, Pixels, px};
-use kernova_document::{BlockId, Color, PageSetup, Styles, TableId};
+use kernova_document::{BlockId, Color, Styles, TableId};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -30,7 +36,7 @@ mod table;
 mod update;
 
 pub use page_text::{PAGE_TEXT_PT, PageTextLine, page_texts};
-pub use pages::{Page, PageGeometry, PlacedLine, RepeatedRows};
+pub use pages::{Page, PageGeometry, PlacedLine, Region, RepeatedRows};
 pub use paragraph::{LineLayout, Marker, ParagraphLayout, PlacedImage, TextPiece, text_metrics};
 pub use places::{Caret, LineRef};
 pub use shaped::Fragment;
@@ -53,9 +59,12 @@ pub fn pt(points: f32) -> Pixels {
 /// The whole document laid out on pages.
 #[derive(Clone, Debug)]
 pub struct DocumentLayout {
-    pub geometry: PageGeometry,
     /// At least one page, even of an empty document.
     pub pages: Vec<Rc<Page>>,
+    /// How tall the pages before each one are together, by the same indices.
+    tops: Vec<Pixels>,
+    /// The width of the widest page.
+    widest: Pixels,
     /// Where each page starts and how far it looked, by the same indices.
     starts: Vec<pages::PageStart>,
     /// Each block of the document, in order.
@@ -63,10 +72,10 @@ pub struct DocumentLayout {
     /// The index in `blocks` of each block.
     index: HashMap<BlockId, usize>,
     tables: HashMap<TableId, Rc<table::TableLayout>>,
-    /// The styles and the page this was laid out with, to see what a change
+    /// The paper and the styles this was laid out with, to see what a change
     /// to them touches.
+    geometry: PageGeometry,
     styles: Styles,
-    page_setup: PageSetup,
 }
 
 /// A block laid out, and where it is.
