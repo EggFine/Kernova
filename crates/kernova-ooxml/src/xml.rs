@@ -357,6 +357,18 @@ impl Scopes {
 
 /// Parses a part into a tree.
 pub fn parse(bytes: &[u8]) -> Result<Element, String> {
+    parse_with(bytes, "", "", &mut |_| {})
+}
+
+/// Parses a part into a tree without the elements `item` in `list`, which
+/// go to `take` one at a time: the rows of a worksheet, of which there may
+/// be a million.
+pub fn parse_with(
+    bytes: &[u8],
+    list: &str,
+    item: &str,
+    take: &mut dyn FnMut(Element),
+) -> Result<Element, String> {
     let text = decode(bytes);
     let mut reader = Reader::from_str(&text);
     let mut scopes = Scopes::default();
@@ -384,14 +396,14 @@ pub fn parse(bytes: &[u8]) -> Result<Element, String> {
                 let mark = scopes.bindings.len();
                 let element = open(&start, &mut scopes);
                 scopes.bindings.truncate(mark);
-                close(element, &mut stack, &mut root);
+                close(element, &mut stack, &mut root, list, item, take);
             }
             Event::End(_) => {
                 let (element, mark) = stack
                     .pop()
                     .ok_or_else(|| "an end tag without a start tag".to_string())?;
                 scopes.bindings.truncate(mark);
-                close(element, &mut stack, &mut root);
+                close(element, &mut stack, &mut root, list, item, take);
             }
             Event::Text(text) => {
                 if let Some((top, _)) = stack.last_mut() {
@@ -454,8 +466,16 @@ fn open(start: &BytesStart<'_>, scopes: &mut Scopes) -> Element {
     }
 }
 
-fn close(element: Element, stack: &mut [(Element, usize)], root: &mut Option<Element>) {
+fn close(
+    element: Element,
+    stack: &mut [(Element, usize)],
+    root: &mut Option<Element>,
+    list: &str,
+    item: &str,
+    take: &mut dyn FnMut(Element),
+) {
     match stack.last_mut() {
+        Some((parent, _)) if element.is(item) && parent.is(list) => take(element),
         Some((parent, _)) => parent.children.push(Node::Element(element)),
         None => *root = Some(element),
     }
@@ -563,6 +583,19 @@ pub(crate) fn escape_into(out: &mut String, text: &str, attribute: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_can_be_taken_one_by_one() {
+        let part = br#"<s xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols/><sheetData><row r="1"><c/></row><row r="2"/><other/></sheetData><row r="3"/></s>"#;
+        let mut rows = Vec::new();
+        let root = super::parse_with(part, "x:sheetData", "x:row", &mut |row| {
+            rows.push(row.attr("r").unwrap().to_owned());
+        })
+        .unwrap();
+        assert_eq!(rows, ["1", "2"]);
+        assert_eq!(root.elements().count(), 3);
+        assert_eq!(root.child("x:sheetData").unwrap().elements().count(), 1);
+    }
 
     #[test]
     fn canonicalizes_namespace_prefixes() {

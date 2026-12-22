@@ -6,7 +6,7 @@ use crate::vocab::{
 };
 use crate::xstring::decode;
 use kernova_ooxml::package::{Relationship, rel_type};
-use kernova_ooxml::xml::Element;
+use kernova_ooxml::xml::{Element, parse_with};
 use kernova_ooxml::{Package, is_legacy_office};
 use kernova_sheet::formula::{offset_text, parse};
 use kernova_sheet::{
@@ -14,7 +14,8 @@ use kernova_sheet::{
     Color, ColumnFilter, Condition, FilterOp, HAlign, Metadata, PageScale, Paper, SheetProps,
     StyleId, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// The most shared strings a workbook may have.
 const MAX_SHARED_STRINGS: usize = 5_000_000;
@@ -27,7 +28,7 @@ const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 /// The most bytes the texts and formulas of all cells may come to. Cells
 /// share a text and a formula in the file, so a small file can ask for a
 /// lot of them.
-const MAX_CELL_TEXT: usize = 512 * 1024 * 1024;
+const MAX_CELL_TEXT: i64 = 512 * 1024 * 1024;
 /// The most styles a workbook may have, as in Excel.
 const MAX_STYLES: usize = 65_000;
 
@@ -35,16 +36,15 @@ const MAX_STYLES: usize = 65_000;
 /// once for each kind, and what it does not show, counted.
 #[derive(Default)]
 struct Warnings {
-    seen: HashSet<&'static str>,
-    list: Vec<String>,
+    list: Vec<(&'static str, String)>,
     /// Name, what it is counted in, and how many.
     kept: Vec<(&'static str, &'static str, usize)>,
 }
 
 impl Warnings {
     fn add(&mut self, kind: &'static str, message: impl Into<String>) {
-        if self.seen.insert(kind) {
-            self.list.push(message.into());
+        if !self.list.iter().any(|(known, _)| *known == kind) {
+            self.list.push((kind, message.into()));
         }
     }
 
@@ -59,9 +59,33 @@ impl Warnings {
         }
     }
 
+    /// Takes in what was found in one of the sheets.
+    fn merge(&mut self, other: Warnings) {
+        for (kind, message) in other.list {
+            self.add(kind, message);
+        }
+        for (name, unit, count) in other.kept {
+            self.keep(name, unit, count);
+        }
+    }
+
+    /// The things that do not show, those missed most first.
     fn kept(&self) -> Vec<String> {
-        self.kept
-            .iter()
+        const ORDER: [&str; 9] = [
+            "宏（不会运行）",
+            "图表",
+            "图表工作表",
+            "数据透视表",
+            "切片器和日程表",
+            "图片",
+            "形状和文本框",
+            "批注",
+            "条件格式",
+        ];
+        let place = |name: &str| ORDER.iter().position(|known| *known == name);
+        let mut kept = self.kept.clone();
+        kept.sort_by_key(|(name, _, _)| place(name).unwrap_or(ORDER.len()));
+        kept.iter()
             .map(|(name, unit, count)| match *unit {
                 "" => (*name).to_owned(),
                 unit => format!("{name} {count} {unit}"),
@@ -76,7 +100,7 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn xml(&mut self, part: &str) -> Result<Option<Element>, XlsxError> {
+    fn bytes(&mut self, part: &str) -> Result<Option<Vec<u8>>, XlsxError> {
         let Some(data) = self.package.read(part)? else {
             return Ok(None);
         };
@@ -84,6 +108,13 @@ impl Reader<'_> {
         if self.bytes > MAX_TOTAL_BYTES {
             return Err(XlsxError::TooLarge(part.to_owned()));
         }
+        Ok(Some(data))
+    }
+
+    fn xml(&mut self, part: &str) -> Result<Option<Element>, XlsxError> {
+        let Some(data) = self.bytes(part)? else {
+            return Ok(None);
+        };
         kernova_ooxml::xml::parse(&data)
             .map(Some)
             .map_err(|message| XlsxError::Xml {
@@ -271,58 +302,88 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         .and_then(|v| v.attr("activeTab"))
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let mut total_cells = 0usize;
-    let mut text_left = MAX_CELL_TEXT;
-    let mut active = 0usize;
-    let mut parts = Vec::new();
     let sheets: Vec<Element> = workbook_xml
         .child("x:sheets")
         .map(|s| s.children_named("x:sheet").cloned().collect())
         .unwrap_or_default();
+    let mut found = Vec::new();
     for (tab, entry) in sheets.iter().enumerate() {
-        let name = entry.attr("name").unwrap_or("").to_owned();
         let Some(rel) = entry.attr("r:id").and_then(|id| rels.by_id(id)) else {
             continue;
         };
         if rel.kind.ends_with("/chartsheet") {
             warnings.keep("图表工作表", "张", 1);
-            continue;
-        }
-        if !rel.kind.ends_with(rel_type::WORKSHEET) {
+        } else if !rel.kind.ends_with(rel_type::WORKSHEET) {
             warnings.keep("宏表和对话框工作表", "张", 1);
-            continue;
+        } else {
+            found.push((tab, entry, rel.target.clone()));
         }
-        let part = rel.target.clone();
-        let Some(xml) = reader.xml(&part)? else {
-            warnings.add("missing", "文件里缺了有的工作表，打不开，已跳过。");
-            continue;
-        };
-        let state = entry.attr("state").unwrap_or("visible");
-        let hidden = state == "hidden" || state == "veryHidden";
-        let (mut props, cells) = read_sheet(
-            &xml,
-            &strings,
-            &formats,
-            &theme,
-            date1904,
-            &mut text_left,
-            &mut warnings,
-        )?;
-        if let Some(area) = print_area(&workbook_xml, tab) {
-            props.page.print_area = Some(area);
+    }
+    let text_left = AtomicI64::new(MAX_CELL_TEXT);
+    let shared = Shared {
+        strings: &strings,
+        formats: &formats,
+        theme: &theme,
+        date1904,
+        text_left: &text_left,
+    };
+    let mut total_cells = 0usize;
+    let mut active = 0usize;
+    let mut parts = Vec::new();
+    // Several sheets at a time, each on a thread of its own.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    for group in found.chunks(threads) {
+        let mut data = Vec::new();
+        for (_, _, part) in group {
+            data.push(reader.bytes(part)?);
         }
-        total_cells += cells.len();
-        if total_cells > MAX_CELLS {
-            return Err(XlsxError::TooLarge(part));
-        }
-        let sheet_rels = reader.package.relationships(&part)?;
-        reader.note_parts(&sheet_rels.list, &mut warnings);
-        props.name = name;
-        props.hidden = hidden;
-        let index = builder.sheet(props, cells);
-        parts.push(SheetPart { part, tab });
-        if tab == active_tab {
-            active = index;
+        let read: Vec<Option<Result<SheetRead, XlsxError>>> = std::thread::scope(|scope| {
+            let running: Vec<_> = group
+                .iter()
+                .zip(&data)
+                .map(|((_, _, part), bytes)| {
+                    let bytes = bytes.as_deref()?;
+                    Some(scope.spawn(move || read_sheet(part, bytes, shared)))
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|thread| match thread?.join() {
+                    Ok(read) => Some(read),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+                .collect()
+        });
+        for ((tab, entry, part), read) in group.iter().zip(read) {
+            let Some(read) = read else {
+                warnings.add("missing", "文件里缺了有的工作表，打不开，已跳过。");
+                continue;
+            };
+            let SheetRead {
+                mut props,
+                cells,
+                warnings: noted,
+            } = read?;
+            warnings.merge(noted);
+            if let Some(area) = print_area(&workbook_xml, *tab) {
+                props.page.print_area = Some(area);
+            }
+            total_cells += cells.len();
+            if total_cells > MAX_CELLS {
+                return Err(XlsxError::TooLarge(part.clone()));
+            }
+            let sheet_rels = reader.package.relationships(part)?;
+            reader.note_parts(&sheet_rels.list, &mut warnings);
+            props.name = entry.attr("name").unwrap_or("").to_owned();
+            props.hidden = matches!(entry.attr("state"), Some("hidden" | "veryHidden"));
+            let index = builder.sheet(props, cells);
+            parts.push(SheetPart {
+                part: part.clone(),
+                tab: *tab,
+            });
+            if *tab == active_tab {
+                active = index;
+            }
         }
     }
     if builder.sheet_count() == 0 {
@@ -340,7 +401,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
     Ok(Read {
         workbook: builder.build(),
         kept: warnings.kept(),
-        warnings: warnings.list,
+        warnings: warnings.list.into_iter().map(|(_, text)| text).collect(),
         main,
         sheets: parts,
         styles: styles_part,
@@ -1004,15 +1065,234 @@ fn text_len(value: &Value) -> usize {
     }
 }
 
-fn read_sheet(
-    xml: &Element,
-    strings: &[String],
-    formats: &Formats,
-    theme: &[Color; 12],
+/// A row that is hidden or has a height.
+struct Line {
+    row: u32,
+    hidden: bool,
+    height: Option<f64>,
+}
+
+/// What reading the sheets of a workbook takes, the same for all.
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    strings: &'a [String],
+    formats: &'a Formats,
+    theme: &'a [Color; 12],
     date1904: bool,
-    text_left: &mut usize,
-    warnings: &mut Warnings,
-) -> Result<(SheetProps, BTreeMap<CellRef, Cell>), XlsxError> {
+    /// The bytes that texts and formulas may still come to.
+    text_left: &'a AtomicI64,
+}
+
+/// The rows of a worksheet as they are read.
+struct Rows<'a> {
+    strings: &'a [String],
+    formats: &'a Formats,
+    date1904: bool,
+    text_left: &'a AtomicI64,
+    warnings: Warnings,
+    cells: BTreeMap<CellRef, Cell>,
+    lines: Vec<Line>,
+    /// Shared formulas by index: the master's place and text.
+    shared: HashMap<String, (CellRef, String)>,
+    next_row: u32,
+}
+
+impl Rows<'_> {
+    fn read(&mut self, row: &Element) -> Result<(), XlsxError> {
+        let r = row
+            .attr("r")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|r| (1..=kernova_sheet::MAX_ROWS).contains(r))
+            .map_or(self.next_row, |r| r - 1);
+        self.next_row = r + 1;
+        let custom = row
+            .attr("customHeight")
+            .is_some_and(|v| v == "1" || v == "true");
+        let hidden = row.attr("hidden").is_some_and(|v| v == "1" || v == "true");
+        let height = row.attr("ht").and_then(|v| v.parse::<f64>().ok());
+        let height = height.filter(|_| custom);
+        if hidden || height.is_some() {
+            self.lines.push(Line {
+                row: r,
+                hidden,
+                height,
+            });
+        }
+        let mut next_col = 0u32;
+        for c in row.children_named("x:c") {
+            let at = c
+                .attr("r")
+                .and_then(parse_place)
+                .unwrap_or(CellRef::new(r, next_col));
+            next_col = at.col + 1;
+            if !at.is_valid() {
+                continue;
+            }
+            // A cell that names no format has the first.
+            let format = c
+                .attr("s")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let style = self
+                .formats
+                .styles
+                .get(format)
+                .copied()
+                .unwrap_or(StyleId::DEFAULT);
+            let kind = c.attr("t").unwrap_or("n");
+            let v = c.child("x:v").map(|v| v.text());
+            let value = match kind {
+                "s" => v
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .and_then(|i| self.strings.get(i))
+                    .map(|t| Value::Text(t.clone()))
+                    .unwrap_or(Value::Empty),
+                "str" => v.map_or(Value::Empty, |v| Value::Text(decode(&v).into_owned())),
+                "inlineStr" => c
+                    .child("x:is")
+                    .map(|is| Value::Text(rich_text(is, &mut self.warnings)))
+                    .unwrap_or(Value::Empty),
+                "b" => v.map_or(Value::Empty, |v| {
+                    Value::Bool(v.trim() == "1" || v.trim() == "true")
+                }),
+                "e" => v.map_or(Value::Empty, |v| {
+                    Value::Error(CellError::parse(&v).unwrap_or(CellError::Value))
+                }),
+                "d" => v
+                    .and_then(|v| iso_serial(v.trim()))
+                    .map_or(Value::Empty, Value::Number),
+                _ => v
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
+                    .map_or(Value::Empty, Value::Number),
+            };
+            let value = match value {
+                Value::Number(n) if self.date1904 && !c.child("x:f").is_some() => {
+                    if self.formats.dates.get(format).copied().unwrap_or(false) {
+                        Value::Number(n + 1462.0)
+                    } else {
+                        Value::Number(n)
+                    }
+                }
+                other => other,
+            };
+            let mut content = CellContent::Value(value.clone());
+            if let Some(f) = c.child("x:f") {
+                let text = f.text();
+                let kind = f.attr("t").unwrap_or("normal");
+                let formula = match kind {
+                    "shared" => {
+                        let si = f.attr("si").unwrap_or("").to_owned();
+                        if !text.trim().is_empty() {
+                            self.shared.insert(si, (at, text.clone()));
+                            Some(text.clone())
+                        } else {
+                            match self.shared.get(&si) {
+                                Some((master, master_text)) => Some(offset_text(
+                                    master_text,
+                                    i64::from(at.row) - i64::from(master.row),
+                                    i64::from(at.col) - i64::from(master.col),
+                                )),
+                                _ => {
+                                    self.warnings.add("shared", "有些共享公式 Kernova 读不出来，这些单元格只显示文件里存着的结果。");
+                                    None
+                                }
+                            }
+                        }
+                    }
+                    "array" => {
+                        self.warnings
+                            .add("array", "数组公式按普通公式计算，结果可能和 Excel 不同。");
+                        Some(text.clone())
+                    }
+                    "dataTable" => {
+                        self.warnings.add(
+                            "datatable",
+                            "模拟运算表只显示文件里存着的结果，不会重新计算。",
+                        );
+                        None
+                    }
+                    _ => Some(text.clone()),
+                };
+                if let Some(formula) = formula.filter(|t| !t.trim().is_empty()) {
+                    let formula = formula.strip_prefix('=').unwrap_or(&formula).to_owned();
+                    let text = match parse(&formula) {
+                        Ok(expr) => expr.to_text(),
+                        Err(_) => formula,
+                    };
+                    if !is_evaluable(&text) {
+                        self.warnings.add(
+                            "unsupported",
+                            "有些公式用了 Kernova 还不支持的函数或写法，显示文件里存着的结果，改了相关的单元格也不会重新计算。",
+                        );
+                    }
+                    content = CellContent::Formula {
+                        text,
+                        cached: value,
+                    };
+                }
+            }
+            let texts = match &content {
+                CellContent::Value(value) => text_len(value),
+                CellContent::Formula { text, cached } => text.len() + text_len(cached),
+            };
+            if self.text_left.fetch_sub(texts as i64, Ordering::Relaxed) < texts as i64 {
+                return Err(XlsxError::TooLarge("worksheet".into()));
+            }
+            let blank = self.formats.blank.get(format).copied().unwrap_or(true)
+                && content == CellContent::default();
+            let cell = Cell { content, style };
+            if !blank {
+                self.cells.insert(at, cell);
+                if self.cells.len() > MAX_CELLS_PER_SHEET {
+                    return Err(XlsxError::TooLarge("worksheet".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A worksheet as it was read.
+struct SheetRead {
+    props: SheetProps,
+    cells: BTreeMap<CellRef, Cell>,
+    warnings: Warnings,
+}
+
+fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead, XlsxError> {
+    let mut rows = Rows {
+        strings: shared.strings,
+        formats: shared.formats,
+        date1904: shared.date1904,
+        text_left: shared.text_left,
+        warnings: Warnings::default(),
+        cells: BTreeMap::new(),
+        lines: Vec::new(),
+        shared: HashMap::new(),
+        next_row: 0,
+    };
+    let mut failed = None;
+    let xml = parse_with(bytes, "x:sheetData", "x:row", &mut |row| {
+        if failed.is_none() {
+            failed = rows.read(&row).err();
+        }
+    })
+    .map_err(|message| XlsxError::Xml {
+        part: part.to_owned(),
+        message,
+    })?;
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    let Rows {
+        mut warnings,
+        cells,
+        lines,
+        ..
+    } = rows;
+    let (xml, theme) = (&xml, shared.theme);
+    let warnings = &mut warnings;
     let mut props = SheetProps::default();
     if let Some(color) = xml
         .child("x:sheetPr")
@@ -1086,169 +1366,23 @@ fn read_sheet(
             }
         }
     }
-    let mut cells: BTreeMap<CellRef, Cell> = BTreeMap::new();
-    // Shared formulas by index: the master's place and text.
-    let mut shared: HashMap<String, (CellRef, String)> = HashMap::new();
-    let mut next_row = 0u32;
-    if let Some(data) = xml.child("x:sheetData") {
-        for row in data.children_named("x:row") {
-            let r = row
-                .attr("r")
-                .and_then(|v| v.parse::<u32>().ok())
-                .filter(|r| (1..=kernova_sheet::MAX_ROWS).contains(r))
-                .map_or(next_row, |r| r - 1);
-            next_row = r + 1;
-            let custom = row
-                .attr("customHeight")
-                .is_some_and(|v| v == "1" || v == "true");
-            let hidden = row.attr("hidden").is_some_and(|v| v == "1" || v == "true");
-            // A row the 筛选 hid keeps its height, to come back with it.
-            let filtered = hidden
-                && filter.as_ref().is_some_and(|filter| {
-                    filter.is_filtering() && r > filter.range.start.row && r <= filter.range.end.row
-                });
-            if filtered && let Some(filter) = &mut filter {
-                filter.hidden.insert(r);
-            }
-            if hidden && !filtered {
-                props.rows.insert(r, 0.0);
-            } else if custom
-                && let Some(height) = row.attr("ht").and_then(|v| v.parse::<f64>().ok())
-            {
-                props
-                    .rows
-                    .insert(r, height.clamp(0.0, kernova_sheet::MAX_ROW_HEIGHT));
-            }
-            let mut next_col = 0u32;
-            for c in row.children_named("x:c") {
-                let at = c
-                    .attr("r")
-                    .and_then(parse_place)
-                    .unwrap_or(CellRef::new(r, next_col));
-                next_col = at.col + 1;
-                if !at.is_valid() {
-                    continue;
-                }
-                // A cell that names no format has the first.
-                let format = c
-                    .attr("s")
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
-                let style = formats
-                    .styles
-                    .get(format)
-                    .copied()
-                    .unwrap_or(StyleId::DEFAULT);
-                let kind = c.attr("t").unwrap_or("n");
-                let v = c.child("x:v").map(|v| v.text());
-                let value = match kind {
-                    "s" => v
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                        .and_then(|i| strings.get(i))
-                        .map(|t| Value::Text(t.clone()))
-                        .unwrap_or(Value::Empty),
-                    "str" => v.map_or(Value::Empty, |v| Value::Text(decode(&v).into_owned())),
-                    "inlineStr" => c
-                        .child("x:is")
-                        .map(|is| Value::Text(rich_text(is, warnings)))
-                        .unwrap_or(Value::Empty),
-                    "b" => v.map_or(Value::Empty, |v| {
-                        Value::Bool(v.trim() == "1" || v.trim() == "true")
-                    }),
-                    "e" => v.map_or(Value::Empty, |v| {
-                        Value::Error(CellError::parse(&v).unwrap_or(CellError::Value))
-                    }),
-                    "d" => v
-                        .and_then(|v| iso_serial(v.trim()))
-                        .map_or(Value::Empty, Value::Number),
-                    _ => v
-                        .and_then(|v| v.trim().parse::<f64>().ok())
-                        .filter(|n| n.is_finite())
-                        .map_or(Value::Empty, Value::Number),
-                };
-                let value = match value {
-                    Value::Number(n) if date1904 && !c.child("x:f").is_some() => {
-                        if formats.dates.get(format).copied().unwrap_or(false) {
-                            Value::Number(n + 1462.0)
-                        } else {
-                            Value::Number(n)
-                        }
-                    }
-                    other => other,
-                };
-                let mut content = CellContent::Value(value.clone());
-                if let Some(f) = c.child("x:f") {
-                    let text = f.text();
-                    let kind = f.attr("t").unwrap_or("normal");
-                    let formula = match kind {
-                        "shared" => {
-                            let si = f.attr("si").unwrap_or("").to_owned();
-                            if !text.trim().is_empty() {
-                                shared.insert(si, (at, text.clone()));
-                                Some(text.clone())
-                            } else {
-                                match shared.get(&si) {
-                                    Some((master, master_text)) => Some(offset_text(
-                                        master_text,
-                                        i64::from(at.row) - i64::from(master.row),
-                                        i64::from(at.col) - i64::from(master.col),
-                                    )),
-                                    _ => {
-                                        warnings.add("shared", "有些共享公式 Kernova 读不出来，这些单元格只显示文件里存着的结果。");
-                                        None
-                                    }
-                                }
-                            }
-                        }
-                        "array" => {
-                            warnings
-                                .add("array", "数组公式按普通公式计算，结果可能和 Excel 不同。");
-                            Some(text.clone())
-                        }
-                        "dataTable" => {
-                            warnings.add(
-                                "datatable",
-                                "模拟运算表只显示文件里存着的结果，不会重新计算。",
-                            );
-                            None
-                        }
-                        _ => Some(text.clone()),
-                    };
-                    if let Some(formula) = formula.filter(|t| !t.trim().is_empty()) {
-                        let formula = formula.strip_prefix('=').unwrap_or(&formula).to_owned();
-                        let text = match parse(&formula) {
-                            Ok(expr) => expr.to_text(),
-                            Err(_) => formula,
-                        };
-                        if !is_evaluable(&text) {
-                            warnings.add(
-                                "unsupported",
-                                "有些公式用了 Kernova 还不支持的函数或写法，显示文件里存着的结果，改了相关的单元格也不会重新计算。",
-                            );
-                        }
-                        content = CellContent::Formula {
-                            text,
-                            cached: value,
-                        };
-                    }
-                }
-                let texts = match &content {
-                    CellContent::Value(value) => text_len(value),
-                    CellContent::Formula { text, cached } => text.len() + text_len(cached),
-                };
-                *text_left = text_left
-                    .checked_sub(texts)
-                    .ok_or_else(|| XlsxError::TooLarge("worksheet".into()))?;
-                let blank = formats.blank.get(format).copied().unwrap_or(true)
-                    && content == CellContent::default();
-                let cell = Cell { content, style };
-                if !blank {
-                    cells.insert(at, cell);
-                    if cells.len() > MAX_CELLS_PER_SHEET {
-                        return Err(XlsxError::TooLarge("worksheet".into()));
-                    }
-                }
-            }
+    for line in lines {
+        // A row the 筛选 hid keeps its height, to come back with it.
+        let filtered = line.hidden
+            && filter.as_ref().is_some_and(|filter| {
+                filter.is_filtering()
+                    && line.row > filter.range.start.row
+                    && line.row <= filter.range.end.row
+            });
+        if filtered && let Some(filter) = &mut filter {
+            filter.hidden.insert(line.row);
+        }
+        if line.hidden && !filtered {
+            props.rows.insert(line.row, 0.0);
+        } else if let Some(height) = line.height {
+            props
+                .rows
+                .insert(line.row, height.clamp(0.0, kernova_sheet::MAX_ROW_HEIGHT));
         }
     }
     if let Some(merges) = xml.child("x:mergeCells") {
@@ -1260,5 +1394,9 @@ fn read_sheet(
     }
     note_unshown(xml, warnings);
     props.filter = filter;
-    Ok((props, cells))
+    Ok(SheetRead {
+        props,
+        cells,
+        warnings: std::mem::take(warnings),
+    })
 }

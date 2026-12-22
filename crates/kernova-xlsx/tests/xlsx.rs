@@ -166,7 +166,7 @@ fn shared_formulas_and_missing_addresses() {
       <row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/><v>5</v></c></row>
       <row><c><v>3</v></c><c><f t="shared" si="0"/><v>7</v></c><c t="inlineStr"><is><t>inline</t></is></c></row>
       <row r="5"><c r="A5"><f>_xlfn.STDEV.S(A1:A3)</f><v>1</v></c><c r="B5"><f>{1,2}</f><v>9</v></c><c r="C5"><f t="array" ref="C5:C6">SUM(A1:A3*2)</f><v>12</v></c></row>
-    </sheetData><conditionalFormatting sqref="A1"/><drawing r:id="rId1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></worksheet>"#;
+    </sheetData><conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>1</formula></cfRule></conditionalFormatting><drawing r:id="rId1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></worksheet>"#;
     let imported = kernova_xlsx::import(&one_sheet(sheet)).unwrap();
     let wb = &imported.workbook;
     let s = wb.sheets()[0].id();

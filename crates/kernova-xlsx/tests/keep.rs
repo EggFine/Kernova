@@ -385,19 +385,19 @@ fn what_does_not_show_is_counted() {
     assert_eq!(
         read.kept,
         [
+            "图表 1 个",
+            "图表工作表 1 张",
+            "数据透视表 1 个",
+            "切片器和日程表 3 个",
+            "图片 1 张",
+            "形状和文本框 1 个",
+            "批注 2 条",
             "条件格式 4 条",
             "数据验证 3 条",
             "迷你图 4 个",
             "超链接 2 个",
             "工作表保护 1 处",
-            "图表 1 个",
-            "图片 1 张",
-            "形状和文本框 1 个",
-            "切片器和日程表 3 个",
-            "批注 2 条",
             "套用了表格格式的区域 1 个",
-            "图表工作表 1 张",
-            "数据透视表 1 个",
         ]
     );
     let warnings = read.warnings.join("\n");
@@ -455,7 +455,9 @@ fn a_changed_cell_leaves_the_rest_of_its_sheet_as_written() {
         .replace(
             r#"<row r="2" spans="1:10" x14ac:dyDescent="0.2">"#,
             r#"<row r="2" x14ac:dyDescent="0.2">"#,
-        );
+        )
+        // Line ends between rows mean nothing.
+        .replace("</row>\n<row", "</row><row");
     assert_eq!(
         lines(&text(&parts, "xl/worksheets/sheet1.xml")),
         lines(&expected)

@@ -863,7 +863,6 @@ impl WorkbookWindow {
 
     /// Saves without asking, unless the file is not what `known` says any
     /// more.
-
     fn write_now(
         &mut self,
         mut file: SheetFile,
