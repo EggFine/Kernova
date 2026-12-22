@@ -15,6 +15,7 @@ fancy-regex = "0.22"
 jiff = "1"
 kernova-document.workspace = true
 kernova-history.workspace = true
+kernova-theme.workspace = true
 # The error function, gamma and Bessel functions, alike on every system.
 libm = "0.2"
 # Reading the XML that FILTERXML looks in.

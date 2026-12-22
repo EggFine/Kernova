@@ -67,6 +67,11 @@ impl Blocks {
         &self.list
     }
 
+    /// All blocks, to change their content. Their ids must stay.
+    pub(crate) fn all_mut(&mut self) -> &mut [Block] {
+        &mut self.list
+    }
+
     /// The index of a block in the list.
     pub(crate) fn index_of(&self, id: BlockId) -> Option<usize> {
         let key = *self.group_of.get(&id)?;

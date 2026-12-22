@@ -7,6 +7,7 @@ use crate::{
     Cell, CellRange, CellRef, CellStyle, Change, Sheet, SheetId, SheetProps, StyleId, Value,
 };
 use kernova_document::{Metadata, SourceFile};
+use kernova_theme::Theme;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -22,6 +23,8 @@ use std::collections::{BTreeMap, HashSet};
 #[serde(rename_all = "camelCase", try_from = "WorkbookData")]
 pub struct Workbook {
     pub(crate) meta: Metadata,
+    #[serde(skip_serializing_if = "Theme::is_default")]
+    pub(crate) theme: Theme,
     pub(crate) sheets: Vec<Sheet>,
     pub(crate) styles: Vec<CellStyle>,
     pub(crate) active: SheetId,
@@ -85,6 +88,7 @@ pub fn is_valid_name(name: &str) -> bool {
 impl PartialEq for Workbook {
     fn eq(&self, other: &Self) -> bool {
         self.meta == other.meta
+            && self.theme == other.theme
             && self.sheets == other.sheets
             && self.styles == other.styles
             && self.active == other.active
@@ -306,6 +310,7 @@ impl Workbook {
 #[derive(Clone, Debug, Default)]
 pub struct WorkbookBuilder {
     meta: Metadata,
+    theme: Theme,
     styles: Vec<CellStyle>,
     sheets: Vec<(SheetProps, BTreeMap<CellRef, Cell>)>,
     active: usize,
@@ -322,6 +327,12 @@ impl WorkbookBuilder {
 
     pub fn meta(&mut self, meta: Metadata) -> &mut Self {
         self.meta = meta;
+        self
+    }
+
+    /// Sets the theme, which styles can follow.
+    pub fn theme(&mut self, theme: Theme) -> &mut Self {
+        self.theme = theme;
         self
     }
 
@@ -436,6 +447,7 @@ impl WorkbookBuilder {
             .unwrap_or(sheets[0].id);
         let mut workbook = Workbook {
             meta: self.meta,
+            theme: self.theme,
             next_sheet_id: sheets.len() as u64 + 1,
             sheets,
             styles: self.styles,
@@ -444,6 +456,7 @@ impl WorkbookBuilder {
             source: None,
             trail: Vec::new(),
         };
+        workbook.resolve_colors();
         workbook.recalculate();
         workbook
     }
@@ -499,6 +512,8 @@ fn repair_props(props: &mut SheetProps) {
 struct WorkbookData {
     #[serde(default)]
     meta: Metadata,
+    #[serde(default)]
+    theme: Theme,
     sheets: Vec<Sheet>,
     #[serde(default)]
     styles: Vec<CellStyle>,
@@ -561,6 +576,7 @@ impl TryFrom<WorkbookData> for Workbook {
             .collect();
         let mut workbook = Workbook {
             meta: data.meta,
+            theme: data.theme,
             sheets: data.sheets,
             styles,
             active,
@@ -569,6 +585,7 @@ impl TryFrom<WorkbookData> for Workbook {
             source: None,
             trail: Vec::new(),
         };
+        workbook.resolve_colors();
         workbook.recalculate();
         Ok(workbook)
     }

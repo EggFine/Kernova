@@ -2,9 +2,9 @@
 //! are the same every run.
 
 use crate::{
-    Document, EditError, ImageData, InlineImage, ListDef, ListRef, Metadata, Origin, Paragraph,
-    ParagraphProps, Position, Range, Run, RunProps, StoryKind, Style, StyleId, TableDef, TableId,
-    Transaction, Tx,
+    Color, Document, EditError, ImageData, InlineImage, ListDef, ListRef, Metadata, Origin,
+    Paragraph, ParagraphProps, Position, Range, Run, RunProps, StoryKind, Style, StyleId, TableDef,
+    TableId, Theme, ThemeColor, ThemeSlot, Transaction, Tx,
 };
 
 /// Numbers that look random but are the same every run.
@@ -65,8 +65,31 @@ fn random_props(rng: &mut Rng) -> RunProps {
         bold: [None, None, Some(true)][rng.below(3)],
         font_size: [None, None, Some(12.0), Some(20.0)][rng.below(4)],
         style: rng.chance(10).then_some(StyleId::INLINE_CODE),
+        color: rng.chance(20).then(|| random_color(rng)),
         ..RunProps::default()
     }
+}
+
+fn random_color(rng: &mut Rng) -> Color {
+    let slot = ThemeSlot::ALL[rng.below(12)];
+    match rng.below(3) {
+        0 => Color::rgb(1, 2, 3),
+        1 => Color::theme(slot),
+        _ => Color::theme(ThemeColor::darker(slot, 0.25)),
+    }
+}
+
+/// Whether what follows the theme looks as the document's theme has it.
+pub(crate) fn looks_right(doc: &Document) -> bool {
+    let palette = doc.theme().palette();
+    let right = |props: &RunProps| {
+        let mut colors = props.colors();
+        colors.all(|color| color.to_hex() == color.resolved(&palette).to_hex())
+    };
+    let mut runs = doc
+        .all_paragraphs()
+        .flat_map(|(_, paragraph)| &paragraph.runs);
+    runs.all(|run| right(&run.props)) && doc.styles().iter().all(|style| right(&style.run))
 }
 
 fn random_position(doc: &Document, rng: &mut Rng) -> Position {
@@ -104,7 +127,7 @@ fn random_range(doc: &Document, rng: &mut Rng) -> Range {
 /// Makes some edit an editor can make, and returns it. An edit the document
 /// refuses, as one that would break a table, comes out empty.
 pub(crate) fn random_edit(doc: &mut Document, rng: &mut Rng) -> Transaction {
-    let kind = rng.below(31);
+    let kind = rng.below(32);
     let edited = doc.edit(Origin::User, |tx| random_change(tx, kind, rng));
     edited
         .map(|(_, transaction)| transaction)
@@ -126,8 +149,10 @@ fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), Edit
         (8 | 9, ..) => tx.split_block(at).map(drop),
         (10..=12, ..) => {
             let range = random_range(tx.doc(), rng);
-            let (bold, size) = (rng.chance(50), rng.below(3));
+            let (bold, size) = (rng.chance(50), rng.below(4));
+            let color = random_color(rng);
             tx.format_text(range, |props| match size {
+                3 => props.color = Some(color),
                 0 => props.bold = bold.then_some(true),
                 1 => props.font_size = Some(if bold { 12.0 } else { 20.0 }),
                 _ => *props = RunProps::default(),
@@ -183,6 +208,7 @@ fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), Edit
             let mut style = Style::paragraph(StyleId::new("Mine"), "Mine");
             style.run.bold = rng.chance(50).then_some(true);
             style.run.font_size = [None, Some(30.0)][rng.below(2)];
+            style.run.color = rng.chance(50).then(|| random_color(rng));
             tx.set_style(style.clone())?;
             match rng.chance(50) {
                 true => tx.set_paragraph_style(block, style.id),
@@ -223,6 +249,12 @@ fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), Edit
                 }
                 false => tx.split_cell(id, row, column),
             }
+        }
+        (31, ..) => {
+            let mut theme = Theme::default();
+            theme.colors.accents[rng.below(6)] = Color::rgb(rng.below(256) as u8, 7, 9);
+            theme.colors.dark1 = [Color::BLACK, Color::rgb(9, 9, 9)][rng.below(2)];
+            tx.set_theme(theme)
         }
         (28 | 29, ..) => {
             let new = (0..rng.below(3)).map(|_| random_paragraph(rng)).collect();

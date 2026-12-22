@@ -57,6 +57,7 @@ hayro-interpret = "0.10"
 interprocess = "2.4"
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
+kernova-drawing = { path = "crates/kernova-drawing" }
 kernova-editor = { path = "crates/kernova-editor" }
 kernova-format = { path = "crates/kernova-format" }
 kernova-history = { path = "crates/kernova-history" }
@@ -66,6 +67,7 @@ kernova-pdf = { path = "crates/kernova-pdf" }
 kernova-pptx = { path = "crates/kernova-pptx" }
 kernova-sheet = { path = "crates/kernova-sheet" }
 kernova-slides = { path = "crates/kernova-slides" }
+kernova-theme = { path = "crates/kernova-theme" }
 kernova-xlsx = { path = "crates/kernova-xlsx" }
 kernova-markdown = { path = "crates/kernova-markdown" }
 pulldown-cmark = { version = "0.13", default-features = false }

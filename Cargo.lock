@@ -4205,10 +4205,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-chart"
+version = "0.2.0"
+dependencies = [
+ "kernova-drawing",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kernova-document"
 version = "0.2.0"
 dependencies = [
  "kernova-history",
+ "kernova-theme",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4226,6 +4236,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-drawing"
+version = "0.2.0"
+dependencies = [
+ "fontdb 0.24.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tiny-skia",
+ "ttf-parser",
+]
+
+[[package]]
 name = "kernova-editor"
 version = "0.2.0"
 dependencies = [
@@ -4234,6 +4256,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "kernova-document",
+ "kernova-drawing",
  "kernova-pdf",
  "kernova-pptx",
  "kernova-sheet",
@@ -4334,6 +4357,7 @@ dependencies = [
  "jiff 1.1.1",
  "kernova-document",
  "kernova-history",
+ "kernova-theme",
  "libm",
  "quick-xml 0.42.0",
  "serde",
@@ -4347,9 +4371,18 @@ version = "0.2.0"
 dependencies = [
  "kernova-document",
  "kernova-history",
+ "kernova-theme",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kernova-theme"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
