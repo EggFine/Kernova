@@ -3763,10 +3763,12 @@ async fn the_presenter_view_pages_the_show_shows_the_notes_and_ends_with_it(
     assert!(cx.update(|cx| panel.read(cx).timer.is_paused()));
     click_id(presenter, "presenter-pause", cx);
     assert!(!cx.update(|cx| panel.read(cx).timer.is_paused()));
-    // 放大文字 makes the notes larger.
+    // 放大文字 makes the notes larger, and the next show keeps the size.
     let size = cx.update(|cx| panel.read(cx).note_size);
     click_id(presenter, "presenter-notes-larger", cx);
     assert_eq!(cx.update(|cx| panel.read(cx).note_size), size + 1);
+    let kept = cx.update(|cx| crate::state::current(cx).slides.presenter_notes);
+    assert!(kept.is_some_and(|kept| kept > 20.0), "{kept:?}");
     // 结束放映 closes both, and the window shows the slide shown last.
     cx.update_window(presenter, |_, window: &mut Window, cx| {
         let at = window.find("presenter-end").bounds().center();
