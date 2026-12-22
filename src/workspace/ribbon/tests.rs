@@ -594,6 +594,73 @@ fn pick_from(list: &'static str, at: usize, window: AnyWindowHandle, cx: &mut Te
 }
 
 #[gpui_kit::test]
+async fn the_font_list_finds_a_chinese_font_by_its_english_name(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    // Fonts of Chinese Windows, which this machine may not have.
+    let names = ["Arial", "SimHei", "SimSun", "Microsoft YaHei"].map(String::from);
+    workspace.update(cx, |this, cx| {
+        this.format
+            .use_fonts(kernova_editor::fonts::FontBook::new(names));
+        cx.notify();
+    });
+    settle(window, cx);
+    let face: ElementId = (ElementId::from("font-family"), "select-face").into();
+    cx.update_window(window, |_, window, cx| window.click(face, cx))
+        .expect("window is open");
+    settle(window, cx);
+    let shown = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, _| {
+            window
+                .find_all_by_role(Role::ListBoxOption)
+                .into_iter()
+                .map(|option| option.label().unwrap_or_default().to_string())
+                .collect::<Vec<_>>()
+        })
+        .expect("window is open")
+    };
+    // "simsun" finds 宋体, shown and read by its Chinese name alone.
+    cx.update_window(window, |_, window, cx| window.input("simsun", cx))
+        .expect("window is open");
+    settle(window, cx);
+    assert_eq!(shown(window, cx), ["宋体"]);
+    // "sim" is in SimSun and SimHei; "yahei" finds 微软雅黑.
+    cx.update_window(window, |_, window, cx| {
+        for _ in 0..3 {
+            window.press("backspace", cx);
+        }
+    })
+    .expect("window is open");
+    settle(window, cx);
+    let mut found = shown(window, cx);
+    found.sort();
+    assert_eq!(found, ["宋体", "黑体"]);
+    cx.update_window(window, |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+        window.input("yahei", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    assert_eq!(shown(window, cx), ["微软雅黑"]);
+    // The Chinese name still finds it, and Enter applies it.
+    cx.update_window(window, |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+        window.input("宋", cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    assert_eq!(shown(window, cx), ["宋体"]);
+    cx.update_window(window, |_, window, cx| window.press("enter", cx))
+        .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("font-family").value(), Some("宋体"));
+    })
+    .expect("window is open");
+}
+
+#[gpui_kit::test]
 async fn picking_the_size_shown_applies_it_to_a_selection_in_two_sizes(cx: &mut TestAppContext) {
     let (window, workspace) = open(1100., cx).await;
     cx.update_window(window, |_, window, cx| {
