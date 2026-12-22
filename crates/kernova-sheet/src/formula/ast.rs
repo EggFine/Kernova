@@ -283,6 +283,20 @@ impl Expr {
         given.truncate(before);
     }
 
+    /// Calls `f` on every defined name.
+    pub fn visit_names(&self, f: &mut impl FnMut(&str)) {
+        match self {
+            Expr::Name(name) => f(name),
+            Expr::Unary(_, e) | Expr::Percent(e) | Expr::Paren(e) => e.visit_names(f),
+            Expr::Binary(_, a, b) => {
+                a.visit_names(f);
+                b.visit_names(f);
+            }
+            Expr::Call(_, args) => args.iter().for_each(|arg| arg.visit_names(f)),
+            _ => {}
+        }
+    }
+
     /// Whether Kernova can evaluate the formula: every function is one it
     /// knows.
     pub fn is_supported(&self) -> bool {

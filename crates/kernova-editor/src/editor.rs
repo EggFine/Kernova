@@ -51,6 +51,7 @@ use tables::ColumnBorder;
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
 pub use page_text::PageTextKind;
+pub use per_block::count_words;
 pub use search::SearchStatus;
 pub use tables::{TableCommand, TablePlace};
 pub(crate) use view::{Frame, MarkLook, ParagraphMarks};
@@ -273,8 +274,7 @@ impl Editor {
         self.selection
     }
 
-    /// Words as Word counts them for Chinese: each Chinese, Japanese or
-    /// Korean character, plus each run of other letters and digits.
+    /// How many words the document has; see [`crate::count_words`].
     pub fn word_count(&self) -> usize {
         self.words.iter().sum()
     }
