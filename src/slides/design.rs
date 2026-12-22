@@ -5,7 +5,7 @@
 //! a gradient or a picture for the chosen slides, 全部应用 and 重置背景).
 
 use super::PresentationWindow;
-use super::ribbon::{to_color, to_hex};
+use super::ribbon::{theme_color, to_hex};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
@@ -14,15 +14,20 @@ use gpui_kit::*;
 use kernova_slides::{
     Color, Fill, Frame, Gradient, MAX_FONT_SIZE, MAX_SLIDE_SIDE, MIN_FONT_SIZE, MIN_SLIDE_SIDE,
     PictureMode, RunFormat, Shape, ShapeId, ShapeKind, SlideId, SlideSize, Spacing, TextBody,
-    picture_fill, shade, tint,
+    Theme, ThemeColor, ThemeSlot, picture_fill,
 };
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
 use neo_ui::{
     Button, ColourMenu, Dialog, DialogFooter, DropdownMenu as _, Input, MenuItem, Popover,
-    Segmented, Select, SelectOption, field, fields, theme_shades,
+    Segmented, Select, SelectOption, field, fields,
 };
 use std::rc::Rc;
+
+/// One of the theme's colours, looking as the theme has it.
+fn themed(theme: &Theme, color: ThemeColor) -> Color {
+    Color::theme(color).resolved(&theme.palette())
+}
 
 /// EMU in a centimetre.
 const EMU_PER_CM: f64 = 360_000.0;
@@ -398,8 +403,10 @@ impl PresentationWindow {
         match self.background_seen() {
             Fill::Gradient(gradient) => gradient,
             other => Gradient::linear(
-                other.color().unwrap_or(theme.background_color()),
-                tint(theme.accent1(), 0.4),
+                other
+                    .color()
+                    .unwrap_or(Color::theme(ThemeSlot::Background1).resolved(&theme.palette())),
+                themed(theme, ThemeColor::lighter(ThemeSlot::Accent1, 0.6)),
                 90.0,
             ),
         }
@@ -410,23 +417,38 @@ impl PresentationWindow {
     /// theme, light tints of the first four accents and the two light
     /// colours, under its dark text; in a dark theme, the two dark colours
     /// and deep shades of the first accents, under its light text.
+    ///
+    /// Their colours are the theme's, so they change with it.
     fn gradient_presets(&self) -> Vec<Gradient> {
         let theme = self.presentation.theme();
-        let colors = &theme.colors;
+        let two = |from: ThemeColor, to: ThemeColor| {
+            Gradient::linear(themed(theme, from), themed(theme, to), 90.0)
+        };
+        let accents = [
+            ThemeSlot::Accent1,
+            ThemeSlot::Accent2,
+            ThemeSlot::Accent3,
+            ThemeSlot::Accent4,
+        ];
         if theme.dark {
-            let mut presets = vec![Gradient::linear(colors.dark1, colors.dark2, 90.0)];
-            presets.extend(
-                colors.accents[..4].iter().map(|accent| {
-                    Gradient::linear(shade(*accent, 0.12), shade(*accent, 0.3), 90.0)
-                }),
-            );
+            let mut presets = vec![two(ThemeSlot::Dark1.into(), ThemeSlot::Dark2.into())];
+            presets.extend(accents.map(|accent| {
+                two(
+                    ThemeColor::darker(accent, 0.6),
+                    ThemeColor::darker(accent, 0.4),
+                )
+            }));
             presets
         } else {
-            let mut presets: Vec<Gradient> = colors.accents[..4]
-                .iter()
-                .map(|accent| Gradient::linear(tint(*accent, 0.15), tint(*accent, 0.45), 90.0))
-                .collect();
-            presets.push(Gradient::linear(colors.light1, colors.light2, 90.0));
+            let mut presets: Vec<Gradient> = accents
+                .map(|accent| {
+                    two(
+                        ThemeColor::lighter(accent, 0.85),
+                        ThemeColor::lighter(accent, 0.55),
+                    )
+                })
+                .into();
+            presets.push(two(ThemeSlot::Light1.into(), ThemeSlot::Light2.into()));
             presets
         }
     }
@@ -488,9 +510,7 @@ impl PresentationWindow {
         let shown = cx.entity().downgrade();
         let now = self.background_seen().color();
         ColourMenu::new("background-colour-menu")
-            .theme(theme_shades(&super::ribbon::theme_palette(
-                self.presentation.theme(),
-            )))
+            .theme(super::ribbon::theme_rows(self.presentation.theme()))
             .standard(neo_look::standard_colours())
             .recent(self.home.background_recent.clone())
             .more("其他颜色…")
@@ -563,9 +583,7 @@ impl PresentationWindow {
         .map(|stop| stop.color);
         let shown = cx.entity().downgrade();
         let menu = ColourMenu::new("background-gradient-colour")
-            .theme(theme_shades(&super::ribbon::theme_palette(
-                self.presentation.theme(),
-            )))
+            .theme(super::ribbon::theme_rows(self.presentation.theme()))
             .standard(neo_look::standard_colours())
             .recent(self.home.background_recent.clone())
             .more("其他颜色…")
@@ -584,7 +602,7 @@ impl PresentationWindow {
                         0
                     };
                     if let Some(stop) = gradient.stops.get_mut(at) {
-                        stop.color = to_color(colour);
+                        stop.color = theme_color(this.presentation.theme(), colour);
                     }
                     this.pick_gradient(gradient, window, cx)
                 });
@@ -760,7 +778,8 @@ impl PresentationWindow {
             ColourMenu::remember(&mut self.home.background_recent, colour);
         }
         let chosen = self.chosen_slides(cx);
-        let background = colour.map(|colour| to_color(colour).into());
+        let theme = self.presentation.theme();
+        let background = colour.map(|colour| theme_color(theme, colour).into());
         self.set_backgrounds(chosen, background, window, cx);
     }
 
