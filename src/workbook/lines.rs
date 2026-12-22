@@ -6,6 +6,7 @@
 
 use super::WorkbookWindow;
 use super::grid::{self, FIT_ROOM, column_chars, column_pixels, to_cell_range};
+use super::ribbon::Restyle;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
@@ -17,6 +18,7 @@ use kernova_sheet::{
 };
 use neo_ui::grid::{CopyCells, CutCells, GridHit, PasteCells};
 use neo_ui::{Button, Dialog, DialogFooter, Input, MenuItem, PointMenu, Toast, field, fields};
+use std::rc::Rc;
 
 actions!(
     kernova_workbook_lines,
@@ -188,6 +190,10 @@ impl WorkbookWindow {
                 "无法删除"
             };
             self.notify(Toast::error(error.to_string()).title(title), window, cx);
+        } else {
+            self.done(cx, move |this, window, cx| {
+                this.shift_lines(axis, insert, window, cx)
+            });
         }
         self.focus_grid(window, cx);
         cx.notify();
@@ -265,6 +271,9 @@ impl WorkbookWindow {
             });
             cx.notify();
         });
+        self.done(cx, move |this, window, cx| {
+            this.hide_lines(axis, hide, window, cx)
+        });
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -294,6 +303,9 @@ impl WorkbookWindow {
                 Ok(())
             });
             cx.notify();
+        });
+        self.done(cx, move |this, window, cx| {
+            this.set_line_size(axis, size, window, cx)
         });
         self.focus_grid(window, cx);
         cx.notify();
@@ -422,8 +434,12 @@ impl WorkbookWindow {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        f: impl Fn(&mut CellStyle),
+        f: impl Fn(&mut CellStyle) + 'static,
     ) {
+        self.restyle_numbers_with(&(Rc::new(f) as Restyle), window, cx);
+    }
+
+    fn restyle_numbers_with(&mut self, f: &Restyle, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_typing(window, cx);
         let ranges = self.ranges(cx);
         let book = self.sheet_grid(cx);
@@ -477,7 +493,7 @@ impl WorkbookWindow {
             let sheet = book.sheet;
             let _ = book.edit(|tx| {
                 for range in &ranges {
-                    tx.update_style(sheet, *range, &f)?;
+                    tx.update_style(sheet, *range, |style| f(style))?;
                 }
                 for (col, width) in &widths {
                     tx.set_column_width(sheet, *col, Some(*width))?;
@@ -485,6 +501,10 @@ impl WorkbookWindow {
                 Ok(())
             });
             cx.notify();
+        });
+        let again = f.clone();
+        self.done(cx, move |this, window, cx| {
+            this.restyle_numbers_with(&again, window, cx)
         });
         self.focus_grid(window, cx);
         cx.notify();
@@ -720,8 +740,6 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl--", DeleteCells, context),
         KeyBinding::new("ctrl-9", HideRows, context),
         KeyBinding::new("ctrl-0", HideColumns, context),
-        KeyBinding::new("ctrl-shift-9", UnhideRows, context),
-        KeyBinding::new("ctrl-shift-0", UnhideColumns, context),
     ]);
 }
 

@@ -14,6 +14,7 @@ mod find;
 mod formulas;
 mod functions;
 mod grid;
+mod keys;
 mod lines;
 mod names;
 mod paste;
@@ -95,6 +96,7 @@ pub fn bind_keys(cx: &mut App) {
     calculation::bind_keys(cx);
     formulas::bind_keys(cx);
     names::bind_keys(cx);
+    keys::bind_keys(cx);
     crate::assistant::bind_keys(CONTEXT, cx);
 }
 
@@ -194,6 +196,7 @@ pub struct WorkbookWindow {
     /// The right-click menu, while it is open.
     context_menu: Option<neo_ui::PointMenu>,
     find: find::FindBar,
+    repeating: keys::Repeating,
     print: print::PrintState,
     /// 视图 → 编辑栏.
     formula_bar_shown: bool,
@@ -268,6 +271,7 @@ impl WorkbookWindow {
             home: ribbon::HomeTab::new(window),
             context_menu: None,
             find: find::FindBar::new(window, cx),
+            repeating: Default::default(),
             print: print::PrintState::new(cx),
             formula_bar_shown: true,
             sheet_bounds: Rc::default(),
@@ -358,13 +362,19 @@ impl WorkbookWindow {
         self.after_history(window, cx);
     }
 
+    /// Ctrl+Y: with nothing to redo, it repeats, as in Excel.
     fn redo(&mut self, _: &RedoEdit, window: &mut Window, cx: &mut Context<Self>) {
-        self.grid.update(cx, |grid, cx| {
+        let redone = self.grid.update(cx, |grid, cx| {
             grid.cancel_edit(window, cx);
-            if grid.delegate_mut().redo() {
+            let redone = grid.delegate_mut().redo();
+            if redone {
                 cx.notify();
             }
+            redone
         });
+        if !redone && self.repeat(window, cx) {
+            return;
+        }
         self.after_history(window, cx);
     }
 
@@ -447,8 +457,13 @@ impl WorkbookWindow {
     // ----- Sheets ----------------------------------------------------------
 
     /// Shows another sheet, with the selection and the scroll it had, and
-    /// goes to it.
+    /// goes to it. What was being typed is kept; a formula that is not
+    /// finished keeps its own sheet shown.
     fn select_sheet(&mut self, sheet: SheetId, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_typing(window, cx);
+        if self.grid.read(cx).edit().read(cx).is_editing() {
+            return;
+        }
         if self.show_sheet(sheet, window, cx) {
             self.focus_grid(window, cx);
         }
@@ -480,8 +495,13 @@ impl WorkbookWindow {
     }
 
     fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_sheet_at(None, window, cx);
+    }
+
+    /// Adds a sheet before the one at `index`, or after them all.
+    fn add_sheet_at(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let added = self.grid.update(cx, |grid, _| {
-            grid.delegate_mut().edit(|tx| tx.add_sheet(None, None))
+            grid.delegate_mut().edit(|tx| tx.add_sheet(None, index))
         });
         match added {
             Ok(sheet) => self.select_sheet(sheet, window, cx),
@@ -1327,6 +1347,7 @@ impl Render for WorkbookWindow {
             cx,
         );
         let root = Self::calculation_actions(root, cx);
+        let root = Self::key_actions(root, cx);
         root.key_context(CONTEXT)
             .size_full()
             .bg(cx.theme().background)

@@ -16,6 +16,7 @@ use neo_ui::grid::{GridCell, GridDelegate as _};
 use std::path::{Path, PathBuf};
 
 mod editing;
+mod keys;
 
 thread_local! {
     /// The workbook windows opened on this thread, newest last.
