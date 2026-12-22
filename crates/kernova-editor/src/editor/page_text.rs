@@ -58,6 +58,8 @@ pub(crate) struct EdgeMark {
     /// Where the body starts below a header or ends above a footer, from the
     /// page's top.
     pub y: Pixels,
+    /// Where the body's lines start and end, from the page's left edge.
+    pub body: (Pixels, Pixels),
     pub label: SharedString,
     /// Whether it is that of the section before.
     pub linked: bool,
@@ -481,6 +483,7 @@ impl Editor {
             EdgeMark {
                 edge,
                 y,
+                body: (body.left(), body.right()),
                 label: label.into(),
                 linked: index > 0 && section.stories(edge).get(kind).is_none(),
             }

@@ -354,7 +354,7 @@ fn paint_pages(
         }
         if let Some(marks) = frame.edge_marks.get(shown) {
             for mark in marks {
-                paint_edge_mark(mark, page_bounds, view, window, cx);
+                paint_edge_mark(mark, page_bounds, bounds, view, window, cx);
             }
         }
 
@@ -652,9 +652,14 @@ fn paint_section_break(
 /// While headers and footers are edited: a dashed line where the body
 /// starts or ends, with what is beyond it on its left, and on its right
 /// whether that is the same as in the section before.
+///
+/// What they say stays as large when the page is shown small, and is then
+/// wider than the margins: it goes beside the page in the window's `room`
+/// if it fits there, so as not to cover the first words of the body.
 fn paint_edge_mark(
     mark: &EdgeMark,
     page: Bounds<Pixels>,
+    room: Bounds<Pixels>,
     view: PageView,
     window: &mut Window,
     cx: &mut App,
@@ -684,8 +689,21 @@ fn paint_edge_mark(
             .shape_line(text, font_size, &[run], None);
         let size = size(shaped.width() + px(12.), px(20.));
         let left = match right {
-            true => page.right() - size.width,
-            false => page.left(),
+            true => {
+                let margin = page.right() - view.at(mark.body.1, px(0.)).x;
+                let fits = page.right() + size.width <= room.right() - SCROLLBAR_WIDTH;
+                match size.width > margin && fits {
+                    true => page.right(),
+                    false => page.right() - size.width,
+                }
+            }
+            false => {
+                let margin = view.at(mark.body.0, px(0.)).x - page.left();
+                match size.width > margin && page.left() - size.width >= room.left() {
+                    true => page.left() - size.width,
+                    false => page.left(),
+                }
+            }
         };
         // On the body's side of the line, clear of the text being edited.
         let top = match mark.edge {
