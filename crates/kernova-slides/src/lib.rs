@@ -40,10 +40,10 @@ pub use presentation::{
     Presentation, PresentationBuilder, SlideSize,
 };
 pub use shape::{
-    Adjustment, Crop, DEFAULT_TABLE_STYLE, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE,
-    MAX_LINE_WIDTH, MAX_TABLE_SIZE, PRESET_GEOMETRIES, Picture, Placeholder, PlaceholderKind,
-    Shape, ShapeKind, Table, TableCell, TableRow, image_of, is_guid, is_preset_geometry,
-    picture_fill,
+    Adjustment, Crop, DARK_TABLE_STYLE, DEFAULT_TABLE_STYLE, Frame, Geometry, MAX_ADJUSTMENTS,
+    MAX_COORDINATE, MAX_LINE_WIDTH, MAX_TABLE_SIZE, PRESET_GEOMETRIES, Picture, Placeholder,
+    PlaceholderKind, Shape, ShapeKind, Table, TableCell, TableRow, image_of, is_guid,
+    is_preset_geometry, picture_fill,
 };
 pub use slide::{Layout, PlaceholderTemplate, Slide, SlideProps};
 pub use text::{

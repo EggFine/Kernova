@@ -1762,6 +1762,55 @@ async fn shapes_and_text_boxes_are_drawn_with_the_pointer(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+async fn a_dark_theme_gives_new_tables_a_dark_style(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("dark-tables", cx).await;
+    focus_slide(window, &shown, cx);
+    let styles = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let this = shown.read(cx);
+            this.presentation.slides()[this.current]
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.kind {
+                    kernova_slides::ShapeKind::Table(table) => table.style.clone(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(2, 2, window, cx)
+    });
+    let light = kernova_slides::DEFAULT_TABLE_STYLE.to_owned();
+    assert_eq!(styles(&shown, cx), vec![light.clone()]);
+    // 夜空: the table there keeps its style; a new one is dark, in the same
+    // step as the table.
+    let night = super::themes::gallery()
+        .into_iter()
+        .find(|(name, _)| *name == "夜空")
+        .map(|(_, theme)| theme)
+        .expect("夜空");
+    act(window, &shown, cx, |this, window, cx| {
+        this.apply_theme(night, window, cx)
+    });
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    act(window, &shown, cx, |this, window, cx| {
+        this.insert_table(2, 2, window, cx)
+    });
+    let dark = kernova_slides::DARK_TABLE_STYLE.to_owned();
+    assert_eq!(styles(&shown, cx), vec![light.clone(), dark]);
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(styles(&shown, cx), vec![light]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
 async fn tables_and_pictures_go_in_the_empty_placeholder_or_the_middle(cx: &mut TestAppContext) {
     let (dir, window, shown) = sample_window("insert", cx).await;
     focus_slide(window, &shown, cx);

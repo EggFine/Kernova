@@ -562,22 +562,35 @@ impl PresentationWindow {
                 .iter()
                 .position(|shape| shape.id == id)
         });
-        let added = self.try_edit(window, cx, |tx| match into {
-            Some((placeholder, old, _)) => {
-                let mut shape = Shape::new(
-                    ShapeId(0),
-                    format!(
-                        "Table {}",
-                        tx.presentation().slide(slide).map_or(1, |s| s.shapes.len())
-                    ),
-                    frame,
-                    ShapeKind::Table(Table::new(rows, columns, frame.width, frame.height)),
-                );
-                shape.placeholder = Some(placeholder);
-                tx.remove_shape(old)?;
-                tx.insert_shape(slide, z.unwrap_or(0), shape)
+        // A dark theme's new tables take a dark style, as its templates in
+        // PowerPoint set them to; tables already there keep theirs.
+        let dark = self.presentation.theme().dark;
+        let added = self.try_edit(window, cx, |tx| {
+            let id = match into {
+                Some((placeholder, old, _)) => {
+                    let mut shape = Shape::new(
+                        ShapeId(0),
+                        format!(
+                            "Table {}",
+                            tx.presentation().slide(slide).map_or(1, |s| s.shapes.len())
+                        ),
+                        frame,
+                        ShapeKind::Table(Table::new(rows, columns, frame.width, frame.height)),
+                    );
+                    shape.placeholder = Some(placeholder);
+                    tx.remove_shape(old)?;
+                    tx.insert_shape(slide, z.unwrap_or(0), shape)?
+                }
+                None => tx.add_table(slide, rows, columns, frame)?,
+            };
+            if dark {
+                tx.update_shape(id, |shape| {
+                    if let ShapeKind::Table(table) = &mut shape.kind {
+                        table.style = Some(kernova_slides::DARK_TABLE_STYLE.into());
+                    }
+                })?;
             }
-            None => tx.add_table(slide, rows, columns, frame),
+            Ok(id)
         });
         if let Some(id) = added {
             self.select_shapes(vec![id], cx);
