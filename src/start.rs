@@ -99,13 +99,28 @@ pub(crate) fn new_buttons(
     own: Option<NewKind>,
     pick: impl Fn(NewKind, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    h_flex().gap_3().children(NewKind::ALL.map(|kind| {
-        let pick = pick.clone();
-        let tooltip = match own {
-            Some(own) if own == kind => format!("{} (Ctrl+N)", kind.label()),
-            Some(_) => format!("在新窗口中新建{}", kind.label()),
-            None => format!("新建{}", kind.label()),
-        };
+    h_flex()
+        .gap_3()
+        .children(NewKind::ALL.map(|kind| new_tile(kind, own, pick.clone())))
+}
+
+/// What a 新建 button's tooltip says.
+fn new_tip(kind: NewKind, own: Option<NewKind>) -> String {
+    match own {
+        Some(own) if own == kind => format!("{} (Ctrl+N)", kind.label()),
+        Some(_) => format!("在新窗口中新建{}", kind.label()),
+        None => format!("新建{}", kind.label()),
+    }
+}
+
+/// One of 新建's buttons: its kind's icon over its name.
+fn new_tile(
+    kind: NewKind,
+    own: Option<NewKind>,
+    pick: impl Fn(NewKind, &mut Window, &mut App) + 'static,
+) -> Button {
+    let tooltip = new_tip(kind, own);
+    {
         Button::new(kind.id())
             .outline()
             .accessibility_label(kind.label())
@@ -120,7 +135,7 @@ pub(crate) fn new_buttons(
                     .child(kind.label()),
             )
             .on_click(move |_, window, cx| pick(kind, window, cx))
-    }))
+    }
 }
 
 /// The icon of a file's kind, by its name.
@@ -218,14 +233,23 @@ pub(crate) fn look_at(paths: Vec<PathBuf>) -> Vec<RecentShown> {
         .collect()
 }
 
+/// The group a row of the list is, for its remove button to darken when
+/// the pointer is over the row.
+const RECENT_ROW: &str = "recent-row";
+
 /// A file in the list: its kind's icon, its name and folder, when it was
 /// changed or that it is gone, and a button that takes it out of the list.
+/// The button is the grey of secondary text (`colors` is that grey and the
+/// text's own colour), and as dark as the text while the pointer is over
+/// the row or the row is `strong`: chosen with the keyboard.
 pub(crate) fn recent_row(
     shown: &RecentShown,
-    muted: Hsla,
+    colors: (Hsla, Hsla),
+    strong: bool,
     open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let (muted, ink) = colors;
     let name = shown.name();
     let folder = shown.folder();
     let missing = shown.missing();
@@ -240,6 +264,7 @@ pub(crate) fn recent_row(
         format!("{name}，{folder}")
     };
     h_flex()
+        .group(RECENT_ROW)
         .w_full()
         .gap_1()
         .child(
@@ -298,6 +323,8 @@ pub(crate) fn recent_row(
                 .icon(IconName::X)
                 .accessibility_label("从列表中删除")
                 .tooltip("从列表中删除")
+                .text_color(if strong { ink } else { muted })
+                .group_hover(RECENT_ROW, move |style| style.text_color(ink))
                 .on_click(remove),
         )
         .into_any_element()
@@ -326,6 +353,10 @@ pub(crate) fn open_start_window(
 pub(crate) struct StartPage {
     pub(crate) recent: Vec<RecentShown>,
     focus: FocusHandle,
+    /// The page under the title bar, to tell whether the focus is in it.
+    content_focus: FocusHandle,
+    /// Each file's row of the list, to tell whether the focus is on it.
+    row_focus: std::collections::HashMap<PathBuf, FocusHandle>,
     /// Set once a file or a blank one is opening: the start page closes
     /// once its window is there.
     leaving: bool,
@@ -347,6 +378,8 @@ impl StartPage {
         let mut this = StartPage {
             recent: Vec::new(),
             focus,
+            content_focus: cx.focus_handle(),
+            row_focus: Default::default(),
             leaving: false,
             _subscriptions: vec![appearance],
         };
@@ -357,6 +390,11 @@ impl StartPage {
     /// Lists the files used lately at once, then when each was changed.
     fn refresh_recent(&mut self, cx: &mut Context<Self>) {
         self.recent = RecentShown::listed(cx);
+        for shown in &self.recent {
+            self.row_focus
+                .entry(shown.path.clone())
+                .or_insert_with(|| cx.focus_handle());
+        }
         let paths: Vec<PathBuf> = self.recent.iter().map(|shown| shown.path.clone()).collect();
         let task = cx.background_spawn(async move { look_at(paths) });
         cx.spawn(async move |this, cx| {
@@ -430,6 +468,82 @@ impl StartPage {
     fn forget(&mut self, path: &Path, cx: &mut Context<Self>) {
         state::update(cx, |state| state.recent.remove(path));
         self.recent.retain(|shown| shown.path != path);
+        self.row_focus.remove(path);
+        cx.notify();
+    }
+
+    /// The file whose row has the focus, on its open or its remove button.
+    fn focused_row(&self, window: &Window, cx: &App) -> Option<PathBuf> {
+        self.recent
+            .iter()
+            .find(|shown| {
+                self.row_focus
+                    .get(&shown.path)
+                    .is_some_and(|focus| focus.contains_focused(window, cx))
+            })
+            .map(|shown| shown.path.clone())
+    }
+
+    /// Moves the focus to the page's next or previous button, as Tab and
+    /// Shift+Tab do, past the title bar's.
+    fn step(&self, forward: bool, window: &mut Window, cx: &mut App) {
+        let advance = if forward {
+            Window::focus_next
+        } else {
+            Window::focus_prev
+        };
+        for _ in 0..64 {
+            advance(window, cx);
+            if self.content_focus.contains_focused(window, cx)
+                && !self.content_focus.is_focused(window)
+            {
+                break;
+            }
+        }
+    }
+
+    /// The arrow keys go from button to button as Tab does, read as one
+    /// line, as neo-ui's grids do: Up and Left back, Down and Right on,
+    /// Home and End to the first and the last. Enter opens what has the
+    /// focus, and Delete takes a file out of the list.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() || self.leaving {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "right" | "down" => self.step(true, window, cx),
+            "left" | "up" => self.step(false, window, cx),
+            "home" | "end" => {
+                window.focus(&self.focus, cx);
+                self.step(event.keystroke.key == "home", window, cx);
+            }
+            "delete" | "backspace" => {
+                let Some(path) = self.focused_row(window, cx) else {
+                    return;
+                };
+                let at = self.recent.iter().position(|shown| shown.path == path);
+                self.forget(&path, cx);
+                // The focus stays in the list: on the file after, or before.
+                let next = at.and_then(|at| self.recent.get(at).or_else(|| self.recent.last()));
+                match next.and_then(|shown| self.row_focus.get(&shown.path)) {
+                    Some(focus) => window.focus(focus, cx),
+                    None => window.focus(&self.focus, cx),
+                }
+            }
+            "enter" => {
+                // A row left with the focus by Delete; the buttons take
+                // Enter themselves.
+                let Some(path) = self.recent.iter().find_map(|shown| {
+                    let focus = self.row_focus.get(&shown.path)?;
+                    focus.is_focused(window).then(|| shown.path.clone())
+                }) else {
+                    return;
+                };
+                self.open_path(path, window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
         cx.notify();
     }
 
@@ -515,7 +629,7 @@ impl Focusable for StartPage {
 }
 
 impl Render for StartPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, border, background, foreground) = (
             theme.muted_foreground,
@@ -535,16 +649,36 @@ impl Render for StartPage {
             .iter()
             .map(|shown| {
                 let (open, remove) = (shown.path.clone(), shown.path.clone());
-                recent_row(
+                let focus = self.row_focus.get(&shown.path).cloned();
+                let strong = focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.contains_focused(window, cx));
+                let row = recent_row(
                     shown,
-                    muted,
+                    (muted, foreground),
+                    strong,
                     cx.listener(move |this, _, window, cx| {
                         this.open_path(open.clone(), window, cx)
                     }),
                     cx.listener(move |this, _, _, cx| this.forget(&remove, cx)),
-                )
+                );
+                match focus {
+                    Some(focus) => div()
+                        .id(shown.id("row"))
+                        .test_support()
+                        .track_focus(&focus)
+                        .child(row)
+                        .into_any_element(),
+                    None => row,
+                }
             })
             .collect();
+        let open_other = Button::new("open-other")
+            .ghost()
+            .icon(IconName::FolderOpen)
+            .label("打开其他文件")
+            .tooltip("打开其他文件 (Ctrl+O)")
+            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx)));
         let heading = |text: &'static str| div().text_size(HEADING).child(text);
         v_flex()
             .id("start-page")
@@ -556,11 +690,23 @@ impl Render for StartPage {
             .on_action(cx.listener(Self::blank_document))
             .on_action(cx.listener(Self::new_document))
             .on_action(cx.listener(Self::open_other))
+            .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(Self::on_drop))
-            .child(self.title_bar(cx))
+            // Tab goes through the page before the title bar's buttons.
+            .child(
+                div()
+                    .id("start-title-bar")
+                    .tab_index(1)
+                    .tab_group()
+                    .tab_stop(false)
+                    .w_full()
+                    .child(self.title_bar(cx)),
+            )
             .child(
                 v_flex()
                     .id("start-content")
+                    .test_support()
+                    .track_focus(&self.content_focus)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -584,16 +730,7 @@ impl Render for StartPage {
                                     .border_color(border)
                                     .justify_between()
                                     .child(heading("最近使用"))
-                                    .child(
-                                        Button::new("open-other")
-                                            .ghost()
-                                            .icon(IconName::FolderOpen)
-                                            .label("打开其他文件")
-                                            .tooltip("打开其他文件 (Ctrl+O)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.browse(window, cx)
-                                            })),
-                                    ),
+                                    .child(open_other),
                             )
                             .when(rows.is_empty(), |list| {
                                 list.child(
@@ -609,7 +746,6 @@ impl Render for StartPage {
                             })
                             .children(rows),
                     )
-                    .test_support(),
             )
     }
 }

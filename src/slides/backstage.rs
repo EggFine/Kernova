@@ -240,7 +240,7 @@ impl PresentationWindow {
     /// 打开: 浏览, and the files used lately.
     fn open_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let (muted, ink, border) = (theme.muted_foreground, theme.foreground, theme.border);
         let rows: Vec<AnyElement> = self
             .recent
             .iter()
@@ -248,7 +248,8 @@ impl PresentationWindow {
                 let (open, remove) = (shown.path.clone(), shown.path.clone());
                 crate::start::recent_row(
                     shown,
-                    muted,
+                    (muted, ink),
+                    false,
                     cx.listener(move |this, _, window, cx| {
                         this.open_recent(open.clone(), window, cx)
                     }),

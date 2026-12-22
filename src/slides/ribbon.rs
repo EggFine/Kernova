@@ -24,7 +24,9 @@ use kernova_slides::{
     Alignment, Bullet, Color, Layout, SlideSize, Spacing, VerticalAnchor, ZOrder,
 };
 use neo_look::Hex;
-use neo_ui::ribbon::{Ribbon, RibbonGroup, RibbonSplitButton, RibbonTab, ribbon_row, ribbon_rows};
+use neo_ui::ribbon::{
+    Ribbon, RibbonButton, RibbonGroup, RibbonSplitButton, RibbonTab, ribbon_row, ribbon_rows,
+};
 use neo_ui::{
     Button, ColourMenu, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize,
     theme_shades,
@@ -742,11 +744,10 @@ impl PresentationWindow {
     /// 插入: 幻灯片, 表格, 图像, 插图, 链接 and 文本.
     fn insert_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
         let any = self.slide_count() > 0;
+        // As in PowerPoint and on 开始: the icon over its label, as tall as
+        // the group.
         let large = |id: &'static str, icon: IconName, label: &'static str, tip: &'static str| {
-            Button::new(id)
-                .ghost()
-                .icon(icon)
-                .label(label)
+            RibbonButton::new(id, icon, label)
                 .tooltip(tip)
                 .disabled(!any)
         };
@@ -782,8 +783,16 @@ impl PresentationWindow {
             cx.listener(|this, _, window, cx| this.insert_text_box(&InsertTextBox, window, cx)),
         );
         let shown = cx.entity().downgrade();
+        let open_footers = move |shown: gpui_kit::WeakEntity<PresentationWindow>| {
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let _ = shown.update(cx, |this, cx| this.header_footer(&HeaderFooter, window, cx));
+            }
+        };
+        let header_footer = RibbonButton::new("header-footer", IconName::PanelBottom, "页眉和页脚")
+            .tooltip("页眉和页脚：日期、幻灯片编号和页脚")
+            .disabled(!any)
+            .on_click(open_footers(shown.clone()));
         let footers = |id: &'static str, icon: IconName, label: &'static str| {
-            let shown = shown.clone();
             Button::new(id)
                 .ghost()
                 .compact()
@@ -791,10 +800,7 @@ impl PresentationWindow {
                 .label(label)
                 .tooltip(format!("{label}：日期、幻灯片编号和页脚"))
                 .disabled(!any)
-                .on_click(move |_, window, cx| {
-                    let _ =
-                        shown.update(cx, |this, cx| this.header_footer(&HeaderFooter, window, cx));
-                })
+                .on_click(open_footers(shown.clone()))
         };
         vec![
             RibbonGroup::new("insert-slides", "幻灯片")
@@ -821,13 +827,9 @@ impl PresentationWindow {
                 .icon(IconName::Type)
                 .fold_order(1)
                 .child(text_box)
+                .child(header_footer)
                 .child(
                     ribbon_rows()
-                        .child(ribbon_row().child(footers(
-                            "header-footer",
-                            IconName::PanelBottom,
-                            "页眉和页脚",
-                        )))
                         .child(ribbon_row().child(footers(
                             "insert-date",
                             IconName::Calendar,
@@ -918,10 +920,7 @@ impl PresentationWindow {
             .open(open)
             .on_open_change(on_open_change)
             .trigger(
-                Button::new("insert-table")
-                    .ghost()
-                    .icon(IconName::Table)
-                    .label("表格")
+                RibbonButton::new("insert-table", IconName::Table, "表格")
                     .caret()
                     .tooltip("表格：选择行数和列数")
                     .disabled(self.slide_count() == 0)
@@ -984,10 +983,7 @@ impl PresentationWindow {
             .open(open)
             .on_open_change(on_open_change)
             .trigger(
-                Button::new("insert-shapes")
-                    .ghost()
-                    .icon(IconName::Shapes)
-                    .label("形状")
+                RibbonButton::new("insert-shapes", IconName::Shapes, "形状")
                     .caret()
                     .tooltip("形状：选一种形状，在幻灯片上单击或拖出来")
                     .disabled(self.slide_count() == 0)

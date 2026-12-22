@@ -346,7 +346,8 @@ impl Workspace {
         let (open, remove) = (shown.path.clone(), shown.path.clone());
         crate::start::recent_row(
             shown,
-            muted,
+            (muted, cx.theme().foreground),
+            false,
             cx.listener(move |this, _, window, cx| this.open_recent(open.clone(), window, cx)),
             cx.listener(move |this, _, _, cx| this.forget_recent(&remove, cx)),
         )

@@ -285,3 +285,100 @@ async fn files_dropped_on_the_start_page_open_and_it_closes(cx: &mut TestAppCont
     cx.update(|cx| assert_eq!(shown[0].1.read(cx).display_name(), "规划.knp"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// What has the focus, by what a screen reader calls it.
+fn focused(window: AnyWindowHandle, cx: &mut TestAppContext) -> Option<String> {
+    cx.update_window(window, |_, window, _| {
+        // The control itself, not the parts of the page it is in.
+        window
+            .elements()
+            .into_iter()
+            .filter(|element| element.focused() == Some(true))
+            .filter_map(|element| element.label().map(|label| label.to_string()))
+            .next_back()
+    })
+    .expect("window is open")
+}
+
+#[gpui_kit::test]
+async fn tab_and_the_arrow_keys_go_through_the_start_page(cx: &mut TestAppContext) {
+    let dir = folder(
+        "keys",
+        &[
+            Path::new("规划.knp"),
+            Path::new("报表.kns"),
+            Path::new("旧的.kns"),
+        ],
+        cx,
+    );
+    let plan = dir.join("规划.knp");
+    kernova_format::presentation::save(&plan, PresentationFormat::Native, &crate::slides::blank())
+        .expect("save");
+    std::fs::write(dir.join("报表.kns"), b"").expect("write");
+    let row = |name: &str| format!("{name}，{}", dir.display());
+    let gone = format!("{}，找不到文件", row("旧的.kns"));
+    let (window, page) = open_start(cx).await;
+    assert_eq!(focused(window, cx), None);
+    // Tab goes through the page first, from the first 新建 button on.
+    press(window, "tab", cx);
+    assert_eq!(focused(window, cx).as_deref(), Some("空白文档"));
+    press(window, "tab", cx);
+    assert_eq!(focused(window, cx).as_deref(), Some("空白工作簿"));
+    press(window, "shift-tab", cx);
+    assert_eq!(focused(window, cx).as_deref(), Some("空白文档"));
+    // The arrows go as Tab does, round from either end, past the title bar.
+    for (keys, to) in [
+        ("right", "空白工作簿".to_owned()),
+        ("right", "空白演示文稿".to_owned()),
+        ("down", "打开其他文件".to_owned()),
+        ("down", row("规划.knp")),
+        ("right", "从列表中删除".to_owned()),
+        ("down", row("报表.kns")),
+        ("home", "空白文档".to_owned()),
+        ("up", "从列表中删除".to_owned()),
+        ("left", gone.clone()),
+        ("end", "从列表中删除".to_owned()),
+    ] {
+        press(window, keys, cx);
+        assert_eq!(focused(window, cx), Some(to), "after {keys}");
+    }
+    // Delete takes the file chosen out of the list; the focus stays in it,
+    // on the file before.
+    press(window, "delete", cx);
+    cx.update(|cx| {
+        assert_eq!(page.read(cx).recent.len(), 2);
+        assert!(
+            !crate::state::current(cx)
+                .recent
+                .paths()
+                .contains(&dir.join("旧的.kns"))
+        );
+    });
+    cx.update_window(window, |_, window, cx| {
+        assert_eq!(
+            page.read(cx).focused_row(window, cx),
+            Some(dir.join("报表.kns"))
+        );
+    })
+    .expect("window is open");
+    // Enter opens the file chosen, and the start page closes.
+    press(window, "up", cx);
+    press(window, "left", cx);
+    assert_eq!(focused(window, cx), Some(row("规划.knp")));
+    press(window, "enter", cx);
+    wait(cx);
+    assert!(!is_open(window, cx), "Enter opened the file");
+    let shown = windows_of::<PresentationWindow>(cx);
+    assert_eq!(shown.len(), 1);
+    cx.update(|cx| assert_eq!(shown[0].1.read(cx).display_name(), "规划.knp"));
+    // Enter on a 新建 button makes that kind.
+    let (window, _) = open_start(cx).await;
+    press(window, "tab", cx);
+    press(window, "right", cx);
+    assert_eq!(focused(window, cx).as_deref(), Some("空白工作簿"));
+    press(window, "enter", cx);
+    wait(cx);
+    assert!(!is_open(window, cx));
+    assert_eq!(windows_of::<WorkbookWindow>(cx).len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
