@@ -1,4 +1,4 @@
-//! Showing matches and offsets to agents, who count characters.
+//! Showing matches, offsets and numbers to agents, who count characters.
 
 use std::ops::Range;
 
@@ -28,6 +28,11 @@ pub(crate) fn excerpt(text: &str, range: Range<usize>, chars: usize) -> String {
         excerpt.push('…');
     }
     excerpt
+}
+
+/// A number to two decimals.
+pub(crate) fn round2(value: f32) -> f64 {
+    (f64::from(value) * 100.0).round() / 100.0
 }
 
 #[cfg(test)]
