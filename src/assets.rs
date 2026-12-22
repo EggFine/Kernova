@@ -139,6 +139,21 @@ gpui_kit::assets::icon_assets!(
         // 公式's 定义的名称.
         Tag,
         BookOpen,
+        // The presentation's 排列: order, alignment and turning.
+        Layers,
+        BringToFront,
+        SendToBack,
+        AlignStartVertical,
+        AlignCenterVertical,
+        AlignEndVertical,
+        AlignStartHorizontal,
+        AlignCenterHorizontal,
+        AlignEndHorizontal,
+        AlignHorizontalDistributeCenter,
+        AlignVerticalDistributeCenter,
+        RotateCw,
+        FlipVertical2,
+        FlipHorizontal2,
     ]
 );
 

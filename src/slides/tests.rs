@@ -905,3 +905,457 @@ async fn the_notes_pane_types_into_the_slide_shown(cx: &mut TestAppContext) {
     .expect("window is open");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ----- 第 3 步: selecting, moving and resizing shapes ----------------------
+
+use super::objects::{Align, Turn};
+use gpui_kit::{Modifiers, Pixels, Point, point};
+
+/// The shapes on the slide shown, back to front, by their text.
+fn shapes(
+    shown: &Entity<PresentationWindow>,
+    cx: &mut TestAppContext,
+) -> Vec<(ShapeId, String, Frame)> {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .map(|shape| (shape.id, shape.plain_text(), shape.frame))
+            .collect()
+    })
+}
+
+fn shape(
+    shown: &Entity<PresentationWindow>,
+    text: &str,
+    cx: &mut TestAppContext,
+) -> (ShapeId, Frame) {
+    let (id, _, frame) = shapes(shown, cx)
+        .into_iter()
+        .find(|(_, each, _)| each == text)
+        .unwrap_or_else(|| panic!("a shape holding {text:?}"));
+    (id, frame)
+}
+
+fn selected(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let ids = this.selected_shapes();
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .filter(|shape| ids.contains(&shape.id))
+            .map(|shape| {
+                let text = shape.plain_text();
+                if text.is_empty() {
+                    shape.name.clone()
+                } else {
+                    text
+                }
+            })
+            .collect()
+    })
+}
+
+/// How many pixels a point of the slide is drawn, and where a point of it
+/// is in the window.
+fn slide_scale(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> f32 {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let bounds = this.objects.bounds.get();
+        f32::from(bounds.size.width)
+            / kernova_editor::slide_view::slide_points(&this.presentation).0
+    })
+}
+
+fn on_slide(
+    shown: &Entity<PresentationWindow>,
+    x: f32,
+    y: f32,
+    cx: &mut TestAppContext,
+) -> Point<Pixels> {
+    let scale = slide_scale(shown, cx);
+    let origin = cx.update(|cx| shown.read(cx).objects.bounds.get().origin);
+    origin + point(px(x * scale), px(y * scale))
+}
+
+fn pt(emu: i64) -> f32 {
+    emu as f32 / 12_700.0
+}
+
+fn centre(
+    shown: &Entity<PresentationWindow>,
+    text: &str,
+    cx: &mut TestAppContext,
+) -> Point<Pixels> {
+    let (_, frame) = shape(shown, text, cx);
+    on_slide(
+        shown,
+        pt(frame.x + frame.width / 2),
+        pt(frame.y + frame.height / 2),
+        cx,
+    )
+}
+
+fn hold(window: AnyWindowHandle, modifiers: Modifiers, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| {
+        window.change_modifiers(modifiers, cx)
+    })
+    .expect("window is open");
+}
+
+fn click_at(window: AnyWindowHandle, at: Point<Pixels>, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+/// Presses at `from`, goes through `through` and lets go at the last.
+fn drag_through(
+    window: AnyWindowHandle,
+    from: Point<Pixels>,
+    through: &[Point<Pixels>],
+    cx: &mut TestAppContext,
+) {
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(from, None, cx);
+        window.pointer_down(from, MouseButton::Left, cx);
+        for at in through {
+            window.pointer_move(*at, Some(MouseButton::Left), cx);
+        }
+        let last = *through.last().unwrap_or(&from);
+        window.pointer_up(last, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+/// Runs `f` on the window, then lets it draw.
+fn act(
+    window: AnyWindowHandle,
+    shown: &Entity<PresentationWindow>,
+    cx: &mut TestAppContext,
+    f: impl FnOnce(&mut PresentationWindow, &mut Window, &mut gpui_kit::Context<PresentationWindow>),
+) {
+    cx.update_window(window, |_, window, cx| {
+        shown.update(cx, |this, cx| f(this, window, cx))
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+/// The sample, showing its slide of three boxes, two arrows and an
+/// ellipse, with the slide focused.
+async fn boxes_window(
+    tag: &str,
+    cx: &mut TestAppContext,
+) -> (PathBuf, AnyWindowHandle, Entity<PresentationWindow>) {
+    let (dir, window, shown) = sample_window(tag, cx).await;
+    click_label(window, "幻灯片 3：三条产品线", cx);
+    focus_slide(window, &shown, cx);
+    (dir, window, shown)
+}
+
+#[gpui_kit::test]
+async fn shapes_are_picked_by_clicks_the_marquee_and_tab(cx: &mut TestAppContext) {
+    let (dir, window, shown) = boxes_window("pick", cx).await;
+    click_at(window, centre(&shown, "表格", cx), cx);
+    assert_eq!(selected(&shown, cx), ["表格"]);
+    // Shift adds one, and takes it away again.
+    hold(window, Modifiers::shift(), cx);
+    click_at(window, centre(&shown, "文档", cx), cx);
+    assert_eq!(selected(&shown, cx), ["文档", "表格"]);
+    click_at(window, centre(&shown, "表格", cx), cx);
+    assert_eq!(selected(&shown, cx), ["文档"]);
+    hold(window, Modifiers::default(), cx);
+    // A click on the empty slide lets go of them.
+    let empty = on_slide(&shown, 20.0, 520.0, cx);
+    click_at(window, empty, cx);
+    assert!(selected(&shown, cx).is_empty());
+    // A marquee takes the shapes wholly inside it: 文档 and the arrow after
+    // it, not 表格, which it only crosses.
+    let from = on_slide(&shown, 60.0, 170.0, cx);
+    let middle = on_slide(&shown, 200.0, 250.0, cx);
+    let to = on_slide(&shown, 400.0, 330.0, cx);
+    drag_through(window, from, &[middle, to], cx);
+    let taken = selected(&shown, cx);
+    assert_eq!(taken.len(), 2, "{taken:?}");
+    assert_eq!(taken[0], "文档");
+    // Tab goes on to the next shape in the slide's order, Shift+Tab back;
+    // Esc lets go.
+    press(window, "tab", cx);
+    assert_eq!(selected(&shown, cx), ["表格"]);
+    press(window, "shift-tab", cx);
+    assert_eq!(selected(&shown, cx).len(), 1);
+    assert_ne!(selected(&shown, cx), ["表格"]);
+    press(window, "escape", cx);
+    assert!(selected(&shown, cx).is_empty());
+    // Ctrl+A takes them all.
+    press(window, "ctrl-a", cx);
+    assert_eq!(selected(&shown, cx).len(), shapes(&shown, cx).len());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_drag_moves_shapes_snapping_to_the_slide_in_one_step(cx: &mut TestAppContext) {
+    let (dir, window, shown) = boxes_window("move", cx).await;
+    let (_, before) = shape(&shown, "表格", cx);
+    let scale = slide_scale(&shown, cx);
+    // Alt moves freely: by the pointer, in points.
+    let from = centre(&shown, "表格", cx);
+    hold(window, Modifiers::alt(), cx);
+    let by = point(px(30.0), px(80.0));
+    drag_through(
+        window,
+        from,
+        &[from + point(px(10.0), px(20.0)), from + by],
+        cx,
+    );
+    hold(window, Modifiers::default(), cx);
+    let (_, after) = shape(&shown, "表格", cx);
+    let close = |a: i64, b: f32| (pt(a) - b).abs() < 0.05;
+    assert!(close(after.x, pt(before.x) + 30.0 / scale), "{after:?}");
+    assert!(close(after.y, pt(before.y) + 80.0 / scale), "{after:?}");
+    assert_eq!((after.width, after.height), (before.width, before.height));
+    // One step to undo.
+    press(window, "ctrl-z", cx);
+    assert_eq!(shape(&shown, "表格", cx).1, before);
+
+    // The ellipse's centre is 2.4 points right of the slide's: moved a
+    // little left of it, it snaps onto it, and the guide shows meanwhile.
+    let (_, ellipse) = shape(&shown, "共用一个内核", cx);
+    let from = centre(&shown, "共用一个内核", cx);
+    let near = from - point(px(3.4 * scale), px(0.0));
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(from, None, cx);
+        window.pointer_down(from, MouseButton::Left, cx);
+        window.pointer_move(from - point(px(40.0), px(0.0)), Some(MouseButton::Left), cx);
+        window.pointer_move(near, Some(MouseButton::Left), cx);
+    })
+    .expect("window is open");
+    let guides = cx.update(|cx| shown.read(cx).objects.preview_guides());
+    assert!(
+        guides
+            .iter()
+            .any(|guide| (guide.from.x - 480.0).abs() < 1e-6 && (guide.to.x - 480.0).abs() < 1e-6),
+        "{guides:?}"
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_up(near, MouseButton::Left, cx)
+    })
+    .expect("window is open");
+    settle(window, cx);
+    let (_, snapped) = shape(&shown, "共用一个内核", cx);
+    assert!(
+        (pt(snapped.x) + pt(snapped.width) / 2.0 - 480.0).abs() < 0.01,
+        "{snapped:?}"
+    );
+    assert_eq!(snapped.y, ellipse.y);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn handles_resize_and_turn_shapes(cx: &mut TestAppContext) {
+    let (dir, window, shown) = boxes_window("resize", cx).await;
+    click_at(window, centre(&shown, "演示文稿", cx), cx);
+    let (_, before) = shape(&shown, "演示文稿", cx);
+    // Shift on the bottom right corner keeps its proportions.
+    let corner = on_slide(
+        &shown,
+        pt(before.x + before.width),
+        pt(before.y + before.height),
+        cx,
+    );
+    hold(window, Modifiers::shift(), cx);
+    drag_through(
+        window,
+        corner,
+        &[
+            corner + point(px(10.0), px(10.0)),
+            corner + point(px(30.0), px(60.0)),
+        ],
+        cx,
+    );
+    hold(window, Modifiers::default(), cx);
+    let (_, grown) = shape(&shown, "演示文稿", cx);
+    assert_eq!((grown.x, grown.y), (before.x, before.y));
+    let ratio = |frame: &Frame| frame.width as f64 / frame.height as f64;
+    assert!((ratio(&grown) - ratio(&before)).abs() < 0.01, "{grown:?}");
+    assert!(grown.height > before.height);
+    // The round handle above it turns it, by 15° with Shift: from above
+    // the centre round to its right is a quarter turn.
+    let middle = centre(&shown, "演示文稿", cx);
+    let top = on_slide(&shown, pt(grown.x + grown.width / 2), pt(grown.y), cx);
+    let handle = top - point(px(0.0), px(22.0));
+    hold(window, Modifiers::shift(), cx);
+    drag_through(
+        window,
+        handle,
+        &[
+            handle + point(px(20.0), px(5.0)),
+            middle + point(px(80.0), px(3.0)),
+        ],
+        cx,
+    );
+    hold(window, Modifiers::default(), cx);
+    let (_, turned) = shape(&shown, "演示文稿", cx);
+    assert_eq!(turned.rotation, 90.0);
+    assert_eq!((turned.width, turned.height), (grown.width, grown.height));
+    // Each was a step of its own.
+    press(window, "ctrl-z", cx);
+    assert_eq!(shape(&shown, "演示文稿", cx).1, grown);
+    press(window, "ctrl-z", cx);
+    assert_eq!(shape(&shown, "演示文稿", cx).1, before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn arrow_keys_nudge_shapes_and_page_without_them(cx: &mut TestAppContext) {
+    let (dir, window, shown) = boxes_window("nudge", cx).await;
+    click_at(window, centre(&shown, "文档", cx), cx);
+    let (_, before) = shape(&shown, "文档", cx);
+    press(window, "right", cx);
+    press(window, "down", cx);
+    let (_, after) = shape(&shown, "文档", cx);
+    assert_eq!(
+        (after.x, after.y),
+        (before.x + 6 * 12_700, before.y + 6 * 12_700)
+    );
+    press(window, "ctrl-left", cx);
+    assert_eq!(shape(&shown, "文档", cx).1.x, before.x + 5 * 12_700);
+    // The slide is still the third: the keys moved the shape.
+    assert_eq!(place(&shown, cx).0, 3);
+    // With nothing selected they page through the slides again.
+    press(window, "escape", cx);
+    press(window, "right", cx);
+    assert_eq!(place(&shown, cx).0, 4);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn shapes_are_deleted_copied_pasted_and_duplicated(cx: &mut TestAppContext) {
+    let (dir, window, shown) = boxes_window("copy", cx).await;
+    let count = shapes(&shown, cx).len();
+    click_at(window, centre(&shown, "表格", cx), cx);
+    let (original, frame) = shape(&shown, "表格", cx);
+    press(window, "ctrl-c", cx);
+    press(window, "ctrl-v", cx);
+    let all = shapes(&shown, cx);
+    assert_eq!(all.len(), count + 1);
+    // Pasted onto the slide it came from, the copy goes a little off, in
+    // front, and is selected.
+    let (copy, text, pasted) = all.last().cloned().expect("a copy");
+    assert_ne!(copy, original);
+    assert_eq!(text, "表格");
+    assert_eq!(
+        (pasted.x, pasted.y),
+        (frame.x + 18 * 12_700, frame.y + 18 * 12_700)
+    );
+    assert_eq!(cx.update(|cx| shown.read(cx).selected_shapes()), vec![copy]);
+    // Ctrl+D duplicates the selection, a little further off again.
+    press(window, "ctrl-d", cx);
+    let all = shapes(&shown, cx);
+    assert_eq!(all.len(), count + 2);
+    assert_eq!(all.last().map(|s| s.2.x), Some(pasted.x + 18 * 12_700));
+    // Delete takes the selected one away.
+    press(window, "delete", cx);
+    assert_eq!(shapes(&shown, cx).len(), count + 1);
+    // Cut on one slide, pasted on another, it keeps its place.
+    click_at(window, centre(&shown, "文档", cx), cx);
+    let (_, document) = shape(&shown, "文档", cx);
+    press(window, "ctrl-x", cx);
+    assert!(shapes(&shown, cx).iter().all(|(_, text, _)| text != "文档"));
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-v", cx);
+    assert_eq!(shape(&shown, "文档", cx).1, document);
+    // Without shapes copied, Ctrl+V on the slide still pastes slides.
+    focus_pane(window, &shown, cx);
+    press(window, "ctrl-c", cx);
+    focus_slide(window, &shown, cx);
+    let slides = place(&shown, cx).1;
+    press(window, "ctrl-v", cx);
+    assert_eq!(place(&shown, cx).1, slides + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn the_selection_is_ordered_aligned_distributed_and_turned(cx: &mut TestAppContext) {
+    let (dir, window, shown) = boxes_window("arrange", cx).await;
+    let order = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| -> Vec<String> {
+        shapes(shown, cx)
+            .into_iter()
+            .map(|(_, text, _)| text)
+            .filter(|text| !text.is_empty())
+            .collect()
+    };
+    assert_eq!(
+        order(&shown, cx),
+        ["三条产品线", "文档", "表格", "演示文稿", "共用一个内核"]
+    );
+    click_at(window, centre(&shown, "文档", cx), cx);
+    press(window, "ctrl-shift-]", cx);
+    assert_eq!(order(&shown, cx).last().map(String::as_str), Some("文档"));
+    press(window, "ctrl-[", cx);
+    assert_eq!(
+        order(&shown, cx),
+        ["三条产品线", "表格", "演示文稿", "文档", "共用一个内核"]
+    );
+    press(window, "ctrl-shift-[", cx);
+    assert_eq!(order(&shown, cx)[0], "文档");
+    // Three boxes: 表格 nudged down, then all three aligned by their tops.
+    click_at(window, centre(&shown, "表格", cx), cx);
+    press(window, "down", cx);
+    hold(window, Modifiers::shift(), cx);
+    click_at(window, centre(&shown, "文档", cx), cx);
+    click_at(window, centre(&shown, "演示文稿", cx), cx);
+    hold(window, Modifiers::default(), cx);
+    assert_eq!(selected(&shown, cx).len(), 3);
+    act(window, &shown, cx, |this, window, cx| {
+        this.align(Align::Top, window, cx)
+    });
+    let tops: Vec<i64> = ["文档", "表格", "演示文稿"]
+        .iter()
+        .map(|t| shape(&shown, t, cx).1.y)
+        .collect();
+    assert!(tops.iter().all(|y| *y == tops[0]), "{tops:?}");
+    // 表格 nudged right, then distributed: the gaps between are even again.
+    hold(window, Modifiers::default(), cx);
+    act(window, &shown, cx, |this, window, cx| {
+        let ids: Vec<ShapeId> = this.selected_shapes();
+        let middle = ids.iter().copied().find(|id| {
+            this.presentation.slides()[this.current]
+                .shape(*id)
+                .is_some_and(|s| s.plain_text() == "表格")
+        });
+        this.select_shapes(middle.into_iter().collect(), cx);
+        this.nudge_right_little(&super::objects::NudgeRightLittle, window, cx);
+        this.select_shapes(ids, cx);
+    });
+    act(window, &shown, cx, |this, window, cx| {
+        this.align(Align::Across, window, cx)
+    });
+    let frames: Vec<Frame> = ["文档", "表格", "演示文稿"]
+        .iter()
+        .map(|t| shape(&shown, t, cx).1)
+        .collect();
+    let gap = |a: &Frame, b: &Frame| b.x - (a.x + a.width);
+    assert!(
+        (gap(&frames[0], &frames[1]) - gap(&frames[1], &frames[2])).abs() <= 1,
+        "{frames:?}"
+    );
+    // 向右旋转 90° turns each a quarter.
+    act(window, &shown, cx, |this, window, cx| {
+        this.turn(Turn::Right, window, cx)
+    });
+    assert!(
+        ["文档", "表格", "演示文稿"]
+            .iter()
+            .all(|t| shape(&shown, t, cx).1.rotation == 90.0)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

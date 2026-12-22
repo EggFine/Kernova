@@ -19,8 +19,8 @@ use crate::text_box::{BoxParagraph, BoxRun, BoxSpacing, BoxStyle, TextBox, layou
 use gpui_kit::WindowTextSystem;
 use kernova_slides::{
     Alignment, Bullet, Color, Crop, Dash, Frame, Geometry, ImageId, Layout, LineEnd, Outline,
-    Picture, PlaceholderKind, Presentation, RunFormat, Shape, ShapeKind, Slide, Spacing, Table,
-    TextBody, TextParagraph, VerticalAlign, VerticalAnchor,
+    Picture, PlaceholderKind, Presentation, RunFormat, Shape, ShapeId, ShapeKind, Slide, Spacing,
+    Table, TextBody, TextParagraph, VerticalAlign, VerticalAnchor,
 };
 use std::collections::HashMap;
 
@@ -243,6 +243,9 @@ pub(crate) struct SlidePainter<'a> {
     pub(crate) presentation: &'a Presentation,
     pub(crate) fonts: &'a FontBook,
     pub(crate) text_system: &'a WindowTextSystem,
+    /// Frames to draw shapes in instead of their own: where a drag on
+    /// the screen has them for now.
+    pub(crate) moved: Option<&'a HashMap<ShapeId, Frame>>,
 }
 
 impl SlidePainter<'_> {
@@ -260,6 +263,14 @@ impl SlidePainter<'_> {
             canvas.fill_path(&path, background);
         }
         for shape in &slide.shapes {
+            let moved = self
+                .moved
+                .and_then(|moved| moved.get(&shape.id))
+                .map(|frame| Shape {
+                    frame: *frame,
+                    ..shape.clone()
+                });
+            let shape = moved.as_ref().unwrap_or(shape);
             match &shape.kind {
                 ShapeKind::Geometry(geometry) => {
                     self.geometry(canvas, slide, shape, geometry, number)

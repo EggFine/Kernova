@@ -7,6 +7,7 @@
 //! format they came in, or as `.knp` or `.pptx`.
 
 mod notes;
+mod objects;
 mod operations;
 mod ribbon;
 #[cfg(test)]
@@ -20,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_editor::fonts::FontBook;
 use kernova_editor::layout::PX_PER_PT;
-use kernova_editor::slide_view::{SlidePictures, paint_slide, slide_points};
+use kernova_editor::slide_view::{SlidePictures, paint_slide, paint_slide_moved, slide_points};
 use kernova_format::{FileKind, PresentationFormat};
 use kernova_slides::{EditError, History, Layout, Origin, Presentation, SlideId, Tx};
 use neo_ui::chrome::Titlebar;
@@ -103,6 +104,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-c", "ctrl-c"), CopySlides, Some(CONTEXT)),
         KeyBinding::new(key("cmd-v", "ctrl-v"), PasteSlides, Some(CONTEXT)),
     ]);
+    objects::bind_keys(cx, key);
 }
 
 /// Whether a file holds a presentation: by its extension, or by its
@@ -280,6 +282,8 @@ pub struct PresentationWindow {
     context_menu: Option<neo_ui::PointMenu>,
     notes: notes::NotesPane,
     ribbon_collapsed: bool,
+    /// The shapes selected on the slide shown, and a drag on it.
+    objects: objects::Objects,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -341,6 +345,7 @@ impl PresentationWindow {
             context_menu: None,
             notes,
             ribbon_collapsed: false,
+            objects: objects::Objects::default(),
             _subscriptions: vec![picked, appearance, typed],
         };
         this.show_slide(0, cx);
@@ -1061,6 +1066,8 @@ impl PresentationWindow {
                 self.fonts.clone(),
                 self.pictures.clone(),
             );
+            let moved = self.moved_frames();
+            let drawn = self.objects.bounds.clone();
             div()
                 .id("slide")
                 .flex_shrink_0()
@@ -1071,14 +1078,15 @@ impl PresentationWindow {
                 .shadow_md()
                 .child(
                     canvas(
-                        |_, _, _| {},
+                        move |bounds, _, _| drawn.set(bounds),
                         move |bounds, _, window, cx| {
-                            paint_slide(
+                            paint_slide_moved(
                                 &presentation,
                                 current,
                                 bounds,
                                 &fonts,
                                 &pictures,
+                                moved.as_ref(),
                                 window,
                                 cx,
                             )
@@ -1090,6 +1098,12 @@ impl PresentationWindow {
         });
         let shown = cx.entity().downgrade();
         let area = self.area.clone();
+        let overlay = self.objects_overlay();
+        let context = if self.any_selected() {
+            "SlideView Objects"
+        } else {
+            SLIDE_CONTEXT
+        };
         div()
             .id("slide-area-frame")
             .relative()
@@ -1099,7 +1113,7 @@ impl PresentationWindow {
             .child(
                 div()
                     .id("slide-area")
-                    .key_context(SLIDE_CONTEXT)
+                    .key_context(context)
                     .track_focus(&self.focus)
                     .size_full()
                     .bg(work)
@@ -1107,7 +1121,16 @@ impl PresentationWindow {
                     .track_scroll(&self.scroll)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.object_down(event, window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.object_menu(event, window, cx)
+                        }),
                     )
                     .child(
                         // As large as the area, or as the slide with room
@@ -1161,6 +1184,44 @@ impl PresentationWindow {
                 .left_0()
                 .size_full(),
             )
+            .child({
+                // The selected shapes' frames and handles over the slide,
+                // inside the area, and the drag that follows the pointer
+                // wherever it goes.
+                let shown = cx.entity().downgrade();
+                let overlay = Rc::new(overlay);
+                let laid = overlay.clone();
+                canvas(
+                    move |_, window, _| laid.prepaint(window),
+                    move |bounds, hitboxes: Vec<(Hitbox, CursorStyle)>, window, _| {
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            overlay.paint(&hitboxes, window)
+                        });
+                        if !overlay.dragging {
+                            return;
+                        }
+                        let moving = shown.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble {
+                                let _ = moving
+                                    .update(cx, |this, cx| this.object_move(event, window, cx));
+                            }
+                        });
+                        let letting_go = shown.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                                let _ = letting_go.update(cx, |this, cx| {
+                                    this.object_up(event.position, &event.modifiers, window, cx)
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            })
             .into_any_element()
     }
 
@@ -1273,6 +1334,27 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::cut_slides))
             .on_action(cx.listener(Self::copy_slides))
             .on_action(cx.listener(Self::paste_slides))
+            .on_action(cx.listener(Self::select_all_objects))
+            .on_action(cx.listener(Self::clear_objects))
+            .on_action(cx.listener(Self::next_object))
+            .on_action(cx.listener(Self::previous_object))
+            .on_action(cx.listener(Self::delete_objects))
+            .on_action(cx.listener(Self::cut_objects))
+            .on_action(cx.listener(Self::copy_objects))
+            .on_action(cx.listener(Self::paste_objects))
+            .on_action(cx.listener(Self::duplicate_objects))
+            .on_action(cx.listener(Self::bring_to_front))
+            .on_action(cx.listener(Self::send_to_back))
+            .on_action(cx.listener(Self::bring_forward))
+            .on_action(cx.listener(Self::send_backward))
+            .on_action(cx.listener(Self::nudge_left))
+            .on_action(cx.listener(Self::nudge_right))
+            .on_action(cx.listener(Self::nudge_up))
+            .on_action(cx.listener(Self::nudge_down))
+            .on_action(cx.listener(Self::nudge_left_little))
+            .on_action(cx.listener(Self::nudge_right_little))
+            .on_action(cx.listener(Self::nudge_up_little))
+            .on_action(cx.listener(Self::nudge_down_little))
             .child(title_bar)
             .child(ribbon)
             .child(
