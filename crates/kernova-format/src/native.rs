@@ -14,6 +14,9 @@
 //!   serialized by `kernova-document`, `kernova-sheet` or `kernova-slides`.
 //! - `media/…`: the pictures of a document or a presentation, stored as they
 //!   are.
+//! - `office/…`: for a file that began as an Office one, that file with
+//!   every edit since, so that saving as an Office file again still finds
+//!   what Kernova does not show; and notes on how the two belong together.
 //!
 //! Later versions add entries (comments, AI conversations and suggestions)
 //! rather than change these, and readers skip entries they do not know. The
@@ -21,7 +24,8 @@
 //! would misread the file; such a file is refused, not guessed at.
 
 use kernova_document::{Document, ImageData, ImageId, Imported};
-use kernova_sheet::Workbook;
+use kernova_ooxml::{OfficeKind, office_kind};
+use kernova_sheet::{CellRef, CellStyle, Change, SheetId, SourceFile, StyleId, Workbook};
 use kernova_slides::Presentation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -40,7 +44,8 @@ pub const MIME_TYPE: &str = PackageKind::Document.mime_type();
 ///
 /// - 1: the first.
 /// - 2: Kernova 0.3. Texts beside a document's body: footnotes, comments,
-///   text boxes.
+///   text boxes. A workbook whose first style, which cells without one of
+///   their own have, is not the plain one.
 pub const FORMAT_VERSION: u32 = 2;
 
 /// Entries bigger than this are refused, so a damaged or hostile file cannot
@@ -129,6 +134,27 @@ struct Manifest {
     generator: Option<String>,
 }
 
+/// The entries with the Excel file of a workbook.
+const OFFICE_WORKBOOK: &str = "office/workbook.xlsx";
+const OFFICE_NOTES: &str = "office/workbook.json";
+
+/// How a model and the Office file beside it belong together.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct OfficeNotes {
+    /// The ids in the model of the file's parts, in the file's order.
+    ids: Vec<u64>,
+    /// The file's cell format that a style of the model is from.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    formats: BTreeMap<u32, u32>,
+    /// The same for single cells of a sheet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cells: Vec<(SheetId, CellRef, u32)>,
+    /// The edits that moved cells since the file was as it is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    trail: Vec<Change>,
+}
+
 fn document_kind() -> PackageKind {
     PackageKind::Document
 }
@@ -190,15 +216,84 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
 
 /// Writes a workbook as a `.kns` package. Formula results are saved with
 /// their formulas, so a reader shows them without recalculating.
+///
+/// A workbook that came from an Excel file takes that file along with the
+/// edits made since, so that nothing deleted is still in it.
 pub fn export_workbook(workbook: &Workbook) -> Result<Vec<u8>, NativeError> {
-    write_package(PackageKind::Spreadsheet, 1, workbook, &BTreeMap::new())
+    let office = match kernova_xlsx::export_source(workbook) {
+        Ok(file) => file.map(|file| {
+            let notes = OfficeNotes {
+                ids: file.ids.iter().map(|id| id.0).collect(),
+                formats: file.formats.iter().map(|(id, f)| (id.0, *f)).collect(),
+                cells: file.cells,
+                trail: Vec::new(),
+            };
+            (file.bytes, notes)
+        }),
+        // This file is where the work is safe when the Excel file cannot be
+        // written.
+        Err(_) => source_as_it_was(workbook),
+    };
+    write_workbook(workbook, office)
+}
+
+/// Writes a workbook as a `.kns` package for Kernova to read back after a
+/// crash, which is quick: the Excel file it came from goes in as it was,
+/// with a list of what became of its cells.
+pub fn export_workbook_copy(workbook: &Workbook) -> Result<Vec<u8>, NativeError> {
+    write_workbook(workbook, source_as_it_was(workbook))
+}
+
+fn source_as_it_was(workbook: &Workbook) -> Option<(Vec<u8>, OfficeNotes)> {
+    let source = workbook.source()?;
+    let formats = workbook.styles().iter().enumerate();
+    let notes = OfficeNotes {
+        ids: source.ids().to_vec(),
+        formats: formats
+            .filter_map(|(id, style)| Some((id as u32, style.file_format?)))
+            .collect(),
+        cells: Vec::new(),
+        trail: workbook.trail().to_vec(),
+    };
+    Some((source.bytes().to_vec(), notes))
+}
+
+fn write_workbook(
+    workbook: &Workbook,
+    office: Option<(Vec<u8>, OfficeNotes)>,
+) -> Result<Vec<u8>, NativeError> {
+    let kind = PackageKind::Spreadsheet;
+    let mut extra = Vec::new();
+    if let Some((bytes, notes)) = office {
+        let notes = serde_json::to_vec(&notes).map_err(|error| damaged(kind, error))?;
+        extra.push((OFFICE_NOTES, notes));
+        extra.push((OFFICE_WORKBOOK, bytes));
+    }
+    // Older versions take the first style for the usual one and refuse a
+    // workbook where it is not, as Excel files have it.
+    let usual = workbook.styles().first().is_none_or(CellStyle::is_default);
+    let version = if usual { 1 } else { 2 };
+    write_package_with(kind, version, workbook, &BTreeMap::new(), &extra)
 }
 
 /// Reads a `.kns` package. The workbook is recalculated as it is read.
 pub fn import_workbook(bytes: &[u8]) -> Result<Workbook, NativeError> {
     let kind = PackageKind::Spreadsheet;
-    let (_, json) = read_package(kind, bytes)?;
-    serde_json::from_slice(&json).map_err(|error| damaged(kind, error))
+    let (mut archive, json) = read_package(kind, bytes)?;
+    let mut workbook: Workbook =
+        serde_json::from_slice(&json).map_err(|error| damaged(kind, error))?;
+    if let Some(file) = read_entry(kind, &mut archive, OFFICE_WORKBOOK)?
+        && office_kind(&file) == Some(OfficeKind::Excel)
+        && let Some(notes) = read_entry(kind, &mut archive, OFFICE_NOTES)?
+        && let Ok(notes) = serde_json::from_slice::<OfficeNotes>(&notes)
+        && workbook.restore_source(SourceFile::with_ids(file, notes.ids), notes.trail)
+    {
+        workbook.set_file_formats(|StyleId(id)| notes.formats.get(&id).copied());
+        for (sheet, at, format) in notes.cells {
+            workbook.set_cell_format(sheet, at, format);
+        }
+    }
+    Ok(workbook)
 }
 
 /// Writes a presentation as a `.knp` package, with its pictures beside it.
@@ -250,6 +345,17 @@ fn write_package<T: Serialize>(
     model: &T,
     images: &BTreeMap<ImageId, ImageData>,
 ) -> Result<Vec<u8>, NativeError> {
+    write_package_with(kind, version, model, images, &[])
+}
+
+/// Writes a package with further entries, by name, after the pictures.
+fn write_package_with<T: Serialize>(
+    kind: PackageKind,
+    version: u32,
+    model: &T,
+    images: &BTreeMap<ImageId, ImageData>,
+    extra: &[(&str, Vec<u8>)],
+) -> Result<Vec<u8>, NativeError> {
     let zip_error = |source| NativeError::Zip { kind, source };
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -273,6 +379,16 @@ fn write_package<T: Serialize>(
         zip.start_file(media_entry(*id, image), stored)
             .map_err(zip_error)?;
         zip.write_all(&image.bytes)?;
+    }
+    for (name, bytes) in extra {
+        // An Office file is a ZIP package itself.
+        let options = if name.ends_with(".json") {
+            deflated
+        } else {
+            stored
+        };
+        zip.start_file(*name, options).map_err(zip_error)?;
+        zip.write_all(bytes)?;
     }
     Ok(zip.finish().map_err(zip_error)?.into_inner())
 }

@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod accessibility;
 mod clipboard;
 mod formatting;
 mod hyperlinks;
@@ -29,27 +30,28 @@ mod mouse;
 mod navigation;
 mod page_text;
 mod paragraphs;
+mod per_block;
 mod pictures;
 mod requests;
 mod search;
 mod tables;
 mod view;
-mod word_count;
 mod word_formatting;
 mod word_keys;
 
+use accessibility::SharedText;
 use hyperlinks::HoveredLink;
 use input::Composition;
 use mouse::Drag;
 use page_text::PageTextEdit;
+use per_block::{PerBlock, words};
 use search::Search;
 use tables::ColumnBorder;
-use word_count::WordCount;
-pub use word_count::count_words;
 
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
 pub use page_text::PageTextKind;
+pub use per_block::count_words;
 pub use search::SearchStatus;
 pub use tables::{TableCommand, TablePlace};
 pub(crate) use view::{Frame, MarkLook, ParagraphMarks};
@@ -163,9 +165,12 @@ pub struct Editor {
     /// The document as it was last laid out, and what changed since.
     layout: Option<Rc<DocumentLayout>>,
     not_laid_out: Changes,
+    /// The text as screen readers get it, while there are any.
+    accessible_text: SharedText,
     /// The page count and cursor page last reported.
     pages_reported: (usize, usize),
-    word_count: WordCount,
+    /// The words of each block.
+    words: PerBlock<usize>,
     search: Option<Search>,
     /// The document's pictures as GPUI images, kept while their bytes stay
     /// the same so each is decoded once.
@@ -190,7 +195,7 @@ impl Editor {
         let start = doc.start();
         Editor {
             focus_handle: cx.focus_handle(),
-            word_count: WordCount::new(&doc),
+            words: PerBlock::new(&doc, words),
             doc,
             history: History::default(),
             selection: Selection::collapsed(start),
@@ -212,6 +217,7 @@ impl Editor {
             fonts: None,
             layout: None,
             not_laid_out: Changes::default(),
+            accessible_text: SharedText::default(),
             pages_reported: (0, 0),
             search: None,
             images: Rc::new(HashMap::new()),
@@ -238,7 +244,7 @@ impl Editor {
         self.modified = false;
         self.layout = None;
         self.not_laid_out = Changes::default();
-        self.word_count = WordCount::new(&self.doc);
+        self.words = PerBlock::new(&self.doc, words);
         self.find_matches();
         self.autoscroll = true;
         cx.emit(EditorEvent::Edited);
@@ -270,7 +276,7 @@ impl Editor {
 
     /// How many words the document has; see [`crate::count_words`].
     pub fn word_count(&self) -> usize {
-        self.word_count.total()
+        self.words.iter().sum()
     }
 
     fn ordered_selection(&self) -> (Position, Position) {
@@ -425,9 +431,9 @@ impl Editor {
     /// Makes what is kept about the document follow a change of it: the
     /// layout, when it is next shown, the word count and the search matches.
     fn follow(&mut self, changes: Changes) {
-        self.word_count.update(&self.doc, &changes);
         if !changes.blocks.is_empty() {
-            self.find_matches();
+            self.words.update(&self.doc, &changes, words);
+            self.follow_matches(&changes);
         }
         self.not_laid_out.append(changes);
     }
@@ -548,8 +554,8 @@ impl Render for Editor {
         // The header or footer input sits outside the editor's key context,
         // so typing in it does not reach the body's commands.
         let overlay = self.page_text_overlay(cx);
-        let editor = div()
-            .id("kernova-editor")
+        let editor = self
+            .accessible(div().id("kernova-editor"), cx)
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()

@@ -130,6 +130,9 @@ fn open_printable(path: &std::path::Path) -> Result<Printable, String> {
         Some(FileKind::Workbook) => {
             let (_, imported) =
                 kernova_format::workbook::open(path).map_err(|error| error.to_string())?;
+            if !imported.kept.is_empty() {
+                eprintln!("PDF 里还没有：{}。", imported.kept.join("、"));
+            }
             warn(&imported.warnings);
             Ok(Printable::Workbook(imported.workbook))
         }
@@ -187,8 +190,18 @@ fn convert(paths: Vec<PathBuf>) -> ! {
                 ))
             };
             kernova_format::workbook::open(input).and_then(|(_, imported)| {
-                warn(&imported.warnings);
-                kernova_format::workbook::save(output, format, &imported.workbook)
+                let workbook = &imported.workbook;
+                // An Excel file and a Kernova one take everything along.
+                if format == WorkbookFormat::Csv {
+                    warn(&imported.warnings);
+                } else if kernova_format::workbook::loses_macros(output, format, workbook) {
+                    eprintln!("宏没有写进去：只有 .xlsm 文件能带宏。");
+                }
+                let saved = kernova_format::workbook::save(output, format, workbook)?;
+                if saved.signature_removed {
+                    eprintln!("去掉了原文件的数字签名：内容改过，签名不再有效。");
+                }
+                Ok(())
             })
         }
         Some(FileKind::Presentation) => {

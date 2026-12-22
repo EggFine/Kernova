@@ -169,9 +169,8 @@ impl RecoverySession {
 
     /// Writes a copy of a workbook, replacing the last one.
     pub fn save_workbook(&self, workbook: &Workbook, info: &RecoveryInfo) -> io::Result<()> {
-        kernova_format::workbook::save(
+        kernova_format::workbook::save_copy(
             &self.dir.path(&self.id, CopyKind::Workbook.extension()),
-            WorkbookFormat::Native,
             workbook,
         )
         .map_err(io::Error::other)?;

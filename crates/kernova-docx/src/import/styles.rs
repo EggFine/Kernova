@@ -297,6 +297,11 @@ impl StyleSheet {
         });
         let mut paragraph = defaults_paragraph.props.clone();
         paragraph.merge(&normal.paragraph);
+        // Word has it on unless the file says otherwise; Kernova does not.
+        paragraph.widow_control = match paragraph.widow_control {
+            None | Some(true) => Some(true),
+            Some(false) => None,
+        };
         let mut run = defaults_run;
         run.merge(&normal.run);
         run.font_size.get_or_insert(WORD_FONT_SIZE);
@@ -651,5 +656,21 @@ mod tests {
         assert_eq!(num.num_id, Some(3));
         assert_eq!(num.level, None);
         assert_eq!(sheet.numbering(&StyleId::NORMAL), None);
+    }
+
+    #[test]
+    fn widow_control_is_on_unless_the_file_says_otherwise() {
+        let normal = |props: &str| {
+            let sheet = sheet(&format!(
+                r#"<w:docDefaults><w:pPrDefault>{props}</w:pPrDefault></w:docDefaults>"#
+            ));
+            let normal = sheet.styles.get(&StyleId::NORMAL).unwrap();
+            normal.paragraph.widow_control
+        };
+        assert_eq!(normal(""), Some(true));
+        assert_eq!(
+            normal(r#"<w:pPr><w:widowControl w:val="0"/></w:pPr>"#),
+            None
+        );
     }
 }

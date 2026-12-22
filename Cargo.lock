@@ -4197,6 +4197,7 @@ dependencies = [
  "kernova-editor",
  "kernova-format",
  "kernova-mcp",
+ "kernova-ooxml",
  "kernova-sheet",
  "kernova-slides",
  "log",
@@ -4242,6 +4243,7 @@ dependencies = [
 name = "kernova-editor"
 version = "0.2.0"
 dependencies = [
+ "accesskit_consumer 0.39.3",
  "fontdb 0.24.0",
  "gpui-kit",
  "image",
@@ -4368,6 +4370,7 @@ dependencies = [
  "kernova-document",
  "kernova-ooxml",
  "kernova-sheet",
+ "quick-xml 0.42.0",
  "thiserror 2.0.21",
  "zip",
 ]

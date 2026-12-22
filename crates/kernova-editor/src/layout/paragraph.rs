@@ -179,6 +179,8 @@ pub struct ParagraphLayout {
     pub space_after: Pixels,
     pub page_break_before: bool,
     pub keep_with_next: bool,
+    pub keep_lines: bool,
+    pub widow_control: bool,
     /// The list marker, placed on the first line's baseline.
     pub marker: Option<Marker>,
     /// Where a horizontal rule goes across, from the content area's left
@@ -189,8 +191,22 @@ pub struct ParagraphLayout {
 }
 
 impl ParagraphLayout {
+    /// The lines from `from` on that may go on one page: up to a page break,
+    /// if there is one.
+    pub(super) fn unbroken(&self, from: usize) -> Range<usize> {
+        let broken = (self.lines.iter().skip(from))
+            .position(|line| line.ends_with == LineEnd::PageBreak)
+            .map(|at| from + at + 1);
+        // A line always follows a page break, if only an empty one.
+        from..broken.unwrap_or(self.lines.len()).min(self.lines.len())
+    }
+
     pub(super) fn lines_height(&self) -> Pixels {
-        self.lines.iter().map(|line| line.height).sum()
+        self.height_of(0..self.lines.len())
+    }
+
+    pub(super) fn height_of(&self, lines: Range<usize>) -> Pixels {
+        self.lines[lines].iter().map(|line| line.height).sum()
     }
 
     /// Moves the text right by `x`, as for a table cell.
@@ -599,6 +615,8 @@ impl Context<'_> {
             space_after: pt(props.space_after.unwrap_or(0.0)),
             page_break_before: props.page_break_before == Some(true),
             keep_with_next: props.keep_with_next == Some(true),
+            keep_lines: props.keep_lines == Some(true),
+            widow_control: props.widow_control == Some(true),
             marker: marker_piece,
             rule: (paragraph.style == StyleId::HORIZONTAL_RULE).then(|| px(0.)..self.width),
             text: text.into(),

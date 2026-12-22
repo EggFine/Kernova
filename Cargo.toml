@@ -29,6 +29,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# Puts parts into Office files that Kernova itself does not write.
+kernova-ooxml.workspace = true
 
 [features]
 # Lets a person or an agent drive the running app from standard input to

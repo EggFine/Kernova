@@ -413,7 +413,7 @@ fn formulas_in(sheet: &Sheet, range: CellRange) -> Vec<(CellRange, String)> {
             Some((run, _))
                 if run.end.col == col
                     && run.end.row + 1 == row
-                    && last.and_then(|last| offset_text(last, 1, 0)).as_deref() == Some(text) =>
+                    && last.map(|last| offset_text(last, 1, 0)).as_deref() == Some(text) =>
             {
                 run.end.row = row;
             }
@@ -428,7 +428,7 @@ fn formulas_in(sheet: &Sheet, range: CellRange) -> Vec<(CellRange, String)> {
         let beside = blocks.iter().zip(&edges).position(|((block, _), edge)| {
             block.end.col + 1 == run.start.col
                 && (block.start.row, block.end.row) == (run.start.row, run.end.row)
-                && offset_text(edge, 0, 1).as_deref() == Some(text)
+                && offset_text(edge, 0, 1) == text
         });
         match beside {
             Some(index) => {

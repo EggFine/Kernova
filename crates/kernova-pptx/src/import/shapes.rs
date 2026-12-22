@@ -675,7 +675,7 @@ fn has_media_extension(nv: &Element) -> bool {
     nv.child("p:extLst").is_some_and(|list| {
         list.children_named("p:ext")
             .flat_map(|ext| ext.elements())
-            .any(|e| e.name.ends_with("}media"))
+            .any(|e| e.is("p14:media") || e.name.ends_with("}media"))
     })
 }
 

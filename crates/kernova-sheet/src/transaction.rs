@@ -4,17 +4,17 @@
 use crate::format::date_kind;
 use crate::formula::eval::evaluable;
 use crate::formula::refs::{
-    Axis, Move, Shift, delete_sheet_in_formula, move_formula, offset_formula, rename_in_formula,
-    shift_formula, transpose_formula,
+    Axis, Move, Shift, delete_sheet_in_formula, move_formula, rename_in_formula, shift_formula,
+    transpose_formula,
 };
-use crate::formula::{Expr, parse};
+use crate::formula::{Expr, offset_text, parse};
 use crate::input::{Input, parse_input};
 use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, SeriesType};
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{AutoFilter, ColumnFilter, DefinedName, SortOptions, is_valid_name, sort_order};
 use crate::{
-    Cell, CellContent, CellError, CellRange, CellRef, CellStyle, EditError, MAX_COLS, MAX_ROWS,
-    PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
+    Cell, CellContent, CellError, CellRange, CellRef, CellStyle, Change, EditError, MAX_COLS,
+    MAX_ROWS, PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
 };
 use kernova_document::{Color, Metadata, Origin};
 use std::collections::BTreeMap;
@@ -77,6 +77,11 @@ pub enum Step {
         old: Option<DefinedName>,
         new: Option<DefinedName>,
     },
+    /// Notes how the edit moved the cells of the file the workbook came
+    /// from; see [`Workbook::trail`].
+    Track(Box<Change>),
+    /// Takes the last such note back.
+    Untrack(Box<Change>),
 }
 
 impl Step {
@@ -132,6 +137,8 @@ impl Step {
                 old: new.clone(),
                 new: old.clone(),
             },
+            Step::Track(change) => Step::Untrack(change.clone()),
+            Step::Untrack(change) => Step::Track(change.clone()),
         }
     }
 }
@@ -324,6 +331,13 @@ impl Workbook {
                     None => self.names.remove(key),
                 };
             }
+            Step::Track(change) => self.trail.push((**change).clone()),
+            Step::Untrack(change) => {
+                if self.trail.last() != Some(&**change) {
+                    return Err(EditError::Mismatch);
+                }
+                self.trail.pop();
+            }
         }
         Ok(())
     }
@@ -346,6 +360,14 @@ impl Tx<'_> {
         self.wb.apply_step(&step)?;
         self.steps.push(step);
         Ok(())
+    }
+
+    /// Notes how the edit moved cells, for a workbook that has a source.
+    fn track(&mut self, change: impl FnOnce() -> Change) -> Result<(), EditError> {
+        if self.wb.source.is_none() {
+            return Ok(());
+        }
+        self.push(Step::Track(Box::new(change())))
     }
 
     fn index(&self, sheet: SheetId) -> Result<usize, EditError> {
@@ -765,7 +787,12 @@ impl Tx<'_> {
         for (key, defined) in names {
             self.set_name(key, Some(defined))?;
         }
-        Ok(())
+        self.track(|| Change::Shift {
+            sheet,
+            rows: axis == Axis::Rows,
+            at,
+            count,
+        })
     }
 
     /// Adds a sheet, named `Sheet<n>` if `name` is `None`, at `index` or at
@@ -1255,6 +1282,18 @@ impl Tx<'_> {
                 self.set_cell(sheet, place(first + new as u32, other), cell)?;
             }
         }
+        if order.iter().enumerate().any(|(new, &old)| new != old) {
+            let mut places = vec![0; order.len()];
+            for (new, &old) in order.iter().enumerate() {
+                places[old] = new as u32;
+            }
+            self.track(|| Change::Sort {
+                sheet,
+                range: CellRange::new(place(first, across.0), place(last, across.1)),
+                rows: !by_cols,
+                places,
+            })?;
+        }
         let filtered = self
             .sheet(sheet)?
             .props
@@ -1364,11 +1403,8 @@ impl Tx<'_> {
         let Some(mut cell) = cell else {
             return Cell::default();
         };
-        if let CellContent::Formula { text, .. } = &mut cell.content
-            && let Ok(mut expr) = parse(text)
-            && offset_formula(&mut expr, rows, cols)
-        {
-            *text = expr.to_text();
+        if let CellContent::Formula { text, .. } = &mut cell.content {
+            *text = offset_text(text, rows, cols);
         }
         cell
     }
@@ -1892,7 +1928,12 @@ impl Tx<'_> {
         for (old, new) in replacements {
             self.push(Step::ReplaceSheet { old, new })?;
         }
-        Ok(())
+        self.track(|| Change::Move {
+            from: from_sheet,
+            range: from,
+            to: to_sheet,
+            at: to,
+        })
     }
 
     pub fn set_active(&mut self, sheet: SheetId) -> Result<(), EditError> {
