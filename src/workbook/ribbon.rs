@@ -723,6 +723,8 @@ impl WorkbookWindow {
             self.view_groups(cx)
         } else if self.home.tab == DATA {
             self.data_groups(cx)
+        } else if self.home.tab == FORMULAS {
+            self.formula_groups(cx)
         } else {
             let style = self.active_style(cx);
             vec![
@@ -738,6 +740,7 @@ impl WorkbookWindow {
             .tab(RibbonTab::app("file", "文件"))
             .tab(RibbonTab::new(HOME, "开始"))
             .tab(RibbonTab::new(PAGE_LAYOUT, "页面布局"))
+            .tab(RibbonTab::new(FORMULAS, "公式"))
             .tab(RibbonTab::new(DATA, "数据"))
             .tab(RibbonTab::new(VIEW, "视图"))
             .selected(self.home.tab)
@@ -751,7 +754,7 @@ impl WorkbookWindow {
                 });
             })
             .on_select(cx.listener(|this, id: &SharedString, window, cx| {
-                this.home.tab = [PAGE_LAYOUT, DATA, VIEW]
+                this.home.tab = [PAGE_LAYOUT, FORMULAS, DATA, VIEW]
                     .into_iter()
                     .find(|tab| *tab == id.as_ref())
                     .unwrap_or(HOME);
@@ -1434,6 +1437,7 @@ const HOME: &str = "home";
 const PAGE_LAYOUT: &str = "page-layout";
 const VIEW: &str = "view";
 const DATA: &str = "data";
+const FORMULAS: &str = "formulas";
 
 /// A small button: its id, icon, the name it is read by, and its tooltip.
 struct Tool {

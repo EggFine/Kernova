@@ -7,6 +7,7 @@
 //! `.csv`.
 
 mod find;
+mod formulas;
 mod grid;
 mod lines;
 mod paste;
@@ -80,6 +81,7 @@ pub fn bind_keys(cx: &mut App) {
     find::bind_keys(cx);
     print::bind_keys(cx);
     sort::bind_keys(cx);
+    formulas::bind_keys(cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -935,7 +937,7 @@ impl WorkbookWindow {
         let edit = self.grid.read(cx).edit();
         let (go_to, insert, expand) = (
             cx.entity().downgrade(),
-            self.grid.downgrade(),
+            cx.entity().downgrade(),
             cx.entity().downgrade(),
         );
         div()
@@ -954,9 +956,7 @@ impl WorkbookWindow {
                             .unwrap_or(Ok(()))
                     })
                     .on_insert_function(move |window, cx| {
-                        let _ = insert.update(cx, |grid, cx| {
-                            grid.begin_edit(Some("=".into()), window, cx);
-                        });
+                        let _ = insert.update(cx, |this, cx| this.ask_insert_function(window, cx));
                     })
                     .expanded(self.bar_expanded)
                     .on_expand_change(move |expanded, _, cx| {
@@ -1133,11 +1133,14 @@ impl Render for WorkbookWindow {
             .print
             .backstage
             .map(|page| self.backstage_view(page, cx));
-        let root = Self::sort_actions(
-            Self::print_actions(
-                Self::find_actions(
-                    Self::paste_actions(
-                        Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+        let root = Self::formula_actions(
+            Self::sort_actions(
+                Self::print_actions(
+                    Self::find_actions(
+                        Self::paste_actions(
+                            Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                            cx,
+                        ),
                         cx,
                     ),
                     cx,
@@ -1178,6 +1181,7 @@ impl Render for WorkbookWindow {
                     .child(status),
             })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))
+            .children(self.function_hint(cx))
     }
 }
 

@@ -10,7 +10,8 @@ use kernova_sheet::{
 };
 use neo_ui::grid::{
     AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
-    CellVAlign, CellView, DataGrid, GridCell, GridDelegate, GridRange, GridSelection, tsv,
+    CellVAlign, CellView, DataGrid, FormulaReference, GridCell, GridDelegate, GridRange,
+    GridSelection, tsv,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -42,6 +43,8 @@ pub(crate) struct SheetGrid {
     /// workbook opened. As in Excel, zooming is no edit: it is not undone,
     /// and goes into the file when it is saved.
     zooms: HashMap<SheetId, u16>,
+    /// 显示公式 (Ctrl+`): the cells show their formulas.
+    pub(super) show_formulas: bool,
     /// What was last copied or cut here; a cut is let go of once it is
     /// pasted.
     pub(super) copied: Option<Copied>,
@@ -69,6 +72,7 @@ impl SheetGrid {
             next_id: 0,
             saved: None,
             zooms: HashMap::new(),
+            show_formulas: false,
             copied: None,
             pasted: None,
             problem: None,
@@ -649,7 +653,14 @@ impl GridDelegate for SheetGrid {
             Value::Error(_) => CellKind::Error,
             Value::Empty | Value::Text(_) => CellKind::Text,
         };
-        let text = self.workbook.display(self.sheet, to_ref(at));
+        // 显示公式: formulas as they were typed, values unformatted.
+        let (text, kind) = match &cell.content {
+            CellContent::Formula { text, .. } if self.show_formulas => {
+                (format!("={text}"), CellKind::Text)
+            }
+            CellContent::Value(value) if self.show_formulas => (value.display(), kind),
+            _ => (self.workbook.display(self.sheet, to_ref(at)), kind),
+        };
         let mut view = CellView::text(text).kind(kind);
         view.look = self.looks.get(cell.style.0 as usize).cloned().flatten();
         Some(view)
@@ -833,5 +844,22 @@ impl GridDelegate for SheetGrid {
 
     fn function_names(&self) -> &[SharedString] {
         &self.functions
+    }
+
+    /// The references in the formula being typed, as Excel outlines them:
+    /// those on the sheet shown are drawn on it.
+    fn formula_references(&self, text: &str, _: &App) -> Vec<FormulaReference> {
+        let own = self.current_sheet().name();
+        kernova_sheet::formula::references_in(text)
+            .into_iter()
+            .map(|found| FormulaReference {
+                span: found.span,
+                range: to_range(found.range),
+                this_sheet: found
+                    .sheet
+                    .as_deref()
+                    .is_none_or(|sheet| kernova_sheet::same_sheet_name(sheet, own)),
+            })
+            .collect()
     }
 }

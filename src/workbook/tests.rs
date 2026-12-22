@@ -1910,3 +1910,135 @@ async fn a_filter_hides_rows_by_value_and_by_condition(cx: &mut TestAppContext) 
 fn range_of(a1: &str) -> CellRange {
     a1.parse().unwrap()
 }
+
+// ----- 第 9 步: formulas ------------------------------------------------------
+
+fn begin_typing(
+    window: AnyWindowHandle,
+    book: &Entity<WorkbookWindow>,
+    text: &str,
+    cx: &mut TestAppContext,
+) {
+    let text = gpui_kit::SharedString::from(text.to_owned());
+    cx.update_window(window, |_, window, cx| {
+        book.update(cx, |book, cx| {
+            book.grid.update(cx, |grid, cx| {
+                grid.begin_edit(Some(text), window, cx);
+            })
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+fn typed(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> Option<String> {
+    cx.update(|cx| {
+        let edit = book.read(cx).grid.read(cx).edit();
+        let edit = edit.read(cx);
+        edit.is_editing().then(|| edit.text(cx).to_string())
+    })
+}
+
+#[gpui_kit::test]
+async fn references_are_outlined_and_the_function_typed_shows_its_arguments(
+    cx: &mut TestAppContext,
+) {
+    let dir = folder("formula-hint", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    go_to(window, &book, "B10", cx);
+    begin_typing(window, &book, "=SUM(B2:D2)+汇总!B1+ROUND(B8,", cx);
+    let found = cx.update(|cx| {
+        let edit = book.read(cx).grid.read(cx).edit();
+        edit.read(cx)
+            .references()
+            .iter()
+            .map(|found| (found.span.clone(), found.this_sheet))
+            .collect::<Vec<_>>()
+    });
+    // B2:D2 and B8 are on this sheet and drawn on it; 汇总!B1 is not.
+    assert_eq!(found.len(), 3);
+    assert_eq!(found[0], (5..10, true));
+    assert!(!found[1].1);
+    assert!(found[2].1);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("function-hint").is_some());
+    })
+    .expect("window is open");
+    // Closed, the call needs no hint.
+    press(window, "escape", cx);
+    begin_typing(window, &book, "=ROUND(B8,1)", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("function-hint").is_none());
+    })
+    .expect("window is open");
+    press(window, "escape", cx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn insert_function_finds_a_function_by_what_it_does(cx: &mut TestAppContext) {
+    let dir = folder("insert-function", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    go_to(window, &book, "B10", cx);
+    press(window, "shift-f3", cx);
+    click_label(window, "搜索函数", cx);
+    type_text(window, "四舍五入", cx);
+    click_id(window, gpui_kit::ElementId::from("apply-function"), cx);
+    assert_eq!(typed(&book, cx).as_deref(), Some("=ROUND("));
+    type_text(window, "B8,2)", cx);
+    press(window, "enter", cx);
+    assert_eq!(shown(&book, "B10", cx), "0.13");
+    // The 公式 tab's menus start a function too.
+    go_to(window, &book, "C10", cx);
+    click_label(window, "公式", cx);
+    click_id(window, gpui_kit::ElementId::from("functions-text"), cx);
+    click_menu_item(window, "LEN", cx);
+    assert_eq!(typed(&book, cx).as_deref(), Some("=LEN("));
+    press(window, "escape", cx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn auto_sum_adds_up_what_is_above_and_show_formulas_shows_them(cx: &mut TestAppContext) {
+    let dir = folder("auto-sum", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    // One cell: the formula is typed, for Enter to keep.
+    go_to(window, &book, "C7", cx);
+    press(window, "alt-=", cx);
+    assert_eq!(typed(&book, cx).as_deref(), Some("=SUM(C2:C6)"));
+    press(window, "enter", cx);
+    assert_eq!(shown(&book, "C7", cx), "8920");
+    // A range: the sums go below it at once.
+    go_to(window, &book, "G2", cx);
+    type_cell(window, "5", cx);
+    go_to(window, &book, "G3", cx);
+    type_cell(window, "7", cx);
+    go_to(window, &book, "G2:G3", cx);
+    press(window, "alt-=", cx);
+    assert_eq!(formula_at(&book, "G4", cx), "SUM(G2:G3)");
+    assert_eq!(shown(&book, "G4", cx), "12");
+    // 显示公式, and back.
+    press(window, "ctrl-`", cx);
+    assert_eq!(shown_in_grid(&book, "E2", cx), "=SUM(B2:D2)");
+    press(window, "ctrl-`", cx);
+    assert_eq!(shown_in_grid(&book, "E2", cx), "4030");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the grid draws in a cell.
+fn shown_in_grid(book: &Entity<WorkbookWindow>, a1: &str, cx: &mut TestAppContext) -> String {
+    let at = super::grid::to_cell(a1.parse().unwrap());
+    cx.update(|cx| {
+        let grid = book.read(cx).grid.read(cx);
+        grid.delegate()
+            .cell(at, cx)
+            .map(|view| view.text.to_string())
+            .unwrap_or_default()
+    })
+}

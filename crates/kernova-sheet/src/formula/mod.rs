@@ -4,12 +4,16 @@
 pub mod ast;
 pub(crate) mod eval;
 pub mod functions;
+mod help;
 mod parse;
 pub(crate) mod refs;
+mod scan;
 
 pub use ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};
 pub use functions::{FUNCTIONS, is_known};
+pub use help::{Category, FunctionHelp, function_help, functions_in};
 pub use parse::{ParseError, parse};
+pub use scan::{FoundReference, call_at_end, references_in};
 
 /// A formula's text as it would read copied `rows` down and `cols` right,
 /// relative references moved; `None` if it does not parse. References

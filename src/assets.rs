@@ -123,6 +123,10 @@ gpui_kit::assets::icon_assets!(
         Funnel,
         FunnelX,
         ListFilter,
+        // 公式's 插入函数, 自动求和 and 显示公式.
+        SquareFunction,
+        Sigma,
+        Eye,
     ]
 );
 
