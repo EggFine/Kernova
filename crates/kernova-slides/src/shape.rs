@@ -13,9 +13,12 @@ pub const MAX_TABLE_SIZE: usize = 1000;
 /// The table style PowerPoint gives new tables, "Medium Style 2 - Accent 1".
 pub const DEFAULT_TABLE_STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 /// The table style Kernova gives new tables in a dark theme, PowerPoint's
-/// "Dark Style 1": rows of the dark colour a little lighter, under light
-/// text, where the default style's pale rows would glare on a dark slide.
-pub const DARK_TABLE_STYLE: &str = "{E8034E78-7F5D-4C2E-B375-FC64B27BC917}";
+/// "Light Style 1 - Accent 1": text in the slide's text colour and banded
+/// rows of the accent at a fifth of its strength, with no fill of its own,
+/// so that on a dark slide the rows are a little lighter than the slide
+/// under light text, in any program, where the default style's pale rows
+/// would glare.
+pub const DARK_TABLE_STYLE: &str = "{3B4B98B0-60AC-42C2-AFA5-B58CD77FA1E5}";
 
 /// The kind of a placeholder: what the slide layout put it there for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

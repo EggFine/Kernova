@@ -16,19 +16,17 @@ use crate::shape_draw::{
     INSET_X, INSET_Y, Loaded, PlacedText, ShapeCanvas, ShapePainter, TextDefaults, box_style,
     draw_text, emu, place,
 };
+use crate::table_style::TableLook;
 use crate::text_box::{BoxStyle, TextBox};
 use gpui_kit::WindowTextSystem;
 use kernova_drawing::canvas::{Canvas, Stroke};
 use kernova_drawing::{Affine, Path, PictureCache, Rect, Rgba, Scene, paint_of};
 use kernova_slides::{
-    Alignment, BAND_TINT, Color, Dash, Fill, Frame, Geometry, ImageId, LIGHT_BAND_TINT, Layout,
-    Outline, PictureFill, PictureMode, PlaceholderKind, Presentation, RunFormat, Shape, ShapeId,
-    ShapeKind, Slide, Spacing, Table, TableCell, Theme, VerticalAnchor, picture_fill, tint,
+    Alignment, Color, Dash, Fill, Frame, Geometry, ImageId, Layout, Outline, PictureFill,
+    PictureMode, PlaceholderKind, Presentation, RunFormat, Shape, ShapeId, ShapeKind, Slide,
+    Spacing, Table, TableCell, Theme, VerticalAnchor, picture_fill,
 };
 use std::collections::HashMap;
-
-/// The table style "No Style, Table Grid": thin black lines, no fills.
-const TABLE_GRID: &str = "{5940675A-B579-460E-94D1-54222C63F5DA}";
 
 /// Draws slides of a presentation on a [`ShapeCanvas`].
 pub(crate) struct SlidePainter<'a> {
@@ -336,7 +334,7 @@ impl SlidePainter<'_> {
                 }
                 let span = (cell.column_span.max(1) as usize).min(columns.len() - c);
                 let width = column_x[c + span] - column_x[c] - 2.0 * INSET_X;
-                let defaults = table_defaults(theme, look.header(r), cell);
+                let defaults = table_defaults(theme, look.text(r), cell);
                 let text = painter.layout(&cell.text, &defaults, width, number, scale, 1.0);
                 if cell.row_span <= 1 {
                     height = height.max(text.height / scale + 2.0 * INSET_Y);
@@ -407,11 +405,13 @@ impl SlidePainter<'_> {
                 canvas.canvas().fill(&path, &paint);
             }
         }
-        if let Some(line) = &grid.look.lines {
-            for &(r, c, cell) in &cells {
-                let (x, y, w, h) = grid.bounds(r, c, cell);
-                stroke_box(canvas.canvas(), Rect::new(x, y, w, h), line);
-            }
+        let size = (table.rows.len(), table.columns.len());
+        for &(r, c, cell) in &cells {
+            let bounds = grid.bounds(r, c, cell);
+            let rows = r..(r + cell.row_span.max(1) as usize).min(size.0);
+            let columns = c..(c + cell.column_span.max(1) as usize).min(size.1);
+            grid.look
+                .stroke_cell(canvas.canvas(), bounds, (rows, columns), size);
         }
         for &(r, c, cell) in &cells {
             let Some(text) = grid.laid.get(&(r, c)) else {
@@ -530,67 +530,6 @@ impl TableGrid {
     }
 }
 
-/// How a table's style draws it, as near as Kernova knows the style: the
-/// table grid has thin black lines; other styles look like PowerPoint's
-/// default, "Medium Style 2 - Accent 1": a dark header row with white
-/// bold text, light banded rows and white lines.
-struct TableLook {
-    styled: bool,
-    header_row: bool,
-    banded: bool,
-    lines: Option<Outline>,
-    /// The theme's first accent, and its tints for the bands.
-    accent: Color,
-}
-
-impl TableLook {
-    fn of(theme: &Theme, table: &Table) -> Self {
-        let accent = theme.accent1();
-        match table.style.as_deref() {
-            None => TableLook {
-                styled: false,
-                header_row: false,
-                banded: false,
-                lines: None,
-                accent,
-            },
-            Some(style) if style.eq_ignore_ascii_case(TABLE_GRID) => TableLook {
-                styled: false,
-                header_row: false,
-                banded: false,
-                lines: Some(Outline::new(theme.colors.dark1, 6_350)),
-                accent,
-            },
-            Some(_) => TableLook {
-                styled: true,
-                header_row: table.first_row,
-                banded: table.band_rows,
-                lines: Some(Outline::new(theme.colors.light1, 12_700)),
-                accent,
-            },
-        }
-    }
-
-    fn header(&self, row: usize) -> bool {
-        self.styled && self.header_row && row == 0
-    }
-
-    fn fill(&self, row: usize) -> Option<Color> {
-        if !self.styled {
-            return None;
-        }
-        if self.header(row) {
-            return Some(self.accent);
-        }
-        let body_row = row - usize::from(self.header_row);
-        Some(if self.banded && body_row.is_multiple_of(2) {
-            tint(self.accent, BAND_TINT)
-        } else {
-            tint(self.accent, LIGHT_BAND_TINT)
-        })
-    }
-}
-
 /// What a run of a shape's text shows as once the master fills in what it
 /// leaves unset, at a paragraph's `level`; and the alignment and anchor a
 /// paragraph and the text box leave unset get.
@@ -604,7 +543,10 @@ pub(crate) fn shape_defaults(
     // A table's text is its cells', which its style formats, not the
     // placeholder it may fill.
     let defaults = match &shape.kind {
-        ShapeKind::Table(_) => table_defaults(theme, false, &TableCell::default()),
+        ShapeKind::Table(table) => {
+            let style = TableLook::of(theme, table).text(1);
+            table_defaults(theme, style, &TableCell::default())
+        }
         _ => defaults_of(theme, slide, shape),
     };
     (
@@ -622,10 +564,10 @@ pub(crate) fn cell_defaults(
     (row, column): (usize, usize),
     format: &RunFormat,
 ) -> BoxStyle {
-    let header = TableLook::of(theme, table).header(row);
+    let style = TableLook::of(theme, table).text(row);
     let plain = TableCell::default();
     let cell = table.cell(row, column).unwrap_or(&plain);
-    box_style(format, &table_defaults(theme, header, cell), 0)
+    box_style(format, &table_defaults(theme, style, cell), 0)
 }
 
 /// Body text by level, as Kernova's master sizes it.
@@ -650,21 +592,15 @@ fn plain_defaults(theme: &Theme) -> TextDefaults {
     }
 }
 
-/// A table's style writes its body in the theme's first dark colour on
-/// light tints, and its header in the first light colour on the
-/// accent, whether the theme is dark or light. On a fill of the cell's
-/// own it is the one of them that can be read there.
-fn table_defaults(theme: &Theme, header: bool, cell: &TableCell) -> TextDefaults {
+/// A table cell's text where it sets nothing: the colour and weight its
+/// table's style gives its row, `style`; on a fill of the cell's own, the
+/// theme's text colour that can be read there.
+fn table_defaults(theme: &Theme, style: (Color, bool), cell: &TableCell) -> TextDefaults {
     let own = cell.fill.as_ref();
     let color = own.and_then(|fill| theme.text_color_on(fill));
-    let styled = if header {
-        theme.colors.light1
-    } else {
-        theme.colors.dark1
-    };
     TextDefaults {
-        color: color.unwrap_or(styled),
-        bold: header,
+        color: color.unwrap_or(style.0),
+        bold: style.1,
         ..plain_defaults(theme)
     }
 }

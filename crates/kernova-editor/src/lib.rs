@@ -28,6 +28,7 @@ mod slide_draw;
 pub mod slide_view;
 pub mod slides_pdf;
 pub mod slides_print;
+mod table_style;
 pub mod text_box;
 
 pub use editor::{
