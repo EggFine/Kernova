@@ -15,7 +15,9 @@ use crate::layout::{DocumentLayout, LineRef, PlacedLine};
 use gpui_kit::accesskit::{self, Action, ActionData, Node, NodeId, Role, TextDirection};
 use gpui_kit::prelude::*;
 use gpui_kit::{A11ySubtreeBuilder, Bounds, Context, Div, Pixels, Point, Stateful, Window};
-use kernova_document::{BlockId, Document, IMAGE_CHAR, LINE_BREAK, PAGE_BREAK, Position, TableId};
+use kernova_document::{
+    BlockId, Document, IMAGE_CHAR, LINE_BREAK, PAGE_BREAK, PageEdge, Position, TableId,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -229,9 +231,12 @@ impl AccessibleText {
             .grapheme_indices(true)
             .map(|(index, grapheme)| {
                 let offset = line.range.start + index;
+                let field = line.pieces.iter().find_map(|piece| {
+                    (piece.range.start == offset).then_some(piece.shown.as_deref()?)
+                });
                 Character {
                     offset,
-                    spoken: spoken(grapheme),
+                    spoken: field.unwrap_or(spoken(grapheme)),
                     starts_word: words.binary_search(&offset).is_ok(),
                     left: left + line.x_of(offset),
                     right: left + line.x_of(offset + grapheme.len()),
@@ -446,7 +451,7 @@ impl Editor {
         let (selecting, replacing) = (cx.entity().downgrade(), cx.entity().downgrade());
         element
             .role(Role::MultilineTextInput)
-            .aria_label("文档正文")
+            .aria_label(self.text_name())
             .a11y_synthetic_children(move |builder| text.borrow_mut().hand_over(builder))
             .on_a11y_action(Action::SetTextSelection, move |data, window, cx| {
                 if let Some(&ActionData::SetTextSelection(selection)) = data {
@@ -460,6 +465,20 @@ impl Editor {
                     let _ = replacing.update(cx, |editor, cx| editor.insert(text, window, cx));
                 }
             })
+    }
+
+    /// What a screen reader calls the text the cursor is in.
+    fn text_name(&self) -> String {
+        match &self.page_text {
+            None => "文档正文".into(),
+            Some(edit) => {
+                let name = match edit.edge {
+                    PageEdge::Header => "页眉",
+                    PageEdge::Footer => "页脚",
+                };
+                format!("第 {} 页的{name}", edit.page + 1)
+            }
+        }
     }
 
     /// The nodes of the lines described, with where each starts, to bring
@@ -492,12 +511,28 @@ impl Editor {
     ) {
         let mut text = AccessibleText::default();
         if window.is_a11y_active() {
+            let scale = window.scale_factor();
+            // While a header or footer is edited it is all there is to read:
+            // the cursor does not leave it.
+            if let Some(edit) = &self.page_text {
+                if let Some(shown) = self.text_view() {
+                    let page = edit.page.min(layout.page_count() - 1);
+                    let corner = self.page_in_window(layout, page) + shown.corner() * self.zoom;
+                    let view = View {
+                        corner: corner * scale,
+                        scale: self.zoom * scale,
+                    };
+                    text.add_page(&self.doc, shown.layout(), 0, &view);
+                    text.select(shown.layout(), self.selection);
+                }
+                *self.accessible_text.borrow_mut() = text;
+                return;
+            }
             let around = |pages: Range<usize>| {
                 pages.start.saturating_sub(1)..(pages.end + 1).min(layout.page_count())
             };
             let cursor = layout.page_of(self.selection.head).unwrap_or(visible.start);
             let (seen, near) = (around(visible.clone()), around(cursor..cursor + 1));
-            let scale = window.scale_factor();
             for page in 0..layout.page_count() {
                 if !seen.contains(&page) && !near.contains(&page) {
                     continue;

@@ -75,7 +75,7 @@ impl Editor {
     /// The address of the link under `at`, in window coordinates: of the
     /// character the pointer is on, not merely the nearest one.
     pub(super) fn link_at(&self, at: Point<Pixels>) -> Option<String> {
-        if !self.viewport.contains(&at) || self.page_text.is_some() {
+        if !self.viewport.contains(&at) {
             return None;
         }
         let (pos, _) = self.window_hit(at)?;

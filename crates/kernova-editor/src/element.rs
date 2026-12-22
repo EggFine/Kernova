@@ -1,10 +1,9 @@
 //! The element that paints the editor's pages and routes mouse and text
 //! input to it.
 
-use crate::editor::{
-    Editor, Frame, MarkLook, PageTextKind, ParagraphMarks, SCROLLBAR_WIDTH, thumb,
-};
-use crate::layout::{CellBox, PageGeometry, PlacedLine, TextPiece};
+use crate::editor::{EdgeMark, Editor, Frame, MarkLook, ParagraphMarks, SCROLLBAR_WIDTH, thumb};
+use crate::layout::{CellBox, Page, PlacedLine, TextPiece};
+use crate::legible::{ink_on, legible};
 use crate::paint_text::{hairline, paint_highlights, paint_piece};
 use gpui_kit::accesskit::Action;
 use gpui_kit::component::ActiveTheme as _;
@@ -14,6 +13,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style,
     TextAlign, TextRun, Window, fill, point, px, relative, rgb, rgba, size,
 };
+use kernova_document::{PageEdge, SectionStart};
 
 /// Paints an [`Editor`]'s document as pages.
 pub struct DocumentElement {
@@ -71,9 +71,12 @@ fn gridline_color() -> Hsla {
     rgba(0x0000002E).into()
 }
 
-/// Where a dragged column edge will go.
-fn guide_color() -> Hsla {
-    rgb(0x3B82F6).into()
+/// The lines and tags that are drawn over the pages for the person at work:
+/// where a dragged column edge will go, and where headers and footers are.
+/// It is the accent, dark enough for the paper, which is white in every
+/// look.
+fn guide_color(cx: &App) -> Hsla {
+    legible(cx.theme().primary, page_color())
 }
 
 /// A formatting mark's colour: that of the character it stands for, as
@@ -87,15 +90,11 @@ pub(crate) fn caret_color() -> Hsla {
     rgb(0x111111).into()
 }
 
-/// Text typed on the page outside the document's runs: the header or footer
-/// being edited.
-pub(crate) fn ink_color() -> Hsla {
-    gpui_kit::black()
-}
-
-/// A placeholder on the page.
-pub(crate) fn quiet_ink_color() -> Hsla {
-    rgb(0x999999).into()
+/// What is laid over the text that is not being edited: headers and footers
+/// while the body is, and the body while one of them is. It fades them, as
+/// in Word.
+fn veil_color() -> Hsla {
+    rgba(0xFFFFFFA0).into()
 }
 
 fn scrollbar_color(cx: &App) -> Hsla {
@@ -264,11 +263,10 @@ fn paint_pages(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let layout = &frame.layout;
-    let zoom = frame.zoom;
+    let text = &frame.text;
     let origin = bounds.origin - frame.scroll;
 
-    let on_pages = |start, end| layout.range_rects(start, end, frame.pages.clone());
+    let on_pages = |start, end| text.range_rects(start, end, frame.pages.clone());
     let selection_rects = if frame.selection.is_collapsed() {
         Vec::new()
     } else {
@@ -282,10 +280,13 @@ fn paint_pages(
     let match_rects: Vec<(usize, Bounds<Pixels>)> = frame
         .matches
         .iter()
-        .flat_map(|found| on_pages(found.start, found.end))
+        .flat_map(|found| {
+            let pages = frame.pages.clone();
+            frame.layout.range_rects(found.start, found.end, pages)
+        })
         .collect();
     let caret = (focused && frame.selection.is_collapsed())
-        .then(|| layout.caret(frame.selection.head, frame.selection.upstream))
+        .then(|| text.caret(frame.selection.head, frame.selection.upstream))
         .flatten()
         .map(|mut caret| {
             // Formatting chosen for the text typed next sizes the caret.
@@ -296,12 +297,13 @@ fn paint_pages(
             caret
         });
 
-    for (index, corner) in frame.pages.clone().zip(&frame.corners) {
-        let page = &layout.pages[index];
-        let page_size = size(page.geometry.width * zoom, page.geometry.height * zoom);
+    for (shown, index) in frame.pages.clone().enumerate() {
+        let page = &frame.layout.pages[index];
+        let page_size =
+            size(page.geometry.width, page.geometry.height).map(|side| side * frame.zoom);
         let view = PageView {
-            origin: origin + *corner,
-            zoom,
+            origin: origin + frame.corners[shown],
+            zoom: frame.zoom,
         };
         let page_bounds = Bounds::new(view.origin, page_size);
         window.paint_quad(fill(
@@ -310,56 +312,51 @@ fn paint_pages(
         ));
         window.paint_quad(fill(page_bounds, page_color()));
 
-        // From the back to the front: the lines of tables, highlights,
-        // pictures, what is found and selected, and the text over it all.
-        let repeated = || page.repeated.iter().flat_map(|rows| &rows.lines);
-        let lines: Vec<Line<'_>> = page
-            .lines
-            .iter()
-            .chain(repeated())
-            .map(|placed| Line::new(placed, view))
-            .filter(|line| line.may_show(bounds))
-            .collect();
-        let repeated_cells = page.repeated.iter().flat_map(|rows| &rows.cells);
-        for cell in page.cells.iter().chain(repeated_cells) {
-            paint_cell_edges(cell, view.bounds(cell.bounds), window);
-        }
-        for line in &lines {
-            line.paint_highlights(window);
-        }
-        for line in &lines {
-            line.paint_images(frame, window, cx);
-        }
-        for (rects, color) in [
-            (&match_rects, match_color()),
-            (&selection_rects, selection_color()),
-        ] {
-            for (_, rect) in rects.iter().filter(|(page, _)| *page == index) {
-                window.paint_quad(fill(view.bounds(*rect), color));
+        let on_page = |rects: &[(usize, Bounds<Pixels>)]| -> Vec<Bounds<Pixels>> {
+            let rects = rects.iter().filter(|(page, _)| *page == index);
+            rects.map(|(_, rect)| view.bounds(*rect)).collect()
+        };
+        let mut body = Painted::new(index, page, view, bounds);
+        body.found = on_page(&match_rects);
+        // The text being edited is over the rest, which is faded.
+        let mut quiet = Vec::new();
+        let mut edited = None;
+        for story in &frame.page_stories[shown] {
+            let view = PageView {
+                origin: view.at(story.at.x, story.at.y),
+                ..view
+            };
+            let painted = Painted::new(index, &story.layout.pages[0], view, bounds);
+            match frame.editing == Some((index, story.edge)) {
+                true => edited = Some(painted),
+                false => quiet.push(painted),
             }
         }
-        // The glyphs of a page are one layer, which is much less work than
-        // one for each line, as nothing is between them.
-        window.paint_layer(page_bounds, |window| {
-            paint_page_text(frame, index, view, window);
-            for line in &lines {
-                line.paint_text(window);
-            }
-        });
-        if let Some(marks) = &frame.marks {
-            for line in &lines {
-                if let Some(marks) = marks.get(&line.placed.block) {
-                    paint_marks(marks, line, window, cx);
-                }
+        let mut edited = if frame.editing.is_some() {
+            quiet.push(body);
+            edited
+        } else {
+            Some(body)
+        };
+        if let Some(edited) = &mut edited {
+            edited.selected = on_page(&selection_rects);
+        }
+        for painted in &quiet {
+            painted.paint(frame, page_bounds, window, cx);
+        }
+        if !quiet.is_empty() {
+            window.paint_quad(fill(page_bounds, veil_color()));
+        }
+        if let Some(painted) = &edited {
+            painted.paint(frame, page_bounds, window, cx);
+        }
+        if let Some(marks) = frame.edge_marks.get(shown) {
+            for mark in marks {
+                paint_edge_mark(mark, page_bounds, bounds, view, window, cx);
             }
         }
 
-        if frame.page_text_edit.is_some() {
-            paint_page_text_mode(frame, &page.geometry, page_bounds, window, cx);
-        }
-
-        for (_, rect) in composition_rects.iter().filter(|(page, _)| *page == index) {
-            let rect = view.bounds(*rect);
+        for rect in on_page(&composition_rects) {
             let underline = Bounds::new(
                 point(rect.left(), rect.bottom() - px(2.)),
                 size(rect.size.width, px(1.5)),
@@ -369,17 +366,17 @@ fn paint_pages(
 
         if let Some((_, x, top, bottom)) = frame.column_guide.filter(|guide| guide.0 == index) {
             window.paint_quad(fill(
-                Bounds::new(view.at(x, top), size(px(1.), (bottom - top) * zoom)),
-                guide_color(),
+                Bounds::new(view.at(x, top), size(px(1.), (bottom - top) * frame.zoom)),
+                guide_color(cx),
             ));
         }
 
         if let Some(caret) = caret.filter(|caret| caret.page == index) {
-            let width = px(1.5).max(px(1.) * zoom.clamp(0.5, 3.0));
+            let width = px(1.5).max(px(1.) * frame.zoom.clamp(0.5, 3.0));
             window.paint_quad(fill(
                 Bounds::new(
                     view.at(caret.x, caret.top),
-                    size(width, caret.height * zoom),
+                    size(width, caret.height * frame.zoom),
                 ),
                 caret_color(),
             ));
@@ -387,18 +384,80 @@ fn paint_pages(
     }
 }
 
-/// The header and footer of a page in view, but the one being edited, which
-/// shows in its input instead.
-fn paint_page_text(frame: &Frame, page: usize, view: PageView, window: &mut Window) {
-    let edited = frame
-        .page_text_edit
-        .filter(|(_, edited)| *edited == page)
-        .map(|(kind, _)| kind == PageTextKind::Footer);
-    let texts = frame.page_texts.iter().filter(|(shown, _)| *shown == page);
-    for line in texts.flat_map(|(_, lines)| lines) {
-        if Some(line.footer) != edited {
-            let at = view.at(line.piece.x, line.baseline);
-            paint_piece(&line.piece, at, view.zoom, window);
+/// A text on a page in the window: the body's, a header's or a footer's.
+struct Painted<'a> {
+    /// The page it is on.
+    index: usize,
+    page: &'a Page,
+    view: PageView,
+    /// Its lines that may show.
+    lines: Vec<Line<'a>>,
+    /// What is found and what is selected in it, in the window.
+    found: Vec<Bounds<Pixels>>,
+    selected: Vec<Bounds<Pixels>>,
+}
+
+impl<'a> Painted<'a> {
+    fn new(index: usize, page: &'a Page, view: PageView, bounds: Bounds<Pixels>) -> Self {
+        let repeated = page.repeated.iter().flat_map(|rows| &rows.lines);
+        let lines = page
+            .lines
+            .iter()
+            .chain(repeated)
+            .map(|placed| Line::new(placed, view))
+            .filter(|line| line.may_show(bounds))
+            .collect();
+        Painted {
+            index,
+            page,
+            view,
+            lines,
+            found: Vec::new(),
+            selected: Vec::new(),
+        }
+    }
+
+    /// Paints it from the back to the front: the lines of tables,
+    /// highlights, pictures, what is found and selected, and the text over
+    /// it all.
+    fn paint(&self, frame: &Frame, page: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let repeated = self.page.repeated.iter().flat_map(|rows| &rows.cells);
+        for cell in self.page.cells.iter().chain(repeated) {
+            paint_cell_edges(cell, self.view.bounds(cell.bounds), window);
+        }
+        for line in &self.lines {
+            line.paint_highlights(window);
+        }
+        for line in &self.lines {
+            line.paint_images(frame, window, cx);
+        }
+        for (rects, color) in [
+            (&self.found, match_color()),
+            (&self.selected, selection_color()),
+        ] {
+            for rect in rects {
+                window.paint_quad(fill(*rect, color));
+            }
+        }
+        // The glyphs of a page are one layer, which is much less work than
+        // one for each line, as nothing is between them.
+        window.paint_layer(page, |window| {
+            for line in &self.lines {
+                line.paint_text(window);
+            }
+        });
+        if let Some(marks) = &frame.marks {
+            for line in &self.lines {
+                if let Some(marks) = marks.get(&line.placed.block) {
+                    paint_marks(marks, line, window, cx);
+                    let start = marks.section_break;
+                    if let Some(start) = start.filter(|_| line.placed.ends_paragraph()) {
+                        let right = frame.layout.body(self.index).right();
+                        let right = self.view.at(right, px(0.)).x;
+                        paint_section_break(start, marks.end, line, right, window, cx);
+                    }
+                }
+            }
         }
     }
 }
@@ -532,40 +591,92 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
     }
 }
 
-/// While a header or footer is edited, the body text fades and dashed
-/// lines with their names mark where the header and the footer are.
-fn paint_page_text_mode(
-    frame: &Frame,
-    geometry: &PageGeometry,
-    page: Bounds<Pixels>,
+/// Draws where a section ends, while formatting marks show: as in Word, two
+/// dotted lines after the paragraph's text to the right margin, with where
+/// the next section starts in their middle.
+fn paint_section_break(
+    start: SectionStart,
+    look: MarkLook,
+    shown: &Line<'_>,
+    right: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let zoom = frame.zoom;
-    let body = Bounds::new(
-        page.origin + point(px(0.), geometry.margin_top * zoom),
-        size(page.size.width, geometry.content_height * zoom),
+    let line = shown.placed.layout();
+    let label = SharedString::from(match start {
+        SectionStart::NextPage => "分节符(下一页)",
+        SectionStart::Continuous => "分节符(连续)",
+        SectionStart::EvenPage => "分节符(偶数页)",
+        SectionStart::OddPage => "分节符(奇数页)",
+    });
+    let size = (look.size * shown.zoom * 0.85).max(px(1.));
+    let run = TextRun {
+        len: label.len(),
+        font: window.text_style().font(),
+        color: look.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_line(label, size, &[run], None);
+    // After the paragraph mark, which is about as wide as it is tall.
+    let left = shown.left + (line.end_x() + look.size) * shown.zoom;
+    let label_left = left.max((left + right - shaped.width()) / 2.);
+    let height = shaped.ascent + shaped.descent;
+    let top = shown.baseline - shaped.ascent;
+    let _ = shaped.paint(
+        point(label_left, top),
+        height,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
     );
-    window.paint_quad(fill(body, rgba(0xFFFFFFAA)));
-    let height = frame.page_text_height;
-    let header = page.top() + (geometry.header + height) * zoom + px(2.);
-    let footer = page.bottom() - (geometry.footer + height) * zoom - px(2.);
-    for (y, label) in [(header, "页眉"), (footer, "页脚")] {
-        let mut x = page.left();
-        while x < page.right() {
-            let dash = px(4.).min(page.right() - x);
-            window.paint_quad(fill(
-                Bounds::new(point(x, y), size(dash, px(1.))),
-                guide_color(),
-            ));
-            x += px(7.);
+    let middle = top + height / 2.;
+    let gap = size * 0.4;
+    let label_right = label_left + shaped.width();
+    for (from, to) in [(left, label_left - gap), (label_right + gap, right)] {
+        let mut x = from;
+        while x + px(1.) <= to {
+            for y in [middle - px(1.5), middle + px(1.5)] {
+                let dot = Bounds::new(point(x, y), gpui_kit::size(px(1.), px(1.)));
+                window.paint_quad(fill(dot, look.color));
+            }
+            x += px(3.);
         }
+    }
+}
+
+/// While headers and footers are edited: a dashed line where the body
+/// starts or ends, with what is beyond it on its left, and on its right
+/// whether that is the same as in the section before.
+///
+/// What they say stays as large when the page is shown small, and is then
+/// wider than the margins: it goes beside the page in the window's `room`
+/// if it fits there, so as not to cover the first words of the body.
+fn paint_edge_mark(
+    mark: &EdgeMark,
+    page: Bounds<Pixels>,
+    room: Bounds<Pixels>,
+    view: PageView,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let color = guide_color(cx);
+    let ink = ink_on(color, cx.theme().primary_foreground);
+    let y = view.at(px(0.), mark.y).y;
+    let mut x = page.left();
+    while x < page.right() {
+        let dash = px(4.).min(page.right() - x);
+        window.paint_quad(fill(Bounds::new(point(x, y), size(dash, px(1.))), color));
+        x += px(7.);
+    }
+    let mut tag = |text: SharedString, right: bool| {
         let font_size = px(11.);
-        let text = SharedString::from(label);
         let run = TextRun {
             len: text.len(),
             font: window.text_style().font(),
-            color: rgb(0xFFFFFF).into(),
+            color: ink,
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -573,27 +684,38 @@ fn paint_page_text_mode(
         let shaped = window
             .text_system()
             .shape_line(text, font_size, &[run], None);
-        let tag = Bounds::new(
-            point(page.left(), y - px(1.)),
-            size(shaped.width() + px(8.), font_size + px(6.)),
-        );
-        let tag = if label == "页脚" {
-            Bounds::new(
-                tag.origin - point(px(0.), tag.size.height - px(2.)),
-                tag.size,
-            )
-        } else {
-            tag
+        let size = size(shaped.width() + px(12.), px(20.));
+        let left = match right {
+            true => {
+                let margin = page.right() - view.at(mark.body.1, px(0.)).x;
+                let fits = page.right() + size.width <= room.right() - SCROLLBAR_WIDTH;
+                match size.width > margin && fits {
+                    true => page.right(),
+                    false => page.right() - size.width,
+                }
+            }
+            false => {
+                let margin = view.at(mark.body.0, px(0.)).x - page.left();
+                match size.width > margin && page.left() - size.width >= room.left() {
+                    true => page.left() - size.width,
+                    false => page.left(),
+                }
+            }
         };
-        window.paint_quad(fill(tag, guide_color()));
-        let _ = shaped.paint(
-            tag.origin + point(px(4.), px(3.)),
-            font_size,
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
+        // On the body's side of the line, clear of the text being edited.
+        let top = match mark.edge {
+            PageEdge::Header => y,
+            PageEdge::Footer => y + px(1.) - size.height,
+        };
+        let bounds = Bounds::new(point(left, top), size);
+        window.paint_quad(fill(bounds, color));
+        let line_height = px(14.);
+        let at = bounds.origin + point(px(6.), (size.height - line_height) / 2.);
+        let _ = shaped.paint(at, line_height, TextAlign::Left, None, window, cx);
+    };
+    tag(mark.label.clone(), false);
+    if mark.linked {
+        tag("与上一节相同".into(), true);
     }
 }
 
@@ -640,10 +762,9 @@ fn ordered(
     a: kernova_document::Position,
     b: kernova_document::Position,
 ) -> (kernova_document::Position, kernova_document::Position) {
-    let layout = &frame.layout;
     let key = |pos: kernova_document::Position| {
         (
-            layout.block_index(pos.block).unwrap_or(usize::MAX),
+            frame.text.block_index(pos.block).unwrap_or(usize::MAX),
             pos.offset,
         )
     };

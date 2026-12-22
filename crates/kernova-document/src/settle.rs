@@ -49,6 +49,7 @@ impl Document {
         blocks.iter().enumerate().all(ends_well)
             && !lacks_end(blocks.last())
             && paragraphs_fit
+            && self.wrong_section_ends().is_empty()
             && blocks.iter().all(named)
             && self.validate_tables(&tables).is_ok()
     }
@@ -67,7 +68,37 @@ impl Document {
     }
 }
 
+impl Document {
+    /// The paragraphs that name a section but cannot end it: those beside
+    /// the body or in a table, and all but the last that name the same one.
+    fn wrong_section_ends(&self) -> Vec<BlockId> {
+        let mut seen = HashSet::new();
+        let body = self.blocks().len();
+        let blocks = self.all_blocks().iter().enumerate().rev();
+        blocks
+            .filter_map(|(place, block)| {
+                let paragraph = block.as_paragraph()?;
+                let id = paragraph.section?;
+                let fits = place < body
+                    && paragraph.cell.is_none()
+                    && self.sections().contains_key(&id)
+                    && seen.insert(id);
+                (!fits).then_some(block.id)
+            })
+            .collect()
+    }
+}
+
 impl Tx<'_> {
+    /// Leaves each section ending once, as when two people each split the
+    /// paragraph it ends with.
+    fn settle_sections(&mut self) -> Result<(), EditError> {
+        for id in self.doc().wrong_section_ends() {
+            self.end_section(id, None)?;
+        }
+        Ok(())
+    }
+
     /// Takes styles of the other kind off text and paragraphs, as when two
     /// people each added a style of the same name, one for each.
     fn settle_styles(&mut self) -> Result<(), EditError> {
@@ -99,6 +130,7 @@ impl Tx<'_> {
         }
         self.settle_grids()?;
         self.settle_styles()?;
+        self.settle_sections()?;
         let blocks = self.settled_blocks();
         self.arrange(0..self.doc().all_blocks().len(), blocks)
     }

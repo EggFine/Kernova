@@ -660,7 +660,7 @@ mod tests {
         let mut builder = Document::builder();
         builder.meta.title = Some("季度报告".into());
         builder.meta.author = Some("Kernova".into());
-        builder.page = PageSetup::letter().rotated();
+        builder.last_section.page = PageSetup::letter().rotated();
         let list = builder.add_list(ListDef::ordered(3));
         let mut body = Paragraph::with_text("正文，").with_run(Run::styled(
             "加粗红字",
@@ -788,6 +788,31 @@ mod tests {
         let add = |tx: &mut kernova_document::Tx<'_>| tx.add_story(StoryKind::Footnote, new);
         doc.edit(Origin::User, add).unwrap();
         assert_eq!(version(&doc), 2);
+        // Sections and fields are new as well, without any header.
+        type Edit = fn(&mut kernova_document::Tx<'_>) -> Result<(), kernova_document::EditError>;
+        let edits: [Edit; 4] = [
+            |tx| {
+                let start = tx.doc().start();
+                tx.insert_section_break(start, Default::default())?;
+                Ok(())
+            },
+            |tx| {
+                tx.update_section(kernova_document::SectionId::LAST, |last| {
+                    last.first_page_number = Some(3)
+                })
+            },
+            |tx| tx.update_settings(|settings| settings.different_even_pages = true),
+            |tx| {
+                let start = tx.doc().start();
+                tx.insert_field(start, kernova_document::FieldKind::PageNumber.into())?;
+                Ok(())
+            },
+        ];
+        for edit in edits {
+            let mut doc = rich_document();
+            doc.edit(Origin::User, edit).unwrap();
+            assert_eq!(version(&doc), 2);
+        }
     }
 
     #[test]

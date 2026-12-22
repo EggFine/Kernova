@@ -13,8 +13,9 @@ use crate::formula::refs::{Axis, Move, Shift};
 use crate::formula::{Area, Template};
 use crate::meet::meet_changes;
 use crate::{CellRange, CellRef, SheetId};
-use kernova_document::Side;
+use kernova_history::Side;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// An edit that moved cells.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -402,30 +403,123 @@ impl Change {
     }
 }
 
-/// Puts a change at the end of a trail, or, where it takes back one that is
-/// there, takes that one out, whatever was moved since.
-pub(crate) fn unwind(trail: &mut Vec<Change>, change: Change) {
-    let mut undo = change.clone();
-    // Those after it, as they are without it, the last first.
-    let mut later = Vec::new();
-    for index in (0..trail.len()).rev() {
-        let back = trail[index].inverted();
-        if back == undo {
-            trail.truncate(index);
-            trail.extend(later.into_iter().rev());
-            return;
-        }
-        // The same change, made before this one.
-        let Ok((back, before)) = meet_changes(&back, &undo, Side::A) else {
-            break;
-        };
-        let ([back], [before]) = (back.as_slice(), before.as_slice()) else {
-            break;
-        };
-        later.push(back.inverted());
-        undo = before.clone();
+/// Tells an edit's move of cells from one that looks the same. Undoing and
+/// redoing it, and taking it past other edits, leave it the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MoveId(u64);
+
+impl MoveId {
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        MoveId(NEXT.fetch_add(1, Ordering::Relaxed))
     }
-    trail.push(change);
+}
+
+/// How the cells of a workbook have moved since it was as its file has it,
+/// first to last.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Trail {
+    changes: Vec<Change>,
+    /// Which move each of them is; none for those of an earlier session.
+    ids: Vec<Option<MoveId>>,
+}
+
+impl From<Vec<Change>> for Trail {
+    fn from(changes: Vec<Change>) -> Self {
+        Trail {
+            ids: vec![None; changes.len()],
+            changes,
+        }
+    }
+}
+
+/// How many ways to take a move back past later ones are tried, where both
+/// put lines in at one place and either may go first.
+const MOST_WAYS: usize = 64;
+
+impl Trail {
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// Notes a move an edit makes.
+    pub fn push(&mut self, change: Change, id: MoveId) {
+        self.changes.push(change);
+        self.ids.push(Some(id));
+    }
+
+    /// Notes a move that is undone or redone: one that takes back one that
+    /// is there takes that one out, whatever was moved since.
+    pub fn push_again(&mut self, change: Change, id: MoveId) {
+        let mut same = (0..self.ids.len()).rev();
+        let taken = same.find_map(|at| {
+            let is_same = self.ids[at] == Some(id);
+            is_same.then(|| Some((at, self.without(at, &change)?)))?
+        });
+        let Some((at, later)) = taken else {
+            self.push(change, id);
+            return;
+        };
+        self.changes.truncate(at);
+        self.changes.extend(later);
+        self.ids.remove(at);
+        // What stood between a move and the one that took it back is gone.
+        let mut at = at;
+        while at > 0 && at < self.changes.len() && self.is_undone(at) {
+            self.changes.drain(at - 1..=at);
+            self.ids.drain(at - 1..=at);
+            at -= 1;
+        }
+    }
+
+    /// Whether what is at a place takes back the move before it.
+    fn is_undone(&self, at: usize) -> bool {
+        self.ids[at].is_some()
+            && self.ids[at - 1] == self.ids[at]
+            && self.changes[at - 1].inverted() == self.changes[at]
+    }
+
+    /// The moves after the one at `at` as they are without it, if `undo`,
+    /// made after them all, takes it back.
+    fn without(&self, at: usize, undo: &Change) -> Option<Vec<Change>> {
+        let wanted = self.changes[at].inverted();
+        // Where to go on from, what `undo` is there, and those after it as
+        // they are without the move, the last first.
+        let mut ways = vec![(self.changes.len(), undo.clone(), Vec::new())];
+        for _ in 0..MOST_WAYS {
+            let (mut next, mut undo, mut later) = ways.pop()?;
+            while next > at + 1 {
+                // The same change, made before this one.
+                let back = self.changes[next - 1].inverted();
+                let before = |first: Side| {
+                    let (back, undo) = meet_changes(&back, &undo, first).ok()?;
+                    let single = |changes: Vec<Change>| {
+                        <[Change; 1]>::try_from(changes).ok().map(|[change]| change)
+                    };
+                    Some((single(back)?, single(undo)?))
+                };
+                let (one, other) = (before(Side::A), before(Side::B));
+                next -= 1;
+                if let (Some(_), Some((back, undo))) = (&one, &other)
+                    && one != other
+                {
+                    let mut later: Vec<Change> = later.clone();
+                    later.push(back.inverted());
+                    ways.push((next, undo.clone(), later));
+                }
+                let Some((back, earlier)) = one.or(other) else {
+                    break;
+                };
+                later.push(back.inverted());
+                undo = earlier;
+            }
+            if next == at + 1 && undo == wanted {
+                later.reverse();
+                return Some(later);
+            }
+        }
+        None
+    }
 }
 
 /// Something a file sets on a group of cells, such as a conditional format,
@@ -651,23 +745,43 @@ mod tests {
             to: B,
             at: at("A1"),
         };
+        let ids = [MoveId::new(), MoveId::new(), MoveId::new()];
+        let trail_of = |changes: &[Change]| {
+            let mut trail = Trail::default();
+            for (change, id) in changes.iter().zip(ids) {
+                trail.push(change.clone(), id);
+            }
+            trail
+        };
         // Rows 5 and 6 went, then a row came in above and a range was cut.
-        let mut trail = vec![rows(4, -2), rows(0, 1), cut.clone()];
+        let mut trail = trail_of(&[rows(4, -2), rows(0, 1), cut.clone()]);
         // They come back, one row further down by now.
-        unwind(&mut trail, rows(5, 2));
+        trail.push_again(rows(5, 2), ids[0]);
         let cut_before = Change::Move {
             from: A,
             range: range("A22:B23"),
             to: B,
             at: at("A1"),
         };
-        assert_eq!(trail, [rows(0, 1), cut_before]);
+        assert_eq!(trail.changes(), [rows(0, 1), cut_before]);
         // The last one, and one that takes nothing back.
-        let last = trail[1].inverted();
-        unwind(&mut trail, last);
-        assert_eq!(trail, [rows(0, 1)]);
-        unwind(&mut trail, rows(8, -1));
-        assert_eq!(trail, [rows(0, 1), rows(8, -1)]);
+        trail.push_again(trail.changes()[1].inverted(), ids[2]);
+        assert_eq!(trail.changes(), [rows(0, 1)]);
+        trail.push_again(rows(8, -1), ids[2]);
+        assert_eq!(trail.changes(), [rows(0, 1), rows(8, -1)]);
+
+        // Of two rows that went from one place, the one that comes back is
+        // the one that was taken out by that edit.
+        let mut trail = trail_of(&[rows(4, -1), rows(4, -1)]);
+        trail.push_again(rows(4, 1), ids[0]);
+        assert_eq!(trail.changes(), [rows(5, -1)]);
+        let mut trail = trail_of(&[rows(4, -1), rows(4, -1)]);
+        trail.push_again(rows(4, 1), ids[1]);
+        assert_eq!(trail.changes(), [rows(4, -1)]);
+        // Three rows that lay after the one that went.
+        let mut trail = trail_of(&[rows(5, -1), rows(5, -3)]);
+        trail.push_again(rows(5, 1), ids[0]);
+        assert_eq!(trail.changes(), [rows(6, -3)]);
     }
 
     #[test]

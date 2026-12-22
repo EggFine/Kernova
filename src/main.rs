@@ -5,6 +5,7 @@
 
 mod assets;
 mod assistant;
+mod colours;
 mod frame_edit;
 mod recovery;
 mod settings;

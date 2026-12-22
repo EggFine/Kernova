@@ -1,10 +1,11 @@
 //! Reading a DOCX package into a document.
 
 mod body;
-mod header_footer;
+mod fields;
 mod numbering;
 mod pictures;
 mod props;
+mod sections;
 mod styles;
 mod theme;
 
@@ -13,7 +14,7 @@ use crate::package::{Package, rel_type};
 use crate::units::parse_length;
 use crate::xml::Element;
 use body::BodyReader;
-use kernova_document::{Document, Imported, Metadata, PageSetup};
+use kernova_document::{Document, Imported, Metadata};
 use numbering::Numbering;
 use pictures::Pictures;
 use styles::StyleSheet;
@@ -30,8 +31,8 @@ pub(crate) enum Warning {
     Images,
     FloatingImages,
     Objects,
-    Sections,
-    HeadersFooters,
+    PageLayout,
+    UnreadablePageTexts,
     TrackedChanges,
     Notes,
     Comments,
@@ -53,10 +54,8 @@ impl Warning {
             Warning::Images => "形状、图表、文本框和无法识别格式的图片没有导入。",
             Warning::FloatingImages => "浮动的图片已改为随文字排列。",
             Warning::Objects => "嵌入的对象（如 MathType 公式、嵌入的文档）没有导入。",
-            Warning::Sections => "文档分成了多个节，现在全文都使用最后一节的页面设置和页眉页脚。",
-            Warning::HeadersFooters => {
-                "页眉和页脚只导入了一行文字和页码；其中的图片、表格，首页和偶数页单独的页眉页脚没有导入。"
-            }
+            Warning::PageLayout => "分栏、页面边框、行号和竖排没有导入，这些页面按普通页面显示。",
+            Warning::UnreadablePageTexts => "有的页眉或页脚无法读取，没有导入。",
             Warning::TrackedChanges => "修订已全部接受。",
             Warning::Notes => "脚注和尾注没有导入。",
             Warning::Comments => "批注没有导入。",
@@ -182,45 +181,31 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
 
     let mut builder = Document::builder();
     builder.meta = meta;
-    builder.page = final_section.map(page_setup).unwrap_or_default();
+    builder.settings.different_even_pages = rels
+        .part_of_type(rel_type::SETTINGS)
+        .and_then(|part| package.read_xml(part).ok().flatten())
+        .and_then(|settings| {
+            settings
+                .child("w:evenAndOddHeaders")
+                .and_then(props::on_off)
+        })
+        .unwrap_or(false);
     BodyReader::new(
         &mut builder,
         &styles,
         numbering.as_ref(),
-        &rels,
-        Pictures::new(&mut package, &rels),
+        rels,
+        Pictures::new(&mut package),
         &mut warnings,
         line_pitch,
     )
     .read(body, final_section);
-    let mut sections = Vec::new();
-    section_properties(body, &mut sections);
-    builder.header_footer =
-        header_footer::read(&mut package, &rels, &sections, &styles, &mut warnings);
     builder.styles = styles.styles;
 
     Ok(Imported {
         document: builder.build(),
         warnings: warnings.into_messages(),
     })
-}
-
-/// The `w:sectPr`s of the body in order: those that end a section in a
-/// paragraph's properties, then the body's own, for the last section.
-fn section_properties<'e>(parent: &'e Element, sections: &mut Vec<&'e Element>) {
-    for child in parent.elements() {
-        match child.name.as_str() {
-            "w:p" => {
-                if let Some(section) = child.child("w:pPr").and_then(|ppr| ppr.child("w:sectPr")) {
-                    sections.push(section);
-                }
-            }
-            "w:sectPr" => sections.push(child),
-            // Sections end only in paragraphs of the body, not of tables.
-            "w:tbl" => {}
-            _ => section_properties(child, sections),
-        }
-    }
 }
 
 fn metadata(root: &Element) -> Metadata {
@@ -240,44 +225,4 @@ fn metadata(root: &Element) -> Metadata {
         }
     }
     meta
-}
-
-/// Page size and margins from a `w:sectPr`; what it leaves out stays as in
-/// the default A4 page.
-fn page_setup(section: &Element) -> PageSetup {
-    let mut page = PageSetup::default();
-    let length = |element: &Element, name: &str| {
-        element
-            .attr(name)
-            .and_then(|value| parse_length(value, 20.0))
-    };
-    if let Some(size) = section.child("w:pgSz") {
-        if let Some(width) = length(size, "w:w").filter(|w| *w > 0.0) {
-            page.width = width;
-        }
-        if let Some(height) = length(size, "w:h").filter(|h| *h > 0.0) {
-            page.height = height;
-        }
-    }
-    if let Some(margins) = section.child("w:pgMar") {
-        let m = &mut page.margins;
-        // Negative top and bottom margins only say that text may not move
-        // the margin; their size is what counts.
-        for (name, field) in [
-            ("w:top", &mut m.top),
-            ("w:right", &mut m.right),
-            ("w:bottom", &mut m.bottom),
-            ("w:left", &mut m.left),
-            ("w:header", &mut m.header),
-            ("w:footer", &mut m.footer),
-        ] {
-            if let Some(value) = length(margins, name) {
-                *field = value.abs();
-            }
-        }
-        if let Some(gutter) = length(margins, "w:gutter").filter(|g| *g > 0.0) {
-            m.left += gutter;
-        }
-    }
-    page
 }
