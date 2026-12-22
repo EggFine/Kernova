@@ -297,6 +297,117 @@ pub(super) fn row_points(pixels: f32) -> f64 {
     (f64::from(pixels) * 72.0 / 96.0 * 4.0).round() / 4.0
 }
 
+/// The grid's own text size where a style names none, as neo-ui draws it.
+const GRID_TEXT: f32 = 14.;
+/// The padding either side of a cell's text, and the line height, as
+/// neo-ui's grid lays them out.
+const CELL_PAD: f32 = 2.;
+const LINE_HEIGHT: f32 = 1.25;
+/// What a fitted column adds to its widest text: the padding either side
+/// and a pixel or so, so that a number never turns into #s.
+pub(super) const FIT_ROOM: f32 = 2. * CELL_PAD + 3.;
+
+/// A style's text size in logical pixels.
+fn text_size(style: &CellStyle) -> f32 {
+    style
+        .font_size
+        .map_or(GRID_TEXT, |points| points * 96. / 72.)
+}
+
+/// The run a style's text is drawn in: its font, or the window's.
+fn text_run(window: &Window, len: usize, style: &CellStyle) -> TextRun {
+    let family: SharedString = style.font.clone().map_or_else(
+        || window.text_style().font_family.clone(),
+        SharedString::from,
+    );
+    let mut font = gpui_kit::font(family);
+    if style.bold {
+        font.weight = FontWeight::BOLD;
+    }
+    if style.italic {
+        font.style = FontStyle::Italic;
+    }
+    TextRun {
+        len,
+        font,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
+/// How wide `text` is on one line in a style's font, in logical pixels at
+/// 100%.
+pub(super) fn text_width(window: &mut Window, text: &str, style: &CellStyle) -> f32 {
+    let line = text.replace(['\n', '\r'], " ");
+    let run = text_run(window, line.len(), style);
+    f32::from(
+        window
+            .text_system()
+            .layout_line(&line, px(text_size(style)), &[run], None)
+            .width,
+    )
+}
+
+/// How many lines `text` takes wrapped to `room` pixels.
+fn wrapped_lines(window: &mut Window, text: &str, style: &CellStyle, room: f32) -> usize {
+    let run = text_run(window, text.len(), style);
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(text_size(style)),
+            &[run],
+            Some(px(room)),
+            None,
+        )
+        .map_or(1, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+}
+
+impl SheetGrid {
+    /// The widest text in column `col` of the sheet shown, among the rows
+    /// `rows` when given; `None` when it holds nothing there.
+    pub(super) fn widest_in(
+        &self,
+        col: u32,
+        rows: Option<std::ops::RangeInclusive<u32>>,
+        window: &mut Window,
+    ) -> Option<f32> {
+        let sheet = self.current_sheet();
+        let merges = &sheet.props().merges;
+        let mut widest: Option<f32> = None;
+        for (at, cell) in sheet.cells() {
+            if at.col != col || cell.is_blank() {
+                continue;
+            }
+            if rows.as_ref().is_some_and(|rows| !rows.contains(&at.row)) {
+                continue;
+            }
+            if merges
+                .iter()
+                .any(|merge| merge.contains(at) && merge.start.col != merge.end.col)
+            {
+                continue;
+            }
+            let style = self.workbook.style(cell.style);
+            let text = self.workbook.display(self.sheet, at);
+            let width = text
+                .split('\n')
+                .map(|line| text_width(window, line, style))
+                .fold(0., f32::max);
+            widest = Some(widest.map_or(width, |widest| widest.max(width)));
+        }
+        widest
+    }
+}
+
 pub(super) fn to_ref(at: GridCell) -> CellRef {
     CellRef::new(at.row, at.col)
 }
@@ -518,6 +629,66 @@ impl GridDelegate for SheetGrid {
             Ok(())
         });
         cx.notify();
+    }
+
+    /// Wide enough for the widest text in the column, in its own font, as
+    /// a double click on Excel's header edge makes it; the default width
+    /// when the column holds nothing. Merged cells that span columns are
+    /// left out, as Excel leaves them.
+    fn fit_column(
+        &mut self,
+        col: u32,
+        window: &mut Window,
+        _: &mut Context<DataGrid<Self>>,
+    ) -> Option<Pixels> {
+        let widest = self.widest_in(col, None, window);
+        Some(px(widest.map_or_else(
+            || column_pixels(kernova_sheet::DEFAULT_COLUMN_WIDTH),
+            |width| (width + FIT_ROOM).ceil(),
+        )))
+    }
+
+    /// Tall enough for the tallest text in the row, its wrapped lines
+    /// counted; never under the default height.
+    fn fit_row(
+        &mut self,
+        row: u32,
+        window: &mut Window,
+        _: &mut Context<DataGrid<Self>>,
+    ) -> Option<Pixels> {
+        let sheet = self.current_sheet();
+        let props = sheet.props();
+        let mut tallest = row_pixels(kernova_sheet::DEFAULT_ROW_HEIGHT);
+        for (at, cell) in sheet.cells() {
+            if at.row != row || cell.is_blank() {
+                continue;
+            }
+            if props
+                .merges
+                .iter()
+                .any(|merge| merge.contains(at) && merge.start.row != merge.end.row)
+            {
+                continue;
+            }
+            let style = self.workbook.style(cell.style);
+            let size = text_size(style);
+            let text = self.workbook.display(self.sheet, at);
+            let lines = if style.wrap {
+                let room = column_pixels(
+                    props
+                        .columns
+                        .get(&at.col)
+                        .copied()
+                        .unwrap_or(kernova_sheet::DEFAULT_COLUMN_WIDTH),
+                ) - 2. * CELL_PAD;
+                wrapped_lines(window, &text, style, room.max(1.))
+            } else {
+                1
+            };
+            let height = lines as f32 * size * LINE_HEIGHT + 2. * CELL_PAD;
+            tallest = tallest.max(height.ceil());
+        }
+        Some(px(tallest))
     }
 
     fn function_names(&self) -> &[SharedString] {

@@ -981,3 +981,239 @@ async fn fonts_sizes_colours_and_clearing_apply_to_the_selection(cx: &mut TestAp
         Some(Color::rgb(0xFF, 0xFF, 0x00))
     );
 }
+
+// ----- Rows and columns ------------------------------------------------------
+
+/// Selects rows or columns whole, as a click on their headers does.
+fn select_lines(
+    window: AnyWindowHandle,
+    book: &Entity<WorkbookWindow>,
+    rows: Option<(u32, u32)>,
+    cols: Option<(u32, u32)>,
+    cx: &mut TestAppContext,
+) {
+    let (r0, r1) = rows.unwrap_or((0, kernova_sheet::MAX_ROWS - 1));
+    let (c0, c1) = cols.unwrap_or((0, kernova_sheet::MAX_COLS - 1));
+    cx.update_window(window, |_, window, cx| {
+        book.update(cx, |book, cx| {
+            book.grid.update(cx, |grid, cx| {
+                grid.set_selection(
+                    neo_ui::grid::GridSelection::range(
+                        GridCell::new(r0, c0),
+                        GridCell::new(r1, c1),
+                    ),
+                    cx,
+                )
+            });
+            book.focus_grid(window, cx);
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+fn column_width(book: &Entity<WorkbookWindow>, col: u32, cx: &mut TestAppContext) -> Option<f64> {
+    cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .columns
+            .get(&col)
+            .copied()
+    })
+}
+
+#[gpui_kit::test]
+async fn rows_and_columns_go_in_and_out_and_formulas_follow(cx: &mut TestAppContext) {
+    let dir = folder("lines", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    // Row 2 (苹果) whole, then Ctrl++: a row above it, the totals follow.
+    select_lines(window, &book, Some((1, 1)), None, cx);
+    press(window, "ctrl-shift-=", cx);
+    assert_eq!(shown(&book, "A2", cx), "");
+    assert_eq!(shown(&book, "A3", cx), "苹果");
+    assert_eq!(shown(&book, "B7", cx), "4230", "=SUM(B3:B6) now");
+    // Ctrl+- takes it out again.
+    press(window, "ctrl--", cx);
+    assert_eq!(shown(&book, "A2", cx), "苹果");
+    assert_eq!(shown(&book, "B6", cx), "4230");
+    // Columns B and C whole: two columns to their left.
+    select_lines(window, &book, None, Some((1, 2)), cx);
+    press(window, "ctrl-shift-=", cx);
+    assert_eq!(shown(&book, "D1", cx), "一月");
+    assert_eq!(shown(&book, "G2", cx), "4030");
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "B1", cx), "一月");
+    // On cells, Ctrl+- asks which; 整列 takes column B away.
+    go_to(window, &book, "B3", cx);
+    press(window, "ctrl--", cx);
+    click_id(window, answer(1), cx);
+    assert_eq!(shown(&book, "B1", cx), "二月");
+    assert_eq!(shown(&book, "D2", cx), "2830", "the totals lose January");
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "B1", cx), "一月");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn columns_and_rows_hide_and_show_again(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    select_lines(window, &book, None, Some((1, 2)), cx);
+    press(window, "ctrl-0", cx);
+    assert_eq!(column_width(&book, 1, cx), Some(0.0));
+    assert_eq!(column_width(&book, 2, cx), Some(0.0));
+    let hidden = cx.update(|cx| {
+        let grid = book.read(cx).grid.read(cx);
+        grid.columns().is_hidden(1) && grid.columns().is_hidden(2) && !grid.columns().is_hidden(3)
+    });
+    assert!(hidden, "the grid hides them too");
+    // Selected across them, Ctrl+Shift+0 shows them at the default width.
+    select_lines(window, &book, None, Some((0, 3)), cx);
+    press(window, "ctrl-shift-0", cx);
+    assert_eq!(column_width(&book, 1, cx), None);
+    assert_eq!(column_width(&book, 2, cx), None);
+    // Rows the same way, with Ctrl+9 and Ctrl+Shift+9.
+    select_lines(window, &book, Some((4, 5)), None, cx);
+    press(window, "ctrl-9", cx);
+    let rows = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .rows
+            .clone()
+    });
+    assert_eq!(rows.get(&4), Some(&0.0));
+    assert_eq!(rows.get(&5), Some(&0.0));
+    press(window, "ctrl-z", cx);
+    let rows_back = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .rows
+            .clone()
+    });
+    assert!(rows_back.is_empty());
+}
+
+#[gpui_kit::test]
+async fn the_row_height_dialog_sets_the_selected_rows(cx: &mut TestAppContext) {
+    use super::lines::Axis;
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "A2:B3", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.ask_line_size(Axis::Rows, window, cx)
+    });
+    // It shows the row's height, 15 points, selected for typing over.
+    cx.update_window(window, |_, window, cx| window.input("30", cx))
+        .expect("window is open");
+    settle(window, cx);
+    click_id(window, gpui_kit::ElementId::from("apply-line-size"), cx);
+    let rows = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .rows
+            .clone()
+    });
+    assert_eq!(rows.get(&1), Some(&30.0));
+    assert_eq!(rows.get(&2), Some(&30.0));
+    assert_eq!(rows.get(&3), None);
+    // A height out of range is refused, and the dialog stays.
+    go_to(window, &book, "A5", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.ask_line_size(Axis::Rows, window, cx)
+    });
+    cx.update_window(window, |_, window, cx| window.input("500", cx))
+        .expect("window is open");
+    settle(window, cx);
+    click_id(window, gpui_kit::ElementId::from("apply-line-size"), cx);
+    // The dialog stays open, and row 5 keeps its height.
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("apply-line-size").is_some());
+    })
+    .expect("window is open");
+    let rows = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .rows
+            .clone()
+    });
+    assert_eq!(rows.get(&4), None);
+}
+
+#[gpui_kit::test]
+async fn columns_fit_their_text_and_number_formats_widen_them(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    type_cell(window, "一段比默认列宽长得多的文字", cx);
+    go_to(window, &book, "A1", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.fit_columns(window, cx)
+    });
+    let fitted = column_width(&book, 0, cx).expect("a width");
+    assert!(fitted > kernova_sheet::DEFAULT_COLUMN_WIDTH, "{fitted}");
+    // An empty column fits back to the default width.
+    go_to(window, &book, "C1", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.fit_columns(window, cx)
+    });
+    assert_eq!(
+        column_width(&book, 2, cx),
+        Some(kernova_sheet::DEFAULT_COLUMN_WIDTH)
+    );
+    // A number that fits as it is, made currency, widens its column
+    // instead of turning into #s, in the same step.
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "1234567", cx);
+    go_to(window, &book, "B2", cx);
+    assert_eq!(column_width(&book, 1, cx), None);
+    click_label(window, "货币格式", cx);
+    assert_eq!(shown(&book, "B2", cx), "¥1,234,567.00");
+    let widened = column_width(&book, 1, cx).expect("widened");
+    assert!(widened > kernova_sheet::DEFAULT_COLUMN_WIDTH, "{widened}");
+    press(window, "ctrl-z", cx);
+    assert_eq!(column_width(&book, 1, cx), None);
+    assert_eq!(shown(&book, "B2", cx), "1234567");
+    // A format that still fits leaves the width alone.
+    go_to(window, &book, "D2", cx);
+    type_cell(window, "0.5", cx);
+    go_to(window, &book, "D2", cx);
+    click_label(window, "百分比样式", cx);
+    assert_eq!(shown(&book, "D2", cx), "50%");
+    assert_eq!(column_width(&book, 3, cx), None);
+}
+
+#[gpui_kit::test]
+async fn a_right_click_on_a_column_header_offers_its_menu(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    let at = cx.update(|cx| {
+        let bounds = book
+            .read(cx)
+            .grid
+            .read(cx)
+            .cell_bounds(GridCell::new(0, 1))
+            .expect("B1 shows");
+        gpui_kit::point(bounds.center().x, bounds.top() - px(8.))
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_down(at, MouseButton::Right, cx);
+        window.pointer_up(at, MouseButton::Right, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find_by_label("列宽…").is_some());
+        assert!(window.try_find_by_label("取消隐藏").is_some());
+    })
+    .expect("window is open");
+    click_label(window, "隐藏 (Ctrl+0)", cx);
+    assert_eq!(column_width(&book, 1, cx), Some(0.0));
+    assert!(cx.update(|cx| book.read(cx).context_menu.is_none()));
+}

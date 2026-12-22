@@ -7,6 +7,7 @@
 //! `.csv`.
 
 mod grid;
+mod lines;
 mod ribbon;
 #[cfg(test)]
 mod tests;
@@ -70,6 +71,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-y", "ctrl-shift-z"), RedoEdit, Some(CONTEXT)),
     ]);
     ribbon::bind_keys(cx);
+    lines::bind_keys(cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -157,6 +159,8 @@ pub struct WorkbookWindow {
     csv_agreed: Option<PathBuf>,
     /// The ribbon's 开始 tab: its lists, colours and format painter.
     home: ribbon::HomeTab,
+    /// The right-click menu, while it is open.
+    context_menu: Option<neo_ui::PointMenu>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -207,6 +211,7 @@ impl WorkbookWindow {
             bar_expanded: false,
             csv_agreed: None,
             home: ribbon::HomeTab::new(window),
+            context_menu: None,
             _subscriptions: vec![heard, changed, typed, appearance],
         };
         this.update_title(window, cx);
@@ -311,7 +316,7 @@ impl WorkbookWindow {
         &mut self,
         grid: &Entity<DataGrid<SheetGrid>>,
         event: &GridEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -343,6 +348,12 @@ impl WorkbookWindow {
                         Ok(())
                     });
                     cx.notify();
+                });
+            }
+            GridEvent::ContextMenu { hit, position } => {
+                let (hit, position) = (*hit, *position);
+                cx.defer_in(window, move |this, window, cx| {
+                    this.open_context_menu(hit, position, window, cx)
                 });
             }
             GridEvent::ZoomBy(notches) => {
@@ -1083,7 +1094,7 @@ impl Render for WorkbookWindow {
         let formula_bar = self.formula_bar(cx);
         let tabs = self.sheet_tabs(cx);
         let status = self.status_bar(window, cx);
-        let root = Self::format_actions(v_flex(), cx);
+        let root = Self::line_actions(Self::format_actions(v_flex(), cx), cx);
         root.key_context(CONTEXT)
             .size_full()
             .bg(cx.theme().background)
@@ -1123,5 +1134,6 @@ impl Render for WorkbookWindow {
             )
             .child(tabs)
             .child(status)
+            .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))
     }
 }

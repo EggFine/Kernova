@@ -708,7 +708,7 @@ impl WorkbookWindow {
         let Some(code) = step_decimals(style.number_format.as_deref(), value, more) else {
             return;
         };
-        self.restyle(window, cx, |style| {
+        self.restyle_numbers(window, cx, |style| {
             style.number_format = Some(code.clone());
         });
     }
@@ -1193,12 +1193,12 @@ impl WorkbookWindow {
                 .accessibility_label("数字格式")
                 .on_change(cx.listener(|this, at: &usize, window, cx| {
                     let code = NUMBER_FORMATS[*at].1.map(str::to_owned);
-                    this.restyle(window, cx, |style| style.number_format = code.clone());
+                    this.restyle_numbers(window, cx, |style| style.number_format = code.clone());
                 })),
         );
         let set = |code: &'static str| {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.restyle(window, cx, |style| style.number_format = Some(code.into()))
+                this.restyle_numbers(window, cx, |style| style.number_format = Some(code.into()))
             }
         };
         let second_row = ribbon_row()
