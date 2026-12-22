@@ -344,7 +344,7 @@ impl<'a> SheetLayout<'a> {
                 && !number
                 && merge.is_none()
                 && align == Alignment::Left
-                && matches!(value, Value::Text(_));
+                && matches!(*value, Value::Text(_));
             texts.insert(
                 at,
                 CellText {

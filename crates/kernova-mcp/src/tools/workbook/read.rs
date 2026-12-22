@@ -24,7 +24,7 @@ pub(super) const TOOLS: &[Tool<Workbook>] = &[
     Tool {
         name: "read_cells",
         title: "Read cells",
-        description: "Reads a range as rows of text, each cell as the user sees it. Rows with nothing in them are left out, and so are the empty cells at a row's end. Formulas come apart from the text: each entry of `formulas` gives a block of cells and the formula of its first one, which the others hold filled down and across. Merged cells hold their content in the first; rows and columns the user cannot see are listed as hidden. A long range comes in parts: `next` is the range to read next.",
+        description: "Reads a range as rows of text, each cell as the user sees it. Rows with nothing in them are left out, and so are the empty cells at a row's end. Formulas come apart from the text: each entry of `formulas` gives a block of cells and the formula of its first one, which the others hold filled down and across. Each range in `filled_by_one_formula` shows what the formula in its first cell gives: only that cell can be changed, and the others have to stay empty. Merged cells hold their content in the first; rows and columns the user cannot see are listed as hidden. A long range comes in parts: `next` is the range to read next.",
         properties: || {
             json!({
                 "range": range_input("The cells to read: \"A1:F50\", whole columns \"A:C\", whole rows \"1:3\", a cell of another sheet \"汇总!B2\", or a name the workbook defines. Omit to read all the sheet uses."),
@@ -125,7 +125,7 @@ fn get_workbook(_: &Args, open: &OpenWorkbook) -> Result<Value, ToolError> {
         .iter()
         .enumerate()
         .take(MAX_LISTED)
-        .map(|(index, sheet)| describe_sheet(sheet, index))
+        .map(|(index, sheet)| describe_sheet(workbook, sheet, index))
         .collect();
     answer.insert("sheets".into(), Value::Array(sheets));
     let names: Vec<Value> = workbook
@@ -149,7 +149,7 @@ fn get_workbook(_: &Args, open: &OpenWorkbook) -> Result<Value, ToolError> {
 
 /// A sheet as `get_workbook` describes it: what is as in a new sheet is
 /// left out.
-fn describe_sheet(sheet: &Sheet, index: usize) -> Value {
+fn describe_sheet(workbook: &Workbook, sheet: &Sheet, index: usize) -> Value {
     let props = sheet.props();
     let mut entry = Map::new();
     entry.insert("id".into(), json!(sheet.id().to_string()));
@@ -160,7 +160,11 @@ fn describe_sheet(sheet: &Sheet, index: usize) -> Value {
     }
     entry.insert(
         "used_range".into(),
-        json!(sheet.used_range().map(|range| range.to_string())),
+        json!(
+            workbook
+                .used_range(sheet.id())
+                .map(|range| range.to_string())
+        ),
     );
     let formulas = sheet
         .cells()
@@ -216,12 +220,13 @@ fn read_cells(args: &Args, open: &OpenWorkbook) -> Result<Value, ToolError> {
         formats: args.bool("formats")?.unwrap_or(false),
         most: MAX_READ,
     };
+    let used = open.content.used_range(sheet.id());
     let mut answer = json!({
         "sheet": sheet.name(),
-        "used_range": sheet.used_range().map(|used| used.to_string()),
+        "used_range": used.map(|used| used.to_string()),
     });
-    let asked = range.or_else(|| sheet.used_range());
-    match asked.and_then(|range| used_part(sheet, range)) {
+    let asked = range.or(used);
+    match asked.and_then(|range| used_part(open.content, sheet, range)) {
         Some(range) => read_block(open.content, sheet, range, &how, &mut answer),
         None => answer["rows"] = json!([]),
     }
@@ -273,7 +278,7 @@ fn read_block(
                 chars += text.len();
             }
             cells.push(value);
-            if is_filled(sheet, at) {
+            if shows(workbook, sheet, at) {
                 filled = cells.len();
             }
         }
@@ -316,6 +321,15 @@ fn read_block(
                 json!("There are more formulas than fit. Read fewer rows at once for the others.");
         }
         answer["formulas"] = Value::Array(shown);
+    }
+    let arrays: Vec<String> = workbook
+        .spills(sheet.id())
+        .filter(|array| array.intersects(&read))
+        .take(MAX_LISTED)
+        .map(|array| array.to_string())
+        .collect();
+    if !arrays.is_empty() {
+        answer["filled_by_one_formula"] = json!(arrays);
     }
     let merged: Vec<String> = sheet
         .props()
@@ -526,15 +540,21 @@ fn find_cells(args: &Args, open: &OpenWorkbook) -> Result<Value, ToolError> {
     let mut matches = Vec::new();
     let mut total = 0;
     for sheet in sheets {
-        for (at, cell) in sheet.cells() {
-            if within.is_some_and(|range| !range.contains(at)) || !is_filled(sheet, at) {
+        let filled: Vec<CellRef> = if formulas {
+            let cells = sheet.cells().map(|(at, _)| at);
+            cells.filter(|at| is_filled(sheet, *at)).collect()
+        } else {
+            workbook.filled(sheet.id()).map(|(at, _)| at).collect()
+        };
+        for at in filled {
+            if within.is_some_and(|range| !range.contains(at)) {
                 continue;
             }
+            let cell = sheet.cell(at);
             let shown = workbook.display(sheet.id(), at);
-            let text = if formulas {
-                typed_text(cell)
-            } else {
-                shown.clone()
+            let text = match cell {
+                Some(cell) if formulas => typed_text(cell),
+                _ => shown.clone(),
             };
             let Some(place) = looking.find(&text).into_iter().next() else {
                 continue;
@@ -549,7 +569,7 @@ fn find_cells(args: &Args, open: &OpenWorkbook) -> Result<Value, ToolError> {
                 entry["shows"] = json!(excerpt(&shown, 0..0, 2 * EXCERPT_CHARS));
             } else {
                 entry["shows"] = json!(excerpt(&text, place, EXCERPT_CHARS));
-                if let Some(formula) = cell.formula_text() {
+                if let Some(formula) = cell.and_then(|cell| cell.formula_text()) {
                     entry["formula"] = json!(short(&format!("={formula}")));
                 }
             }
@@ -626,7 +646,7 @@ fn get_selected_cells(_: &Args, open: &OpenWorkbook) -> Result<Value, ToolError>
             .collect::<Vec<_>>(),
         "active_cell": cell,
     });
-    let around = data_around(sheet, active);
+    let around = data_around(workbook, sheet, active);
     if around.len() > 1 {
         answer["data_around"] = json!(around.to_string());
     }
@@ -635,8 +655,11 @@ fn get_selected_cells(_: &Args, open: &OpenWorkbook) -> Result<Value, ToolError>
     let mut room = MAX_SELECTED;
     let mut contents = Vec::new();
     for range in ranges.iter().rev().take(MAX_SELECTED_RANGES) {
-        let Some(range) = used_part(sheet, *range).filter(|range| filled_in(sheet, *range) > 0)
-        else {
+        let Some(range) = used_part(workbook, sheet, *range).filter(|range| {
+            workbook
+                .filled(sheet.id())
+                .any(|(at, _)| range.contains(at))
+        }) else {
             continue;
         };
         if room == 0 {
@@ -658,15 +681,15 @@ fn get_selected_cells(_: &Args, open: &OpenWorkbook) -> Result<Value, ToolError>
 
 /// The block of filled cells around `at`, reached diagonally too, as Excel
 /// takes it for the table a cell is in.
-fn data_around(sheet: &Sheet, at: CellRef) -> CellRange {
+fn data_around(workbook: &Workbook, sheet: &Sheet, at: CellRef) -> CellRange {
     let mut block = CellRange::cell(at);
-    let Some(used) = sheet.used_range() else {
+    let Some(used) = workbook.used_range(sheet.id()) else {
         return block;
     };
     let filled = |rows: std::ops::RangeInclusive<u32>, cols: std::ops::RangeInclusive<u32>| {
         rows.into_iter().any(|row| {
             cols.clone()
-                .any(|col| is_filled(sheet, CellRef::new(row, col)))
+                .any(|col| shows(workbook, sheet, CellRef::new(row, col)))
         })
     };
     loop {

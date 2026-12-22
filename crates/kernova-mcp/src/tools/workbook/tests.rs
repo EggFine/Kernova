@@ -180,6 +180,33 @@ fn read_cells_gives_rows_as_the_user_sees_them_and_formulas_apart() {
 }
 
 #[test]
+fn what_a_formula_spills_is_read_like_any_cell() {
+    let workbook = book(&[&["3", "=SORT(A1:A3)*2"], &["1"], &["2"]]);
+    let answer = read(&workbook, "read_cells", json!({}));
+    assert_eq!(answer["used_range"], json!("A1:B3"));
+    assert_eq!(
+        answer["rows"],
+        json!([
+            { "row": 1, "cells": ["3", "2"] },
+            { "row": 2, "cells": ["1", "4"] },
+            { "row": 3, "cells": ["2", "6"] },
+        ])
+    );
+    assert_eq!(answer["filled_by_one_formula"], json!(["B1:B3"]));
+    assert_eq!(
+        answer["formulas"],
+        json!([{ "cells": "B1", "formula": "=SORT(A1:A3)*2" }])
+    );
+    let found = read(&workbook, "find_cells", json!({ "query": "6" }));
+    assert_eq!(
+        found["matches"],
+        json!([{ "sheet": "销售", "cell": "B3", "shows": "6" }])
+    );
+    let columns = read(&workbook, "read_cells", json!({ "range": "B:B" }));
+    assert_eq!(columns["range"], json!("B1:B3"));
+}
+
+#[test]
 fn read_cells_takes_columns_rows_other_sheets_and_names() {
     let mut workbook = sales();
     edit(

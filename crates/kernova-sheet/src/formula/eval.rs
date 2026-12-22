@@ -204,6 +204,9 @@ pub(crate) struct Calc<'a> {
     /// Big ranges read as arrays, which formulas down a column often share.
     arrays: HashMap<(usize, CellRange), Arc<Array>>,
     arrays_held: usize,
+    /// Ranges, by their first cell and last column, down to a row above
+    /// which every formula in them is done.
+    ready: QuickMap<(u32, CellRef, u32), u32>,
     /// What ranges came to; see [`totals`](super::totals).
     pub(super) totals: Totals,
     /// Where values are in the arrays that are searched over and over.
@@ -247,6 +250,7 @@ impl<'a> Calc<'a> {
             random: super::clock::seed(),
             arrays: HashMap::new(),
             arrays_held: 0,
+            ready: QuickMap::default(),
             totals: Totals::default(),
             indexes: Indexes::default(),
         }
@@ -780,9 +784,28 @@ impl<'a> Calc<'a> {
             if touched.is_some_and(|touched| touched.intersects(range))
                 || !self.spills.is_empty(*sheet)
             {
-                self.read(*sheet, *range, &mut |_, _| {});
+                self.settle_range(*sheet, *range);
             }
         }
+    }
+
+    /// Waits for every formula in a range, but not again for those of one
+    /// that many formulas read.
+    fn settle_range(&mut self, sheet: usize, range: CellRange) {
+        let key = (sheet as u32, range.start, range.end.col);
+        let mut rest = range;
+        if let Some(&row) = self.ready.get(&key) {
+            if row >= range.end.row {
+                return;
+            }
+            rest.start.row = row + 1;
+        }
+        let low = std::mem::replace(&mut self.low, u32::MAX);
+        self.read(sheet, rest, &mut |_, _| {});
+        if self.low == u32::MAX && !self.stopped() {
+            self.ready.insert(key, range.end.row);
+        }
+        self.low = self.low.min(low);
     }
 
     /// The last row and column a sheet uses, if it uses any.

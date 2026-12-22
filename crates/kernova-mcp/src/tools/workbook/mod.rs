@@ -268,10 +268,10 @@ fn cell_of<'a>(
 /// The range without the empty rows and columns that whole columns, whole
 /// rows and ranges running to the sheet's end take in: `None` if nothing
 /// is left.
-fn used_part(sheet: &Sheet, range: CellRange) -> Option<CellRange> {
+fn used_part(workbook: &Workbook, sheet: &Sheet, range: CellRange) -> Option<CellRange> {
     let mut end = range.end;
     if end.row == MAX_ROWS - 1 || end.col == MAX_COLS - 1 {
-        let used = sheet.used_range()?;
+        let used = workbook.used_range(sheet.id())?;
         if end.row == MAX_ROWS - 1 {
             end.row = used.end.row;
         }
@@ -287,8 +287,8 @@ fn used_part(sheet: &Sheet, range: CellRange) -> Option<CellRange> {
 
 /// The [`used_part`] of a range whose cells one call changes each: refused
 /// if nothing is left or it holds too many.
-fn workable(sheet: &Sheet, range: CellRange) -> Result<CellRange, ToolError> {
-    let part = used_part(sheet, range).ok_or_else(|| {
+fn workable(workbook: &Workbook, sheet: &Sheet, range: CellRange) -> Result<CellRange, ToolError> {
+    let part = used_part(workbook, sheet, range).ok_or_else(|| {
         ToolError::new(format!(
             "{range} is empty on {:?}, so there is nothing to work on. Give the cells themselves, such as \"B2:B20\".",
             sheet.name()
@@ -335,6 +335,12 @@ fn is_filled(sheet: &Sheet, at: CellRef) -> bool {
     sheet
         .cell(at)
         .is_some_and(|cell| cell.content != CellContent::Value(CellValue::Empty))
+}
+
+/// Whether a cell shows something: what it holds, or what a formula in
+/// another cell gives there.
+fn shows(workbook: &Workbook, sheet: &Sheet, at: CellRef) -> bool {
+    is_filled(sheet, at) || workbook.spill_at(sheet.id(), at).is_some()
 }
 
 /// How many cells of a range hold something.
