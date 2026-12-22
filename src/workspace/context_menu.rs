@@ -8,7 +8,9 @@
 //! it, the selection stays. Shift+F10 or the menu key opens it at the
 //! cursor.
 
-use super::{EditFont, EditParagraph, InsertLink, ShowContextMenu, Workspace};
+use super::{
+    EditFont, EditParagraph, GoToComment, InsertLink, NewComment, ShowContextMenu, Workspace,
+};
 use gpui_kit::*;
 use kernova_editor::actions as editor_actions;
 use kernova_editor::{Editor, TableCommand};
@@ -55,6 +57,8 @@ impl Workspace {
         let place = formatting.table;
         let collapsed = editor.selection().is_collapsed();
         let link = editor.link_here();
+        let can_comment = editor.can_comment();
+        let commented = editor.active_comment();
         let editor = self.editor.downgrade();
         let workspace = cx.entity().downgrade();
         let builder = move |menu: neo_ui::Menu, _: &mut Window, _: &mut App| {
@@ -131,7 +135,7 @@ impl Workspace {
                     })),
             };
             menu = menu.separator();
-            match &link {
+            menu = match &link {
                 Some(_) => menu
                     .item(on_workspace(
                         "编辑超链接… (Ctrl+K)",
@@ -149,6 +153,23 @@ impl Workspace {
                 None => menu.item(on_workspace("链接… (Ctrl+K)", |this, window, cx| {
                     this.insert_link(&InsertLink, window, cx)
                 })),
+            };
+            if can_comment {
+                menu = menu.item(on_workspace(
+                    "新建批注 (Ctrl+Alt+M)",
+                    |this, window, cx| this.new_comment(&NewComment, window, cx),
+                ));
+            }
+            match commented {
+                Some(_) => menu
+                    .item(on_workspace(
+                        "转到批注 (Alt+F12)",
+                        |this, window, cx| this.go_to_comment(&GoToComment, window, cx),
+                    ))
+                    .item(on_workspace("删除批注", |this, window, cx| {
+                        this.delete_comment(window, cx)
+                    })),
+                None => menu,
             }
         };
         // Where the cursor is, not under the document's corner: neo-ui's
