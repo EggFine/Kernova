@@ -428,6 +428,112 @@ async fn saving_as_kns_and_xlsx_reads_back_the_same(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The sample as an Excel file with something Kernova does not show: a
+/// comment, or macros.
+fn write_with(dir: &Path, name: &str, macros: bool) -> PathBuf {
+    const TYPES: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+    const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let path = write_sample(dir, name, WorkbookFormat::Xlsx);
+    let bytes = std::fs::read(&path).expect("read the sample");
+    let mut editor = kernova_ooxml::edit::Editor::open(&bytes).expect("open the package");
+    let (from, part, content_type, content, kind) = if macros {
+        (
+            "xl/workbook.xml",
+            "xl/vbaProject.bin",
+            "application/vnd.ms-office.vbaProject".to_owned(),
+            b"macros".to_vec(),
+            "http://schemas.microsoft.com/office/2006/relationships/vbaProject".to_owned(),
+        )
+    } else {
+        let comments = r#"<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>小王</author></authors><commentList><comment ref="B2" authorId="0"><text><t>核对过</t></text></comment></commentList></comments>"#;
+        (
+            "xl/worksheets/sheet1.xml",
+            "xl/comments1.xml",
+            format!("{TYPES}.comments+xml"),
+            comments.into(),
+            format!("{RELS}/comments"),
+        )
+    };
+    let part = editor.add(part, &content_type, content).expect("add it");
+    editor.relate(from, &kind, &part, false).expect("relate it");
+    let edited = editor.finish().expect("write the package");
+    std::fs::write(&path, edited.bytes).expect("write the file");
+    path
+}
+
+/// What an Excel file holds besides stays in it: saving says nothing and
+/// asks nothing.
+#[gpui_kit::test]
+async fn saving_an_excel_file_keeps_what_does_not_show(cx: &mut TestAppContext) {
+    let dir = folder("keep", cx);
+    let path = write_with(&dir, "报表.xlsx", false);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path.clone(), cx);
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "2000", cx);
+    press(window, "ctrl-s", cx);
+    assert!(!modified(&book, cx), "saved without a question");
+    let (_, again) = kernova_format::workbook::open(&path).expect("read back");
+    assert_eq!(again.kept, ["批注 1 条"]);
+    let sales = again.workbook.sheets()[0].id();
+    let value = again.workbook.value(sales, CellRef::new(1, 1));
+    assert_eq!(value, Value::Number(2000.));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn macros_go_only_when_the_user_says_so(cx: &mut TestAppContext) {
+    let dir = folder("macros", cx);
+    let source = write_with(&dir, "报表.xlsm", true);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, source.clone(), cx);
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "2000", cx);
+    // The file's own kind takes them.
+    press(window, "ctrl-s", cx);
+    assert!(!modified(&book, cx));
+    let kept = |path: &Path| kernova_format::workbook::open(path).expect("read").1.kept;
+    assert_eq!(kept(&source), ["宏（不会运行）"]);
+    // Another kind does not, and the question offers one that does.
+    let plain = dir.join("报表.xlsx");
+    press(window, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(plain.clone()));
+    settle(window, cx);
+    assert!(!plain.exists(), "not before the answer");
+    click_label(window, "去掉宏再保存", cx);
+    assert!(plain.exists() && kept(&plain).is_empty());
+    // Asked once for a file.
+    type_cell(window, "3000", cx);
+    press(window, "ctrl-s", cx);
+    assert!(!modified(&book, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn changes_another_program_made_are_not_saved_over_unasked(cx: &mut TestAppContext) {
+    let dir = folder("elsewhere", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path.clone(), cx);
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "2000", cx);
+    // Saving here is no change made elsewhere.
+    press(window, "ctrl-s", cx);
+    type_cell(window, "3000", cx);
+    press(window, "ctrl-s", cx);
+    assert!(!modified(&book, cx));
+
+    std::fs::write(&path, b"from elsewhere").expect("write over it");
+    type_cell(window, "4000", cx);
+    press(window, "ctrl-s", cx);
+    assert!(modified(&book, cx), "not saved yet");
+    assert_eq!(std::fs::read(&path).unwrap(), b"from elsewhere");
+    click_label(window, "仍然覆盖", cx);
+    assert!(!modified(&book, cx));
+    kernova_format::workbook::open(&path).expect("a workbook again");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui_kit::test]
 async fn saving_as_csv_says_what_it_loses_first(cx: &mut TestAppContext) {
     let dir = folder("csv", cx);

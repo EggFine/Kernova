@@ -4167,6 +4167,7 @@ dependencies = [
  "kernova-editor",
  "kernova-format",
  "kernova-mcp",
+ "kernova-ooxml",
  "kernova-sheet",
  "kernova-slides",
  "log",
@@ -4337,6 +4338,7 @@ dependencies = [
  "kernova-document",
  "kernova-ooxml",
  "kernova-sheet",
+ "quick-xml 0.42.0",
  "thiserror 2.0.21",
  "zip",
 ]

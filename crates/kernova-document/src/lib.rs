@@ -33,6 +33,7 @@ mod page;
 mod paragraph;
 mod search;
 mod settle;
+mod source;
 mod step;
 mod story;
 mod style;
@@ -62,6 +63,7 @@ pub use list::{ListDef, ListKind, ListRef, MAX_LIST_LEVEL};
 pub use page::{Margins, PageSetup, PaperSize};
 pub use paragraph::{Paragraph, Run};
 pub use search::find_in_text;
+pub use source::SourceFile;
 pub use step::{Lines, Part, Setting, Step, Stretch};
 pub use story::{StoryId, StoryKind};
 pub use style::{

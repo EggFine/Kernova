@@ -1,8 +1,9 @@
 //! Adjusting references when rows, columns or sheets change, and when a
 //! formula is copied.
 
-use super::ast::{Addr, Area, Expr, Line, Reference};
+use super::ast::{Addr, Area, Expr, Line, Reference, write_sheet};
 use super::parse::parse;
+use super::tokens::{Named, references};
 use crate::cell::{MAX_COLS, MAX_ROWS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +78,7 @@ impl Shift<'_> {
         self.pair(index, index).map(|(i, _)| i)
     }
 
-    fn area(&self, area: Area) -> Option<Area> {
+    pub(crate) fn area(&self, area: Area) -> Option<Area> {
         let rows = self.axis == Axis::Rows;
         let get = |a: &Addr| if rows { a.row } else { a.col };
         let set = |a: &mut Addr, v: u32| {
@@ -115,10 +116,82 @@ impl Shift<'_> {
 }
 
 /// Applies `f` to a formula's references, giving the new text if anything
-/// changed. Formulas Kernova cannot read are left as they are.
+/// changed. In a formula Kernova cannot read, the references are found
+/// without it and the rest stays as it was written.
 fn rewrite(text: &str, mut f: impl FnMut(&Reference) -> Option<Reference>) -> Option<String> {
-    let mut expr = parse(text).ok()?;
-    expr.map_refs(&mut f).then(|| expr.to_text())
+    match parse(text) {
+        Ok(mut expr) => expr.map_refs(&mut f).then(|| expr.to_text()),
+        Err(_) => rewrite_tokens(text, f),
+    }
+}
+
+/// Applies `f` to the references found in any formula text, giving the new
+/// text if anything changed. A reference to a run of sheets
+/// (`一月:三月!A1`) keeps its cells, as in Excel, and follows the names of
+/// its first and last sheet.
+pub(crate) fn rewrite_tokens(
+    text: &str,
+    mut f: impl FnMut(&Reference) -> Option<Reference>,
+) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    let mut changed = false;
+    for found in references(text) {
+        let area = found.area;
+        let mut written = String::new();
+        let same = match &found.sheet {
+            Named::Own | Named::One(_) => {
+                let sheet = match &found.sheet {
+                    Named::One(name) => Some(name.clone()),
+                    _ => None,
+                };
+                let old = Reference { sheet, area };
+                let new = f(&old);
+                match &new {
+                    Some(new) => new.write(&mut written),
+                    None => written.push_str("#REF!"),
+                }
+                new.as_ref() == Some(&old)
+            }
+            Named::Run(first, last) => {
+                // Asked with the whole sheet, which only a change to the
+                // sheet itself changes.
+                let line = |index| Line { index, abs: true };
+                let mut end = |name: &str| {
+                    f(&Reference {
+                        sheet: Some(name.to_owned()),
+                        area: Area::Cols(line(0), line(MAX_COLS - 1)),
+                    })
+                    .and_then(|new| new.sheet)
+                };
+                let ends = (end(first), end(last));
+                let same = ends.0.as_ref() == Some(first) && ends.1.as_ref() == Some(last);
+                match ends {
+                    (Some(a), Some(b)) => write_run(&mut written, &a, &b, area),
+                    _ => written.push_str("#REF!"),
+                }
+                same
+            }
+        };
+        if !same {
+            out.push_str(&text[from..found.span.start]);
+            out.push_str(&written);
+            from = found.span.end;
+            changed = true;
+        }
+    }
+    out.push_str(&text[from..]);
+    changed.then_some(out)
+}
+
+/// Writes a reference to a run of sheets.
+pub(crate) fn write_run(out: &mut String, first: &str, last: &str, area: Area) {
+    if super::ast::needs_quotes(first) || super::ast::needs_quotes(last) {
+        write_sheet(out, &format!("{first}:{last}"));
+    } else {
+        out.push_str(&format!("{first}:{last}!"));
+    }
+    area.write(out);
 }
 
 fn same_sheet(a: &str, b: &str) -> bool {
@@ -158,9 +231,9 @@ pub(crate) fn delete_sheet_in_formula(text: &str, deleted: &str) -> Option<Strin
     })
 }
 
-/// A formula copied `rows` down and `cols` right: relative references move
-/// with it, and those that would leave the sheet become `#REF!`.
-pub(crate) fn offset_formula(expr: &mut Expr, rows: i64, cols: i64) -> bool {
+/// What a formula copied `rows` down and `cols` right refers to in place of
+/// `area`: relative ends move with it. `None` if that leaves the sheet.
+pub(crate) fn offset_area(area: Area, rows: i64, cols: i64) -> Option<Area> {
     let shift = |value: u32, by: i64, abs: bool, max: u32| -> Option<u32> {
         if abs {
             return Some(value);
@@ -175,34 +248,39 @@ pub(crate) fn offset_formula(expr: &mut Expr, rows: i64, cols: i64) -> bool {
             ..a
         })
     };
+    Some(match area {
+        Area::Cell(a) => Area::Cell(addr(a)?),
+        Area::Range(a, b) => Area::Range(addr(a)?, addr(b)?),
+        Area::Rows(a, b) => Area::Rows(
+            Line {
+                index: shift(a.index, rows, a.abs, MAX_ROWS)?,
+                ..a
+            },
+            Line {
+                index: shift(b.index, rows, b.abs, MAX_ROWS)?,
+                ..b
+            },
+        ),
+        Area::Cols(a, b) => Area::Cols(
+            Line {
+                index: shift(a.index, cols, a.abs, MAX_COLS)?,
+                ..a
+            },
+            Line {
+                index: shift(b.index, cols, b.abs, MAX_COLS)?,
+                ..b
+            },
+        ),
+    })
+}
+
+/// A formula copied `rows` down and `cols` right: relative references move
+/// with it, and those that would leave the sheet become `#REF!`.
+pub(crate) fn offset_formula(expr: &mut Expr, rows: i64, cols: i64) -> bool {
     expr.map_refs(&mut |reference| {
-        let area = match reference.area {
-            Area::Cell(a) => Area::Cell(addr(a)?),
-            Area::Range(a, b) => Area::Range(addr(a)?, addr(b)?),
-            Area::Rows(a, b) => Area::Rows(
-                Line {
-                    index: shift(a.index, rows, a.abs, MAX_ROWS)?,
-                    ..a
-                },
-                Line {
-                    index: shift(b.index, rows, b.abs, MAX_ROWS)?,
-                    ..b
-                },
-            ),
-            Area::Cols(a, b) => Area::Cols(
-                Line {
-                    index: shift(a.index, cols, a.abs, MAX_COLS)?,
-                    ..a
-                },
-                Line {
-                    index: shift(b.index, cols, b.abs, MAX_COLS)?,
-                    ..b
-                },
-            ),
-        };
         Some(Reference {
             sheet: reference.sheet.clone(),
-            area,
+            area: offset_area(reference.area, rows, cols)?,
         })
     })
 }
@@ -261,18 +339,18 @@ pub(crate) struct Move<'a> {
 }
 
 impl Move<'_> {
-    fn in_source(&self, a: Addr) -> bool {
+    pub(crate) fn in_source(&self, a: Addr) -> bool {
         (self.top..=self.bottom).contains(&a.row) && (self.left..=self.right).contains(&a.col)
     }
 
-    fn in_destination(&self, a: Addr) -> bool {
+    pub(crate) fn in_destination(&self, a: Addr) -> bool {
         let row = i64::from(a.row) - self.rows;
         let col = i64::from(a.col) - self.cols;
         (i64::from(self.top)..=i64::from(self.bottom)).contains(&row)
             && (i64::from(self.left)..=i64::from(self.right)).contains(&col)
     }
 
-    fn moved(&self, a: Addr) -> Addr {
+    pub(crate) fn moved(&self, a: Addr) -> Addr {
         Addr {
             row: (i64::from(a.row) + self.rows) as u32,
             col: (i64::from(a.col) + self.cols) as u32,
@@ -282,7 +360,7 @@ impl Move<'_> {
 
     /// The cells a reference covers, if it names cells and not whole rows
     /// or columns.
-    fn corners(area: Area) -> Option<(Addr, Addr)> {
+    pub(crate) fn corners(area: Area) -> Option<(Addr, Addr)> {
         match area {
             Area::Cell(a) => Some((a, a)),
             Area::Range(a, b) => Some((a, b)),

@@ -35,6 +35,7 @@ mod sheet;
 mod sort;
 mod style;
 mod themed;
+mod trail;
 mod transaction;
 mod workbook;
 
@@ -57,11 +58,12 @@ pub use style::{
     BorderKind, BorderLine, Borders, CellStyle, DEFAULT_FONT, DEFAULT_FONT_SIZE, HAlign, StyleId,
     VAlign,
 };
+pub use trail::{Change, Placed};
 pub use transaction::{Step, Transaction, Tx, is_evaluable, normalize_formula};
 pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 
 // The types the model shares with Kernova's documents.
-pub use kernova_document::{Metadata, Origin};
+pub use kernova_document::{Metadata, Origin, SourceFile};
 pub use kernova_theme::{
     Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };

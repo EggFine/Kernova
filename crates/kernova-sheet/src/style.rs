@@ -147,6 +147,13 @@ pub struct CellStyle {
     pub wrap: bool,
     #[serde(skip_serializing_if = "Borders::is_none")]
     pub borders: Borders,
+    /// The cell format of the Excel file the workbook came from that this
+    /// style started as, by its place there, when that format holds more
+    /// than Kernova reads: a theme's colour, text at an angle, a locked
+    /// cell. A style made from this one keeps it, so that saving changes
+    /// that format instead of starting from nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_format: Option<u32>,
 }
 
 impl CellStyle {
@@ -158,6 +165,14 @@ impl CellStyle {
     /// Whether the style is the default, so a cell need not name it.
     pub fn is_default(&self) -> bool {
         *self == CellStyle::default()
+    }
+
+    /// Whether both look the same, whatever format of a file they started
+    /// as.
+    pub fn looks_like(&self, other: &CellStyle) -> bool {
+        let mut other = other.clone();
+        other.file_format = self.file_format;
+        *self == other
     }
 
     /// The same style with a number format, `General` meaning none.

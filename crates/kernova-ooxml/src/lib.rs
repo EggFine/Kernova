@@ -6,7 +6,9 @@
 //! Errors here are generic; each format crate turns them into messages that
 //! name its own kind of file.
 
+pub mod edit;
 pub mod package;
+pub mod tree;
 pub mod xml;
 
 pub use package::{Package, PackageWriter, Relationship, Relationships, is_legacy_office};
