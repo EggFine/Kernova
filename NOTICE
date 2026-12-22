@@ -20,5 +20,12 @@ Parts of the worksheet functions are ported from IronCalc
 2023 - Present IronCalc contributors and 2026 - Present IronCalc GmbH,
 under the MIT license; see licenses/IronCalc-MIT.txt.
 
+Some of the answers the worksheet functions are tested against, in
+crates/kernova-sheet/tests/excel-answers, were recorded from Excel by
+ExcelFinancialFunctions (Copyright 2010-2013 its authors), Apache POI
+(Copyright The Apache Software Foundation) and SheetJS (Copyright
+SheetJS LLC), under the Apache License 2.0; see licenses/Apache-2.0.txt.
+They are no part of the program itself.
+
 Kernova 以 GNU 通用公共许可证第 3 版（仅此版本）发布，见 LICENSE；不按
 GPL 开源时可以向 EggFine 购买商业授权，见 COMMERCIAL.md。
