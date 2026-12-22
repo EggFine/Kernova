@@ -16,6 +16,7 @@
 //! tab and `'\u{c}'` (form feed) a page break.
 
 pub mod base64;
+mod changes;
 mod document;
 mod error;
 mod header_footer;
@@ -30,6 +31,7 @@ mod style;
 mod table;
 mod transaction;
 
+pub use changes::{BlocksReplaced, Changes};
 pub use document::{
     Block, BlockContent, Document, DocumentBuilder, Imported, Metadata, Position, Range,
 };
