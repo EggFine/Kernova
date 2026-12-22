@@ -537,7 +537,7 @@ mod tests {
         let mut builder = Document::builder();
         builder.meta.title = Some("季度报告".into());
         builder.meta.author = Some("Kernova".into());
-        builder.page = PageSetup::letter().rotated();
+        builder.last_section.page = PageSetup::letter().rotated();
         let list = builder.add_list(ListDef::ordered(3));
         let mut body = Paragraph::with_text("正文，").with_run(Run::styled(
             "加粗红字",
