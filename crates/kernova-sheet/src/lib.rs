@@ -61,3 +61,5 @@ pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 
 // The types the model shares with Kernova's documents.
 pub use kernova_document::{Color, Metadata, Origin};
+// What the three kinds of file share for undo.
+pub use kernova_history::{RequestId, RequestState, Revision};

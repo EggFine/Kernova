@@ -1,0 +1,471 @@
+//! Typing and deleting text, and the input method.
+
+use super::{EditKind, Editor, EditorEvent, Selection};
+use crate::actions::*;
+use crate::links;
+use gpui_kit::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
+use kernova_document::{
+    BlockId, Document, EditError, Origin, Paragraph, Position, Range, Run, RunProps, Transaction,
+    Tx,
+};
+
+/// Text being composed with an input method: inserted into the document so
+/// it shows in place, but kept out of the undo history until it is committed.
+pub(super) struct Composition {
+    pub(super) block: BlockId,
+    pub(super) range: std::ops::Range<usize>,
+    pub(super) transaction: Transaction,
+}
+
+impl Editor {
+    /// Inserts typed or pasted text in place of the selection.
+    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if text.contains('\n') {
+            self.insert_plain_lines(&text, window, cx);
+            return;
+        }
+        let pending = self.pending.take();
+        self.edit(EditKind::Typing, window, cx, |tx, selection| {
+            let at = delete_selection(tx, selection)?;
+            let props = pending.unwrap_or_else(|| props_at(tx.doc(), at));
+            let end = tx.insert_text_with(at, &text, props)?;
+            Ok(Selection::collapsed(end))
+        });
+    }
+
+    /// Inserts text with line breaks as separate paragraphs in the style of
+    /// the paragraph at the cursor.
+    fn insert_plain_lines(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            let at = delete_selection(tx, selection)?;
+            let template = tx.doc().paragraph(at.block).cloned().unwrap_or_default();
+            let props = props_at(tx.doc(), at);
+            let fragment: Vec<Paragraph> = text
+                .split('\n')
+                .map(|line| Paragraph {
+                    runs: vec![Run::styled(line, props.clone())],
+                    ..template.clone()
+                })
+                .collect();
+            let end = tx.insert_fragment(at, fragment)?;
+            Ok(Selection::collapsed(end))
+        });
+    }
+
+    /// Keeps composed text: records it for undo and ends the composition.
+    pub(super) fn commit_composition(&mut self) {
+        let Some(composition) = self.composition.take() else {
+            return;
+        };
+        let start = Position::new(composition.block, composition.range.start);
+        let end = Position::new(composition.block, composition.range.end);
+        let mut transaction = composition.transaction;
+        transaction.selection_before = Some(Range::collapsed(start));
+        transaction.selection_after = Some(Range::collapsed(end));
+        self.history.record(transaction);
+        self.modified = true;
+    }
+
+    /// Takes composed text back out of the document, returning where it
+    /// started.
+    fn cancel_composition(&mut self) -> Option<Position> {
+        let composition = self.composition.take()?;
+        if let Err(error) = self.doc.apply(&composition.transaction.inverted()) {
+            log::warn!("could not remove composed text: {error}");
+        }
+        self.bump_revision();
+        Some(Position::new(composition.block, composition.range.start))
+    }
+
+    fn select_utf16(&mut self, range: std::ops::Range<usize>) {
+        let block = self.selection.head.block;
+        let text = self.paragraph_text(block);
+        let start = utf16_to_byte(&text, range.start);
+        let end = utf16_to_byte(&text, range.end);
+        self.selection = Selection {
+            anchor: Position::new(block, start),
+            head: Position::new(block, end),
+            upstream: false,
+        };
+    }
+
+    fn delete_backward(&mut self, by_word: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selection.is_collapsed() {
+            self.edit(EditKind::Other, window, cx, |tx, selection| {
+                Ok(Selection::collapsed(delete_selection(tx, selection)?))
+            });
+            return;
+        }
+        let head = self.selection.head;
+        let in_list = self
+            .doc
+            .paragraph(head.block)
+            .is_some_and(|p| p.list.is_some());
+        if head.offset == 0 && in_list {
+            self.edit(EditKind::Other, window, cx, |tx, selection| {
+                tx.set_list(head.block, None)?;
+                Ok(selection)
+            });
+            return;
+        }
+        let from = self.step(head, false, by_word);
+        if from == head {
+            return;
+        }
+        if self.crosses_cells(from, head) {
+            self.remove_empty_beside_table(head, from, window, cx);
+            return;
+        }
+        self.edit(EditKind::Other, window, cx, |tx, _| {
+            Ok(Selection::collapsed(tx.delete(Range::new(from, head))?))
+        });
+    }
+
+    fn delete_forward(&mut self, by_word: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selection.is_collapsed() {
+            self.edit(EditKind::Other, window, cx, |tx, selection| {
+                Ok(Selection::collapsed(delete_selection(tx, selection)?))
+            });
+            return;
+        }
+        let head = self.selection.head;
+        let to = self.step(head, true, by_word);
+        if to == head {
+            return;
+        }
+        if self.crosses_cells(head, to) {
+            self.remove_empty_beside_table(head, to, window, cx);
+            return;
+        }
+        self.edit(EditKind::Other, window, cx, |tx, _| {
+            Ok(Selection::collapsed(tx.delete(Range::new(head, to))?))
+        });
+    }
+
+    pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_backward(false, window, cx);
+    }
+
+    pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_forward(false, window, cx);
+    }
+
+    pub(super) fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_backward(true, window, cx);
+    }
+
+    pub(super) fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_forward(true, window, cx);
+    }
+
+    pub(super) fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            let at = delete_selection(tx, selection)?;
+            let paragraph = tx.doc().paragraph(at.block).cloned().unwrap_or_default();
+            // Enter in an empty list item ends the list, as in Word.
+            if paragraph.list.is_some() && paragraph.is_empty() {
+                tx.set_list(at.block, None)?;
+                return Ok(Selection::collapsed(at));
+            }
+            Ok(Selection::collapsed(tx.split_block(at)?))
+        });
+    }
+
+    pub(super) fn line_break(
+        &mut self,
+        _: &LineBreak,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.insert_break(kernova_document::LINE_BREAK, window, cx);
+    }
+
+    pub(super) fn insert_page_break(
+        &mut self,
+        _: &InsertPageBreak,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.insert_break(kernova_document::PAGE_BREAK, window, cx);
+    }
+
+    fn insert_break(&mut self, ch: char, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(EditKind::Other, window, cx, |tx, selection| {
+            let at = delete_selection(tx, selection)?;
+            let props = props_at(tx.doc(), at);
+            let end = tx.insert_text_with(at, &ch.to_string(), props)?;
+            Ok(Selection::collapsed(end))
+        });
+    }
+
+    pub(super) fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_to_cell(true, window, cx) {
+            return;
+        }
+        let at_item_start = self.selection.is_collapsed() && self.selection.head.offset == 0;
+        let spans = !self.selection.is_collapsed()
+            && self.selection.anchor.block != self.selection.head.block;
+        if (at_item_start || spans) && self.change_list_level(true, window, cx) {
+            return;
+        }
+        self.insert("\t", window, cx);
+    }
+
+    pub(super) fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_to_cell(false, window, cx) {
+            return;
+        }
+        self.change_list_level(false, window, cx);
+    }
+
+    pub fn insert_page_break_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert_page_break(&InsertPageBreak, window, cx);
+    }
+}
+
+/// Input method support. The text the platform sees is the paragraph the
+/// cursor is in, measured in UTF-16 code units.
+impl EntityInputHandler for Editor {
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.paragraph_text(self.selection.head.block);
+        let start = utf16_to_byte(&text, range_utf16.start);
+        let end = utf16_to_byte(&text, range_utf16.end).max(start);
+        adjusted_range.replace(byte_to_utf16(&text, start)..byte_to_utf16(&text, end));
+        Some(text[start..end].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let Selection { anchor, head, .. } = self.selection;
+        let text = self.paragraph_text(head.block);
+        let head16 = byte_to_utf16(&text, head.offset);
+        if anchor.block != head.block {
+            return Some(UTF16Selection {
+                range: head16..head16,
+                reversed: false,
+            });
+        }
+        let anchor16 = byte_to_utf16(&text, anchor.offset);
+        Some(UTF16Selection {
+            range: anchor16.min(head16)..anchor16.max(head16),
+            reversed: head16 < anchor16,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        let composition = self.composition.as_ref()?;
+        if composition.block != self.selection.head.block {
+            return None;
+        }
+        let text = self.paragraph_text(composition.block);
+        Some(
+            byte_to_utf16(&text, composition.range.start)
+                ..byte_to_utf16(&text, composition.range.end),
+        )
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composition();
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(start) = self.cancel_composition() {
+            self.selection = Selection::collapsed(start);
+        } else if let Some(range) = range_utf16 {
+            self.select_utf16(range);
+        }
+        if text.is_empty() {
+            if !self.selection.is_collapsed() {
+                self.edit(EditKind::Other, window, cx, |tx, selection| {
+                    Ok(Selection::collapsed(delete_selection(tx, selection)?))
+                });
+            } else {
+                cx.notify();
+            }
+            return;
+        }
+        self.insert(text, window, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<std::ops::Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = match self.cancel_composition() {
+            Some(start) => start,
+            None => {
+                if let Some(range) = range_utf16 {
+                    self.select_utf16(range);
+                }
+                if !self.selection.is_collapsed() {
+                    self.edit(EditKind::Other, window, cx, |tx, selection| {
+                        Ok(Selection::collapsed(delete_selection(tx, selection)?))
+                    });
+                }
+                self.selection.head
+            }
+        };
+        if new_text.is_empty() {
+            self.selection = Selection::collapsed(at);
+            self.bump_revision();
+            cx.notify();
+            return;
+        }
+        let props = self
+            .pending
+            .clone()
+            .unwrap_or_else(|| props_at(&self.doc, at));
+        match self
+            .doc
+            .edit(Origin::User, |tx| tx.insert_text_with(at, new_text, props))
+        {
+            Ok((end, transaction)) => {
+                self.composition = Some(Composition {
+                    block: at.block,
+                    range: at.offset..end.offset,
+                    transaction,
+                });
+                self.modified = true;
+                let head = match new_selected_range {
+                    Some(range) => {
+                        let offset = at.offset + utf16_to_byte(new_text, range.end);
+                        Position::new(at.block, offset)
+                    }
+                    None => end,
+                };
+                self.selection = Selection::collapsed(head);
+            }
+            Err(error) => log::warn!("could not show composed text: {error}"),
+        }
+        self.bump_revision();
+        self.autoscroll = true;
+        cx.emit(EditorEvent::Edited);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let block = self.selection.head.block;
+        let text = self.paragraph_text(block);
+        let offset = utf16_to_byte(&text, range_utf16.start);
+        self.window_caret(Position::new(block, offset))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (pos, _) = self.window_hit(point)?;
+        if pos.block != self.selection.head.block {
+            return None;
+        }
+        Some(byte_to_utf16(&self.paragraph_text(pos.block), pos.offset))
+    }
+}
+
+/// Deletes the selection, if any, and returns where it was.
+pub(super) fn delete_selection(
+    tx: &mut Tx<'_>,
+    selection: Selection,
+) -> Result<Position, EditError> {
+    if selection.is_collapsed() {
+        Ok(selection.head)
+    } else {
+        tx.delete(selection.range())
+    }
+}
+
+/// The formatting text typed at `at` takes. Text typed at either end of a
+/// link is not part of it, as in Word.
+pub(super) fn props_at(doc: &Document, at: Position) -> RunProps {
+    doc.paragraph(at.block)
+        .map(|paragraph| {
+            let mut props = paragraph.props_at(at.offset);
+            if props.link.is_some() && !links::is_inside_link(paragraph, at.offset) {
+                links::unlink(&mut props);
+            }
+            props
+        })
+        .unwrap_or_default()
+}
+
+fn utf16_to_byte(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (index, ch) in text.char_indices() {
+        if units >= utf16 {
+            return index;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
+}
+
+fn byte_to_utf16(text: &str, byte: usize) -> usize {
+    text[..byte.min(text.len())]
+        .chars()
+        .map(char::len_utf16)
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_offsets() {
+        let text = "a中😀b";
+        assert_eq!(byte_to_utf16(text, 0), 0);
+        assert_eq!(byte_to_utf16(text, 1), 1);
+        assert_eq!(byte_to_utf16(text, 4), 2);
+        assert_eq!(byte_to_utf16(text, 8), 4);
+        assert_eq!(utf16_to_byte(text, 4), 8);
+        assert_eq!(utf16_to_byte(text, 2), 4);
+        assert_eq!(utf16_to_byte(text, 99), text.len());
+    }
+}

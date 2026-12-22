@@ -57,6 +57,7 @@ kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-editor = { path = "crates/kernova-editor" }
 kernova-format = { path = "crates/kernova-format" }
+kernova-history = { path = "crates/kernova-history" }
 kernova-mcp = { path = "crates/kernova-mcp" }
 kernova-ooxml = { path = "crates/kernova-ooxml" }
 kernova-pdf = { path = "crates/kernova-pdf" }
