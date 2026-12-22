@@ -17,10 +17,22 @@ use std::collections::HashMap;
 
 const SHEET_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 
-pub(crate) fn export(workbook: &Workbook) -> Result<Vec<u8>, XlsxError> {
+/// The main part's content type in an `.xlsx` file.
+const WORKBOOK_CT: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+/// The same in an `.xlsm` file. Excel refuses to open a file whose
+/// extension and content type disagree, macros or not.
+const MACRO_WORKBOOK_CT: &str = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
+
+pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>, XlsxError> {
     let mut package = PackageWriter::new();
     let sheets = workbook.sheets();
-    package.add("[Content_Types].xml", &content_types(sheets.len()))?;
+    let main = if macro_enabled {
+        MACRO_WORKBOOK_CT
+    } else {
+        WORKBOOK_CT
+    };
+    package.add("[Content_Types].xml", &content_types(sheets.len(), main))?;
     package.add("_rels/.rels", &root_rels())?;
     package.add("docProps/core.xml", &core(workbook))?;
     package.add("docProps/app.xml", &app(workbook))?;
@@ -41,7 +53,7 @@ pub(crate) fn export(workbook: &Workbook) -> Result<Vec<u8>, XlsxError> {
     Ok(package.finish()?)
 }
 
-fn content_types(sheets: usize) -> String {
+fn content_types(sheets: usize, main: &str) -> String {
     let mut w = Writer::new();
     w.open("Types", &[("xmlns", CT_NS)]);
     w.empty(
@@ -60,13 +72,7 @@ fn content_types(sheets: usize) -> String {
     );
     w.empty(
         "Override",
-        &[
-            ("PartName", "/xl/workbook.xml"),
-            (
-                "ContentType",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
-            ),
-        ],
+        &[("PartName", "/xl/workbook.xml"), ("ContentType", main)],
     );
     for i in 1..=sheets {
         w.empty(
