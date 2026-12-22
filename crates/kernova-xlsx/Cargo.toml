@@ -4,6 +4,7 @@ description = "XLSX (Office Open XML SpreadsheetML) import and export for Kernov
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 kernova-document.workspace = true

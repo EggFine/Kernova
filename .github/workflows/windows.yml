@@ -60,6 +60,11 @@ jobs:
           New-Item -ItemType Directory -Path "dist/$name" | Out-Null
           Copy-Item target/release/kernova.exe "dist/$name/Kernova.exe"
           Copy-Item README.md "dist/$name/README.md"
+          # The licence goes with the program: GPL-3.0, and the commercial
+          # licence on offer.
+          Copy-Item LICENSE "dist/$name/LICENSE.txt"
+          Copy-Item NOTICE "dist/$name/NOTICE.txt"
+          Copy-Item COMMERCIAL.md "dist/$name/COMMERCIAL.md"
           "name=$name" >> $env:GITHUB_OUTPUT
       - name: Upload
         uses: actions/upload-artifact@v4

@@ -4,6 +4,7 @@ description = "Kernova's presentation model: slides, shapes, text and undoable e
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 kernova-document.workspace = true
