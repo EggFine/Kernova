@@ -2,6 +2,7 @@
 
 use super::template::{placeholder, root_namespaces, tree_start, xfrm};
 use crate::color::Spelled;
+use crate::transition;
 use crate::vocab::{DASHES, LINE_ENDS, URI_TABLE};
 use crate::xml::Writer;
 use kernova_slides::{
@@ -91,6 +92,7 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     w.open("p:clrMapOvr", &[]);
     w.empty("a:masterClrMapping", &[]);
     w.close("p:clrMapOvr");
+    transition::write(&mut w, slide.transition.as_ref(), &slide.advance);
     w.close("p:sld");
     w.finish()
 }

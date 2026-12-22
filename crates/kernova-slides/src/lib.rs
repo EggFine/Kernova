@@ -68,5 +68,6 @@ pub use kernova_theme::{
     DEFAULT_THEME_NAME, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };
 pub use transition::{
-    Advance, Effect, MAX_ADVANCE_SECONDS, MAX_TRANSITION_SECONDS, Side, Transition, Way,
+    Advance, Effect, MAX_ADVANCE_SECONDS, MAX_TRANSITION_SECONDS, OtherEffect, Side, Transition,
+    Way,
 };

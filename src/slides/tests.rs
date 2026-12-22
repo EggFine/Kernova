@@ -603,8 +603,8 @@ async fn saving_over_a_file_with_lost_content_asks_first(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The sample as a PowerPoint file with something Kernova does not show: a
-/// transition, or macros.
+/// The sample as a PowerPoint file with something Kernova does not show: 溶解
+/// as a transition, or macros.
 fn write_with(dir: &Path, name: &str, macros: bool) -> PathBuf {
     let path = write_sample(dir, name, PresentationFormat::Pptx);
     let bytes = std::fs::read(&path).expect("read the sample");
@@ -626,7 +626,7 @@ fn write_with(dir: &Path, name: &str, macros: bool) -> PathBuf {
         assert!(markup.ends_with(end));
         let markup = markup.replace(
             end,
-            "<p:transition spd=\"slow\"><p:fade/></p:transition></p:sld>",
+            "<p:transition spd=\"slow\"><p:dissolve/></p:transition></p:sld>",
         );
         editor.put(slide, markup.into_bytes()).expect("write it");
     }
@@ -649,6 +649,16 @@ fn change(window: AnyWindowHandle, shown: &Entity<PresentationWindow>, cx: &mut 
     })
     .expect("window is open");
     settle(window, cx);
+}
+
+fn press_save(
+    window: AnyWindowHandle,
+    shown: &Entity<PresentationWindow>,
+    cx: &mut TestAppContext,
+) {
+    focus_slide(window, shown, cx);
+    press(window, "ctrl-s", cx);
+    assert!(!modified(shown, cx), "saved");
 }
 
 fn modified(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> bool {
@@ -687,6 +697,47 @@ async fn saving_a_powerpoint_file_keeps_what_does_not_show(cx: &mut TestAppConte
     cx.simulate_new_path_selection(|_| Some(again.clone()));
     settle(window, cx);
     assert_eq!(kept(&again), (transition, false));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 溶解 is played as 淡入/淡出, but it is not that: choosing 淡入/淡出 makes
+/// it so, and 应用到全部 gives it to all.
+#[gpui_kit::test]
+async fn an_effect_only_the_file_knows_is_its_own(cx: &mut TestAppContext) {
+    use kernova_slides::{Effect, Transition};
+    let dir = folder("dissolve", cx);
+    let path = write_with(&dir, "规划.pptx", false);
+    let (window, shown) = open_slides(cx).await;
+    load(window, &shown, path.clone(), cx);
+    let slides = |path: &Path| {
+        let markup = |slide: usize| {
+            let bytes = std::fs::read(path).expect("read the file");
+            let mut editor = kernova_ooxml::edit::Editor::open(&bytes).expect("open the package");
+            let part = format!("ppt/slides/slide{slide}.xml");
+            let markup = editor.read(&part).expect("read it").expect("a slide");
+            String::from_utf8(markup).expect("text")
+        };
+        [markup(1), markup(2)]
+    };
+    click_id(window, "ribbon-tab-transitions", cx);
+    click_id(window, "transition-apply-all", cx);
+    press_save(window, &shown, cx);
+    for slide in slides(&path) {
+        assert!(slide.contains("<p:dissolve/>"), "{slide}");
+    }
+    click_id(window, "transition-gallery-2", cx);
+    let fade = Transition::new(Effect::Fade {
+        through_black: false,
+    });
+    cx.update(|cx| {
+        let slides = shown.read(cx).presentation.slides();
+        assert_eq!(slides[0].transition, Some(fade));
+        assert!(slides[1].transition.is_some_and(|it| it.other.is_some()));
+    });
+    press_save(window, &shown, cx);
+    let [first, second] = slides(&path);
+    assert!(first.contains("<p:fade/>") && !first.contains("<p:dissolve/>"));
+    assert!(second.contains("<p:dissolve/>"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3714,6 +3765,7 @@ async fn transitions_go_on_the_chosen_slides_and_the_show_plays_them_and_goes_on
         Some(Transition {
             effect: Effect::Push { from: Side::Left },
             seconds: 1.0,
+            other: None,
         }),
         Advance {
             on_click: true,

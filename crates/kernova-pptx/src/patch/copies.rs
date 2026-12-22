@@ -13,7 +13,7 @@ use crate::import::shapes::ShapeSource;
 use crate::import::{Read, import};
 use kernova_ooxml::edit::{Editor, key};
 use kernova_ooxml::tree::{Elem, Item, Tree};
-use kernova_slides::{FileOrigin, ImageData, ImageId, Presentation, SourceFile};
+use kernova_slides::{FileOrigin, ImageData, ImageId, OtherEffect, Presentation, SourceFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A file something in the presentation was read from, as it was.
@@ -141,6 +141,18 @@ impl<'a> Origins<'a> {
 
     pub fn get(&self, origin: usize) -> &Origin<'a> {
         &self.0[origin]
+    }
+
+    /// A slide whose transition has this effect: its file and its part.
+    pub fn with_transition(&self, other: OtherEffect) -> Option<(usize, &str)> {
+        self.0.iter().enumerate().find_map(|(at, origin)| {
+            let slide = origin
+                .read
+                .slides
+                .iter()
+                .find(|read| read.transition == Some(other))?;
+            Some((at, slide.part.as_str()))
+        })
     }
 
     /// A file as it was, to read from.

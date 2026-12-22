@@ -206,3 +206,33 @@ fn gradient_and_picture_backgrounds_are_written() {
     // The file opens again, whatever of the backgrounds is read back.
     kernova_pptx::import(&bytes).unwrap();
 }
+
+#[test]
+fn transitions_round_trip() {
+    use kernova_slides::{Advance, Effect, Transition};
+    let effects: Vec<Effect> = Effect::ALL.into_iter().flat_map(Effect::options).collect();
+    let mut pres = Presentation::new();
+    pres.edit(Origin::User, |tx| {
+        for (index, effect) in effects.iter().enumerate() {
+            let slide = tx.add_slide(index, Layout::Title)?;
+            tx.set_transition(slide, Some(Transition::new(*effect)))?;
+        }
+        let last = tx.add_slide(effects.len(), Layout::Title)?;
+        let advance = Advance {
+            on_click: false,
+            after: Some(61.5),
+        };
+        tx.set_advance(last, advance)
+    })
+    .unwrap();
+    let bytes = kernova_pptx::export(&pres).unwrap();
+    keep("transitions.pptx", &bytes);
+    let back = kernova_pptx::import(&bytes).unwrap();
+    assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+    assert!(back.kept.is_empty(), "{:?}", back.kept);
+    assert_eq!(back.presentation, pres);
+    let last = format!("ppt/slides/slide{}.xml", effects.len() + 1);
+    let last = part(&bytes, &last).unwrap();
+    let written = "</p:clrMapOvr><p:transition advClick=\"0\" advTm=\"61500\"/></p:sld>";
+    assert!(last.contains(written), "{last}");
+}

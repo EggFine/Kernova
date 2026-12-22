@@ -4,9 +4,10 @@
 use super::frames::distance;
 use crate::PptxError;
 use crate::import::import;
+use crate::transition::milliseconds;
 use kernova_ooxml::edit::new_faults;
 use kernova_slides::{
-    Background, Color, Outline, Presentation, Shape, ShapeKind, SourceFile, TextBody,
+    Background, Color, Outline, Presentation, Shape, ShapeKind, Slide, SourceFile, TextBody,
 };
 
 /// How far a shape may be from its place, in EMU: a point, lost in groups
@@ -33,6 +34,16 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Presentation) -> Result<(
         let place = |what: &str| format!("{}: {what}", at + 1);
         if back.hidden != slide.hidden {
             return fault(place("show"));
+        }
+        let time = |slide: &Slide| {
+            let transition = slide
+                .transition
+                .map(|t| (t.effect, milliseconds(t.seconds)));
+            let after = slide.advance.after.map(milliseconds);
+            (transition, slide.advance.on_click, after)
+        };
+        if time(back) != time(slide) {
+            return fault(place("transition"));
         }
         if squeezed(&back.notes) != squeezed(&slide.notes) {
             return fault(place("notes"));

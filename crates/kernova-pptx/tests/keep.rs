@@ -8,9 +8,9 @@
 use kernova_ooxml::xml::{Element, parse};
 use kernova_pptx::{Exported, FileKind, export, export_as, export_source, has_macros, import};
 use kernova_slides::{
-    Background, Color, Frame, History, Layout, Origin, Presentation, Shape, ShapeId, ShapeKind,
-    Share, Slide, SlideId, SlideSize, Table, TableCell, TextBody, TextParagraph, TextRun,
-    ThemeColor, ThemeFonts, ThemeSlot, Tx, ZOrder,
+    Advance, Background, Color, Effect, Frame, History, Layout, Origin, Presentation, Shape,
+    ShapeId, ShapeKind, Share, Side, Slide, SlideId, SlideSize, Table, TableCell, TextBody,
+    TextParagraph, TextRun, ThemeColor, ThemeFonts, ThemeSlot, Transition, Tx, ZOrder,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
@@ -303,7 +303,7 @@ fn what_the_file_holds_is_told() {
         "公式 1 个",
         "音频和视频 2 个",
         "动画（2 张幻灯片）",
-        "切换效果（2 张幻灯片）",
+        "切换效果（1 张幻灯片）",
         "批注 2 条",
         "节 2 个",
         "自定义放映 2 个",
@@ -942,6 +942,160 @@ fn hidden_slides_notes_and_backgrounds() {
     let read = import(&deck.bytes()).unwrap().presentation;
     assert_eq!(read.slides()[0].notes, deck.slide(0).notes);
     assert_eq!(read.slides()[2].notes, "看图");
+}
+
+/// The transition of a slide as it is written, from its `p:clrMapOvr` to
+/// what follows.
+fn transition_of(parts: &Parts, part: &str) -> String {
+    let slide = text(parts, part);
+    let from = slide.find("</p:clrMapOvr>").unwrap() + "</p:clrMapOvr>".len();
+    let rest = &slide[from..];
+    let to = rest.find("<p:timing").or(rest.find("</p:sld>")).unwrap();
+    rest[..to].to_owned()
+}
+
+#[test]
+fn transitions_change_only_where_they_were_changed() {
+    let mut deck = Deck::rich();
+    let ids: Vec<SlideId> = deck.pres.slides().iter().map(|slide| slide.id).collect();
+    let push = deck.slide(0).transition.unwrap();
+    assert_eq!(push.effect, Effect::Push { from: Side::Bottom });
+    assert_eq!(push.seconds, 0.75);
+    let after_five = Advance {
+        on_click: false,
+        after: Some(5.0),
+    };
+    assert_eq!(deck.slide(0).advance, after_five);
+    let prism = deck.slide(2).transition.unwrap();
+    assert_eq!(prism.seconds, 2.0);
+    assert!(prism.other.is_some());
+    assert_eq!(deck.slide(1).transition, None);
+
+    let source = unpack(&deck.source);
+    let old_prism = transition_of(&source, SLIDE_3);
+    let mut written = |slide: usize, transition: Option<Transition>, advance: Advance| {
+        deck.edit(|tx| {
+            tx.set_transition(ids[slide], transition).unwrap();
+            tx.set_advance(ids[slide], advance).unwrap();
+        });
+        let part = format!("ppt/slides/slide{}.xml", slide + 1);
+        assert_eq!(deck.changed(), set(&[&part]));
+        let read = import(&deck.bytes()).unwrap().presentation;
+        assert_eq!(read.slides()[slide].transition, transition);
+        assert_eq!(read.slides()[slide].advance, advance);
+        let written = transition_of(&deck.save(), &part);
+        deck.undo_all();
+        assert_eq!(deck.bytes(), deck.source);
+        written
+    };
+    let alternatives = |new: &str, old: &str| {
+        format!(
+            "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\" Requires=\"p14\"><p:transition {new}</p:transition></mc:Choice><mc:Fallback><p:transition {old}</p:transition></mc:Fallback></mc:AlternateContent>"
+        )
+    };
+
+    // Another time, which takes alternatives, or another way to go on.
+    let slower = Transition {
+        seconds: 2.0,
+        ..push
+    };
+    assert_eq!(
+        written(0, Some(slower), after_five),
+        alternatives(
+            "spd=\"slow\" advClick=\"0\" advTm=\"5000\" p14:dur=\"2000\"><p:push dir=\"u\"/>",
+            "spd=\"slow\" advClick=\"0\" advTm=\"5000\"><p:push dir=\"u\"/>"
+        )
+    );
+    assert_eq!(
+        written(0, Some(push), Advance::default()),
+        "<p:transition spd=\"med\"><p:push dir=\"u\"/></p:transition>"
+    );
+    assert_eq!(
+        written(0, None, after_five),
+        "<p:transition advClick=\"0\" advTm=\"5000\"></p:transition>"
+    );
+    assert_eq!(written(0, None, Advance::default()), "");
+
+    // What Kernova does not know stays when only its time changes.
+    let quicker = Transition {
+        seconds: 0.5,
+        ..prism
+    };
+    let new_prism = written(2, Some(quicker), after_five);
+    assert_eq!(
+        new_prism
+            .replace(" advClick=\"0\" advTm=\"5000\"", "")
+            .replace("p14:dur=\"500\"", "p14:dur=\"2000\""),
+        old_prism
+            .replace("spd=\"slow\" ", "")
+            .replace(" spd=\"slow\"", "")
+    );
+    let wipe = Transition::new(Effect::Wipe { from: Side::Left });
+    assert_eq!(
+        written(2, Some(wipe), Advance::default()),
+        "<p:transition spd=\"slow\"><p:wipe dir=\"r\"/></p:transition>"
+    );
+    let flash = Transition::new(Effect::Flash);
+    assert_eq!(
+        written(1, Some(flash), Advance::default()),
+        alternatives(
+            "spd=\"med\" p14:dur=\"750\"><p14:flash/>",
+            "spd=\"med\"><p:fade/>"
+        )
+    );
+    let mut timeless = Deck::open(rich_with(&[(SLIDE_3, " p14:dur=\"2000\"", "")], &[]));
+    assert_eq!(timeless.slide(2).transition.unwrap().seconds, 1.0);
+    timeless.edit(|tx| tx.set_transition(ids[2], Some(quicker)).unwrap());
+    let read = import(&timeless.bytes()).unwrap().presentation;
+    assert_eq!(read.slides()[2].transition.unwrap().seconds, 0.5);
+    let slower = Transition {
+        seconds: 3.0,
+        ..quicker
+    };
+    timeless.edit(|tx| tx.set_transition(ids[2], Some(slower)).unwrap());
+    let read = import(&timeless.bytes()).unwrap().presentation;
+    assert_eq!(read.slides()[2].transition, Some(slower));
+    // It goes along to other slides, as 应用到全部 does.
+    let copied = written(1, Some(prism), Advance::default());
+    assert_eq!(copied, old_prism);
+    let copied = written(0, Some(quicker), after_five);
+    assert_eq!(copied, new_prism);
+}
+
+#[test]
+fn the_sound_of_a_transition_stays_with_it() {
+    let sound =
+        "<p:sndAc><p:stSnd><p:snd r:embed=\"rId7\" name=\"chime.wav\"/></p:stSnd></p:sndAc>";
+    let rel = "<Relationship Id=\"rId7\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio\" Target=\"../media/audio1.wav\"/></Relationships>";
+    let mut deck = Deck::open(rich_with(
+        &[
+            (
+                SLIDE_1,
+                "<p:push dir=\"u\"/>",
+                &format!("<p:push dir=\"u\"/>{sound}"),
+            ),
+            ("ppt/slides/_rels/slide1.xml.rels", "</Relationships>", rel),
+            (
+                "[Content_Types].xml",
+                "<Default Extension=\"m4a\"",
+                "<Default Extension=\"wav\" ContentType=\"audio/x-wav\"/><Default Extension=\"m4a\"",
+            ),
+        ],
+        &[("ppt/media/audio1.wav", "RIFF")],
+    ));
+    let kept = import(&deck.source).unwrap().kept.join("，");
+    assert!(kept.contains("切换效果（2 张幻灯片）"), "{kept}");
+    let first = deck.id(0);
+    let prism = deck.slide(2).transition;
+    for transition in [Some(Transition::new(Effect::Flash)), prism] {
+        deck.edit(|tx| tx.set_transition(first, transition).unwrap());
+        assert_eq!(deck.changed(), set(&[SLIDE_1]));
+        let written = transition_of(&deck.save(), SLIDE_1);
+        assert_eq!(written.matches(sound).count(), 2, "{written}");
+    }
+    deck.edit(|tx| tx.set_transition(first, None).unwrap());
+    let parts = deck.save();
+    assert!(transition_of(&parts, SLIDE_1).contains(sound));
 }
 
 #[test]

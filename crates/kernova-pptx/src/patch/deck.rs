@@ -4,7 +4,7 @@
 
 use super::copies::{fall_back, is_link, is_zoom};
 use super::slides::Home;
-use super::{Patch, Pictures, is_same_slide};
+use super::{Patch, Pictures, looks_same};
 use crate::PptxError;
 use crate::vocab::REL_SLIDE;
 use kernova_ooxml::edit::key;
@@ -273,7 +273,7 @@ impl Patch<'_, '_> {
             let was = own.read.presentation.slides().first();
             let pictures = Pictures::new(own.read.presentation.images(), now.images());
             match (was, now.slides().first()) {
-                (Some(was), Some(first)) => !is_same_slide(was, first, own.source(), &pictures),
+                (Some(was), Some(first)) => !looks_same(was, first, own.source(), &pictures),
                 (was, now) => was.is_some() != now.is_some(),
             }
         } || own.read.presentation.theme() != now.theme()

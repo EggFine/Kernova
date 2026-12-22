@@ -4,7 +4,7 @@ use super::arrange::{self, Wanted, arrange, highest_id, renumber};
 use super::copies::OWN;
 use super::shape::{self, Around};
 use super::timing::{self, Moved};
-use super::{Patch, Pictures, frames, is_same_background, is_same_slide};
+use super::{Patch, Pictures, frames, is_same_background, is_same_slide, transition};
 use crate::PptxError;
 use crate::color::Spelled;
 use crate::export::slide::{SlideRels, background_fill};
@@ -18,8 +18,8 @@ use crate::vocab::*;
 use crate::xml::Writer;
 use kernova_ooxml::tree::{Elem, Item};
 use kernova_slides::{
-    Background, Color, Layout, Placeholder, PlaceholderKind, Presentation, Shape, ShapeKind, Slide,
-    ThemeSlot,
+    Background, Color, Layout, OtherEffect, Placeholder, PlaceholderKind, Presentation, Shape,
+    ShapeKind, Slide, ThemeSlot,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -481,6 +481,19 @@ impl<'a> Patch<'_, 'a> {
         if !is_same_background(was.background.as_ref(), now.background.as_ref(), &pictures) {
             self.background(root, part, now.background.as_ref(), &read.layout)?;
         }
+        let wanted = now.transition.and_then(|transition| transition.other);
+        let like = match wanted {
+            Some(other) if was.transition.and_then(|was| was.other) != wanted => {
+                self.transition_like(other, root)?
+            }
+            _ => None,
+        };
+        transition::change(
+            root,
+            (was.transition, was.advance),
+            (now.transition, now.advance),
+            like,
+        );
         if was.notes != now.notes {
             self.notes(part, &read.layout, &now.notes)?;
         }
@@ -499,6 +512,23 @@ impl<'a> Patch<'_, 'a> {
         self.release(part, &before, root)?;
         self.editor.put_tree(part, &tree)?;
         Ok(())
+    }
+
+    /// A transition with an effect that Kernova does not know, from a slide
+    /// that has it.
+    fn transition_like(
+        &mut self,
+        other: OtherEffect,
+        there: &Elem,
+    ) -> Result<Option<Elem>, PptxError> {
+        let (origin, part) = match self.origins.with_transition(other) {
+            Some((origin, part)) => (origin, part.to_owned()),
+            None => return Ok(None),
+        };
+        let tree = self.origins.editor(origin).tree(&part, &[])?;
+        Ok(tree
+            .filter(|tree| tree.root.scope().strict() == there.scope().strict())
+            .and_then(|tree| Some(transition::of(&tree.root)?.portable(there.scope()))))
     }
 
     /// The slide as it stands.

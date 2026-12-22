@@ -319,6 +319,32 @@ fn a_chart_made_larger_is_still_a_chart_after_the_stay() {
     }
 }
 
+/// An effect that only the PowerPoint file knows goes on more slides, before
+/// a stay in a .knp and after it.
+#[test]
+fn an_effect_of_the_file_goes_on_other_slides_after_the_stay() {
+    let mut presentation = open_deck(&deck());
+    let ids: Vec<_> = presentation.slides().iter().map(|slide| slide.id).collect();
+    let prism = presentation.slides()[2].transition;
+    assert!(prism.unwrap().other.is_some());
+    let put = |presentation: &mut Presentation, slide| {
+        presentation
+            .edit(kernova_slides::Origin::User, |tx| {
+                tx.set_transition(slide, prism)
+            })
+            .unwrap();
+    };
+    put(&mut presentation, ids[0]);
+    let mut again = through_knp(&presentation);
+    assert_eq!(again.slides()[0].transition, prism);
+    put(&mut again, ids[1]);
+    let package = pptx(&again);
+    for slide in 1..=3 {
+        let slide = part(&package, &format!("ppt/slides/slide{slide}.xml"));
+        assert!(slide.contains("<p14:prism isInverted=\"1\"/>"), "{slide}");
+    }
+}
+
 /// The copy for after a crash is made without writing the PowerPoint file,
 /// as long as that is all there is to take along.
 #[test]

@@ -10,12 +10,13 @@ pub(crate) mod text;
 pub(crate) mod theme;
 
 use crate::package::{Package, Parts, Relationships, rel_type};
+use crate::transition;
 use crate::vocab::REL_SUFFIX_COMMENTS;
 use crate::xml::{self, Element};
 use crate::{OpcError, PptxError};
 use images::Images;
 use kernova_slides::{
-    FileOrigin, ImageId, Metadata, Presentation, Slide, SlideId, SlideSize, SourceFile,
+    FileOrigin, ImageId, Metadata, OtherEffect, Presentation, Slide, SlideId, SlideSize, SourceFile,
 };
 use master::{LayoutInfo, Masters};
 use shapes::{ShapeReader, ShapeSource};
@@ -243,6 +244,8 @@ pub(crate) struct Read {
 pub(crate) struct SlideSource {
     pub part: String,
     pub shapes: Vec<ShapeSource>,
+    /// The effect of its transition that Kernova does not know.
+    pub transition: Option<OtherEffect>,
 }
 
 /// A slide read from its part.
@@ -348,6 +351,11 @@ impl Reader {
             let usual = masters.theme().slide_background();
             (!backgrounds::looks_alike(&shown, &usual)).then_some(shown)
         });
+        let shown = transition::read(root);
+        (slide.transition, slide.advance) = (shown.transition, shown.advance);
+        if shown.has_more {
+            tools.warnings.keep(Kept::Transitions, 1);
+        }
         note_slide(root, &rels, tools);
 
         let mut sources = Vec::new();
@@ -386,18 +394,11 @@ impl Reader {
 
 /// Counts what a slide has that Kernova does not show.
 fn note_slide(root: &Element, rels: &Relationships, tools: &mut Tools<'_>) {
-    // Newer transitions are in alternatives.
     let alternatives = root
         .children_named("mc:AlternateContent")
         .flat_map(|alt| alt.elements())
         .flat_map(|choice| choice.elements());
     let timed: Vec<&Element> = root.elements().chain(alternatives).collect();
-    // A transition without an effect, as LibreOffice writes for every
-    // slide, changes nothing.
-    let moves = |e: &Element| e.elements().any(|effect| !effect.is("p:extLst"));
-    if timed.iter().any(|e| e.is("p:transition") && moves(e)) {
-        tools.warnings.keep(Kept::Transitions, 1);
-    }
     if timed.iter().any(|e| e.is("p:timing") && has_effects(e)) {
         tools.warnings.keep(Kept::Animations, 1);
     }
@@ -515,6 +516,7 @@ pub(crate) fn import(source: &SourceFile) -> Result<Read, PptxError> {
         slides.push(SlideSource {
             part,
             shapes: read.sources,
+            transition: slide.transition.and_then(|it| it.other),
         });
         slide.origin = FileOrigin::new(source.clone(), slides.len() as u64);
         for shape in &mut slide.shapes {

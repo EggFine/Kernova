@@ -24,6 +24,7 @@ mod table;
 mod text;
 mod theme;
 mod timing;
+mod transition;
 mod vml;
 
 use crate::export::slide::{SlideRels, shape_part};
@@ -126,9 +127,16 @@ fn is_same_background(
 /// Whether a slide is what it was read as, down to its shapes being the
 /// very ones of the file.
 fn is_same_slide(was: &Slide, now: &Slide, source: &SourceFile, pictures: &Pictures<'_>) -> bool {
-    was.layout == now.layout
-        && was.hidden == now.hidden
+    was.hidden == now.hidden
         && was.notes == now.notes
+        && was.transition == now.transition
+        && was.advance == now.advance
+        && looks_same(was, now, source, pictures)
+}
+
+/// Whether nothing on a slide of the file has changed.
+fn looks_same(was: &Slide, now: &Slide, source: &SourceFile, pictures: &Pictures<'_>) -> bool {
+    was.layout == now.layout
         && is_same_background(was.background.as_ref(), now.background.as_ref(), pictures)
         && was.shapes.len() == now.shapes.len()
         && was.shapes.iter().zip(&now.shapes).all(|(was, now)| {
