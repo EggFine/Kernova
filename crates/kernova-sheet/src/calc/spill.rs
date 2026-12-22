@@ -20,7 +20,7 @@ fn anchor(sheet: usize, at: CellRef) -> Anchor {
 }
 
 /// The values of one formula over its cells, its own the first.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Spill {
     pub range: CellRange,
     pub values: Arc<Array>,

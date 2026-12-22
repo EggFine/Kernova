@@ -3,7 +3,7 @@
 use crate::calc::{Calculation, Engine, Parts};
 use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
-use crate::formula::FileFormula;
+use crate::formula::{FileArray, FileFormula, Names};
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{
     Cell, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps, StyleId, Value,
@@ -415,19 +415,58 @@ impl Workbook {
         )
     }
 
-    /// The formula of a cell as an Excel file has to hold it, and the range
-    /// its values take up, which such a file writes with one that spills.
-    pub fn file_formula(&self, sheet: SheetId, at: CellRef) -> Option<(FileFormula, CellRange)> {
+    /// The formula of a cell as an Excel file has to hold it.
+    pub fn file_formula(&self, sheet: SheetId, at: CellRef) -> Option<FileFormula> {
         let index = self.sheet_index(sheet)?;
-        let text = self.sheets[index].cell(at)?.formula_text()?;
+        let cell = self.sheets[index].cell(at)?;
+        let text = cell.formula_text()?;
+        let (text, spills) = match cell.fills() {
+            None => crate::formula::to_file(text, &self.names),
+            Some(_) => {
+                let expr = crate::formula::parse(text);
+                (
+                    expr.map_or(text.to_owned(), |expr| expr.to_file_text()),
+                    true,
+                )
+            }
+        };
         let spill = self.engine.spills().get(index, at);
         let range = spill.map_or(CellRange::cell(at), |spill| spill.range);
-        Some((crate::formula::to_file(text, &self.names), range))
+        // One Kernova cannot calculate stays as it is.
+        let kept = cell.fills().filter(|_| !crate::is_evaluable(&text));
+        let fixed = self.engine.fills(index, at).or(kept);
+        let fixed = fixed.and_then(|extent| extent.from(at));
+        let array = match fixed {
+            Some(range) => Some(FileArray {
+                range,
+                dynamic: false,
+            }),
+            None => spills.then_some(FileArray {
+                range,
+                dynamic: true,
+            }),
+        };
+        Some(FileFormula { text, array })
+    }
+
+    /// Whether nothing two sheets show of what their formulas have spilled
+    /// is different.
+    pub fn spills_alike(&self, sheet: SheetId, other: &Workbook, there: SheetId) -> bool {
+        let (Some(i), Some(j)) = (self.sheet_index(sheet), other.sheet_index(there)) else {
+            return false;
+        };
+        let (ours, theirs) = (self.engine.spills(), other.engine.spills());
+        ours.on(i).eq(theirs.on(j))
     }
 
     /// The names the workbook defines, by name.
     pub fn names(&self) -> impl Iterator<Item = &DefinedName> {
         self.names.values()
+    }
+
+    /// The same, by the name in upper case.
+    pub fn defined_names(&self) -> &Names {
+        &self.names
     }
 
     /// A defined name, in any case.
@@ -506,6 +545,11 @@ impl WorkbookBuilder {
     pub fn calculation(&mut self, options: Calculation) -> &mut Self {
         self.calculation = options.sound();
         self
+    }
+
+    /// The names defined so far, by the name in upper case.
+    pub fn names(&self) -> &Names {
+        &self.names
     }
 
     /// Defines a name, as a file has it; one Excel would refuse is left

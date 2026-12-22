@@ -4,12 +4,12 @@
 use super::follow::Follow;
 use super::strings::{Strings, escape};
 use super::styles::{SameStyles, Styles};
-use crate::export::{error_text, number};
+use crate::arrays::{Marks, meant};
+use crate::export::{array_range, file_value, number, spilled};
 use crate::import::is_date_code;
-use crate::xstring::encode;
-use kernova_sheet::formula::{offset_text, parse};
+use kernova_sheet::formula::{FileArray, offset_text, parse};
 use kernova_sheet::{
-    Cell, CellContent, CellError, CellRange, CellRef, MAX_ROWS, Sheet, SheetId, StyleId, Value,
+    Cell, CellContent, CellRange, CellRef, Extent, MAX_ROWS, Sheet, SheetId, StyleId, Value,
 };
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
@@ -45,6 +45,16 @@ struct SourceCell<'a> {
     format: Option<u32>,
     raw: &'a str,
     formula: Option<Box<SourceFormula>>,
+    /// Whether its formula may spill.
+    dynamic: bool,
+}
+
+impl SourceCell<'_> {
+    /// Whether its formula works with arrays.
+    fn is_array(&self) -> bool {
+        let formula = self.formula.as_ref();
+        self.dynamic || formula.is_some_and(|formula| formula.kind == Kind::Array)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -77,7 +87,7 @@ fn attribute(tag: &BytesStart<'_>, name: &str) -> Option<String> {
 
 impl<'a> Grid<'a> {
     /// Reads what a `sheetData` holds.
-    pub fn read(raw: &'a str, prefix: &'a str) -> Result<Grid<'a>, String> {
+    pub fn read(raw: &'a str, prefix: &'a str, marks: &Marks) -> Result<Grid<'a>, String> {
         let mut grid = Grid {
             prefix,
             ..Grid::default()
@@ -191,6 +201,7 @@ impl<'a> Grid<'a> {
                         format: attribute(&tag, "s").and_then(|s| s.parse().ok()),
                         raw: &raw[before..after],
                         formula: None,
+                        dynamic: marks.is_dynamic(attribute(&tag, "cm").as_deref()),
                     };
                     if empty {
                         grid.cells.push(new);
@@ -457,6 +468,12 @@ pub(super) struct Writer<'w, 'a> {
     pub dropped: BTreeSet<usize>,
     /// Whether a cell got or lost a formula.
     pub formulas_changed: bool,
+    /// What the cells of a formula that spills say in the file, and whether
+    /// one says so now that did not.
+    pub mark: u32,
+    pub marked: bool,
+    /// What formulas of the source showed in other cells.
+    pub results: HashMap<SheetId, BTreeMap<CellRef, Value>>,
 }
 
 /// A cell of the source that is somewhere on the sheet now.
@@ -495,6 +512,8 @@ pub(super) fn is_unchanged(
         && hidden(sheet) == hidden(base)
         && sheet.cell_count() == base.cell_count()
         && !headings.keys().any(|(id, _)| *id == sheet.id())
+        && !follow.redefines()
+        && follow.shows_the_same(sheet.id())
         && sheet
             .cells()
             .zip(base.cells())
@@ -553,10 +572,12 @@ impl<'w, 'a> Writer<'w, 'a> {
         }
         let whole = self.whole_groups(id, sheet, &landed);
         let arrays = self.arrays(sheet, &landed);
+        let shown = spilled(self.follow.now, sheet);
 
         let mut all: BTreeSet<u32> = rows.keys().copied().collect();
         all.extend(landed.keys().map(|at| at.row));
         all.extend(sheet.cells().map(|(at, _)| at.row));
+        all.extend(shown.keys().map(|at| at.row));
         all.extend(sheet.props().rows.keys().copied());
         // Headings of tables, of which some have no cell yet.
         let headings: BTreeSet<CellRef> = self
@@ -590,6 +611,11 @@ impl<'w, 'a> Writer<'w, 'a> {
                 here.insert(at.col, cell);
             }
             places.extend(
+                shown
+                    .range(CellRef::new(row, 0)..=CellRef::new(row, u32::MAX))
+                    .map(|(at, _)| at.col),
+            );
+            places.extend(
                 headings
                     .range(CellRef::new(row, 0)..=CellRef::new(row, u32::MAX))
                     .map(|at| at.col),
@@ -608,6 +634,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                     at,
                     from,
                     here.get(&col).copied(),
+                    shown.get(&at),
                     line,
                     &whole,
                     &arrays,
@@ -681,7 +708,8 @@ impl<'w, 'a> Writer<'w, 'a> {
                     && matches!(
                         sheet.cell(cell.at).map(|cell| &cell.content),
                         Some(CellContent::Formula { text, .. })
-                            if same_formula(&formula.text, text) && !self.changes_tables(text)
+                            if self.same_formula(cell, &formula.text, text)
+                                && !self.changes_tables(text)
                     )
             });
             if kept {
@@ -710,33 +738,55 @@ impl<'w, 'a> Writer<'w, 'a> {
             let Some(formula) = &from.cell.formula else {
                 continue;
             };
-            if !matches!(formula.kind, Kind::Array | Kind::Data) {
-                continue;
-            }
-            let range = formula
+            let reference = formula
                 .reference
-                .filter(|range| range.contains(from.cell.at))
-                .and_then(|range| self.follow.range(from.sheet, range))
-                .filter(|(id, range)| *id == sheet.id() && range.start == *at)
-                .map_or(CellRange::cell(*at), |(_, range)| range);
-            // Something else was typed into one of its cells: it fills its
-            // first cell only, and Excel says what is in its way.
-            let base = self.follow.base_sheet(from.sheet);
-            let free = range.len() == 1
-                || formula.reference.is_none_or(|old| {
-                    old.iter().skip(1).all(|cell| {
-                        let was = base.and_then(|base| base.cell(cell)).map(|c| &c.content);
-                        let now = self
-                            .follow
-                            .cell(from.sheet, cell)
-                            .and_then(|(_, at)| sheet.cell(at))
-                            .map(|c| &c.content);
-                        was == now
-                    })
-                });
-            arrays.insert(*at, if free { range } else { CellRange::cell(*at) });
+                .filter(|range| range.contains(from.cell.at));
+            let range = match formula.kind {
+                Kind::Array => {
+                    // As many cells as in the file, if Kernova gives as many
+                    // values as it did for the formula there.
+                    let now = self.follow.now.file_formula(sheet.id(), *at);
+                    let now = now.and_then(|formula| formula.array);
+                    let base = self.follow.base_formula(from.sheet, from.cell.at);
+                    let base = base.and_then(|formula| formula.array);
+                    let size = |array: Option<FileArray>| array.map(|a| Extent::of(a.range));
+                    let same = size(now) == size(base);
+                    let as_it_was = reference
+                        .filter(|range| same && range.start == from.cell.at)
+                        .and_then(|range| Extent::of(range).from(*at));
+                    as_it_was.or(now.map(|array| array.range))
+                }
+                Kind::Data => reference
+                    .and_then(|range| self.follow.range(from.sheet, range))
+                    .filter(|(id, range)| *id == sheet.id() && range.start == *at)
+                    .map(|(_, range)| range)
+                    .filter(|_| self.is_free(sheet, from.sheet, reference)),
+                Kind::Normal | Kind::Shared(_) => continue,
+            };
+            arrays.insert(*at, range.unwrap_or(CellRange::cell(*at)));
         }
         arrays
+    }
+
+    /// Whether nothing was typed into the cells of a what-if table. If
+    /// there was, it fills its first cell only, and Excel says what is in
+    /// its way.
+    fn is_free(&self, sheet: &Sheet, from: SheetId, range: Option<CellRange>) -> bool {
+        let base = self.follow.base_sheet(from);
+        range.is_none_or(|range| {
+            range.iter().skip(1).all(|cell| {
+                let was = base.and_then(|base| base.cell(cell)).map(|c| &c.content);
+                let now = self.follow.cell(from, cell);
+                let now = now.and_then(|(_, at)| sheet.cell(at)).map(|c| &c.content);
+                was == now
+            })
+        })
+    }
+
+    /// Whether the formula text of a source's cell is what the workbook
+    /// holds as `text`.
+    fn same_formula(&self, cell: &SourceCell<'_>, file: &str, text: &str) -> bool {
+        meant(file.trim(), cell.is_array(), self.follow.names()) == text
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -747,6 +797,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         at: CellRef,
         from: Option<Landed<'g, 'g>>,
         cell: Option<&Cell>,
+        shown: Option<&Value>,
         line: u32,
         whole: &HashSet<String>,
         arrays: &HashMap<CellRef, CellRange>,
@@ -759,6 +810,14 @@ impl<'w, 'a> Writer<'w, 'a> {
         });
         let heading = self.headings.get(&(sheet, at)).cloned();
         let blank = Cell::default();
+        // A cell that only shows what a formula in another gives.
+        let is_empty = cell.is_none_or(|cell| cell.content == blank.content);
+        if is_empty && heading.is_none() {
+            let was = from.and_then(|from| self.result(from));
+            if was.as_ref() != shown {
+                return self.shows(prefix, &place, from, cell.unwrap_or(&blank), shown, line);
+            }
+        }
         let Some(cell) = cell.or(heading.is_some().then_some(&blank)) else {
             let Some(from) = from else {
                 return Written::Nothing;
@@ -779,30 +838,14 @@ impl<'w, 'a> Writer<'w, 'a> {
             }
             return Written::New(from.cell.placed(at));
         };
-        // The format.
-        let was = base.map_or(StyleId::DEFAULT, |cell| cell.style);
         let source_format = from.and_then(|from| from.cell.format);
-        let format = match from {
-            Some(_) if self.same_styles.are_same(was, cell.style) => source_format.unwrap_or(0),
-            _ if cell.style.is_default() && from.is_none() => line,
-            // The cell's format held something Kernova does not show, such
-            // as a cell that is not locked: that stays.
-            Some(_) if base.is_none() && source_format.is_some() => self
-                .styles
-                .format_over(source_format.unwrap_or(0), cell.style),
-            _ => self.styles.format(cell.style),
-        };
+        let format = self.format(from, cell, line);
         // Days since 1900, as Kernova counts them.
-        let days = if self.date1904 && is_date_code(self.follow.now.style(cell.style).format_code())
-        {
-            1462.0
-        } else {
-            0.0
-        };
+        let days = self.days(cell.style);
         let format_text = (format != 0).then(|| format.to_string());
 
         let Some(from) = from else {
-            let content = self.content(prefix, &cell.content, heading, None, days);
+            let content = self.content(prefix, sheet, at, &cell.content, heading, days);
             return Written::New(compose(prefix, &place, format_text.as_deref(), &content));
         };
         let same_place = from.cell.at == at && from.sheet == sheet;
@@ -811,13 +854,33 @@ impl<'w, 'a> Writer<'w, 'a> {
         let was = base.map_or(&empty, |cell| &cell.content);
 
         let same_input = match (was, &cell.content) {
-            (CellContent::Formula { text: old, .. }, CellContent::Formula { text, .. }) => {
+            (
+                CellContent::Formula {
+                    text: old, fills, ..
+                },
+                CellContent::Formula {
+                    text, fills: now, ..
+                },
+            ) => {
                 let known = self.formula_now(from);
                 let same = if self.follow.moves_formulas() {
-                    same_formula(&known, text)
+                    self.same_formula(from.cell, &known, text)
                 } else {
                     old == text
                 };
+                // One that no longer finds the room to fill its cells is
+                // written as one that spills, which says so.
+                let is_array = from.cell.is_array();
+                let marked = self.follow.now.file_formula(sheet, at);
+                let marked = marked.and_then(|formula| formula.array);
+                let as_marked = marked.is_none_or(|array| {
+                    if is_array {
+                        array.dynamic == from.cell.dynamic
+                    } else {
+                        !self.follow.redefines()
+                    }
+                });
+                let same = same && fills == now && as_marked;
                 let written = from
                     .cell
                     .formula
@@ -910,31 +973,103 @@ impl<'w, 'a> Writer<'w, 'a> {
         }
         // Something else is in the cell now.
         self.note_dropped(from.cell);
-        // A formula typed over one that fills several cells still does.
-        let array = match (&from.cell.formula, &cell.content) {
-            (Some(formula), CellContent::Formula { .. })
-                if formula.kind == Kind::Array && heading.is_none() =>
-            {
-                arrays.get(&at).copied()
-            }
-            _ => None,
-        };
-        let content = self.content(prefix, &cell.content, heading, array, days);
-        let mut changes = vec![
+        let content = self.content(prefix, sheet, at, &cell.content, heading, days);
+        let changes = [
             ("r", Some(place.as_str())),
             ("s", format_text.as_deref()),
             ("t", content.kind),
             ("vm", None),
+            ("cm", content.mark.as_deref()),
         ];
-        if array.is_none() {
-            changes.push(("cm", None));
-        }
         let open = retag(old.open, &changes);
         Written::New(if content.markup.is_empty() {
             closed(&open)
         } else {
             format!("{}{}</{prefix}c>", opened(&open), content.markup)
         })
+    }
+
+    /// What a formula in another cell showed in a cell of the source.
+    fn result(&self, from: Landed<'_, '_>) -> Option<Value> {
+        self.results.get(&from.sheet)?.get(&from.cell.at).cloned()
+    }
+
+    /// Writes a cell that shows what a formula in another gives, or no
+    /// longer does.
+    fn shows<'g>(
+        &mut self,
+        prefix: &str,
+        place: &str,
+        from: Option<Landed<'g, 'g>>,
+        cell: &Cell,
+        shown: Option<&Value>,
+        line: u32,
+    ) -> Written<'g> {
+        let format = self.format(from, cell, line);
+        let format_text = (format != 0).then(|| format.to_string());
+        let days = self.days(cell.style);
+        let (kind, value) = match shown {
+            Some(value) => dated(value, false, days),
+            None => (None, None),
+        };
+        if value.is_none() && format == 0 && line == 0 {
+            if let Some(from) = from {
+                self.note_dropped(from.cell);
+            }
+            return Written::Nothing;
+        }
+        let content = Content {
+            kind,
+            mark: None,
+            markup: value_markup(prefix, value),
+        };
+        let Some(from) = from else {
+            return Written::New(compose(prefix, place, format_text.as_deref(), &content));
+        };
+        self.note_dropped(from.cell);
+        let changes = [
+            ("r", Some(place)),
+            ("s", format_text.as_deref()),
+            ("t", content.kind),
+            ("vm", None),
+            ("cm", None),
+        ];
+        let open = retag(pieces(from.cell.raw).open, &changes);
+        Written::New(if content.markup.is_empty() {
+            closed(&open)
+        } else {
+            format!("{}{}</{prefix}c>", opened(&open), content.markup)
+        })
+    }
+
+    /// The format a cell has in the file.
+    fn format(&mut self, from: Option<Landed<'_, '_>>, cell: &Cell, line: u32) -> u32 {
+        let base = from.and_then(|from| {
+            let base = self.follow.base_sheet(from.sheet)?;
+            base.cell(from.cell.at)
+        });
+        let was = base.map_or(StyleId::DEFAULT, |cell| cell.style);
+        let source_format = from.and_then(|from| from.cell.format);
+        match from {
+            Some(_) if self.same_styles.are_same(was, cell.style) => source_format.unwrap_or(0),
+            _ if cell.style.is_default() && from.is_none() => line,
+            // The cell's format held something Kernova does not show, such
+            // as a cell that is not locked: that stays.
+            Some(_) if base.is_none() && source_format.is_some() => self
+                .styles
+                .format_over(source_format.unwrap_or(0), cell.style),
+            _ => self.styles.format(cell.style),
+        }
+    }
+
+    /// How many days less the file counts for a date.
+    fn days(&self, style: StyleId) -> f64 {
+        let code = self.follow.now.style(style);
+        if self.date1904 && is_date_code(code.format_code()) {
+            1462.0
+        } else {
+            0.0
+        }
     }
 
     /// The formula the source's cell would have now, had nobody touched it.
@@ -962,7 +1097,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         } else {
             text.to_owned()
         };
-        let reference = arrays.get(&at).map(CellRange::to_string);
+        let reference = arrays.get(&at).copied().map(array_range);
         let changes: Vec<(&str, Option<String>)> = match formula.kind {
             Kind::Normal => Vec::new(),
             Kind::Shared(_) => vec![("t", None), ("si", None), ("ref", None)],
@@ -1010,47 +1145,60 @@ impl<'w, 'a> Writer<'w, 'a> {
     fn content(
         &mut self,
         prefix: &str,
+        sheet: SheetId,
+        at: CellRef,
         content: &CellContent,
         heading: Option<String>,
-        array: Option<CellRange>,
         days: f64,
     ) -> Content {
         if let Some(text) = heading {
             let index = self.strings.add(&text);
             return Content {
                 kind: Some("s"),
+                mark: None,
                 markup: format!("<{prefix}v>{index}</{prefix}v>"),
             };
         }
         match content {
             CellContent::Value(Value::Empty) => Content {
                 kind: None,
+                mark: None,
                 markup: String::new(),
             },
             CellContent::Value(Value::Text(text)) => Content {
                 kind: Some("s"),
+                mark: None,
                 markup: format!("<{prefix}v>{}</{prefix}v>", self.strings.add(text)),
             },
             CellContent::Value(_) => {
                 let (kind, value) = computed(content, days);
                 Content {
                     kind,
+                    mark: None,
                     markup: value_markup(prefix, value),
                 }
             }
             CellContent::Formula { text, .. } => {
                 self.formulas_changed = true;
-                let text = match parse(text) {
-                    Ok(expr) => expr.to_file_text(),
-                    Err(_) => (self.tables)(text).unwrap_or_else(|| text.clone()),
+                let formula = self.follow.now.file_formula(sheet, at);
+                let array = formula.as_ref().and_then(|formula| formula.array);
+                let text = match formula {
+                    Some(formula) if parse(text).is_ok() => formula.text,
+                    _ => (self.tables)(text).unwrap_or_else(|| text.clone()),
                 };
                 let (kind, value) = computed(content, days);
                 let open = match array {
-                    Some(range) => format!("<{prefix}f t=\"array\" ref=\"{range}\">"),
+                    Some(array) => {
+                        let range = array_range(array.range);
+                        format!("<{prefix}f t=\"array\" ref=\"{range}\">")
+                    }
                     None => format!("<{prefix}f>"),
                 };
+                let dynamic = array.is_some_and(|array| array.dynamic);
+                self.marked |= dynamic;
                 Content {
                     kind,
+                    mark: dynamic.then(|| self.mark.to_string()),
                     markup: format!(
                         "{open}{}</{prefix}f>{}",
                         escape(&text),
@@ -1078,33 +1226,24 @@ enum Written<'g> {
 
 struct Content {
     kind: Option<&'static str>,
+    /// The cell's `cm`.
+    mark: Option<String>,
     markup: String,
-}
-
-/// Whether formula text of a file is what the workbook holds as `text`.
-fn same_formula(file: &str, text: &str) -> bool {
-    let file = file.trim();
-    let file = file.strip_prefix('=').unwrap_or(file);
-    match parse(file) {
-        Ok(expr) => expr.to_text() == text,
-        Err(_) => file == text,
-    }
 }
 
 /// The type and the value a cell shows, as the file writes them, dates less
 /// `days`.
 fn computed(content: &CellContent, days: f64) -> (Option<&'static str>, Option<String>) {
-    let (value, formula) = match content {
-        CellContent::Value(value) => (value, false),
-        CellContent::Formula { cached, .. } => (cached, true),
-    };
+    match content {
+        CellContent::Value(value) => dated(value, false, days),
+        CellContent::Formula { cached, .. } => dated(cached, true, days),
+    }
+}
+
+fn dated(value: &Value, formula: bool, days: f64) -> (Option<&'static str>, Option<String>) {
     match value {
-        Value::Number(n) => (None, Some(number(*n - days))),
-        Value::Text(text) => (Some("str"), Some(encode(text).into_owned())),
-        Value::Bool(b) => (Some("b"), Some(if *b { "1" } else { "0" }.to_owned())),
-        Value::Empty => (None, None),
-        Value::Error(CellError::Circular) if formula => (None, None),
-        Value::Error(error) => (Some("e"), Some(error_text(*error).to_owned())),
+        Value::Number(n) => file_value(&Value::Number(n - days), formula),
+        other => file_value(other, formula),
     }
 }
 
@@ -1122,6 +1261,9 @@ fn compose(prefix: &str, place: &str, format: Option<&str>, content: &Content) -
     }
     if let Some(kind) = content.kind {
         out.push_str(&format!(" t=\"{kind}\""));
+    }
+    if let Some(mark) = &content.mark {
+        out.push_str(&format!(" cm=\"{mark}\""));
     }
     if content.markup.is_empty() {
         out.push_str("/>");

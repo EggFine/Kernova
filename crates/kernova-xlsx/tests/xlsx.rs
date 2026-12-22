@@ -182,13 +182,17 @@ fn shared_formulas_and_missing_addresses() {
     assert_eq!(wb.value(s, at("B3")), Value::Number(7.0));
     assert_eq!(wb.value(s, at("C3")), Value::Text("inline".into()));
     // Formulas Kernova cannot evaluate keep the file's values.
-    // A function Kernova does not have keeps the prefix files give it.
-    assert_eq!(formula("A5").as_deref(), Some("_xlfn.STOCKHISTORY(A1:A3)"));
+    // A function Kernova does not have keeps the prefix files give it, and
+    // Excel takes one value of it where it is not marked as an array.
+    assert_eq!(formula("A5").as_deref(), Some("@_xlfn.STOCKHISTORY(A1:A3)"));
     assert_eq!(wb.value(s, at("A5")), Value::Number(1.0));
     assert_eq!(formula("B5").as_deref(), Some("SUM(Table1[Qty])"));
     assert_eq!(wb.value(s, at("B5")), Value::Number(9.0));
     let text = imported.warnings.join("\n");
-    assert!(text.contains("数组公式"), "{text}");
+    // An array formula fills its cells, whatever else is in the file.
+    assert_eq!(wb.array_at(s, at("C6")), Some("C5:C6".parse().unwrap()));
+    assert_eq!(wb.value(s, at("C6")), Value::Number(12.0));
+    assert!(!text.contains("数组公式"), "{text}");
     assert!(text.contains("还不支持"), "{text}");
     assert_eq!(imported.kept, ["条件格式 1 条"]);
     // Each kind is reported once.

@@ -11,10 +11,11 @@ use std::collections::{BTreeSet, HashMap};
 fn is_same(now: &CellContent, read: &CellContent) -> bool {
     match (now, read) {
         (
-            CellContent::Formula { text, cached },
+            CellContent::Formula { text, cached, .. },
             CellContent::Formula {
                 text: read,
                 cached: value,
+                ..
             },
         ) => {
             // One about the columns of a table follows their names, which
@@ -97,6 +98,18 @@ pub(super) fn check(
         return fault(format!("{:?} != {:?}", names(now), names(read)));
     }
     for (sheet, back) in now.sheets().iter().zip(read.sheets()) {
+        // The cells that array formulas entered with Ctrl+Shift+Enter fill.
+        let filled = |book: &Workbook, sheet: &Sheet| -> BTreeSet<CellRef> {
+            let arrays = sheet.cells().filter(|(_, cell)| cell.fills().is_some());
+            let arrays = arrays.filter_map(|(at, _)| book.file_formula(sheet.id(), at)?.array);
+            let arrays = arrays.filter(|array| !array.dynamic);
+            arrays
+                .flat_map(|array| [array.range.start, array.range.end])
+                .collect()
+        };
+        if filled(now, sheet) != filled(read, back) {
+            return fault(format!("{}: array", sheet.name()));
+        }
         if let Some(at) = different_cell(sheet, back, headings) {
             return fault(format!("{}!{at}", sheet.name()));
         }

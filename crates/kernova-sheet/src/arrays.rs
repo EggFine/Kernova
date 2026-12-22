@@ -11,8 +11,9 @@ impl Workbook {
     /// The cells that an array formula entered with Ctrl+Shift+Enter fills,
     /// if a cell is one of them. Only the formula as a whole can be changed.
     pub fn array_at(&self, sheet: SheetId, at: CellRef) -> Option<CellRange> {
+        let index = self.sheet_index(sheet)?;
         let start = self.spill_at(sheet, at).map_or(at, |range| range.start);
-        self.sheet(sheet)?.cell(start)?.fills()?.from(start)
+        self.engine.fills(index, start)?.from(start)
     }
 }
 

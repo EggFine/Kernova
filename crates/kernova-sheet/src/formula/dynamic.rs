@@ -9,7 +9,7 @@
 use super::ast::{Area, BinaryOp, Expr, UnaryOp};
 use super::functions::{Call, find, pattern_at};
 use super::parse;
-use crate::DefinedName;
+use crate::{CellRange, DefinedName};
 use std::collections::BTreeMap;
 
 /// A formula as an Excel file has it.
@@ -17,9 +17,19 @@ use std::collections::BTreeMap;
 pub struct FileFormula {
     /// What the file's `f` holds, without `=`.
     pub text: String,
-    /// It has to be marked as one that may spill (`t="array"` and the
-    /// cell's `cm`), or Excel would take single values for its arrays.
-    pub spills: bool,
+    /// What it is to be marked as (`t="array"`), or Excel would take single
+    /// values for its arrays.
+    pub array: Option<FileArray>,
+}
+
+/// How an Excel file marks a formula that works with arrays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileArray {
+    /// The cells its values are in.
+    pub range: CellRange,
+    /// It spills over as many cells as it has values for, which the cell's
+    /// `cm` says; any other was entered with Ctrl+Shift+Enter.
+    pub dynamic: bool,
 }
 
 /// The names a workbook defines, by their names in upper case.
@@ -35,14 +45,11 @@ pub fn from_file(text: &str, names: &Names) -> String {
     }
 }
 
-/// How an Excel file has to hold a formula. One Kernova cannot read is as
-/// it came from a file.
-pub fn to_file(text: &str, names: &Names) -> FileFormula {
+/// How an Excel file has to hold a formula, and whether it has to be marked
+/// as one that may spill. One Kernova cannot read is as it came from a file.
+pub(crate) fn to_file(text: &str, names: &Names) -> (String, bool) {
     let Ok(expr) = parse(text) else {
-        return FileFormula {
-            text: text.to_owned(),
-            spills: false,
-        };
+        return (text.to_owned(), false);
     };
     let mut bare = expr.clone();
     let ats = strip(&mut bare);
@@ -53,7 +60,7 @@ pub fn to_file(text: &str, names: &Names) -> FileFormula {
     } else {
         bare.write(&mut out, true);
     }
-    FileFormula { text: out, spills }
+    (out, spills)
 }
 
 /// Takes every `@` away, and tells how many there were.
@@ -364,7 +371,7 @@ mod tests {
             assert_eq!(from_file(file, &names()), here, "{file}");
             // And back as it was.
             let back = to_file(here, &names());
-            assert_eq!((back.text.as_str(), back.spills), (file, false), "{here}");
+            assert_eq!(back, (file.to_owned(), false), "{here}");
         }
     }
 
@@ -385,7 +392,7 @@ mod tests {
             ),
         ] {
             let there = to_file(here, &names());
-            assert_eq!((there.text.as_str(), there.spills), (file, true), "{here}");
+            assert_eq!(there, (file.to_owned(), true), "{here}");
         }
     }
 }

@@ -10,6 +10,7 @@
 //! drop or approximate is reported as warnings, once for each kind of
 //! loss. A workbook Kernova wrote reads back unchanged.
 
+mod arrays;
 mod export;
 mod import;
 mod patch;

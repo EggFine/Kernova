@@ -21,7 +21,8 @@ pub(crate) mod value;
 pub use ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};
 #[doc(hidden)]
 pub use clock::fix_clock;
-pub use dynamic::{FileFormula, Names, from_file, to_file};
+pub(crate) use dynamic::to_file;
+pub use dynamic::{FileArray, FileFormula, Names, from_file};
 pub use functions::{Category, FUNCTIONS, is_known};
 pub use help::{ArgumentHelp, FunctionHelp, function_help, functions_in};
 pub use parse::{ParseError, parse};

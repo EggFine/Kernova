@@ -17,6 +17,7 @@ use super::value::{
     zip_arrays,
 };
 use crate::calc::Calculation;
+use crate::calc::fixed::Fixed;
 use crate::calc::hash::{QuickMap, QuickSet, key};
 use crate::calc::spill::{Spill, Spills};
 use crate::format::round15;
@@ -115,9 +116,6 @@ enum State {
     },
     Done,
 }
-
-/// The formulas that fill a set number of cells, by sheet and place.
-pub(crate) type Fixed = BTreeMap<(usize, CellRef), Extent>;
 
 /// A formula to be calculated, and where it is.
 pub(crate) struct Work {
@@ -271,7 +269,8 @@ impl<'a> Calc<'a> {
         self
     }
 
-    /// With the formulas that fill a set number of cells.
+    /// With the formulas that fill a set number of cells, which they have
+    /// to themselves.
     pub(crate) fn filling(mut self, fixed: &'a Fixed) -> Self {
         self.fixed = Some(fixed).filter(|fixed| !fixed.is_empty());
         self
@@ -603,6 +602,9 @@ impl<'a> Calc<'a> {
     /// the right have spilled, which gives way. So which of two arrays has
     /// the cells both want does not depend on which was there before.
     fn is_free(&self, sheet: usize, range: CellRange) -> bool {
+        if self.fixed(sheet, range.start).is_some() {
+            return true;
+        }
         let data = &self.sheets[sheet];
         if data
             .props
@@ -612,24 +614,15 @@ impl<'a> Calc<'a> {
         {
             return false;
         }
-        // Those that fill a set number of cells come first.
-        let fixed = self.fixed(sheet, range.start).is_some();
         if let Some(all) = self.fixed {
             let there = all.range((sheet, CellRef::new(0, 0))..(sheet + 1, CellRef::new(0, 0)));
-            let mut others = there.filter(|((_, at), _)| *at != range.start);
-            let in_the_way = |at: CellRef, extent: Extent| {
-                extent
-                    .from(at)
-                    .is_some_and(|filled| filled.intersects(&range))
-            };
-            if others
-                .any(|((_, at), extent)| (!fixed || *at < range.start) && in_the_way(*at, *extent))
-            {
+            let mut filled = there.filter_map(|((_, at), extent)| extent.from(*at));
+            if filled.any(|filled| filled.intersects(&range)) {
                 return false;
             }
         }
         let meeting = self.spills.meeting(sheet, range);
-        if !fixed && meeting.iter().any(|from| *from < range.start) {
+        if meeting.iter().any(|from| *from < range.start) {
             return false;
         }
         data.cells.range(range).all(|(at, cell)| {

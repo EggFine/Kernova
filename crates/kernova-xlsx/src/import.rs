@@ -1,6 +1,7 @@
 //! Reading an XLSX package into a workbook.
 
 use crate::XlsxError;
+use crate::arrays::{Filled, Marks, meant};
 use crate::vocab::{
     DEFAULT_THEME, PORTABLE_FORMATS, border_kind, border_style_name, builtin_format, indexed_color,
 };
@@ -8,11 +9,11 @@ use crate::xstring::decode;
 use kernova_ooxml::package::{Relationship, rel_type};
 use kernova_ooxml::xml::{Element, parse_with};
 use kernova_ooxml::{Package, is_legacy_office};
-use kernova_sheet::formula::{offset_text, parse};
+use kernova_sheet::formula::{Names, offset_text, parse};
 use kernova_sheet::{
-    AutoFilter, BorderLine, Borders, Cell, CellContent, CellError, CellRange, CellRef, CellStyle,
-    Color, ColumnFilter, Condition, FilterOp, HAlign, Metadata, PageScale, Paper, SheetProps,
-    StyleId, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable,
+    AutoFilter, BorderLine, Borders, Calculation, Cell, CellContent, CellError, CellRange, CellRef,
+    CellStyle, Color, ColumnFilter, Condition, Extent, FilterOp, HAlign, Metadata, PageScale,
+    Paper, SheetProps, StyleId, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -184,6 +185,9 @@ pub(crate) struct Read {
     pub sheets: Vec<SheetPart>,
     pub styles: Option<String>,
     pub strings: Option<String>,
+    /// The part that says which formulas spill, and what it says.
+    pub metadata: Option<String>,
+    pub marks: Marks,
     /// The workbook's style for each cell format of the file.
     pub formats: Vec<StyleId>,
     pub date1904: bool,
@@ -290,6 +294,13 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             }
         }
     }
+    builder.calculation(read_calculation(&workbook_xml));
+    let metadata_part = rels.part_of_type("/sheetMetadata").map(str::to_owned);
+    let marks = match &metadata_part {
+        Some(part) => Marks::read(reader.xml(part)?.as_ref()),
+        None => Marks::default(),
+    };
+    let names = builder.names().clone();
     if workbook_xml.child("x:externalReferences").is_some() {
         warnings.add(
             "external",
@@ -326,6 +337,8 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         theme: &theme,
         date1904,
         text_left: &text_left,
+        names: &names,
+        marks: &marks,
     };
     let mut total_cells = 0usize;
     let mut active = 0usize;
@@ -406,6 +419,8 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         sheets: parts,
         styles: styles_part,
         strings: strings_part,
+        metadata: metadata_part,
+        marks,
         formats: formats.styles,
         date1904,
     })
@@ -419,6 +434,32 @@ struct Formats {
     blank: Vec<bool>,
     /// Whether the format shows numbers as dates.
     dates: Vec<bool>,
+}
+
+/// When the file wants its formulas calculated, and what is to become of
+/// those that go round in a circle.
+fn read_calculation(workbook: &Element) -> Calculation {
+    let usual = Calculation::default();
+    let Some(calc) = workbook.child("x:calcPr") else {
+        return usual;
+    };
+    let is = |name: &str, usual: bool| match calc.attr(name) {
+        Some(value) => value == "1" || value == "true",
+        None => usual,
+    };
+    Calculation {
+        manual: calc.attr("calcMode") == Some("manual"),
+        before_saving: is("calcOnSave", usual.before_saving),
+        iterate: is("iterate", usual.iterate),
+        iterations: calc
+            .attr("iterateCount")
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(usual.iterations),
+        least_change: calc
+            .attr("iterateDelta")
+            .and_then(|change| change.parse().ok())
+            .unwrap_or(usual.least_change),
+    }
 }
 
 fn read_core(core: &Element) -> Metadata {
@@ -1081,19 +1122,20 @@ struct Shared<'a> {
     date1904: bool,
     /// The bytes that texts and formulas may still come to.
     text_left: &'a AtomicI64,
+    names: &'a Names,
+    marks: &'a Marks,
 }
 
 /// The rows of a worksheet as they are read.
 struct Rows<'a> {
-    strings: &'a [String],
-    formats: &'a Formats,
-    date1904: bool,
-    text_left: &'a AtomicI64,
+    file: Shared<'a>,
     warnings: Warnings,
     cells: BTreeMap<CellRef, Cell>,
     lines: Vec<Line>,
     /// Shared formulas by index: the master's place and text.
     shared: HashMap<String, (CellRef, String)>,
+    /// The cells that show values of formulas in others.
+    filled: Filled,
     next_row: u32,
 }
 
@@ -1134,6 +1176,7 @@ impl Rows<'_> {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(0);
             let style = self
+                .file
                 .formats
                 .styles
                 .get(format)
@@ -1144,7 +1187,7 @@ impl Rows<'_> {
             let value = match kind {
                 "s" => v
                     .and_then(|v| v.trim().parse::<usize>().ok())
-                    .and_then(|i| self.strings.get(i))
+                    .and_then(|i| self.file.strings.get(i))
                     .map(|t| Value::Text(t.clone()))
                     .unwrap_or(Value::Empty),
                 "str" => v.map_or(Value::Empty, |v| Value::Text(decode(&v).into_owned())),
@@ -1167,8 +1210,15 @@ impl Rows<'_> {
                     .map_or(Value::Empty, Value::Number),
             };
             let value = match value {
-                Value::Number(n) if self.date1904 && !c.child("x:f").is_some() => {
-                    if self.formats.dates.get(format).copied().unwrap_or(false) {
+                Value::Number(n) if self.file.date1904 && !c.child("x:f").is_some() => {
+                    if self
+                        .file
+                        .formats
+                        .dates
+                        .get(format)
+                        .copied()
+                        .unwrap_or(false)
+                    {
                         Value::Number(n + 1462.0)
                     } else {
                         Value::Number(n)
@@ -1176,70 +1226,24 @@ impl Rows<'_> {
                 }
                 other => other,
             };
-            let mut content = CellContent::Value(value.clone());
-            if let Some(f) = c.child("x:f") {
-                let text = f.text();
-                let kind = f.attr("t").unwrap_or("normal");
-                let formula = match kind {
-                    "shared" => {
-                        let si = f.attr("si").unwrap_or("").to_owned();
-                        if !text.trim().is_empty() {
-                            self.shared.insert(si, (at, text.clone()));
-                            Some(text.clone())
-                        } else {
-                            match self.shared.get(&si) {
-                                Some((master, master_text)) => Some(offset_text(
-                                    master_text,
-                                    i64::from(at.row) - i64::from(master.row),
-                                    i64::from(at.col) - i64::from(master.col),
-                                )),
-                                _ => {
-                                    self.warnings.add("shared", "有些共享公式 Kernova 读不出来，这些单元格只显示文件里存着的结果。");
-                                    None
-                                }
-                            }
-                        }
-                    }
-                    "array" => {
-                        self.warnings
-                            .add("array", "数组公式按普通公式计算，结果可能和 Excel 不同。");
-                        Some(text.clone())
-                    }
-                    "dataTable" => {
-                        self.warnings.add(
-                            "datatable",
-                            "模拟运算表只显示文件里存着的结果，不会重新计算。",
-                        );
-                        None
-                    }
-                    _ => Some(text.clone()),
-                };
-                if let Some(formula) = formula.filter(|t| !t.trim().is_empty()) {
-                    let formula = formula.strip_prefix('=').unwrap_or(&formula).to_owned();
-                    let text = match parse(&formula) {
-                        Ok(expr) => expr.to_text(),
-                        Err(_) => formula,
-                    };
-                    if !is_evaluable(&text) {
-                        self.warnings.add(
-                            "unsupported",
-                            "有些公式用了 Kernova 还不支持的函数或写法，显示文件里存着的结果，改了相关的单元格也不会重新计算。",
-                        );
-                    }
-                    content = CellContent::Formula {
-                        text,
-                        cached: value,
-                    };
-                }
-            }
+            let content = match c.child("x:f") {
+                Some(f) => self.formula(at, c, f, value),
+                None if self.filled.has(at) => CellContent::default(),
+                None => CellContent::Value(value),
+            };
             let texts = match &content {
                 CellContent::Value(value) => text_len(value),
-                CellContent::Formula { text, cached } => text.len() + text_len(cached),
+                CellContent::Formula { text, cached, .. } => text.len() + text_len(cached),
             };
-            if self.text_left.fetch_sub(texts as i64, Ordering::Relaxed) < texts as i64 {
+            if self
+                .file
+                .text_left
+                .fetch_sub(texts as i64, Ordering::Relaxed)
+                < texts as i64
+            {
                 return Err(XlsxError::TooLarge("worksheet".into()));
             }
-            let blank = self.formats.blank.get(format).copied().unwrap_or(true)
+            let blank = self.file.formats.blank.get(format).copied().unwrap_or(true)
                 && content == CellContent::default();
             let cell = Cell { content, style };
             if !blank {
@@ -1250,6 +1254,68 @@ impl Rows<'_> {
             }
         }
         Ok(())
+    }
+
+    /// What a cell with the formula `f` holds, `value` being what the file
+    /// shows there.
+    fn formula(&mut self, at: CellRef, c: &Element, f: &Element, value: Value) -> CellContent {
+        let text = f.text();
+        let kind = f.attr("t").unwrap_or("normal");
+        let text = match kind {
+            "shared" => {
+                let si = f.attr("si").unwrap_or("").to_owned();
+                if !text.trim().is_empty() {
+                    self.shared.insert(si, (at, text.clone()));
+                    text
+                } else {
+                    match self.shared.get(&si) {
+                        Some((master, master_text)) => offset_text(
+                            master_text,
+                            i64::from(at.row) - i64::from(master.row),
+                            i64::from(at.col) - i64::from(master.col),
+                        ),
+                        _ => {
+                            self.warnings.add(
+                                "shared",
+                                "有些共享公式 Kernova 读不出来，这些单元格只显示文件里存着的结果。",
+                            );
+                            String::new()
+                        }
+                    }
+                }
+            }
+            "dataTable" => {
+                self.warnings.add(
+                    "datatable",
+                    "模拟运算表只显示文件里存着的结果，不会重新计算。",
+                );
+                String::new()
+            }
+            _ => text,
+        };
+        if text.trim().is_empty() {
+            return CellContent::Value(value);
+        }
+        let dynamic = self.file.marks.is_dynamic(c.attr("cm"));
+        let array = kind == "array";
+        let text = meant(&text, array || dynamic, self.file.names);
+        let range = f.attr("ref").and_then(|range| range.parse().ok());
+        let range = range
+            .filter(|range: &CellRange| array && range.start == at)
+            .unwrap_or(CellRange::cell(at));
+        if is_evaluable(&text) {
+            self.filled.add(range);
+        } else {
+            self.warnings.add(
+                "unsupported",
+                "有些公式用了 Kernova 还不支持的函数或写法，显示文件里存着的结果，改了相关的单元格也不会重新计算。",
+            );
+        }
+        CellContent::Formula {
+            text,
+            cached: value,
+            fills: (array && !dynamic).then(|| Extent::of(range)),
+        }
     }
 }
 
@@ -1262,14 +1328,12 @@ struct SheetRead {
 
 fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead, XlsxError> {
     let mut rows = Rows {
-        strings: shared.strings,
-        formats: shared.formats,
-        date1904: shared.date1904,
-        text_left: shared.text_left,
+        file: shared,
         warnings: Warnings::default(),
         cells: BTreeMap::new(),
         lines: Vec::new(),
         shared: HashMap::new(),
+        filled: Filled::default(),
         next_row: 0,
     };
     let mut failed = None;

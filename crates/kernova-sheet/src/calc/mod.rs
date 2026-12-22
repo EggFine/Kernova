@@ -13,6 +13,7 @@
 //! another round.
 
 mod dirty;
+pub(crate) mod fixed;
 mod groups;
 pub(crate) mod hash;
 mod options;
@@ -22,11 +23,13 @@ pub(crate) mod spill;
 pub use options::Calculation;
 
 use crate::changes::Changes;
-use crate::formula::eval::{Book, Calc, Fixed, Outcome, Work};
+use crate::formula::eval::{Book, Calc, Outcome, Work};
 use crate::{
-    Cell, CellContent, CellRange, CellRef, CellStyle, Change, DefinedName, Sheet, SheetId, Value,
+    Cell, CellContent, CellRange, CellRef, CellStyle, Change, DefinedName, Extent, Sheet, SheetId,
+    Value,
 };
 use dirty::{Dirty, tag};
+use fixed::Fixed;
 use groups::{Changed, Groups, Run};
 use hash::{QuickMap, QuickSet, key};
 use ranges::Ranges;
@@ -47,6 +50,9 @@ pub(crate) struct Engine {
     /// What formulas have spilled over the cells around them. A copy of the
     /// workbook shares it.
     spills: Arc<Spills>,
+    /// The formulas that fill a set number of cells and have those to
+    /// themselves.
+    fixed: Arc<Fixed>,
     /// Some formulas go round in a circle through what they spill.
     circular: bool,
     /// The formulas that go round in circles, as (sheet, row, column).
@@ -60,6 +66,7 @@ impl Clone for Engine {
         Engine {
             loaded: None,
             spills: self.spills.clone(),
+            fixed: self.fixed.clone(),
             circular: self.circular,
             circles: self.circles.clone(),
             stale: self.stale,
@@ -85,7 +92,8 @@ struct Loaded {
     used: Vec<Option<(u32, u32)>>,
     /// Formulas found to read what only their values tell.
     restless: QuickSet<u64>,
-    /// The formulas that fill a set number of cells.
+    /// The formulas that fill a set number of cells, with those that have
+    /// lost some of them.
     fixed: Fixed,
 }
 
@@ -117,6 +125,12 @@ impl Engine {
             spills: Arc::new(spills),
             ..Engine::default()
         }
+    }
+
+    /// The number of cells a formula fills whatever it gives, if it has them
+    /// to itself.
+    pub fn fills(&self, sheet: usize, at: CellRef) -> Option<Extent> {
+        self.fixed.get(&(sheet, at)).copied()
     }
 
     pub fn shared_spills(&self) -> &Arc<Spills> {
@@ -229,6 +243,7 @@ impl Engine {
             return;
         }
         let known = self.loaded.is_some();
+        let fixed = self.fixed.clone();
         // What formulas had spilled that have gone or are others now is
         // free again.
         let mut free = Vec::new();
@@ -307,12 +322,6 @@ impl Engine {
             cells.dedup();
         }
         let columns = || cells.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1));
-        // No other array has the cells that one with a set size is to fill.
-        if !loaded.fixed.is_empty() {
-            for &(sheet, col, row) in &cells {
-                free.extend(loaded.filled(sheet, CellRef::new(row, col)));
-            }
-        }
         if known {
             for cells in columns() {
                 let (sheet, col, _) = cells[0];
@@ -335,11 +344,13 @@ impl Engine {
                 self.spills.disturbed(sheet, range, &mut disturbed);
             }
         }
-        if !loaded.fixed.is_empty() {
-            for &(sheet, col, row) in &cells {
-                if let Some((sheet, range)) = loaded.filled(sheet, CellRef::new(row, col)) {
-                    self.spills.disturbed(sheet, range, &mut disturbed);
-                }
+        // Those that fill a set number of cells, and do or do not as before.
+        if !loaded.fixed.is_empty() || !fixed.is_empty() {
+            self.fixed = Arc::new(fixed::with_room(&loaded.fixed, parts.sheets));
+            for (sheet, range) in fixed::differing(&fixed, &self.fixed) {
+                disturbed.push((sheet, range.start));
+                self.spills.disturbed(sheet, range, &mut disturbed);
+                free.push((sheet, range));
             }
         }
         for (sheet, range) in stirred {
@@ -412,6 +423,7 @@ impl Engine {
         dirty: &Dirty,
         circular: &QuickSet<u64>,
     ) -> Round {
+        let filled = self.fixed.clone();
         let Outcome {
             values,
             used,
@@ -424,7 +436,7 @@ impl Engine {
             .with_spills(std::mem::take(&mut self.spills), circular)
             .within(std::mem::take(&mut loaded.used))
             .iterating(&parts.options)
-            .filling(&loaded.fixed)
+            .filling(&filled)
             .run(loaded.work(&dirty.runs));
         loaded.used = used;
         self.spills = spills;
@@ -484,6 +496,7 @@ impl Engine {
             }
             used.push(bounds);
         }
+        self.fixed = Arc::new(fixed::with_room(&fixed, parts.sheets));
         let mut loaded = Loaded {
             book,
             groups,
@@ -571,12 +584,6 @@ impl Loaded {
     fn uses(&mut self, sheet: usize, at: CellRef) {
         let (row, col) = self.used[sheet].unwrap_or_default();
         self.used[sheet] = Some((row.max(at.row), col.max(at.col)));
-    }
-
-    /// The cells that a formula with a set size is to fill.
-    fn filled(&self, sheet: usize, at: CellRef) -> Option<(usize, CellRange)> {
-        let extent = self.fixed.get(&(sheet, at))?;
-        Some((sheet, extent.from(at)?))
     }
 
     /// Reads the changed cells of a column again: each a sheet, a column

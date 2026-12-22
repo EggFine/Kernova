@@ -101,6 +101,23 @@ fn it_goes_before_what_spills() {
 }
 
 #[test]
+fn without_its_cells_it_spills_as_any_other() {
+    let mut book = Book::new(&[("A1", "1"), ("A2", "2"), ("B9", "=SEQUENCE(2)")]);
+    book.enter("C1:D3", "A1:A2").unwrap();
+    book.edit(|tx, sheet| tx.set_input(sheet, at("D2"), "x"))
+        .unwrap();
+    assert_eq!(book.shown("C1:D3"), "1,;2,x;,");
+    assert_eq!(book.0.array_at(book.1, at("C1")), None);
+    book.edit(|tx, sheet| tx.set_input(sheet, at("C2"), "y"))
+        .unwrap();
+    assert_eq!(book.shown("C1:D3"), "#SPILL!,;y,x;,");
+    book.edit(|tx, sheet| tx.clear_contents(sheet, over("C2:D2")))
+        .unwrap();
+    assert_eq!(book.shown("C1:D3"), "1,1;2,2;#N/A,#N/A");
+    assert_eq!(book.0.array_at(book.1, at("D3")), Some(over("C1:D3")));
+}
+
+#[test]
 fn it_goes_along_and_is_saved() {
     let mut book = Book::new(&[("A1", "1"), ("A2", "2")]);
     book.enter("C1:C3", "A1:A2*10").unwrap();
