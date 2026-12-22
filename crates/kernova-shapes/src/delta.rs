@@ -1,5 +1,5 @@
-//! Changes to the text of a shape, a cell or a slide's notes, letter by
-//! letter.
+//! Changes to the text of a shape, a cell of a table on a slide or a slide's
+//! notes, letter by letter.
 //!
 //! For this, a text is one long row: the letters of its first paragraph,
 //! the end of that paragraph, the letters of the second, and so on. It is
@@ -10,7 +10,7 @@
 //! end of the last paragraph is always kept.
 
 use crate::attribute::{ParagraphAttribute, RunAttribute};
-use crate::{TextParagraph, TextRun};
+use crate::text::{TextParagraph, TextRun};
 use kernova_history::{Attribute, Change, Priority, Side, make, text_changes};
 use std::collections::VecDeque;
 
@@ -443,7 +443,7 @@ impl Ops {
 
 /// Two changes to one text, each as it is after the other.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Met {
+pub struct TextsMet {
     pub a: TextDelta,
     pub b: TextDelta,
     /// Whether something the first did does not hold after the second, and
@@ -454,9 +454,9 @@ pub(crate) struct Met {
 /// Takes two changes to one text past each other. Both sets of letters put
 /// in stay, but for those put in the middle of what the other takes out;
 /// what one takes out goes, whatever the other set on it.
-pub(crate) fn meet(a: &TextDelta, b: &TextDelta, priority: Priority) -> Met {
+pub fn meet_texts(a: &TextDelta, b: &TextDelta, priority: Priority) -> TextsMet {
     let (mut one, mut two) = (Ops::of(a), Ops::of(b));
-    let mut met = Met::default();
+    let mut met = TextsMet::default();
     // Whether what is right before is taken out by one, and by the other.
     let mut taken = (false, false);
     loop {
@@ -471,7 +471,7 @@ pub(crate) fn meet(a: &TextDelta, b: &TextDelta, priority: Priority) -> Met {
                 Side::B => (put_b.clone(), gone_b),
             };
             let Some(pieces) = pieces else { return };
-            let Met { a, b, lost } = &mut met;
+            let TextsMet { a, b, lost } = &mut met;
             let (own, other, lost) = match side {
                 Side::A => (a, b, &mut lost.0),
                 Side::B => (b, a, &mut lost.1),
@@ -748,7 +748,7 @@ mod tests {
             left: Side::A,
             wins: Side::A,
         };
-        let met = meet(&one, &two, priority);
+        let met = meet_texts(&one, &two, priority);
         let after = met.b.apply(&a).unwrap();
         assert_eq!(met.a.apply(&b).unwrap(), after);
         (texts(&after), met.lost)
@@ -804,7 +804,7 @@ mod tests {
             left: Side::A,
             wins: Side::B,
         };
-        let met = meet(&bold, &red, priority);
+        let met = meet_texts(&bold, &red, priority);
         assert_eq!(met.lost, (true, false));
         let after = met.a.apply(&red.apply(&start).unwrap()).unwrap();
         assert_eq!(after, met.b.apply(&bold.apply(&start).unwrap()).unwrap());
@@ -864,7 +864,7 @@ mod tests {
                 left: side(rng.below(2) == 0),
                 wins: side(rng.below(2) == 0),
             };
-            let met = meet(&one, &other, priority);
+            let met = meet_texts(&one, &other, priority);
             let after = met.b.apply(&first);
             assert!(after.is_some(), "seed {seed}");
             assert_eq!(after, met.a.apply(&elsewhere), "seed {seed}");

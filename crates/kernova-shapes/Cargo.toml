@@ -9,8 +9,10 @@ license.workspace = true
 [dependencies]
 kernova-document.workspace = true
 kernova-drawing.workspace = true
+kernova-history.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+kernova-theme.workspace = true
 serde_json.workspace = true

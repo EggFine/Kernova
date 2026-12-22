@@ -15,12 +15,12 @@
 //! - a picture's data stays while something shows it.
 
 use crate::attribute::ShapeAttribute;
-use crate::delta;
 use crate::step::{Known, Listed, Step, TextPlace, push_joined};
 use crate::{Shape, ShapeId, ShapeKind, SlideId, Transaction};
 use kernova_history::{
     Attribute, Change, Clash, Meets, Met, Priority, Side, meet_or_drop, merged_order,
 };
+use kernova_shapes::{TextDelta, meet_texts};
 
 impl Transaction {
     /// This transaction and another, both made to the same presentation
@@ -104,8 +104,8 @@ impl Meets for Step {
                     delta: other_delta,
                 },
             ) if (slide, place) == (other_slide, other_place) => {
-                let met = delta::meet(delta, other_delta, priority);
-                let step = |delta: delta::TextDelta| {
+                let met = meet_texts(delta, other_delta, priority);
+                let step = |delta: TextDelta| {
                     let step = (!delta.is_empty()).then_some(Step::Text {
                         slide: *slide,
                         place: *place,
@@ -277,11 +277,7 @@ fn shape_meets(
 ) -> Result {
     use ShapeAttribute as A;
     let becomes_table = |change: &Change<A>| matches!(&change.new, A::Kind(kind) if matches!(**kind, ShapeKind::Table(_)));
-    let turns = |change: &Change<A>| match change.new {
-        A::Rotation(rotation) => rotation != 0.0,
-        A::FlipH(flip) | A::FlipV(flip) => flip,
-        _ => false,
-    };
+    let turns = |change: &Change<A>| matches!(&change.new, A::Frame(frame) if frame.turns());
     // A table cannot be turned.
     if becomes_table(one) && turns(two) {
         return Ok(instead(a, b, Side::A));

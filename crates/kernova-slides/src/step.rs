@@ -7,12 +7,12 @@
 //! things do not touch each other.
 
 use crate::attribute::{MetaAttribute, ShapeAttribute, SlideAttribute, ThemeAttribute};
-use crate::delta::TextDelta;
 use crate::{
     EditError, ImageData, ImageId, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId,
     SlideSize, TextBody, TextParagraph, TextRun,
 };
 use kernova_history::{Attribute, Change, make};
+use kernova_shapes::TextDelta;
 use std::collections::HashSet;
 
 /// What there is of something, and in which order.

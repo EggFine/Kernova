@@ -22,7 +22,6 @@
 //! presentation's text, for search and for AI tools.
 
 mod attribute;
-mod delta;
 mod error;
 mod excerpt;
 mod history;
@@ -39,11 +38,7 @@ mod themed;
 mod transaction;
 mod transition;
 
-pub use attribute::{
-    BodyAttribute, Form, MetaAttribute, ParagraphAttribute, RunAttribute, ShapeAttribute,
-    SlideAttribute, ThemeAttribute,
-};
-pub use delta::{Piece, TextDelta, TextOp};
+pub use attribute::{MetaAttribute, ShapeAttribute, SlideAttribute, ThemeAttribute};
 use kernova_shapes::text;
 
 pub use error::EditError;
@@ -79,8 +74,10 @@ pub use kernova_shapes::text::{
     Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,
 };
 pub use kernova_shapes::{
-    Adjustment, Crop, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH,
-    PRESET_GEOMETRIES, Picture, image_of, is_preset_geometry, picture_fill,
+    Adjustment, BodyAttribute, Crop, Form, Frame, FrameAttribute, Geometry, GeometryAttribute,
+    MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH, PRESET_GEOMETRIES, ParagraphAttribute,
+    Picture, PictureAttribute, Piece, RunAttribute, TextDelta, TextOp, image_of,
+    is_preset_geometry, picture_fill,
 };
 pub use kernova_theme::{
     DEFAULT_THEME_NAME, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,

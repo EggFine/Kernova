@@ -213,6 +213,9 @@ fn small_changes_are_small_records() {
     let [Step::SetShape { change, .. }] = undone.steps.as_slice() else {
         panic!("{:?}", undone.steps);
     };
-    assert_eq!(change.old, ShapeAttribute::Position(30, 0));
+    assert_eq!(
+        change.old,
+        ShapeAttribute::Frame(FrameAttribute::Position(30, 0))
+    );
     assert!(size_of_val(&undone.steps[0]) + size_of_val(&**change) < 1024);
 }

@@ -2,7 +2,6 @@
 //! [`Transaction`] of [`Step`]s it records.
 
 use crate::attribute::{MetaAttribute, SlideAttribute, ThemeAttribute};
-use crate::delta::TextDelta;
 use crate::shape::{Crop, Frame, Geometry, Picture, Shape, ShapeKind, Table, check_fill};
 use crate::slide::{Layout, Slide, SlideProps};
 use crate::step::{Listed, Step, TextPlace, notes_text, push_joined};
@@ -11,6 +10,7 @@ use crate::{EditError, Presentation, ShapeId, SlideId, SlideSize, Theme};
 use kernova_document::{ImageData, ImageId, Metadata, Origin};
 use kernova_drawing::style::{Effects, Fill, Outline};
 use kernova_history::{Attribute, Change};
+use kernova_shapes::TextDelta;
 use kernova_theme::{Color, Share, ThemeColor, ThemeSlot};
 use std::collections::HashMap;
 use std::sync::Arc;
