@@ -12,12 +12,17 @@
 mod args;
 mod document;
 mod files;
+mod presentation;
 pub mod registry;
+mod text;
+mod workbook;
 
 pub(crate) use args::Args;
 pub use args::ToolError;
 pub use files::{check_pdf_target, pdf_exported};
+pub use presentation::PresentationSelection;
 pub use registry::{File, Open, Prepared, PreparedEdit, Reach, Tool, prepare, tools_for};
+pub use workbook::WorkbookSelection;
 
 use kernova_document::Document;
 use serde_json::Value;

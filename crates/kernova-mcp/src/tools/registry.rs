@@ -272,8 +272,11 @@ pub fn prepare<F: File>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::files::Files;
     use super::*;
     use kernova_document::Document;
+    use kernova_sheet::Workbook;
+    use kernova_slides::Presentation;
     use std::collections::BTreeSet;
 
     /// What holds for every tool of `F`; gives back their names.
@@ -304,8 +307,23 @@ mod tests {
 
     #[test]
     fn every_tool_is_registered_whole() {
-        let names = check::<Document>();
-        let different: BTreeSet<_> = names.iter().collect();
-        assert_eq!(different.len(), names.len(), "{names:?}");
+        // MCP may list the tools of every kind together, so only the ones
+        // all of them have go by the same name.
+        let shared: BTreeSet<_> = Files::<Document>::TOOLS.iter().map(Tool::name).collect();
+        let mut taken = BTreeSet::new();
+        for names in [
+            check::<Document>(),
+            check::<Workbook>(),
+            check::<Presentation>(),
+        ] {
+            for name in &shared {
+                assert!(names.contains(name), "{name} is not in {names:?}");
+            }
+            let different: BTreeSet<_> = names.iter().collect();
+            assert_eq!(different.len(), names.len(), "{names:?}");
+            for name in names {
+                assert!(taken.insert(name) || shared.contains(name), "{name}");
+            }
+        }
     }
 }

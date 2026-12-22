@@ -10,11 +10,11 @@ mod paragraphs;
 mod pictures;
 mod read;
 mod tables;
-mod text;
 
 use super::args::{Args, ToolError};
 use super::files::Files;
 use super::registry::{self, File, Hints, Open, Reach, Run, Tool};
+use super::text::{self, round2};
 use kernova_document::{
     Alignment, BlockId, CellRef, Document, EditError, Range, TableId, Tx, find_in_text,
 };
@@ -34,6 +34,7 @@ impl File for Document {
         pictures::TOOLS,
         page::TOOLS,
         Files::<Self>::TOOLS,
+        Files::<Self>::HEADLESS,
     ];
 }
 
@@ -222,11 +223,6 @@ const POINTS_PER_CM: f32 = 72.0 / 2.54;
 /// A length in points as centimetres, to two decimals.
 fn cm(points: f32) -> f64 {
     round2(points / POINTS_PER_CM)
-}
-
-/// A number to two decimals.
-fn round2(value: f32) -> f64 {
-    (f64::from(value) * 100.0).round() / 100.0
 }
 
 /// One character of `paragraph` in points, the unit indents are counted in

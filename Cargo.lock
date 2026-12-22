@@ -4304,6 +4304,8 @@ dependencies = [
  "kernova-document",
  "kernova-format",
  "kernova-markdown",
+ "kernova-sheet",
+ "kernova-slides",
  "serde",
  "serde_json",
 ]
