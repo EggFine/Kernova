@@ -6,6 +6,8 @@ use super::super::WorkbookWindow;
 use super::super::grid::SheetGrid;
 use super::super::tests::{command, go_to, open_book, press, settle, shown};
 use crate::frame_edit::Pt;
+use gpui_kit::base::ScrollbarMode;
+use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent,
@@ -390,6 +392,9 @@ async fn copies_go_to_the_cell_selected_beside_themselves_and_to_other_books(
 async fn objects_keep_clear_of_the_headers_the_freeze_and_the_scroll_bars(cx: &mut TestAppContext) {
     let (book, _) = sample();
     let test = Test::open(book, cx).await;
+    // Bars that come and go, on every system.
+    cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Hover, cx));
+    settle(test.window, cx);
     let read = |cx: &mut TestAppContext| {
         cx.update(|cx| {
             let book = test.book.read(cx);
@@ -451,6 +456,13 @@ async fn objects_keep_clear_of_the_headers_the_freeze_and_the_scroll_bars(cx: &m
     });
     let into = at - cell.origin;
     assert!((f32::from(into.x) - 5.0).abs() < 0.1 && (f32::from(into.y) - 3.0).abs() < 0.1);
+
+    // Bars that are always there, as on Windows, always have their room.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    cx.update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
+    settle(test.window, cx);
+    check(16.0, cx);
 }
 
 #[gpui_kit::test]
