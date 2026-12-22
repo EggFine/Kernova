@@ -77,6 +77,16 @@ fn printing_gives_the_formula_back() {
         "SUM()",
         "A1<>B1",
         "Sheet1!#REF!",
+        "{1,-2.5;\"a\",TRUE;#N/A,0}",
+        "SUM((A1,B2:C3))",
+        "A1:C3 B2",
+        "A1:INDEX(B:B,5)",
+        "@A1:A3",
+        "A1#",
+        "SUM(一月:三月!B2)",
+        "SUM('1 月:3 月'!B2)",
+        "LAMBDA(x,[y],x+y)(1,2)",
+        "LET(单价,2,单价*3)",
     ] {
         let expr = parse(text).unwrap_or_else(|error| panic!("{text}: {error}"));
         let printed = expr.to_text();
@@ -99,6 +109,22 @@ fn printing_gives_the_formula_back() {
         parse("CONCAT(A1)").unwrap().to_file_text(),
         "_xlfn.CONCAT(A1)"
     );
+    // Files write newer things as functions, and mark LAMBDA's names.
+    for (text, file) in [
+        ("@A1:A3", "_xlfn.SINGLE(A1:A3)"),
+        ("SUM(A1#)", "SUM(_xlfn.ANCHORARRAY(A1))"),
+        ("LET(x,1,x+y)", "_xlfn.LET(_xlpm.x,1,_xlpm.x+y)"),
+        (
+            "LAMBDA(x,[f],f(x))(1)",
+            "_xlfn.LAMBDA(_xlpm.x,_xlop.f,_xlpm.f(_xlpm.x))(1)",
+        ),
+        ("BYROW(A1:B2,SUM)", "_xlfn.BYROW(A1:B2,_xleta.SUM)"),
+    ] {
+        let expr = parse(text).unwrap();
+        assert_eq!(expr.to_text(), text);
+        assert_eq!(expr.to_file_text(), file);
+        assert_eq!(parse(file).unwrap(), expr, "{file}");
+    }
     // LOG10 and the like are functions, not cells.
     assert_eq!(parse("LOG10(100)").unwrap().to_text(), "LOG10(100)");
 }
@@ -113,7 +139,10 @@ fn bad_and_unsupported_formulas_are_refused() {
         "(1",
         "1)",
         "",
-        "{1,2}",
+        "{1,2",
+        "{1,2;3}",
+        "{A1}",
+        "(A1,1)",
         "Table1[Col]",
         "[1]Sheet1!A1",
     ] {
@@ -139,8 +168,13 @@ fn arithmetic_and_coercion() {
     assert_eq!(eval("\"a\"&1&TRUE"), t("a1TRUE"));
     assert_eq!(eval("1/3&\"\""), t("0.333333333333333"));
     assert_eq!(eval("0^0"), e(CellError::Num));
-    assert_eq!(eval("(-8)^(1/3)"), e(CellError::Num));
-    assert_eq!(eval("A1:A3"), e(CellError::Value));
+    // Excel knows the odd roots of negative numbers, but no other powers.
+    assert_eq!(eval("(-8)^(1/3)"), n(-2.0));
+    assert_eq!(eval("(-8)^(2/3)"), e(CellError::Num));
+    assert_eq!(eval("A1:A3"), n(1.0));
+    assert_eq!(eval("0.1+0.2=0.3"), Value::Bool(true));
+    assert_eq!(eval("1.1-1-0.1"), n(0.0));
+    assert_eq!(eval("(1.1-1-0.1)"), n(8.326672684688674e-17));
     assert_eq!(eval("#N/A+1"), e(CellError::Na));
     assert_eq!(eval("FOO(1)"), e(CellError::Name));
     assert_eq!(eval("myname"), e(CellError::Name));

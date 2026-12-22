@@ -1,0 +1,55 @@
+# 逻辑函数、LET、LAMBDA 和它的帮手
+A1:9	IF(A1<=10,"Within budget","Over budget")	"Within budget"	docs
+A1:120	IF(A1<=100,SUM(1,2),"")	""	docs
+-	IF({TRUE,FALSE,TRUE},1,2)	{1,2,1}	rule
+-	IF({1;0},{"a","b"},"c")	{"a","b";"c","c"}	rule
+-	IF(TRUE,,5)	0	rule
+-	IF(FALSE,5)	FALSE	rule
+-	IF("x",1,2)	#VALUE!	rule
+-	IF({1,#N/A,0},1,2)	{1,#N/A,2}	rule
+A1:A3:{1;2;3}	SUM(IF(A1:A3>1,A1:A3))	5	rule
+A1:A3:{1;2;3} | B1:B3:{4;5;6}	SUM(IF(FALSE,A1:A3,B1:B3))	15	rule
+A1:210 | B1:35	IFERROR(A1/B1,"Error in calculation")	6	docs
+A1:55 | B1:0	IFERROR(A1/B1,"Error in calculation")	"Error in calculation"	docs
+A1:A2:{210;55} | B1:B2:{35;0}	IFERROR(A1:A2/B1:B2,"Error in calculation")	{6;"Error in calculation"}	docs
+-	IFNA(#N/A,"没有")	"没有"	rule
+-	IFNA(#DIV/0!,1)	#DIV/0!	rule
+A1:93	IFS(A1>89,"A",A1>79,"B",TRUE,"F")	"A"	docs
+A1:58	IFS(A1>89,"A",A1>79,"B",A1>59,"D",TRUE,"F")	"F"	docs
+-	IFS(FALSE,1,FALSE,2)	#N/A	docs
+-	IFS({1,0,0},"a",{0,1,0},"b",TRUE,"c")	{"a","b","c"}	rule
+A1:2	SWITCH(WEEKDAY(A1),1,"Sunday",2,"Monday",3,"Tuesday","No match")	"Monday"	docs
+A1:99	SWITCH(A1,1,"Sunday",2,"Monday",3,"Tuesday")	#N/A	docs
+A1:2	SWITCH(A1,1,"Sunday",7,"Saturday","weekday")	"weekday"	docs
+-	SWITCH({1,2,3},1,"a",2,"b","z")	{"a","b","z"}	rule
+-	AND(TRUE,TRUE)	TRUE	docs
+-	AND(1<2,3>4)	FALSE	docs
+A1:A3:{TRUE;"x";1}	AND(A1:A3)	TRUE	rule
+A1:A2:{"x";"y"}	AND(A1:A2)	#VALUE!	docs
+-	AND("x",TRUE)	#VALUE!	rule
+-	AND({1,0})	FALSE	rule
+-	OR(1=1,2=2,3=5)	TRUE	docs
+-	XOR(3>0,2<9)	FALSE	docs
+-	XOR(3>12,4<6)	TRUE	docs
+-	NOT({TRUE,FALSE})	{FALSE,TRUE}	rule
+-	LET(x,5,SUM(x,1))	6	docs
+-	LET(x,1,y,x+1,x,10,x+y)	12	rule
+-	LAMBDA(x,y,x+y)(3,4)	7	docs
+-	LAMBDA(x,[y],IF(ISOMITTED(y),"没有",x+y))(1)	"没有"	docs
+-	LAMBDA(x,[y],IF(ISOMITTED(y),"没有",x+y))(1,2)	3	docs
+-	LAMBDA(x,x)	#CALC!	docs
+-	LAMBDA(x,y,x)(1)	#VALUE!	rule
+-	LET(f,LAMBDA(n,n*n),f(3)+f(4))	25	rule
+-	LET(fact,LAMBDA(self,n,IF(n<2,1,n*self(self,n-1))),fact(fact,10))	3628800	rule
+A1:C2:{1,4,3;2,5,6}	MAP(A1:C2,LAMBDA(a,IF(a>4,a*a,a)))	{1,4,3;2,25,36}	docs
+-	MAP({1,2,3},{10,20,30},LAMBDA(a,b,a+b))	{11,22,33}	rule
+A1:C2:{1,2,3;4,5,6}	REDUCE(,A1:C2,LAMBDA(a,b,a+b^2))	91	docs
+A1:C2:{1,2,3;4,5,6}	SCAN(1,A1:C2,LAMBDA(a,b,a*b))	{1,2,6;24,120,720}	docs
+-	SCAN("",{"a","b","c"},LAMBDA(a,b,a&b))	{"a","ab","abc"}	docs
+A1:C2:{1,2,3;4,5,6}	BYROW(A1:C2,LAMBDA(array,MAX(array)))	{3;6}	docs
+A1:C2:{1,2,3;4,5,6}	BYCOL(A1:C2,LAMBDA(array,MAX(array)))	{4,5,6}	docs
+A1:C2:{1,2,3;4,5,6}	BYROW(A1:C2,SUM)	{6;15}	rule
+A1:C2:{1,2,3;4,5,6}	BYCOL(A1:C2,AVERAGE)	{2.5,3.5,4.5}	rule
+-	BYROW({1,2;3,4},LAMBDA(r,r))	{#CALC!;#CALC!}	rule
+-	MAKEARRAY(2,3,LAMBDA(r,c,r*c))	{1,2,3;2,4,6}	docs
+-	MAKEARRAY(0,3,LAMBDA(r,c,r*c))	#VALUE!	docs
