@@ -4198,6 +4198,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-drawing"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tiny-skia",
+]
+
+[[package]]
 name = "kernova-editor"
 version = "0.2.0"
 dependencies = [

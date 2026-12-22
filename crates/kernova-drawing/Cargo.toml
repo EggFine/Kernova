@@ -1,0 +1,17 @@
+[package]
+name = "kernova-drawing"
+description = "Kernova's shapes: preset and custom geometries, fills, outlines and effects, drawn on any surface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+# Draws shapes into pictures on the CPU: for effects such as shadows, for
+# thumbnails, and to look at what the tests draw.
+tiny-skia = "0.12"
+
+[dev-dependencies]
+serde_json.workspace = true
