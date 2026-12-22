@@ -4,7 +4,7 @@
 use super::part::{DocumentPart, OUTSIDE};
 use super::*;
 use crate::tools::{Prepared, Reach, prepare, tools_for};
-use kernova_document::{Origin, PageText, Position};
+use kernova_document::{Origin, PageText, Paragraph, Position, StoryKind};
 
 fn letter() -> Document {
     let markdown =
@@ -13,7 +13,9 @@ fn letter() -> Document {
     doc.edit(Origin::User, |tx| {
         let mut texts = tx.doc().header_footer().clone();
         texts.header = Some(PageText::from_template("机密", Alignment::Right));
-        tx.set_header_footer(texts)
+        tx.set_header_footer(texts)?;
+        tx.add_story(StoryKind::Comment, vec![Paragraph::with_text("批注")])
+            .map(drop)
     })
     .unwrap();
     doc
@@ -106,7 +108,7 @@ fn nothing_outside_the_part_can_be_read() {
             Ok(answer) => answer.to_string(),
             Err(refusal) => refusal,
         };
-        for other in ["标题", "第一段", "第三段", "甲", "尾巴", "机密"] {
+        for other in ["标题", "第一段", "第三段", "甲", "尾巴", "机密", "批注"] {
             assert!(!answer.contains(other), "{tool}: {answer}");
         }
     }
@@ -188,4 +190,23 @@ fn the_part_grows_with_what_is_added_to_it() {
         ["标题", "第一段", "新的第二段", "再一段", "第三段"]
     );
     assert_eq!(part.count(&doc), 2);
+}
+
+#[test]
+fn an_edit_of_a_text_beside_the_body_reaches_past_the_part() {
+    let doc = letter();
+    let part = DocumentPart::selected(&doc, whole(&doc, "第二段", "第二段"));
+    let (comment, _) = doc.stories().next().unwrap();
+    let words = Position::new(doc.story(comment).unwrap()[0].id, 0);
+    let mut typed = doc.clone();
+    typed
+        .edit(Origin::Ai, |tx| tx.insert_text(words, "改"))
+        .unwrap();
+    assert!(!part.holds(&doc, &typed));
+    let mut removed = doc.clone();
+    removed
+        .edit(Origin::Ai, |tx| tx.remove_story(comment))
+        .unwrap();
+    assert!(!part.holds(&doc, &removed));
+    assert!(part.holds(&doc, &doc.clone()));
 }

@@ -84,8 +84,8 @@ impl DocumentPart {
 
     /// Whether everything outside the part is in `after` as it was in
     /// `before`: the other paragraphs, their order and their tables, the
-    /// page, the header and footer, and the styles; and whether whatever is
-    /// new is where the part is.
+    /// texts beside the body, the page, the header and footer, and the
+    /// styles; and whether whatever is new is where the part is.
     pub fn holds(&self, before: &Document, after: &Document) -> bool {
         // The places between the paragraphs outside, counted from the
         // start, that something of the part is in.
@@ -125,7 +125,12 @@ impl DocumentPart {
             .styles()
             .iter()
             .all(|style| after.styles().get(&style.id) == Some(style));
+        let beside_kept = before.stories().eq(after.stories())
+            && before
+                .stories()
+                .all(|(id, _)| before.story(id) == after.story(id));
         seen == outside.len()
+            && beside_kept
             && tables_kept
             && lists_kept
             && styles_kept

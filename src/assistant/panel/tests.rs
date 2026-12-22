@@ -12,7 +12,7 @@ use gpui_kit::{
     Window,
 };
 use kernova_ai::{Address, ErrorKind, Service};
-use kernova_document::{Alignment, BlockId, Document, Origin, PageText, Paragraph};
+use kernova_document::{Alignment, BlockId, Document, Origin, PageText, Paragraph, Position};
 use kernova_editor::Editor;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -321,6 +321,19 @@ impl Desk {
         self.press("shift-end", "shift-end", cx);
     }
 
+    /// Has the person write `text` at a place in a paragraph.
+    fn write_at(&self, (paragraph, offset): (usize, usize), text: &str, cx: &mut TestAppContext) {
+        self.update(cx, |window, cx| {
+            self.editor.update(cx, |editor, cx| {
+                let at = Position::new(editor.document().blocks()[paragraph].id, offset);
+                editor
+                    .edit_document(Origin::User, window, cx, |tx| tx.insert_text(at, text))
+                    .expect("the paragraph is there");
+            })
+        });
+        self.settle(cx);
+    }
+
     fn id(&self, paragraph: usize, cx: &mut TestAppContext) -> String {
         let id: BlockId = cx.update(|cx| self.editor.read(cx).document().blocks()[paragraph].id);
         id.to_string()
@@ -547,6 +560,52 @@ async fn what_it_changes_for_a_question_is_one_step_to_take_back(cx: &mut TestAp
     desk.ask("好", cx);
     let context = context(&model.asked());
     assert_eq!(context["paragraphs"].as_array().map(Vec::len), Some(5));
+}
+
+#[gpui_kit::test]
+async fn what_was_typed_since_stays_when_a_change_is_taken_back(cx: &mut TestAppContext) {
+    let desk = closed_desk(cx);
+    let one = desk.id(1, cx);
+    let model = Model::new(vec![
+        Does::Calls(
+            "",
+            vec![(
+                "replace_paragraph",
+                json!({ "id": one, "markdown": "甲乙丙" }),
+            )],
+        ),
+        Does::Says("改好了。"),
+        Does::Calls(
+            "",
+            vec![(
+                "insert_paragraphs",
+                json!({ "after": one, "markdown": "丁戊己" }),
+            )],
+        ),
+        Does::Says("加好了。"),
+    ]);
+    choose(&model, cx);
+    desk.press("alt-i", "cmd-alt-i", cx);
+    desk.ask("改第一段", cx);
+    let changed = last_id(&desk, cx);
+    desk.write_at((1, "甲".len()), "我写的", cx);
+    desk.write_at((3, 0), "也是", cx);
+    desk.click(("assistant-take-back", changed), cx);
+    let texts = desk.texts(cx);
+    assert!(
+        texts[1].contains("我写的") && texts[1].contains("第一段"),
+        "{texts:?}"
+    );
+    assert!(!texts[1].contains('甲'), "{texts:?}");
+    assert_eq!(texts[3], "也是第三段");
+
+    // Words typed into a paragraph it added would go with it, so it stays.
+    desk.ask("加一段", cx);
+    let added = last_id(&desk, cx);
+    assert!(desk.has(("assistant-take-back", added), cx));
+    desk.write_at((2, "丁".len()), "我写的", cx);
+    assert!(!desk.has(("assistant-take-back", added), cx));
+    assert_eq!(desk.texts(cx)[2], "丁我写的戊己");
 }
 
 #[gpui_kit::test]

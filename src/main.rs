@@ -109,7 +109,7 @@ fn main() {
 
 /// What `kernova export-pdf` writes as PDF.
 enum Printable {
-    Document(kernova_document::Document),
+    Document(Box<kernova_document::Document>),
     Presentation(kernova_slides::Presentation),
     Workbook(kernova_sheet::Workbook),
 }
@@ -142,7 +142,7 @@ fn open_printable(path: &std::path::Path) -> Result<Printable, String> {
         _ => {
             let (_, imported) = kernova_format::open(path).map_err(|error| error.to_string())?;
             warn(&imported.warnings);
-            Ok(Printable::Document(imported.document))
+            Ok(Printable::Document(Box::new(imported.document)))
         }
     }
 }

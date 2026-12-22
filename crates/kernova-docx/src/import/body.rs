@@ -224,7 +224,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         let table = TableDef {
             columns: (0..columns)
                 .map(|index| TableColumn {
-                    id: index as u32,
+                    id: index as u64,
                     width: grid
                         .get(index)
                         .copied()
@@ -236,7 +236,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 .iter()
                 .enumerate()
                 .map(|(index, row)| TableRow {
-                    id: index as u32,
+                    id: index as u64,
                     header: row.header,
                 })
                 .collect(),
@@ -298,8 +298,8 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 }
                 self.cell = Some(CellRef {
                     table: id,
-                    row: row_index as u32,
-                    column: start as u32,
+                    row: row_index as u64,
+                    column: start as u64,
                 });
                 self.blocks(cell);
             }

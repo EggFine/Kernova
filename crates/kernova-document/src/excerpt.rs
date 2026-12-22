@@ -1,13 +1,14 @@
 //! A part of a document by itself, for whoever may see only that part.
 
-use crate::{BlockId, Document, HeaderFooter, Metadata, TableId};
+use crate::step::Part;
+use crate::{BlockId, Document, TableId};
 use std::collections::BTreeSet;
 
 impl Document {
-    /// The document with only the paragraphs `kept` picks, which keep their
+    /// The document with only the paragraphs of the body `kept` picks, which keep their
     /// ids, their order and their formatting, and with nothing the rest of
-    /// it says: no title, author, header or footer, nor a picture none of
-    /// them shows. `None` when none is picked.
+    /// it says: no title, author, header, footer or other text beside the
+    /// body, nor a picture none of them shows. `None` when none is picked.
     ///
     /// A table with a cell among them keeps its grid, and the paragraphs of
     /// its other cells stay without their text.
@@ -37,24 +38,22 @@ impl Document {
         }
         // Not a clone of the whole, whose paragraphs may be many.
         let mut excerpt = Document::new();
-        excerpt.set_meta_raw(Metadata::default());
-        excerpt.set_header_footer_raw(HeaderFooter::default());
-        excerpt.set_page_raw(*self.page());
-        for style in self.styles().iter() {
-            excerpt.set_style_raw(&style.id, Some(style.clone()));
-        }
+        *excerpt.page_mut() = *self.page();
+        *excerpt.styles_mut() = self.styles().clone();
         for (id, list) in self.lists() {
-            excerpt.set_list_raw(*id, Some(list.clone()));
+            excerpt.put_part(Part::List(*id, list.clone()));
         }
         for id in tables {
-            excerpt.set_table_raw(id, self.table(id).cloned());
+            if let Some(table) = self.table(id) {
+                excerpt.put_part(Part::Table(id, table.clone()));
+            }
         }
-        for block in &picked {
-            excerpt.note_block_id(block.id);
-        }
-        *excerpt.blocks_mut() = picked;
+        excerpt.remove_blocks(0..excerpt.blocks().len());
+        excerpt.add_blocks(0, picked);
         for id in excerpt.referenced_images() {
-            excerpt.set_image_raw(id, self.image(id).cloned());
+            if let Some(image) = self.image(id) {
+                excerpt.put_part(Part::Image(id, image.clone()));
+            }
         }
         Some(excerpt)
     }

@@ -34,8 +34,14 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 /// The media type in a document package's `mimetype` entry.
 pub const MIME_TYPE: &str = PackageKind::Document.mime_type();
 
-/// The newest package version this build reads and the one it writes.
-pub const FORMAT_VERSION: u32 = 1;
+/// The newest package version this build reads. It writes the oldest that
+/// can hold what is in the file, so that older versions of Kernova open what
+/// they can.
+///
+/// - 1: the first.
+/// - 2: Kernova 0.3. Texts beside a document's body: footnotes, comments,
+///   text boxes.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Entries bigger than this are refused, so a damaged or hostile file cannot
 /// exhaust memory.
@@ -158,7 +164,11 @@ pub enum NativeError {
 /// document, so saving an unchanged document gives the same bytes.
 pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
     let doc = doc.without_unused();
-    write_package(PackageKind::Document, &doc, doc.images())
+    let version = match doc.stories().next() {
+        Some(_) => 2,
+        None => 1,
+    };
+    write_package(PackageKind::Document, version, &doc, doc.images())
 }
 
 /// Reads a `.knd` package.
@@ -181,7 +191,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
 /// Writes a workbook as a `.kns` package. Formula results are saved with
 /// their formulas, so a reader shows them without recalculating.
 pub fn export_workbook(workbook: &Workbook) -> Result<Vec<u8>, NativeError> {
-    write_package(PackageKind::Spreadsheet, workbook, &BTreeMap::new())
+    write_package(PackageKind::Spreadsheet, 1, workbook, &BTreeMap::new())
 }
 
 /// Reads a `.kns` package. The workbook is recalculated as it is read.
@@ -196,6 +206,7 @@ pub fn export_presentation(presentation: &Presentation) -> Result<Vec<u8>, Nativ
     let presentation = presentation.without_unused();
     write_package(
         PackageKind::Presentation,
+        1,
         &presentation,
         presentation.images(),
     )
@@ -232,8 +243,10 @@ pub fn sniff(bytes: &[u8]) -> Option<PackageKind> {
     package_kind(&mut ZipArchive::new(Cursor::new(bytes)).ok()?)
 }
 
+/// Writes a package that a reader of `version` or newer reads right.
 fn write_package<T: Serialize>(
     kind: PackageKind,
+    version: u32,
     model: &T,
     images: &BTreeMap<ImageId, ImageData>,
 ) -> Result<Vec<u8>, NativeError> {
@@ -243,7 +256,7 @@ fn write_package<T: Serialize>(
     let manifest = Manifest {
         format: FORMAT_NAME.into(),
         kind,
-        version: FORMAT_VERSION,
+        version,
         generator: Some(format!("Kernova {}", env!("CARGO_PKG_VERSION"))),
     };
 
@@ -400,7 +413,8 @@ fn damaged(kind: PackageKind, error: serde_json::Error) -> NativeError {
 mod tests {
     use super::*;
     use kernova_document::{
-        Color, LineSpacing, ListDef, ListRef, PageSetup, Paragraph, Run, RunProps, StyleId,
+        Color, LineSpacing, ListDef, ListRef, Origin, PageSetup, Paragraph, Run, RunProps,
+        StoryKind, StyleId,
     };
 
     fn rich_document() -> Document {
@@ -515,6 +529,26 @@ mod tests {
             zip.write_all(content.as_bytes()).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn the_version_says_who_can_read_the_file() {
+        let version = |doc: &Document| {
+            let bytes = export(doc).unwrap();
+            let mut archive = ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+            let kind = PackageKind::Document;
+            let manifest = read_entry(kind, &mut archive, "manifest.json");
+            let manifest: Manifest = serde_json::from_slice(&manifest.unwrap().unwrap()).unwrap();
+            assert_eq!(import(&bytes).unwrap().document, *doc);
+            manifest.version
+        };
+        // What older versions of Kernova would lose, they must not open.
+        let mut doc = rich_document();
+        assert_eq!(version(&doc), 1);
+        let new = vec![Paragraph::with_text("脚注")];
+        let add = |tx: &mut kernova_document::Tx<'_>| tx.add_story(StoryKind::Footnote, new);
+        doc.edit(Origin::User, add).unwrap();
+        assert_eq!(version(&doc), 2);
     }
 
     #[test]

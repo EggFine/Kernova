@@ -164,7 +164,7 @@ fn table_id(doc: &Document, written: &str) -> Result<TableId, ToolError> {
     let written = written.trim();
     let id = written
         .strip_prefix('t')
-        .and_then(|number| number.parse::<u32>().ok())
+        .and_then(|number| number.parse::<u64>().ok())
         .map(TableId)
         .ok_or_else(|| {
             ToolError::new(format!(

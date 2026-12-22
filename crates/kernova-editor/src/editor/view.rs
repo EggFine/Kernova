@@ -9,23 +9,28 @@ use super::{
 use crate::actions::*;
 use crate::element;
 use crate::fonts::FontBook;
-use crate::layout::{self, DocumentLayout, Scale};
+use crate::layout::{self, DocumentLayout, pt};
 use gpui_kit::{Bounds, Context, Hsla, Pixels, Point, Window, point, px};
 use kernova_document::{BlockId, Document, ImageId, Paragraph, Position, Range, RunProps};
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Everything the element needs to paint a frame.
+/// Everything the element needs to paint a frame. Places on pages are at
+/// 100%, as in the layout.
 pub(crate) struct Frame {
     pub layout: Rc<DocumentLayout>,
+    pub zoom: f32,
     pub scroll: Point<Pixels>,
-    pub page_left: Pixels,
+    /// The pages in view.
+    pub pages: std::ops::Range<usize>,
+    /// Their top-left corners in the view, before scrolling.
+    pub corners: Vec<Point<Pixels>>,
     pub selection: Selection,
     pub composition: Option<(Position, Position)>,
     pub content_size: gpui_kit::Size<Pixels>,
-    /// The search matches to highlight, and which one is selected.
-    pub matches: Option<(Rc<Vec<Range>>, Option<usize>)>,
+    /// The search matches in view to highlight, without the selected one.
+    pub matches: Vec<Range>,
     /// The ascent and descent of the text typed next, when the person chose
     /// its formatting before typing; the caret takes its height.
     pub caret_metrics: Option<(Pixels, Pixels)>,
@@ -34,7 +39,7 @@ pub(crate) struct Frame {
     /// The header or footer being edited, and the page it is edited on,
     /// which shows it in an input instead of drawing it.
     pub page_text_edit: Option<(PageTextKind, usize)>,
-    /// The height of a header or footer line, in pixels.
+    /// The height of a header or footer line.
     pub page_text_height: Pixels,
     /// The header and footer of each page in view.
     pub page_texts: Vec<(usize, Vec<layout::PageTextLine>)>,
@@ -46,11 +51,11 @@ pub(crate) struct Frame {
     /// Where a dragged column edge is: its page, its x from the page's left
     /// edge, and the table's top and bottom on the page.
     pub column_guide: Option<(usize, Pixels, Pixels, Pixels)>,
-    /// The paragraphs' formatting marks, while they show.
-    pub marks: Option<DocumentMarks>,
+    /// The formatting marks of the paragraphs in view, while they show.
+    pub marks: Option<HashMap<BlockId, ParagraphMarks>>,
 }
 
-/// How to draw one formatting mark: at the size and in the colour of the
+/// How to draw one formatting mark: at the size, at 100%, and in the colour of the
 /// character it stands for, as Word draws them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkLook {
@@ -61,7 +66,6 @@ pub struct MarkLook {
 /// A paragraph's formatting marks, while they show.
 #[derive(Clone, Debug)]
 pub struct ParagraphMarks {
-    pub text: String,
     /// The look of each space, tab and break, by byte offset.
     pub chars: HashMap<usize, MarkLook>,
     /// The paragraph mark's: the formatting the paragraph ends with, which
@@ -69,9 +73,6 @@ pub struct ParagraphMarks {
     /// height.
     pub end: MarkLook,
 }
-
-/// Every paragraph's formatting marks, by its block.
-pub type DocumentMarks = Rc<HashMap<BlockId, ParagraphMarks>>;
 
 impl Editor {
     pub fn zoom(&self) -> f32 {
@@ -92,7 +93,7 @@ impl Editor {
     }
 
     pub fn page_count(&self) -> usize {
-        self.layout.as_ref().map_or(1, |layout| layout.page_count)
+        self.layout.as_ref().map_or(1, |layout| layout.page_count())
     }
 
     /// The page the cursor is on, counted from 1.
@@ -104,25 +105,93 @@ impl Editor {
     }
 
     /// Top of a page in content coordinates (before scrolling).
-    pub(super) fn page_top(&self, layout: &DocumentLayout, page: usize) -> Pixels {
-        PAGE_GAP + (layout.geometry.height + PAGE_GAP) * page as f32
+    fn page_top(&self, layout: &DocumentLayout, page: usize) -> Pixels {
+        PAGE_GAP * (page + 1) as f32 + layout.page_top(page) * self.zoom
     }
 
-    /// Left of the pages in content coordinates.
-    pub(super) fn page_left(&self, layout: &DocumentLayout) -> Pixels {
-        let free = self.viewport.size.width - layout.geometry.width;
-        if free > PAGE_GAP * 2. {
-            free / 2.
-        } else {
-            PAGE_GAP
-        }
+    /// Left of a page in content coordinates: pages are centred in the view,
+    /// or below the widest one if that does not fit.
+    fn page_left(&self, layout: &DocumentLayout, page: usize) -> Pixels {
+        let room = self
+            .viewport
+            .size
+            .width
+            .max(self.content_size(layout).width);
+        (room - layout.pages[page].geometry.width * self.zoom) / 2.
     }
 
     pub(super) fn content_size(&self, layout: &DocumentLayout) -> gpui_kit::Size<Pixels> {
+        let gaps = PAGE_GAP * (layout.page_count() + 1) as f32;
         gpui_kit::size(
-            layout.geometry.width + PAGE_GAP * 2.,
-            PAGE_GAP + (layout.geometry.height + PAGE_GAP) * layout.page_count as f32,
+            layout.width() * self.zoom + PAGE_GAP * 2.,
+            layout.height() * self.zoom + gaps,
         )
+    }
+
+    /// The last page that starts at or above a height in content
+    /// coordinates, or the first page.
+    fn page_at(&self, layout: &DocumentLayout, y: Pixels) -> usize {
+        let (mut page, mut end) = (0, layout.page_count());
+        while end - page > 1 {
+            let middle = page + (end - page) / 2;
+            if self.page_top(layout, middle) <= y {
+                page = middle;
+            } else {
+                end = middle;
+            }
+        }
+        page
+    }
+
+    /// The pages in view.
+    fn visible_pages(&self, layout: &DocumentLayout) -> std::ops::Range<usize> {
+        let bottom = self.scroll.y + self.viewport.size.height;
+        self.page_at(layout, self.scroll.y)..self.page_at(layout, bottom) + 1
+    }
+
+    /// A point in window coordinates in content coordinates.
+    pub(super) fn to_content(&self, at: Point<Pixels>) -> Point<Pixels> {
+        at - self.viewport.origin + self.scroll
+    }
+
+    /// The page nearest to a point in content coordinates, or the one above
+    /// it if it is between two, and the point from that page's top-left
+    /// corner, at 100%.
+    pub(super) fn on_page(
+        &self,
+        layout: &DocumentLayout,
+        at: Point<Pixels>,
+    ) -> (usize, Point<Pixels>) {
+        let page = self.page_at(layout, at.y);
+        let corner = self.page_corner(layout, page);
+        (page, (at - corner) * (1.0 / self.zoom))
+    }
+
+    /// How far right of a page's left edge a point in window coordinates is,
+    /// at 100%, whichever page it is on.
+    pub(super) fn x_on_page(
+        &self,
+        layout: &DocumentLayout,
+        page: usize,
+        at: Point<Pixels>,
+    ) -> Pixels {
+        (self.to_content(at).x - self.page_left(layout, page)) / self.zoom
+    }
+
+    /// The top-left corner of a page in content coordinates.
+    fn page_corner(&self, layout: &DocumentLayout, page: usize) -> Point<Pixels> {
+        point(self.page_left(layout, page), self.page_top(layout, page))
+    }
+
+    /// A point on a page, from its top-left corner at 100%, in content
+    /// coordinates.
+    pub(super) fn in_content(
+        &self,
+        layout: &DocumentLayout,
+        page: usize,
+        at: Point<Pixels>,
+    ) -> Point<Pixels> {
+        self.page_corner(layout, page) + at * self.zoom
     }
 
     /// The position under a point in content coordinates.
@@ -131,21 +200,14 @@ impl Editor {
         layout: &DocumentLayout,
         at: Point<Pixels>,
     ) -> Option<(Position, bool)> {
-        let stride = layout.geometry.height + PAGE_GAP;
-        let page = ((at.y - PAGE_GAP) / stride).floor().max(0.0) as usize;
-        let page = page.min(layout.page_count.saturating_sub(1));
-        let local = point(
-            at.x - self.page_left(layout),
-            at.y - self.page_top(layout, page),
-        );
-        layout.hit(page, local)
+        let (page, at) = self.on_page(layout, at);
+        layout.hit(page, at)
     }
 
     /// The position under a point in window coordinates.
     pub(super) fn window_hit(&self, at: Point<Pixels>) -> Option<(Position, bool)> {
         let layout = self.layout.clone()?;
-        let content = at - self.viewport.origin + self.scroll;
-        self.content_hit(&layout, content)
+        self.content_hit(&layout, self.to_content(at))
     }
 
     /// The cursor rectangle for a position, in window coordinates.
@@ -158,12 +220,9 @@ impl Editor {
     pub(super) fn window_caret_at(&self, pos: Position, upstream: bool) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
         let caret = layout.caret(pos, upstream)?;
-        let origin = self.viewport.origin - self.scroll
-            + point(
-                self.page_left(layout) + caret.x,
-                self.page_top(layout, caret.page) + caret.top,
-            );
-        Some(Bounds::new(origin, gpui_kit::size(px(1.), caret.height)))
+        let at = self.in_content(layout, caret.page, point(caret.x, caret.top));
+        let size = gpui_kit::size(px(1.), caret.height * self.zoom);
+        Some(Bounds::new(self.viewport.origin - self.scroll + at, size))
     }
 
     pub(super) fn clamp_scroll(&mut self, layout: &DocumentLayout) {
@@ -187,17 +246,17 @@ impl Editor {
             .get_or_insert_with(|| FontBook::new(window.text_system().all_font_names()))
             .clone();
         self.viewport = bounds;
-        let key = (self.revision, self.zoom.to_bits());
-        if self.layout.is_none() || self.layout_key != Some(key) {
-            let layout = layout::layout_document(
-                &self.doc,
-                &fonts,
-                window.text_system(),
-                Scale(self.zoom),
-                &mut self.cache,
-            );
-            self.layout = Some(Rc::new(layout));
-            self.layout_key = Some(key);
+        let changes = std::mem::take(&mut self.not_laid_out);
+        let text_system = window.text_system();
+        match &mut self.layout {
+            Some(_) if changes.is_empty() => {}
+            Some(layout) => {
+                Rc::make_mut(layout).update(&self.doc, &fonts, text_system, &changes);
+            }
+            None => {
+                let layout = DocumentLayout::new(&self.doc, &fonts, text_system);
+                self.layout = Some(Rc::new(layout));
+            }
         }
         let layout = self.layout.clone().expect("laid out above");
         let caret_metrics = self
@@ -210,7 +269,6 @@ impl Editor {
                     &self.doc,
                     &fonts,
                     window.text_system(),
-                    Scale(self.zoom),
                     paragraph,
                     props,
                 ))
@@ -227,15 +285,15 @@ impl Editor {
         if self.autoscroll {
             self.autoscroll = false;
             if let Some(caret) = layout.caret(self.selection.head, self.selection.upstream) {
-                let top = self.page_top(&layout, caret.page) + caret.top;
-                let bottom = top + caret.height;
+                let Point { x, y: top } =
+                    self.in_content(&layout, caret.page, point(caret.x, caret.top));
+                let bottom = top + caret.height * self.zoom;
                 let margin = px(24.).min(self.viewport.size.height / 4.);
                 if top - margin < self.scroll.y {
                     self.scroll.y = top - margin;
                 } else if bottom + margin > self.scroll.y + self.viewport.size.height {
                     self.scroll.y = bottom + margin - self.viewport.size.height;
                 }
-                let x = self.page_left(&layout) + caret.x;
                 if x < self.scroll.x + margin {
                     self.scroll.x = x - margin;
                 } else if x + margin > self.scroll.x + self.viewport.size.width {
@@ -244,11 +302,12 @@ impl Editor {
             }
         }
         self.clamp_scroll(&layout);
-        let pages = (layout.page_count, self.current_page());
+        let pages = (layout.page_count(), self.current_page());
         if pages != self.pages_reported {
             self.pages_reported = pages;
             cx.emit(EditorEvent::PagesChanged);
         }
+        let visible = self.visible_pages(&layout);
         let composition = self.composition.as_ref().map(|composition| {
             (
                 Position::new(composition.block, composition.range.start),
@@ -258,38 +317,42 @@ impl Editor {
         let page_texts = if self.doc.header_footer().is_empty() && self.page_text.is_none() {
             Vec::new()
         } else {
-            let stride = layout.geometry.height + PAGE_GAP;
-            let first = ((self.scroll.y - PAGE_GAP) / stride).floor().max(0.0) as usize;
-            let last = ((self.scroll.y + self.viewport.size.height) / stride).ceil() as usize;
-            (first..=last.min(layout.page_count.saturating_sub(1)))
+            visible
+                .clone()
                 .map(|page| {
                     let lines = layout::page_texts(
                         &self.doc,
                         &fonts,
                         window.text_system(),
-                        Scale(self.zoom),
+                        &layout.pages[page].geometry,
                         page,
-                        layout.page_count,
+                        layout.page_count(),
                     );
                     (page, lines)
                 })
                 .collect()
         };
+        let marks = self
+            .show_marks
+            .then(|| self.marks_on(&layout, visible.clone()));
+        let corners = (visible.clone())
+            .map(|page| self.page_corner(&layout, page))
+            .collect();
+        let matches = self.matches_on(&layout, visible.clone());
         Frame {
-            page_left: self.page_left(&layout),
+            zoom: self.zoom,
             content_size: self.content_size(&layout),
             layout,
             scroll: self.scroll,
+            corners,
+            pages: visible,
             selection: self.selection,
             composition,
-            matches: self.search.as_ref().map(|search| {
-                let current = self.current_match(&search.matches);
-                (search.matches.clone(), current)
-            }),
+            matches,
             caret_metrics,
             images: self.gpui_images(),
             page_text_edit: self.page_text.as_ref().map(|edit| (edit.kind, edit.page)),
-            page_text_height: page_text_height(Scale(self.zoom)),
+            page_text_height: page_text_height(),
             page_texts,
             column_cursor: self.column_hover.is_some()
                 || matches!(self.drag, Some(Drag::Column { .. })),
@@ -300,36 +363,54 @@ impl Editor {
                 }
                 _ => None,
             },
-            marks: self.marks_text(),
+            marks,
         }
     }
 
-    /// The paragraphs' formatting marks while they show, kept while the
-    /// document and the zoom stay the same.
-    fn marks_text(&mut self) -> Option<DocumentMarks> {
-        if !self.show_marks {
-            self.marks_text = None;
-            return None;
+    /// The formatting marks of the paragraphs on the pages `pages`.
+    fn marks_on(
+        &self,
+        layout: &DocumentLayout,
+        pages: std::ops::Range<usize>,
+    ) -> HashMap<BlockId, ParagraphMarks> {
+        let mut marks = HashMap::new();
+        for page in &layout.pages[pages] {
+            let repeated = page.repeated.iter().flat_map(|rows| &rows.lines);
+            for line in page.lines.iter().chain(repeated) {
+                if let Entry::Vacant(entry) = marks.entry(line.block)
+                    && let Some(paragraph) = self.doc.paragraph(line.block)
+                {
+                    entry.insert(paragraph_marks(&self.doc, paragraph));
+                }
+            }
         }
-        if let Some((revision, zoom, marks)) = &self.marks_text
-            && *revision == self.revision
-            && *zoom == self.zoom
-        {
-            return Some(marks.clone());
-        }
-        let scale = Scale(self.zoom);
-        let marks: HashMap<BlockId, ParagraphMarks> = self
-            .doc
-            .blocks()
+        marks
+    }
+
+    /// The search matches on the pages `pages`, but the selected one, which
+    /// shows as the selection.
+    fn matches_on(&self, layout: &DocumentLayout, pages: std::ops::Range<usize>) -> Vec<Range> {
+        let Some(search) = &self.search else {
+            return Vec::new();
+        };
+        let matches = &search.matches;
+        let first = matches.partition_point(|found| {
+            layout
+                .page_of(found.end)
+                .is_some_and(|page| page < pages.start)
+        });
+        let (start, end) = self.ordered_selection();
+        let selected = Range::new(start, end);
+        matches[first..]
             .iter()
-            .filter_map(|block| {
-                let paragraph = block.as_paragraph()?;
-                Some((block.id, paragraph_marks(&self.doc, paragraph, scale)))
+            .take_while(|found| {
+                layout
+                    .page_of(found.start)
+                    .is_some_and(|page| page < pages.end)
             })
-            .collect();
-        let marks = Rc::new(marks);
-        self.marks_text = Some((self.revision, self.zoom, marks.clone()));
-        Some(marks)
+            .filter(|found| **found != selected)
+            .copied()
+            .collect()
     }
 
     pub fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
@@ -347,7 +428,7 @@ impl Editor {
     /// Zooms so that a page is as wide as the view, as Word's 页宽 does.
     pub fn zoom_to_page_width(&mut self, cx: &mut Context<Self>) {
         let room = self.viewport.size.width - PAGE_GAP * 2. - SCROLLBAR_WIDTH;
-        let page = layout::Scale(1.0).pt(self.doc.page().width);
+        let page = pt(self.doc.page().width);
         if room > px(0.) && page > px(0.) {
             self.fit_zoom(room / page, cx);
         }
@@ -357,10 +438,7 @@ impl Editor {
     pub fn zoom_to_whole_page(&mut self, cx: &mut Context<Self>) {
         let room = self.viewport.size - gpui_kit::size(PAGE_GAP * 2., PAGE_GAP * 2.);
         let page = self.doc.page();
-        let (width, height) = (
-            layout::Scale(1.0).pt(page.width),
-            layout::Scale(1.0).pt(page.height),
-        );
+        let (width, height) = (pt(page.width), pt(page.height));
         if room.width > px(0.) && room.height > px(0.) && width > px(0.) && height > px(0.) {
             self.fit_zoom((room.width / width).min(room.height / height), cx);
         }
@@ -389,14 +467,10 @@ fn has_mark(c: char) -> bool {
     )
 }
 
-/// What a paragraph's formatting marks look like at a zoom.
-pub(crate) fn paragraph_marks(
-    doc: &Document,
-    paragraph: &Paragraph,
-    scale: Scale,
-) -> ParagraphMarks {
+/// What a paragraph's formatting marks look like.
+pub(crate) fn paragraph_marks(doc: &Document, paragraph: &Paragraph) -> ParagraphMarks {
     let look = |props: &RunProps| MarkLook {
-        size: scale.pt(props.font_size.unwrap_or(layout::DEFAULT_FONT_SIZE_PT)),
+        size: pt(props.font_size.unwrap_or(layout::DEFAULT_FONT_SIZE_PT)),
         color: element::mark_color(props.color),
     };
     let mut chars = HashMap::new();
@@ -410,9 +484,8 @@ pub(crate) fn paragraph_marks(
         }
         start += run.text.len();
     }
-    let text = paragraph.text();
-    let end = look(&doc.effective_run_props(paragraph, &paragraph.props_at(text.len())));
-    ParagraphMarks { text, chars, end }
+    let end = look(&doc.effective_run_props(paragraph, &paragraph.props_at(paragraph.len())));
+    ParagraphMarks { chars, end }
 }
 
 #[cfg(test)]
@@ -444,26 +517,25 @@ mod tests {
         );
         builder.push(Paragraph::new().with_run(Run::styled(IMAGE_CHAR.to_string(), picture)));
         let doc = builder.build();
-        let scale = Scale(1.0);
         let paragraphs: Vec<&Paragraph> = doc
             .blocks()
             .iter()
             .filter_map(|block| block.as_paragraph())
             .collect();
 
-        let text = paragraph_marks(&doc, paragraphs[0], scale);
+        let text = paragraph_marks(&doc, paragraphs[0]);
         let black_space = text.chars[&"黑字".len()];
-        assert_eq!(black_space.size, scale.pt(10.5));
+        assert_eq!(black_space.size, pt(10.5));
         assert_eq!(black_space.color, element::mark_color(None));
         let red_space = text.chars[&"黑字 红".len()];
-        assert_eq!(red_space.size, scale.pt(20.0));
+        assert_eq!(red_space.size, pt(20.0));
         assert_eq!(red_space.color, element::mark_color(Some(red)));
         assert_eq!(text.end, red_space, "¶ as the paragraph ends");
 
         // A paragraph of only a picture: ¶ is the text's size, as in Word,
         // not the picture's height.
-        let image = paragraph_marks(&doc, paragraphs[1], Scale(2.0));
-        assert_eq!(image.end.size, Scale(2.0).pt(10.5));
+        let image = paragraph_marks(&doc, paragraphs[1]);
+        assert_eq!(image.end.size, pt(10.5));
         assert!(image.chars.is_empty());
     }
 }
