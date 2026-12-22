@@ -29,10 +29,10 @@ impl Editor {
         }
     }
 
-    /// Undoes what was edited for `request`, if it is
-    /// [`RequestState::Ready`], and returns whether it did. Ctrl+Y brings it
-    /// back. The cursor stays with the text it is in, and the view where it
-    /// is.
+    /// Undoes what was edited for `request` and leaves what was edited
+    /// since, if it is [`RequestState::Ready`], and returns whether it did.
+    /// That is an edit like any other, so Ctrl+Z brings it back. The cursor
+    /// stays with the text it is in, and the view where it is.
     pub fn take_back(
         &mut self,
         request: RequestId,

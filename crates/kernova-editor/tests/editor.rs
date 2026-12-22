@@ -331,32 +331,22 @@ fn what_the_assistant_edits_for_a_request_is_one_step(cx: &mut TestAppContext) {
         assert_eq!(editor.undo_origin(), Some(Origin::Ai))
     });
 
-    // Taken back at once, with the cursor still after the text typed; Ctrl+Y
-    // brings it all back, and Ctrl+Z undoes it all.
+    // Taken back at once, with the cursor still after the text typed. That is
+    // a step itself: Ctrl+Z brings it all back, and once more undoes it.
     assert!(take_back(cx));
     assert_eq!(text(&editor, cx), "正文");
     assert_eq!(state(cx), RequestState::Undone);
     editor.read_with(cx, |editor, _| {
         assert_eq!(editor.selection().head.offset, "正文".len())
     });
-    cx.simulate_keystrokes("ctrl-y");
+    cx.simulate_keystrokes("ctrl-z");
     assert_eq!(text(&editor, cx), "一二正文");
     assert_eq!(state(cx), RequestState::Ready);
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(text(&editor, cx), "正文");
+    assert_eq!(state(cx), RequestState::Undone);
     cx.simulate_keystrokes("ctrl-y");
-
-    // Typing after it covers it, as does text being composed.
-    cx.simulate_keystrokes("ctrl-end");
-    type_text(&editor, cx, "。");
-    assert_eq!(text(&editor, cx), "一二正文。");
-    assert_eq!(state(cx), RequestState::Covered);
-    assert!(!take_back(cx));
-    assert_eq!(text(&editor, cx), "一二正文。");
-    cx.simulate_keystrokes("ctrl-z");
     assert_eq!(state(cx), RequestState::Ready);
-    assert!(take_back(cx));
-    assert_eq!(text(&editor, cx), "正文");
 }
 
 #[gpui_kit::test]
