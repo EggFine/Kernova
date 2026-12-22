@@ -129,6 +129,11 @@ fn in_a_window(name: &str, doc: Document) {
     timed(cx, "type a character", 200, &mut |cx| {
         cx.update(|window, cx| editor.update(cx, |editor, cx| editor.insert("字", window, cx)))
     });
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_search("的", false, cx)));
+    timed(cx, "type while finding", 60, &mut |cx| {
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.insert("字", window, cx)))
+    });
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_search("", false, cx)));
     timed(cx, "Backspace", 60, &mut |cx| {
         cx.simulate_keystrokes("backspace")
     });
@@ -145,6 +150,15 @@ fn in_a_window(name: &str, doc: Document) {
             })
         })
     });
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_search("的", false, cx)));
+    timed(cx, "next match", 20, &mut |cx| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(editor.select_next_match(window, cx))
+            })
+        })
+    });
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.set_search("", false, cx)));
     cx.simulate_keystrokes("ctrl-a");
     timed(cx, "scroll with all selected", 20, &mut |cx| {
         cx.update(|_, cx| editor.update(cx, |_, cx| cx.notify()))

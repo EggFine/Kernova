@@ -30,12 +30,12 @@ mod mouse;
 mod navigation;
 mod page_text;
 mod paragraphs;
+mod per_block;
 mod pictures;
 mod requests;
 mod search;
 mod tables;
 mod view;
-mod word_count;
 mod word_formatting;
 mod word_keys;
 
@@ -44,9 +44,9 @@ use hyperlinks::HoveredLink;
 use input::Composition;
 use mouse::Drag;
 use page_text::PageTextEdit;
+use per_block::{PerBlock, words};
 use search::Search;
 use tables::ColumnBorder;
-use word_count::WordCount;
 
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
@@ -168,7 +168,8 @@ pub struct Editor {
     accessible_text: SharedText,
     /// The page count and cursor page last reported.
     pages_reported: (usize, usize),
-    word_count: WordCount,
+    /// The words of each block.
+    words: PerBlock<usize>,
     search: Option<Search>,
     /// The document's pictures as GPUI images, kept while their bytes stay
     /// the same so each is decoded once.
@@ -193,7 +194,7 @@ impl Editor {
         let start = doc.start();
         Editor {
             focus_handle: cx.focus_handle(),
-            word_count: WordCount::new(&doc),
+            words: PerBlock::new(&doc, words),
             doc,
             history: History::default(),
             selection: Selection::collapsed(start),
@@ -242,7 +243,7 @@ impl Editor {
         self.modified = false;
         self.layout = None;
         self.not_laid_out = Changes::default();
-        self.word_count = WordCount::new(&self.doc);
+        self.words = PerBlock::new(&self.doc, words);
         self.find_matches();
         self.autoscroll = true;
         cx.emit(EditorEvent::Edited);
@@ -275,7 +276,7 @@ impl Editor {
     /// Words as Word counts them for Chinese: each Chinese, Japanese or
     /// Korean character, plus each run of other letters and digits.
     pub fn word_count(&self) -> usize {
-        self.word_count.total()
+        self.words.iter().sum()
     }
 
     fn ordered_selection(&self) -> (Position, Position) {
@@ -430,9 +431,9 @@ impl Editor {
     /// Makes what is kept about the document follow a change of it: the
     /// layout, when it is next shown, the word count and the search matches.
     fn follow(&mut self, changes: Changes) {
-        self.word_count.update(&self.doc, &changes);
         if !changes.blocks.is_empty() {
-            self.find_matches();
+            self.words.update(&self.doc, &changes, words);
+            self.follow_matches(&changes);
         }
         self.not_laid_out.append(changes);
     }
