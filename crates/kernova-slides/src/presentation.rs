@@ -2,7 +2,7 @@
 
 use crate::shape::{Frame, Shape, ShapeKind};
 use crate::slide::Slide;
-use crate::{EditError, ShapeId, SlideId};
+use crate::{Background, EditError, ShapeId, SlideId, Theme};
 use kernova_document::{ImageData, ImageId, Metadata};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -130,6 +130,8 @@ pub struct Presentation {
     slide_size: SlideSize,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     images: BTreeMap<ImageId, ImageData>,
+    #[serde(skip_serializing_if = "Theme::is_default")]
+    theme: Theme,
     slides: Vec<Slide>,
     #[serde(skip)]
     next_slide_id: u64,
@@ -142,6 +144,7 @@ impl PartialEq for Presentation {
         self.meta == other.meta
             && self.slide_size == other.slide_size
             && self.images == other.images
+            && self.theme == other.theme
             && self.slides == other.slides
     }
 }
@@ -169,6 +172,21 @@ impl Presentation {
 
     pub fn slide_size(&self) -> SlideSize {
         self.slide_size
+    }
+
+    /// The theme: the colours and fonts text, tables and new shapes take,
+    /// and the background of slides without their own.
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// What a slide shows behind its shapes: its own background, or the
+    /// theme's.
+    pub fn background_of(&self, slide: &Slide) -> Background {
+        slide
+            .background
+            .clone()
+            .unwrap_or_else(|| self.theme.slide_background())
     }
 
     pub fn slides(&self) -> &[Slide] {
@@ -223,8 +241,15 @@ impl Presentation {
 
     /// The pictures some shape shows, which are the ones worth saving.
     pub fn referenced_images(&self) -> BTreeSet<ImageId> {
+        let backgrounds = self
+            .slides
+            .iter()
+            .filter_map(|slide| slide.background.as_ref())
+            .chain(self.theme.background.as_ref())
+            .filter_map(Background::image);
         self.shapes()
             .filter_map(|(_, shape)| shape.image())
+            .chain(backgrounds)
             .collect()
     }
 
@@ -272,6 +297,10 @@ impl Presentation {
 
     pub(crate) fn set_meta_raw(&mut self, meta: Metadata) {
         self.meta = meta;
+    }
+
+    pub(crate) fn set_theme_raw(&mut self, theme: Theme) {
+        self.theme = theme;
     }
 
     pub(crate) fn set_slide_size_raw(&mut self, size: SlideSize) {
@@ -332,10 +361,28 @@ impl Presentation {
 
     pub(crate) fn check_slide(&self, slide: &Slide) -> Result<(), EditError> {
         slide.check()?;
+        self.check_background(slide.background.as_ref())?;
         slide
             .shapes
             .iter()
             .try_for_each(|shape| self.check_shape(shape))
+    }
+
+    /// Checks that a background's picture exists.
+    pub(crate) fn check_background(
+        &self,
+        background: Option<&Background>,
+    ) -> Result<(), EditError> {
+        match background.and_then(Background::image) {
+            Some(image) if !self.images.contains_key(&image) => Err(EditError::UnknownImage(image)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Checks a theme as an edit leaves it.
+    pub(crate) fn check_theme(&self, theme: &Theme) -> Result<(), EditError> {
+        theme.check()?;
+        self.check_background(theme.background.as_ref())
     }
 
     /// Checks every invariant: unique ids, valid content, existing
@@ -344,6 +391,8 @@ impl Presentation {
         if !self.slide_size.is_valid() {
             return Err(EditError::InvalidSlideSize.to_string());
         }
+        self.check_theme(&self.theme)
+            .map_err(|error| error.to_string())?;
         let mut slides = HashSet::new();
         let mut shapes = HashSet::new();
         for slide in &self.slides {
@@ -383,6 +432,7 @@ pub struct PresentationBuilder {
     pub meta: Metadata,
     pub slide_size: SlideSize,
     pub images: BTreeMap<ImageId, ImageData>,
+    pub theme: Theme,
     pub slides: Vec<Slide>,
 }
 
@@ -402,9 +452,24 @@ impl PresentationBuilder {
     pub fn build(self) -> Presentation {
         let mut next_shape = 1;
         let mut slides = self.slides;
+        let images = &self.images;
+        let missing = |background: &Option<Background>| {
+            background
+                .as_ref()
+                .and_then(Background::image)
+                .is_some_and(|image| !images.contains_key(&image))
+        };
+        let mut theme = self.theme;
+        theme.repair();
+        if missing(&theme.background) {
+            theme.background = None;
+        }
         for (number, slide) in (1..).zip(&mut slides) {
             slide.id = SlideId(number);
             slide.normalize();
+            if missing(&slide.background) {
+                slide.background = None;
+            }
             slide.shapes.retain(|shape| match &shape.kind {
                 ShapeKind::Picture(picture) => self.images.contains_key(&picture.image),
                 _ => true,
@@ -419,6 +484,7 @@ impl PresentationBuilder {
             meta: self.meta,
             slide_size: self.slide_size.clamped(),
             images: self.images,
+            theme,
             slides,
             next_slide_id: 1,
             next_shape_id: 1,
@@ -440,6 +506,8 @@ struct PresentationData {
     #[serde(default)]
     images: BTreeMap<ImageId, ImageData>,
     #[serde(default)]
+    theme: Theme,
+    #[serde(default)]
     slides: Vec<Slide>,
 }
 
@@ -451,6 +519,7 @@ impl TryFrom<PresentationData> for Presentation {
             meta: data.meta,
             slide_size: data.slide_size,
             images: data.images,
+            theme: data.theme,
             slides: data.slides,
             next_slide_id: 1,
             next_shape_id: 1,

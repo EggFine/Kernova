@@ -2325,7 +2325,7 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
                 .presentation
                 .slides()
                 .iter()
-                .map(|slide| slide.background)
+                .map(|slide| slide.background.clone())
                 .collect::<Vec<_>>()
         })
     };
@@ -2347,22 +2347,24 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
         gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-6"))),
         cx,
     );
-    let blue = Some(Color::rgb(0x00, 0xB0, 0xF0));
+    let blue = Some(kernova_slides::Background::Solid(Color::rgb(
+        0x00, 0xB0, 0xF0,
+    )));
     let mut expected = vec![None; count];
-    expected[0] = blue;
+    expected[0] = blue.clone();
     assert_eq!(backgrounds(&shown, cx), expected);
     // 全部应用 gives every slide this one's; 重置背景 takes it off the
     // chosen slide; each one step to undo.
     press(window, "escape", cx);
     click_id(window, "background-apply-all", cx);
-    assert_eq!(backgrounds(&shown, cx), vec![blue; count]);
+    assert_eq!(backgrounds(&shown, cx), vec![blue.clone(); count]);
     click_id(window, "background-reset", cx);
-    expected = vec![blue; count];
+    expected = vec![blue.clone(); count];
     expected[0] = None;
     assert_eq!(backgrounds(&shown, cx), expected);
     focus_slide(window, &shown, cx);
     press(window, "ctrl-z", cx);
-    assert_eq!(backgrounds(&shown, cx), vec![blue; count]);
+    assert_eq!(backgrounds(&shown, cx), vec![blue.clone(); count]);
     press(window, "ctrl-z", cx);
     let mut first = vec![None; count];
     first[0] = blue;
@@ -2984,7 +2986,14 @@ async fn a_new_deck_through_the_nine_steps_saves_and_reopens_as_knp_and_pptx(
             .collect()
     });
     act(window, &shown, cx, move |this, window, cx| {
-        this.set_backgrounds(everyone, Some(Color::rgb(0xDA, 0xE3, 0xF3)), window, cx)
+        this.set_backgrounds(
+            everyone,
+            Some(kernova_slides::Background::Solid(Color::rgb(
+                0xDA, 0xE3, 0xF3,
+            ))),
+            window,
+            cx,
+        )
     });
     // 7: the goals slide hidden from the show.
     act(window, &shown, cx, move |this, window, cx| {
@@ -3413,4 +3422,100 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
     });
     cx.update(|cx| assert_ne!(shown.read(cx).home.tab, SHAPE_FORMAT));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures(
+    cx: &mut TestAppContext,
+) {
+    use kernova_slides::{Background, ShapeKind};
+    let (dir, window, shown) = sample_window("themes", cx).await;
+    click_id(window, "ribbon-tab-design", cx);
+    let theme = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| shown.read(cx).presentation.theme().clone())
+    };
+    let fills = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            shown
+                .read(cx)
+                .presentation
+                .shapes()
+                .filter_map(|(_, shape)| match &shape.kind {
+                    ShapeKind::Geometry(geometry) => geometry.fill,
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = theme(&shown, cx);
+    let accent = before.accent1();
+    assert!(fills(&shown, cx).contains(&accent));
+    // 海洋, the second theme: its accent takes the old one's place.
+    click_id(window, "design-themes-1", cx);
+    let ocean = theme(&shown, cx);
+    assert!(ocean.name.ends_with("海洋"), "{}", ocean.name);
+    assert!(!fills(&shown, cx).contains(&accent));
+    assert!(fills(&shown, cx).contains(&ocean.accent1()));
+    // One step undoes it all.
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(theme(&shown, cx), before);
+    assert!(fills(&shown, cx).contains(&accent));
+
+    // 设置背景格式's 渐变: a ready-made gradient, then turned to run left to
+    // right, on the slide shown.
+    let background = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let this = shown.read(cx);
+            this.presentation.slides()[this.current].background.clone()
+        })
+    };
+    click_id(window, "format-background", cx);
+    click_label(window, "渐变", cx);
+    click_id(window, ("background-gradient-preset", 0usize), cx);
+    let Some(Background::Gradient(preset)) = background(&shown, cx) else {
+        panic!("no gradient: {:?}", background(&shown, cx));
+    };
+    assert_eq!(preset.stops.len(), 2);
+    assert_eq!(preset.stops[1].color, before.accent1());
+    click_id(window, "background-direction-0", cx);
+    let Some(Background::Gradient(turned)) = background(&shown, cx) else {
+        panic!("no gradient");
+    };
+    assert_eq!(turned.angle, 0.0);
+    assert_eq!(turned.stops, preset.stops);
+
+    // 图片: a picture stretched over the slide, then tiled; 设置背景格式
+    // opens again on 图片.
+    press(window, "escape", cx);
+    let bytes = gradient().bytes.to_vec();
+    act(window, &shown, cx, |this, window, cx| {
+        this.set_background_picture(bytes, window, cx)
+    });
+    let Some(Background::Picture(picture)) = background(&shown, cx) else {
+        panic!("no picture");
+    };
+    assert!(!picture.tile);
+    click_id(window, "format-background", cx);
+    cx.update(|cx| assert_eq!(shown.read(cx).home.background_kind, 2));
+    click_label(window, "平铺", cx);
+    let Some(Background::Picture(tiled)) = background(&shown, cx) else {
+        panic!("no picture");
+    };
+    assert!(tiled.tile);
+    assert_eq!(tiled.image, picture.image);
+    // The picture and the gradient's slide are saved, and come back.
+    press(window, "escape", cx);
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-s", cx);
+    let (_, again) = kernova_format::presentation::open(&dir.join("规划.knp")).expect("read back");
+    let _ = std::fs::remove_dir_all(dir);
+    let slide = again
+        .presentation
+        .slides()
+        .iter()
+        .find(|slide| slide.background.is_some())
+        .expect("the slide with its background");
+    assert_eq!(slide.background, Some(Background::Picture(tiled)));
+    assert!(again.presentation.image(tiled.image).is_some());
 }
