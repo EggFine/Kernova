@@ -495,32 +495,37 @@ impl Render for InsertFunctionForm {
                 .child(div().font_weight(FontWeight::BOLD).child(help.syntax()))
                 .child(help.summary)
         });
-        div().capture_key_down(cx.listener(Self::key_down)).child(
-            fields()
-                .child(
-                    field()
-                        .label("搜索函数")
-                        .child(Input::new(&self.search).accessibility_label("搜索函数")),
-                )
-                .child(field().label("选择类别").child(categories))
-                .child(
-                    field().label("选择函数").child(
-                        div()
-                            .id("function-list")
-                            .role(Role::ListBox)
-                            .aria_label("选择函数")
-                            .h(ROW * ROWS_SHOWN as f32 + px(10.))
-                            .border_1()
-                            .border_color(theme.border)
-                            .rounded_md()
-                            .p_1()
-                            .child(list),
-                    ),
-                )
-                // Room for two lines of what it does, so that the dialog
-                // keeps its height from one function to the next.
-                .child(field().child(div().min_h(px(68.)).children(about))),
-        )
+        // The dialog leaves less under its title than there is between
+        // fields, and the first would stick to it.
+        div()
+            .pt_3()
+            .capture_key_down(cx.listener(Self::key_down))
+            .child(
+                fields()
+                    .child(
+                        field()
+                            .label("搜索函数")
+                            .child(Input::new(&self.search).accessibility_label("搜索函数")),
+                    )
+                    .child(field().label("选择类别").child(categories))
+                    .child(
+                        field().label("选择函数").child(
+                            div()
+                                .id("function-list")
+                                .role(Role::ListBox)
+                                .aria_label("选择函数")
+                                .h(ROW * ROWS_SHOWN as f32 + px(10.))
+                                .border_1()
+                                .border_color(theme.border)
+                                .rounded_md()
+                                .p_1()
+                                .child(list),
+                        ),
+                    )
+                    // Room for two lines of what it does, so that the dialog
+                    // keeps its height from one function to the next.
+                    .child(field().child(div().min_h(px(68.)).children(about))),
+            )
     }
 }
 

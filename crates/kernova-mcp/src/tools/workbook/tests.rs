@@ -136,7 +136,7 @@ fn get_workbook_describes_the_sheets_and_names() {
     );
     assert_eq!(
         answer["names"],
-        json!([{ "name": "金额", "refers_to": "='销售'!$D$2:$D$4" }])
+        json!([{ "name": "金额", "refers_to": "=销售!$D$2:$D$4" }])
     );
     assert!(refusal(&workbook, "get_workbook", json!({ "x": 1 })).contains("no arguments"));
 }
@@ -445,15 +445,15 @@ fn set_cells_tells_of_errors_anywhere_and_unknown_functions() {
     );
     assert_eq!(
         answer["new_errors"],
-        json!({ "total": 1, "cells": [{ "cell": "'销售'!D2", "shows": "#VALUE!" }] })
+        json!({ "total": 1, "cells": [{ "cell": "销售!D2", "shows": "#VALUE!" }] })
     );
     // An error that was there already is not new.
     let answer = edit(
         &mut workbook,
         "set_cells",
-        json!({ "cell": "F1", "rows": [["=XLOOKUP(1,A1:A2,B1:B2)"]] }),
+        json!({ "cell": "F1", "rows": [["=STOCKHISTORY(1,A1:A2,B1:B2)"]] }),
     );
-    assert_eq!(answer["unknown_functions"], json!(["XLOOKUP"]));
+    assert_eq!(answer["unknown_functions"], json!(["STOCKHISTORY"]));
     assert!(
         answer["known_functions"]
             .as_str()
@@ -479,9 +479,9 @@ fn set_cells_refuses_what_it_cannot_set() {
     let message = refusal(
         &workbook,
         "set_cells",
-        json!({ "cell": "A5", "rows": [["={1,2}"]] }),
+        json!({ "cell": "A5", "rows": [["=SUM(表1[数量])"]] }),
     );
-    assert!(message.contains("array constants"), "{message}");
+    assert!(message.contains("table references"), "{message}");
     let long = format!("=1{}", "+1".repeat(4000));
     assert!(
         refusal(
@@ -585,7 +585,7 @@ fn replace_in_cells_types_the_result_in_again() {
         "replace_in_cells",
         json!({ "find": "C2", "replace": ")" }),
     );
-    assert!(message.contains("'销售'!D2"), "{message}");
+    assert!(message.contains("销售!D2"), "{message}");
     assert!(
         refusal(
             &sales(),
@@ -730,7 +730,7 @@ fn copy_cells_copies_all_or_a_part_of_what_cells_have() {
         "copy_cells",
         json!({ "from": "D2:D4", "to": "F2" }),
     );
-    assert_eq!(answer["to"], "'销售'!F2:F4");
+    assert_eq!(answer["to"], "销售!F2:F4");
     assert_eq!(typed(&workbook, "销售", "F2"), "=D2*E2");
     assert!(style(&workbook, "F2").bold);
     let answer = edit(
@@ -738,7 +738,7 @@ fn copy_cells_copies_all_or_a_part_of_what_cells_have() {
         "copy_cells",
         json!({ "from": "A1:D4", "to": "A1", "to_sheet": "汇总", "what": "values", "transpose": true }),
     );
-    assert_eq!(answer["to"], "'汇总'!A1:D4");
+    assert_eq!(answer["to"], "汇总!A1:D4");
     assert_eq!(typed(&workbook, "汇总", "B4"), "100");
     edit(
         &mut workbook,
@@ -764,7 +764,7 @@ fn copy_cells_copies_all_or_a_part_of_what_cells_have() {
         "copy_cells",
         json!({ "from": "A:A", "to": "H:H" }),
     );
-    assert_eq!(answer["to"], "'销售'!H1:H4");
+    assert_eq!(answer["to"], "销售!H1:H4");
     assert!(
         refusal(
             &workbook,
@@ -792,7 +792,7 @@ fn move_cells_takes_references_along() {
         json!({ "from": "B1:B4", "to": "汇总!A1" }),
     );
     assert_eq!(answer["replaced"], 0);
-    assert_eq!(typed(&workbook, "销售", "D2"), "='汇总'!A2*C2");
+    assert_eq!(typed(&workbook, "销售", "D2"), "=汇总!A2*C2");
     assert_eq!(shows(&workbook, "D2"), "100");
     assert_eq!(shows(&workbook, "B2"), "");
     let answer = edit(
@@ -980,7 +980,7 @@ fn rows_and_columns_go_in_and_out_with_formulas_following() {
     assert_eq!(answer["deleted_filled_cells"], 4);
     assert_eq!(
         answer["new_errors"]["cells"][0],
-        json!({ "cell": "'销售'!C4", "shows": "#REF!" })
+        json!({ "cell": "销售!C4", "shows": "#REF!" })
     );
     // Errors that only moved are not new.
     let answer = edit(
@@ -1352,7 +1352,7 @@ fn define_name_names_ranges_and_deletes_names() {
         "define_name",
         json!({ "name": "金额", "refers_to": "D2:D4" }),
     );
-    assert_eq!(answer["refers_to"], "='销售'!$D$2:$D$4");
+    assert_eq!(answer["refers_to"], "=销售!$D$2:$D$4");
     edit(
         &mut workbook,
         "define_name",
