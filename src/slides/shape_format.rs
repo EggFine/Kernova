@@ -10,7 +10,7 @@ use gpui_kit::*;
 use kernova_slides::{Color, Dash, LineEnd, Outline, Shape, ShapeId, ShapeKind};
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
-use neo_ui::{Button, ColourMenu, DropdownMenu as _, MenuItem, Popover, theme_shades};
+use neo_ui::{Button, ColourMenu, DropdownMenu as _, MenuItem, Popover};
 
 /// The tab's id.
 pub(super) const SHAPE_FORMAT: &str = "shape-format";
@@ -156,7 +156,9 @@ impl PresentationWindow {
         self.try_edit(window, cx, |tx| {
             for (id, table) in ids {
                 if !table {
-                    tx.set_fill(id, fill)?;
+                    // A shape's fill keeps the colour as it looks for now;
+                    // a table cell's follows the theme.
+                    tx.set_fill(id, fill.map(Color::fixed))?;
                     continue;
                 }
                 tx.update_shape(id, |shape| {
@@ -216,7 +218,9 @@ impl PresentationWindow {
         if let Some(colour) = colour {
             ColourMenu::remember(&mut self.home.shape.recent, colour);
         }
-        self.fill_shapes(colour.map(to_color), window, cx);
+        let theme = self.presentation.theme();
+        let picked = colour.map(|colour| super::ribbon::theme_color(theme, colour));
+        self.fill_shapes(picked, window, cx);
     }
 
     fn pick_outline(&mut self, colour: Option<Hex>, window: &mut Window, cx: &mut Context<Self>) {
@@ -371,9 +375,7 @@ impl PresentationWindow {
         let fill = id == "shape-fill";
         let shown = cx.entity().downgrade();
         let menu = ColourMenu::new(SharedString::from(format!("{id}-menu")))
-            .theme(theme_shades(&super::ribbon::theme_palette(
-                self.presentation.theme(),
-            )))
+            .theme(super::ribbon::theme_rows(self.presentation.theme()))
             .standard(neo_look::standard_colours())
             .recent(self.home.shape.recent.clone())
             .none(none)

@@ -1725,10 +1725,10 @@ async fn shapes_and_text_boxes_are_drawn_with_the_pointer(cx: &mut TestAppContex
         let paragraph = &text.paragraphs[0];
         assert_eq!(paragraph.alignment, Some(kernova_slides::Alignment::Center));
         assert_eq!(paragraph.runs[0].text, "下一步");
-        assert_eq!(
-            paragraph.runs[0].format.color,
-            Some(Color::rgb(0xFF, 0xFF, 0xFF))
-        );
+        // The theme's light text, which reads best on its blue.
+        let color = paragraph.runs[0].format.color.expect("a colour");
+        assert_eq!(color, Color::theme(kernova_slides::ThemeSlot::Light1));
+        assert_eq!(color.to_hex(), "FFFFFF");
     });
     press(window, "escape", cx);
     // 文本框, clicked: four inches wide, with the caret in it.
@@ -2369,6 +2369,31 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
     let mut first = vec![None; count];
     first[0] = blue;
     assert_eq!(backgrounds(&shown, cx), first);
+    // A theme colour, the first accent 40 % lighter, goes on the slide
+    // shown as the theme's, and changes with it.
+    click_id(window, "format-background", cx);
+    let grid =
+        gpui_kit::ElementId::from((gpui_kit::ElementId::from("background-colour-menu"), "theme"));
+    click_id(
+        window,
+        gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-34"))),
+        cx,
+    );
+    press(window, "escape", cx);
+    use kernova_slides::{ThemeColor, ThemeSlot};
+    let lighter = Color::theme(ThemeColor::lighter(ThemeSlot::Accent1, 0.4));
+    let solid = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        let current = cx.update(|cx| shown.read(cx).current);
+        match &backgrounds(shown, cx)[current] {
+            Some(kernova_slides::Background::Solid(color)) => *color,
+            other => panic!("not a colour: {other:?}"),
+        }
+    };
+    assert_eq!(solid(&shown, cx), lighter);
+    let looked = solid(&shown, cx).to_hex();
+    click_id(window, "design-themes-1", cx);
+    assert_eq!(solid(&shown, cx), lighter);
+    assert_ne!(solid(&shown, cx).to_hex(), looked);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3477,11 +3502,23 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
         panic!("no gradient: {:?}", background(&shown, cx));
     };
     assert_eq!(preset.stops.len(), 2);
-    // Two near tints of the first accent, which dark text reads on.
-    assert_eq!(
-        preset.stops[1].color,
-        kernova_slides::tint(before.accent1(), 0.45)
-    );
+    // Two near tints of the first accent, which dark text reads on, and
+    // which change with the theme.
+    use kernova_slides::{ThemeColor, ThemeSlot};
+    let lighter = Color::theme(ThemeColor::lighter(ThemeSlot::Accent1, 0.55));
+    assert_eq!(preset.stops[1].color, lighter);
+    let looks = |theme: &kernova_slides::Theme| lighter.resolved(&theme.palette()).to_hex();
+    assert_eq!(preset.stops[1].color.to_hex(), looks(&before));
+    click_id(window, "design-themes-1", cx);
+    let Some(Background::Gradient(followed)) = background(&shown, cx) else {
+        panic!("no gradient");
+    };
+    assert_eq!(followed.stops[1].color.to_hex(), looks(&theme(&shown, cx)));
+    assert_ne!(looks(&theme(&shown, cx)), looks(&before));
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    click_id(window, "format-background", cx);
+    click_label(window, "渐变", cx);
     click_id(window, "background-direction-0", cx);
     let Some(Background::Gradient(turned)) = background(&shown, cx) else {
         panic!("no gradient");

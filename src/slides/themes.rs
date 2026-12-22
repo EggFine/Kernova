@@ -6,13 +6,13 @@
 //! theme's.
 
 use super::PresentationWindow;
-use super::ribbon::{theme_palette, to_color};
+use super::ribbon::{theme_rows, to_color};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use kernova_slides::{Background, Color, FontPair, Gradient, Theme, ThemeColors, ThemeFonts};
 use neo_ui::DropdownMenu as _;
+use neo_ui::MenuItem;
 use neo_ui::ribbon::{RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup};
-use neo_ui::{MenuItem, theme_shades};
 
 fn hex(hex: &str) -> Color {
     Color::from_hex(hex).unwrap_or(Color::BLACK)
@@ -400,7 +400,7 @@ impl PresentationWindow {
     ) {
         // The rows under each theme colour in the colour menus, old and
         // new, so colours picked from them change with the theme.
-        let rows = |theme: &Theme| theme_shades(&theme_palette(theme));
+        let rows = |theme: &Theme| theme_rows(theme);
         let (old, new) = (rows(self.presentation.theme()), rows(&theme));
         let shades: Vec<(Color, Color)> = old
             .iter()
@@ -415,8 +415,28 @@ impl PresentationWindow {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ribbon::{theme_color, theme_rows, to_hex};
     use super::gallery;
-    use kernova_slides::Color;
+    use kernova_slides::{Color, Theme, ThemeColor, ThemeSlot};
+
+    #[test]
+    fn a_colour_picked_from_the_theme_rows_is_the_themes() {
+        let theme = Theme::default();
+        let rows = theme_rows(&theme);
+        assert_eq!(
+            theme_color(&theme, rows[0][4]),
+            Color::theme(ThemeSlot::Accent1)
+        );
+        let darker = theme_color(&theme, rows[5][4]);
+        assert_eq!(
+            darker,
+            Color::theme(ThemeColor::darker(ThemeSlot::Accent1, 0.5))
+        );
+        // Any other colour stays as it is.
+        let other = theme_color(&theme, to_hex(Color::rgb(1, 2, 3)));
+        assert_eq!(other, Color::rgb(1, 2, 3));
+        assert!(other.theme_color().is_none());
+    }
 
     fn contrast(a: Color, b: Color) -> f64 {
         let linear = |v: u8| {
