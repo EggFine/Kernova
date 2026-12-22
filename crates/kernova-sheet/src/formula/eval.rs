@@ -6,9 +6,9 @@ use super::parse::parse;
 use crate::cell::MAX_COLS;
 use crate::format::round15;
 use crate::input::parse_number;
-use crate::{Cell, CellContent, CellError, CellRange, CellRef, Sheet, Value};
+use crate::{Cell, CellContent, CellError, CellRange, CellRef, DefinedName, Sheet, Value};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// Evaluation nested deeper than this is put off and resumed from the
@@ -41,6 +41,11 @@ enum State {
 pub(crate) struct Calc<'a> {
     pub(crate) sheets: &'a [Sheet],
     names: HashMap<String, usize>,
+    /// The workbook's defined names, by the name in upper case, parsed;
+    /// `None` for one that does not parse.
+    defined: HashMap<String, Option<Rc<Expr>>>,
+    /// The names being evaluated, to catch one that refers to itself.
+    naming: Vec<String>,
     exprs: HashMap<(usize, CellRef), Option<Rc<Expr>>>,
     state: HashMap<(usize, CellRef), State>,
     /// Per sheet, the last row and column that hold a cell.
@@ -56,7 +61,11 @@ pub(crate) fn evaluable(text: &str) -> Option<Expr> {
 }
 
 impl<'a> Calc<'a> {
-    pub(crate) fn new(sheets: &'a [Sheet]) -> Self {
+    pub(crate) fn new(sheets: &'a [Sheet], defined: &BTreeMap<String, DefinedName>) -> Self {
+        let defined = defined
+            .iter()
+            .map(|(key, name)| (key.clone(), parse(&name.refers_to).ok().map(Rc::new)))
+            .collect();
         let names = sheets
             .iter()
             .enumerate()
@@ -76,6 +85,8 @@ impl<'a> Calc<'a> {
         Calc {
             sheets,
             names,
+            defined,
+            naming: Vec::new(),
             exprs: HashMap::new(),
             state: HashMap::new(),
             used,
@@ -194,7 +205,18 @@ impl<'a> Calc<'a> {
             Expr::Bool(b) => Value::Bool(*b).into(),
             Expr::Error(error) => err(*error),
             Expr::Missing => Value::Empty.into(),
-            Expr::Name(_) => err(CellError::Name),
+            Expr::Name(name) => {
+                let key = name.to_uppercase();
+                match self.defined.get(&key).cloned().flatten() {
+                    Some(expr) if !self.naming.contains(&key) => {
+                        self.naming.push(key);
+                        let value = self.eval(&expr, s);
+                        self.naming.pop();
+                        value
+                    }
+                    _ => err(CellError::Name),
+                }
+            }
             Expr::Ref(reference) => match self.sheet_index(reference, s) {
                 Some(index) => {
                     let (r0, c0, r1, c1) = reference.area.bounds();
@@ -507,8 +529,8 @@ pub(crate) fn power(x: f64, y: f64) -> Result<f64, CellError> {
 }
 
 /// Recalculates a workbook's sheets in place.
-pub(crate) fn recalculate(sheets: &mut [Sheet]) {
-    let results = Calc::new(sheets).run();
+pub(crate) fn recalculate(sheets: &mut [Sheet], defined: &BTreeMap<String, DefinedName>) {
+    let results = Calc::new(sheets, defined).run();
     for (s, at, value) in results {
         if let Some(Cell {
             content: CellContent::Formula { cached, .. },

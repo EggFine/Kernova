@@ -22,8 +22,56 @@ pub struct Workbook {
     pub(crate) sheets: Vec<Sheet>,
     pub(crate) styles: Vec<CellStyle>,
     pub(crate) active: SheetId,
+    /// 定义的名称, by the name in upper case.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) names: BTreeMap<String, DefinedName>,
     #[serde(skip)]
     pub(crate) next_sheet_id: u64,
+}
+
+/// A name the workbook defines, as Excel's 定义名称: what it refers to is
+/// formula text, without the `=`, its references naming their sheets:
+/// `销售!$B$2:$B$5`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefinedName {
+    pub name: String,
+    pub refers_to: String,
+}
+
+/// Whether Excel takes `name` for a defined name: a letter, `_` or `\`
+/// first, then letters, digits, `_`, `.` or `\`, at most 255 characters,
+/// and nothing that reads as a cell (`A1`, `R1C1`) or as `TRUE` or
+/// `FALSE`.
+pub fn is_valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if name.chars().count() > 255
+        || !(first.is_alphabetic() || first == '_' || first == '\\')
+        || !chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\'))
+    {
+        return false;
+    }
+    let upper = name.to_uppercase();
+    if matches!(upper.as_str(), "R" | "C" | "TRUE" | "FALSE") {
+        return false;
+    }
+    if name.parse::<CellRef>().is_ok() {
+        return false;
+    }
+    // R1C1, R2, C3.
+    let rc = |text: &str| {
+        let text = text.strip_prefix('R').map_or(text, |rest| {
+            rest.trim_start_matches(|c: char| c.is_ascii_digit())
+        });
+        let text = text.strip_prefix('C').map_or(text, |rest| {
+            rest.trim_start_matches(|c: char| c.is_ascii_digit())
+        });
+        text.is_empty()
+    };
+    !(upper.starts_with(['R', 'C']) && rc(&upper))
 }
 
 impl PartialEq for Workbook {
@@ -32,6 +80,7 @@ impl PartialEq for Workbook {
             && self.sheets == other.sheets
             && self.styles == other.styles
             && self.active == other.active
+            && self.names == other.names
     }
 }
 
@@ -123,7 +172,39 @@ impl Workbook {
 
     /// Recalculates every formula. Edits do this themselves.
     pub(crate) fn recalculate(&mut self) {
-        recalculate(&mut self.sheets);
+        recalculate(&mut self.sheets, &self.names);
+    }
+
+    /// The names the workbook defines, by name.
+    pub fn names(&self) -> impl Iterator<Item = &DefinedName> {
+        self.names.values()
+    }
+
+    /// A defined name, in any case.
+    pub fn defined_name(&self, name: &str) -> Option<&DefinedName> {
+        self.names.get(&name.to_uppercase())
+    }
+
+    /// The sheet and cells a defined name refers to, where it refers to
+    /// one range.
+    pub fn name_range(&self, name: &str) -> Option<(SheetId, CellRange)> {
+        let defined = self.defined_name(name)?;
+        let crate::formula::Expr::Ref(reference) =
+            crate::formula::parse(&defined.refers_to).ok()?
+        else {
+            return None;
+        };
+        let sheet = reference.sheet.as_deref()?;
+        let id = self
+            .sheets
+            .iter()
+            .find(|s| crate::sheet::same_sheet_name(s.name(), sheet))?
+            .id;
+        let (r0, c0, r1, c1) = reference.area.bounds();
+        Some((
+            id,
+            CellRange::new(CellRef::new(r0, c0), CellRef::new(r1, c1)),
+        ))
     }
 
     pub(crate) fn index_of(&self, id: SheetId) -> Option<usize> {
@@ -147,6 +228,7 @@ pub struct WorkbookBuilder {
     styles: Vec<CellStyle>,
     sheets: Vec<(SheetProps, BTreeMap<CellRef, Cell>)>,
     active: usize,
+    names: BTreeMap<String, DefinedName>,
 }
 
 impl WorkbookBuilder {
@@ -160,6 +242,23 @@ impl WorkbookBuilder {
     pub fn meta(&mut self, meta: Metadata) -> &mut Self {
         self.meta = meta;
         self
+    }
+
+    /// Defines a name, as a file has it; one Excel would refuse is left
+    /// out, and says so.
+    pub fn name(&mut self, name: &str, refers_to: &str) -> bool {
+        if !is_valid_name(name) {
+            return false;
+        }
+        let refers_to = refers_to.strip_prefix('=').unwrap_or(refers_to).trim();
+        self.names.insert(
+            name.to_uppercase(),
+            DefinedName {
+                name: name.to_owned(),
+                refers_to: refers_to.to_owned(),
+            },
+        );
+        true
     }
 
     /// Adds a style, or finds the same one already added.
@@ -251,6 +350,7 @@ impl WorkbookBuilder {
             sheets,
             styles: self.styles,
             active,
+            names: self.names,
         };
         workbook.recalculate();
         workbook
@@ -311,6 +411,8 @@ struct WorkbookData {
     #[serde(default)]
     styles: Vec<CellStyle>,
     active: Option<SheetId>,
+    #[serde(default)]
+    names: BTreeMap<String, DefinedName>,
 }
 
 impl TryFrom<WorkbookData> for Workbook {
@@ -362,11 +464,18 @@ impl TryFrom<WorkbookData> for Workbook {
             return bad(format!("活动工作表 {active} 不存在"));
         }
         let next_sheet_id = data.sheets.iter().map(|s| s.id.0).max().unwrap_or(0) + 1;
+        let names = data
+            .names
+            .into_values()
+            .filter(|defined| is_valid_name(&defined.name))
+            .map(|defined| (defined.name.to_uppercase(), defined))
+            .collect();
         let mut workbook = Workbook {
             meta: data.meta,
             sheets: data.sheets,
             styles,
             active,
+            names,
             next_sheet_id,
         };
         workbook.recalculate();

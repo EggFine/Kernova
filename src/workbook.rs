@@ -10,6 +10,7 @@ mod find;
 mod formulas;
 mod grid;
 mod lines;
+mod names;
 mod paste;
 mod print;
 mod ribbon;
@@ -26,7 +27,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use grid::SheetGrid;
 use kernova_format::{FileKind, WorkbookFormat};
-use kernova_sheet::{CellRange, CellRef, SheetId, Workbook};
+#[cfg(test)]
+use kernova_sheet::{CellRange, CellRef};
+use kernova_sheet::{SheetId, Workbook};
 use neo_ui::chrome::Titlebar;
 use neo_ui::grid::{DataGrid, EditMode, FormulaBar, GridEvent, GridSelection, GridViewState};
 use neo_ui::{Button, SheetTab, SheetTabs, Toast, ZoomControl};
@@ -82,6 +85,7 @@ pub fn bind_keys(cx: &mut App) {
     print::bind_keys(cx);
     sort::bind_keys(cx);
     formulas::bind_keys(cx);
+    names::bind_keys(cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -477,6 +481,7 @@ impl WorkbookWindow {
     }
 
     /// The name box: a cell (`B3`) or a range (`B3:D7`) to select.
+    #[cfg(test)]
     fn go_to(&mut self, name: &str, cx: &mut Context<Self>) -> Result<(), SharedString> {
         let name = name.trim();
         let range = name
@@ -935,6 +940,12 @@ impl WorkbookWindow {
 
     fn formula_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let edit = self.grid.read(cx).edit();
+        let names: Rc<[SharedString]> = self
+            .sheet_grid(cx)
+            .workbook
+            .names()
+            .map(|defined| SharedString::from(defined.name.clone()))
+            .collect();
         let (go_to, insert, expand) = (
             cx.entity().downgrade(),
             cx.entity().downgrade(),
@@ -949,10 +960,10 @@ impl WorkbookWindow {
             .border_color(cx.theme().border)
             .child(
                 FormulaBar::new("formula", &edit)
-                    .names(Rc::from(Vec::new()))
-                    .on_go_to(move |name, _, cx| {
+                    .names(names)
+                    .on_go_to(move |name, window, cx| {
                         go_to
-                            .update(cx, |this, cx| this.go_to(name, cx))
+                            .update(cx, |this, cx| this.name_box_go_to(name, window, cx))
                             .unwrap_or(Ok(()))
                     })
                     .on_insert_function(move |window, cx| {
@@ -1133,12 +1144,15 @@ impl Render for WorkbookWindow {
             .print
             .backstage
             .map(|page| self.backstage_view(page, cx));
-        let root = Self::formula_actions(
-            Self::sort_actions(
-                Self::print_actions(
-                    Self::find_actions(
-                        Self::paste_actions(
-                            Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+        let root = Self::name_actions(
+            Self::formula_actions(
+                Self::sort_actions(
+                    Self::print_actions(
+                        Self::find_actions(
+                            Self::paste_actions(
+                                Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                                cx,
+                            ),
                             cx,
                         ),
                         cx,
@@ -1181,7 +1195,7 @@ impl Render for WorkbookWindow {
                     .child(status),
             })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))
-            .children(self.function_hint(cx))
+            .children(self.function_hint(window, cx))
     }
 }
 
@@ -1206,6 +1220,8 @@ impl WorkbookWindow {
                 let bounds = self.sheet_bounds.clone();
                 canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full()
             })
             .test_support()

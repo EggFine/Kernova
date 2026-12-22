@@ -57,7 +57,7 @@ pub use style::{
     VAlign,
 };
 pub use transaction::{Step, Transaction, Tx, is_evaluable, normalize_formula};
-pub use workbook::{Workbook, WorkbookBuilder};
+pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 
 // The types the model shares with Kernova's documents.
 pub use kernova_document::{Color, Metadata, Origin};

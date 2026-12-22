@@ -11,7 +11,7 @@ use crate::formula::{Expr, parse};
 use crate::input::{Input, parse_input};
 use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, SeriesType};
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
-use crate::{AutoFilter, ColumnFilter, SortOptions, sort_order};
+use crate::{AutoFilter, ColumnFilter, DefinedName, SortOptions, is_valid_name, sort_order};
 use crate::{
     Cell, CellContent, CellError, CellRange, CellRef, CellStyle, EditError, MAX_COLS, MAX_ROWS,
     PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
@@ -70,6 +70,13 @@ pub enum Step {
         old: Box<Metadata>,
         new: Box<Metadata>,
     },
+    /// Defines (`new` is `Some`) or removes a name, by the name in upper
+    /// case.
+    SetName {
+        key: String,
+        old: Option<DefinedName>,
+        new: Option<DefinedName>,
+    },
 }
 
 impl Step {
@@ -117,6 +124,11 @@ impl Step {
                 new: *old,
             },
             Step::SetMeta { old, new } => Step::SetMeta {
+                old: new.clone(),
+                new: old.clone(),
+            },
+            Step::SetName { key, old, new } => Step::SetName {
+                key: key.clone(),
                 old: new.clone(),
                 new: old.clone(),
             },
@@ -302,6 +314,15 @@ impl Workbook {
                     return Err(EditError::Mismatch);
                 }
                 self.meta = (**new).clone();
+            }
+            Step::SetName { key, old, new } => {
+                if self.names.get(key) != old.as_ref() {
+                    return Err(EditError::Mismatch);
+                }
+                match new {
+                    Some(defined) => self.names.insert(key.clone(), defined.clone()),
+                    None => self.names.remove(key),
+                };
             }
         }
         Ok(())
@@ -723,6 +744,27 @@ impl Tx<'_> {
         for (old, new) in replacements {
             self.push(Step::ReplaceSheet { old, new })?;
         }
+        // Defined names name their sheets, so none is their own.
+        let names: Vec<(String, DefinedName)> = self
+            .wb
+            .names
+            .iter()
+            .filter_map(|(key, defined)| {
+                let refers_to = shift_formula(&defined.refers_to, "", &shift)?;
+                (refers_to != defined.refers_to).then(|| {
+                    (
+                        key.clone(),
+                        DefinedName {
+                            refers_to,
+                            ..defined.clone()
+                        },
+                    )
+                })
+            })
+            .collect();
+        for (key, defined) in names {
+            self.set_name(key, Some(defined))?;
+        }
         Ok(())
     }
 
@@ -827,7 +869,69 @@ impl Tx<'_> {
         for (sheet, at, cell) in changes {
             self.set_cell(sheet, at, cell)?;
         }
+        let names: Vec<(String, DefinedName)> = self
+            .wb
+            .names
+            .iter()
+            .filter_map(|(key, defined)| {
+                let refers_to = f(&defined.refers_to)?;
+                Some((
+                    key.clone(),
+                    DefinedName {
+                        refers_to,
+                        ..defined.clone()
+                    },
+                ))
+            })
+            .collect();
+        for (key, defined) in names {
+            self.set_name(key, Some(defined))?;
+        }
         Ok(())
+    }
+
+    fn set_name(&mut self, key: String, new: Option<DefinedName>) -> Result<(), EditError> {
+        let old = self.wb.names.get(&key).cloned();
+        if old == new {
+            return Ok(());
+        }
+        self.push(Step::SetName { key, old, new })
+    }
+
+    /// Defines `name` as `refers_to`, formula text with or without its
+    /// `=`, or removes it with `None`, as Excel's 定义名称 and 名称管理器
+    /// do. References that name no sheet are taken to be on `sheet`.
+    pub fn define_name(
+        &mut self,
+        name: &str,
+        refers_to: Option<&str>,
+        sheet: SheetId,
+    ) -> Result<(), EditError> {
+        let name = name.trim();
+        if !is_valid_name(name) {
+            return Err(EditError::Invalid(
+                "名称无效：名称要以字母、汉字或下划线开头，不能有空格，也不能像单元格地址（如 A1）。",
+            ));
+        }
+        let key = name.to_uppercase();
+        let Some(refers_to) = refers_to else {
+            return self.set_name(key, None);
+        };
+        let own = self.sheet(sheet)?.name().to_owned();
+        let mut expr =
+            parse(refers_to).map_err(|error| EditError::InvalidFormula(error.to_string()))?;
+        expr.map_refs(&mut |reference| {
+            let mut reference = reference.clone();
+            if reference.sheet.is_none() {
+                reference.sheet = Some(own.clone());
+            }
+            Some(reference)
+        });
+        let defined = DefinedName {
+            name: name.to_owned(),
+            refers_to: expr.to_text(),
+        };
+        self.set_name(key, Some(defined))
     }
 
     /// Deletes a sheet. References to it in other sheets' formulas become

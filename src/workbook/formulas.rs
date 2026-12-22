@@ -225,10 +225,11 @@ impl WorkbookWindow {
     }
 
     /// While a function's arguments are typed, its syntax with the one
-    /// being typed in bold, and what it does, over the top left of the
-    /// sheet, as Excel's hint shows them under the cell.
-    pub(super) fn function_hint(&self, cx: &App) -> Option<AnyElement> {
-        let edit = self.grid.read(cx).edit();
+    /// being typed in bold, and what it does, under the cell as Excel's
+    /// hint shows them, or under the formula bar when it is typed there.
+    pub(super) fn function_hint(&self, window: &mut Window, cx: &App) -> Option<AnyElement> {
+        let grid = self.grid.read(cx);
+        let edit = grid.edit();
         let edit = edit.read(cx);
         if !edit.is_editing() {
             return None;
@@ -248,18 +249,38 @@ impl WorkbookWindow {
             parts.push(
                 div()
                     .when(current == Some(at), |part| {
-                        part.font_weight(FontWeight::BOLD)
+                        part.font_weight(FontWeight::BOLD).underline()
                     })
                     .child(*said)
                     .into_any_element(),
             );
         }
         parts.push(div().child(")").into_any_element());
-        let origin = self.sheet_bounds.get().origin;
+        let sheet = self.sheet_bounds.get();
+        let cell = grid.cell_bounds(edit.target());
+        // The field over the cell grows right as the text does, and then
+        // down: the hint goes under the lines it takes, about.
+        let zoom = grid.zoom();
+        let style = self.active_style(cx);
+        let lines = |cell: Bounds<Pixels>, window: &mut Window| -> f32 {
+            let at_100 = f32::from(cell.size.width) / zoom;
+            let widest = super::grid::text_width(window, &text, &style);
+            let room = (f32::from(sheet.right() - cell.left()) / zoom).max(at_100);
+            let width = (widest + 10.).max(at_100).min(room) - 14.;
+            super::grid::wrapped_lines(window, &text, &style, width.max(1.)).max(1) as f32
+        };
+        let at = match (edit.surface(), cell) {
+            (Some(neo_ui::grid::EditSurface::Cell), Some(cell)) => {
+                let extra = (lines(cell, window) - 1.) * f32::from(cell.size.height);
+                cell.bottom_left() + point(px(0.), px(extra + 3.))
+            }
+            (_, Some(cell)) => point(cell.origin.x, sheet.origin.y + px(2.)),
+            (_, None) => sheet.origin + point(px(48.), px(2.)),
+        };
         let theme = cx.theme();
         Some(
             deferred(
-                anchored().position(origin + point(px(48.), px(24.))).child(
+                anchored().position(at).child(
                     v_flex()
                         .id("function-hint")
                         .test_support()
@@ -368,9 +389,50 @@ impl WorkbookWindow {
                         &[Category::Statistical, Category::Information],
                     ))),
             );
+        let small = |id: &'static str, icon: IconName, label: &'static str, tip: &'static str| {
+            Button::new(id)
+                .ghost()
+                .compact()
+                .icon(icon)
+                .label(label)
+                .tooltip(tip)
+        };
+        let names =
+            RibbonGroup::new("defined-names", "定义的名称")
+                .icon(IconName::Tag)
+                .fold_order(2)
+                .child(
+                    ribbon_rows()
+                        .child(
+                            ribbon_row().child(
+                                small(
+                                    "name-manager",
+                                    IconName::BookOpen,
+                                    "名称管理器",
+                                    "名称管理器 (Ctrl+F3)：查看和删除定义的名称",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.ask_name_manager(window, cx),
+                                )),
+                            ),
+                        )
+                        .child(
+                            ribbon_row().child(
+                                small(
+                                    "define-name",
+                                    IconName::Tag,
+                                    "定义名称",
+                                    "定义名称：给所选单元格起一个名称，在公式里用",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.ask_define_name(window, cx),
+                                )),
+                            ),
+                        ),
+                );
         let auditing = RibbonGroup::new("formula-auditing", "公式审核")
             .icon(IconName::Eye)
-            .fold_order(2)
+            .fold_order(3)
             .child(
                 ribbon_rows().child(
                     ribbon_row().child(
@@ -387,7 +449,7 @@ impl WorkbookWindow {
                     ),
                 ),
             );
-        vec![functions, auditing]
+        vec![functions, names, auditing]
     }
 
     fn insert_function_action(
@@ -433,17 +495,32 @@ impl InsertFunctionForm {
     /// words of what they do.
     fn listed(&self, cx: &App) -> Vec<&'static FunctionHelp> {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        functions_in(self.category)
-            .filter(|help| {
-                query.is_empty()
-                    || help.name.to_lowercase().contains(&query)
-                    || help.summary.contains(query.as_str())
-                    || query
-                        .chars()
-                        .filter(|c| !c.is_whitespace())
-                        .all(|c| help.summary.contains(c))
-            })
-            .collect()
+        // The name itself first, then names that start with it, then
+        // those that hold it, then what they do.
+        let rank = |help: &FunctionHelp| -> Option<u8> {
+            let name = help.name.to_lowercase();
+            if query.is_empty() || name == query {
+                Some(0)
+            } else if name.starts_with(&query) {
+                Some(1)
+            } else if name.contains(&query) {
+                Some(2)
+            } else if help.summary.contains(query.as_str())
+                || query
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .all(|c| help.summary.contains(c))
+            {
+                Some(3)
+            } else {
+                None
+            }
+        };
+        let mut listed: Vec<(u8, &'static FunctionHelp)> = functions_in(self.category)
+            .filter_map(|help| Some((rank(help)?, help)))
+            .collect();
+        listed.sort_by_key(|(rank, _)| *rank);
+        listed.into_iter().map(|(_, help)| help).collect()
     }
 }
 

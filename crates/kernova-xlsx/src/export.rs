@@ -344,8 +344,19 @@ fn workbook_part(workbook: &Workbook) -> String {
             Some((index, absolute_range(sheet.name(), range)))
         })
         .collect();
-    if !areas.is_empty() || !filters.is_empty() {
+    let names: Vec<(&str, String)> = workbook
+        .names()
+        .map(|defined| {
+            let text = parse(&defined.refers_to)
+                .map_or_else(|_| defined.refers_to.clone(), |expr| expr.to_file_text());
+            (defined.name.as_str(), text)
+        })
+        .collect();
+    if !areas.is_empty() || !filters.is_empty() || !names.is_empty() {
         w.open("definedNames", &[]);
+        for (name, text) in &names {
+            w.text_element("definedName", &[("name", name)], text);
+        }
         for (index, range) in &filters {
             let index = index.to_string();
             w.text_element(

@@ -77,12 +77,10 @@ impl SheetGrid {
             pasted: None,
             problem: None,
             changed: false,
-            functions: kernova_sheet::formula::FUNCTIONS
-                .iter()
-                .map(|name| SharedString::from(*name))
-                .collect(),
+            functions: Vec::new(),
         };
         grid.rebuild_looks();
+        grid.rebuild_completions();
         grid
     }
 
@@ -168,6 +166,7 @@ impl SheetGrid {
         if self.looks.len() != self.workbook.styles().len() {
             self.rebuild_looks();
         }
+        self.rebuild_completions();
         if self
             .workbook
             .sheet(self.sheet)
@@ -176,6 +175,20 @@ impl SheetGrid {
             self.sheet = shown_sheet(&self.workbook, self.workbook.active());
         }
         self.changed = true;
+    }
+
+    /// What a formula being typed may complete to: the functions, then
+    /// the defined names.
+    fn rebuild_completions(&mut self) {
+        let functions = kernova_sheet::formula::FUNCTIONS.iter().copied();
+        let names = self.workbook.names().map(|defined| defined.name.as_str());
+        let completions: Vec<SharedString> = functions
+            .chain(names)
+            .map(SharedString::from)
+            .collect::<Vec<_>>();
+        if completions != self.functions {
+            self.functions = completions;
+        }
     }
 
     fn rebuild_looks(&mut self) {
@@ -494,7 +507,12 @@ pub(super) fn text_width(window: &mut Window, text: &str, style: &CellStyle) -> 
 }
 
 /// How many lines `text` takes wrapped to `room` pixels.
-fn wrapped_lines(window: &mut Window, text: &str, style: &CellStyle, room: f32) -> usize {
+pub(super) fn wrapped_lines(
+    window: &mut Window,
+    text: &str,
+    style: &CellStyle,
+    room: f32,
+) -> usize {
     let run = text_run(window, text.len(), style);
     window
         .text_system()

@@ -494,3 +494,50 @@ fn filters_go_both_ways_with_the_rows_they_hide() {
     assert_eq!(filter.hidden.iter().copied().collect::<Vec<_>>(), [1]);
     assert_eq!(props.rows.get(&8), Some(&0.0), "hidden outside the filter");
 }
+
+#[test]
+fn defined_names_go_both_ways() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    wb.edit(Origin::User, |tx| {
+        tx.rename_sheet(sheet, "销售")?;
+        tx.set_input(sheet, at("B2"), "1200")?;
+        tx.set_input(sheet, at("B3"), "860")?;
+        tx.define_name("一月", Some("$B$2:$B$3"), sheet)?;
+        tx.set_input(sheet, at("C1"), "=SUM(一月)")
+    })
+    .unwrap();
+    let bytes = kernova_xlsx::export(&wb).unwrap();
+    let imported = kernova_xlsx::import(&bytes).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let read = imported.workbook;
+    assert_eq!(
+        read.defined_name("一月").map(|d| d.refers_to.as_str()),
+        Some("'销售'!$B$2:$B$3")
+    );
+    assert_eq!(
+        read.value(read.sheets()[0].id(), at("C1")),
+        Value::Number(2060.)
+    );
+    // As Excel writes them: one of the workbook, one of a sheet only.
+    let wb_xml = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="单价">S!$A$1</definedName><definedName name="本地" localSheetId="0">S!$A$2</definedName></definedNames></workbook>"#;
+    let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>5</v></c><c r="B1"><f>单价*2</f><v>10</v></c></row></sheetData></worksheet>"#;
+    let file = package(&[
+        (
+            "[Content_Types].xml",
+            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>",
+        ),
+        ("_rels/.rels", ROOT_RELS),
+        ("xl/workbook.xml", wb_xml),
+        ("xl/_rels/workbook.xml.rels", WB_RELS),
+        ("xl/worksheets/sheet1.xml", sheet_xml),
+    ]);
+    let imported = kernova_xlsx::import(&file).unwrap();
+    assert_eq!(imported.warnings.len(), 1, "{:?}", imported.warnings);
+    let read = imported.workbook;
+    assert!(read.defined_name("本地").is_none());
+    assert_eq!(
+        read.value(read.sheets()[0].id(), at("B1")),
+        Value::Number(10.)
+    );
+}

@@ -126,14 +126,30 @@ pub(crate) fn import(bytes: &[u8]) -> Result<crate::ImportedWorkbook, XlsxError>
         .child("x:workbookPr")
         .and_then(|p| p.attr("date1904"))
         .is_some_and(|v| v == "1" || v == "true");
-    if workbook_xml.child("x:definedNames").is_some_and(|d| {
-        d.elements()
-            .any(|n| !n.attr("name").unwrap_or("").starts_with("_xlnm."))
-    }) {
-        warnings.add(
-            "names",
-            "工作簿中的定义名称未导入，使用它们的公式保留文件中的计算结果。",
-        );
+    // 定义的名称 of the whole workbook; Excel's own (_xlnm.), hidden ones
+    // and those of one sheet are not Kernova's.
+    if let Some(names) = workbook_xml.child("x:definedNames") {
+        for defined in names.children_named("x:definedName") {
+            let name = defined.attr("name").unwrap_or_default();
+            let hidden = defined
+                .attr("hidden")
+                .is_some_and(|v| v == "1" || v == "true");
+            if name.starts_with("_xlnm.") || hidden {
+                continue;
+            }
+            if defined.attr("localSheetId").is_some() {
+                warnings.add(
+                    "sheet-names",
+                    "只用于一张工作表的定义名称未导入，使用它们的公式会显示 #NAME?。",
+                );
+                continue;
+            }
+            let text = defined.text();
+            let text = parse(&text).map_or(text.clone(), |expr| expr.to_text());
+            if !builder.name(name, &text) {
+                warnings.add("names", "有的定义名称 Kernova 不认得，未导入。");
+            }
+        }
     }
     if workbook_xml.child("x:externalReferences").is_some() {
         warnings.add(

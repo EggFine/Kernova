@@ -2042,3 +2042,76 @@ fn shown_in_grid(book: &Entity<WorkbookWindow>, a1: &str, cx: &mut TestAppContex
             .unwrap_or_default()
     })
 }
+
+/// Types `text` into the name box and presses Enter.
+fn name_box(window: AnyWindowHandle, text: &str, cx: &mut TestAppContext) {
+    let face = gpui_kit::ElementId::from((
+        gpui_kit::ElementId::from("formula"),
+        gpui_kit::SharedString::from("name-box"),
+    ));
+    let found = cx
+        .update_window(window, |_, window, _| {
+            window.try_find(face.clone()).is_some()
+        })
+        .expect("window is open");
+    if found {
+        click_id(window, face, cx);
+    } else {
+        click_label(window, "名称框", cx);
+    }
+    press(window, "ctrl-a", cx);
+    type_text(window, text, cx);
+    press(window, "enter", cx);
+}
+
+#[gpui_kit::test]
+async fn names_name_cells_from_the_name_box_and_the_dialogs(cx: &mut TestAppContext) {
+    let dir = folder("names", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    // A new name typed into the name box names the selection.
+    go_to(window, &book, "B2:B5", cx);
+    name_box(window, "一月", cx);
+    let refers = |cx: &mut TestAppContext, name: &str| {
+        cx.update(|cx| {
+            book.read(cx)
+                .sheet_grid(cx)
+                .workbook
+                .defined_name(name)
+                .map(|defined| defined.refers_to.clone())
+        })
+    };
+    assert_eq!(refers(cx, "一月").as_deref(), Some("'销售'!$B$2:$B$5"));
+    // Formulas use it; the name box takes the selection back there.
+    go_to(window, &book, "G1", cx);
+    type_cell(window, "=SUM(一月)", cx);
+    assert_eq!(shown(&book, "G1", cx), "4230");
+    go_to(window, &book, "A1", cx);
+    name_box(window, "一月", cx);
+    assert_eq!(selected(&book, cx), range("B2:B5"));
+    // 定义名称, from the 公式 tab: the heading above suggests the name.
+    go_to(window, &book, "C2:C5", cx);
+    click_label(window, "公式", cx);
+    click_id(window, gpui_kit::ElementId::from("define-name"), cx);
+    click_id(window, gpui_kit::ElementId::from("apply-name"), cx);
+    assert_eq!(refers(cx, "二月").as_deref(), Some("'销售'!$C$2:$C$5"));
+    // 名称管理器 deletes one; the formula then shows #NAME?.
+    press(window, "ctrl-f3", cx);
+    click_id(
+        window,
+        gpui_kit::ElementId::NamedInteger("delete-name".into(), 0),
+        cx,
+    );
+    let left = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .workbook
+            .names()
+            .map(|defined| defined.name.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(left.len(), 1);
+    press(window, "escape", cx);
+    let _ = std::fs::remove_dir_all(dir);
+}

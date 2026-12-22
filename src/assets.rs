@@ -127,6 +127,9 @@ gpui_kit::assets::icon_assets!(
         SquareFunction,
         Sigma,
         Eye,
+        // 公式's 定义的名称.
+        Tag,
+        BookOpen,
     ]
 );
 
