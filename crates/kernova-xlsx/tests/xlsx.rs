@@ -364,7 +364,7 @@ fn dates_in_1904_and_theme_and_indexed_colours() {
 }
 
 #[test]
-fn page_setup_and_print_areas_go_both_ways() {
+fn page_setup_print_areas_and_sheet_views_go_both_ways() {
     use kernova_sheet::{PageScale, PageSetup, Paper};
     let mut wb = sample();
     let first = wb.sheets()[0].id();
@@ -393,9 +393,14 @@ fn page_setup_and_print_areas_go_both_ways() {
             Ok(second)
         })
         .unwrap();
+    wb.edit(Origin::User, |tx| tx.set_sheet_view(second, false, false))
+        .unwrap();
     let bytes = kernova_xlsx::export(&wb).unwrap();
     let imported = kernova_xlsx::import(&bytes).unwrap().workbook;
     let page = |sheet| imported.sheet(sheet).unwrap().props().page.clone();
+    let props = imported.sheet(second).unwrap().props();
+    assert!(props.gridlines_hidden && props.headings_hidden);
+    assert!(!imported.sheet(first).unwrap().props().gridlines_hidden);
     assert_eq!(page(first), wb.sheet(first).unwrap().props().page);
     assert_eq!(page(second), wb.sheet(second).unwrap().props().page);
 }

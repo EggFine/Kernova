@@ -647,6 +647,14 @@ fn read_sheet(
         props.tab_color = Some(color);
     }
     read_page_setup(xml, &mut props);
+    if let Some(view) = xml
+        .child("x:sheetViews")
+        .and_then(|v| v.child("x:sheetView"))
+    {
+        let off = |name: &str| view.attr(name).is_some_and(|v| v == "0" || v == "false");
+        props.gridlines_hidden = off("showGridLines");
+        props.headings_hidden = off("showRowColHeaders");
+    }
     if let Some(pane) = xml
         .child("x:sheetViews")
         .and_then(|v| v.child("x:sheetView"))

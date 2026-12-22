@@ -113,6 +113,9 @@ gpui_kit::assets::icon_assets!(
         ArrowDownToLine,
         // 页面布局's 纸张方向.
         RectangleVertical,
+        // 视图's 冻结窗格 and 缩放到选定区域.
+        Snowflake,
+        Maximize2,
     ]
 );
 

@@ -660,6 +660,12 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
     if active {
         view.push(("tabSelected", "1"));
     }
+    if props.gridlines_hidden {
+        view.push(("showGridLines", "0"));
+    }
+    if props.headings_hidden {
+        view.push(("showRowColHeaders", "0"));
+    }
     match props.frozen {
         Some(at) => {
             w.open("sheetView", &view);

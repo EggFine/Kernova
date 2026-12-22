@@ -719,6 +719,8 @@ impl WorkbookWindow {
     pub(super) fn ribbon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let groups = if self.home.tab == PAGE_LAYOUT {
             self.page_layout_groups(cx)
+        } else if self.home.tab == VIEW {
+            self.view_groups(cx)
         } else {
             let style = self.active_style(cx);
             vec![
@@ -734,6 +736,7 @@ impl WorkbookWindow {
             .tab(RibbonTab::app("file", "文件"))
             .tab(RibbonTab::new(HOME, "开始"))
             .tab(RibbonTab::new(PAGE_LAYOUT, "页面布局"))
+            .tab(RibbonTab::new(VIEW, "视图"))
             .selected(self.home.tab)
             .collapsed(self.home.collapsed)
             .collapse_shortcut("Ctrl+F1")
@@ -745,11 +748,10 @@ impl WorkbookWindow {
                 });
             })
             .on_select(cx.listener(|this, id: &SharedString, window, cx| {
-                this.home.tab = if id.as_ref() == PAGE_LAYOUT {
-                    PAGE_LAYOUT
-                } else {
-                    HOME
-                };
+                this.home.tab = [PAGE_LAYOUT, VIEW]
+                    .into_iter()
+                    .find(|tab| *tab == id.as_ref())
+                    .unwrap_or(HOME);
                 if !this.home.collapsed {
                     this.focus_grid(window, cx);
                 }
@@ -1426,6 +1428,7 @@ impl WorkbookWindow {
 /// The ribbon's tabs.
 const HOME: &str = "home";
 const PAGE_LAYOUT: &str = "page-layout";
+const VIEW: &str = "view";
 
 /// A small button: its id, icon, the name it is read by, and its tooltip.
 struct Tool {

@@ -209,10 +209,13 @@ impl SheetGrid {
         );
         let merges: Vec<GridRange> = props.merges.iter().map(|range| to_range(*range)).collect();
         let frozen = props.frozen.map_or((0, 0), |at| (at.row, at.col));
+        let (gridlines, headings) = (!props.gridlines_hidden, !props.headings_hidden);
         grid.set_rows(rows, cx);
         grid.set_columns(cols, cx);
         grid.set_merges(merges, cx);
         grid.set_frozen(frozen.0, frozen.1, cx);
+        grid.set_gridlines(gridlines, cx);
+        grid.set_headers(headings, cx);
     }
 
     /// The values of `ranges`' cells, for the status bar: how many hold

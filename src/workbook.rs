@@ -14,6 +14,7 @@ mod print;
 mod ribbon;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use crate::workspace::{self, system_mode};
 use gpui_kit::assets::IconName;
@@ -168,6 +169,10 @@ pub struct WorkbookWindow {
     context_menu: Option<neo_ui::PointMenu>,
     find: find::FindBar,
     print: print::PrintState,
+    /// 视图 → 编辑栏.
+    formula_bar_shown: bool,
+    /// Where the sheet was last drawn, for 缩放到选定区域.
+    sheet_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -234,6 +239,8 @@ impl WorkbookWindow {
             context_menu: None,
             find: find::FindBar::new(window, cx),
             print: print::PrintState::new(cx),
+            formula_bar_shown: true,
+            sheet_bounds: Rc::default(),
             _subscriptions: vec![heard, changed, typed, appearance],
         };
         this.update_title(window, cx);
@@ -1156,7 +1163,7 @@ impl Render for WorkbookWindow {
                 Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
                 None => root
                     .child(ribbon)
-                    .child(formula_bar)
+                    .when(self.formula_bar_shown, |root| root.child(formula_bar))
                     .children(find_bar)
                     .child(self.sheet_area(cx))
                     .child(tabs)
@@ -1183,6 +1190,12 @@ impl WorkbookWindow {
                 }
             }))
             .child(self.grid.clone())
+            .child({
+                let bounds = self.sheet_bounds.clone();
+                canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
+                    .absolute()
+                    .size_full()
+            })
             .test_support()
             .into_any_element()
     }

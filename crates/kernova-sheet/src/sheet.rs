@@ -185,6 +185,12 @@ pub struct SheetProps {
     /// How the sheet prints.
     #[serde(skip_serializing_if = "PageSetup::is_default")]
     pub page: PageSetup,
+    /// The lines between cells left off the screen (视图 → 网格线 off).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gridlines_hidden: bool,
+    /// The row and column headings left off the screen (视图 → 标题 off).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub headings_hidden: bool,
 }
 
 /// A worksheet: its id, name and layout, and its cells, kept sparsely.

@@ -1616,3 +1616,89 @@ async fn ctrl_p_shows_the_print_settings_and_export_writes_the_pdf(cx: &mut Test
     assert_eq!(cx.update(|cx| book.read(cx).print.backstage), None);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ----- 第 7 步: freezing panes and the view ---------------------------------
+
+fn frozen(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> Option<CellRef> {
+    cx.update(|cx| book.read(cx).sheet_grid(cx).current_sheet().props().frozen)
+}
+
+/// An item of the open menu, where its trigger shows the same words.
+fn click_menu_item(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window: &mut Window, cx| {
+        let item = window
+            .find_all_by_label(label)
+            .into_iter()
+            .find(|element| format!("{:?}", element.path()).contains("popup-menu"))
+            .unwrap_or_else(|| panic!("no menu item {label:?}"));
+        let at = item.bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+fn zoom(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> f32 {
+    cx.update(|cx| (book.read(cx).grid.read(cx).zoom() * 100.).round())
+}
+
+#[gpui_kit::test]
+async fn the_view_tab_freezes_panes_and_shows_or_hides_what_the_sheet_shows(
+    cx: &mut TestAppContext,
+) {
+    let dir = folder("view", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    click_label(window, "视图", cx);
+    // The sample freezes its header row: 冻结窗格 offers to undo that.
+    assert_eq!(frozen(&book, cx), Some("A2".parse().unwrap()));
+    click_id(window, gpui_kit::ElementId::from("freeze-panes"), cx);
+    click_label(window, "取消冻结窗格", cx);
+    assert_eq!(frozen(&book, cx), None);
+    go_to(window, &book, "C3", cx);
+    click_id(window, gpui_kit::ElementId::from("freeze-panes"), cx);
+    click_menu_item(window, "冻结窗格", cx);
+    assert_eq!(frozen(&book, cx), Some("C3".parse().unwrap()));
+    assert_eq!(cx.update(|cx| book.read(cx).grid.read(cx).frozen()), (2, 2));
+    click_id(window, gpui_kit::ElementId::from("freeze-panes"), cx);
+    click_label(window, "冻结首列", cx);
+    assert_eq!(frozen(&book, cx), Some("B1".parse().unwrap()));
+    press(window, "ctrl-z", cx);
+    assert_eq!(frozen(&book, cx), Some("C3".parse().unwrap()));
+    // 网格线 and 标题 belong to the sheet, and go back with Ctrl+Z.
+    click_id(window, gpui_kit::ElementId::from("show-gridlines"), cx);
+    click_id(window, gpui_kit::ElementId::from("show-headings"), cx);
+    let hidden = cx.update(|cx| {
+        let props = book.read(cx).sheet_grid(cx).current_sheet().props();
+        (props.gridlines_hidden, props.headings_hidden)
+    });
+    assert_eq!(hidden, (true, true));
+    press(window, "ctrl-z", cx);
+    let headings_hidden = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .headings_hidden
+    });
+    assert!(!headings_hidden);
+    // 编辑栏 hides the formula bar.
+    click_id(window, gpui_kit::ElementId::from("show-formula-bar"), cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("formula-bar").is_none());
+    })
+    .expect("window is open");
+    // 缩放: the dialog's 50%, 100%, then 缩放到选定区域.
+    click_id(window, gpui_kit::ElementId::from("zoom-dialog"), cx);
+    click_label(window, "50%", cx);
+    click_id(window, gpui_kit::ElementId::from("apply-zoom"), cx);
+    assert_eq!(zoom(&book, cx), 50.);
+    click_id(window, gpui_kit::ElementId::from("zoom-100"), cx);
+    assert_eq!(zoom(&book, cx), 100.);
+    go_to(window, &book, "A1:B3", cx);
+    click_id(window, gpui_kit::ElementId::from("zoom-selection"), cx);
+    assert!(zoom(&book, cx) > 200., "{}", zoom(&book, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}

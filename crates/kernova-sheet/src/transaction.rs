@@ -912,6 +912,21 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Shows or hides a sheet's gridlines and headings on screen, as
+    /// Excel's 视图 → 显示 does.
+    pub fn set_sheet_view(
+        &mut self,
+        sheet: SheetId,
+        gridlines: bool,
+        headings: bool,
+    ) -> Result<(), EditError> {
+        self.update_props(sheet, |props| {
+            props.gridlines_hidden = !gridlines;
+            props.headings_hidden = !headings;
+            Ok(())
+        })
+    }
+
     /// Sets how a sheet prints: its paper, orientation, scale, print area
     /// and gridlines.
     pub fn set_page_setup(&mut self, sheet: SheetId, page: PageSetup) -> Result<(), EditError> {
