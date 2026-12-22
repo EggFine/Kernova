@@ -18,7 +18,7 @@ fn whole(
     out: &mut String,
 ) {
     let mut place = places(pieces);
-    let mut put = |digit: Option<u8>, place: i32, out: &mut String| {
+    let put = |digit: Option<u8>, place: i32, out: &mut String| {
         match digit {
             Some(digit) => out.push(numerals.digit(digit)),
             None => out.push(' '),
@@ -219,7 +219,7 @@ impl Fraction {
         out: &mut String,
     ) -> bool {
         let digits = Decimal::new(ones);
-        let mut put = |count: i32, out: &mut String| {
+        let put = |count: i32, out: &mut String| {
             whole(pieces, &digits, count, self.thousands, numerals, out);
         };
         let spaces = has(pieces, Place::Space) || has(&self.top, Place::Space);
