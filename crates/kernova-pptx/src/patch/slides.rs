@@ -6,18 +6,42 @@ use super::shape::{self, Around};
 use super::timing::{self, Moved};
 use super::{Patch, Pictures, frames, is_same_background, is_same_slide};
 use crate::PptxError;
+use crate::color::Spelled;
 use crate::export::slide::{SlideRels, background_fill};
 use crate::export::template;
+use crate::import::backgrounds::looks_alike;
 use crate::import::master::LayoutInfo;
+use crate::import::theme::ColorContext;
 use crate::import::{Reader, SlideRead};
 use crate::package::Parts;
 use crate::vocab::*;
 use crate::xml::Writer;
 use kernova_ooxml::tree::{Elem, Item};
 use kernova_slides::{
-    Background, Layout, Placeholder, PlaceholderKind, Presentation, Shape, ShapeKind, Slide,
+    Background, Color, Layout, Placeholder, PlaceholderKind, Presentation, Shape, ShapeKind, Slide,
+    ThemeSlot,
 };
 use std::collections::{HashMap, HashSet};
+
+/// Fixes the colours and fonts of the theme that are others on a slide with
+/// these colours, because its master has a theme of its own.
+fn respell(elem: &mut Elem, colors: &ColorContext<'_>) {
+    elem.walk_mut(&mut |inner| {
+        if (inner.is("a:latin") || inner.is("a:ea"))
+            && let Some(font) = inner.attr("typeface")
+            && colors.spell_font(font) != font
+        {
+            let font = colors.spell_font(font).to_owned();
+            inner.set_attr("typeface", font);
+        }
+        if inner.is("a:schemeClr")
+            && let Some(color) = colors.of_deck(&inner.to_xml())
+            && colors.spell(color) != Spelled::of(color)
+        {
+            *inner = colors.spell(color).element(inner);
+        }
+    });
+}
 
 /// The children of `p:cSld`.
 const SLIDE_DATA: &[&str] = &[
@@ -411,6 +435,10 @@ impl<'a> Patch<'_, 'a> {
         let mut moved: HashMap<u32, Moved> = HashMap::new();
         for (at, now_shape) in now.shapes.iter().enumerate() {
             if takes[at] == Take::New {
+                // Written as for a slide that has the presentation's theme.
+                if let Some(elem) = frames::at_mut(shapes, &sources[at].path) {
+                    respell(elem, &around.layout.colors());
+                }
                 continue;
             }
             let was = &was.shapes[at];
@@ -612,16 +640,23 @@ impl<'a> Patch<'_, 'a> {
             return Ok(());
         };
         data.remove("p:bg");
-        let theirs = self.now.theme().slide_background();
+        let theme = self.now.theme();
+        let theirs = theme.background.clone().unwrap_or_else(|| {
+            let color = Color::theme(ThemeSlot::Background1);
+            Background::Solid(color.resolved(&theme.palette()))
+        });
         // A layout can have one that is not the theme's.
         let now = match now {
-            None if layout.background() != theirs => &theirs,
+            None if !looks_alike(&layout.background(), &theirs) => &theirs,
             None => return Ok(()),
             Some(now) => now,
         };
         let mut rels = SlideRels::from(1_000_000_000);
         let mut w = Writer::fragment();
-        background_fill(&mut w, self.now, now, &mut rels);
+        let colors = layout.colors();
+        background_fill(&mut w, self.now, now, &mut rels, &|color| {
+            colors.spell(color)
+        });
         if let Some(Item::Elem(mut background)) = data.fragment(&w.finish(), "").into_iter().next()
         {
             self.out(part).settle(&mut background, &rels)?;

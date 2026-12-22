@@ -9,6 +9,7 @@ use crate::import::master::LayoutInfo;
 use crate::import::shapes::ShapeSource;
 use crate::import::styles::{Levels, inherited};
 use crate::import::text::TextContext;
+use crate::import::theme::ColorContext;
 use crate::package::Relationships;
 use crate::vocab::{DASHES, LINE_ENDS, placeholder_type};
 use kernova_ooxml::tree::{Elem, Item};
@@ -295,12 +296,12 @@ pub(super) fn set_placeholder(elem: &mut Elem, placeholder: Option<Placeholder>)
     ph.remove_attr("sz");
 }
 
-fn set_fill(props: &mut Elem, fill: Option<Color>, order: &[&str]) {
+fn set_fill(props: &mut Elem, fill: Option<Color>, order: &[&str], colors: &ColorContext<'_>) {
     for name in FILLS {
         props.remove(name);
     }
     let fill = match fill {
-        Some(color) => solid(props, color),
+        Some(color) => solid(props, color, colors),
         None => Elem::new(props.scope(), "a:noFill"),
     };
     props.insert_ordered(fill, order);
@@ -328,15 +329,16 @@ fn change_geometry(
         || was.fill != now.fill
         || was.outline != now.outline
     {
+        let colors = &around.context().colors;
         let props = elem.child_or_insert("p:spPr", SHAPE_ORDER);
         if was.preset != now.preset || was.adjustments != now.adjustments {
             set_preset(props, now, was.preset == now.preset);
         }
         if was.fill != now.fill {
-            set_fill(props, now.fill, PROPS_ORDER);
+            set_fill(props, now.fill, PROPS_ORDER, colors);
         }
         if was.outline != now.outline {
-            set_outline(props, was.outline.as_ref(), now.outline.as_ref());
+            set_outline(props, was.outline.as_ref(), now.outline.as_ref(), colors);
         }
     }
     if was.text == now.text {
@@ -420,14 +422,19 @@ fn set_preset(props: &mut Elem, now: &Geometry, only_adjusted: bool) {
     props.insert_ordered(preset, PROPS_ORDER);
 }
 
-fn set_outline(props: &mut Elem, was: Option<&Outline>, now: Option<&Outline>) {
+fn set_outline(
+    props: &mut Elem,
+    was: Option<&Outline>,
+    now: Option<&Outline>,
+    colors: &ColorContext<'_>,
+) {
     let line = props.child_or_insert("a:ln", PROPS_ORDER);
     let Some(now) = now else {
-        set_fill(line, None, LINE_ORDER);
+        set_fill(line, None, LINE_ORDER, colors);
         return;
     };
     if was.map(|was| was.color) != Some(now.color) {
-        set_fill(line, Some(now.color), LINE_ORDER);
+        set_fill(line, Some(now.color), LINE_ORDER, colors);
     }
     if was.map(|was| was.width) != Some(now.width) {
         line.set_attr("w", now.width.to_string());

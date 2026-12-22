@@ -4,7 +4,7 @@
 mod common;
 
 use common::{deck, sp, xfrm};
-use kernova_slides::{Color, Frame, Layout, PlaceholderKind, Presentation, ShapeKind};
+use kernova_slides::{Color, Frame, Layout, PlaceholderKind, Presentation, ShapeKind, ThemeSlot};
 
 fn import(
     slides: &[&str],
@@ -173,11 +173,14 @@ fn theme_colours_fonts_and_styles_are_resolved() {
     let pres = imported.presentation;
     let slide = &pres.slides()[0];
     // The master's background is the theme's, which the slide takes.
-    let background = kernova_slides::Background::Solid(Color::rgb(0xEE, 0xEE, 0xEE));
+    let background = kernova_slides::Background::Solid(Color::theme(ThemeSlot::Background2));
     assert_eq!(slide.background, None);
     assert_eq!(pres.background_of(slide), background);
     let theme = pres.theme();
     assert_eq!(theme.background, Some(background));
+    let looks = |color: Option<Color>| color.unwrap().to_hex();
+    let slot = |color: Option<Color>| color.unwrap().theme_color().map(|color| color.slot);
+    assert_eq!(looks(pres.background_of(slide).main_color()), "EEEEEE");
     assert_eq!((theme.name.as_str(), theme.dark), ("t", false));
     assert_eq!(theme.accent1(), Color::rgb(0xAA, 0, 0));
     assert_eq!(theme.colors.light1, Color::rgb(0xFA, 0xFA, 0xFA));
@@ -187,29 +190,28 @@ fn theme_colours_fonts_and_styles_are_resolved() {
     let ShapeKind::Geometry(styled) = &slide.shapes[0].kind else {
         panic!()
     };
-    assert_eq!(styled.fill, Some(Color::rgb(0x55, 0, 0)));
+    assert_eq!(looks(styled.fill), "550000");
     let outline = styled.outline.unwrap();
-    assert_eq!(
-        (outline.color, outline.width),
-        (Color::rgb(0, 0xAA, 0), 2222)
-    );
+    assert_eq!(outline.width, 2222);
+    assert_eq!(looks(Some(outline.color)), "00AA00");
     let runs = &styled.text.paragraphs[0].runs;
-    assert_eq!(runs[0].format.color, Some(Color::rgb(0xFA, 0xFA, 0xFA)));
-    assert_eq!(runs[0].format.font.as_deref(), Some("Georgia"));
-    assert_eq!(runs[0].format.font_east_asian.as_deref(), Some("黑体"));
-    assert_eq!(runs[1].format.color, Some(Color::rgb(0x22, 0x22, 0x22)));
-    assert_eq!(runs[1].format.font.as_deref(), Some("Verdana"));
-    assert_eq!(runs[1].format.font_east_asian.as_deref(), Some("宋体"));
+    // Colours and fonts of the theme are known by their names.
+    let fonts = |run: &kernova_slides::TextRun| {
+        [&run.format.font, &run.format.font_east_asian].map(|font| font.clone().unwrap())
+    };
+    assert_eq!(looks(runs[0].format.color), "FAFAFA");
+    assert_eq!(slot(runs[0].format.color), Some(ThemeSlot::Light1));
+    assert_eq!(fonts(&runs[0]), ["+mj-lt", "+mj-ea"]);
+    assert_eq!(looks(runs[1].format.color), "222222");
+    assert_eq!(fonts(&runs[1]), ["+mn-lt", "+mn-ea"]);
     let ShapeKind::Geometry(line) = &slide.shapes[1].kind else {
         panic!()
     };
     assert_eq!(line.preset, "straightConnector1");
     assert_eq!(line.fill, None);
     let outline = line.outline.unwrap();
-    assert_eq!(
-        (outline.color, outline.width),
-        (Color::rgb(0, 0xAA, 0), 5000)
-    );
+    assert_eq!(outline.width, 5000);
+    assert_eq!(looks(Some(outline.color)), "00AA00");
     assert_eq!(outline.dash, kernova_slides::Dash::SystemDot);
     assert_eq!(outline.tail, kernova_slides::LineEnd::Stealth);
 }

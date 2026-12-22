@@ -326,7 +326,10 @@ fn change_cell(
             props.remove(name);
         }
         if let Some(color) = now.fill {
-            props.insert_ordered(solid(props, color), CELL_PROPS_ORDER);
+            props.insert_ordered(
+                solid(props, color, &around.context().colors),
+                CELL_PROPS_ORDER,
+            );
         }
     }
     Ok(())

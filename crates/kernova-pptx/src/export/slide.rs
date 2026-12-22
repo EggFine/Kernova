@@ -1,6 +1,7 @@
 //! Writing slides: their shapes, text, pictures and tables.
 
 use super::template::{placeholder, root_namespaces, tree_start, xfrm};
+use crate::color::Spelled;
 use crate::vocab::{DASHES, LINE_ENDS, URI_TABLE};
 use crate::xml::Writer;
 use kernova_slides::{
@@ -64,7 +65,7 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     w.open("p:sld", &attrs);
     w.open("p:cSld", &[]);
     if let Some(background) = &slide.background {
-        background_fill(&mut w, pres, background, rels);
+        background_fill(&mut w, pres, background, rels, &Spelled::of);
     }
     tree_start(&mut w);
     let mut fields = FieldIds::default();
@@ -578,12 +579,13 @@ fn paragraph_props(w: &mut Writer, paragraph: &TextParagraph, indent: bool) {
 }
 
 /// A slide's `p:bg`: a colour, a gradient, or a picture stretched over the
-/// slide or tiled.
+/// slide or tiled. `spell` says how colours are written.
 pub(crate) fn background_fill(
     w: &mut Writer,
     pres: &Presentation,
     background: &kernova_slides::Background,
     rels: &mut SlideRels,
+    spell: &dyn Fn(Color) -> Spelled,
 ) {
     use kernova_slides::Background;
     if let Background::Picture(picture) = background
@@ -594,14 +596,18 @@ pub(crate) fn background_fill(
     w.open("p:bg", &[]);
     w.open("p:bgPr", &[]);
     match background {
-        Background::Solid(color) => solid_fill(w, *color),
+        Background::Solid(color) => {
+            w.open("a:solidFill", &[]);
+            spell(*color).write(w);
+            w.close("a:solidFill");
+        }
         Background::Gradient(gradient) => {
             w.open("a:gradFill", &[("rotWithShape", "1")]);
             w.open("a:gsLst", &[]);
             for stop in &gradient.stops {
                 let at = ((stop.position.clamp(0.0, 1.0) * 100_000.0).round() as i64).to_string();
                 w.open("a:gs", &[("pos", &at)]);
-                w.empty("a:srgbClr", &[("val", &stop.color.to_hex())]);
+                spell(stop.color).write(w);
                 w.close("a:gs");
             }
             w.close("a:gsLst");
@@ -641,7 +647,7 @@ pub(crate) fn background_fill(
 
 pub(crate) fn solid_fill(w: &mut Writer, color: Color) {
     w.open("a:solidFill", &[]);
-    w.empty("a:srgbClr", &[("val", &color.to_hex())]);
+    Spelled::of(color).write(w);
     w.close("a:solidFill");
 }
 

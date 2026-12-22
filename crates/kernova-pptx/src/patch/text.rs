@@ -11,6 +11,7 @@ use crate::export::slide::anchor_value;
 use crate::import::Warnings;
 use crate::import::styles::{StyleLevel, bake_format, bake_paragraph};
 use crate::import::text::TextContext;
+use crate::import::theme::ColorContext;
 use crate::xml::Element;
 use kernova_ooxml::diff::{Same, common, meant};
 use kernova_ooxml::tree::{Elem, Item, Scope};
@@ -639,7 +640,7 @@ impl TextPatch<'_> {
                 props.remove(fill);
             }
             if let Some(color) = now.color {
-                props.insert_ordered(solid(props, color), RUN_ORDER);
+                props.insert_ordered(solid(props, color, &self.context.colors), RUN_ORDER);
             }
         }
         for (name, was, now) in [
@@ -649,6 +650,7 @@ impl TextPatch<'_> {
             if was != now {
                 props.remove(name);
                 if let Some(font) = now {
+                    let font = self.context.colors.spell_font(font);
                     let font = Elem::new(props.scope(), name).with("typeface", font);
                     props.insert_ordered(font, RUN_ORDER);
                 }
@@ -804,10 +806,10 @@ fn hundredths(points: f32) -> i64 {
     (points * 100.0).round() as i64
 }
 
-/// `a:solidFill` with a colour, to put into `near`.
-pub(super) fn solid(near: &Elem, color: Color) -> Elem {
-    let color = Elem::new(near.scope(), "a:srgbClr").with("val", color.to_hex());
-    Elem::new(near.scope(), "a:solidFill").holding(color)
+/// `a:solidFill` with a colour, to put into `near`, as a slide with these
+/// colours writes it.
+pub(super) fn solid(near: &Elem, color: Color, colors: &ColorContext<'_>) -> Elem {
+    Elem::new(near.scope(), "a:solidFill").holding(colors.spell(color).element(near))
 }
 
 /// An element with the content of another under another name.

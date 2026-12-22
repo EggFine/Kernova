@@ -1,6 +1,6 @@
 //! Reading a PPTX package into a presentation.
 
-mod backgrounds;
+pub(crate) mod backgrounds;
 pub(crate) mod cards;
 pub(crate) mod images;
 pub(crate) mod master;
@@ -345,7 +345,8 @@ impl Reader {
         let colors = layout.colors();
         slide.background = backgrounds::own(root, &colors, &rels, tools).or_else(|| {
             let shown = layout.background();
-            (shown != masters.theme().slide_background()).then_some(shown)
+            let usual = masters.theme().slide_background();
+            (!backgrounds::looks_alike(&shown, &usual)).then_some(shown)
         });
         note_slide(root, &rels, tools);
 

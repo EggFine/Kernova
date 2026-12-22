@@ -7,6 +7,15 @@ use crate::units::{parse_number, percentage};
 use crate::xml::Element;
 use kernova_slides::{Background, BackgroundPicture, Gradient, GradientStop, MAX_GRADIENT_STOPS};
 
+/// Whether two backgrounds look the same. A colour of the theme is another
+/// one than the fixed colour it is.
+pub(crate) fn looks_alike(a: &Background, b: &Background) -> bool {
+    match (a, b) {
+        (Background::Solid(a), Background::Solid(b)) => a.fixed() == b.fixed(),
+        (a, b) => a == b,
+    }
+}
+
 /// The background a slide, layout or master sets itself; `None` leaves it
 /// to what it takes after. `rels` are its part's relationships.
 pub(crate) fn own(

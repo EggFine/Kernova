@@ -217,10 +217,10 @@ impl TextContext<'_> {
                     format.color = first_gradient_color(&self.colors, child);
                     warnings.add(Warning::Fills);
                 }
-                "a:latin" => format.font = child.attr("typeface").and_then(|f| self.theme.font(f)),
+                "a:latin" => format.font = child.attr("typeface").and_then(|f| self.colors.font(f)),
                 "a:ea" => {
                     format.font_east_asian =
-                        child.attr("typeface").and_then(|f| self.theme.font(f));
+                        child.attr("typeface").and_then(|f| self.colors.font(f));
                 }
                 "a:hlinkClick" => format.link = self.link(child, warnings),
                 "a:highlight" => warnings.add(Warning::Highlight),

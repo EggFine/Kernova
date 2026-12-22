@@ -6,6 +6,7 @@
 
 use super::{Patch, Pictures, is_same_background};
 use crate::PptxError;
+use crate::color::Spelled;
 use crate::export::slide::{SlideRels, background_fill};
 use crate::xml::Writer;
 use kernova_ooxml::tree::{Elem, Item};
@@ -103,7 +104,7 @@ impl Patch<'_, '_> {
                 let markup = match &now.background {
                     Some(background) => {
                         let mut w = Writer::fragment();
-                        background_fill(&mut w, self.now, background, &mut rels);
+                        background_fill(&mut w, self.now, background, &mut rels, &Spelled::of);
                         w.finish()
                     }
                     None => {

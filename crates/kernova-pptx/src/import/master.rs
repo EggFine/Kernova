@@ -3,7 +3,7 @@
 
 use super::shapes::xfrm_frame;
 use super::styles::{Levels, MasterStyles, StyleLevel, levels, stack};
-use super::theme::{ColorContext, ColorMap, Theme};
+use super::theme::{ColorContext, ColorMap, Deck, Theme};
 use super::{Kept, Tools, backgrounds, read_xml, relationships};
 use crate::package::{Relationships, rel_type};
 use crate::vocab::placeholder_kind;
@@ -33,6 +33,8 @@ pub(crate) struct Master {
     /// The style of text outside placeholders, where the presentation sets
     /// one.
     pub default_text: Option<Box<Levels>>,
+    /// The presentation's theme: that of the first master.
+    pub deck: Option<Rc<Deck>>,
 }
 
 /// A slide layout, with the master it belongs to.
@@ -50,6 +52,7 @@ impl LayoutInfo {
             theme: &self.master.theme,
             map: &self.master.color_map,
             placeholder: None,
+            deck: self.master.deck.as_deref(),
         }
     }
 
@@ -143,6 +146,8 @@ pub(crate) struct Masters {
     size: SlideSize,
     /// The first master, whose theme is the presentation's.
     first: Rc<Master>,
+    /// The presentation's theme, once it is known.
+    deck: Option<Rc<Deck>>,
     /// The presentation's `p:defaultTextStyle`.
     default_text: Option<Element>,
 }
@@ -162,11 +167,13 @@ impl Masters {
             ours: HashMap::new(),
             size,
             first: Rc::new(Master::default()),
+            deck: None,
             default_text,
         };
         if let Some(first) = first {
             masters.first = masters.master(first, None, tools);
         }
+        masters.deck = Some(Rc::new(Deck::from(&masters.theme())));
         masters
     }
 
@@ -224,6 +231,7 @@ impl Masters {
             theme: &self.first.theme,
             map: &color_map,
             placeholder: None,
+            deck: self.deck.as_deref(),
         };
         let master = parse(slide_master(
             self.size,
@@ -237,6 +245,7 @@ impl Masters {
             background: None,
             theme: colors.theme.clone(),
             color_map: color_map.clone(),
+            deck: self.deck.clone(),
         });
         let placeholders = parse(slide_layout(layout, self.size))
             .map(|root| placeholders(&root, colors).0)
@@ -294,10 +303,16 @@ impl Masters {
         rels: &Relationships,
         tools: &mut Tools<'_>,
     ) -> Master {
+        // The first one read is the first one there is.
+        let deck = self
+            .deck
+            .clone()
+            .unwrap_or_else(|| Rc::new(Deck::from(&theme.for_deck(&color_map, None))));
         let colors = ColorContext {
             theme: &theme,
             map: &color_map,
             placeholder: None,
+            deck: Some(&deck),
         };
         let (placeholders, art) = placeholders(root, colors);
         if art {
@@ -316,6 +331,7 @@ impl Masters {
             default_text,
             theme,
             color_map,
+            deck: Some(deck),
         }
     }
 }
@@ -345,6 +361,7 @@ fn layout_from(
         theme: &master.theme,
         map: &master.color_map,
         placeholder: None,
+        deck: master.deck.as_deref(),
     };
     let (placeholders, art) = placeholders(root, colors);
     if art {
@@ -415,6 +432,7 @@ pub(crate) fn kind_of(root: &Element) -> Layout {
         theme: &Theme::default(),
         map: &map,
         placeholder: None,
+        deck: None,
     };
     layout_kind(root.attr("type"), &placeholders(root, colors).0)
 }

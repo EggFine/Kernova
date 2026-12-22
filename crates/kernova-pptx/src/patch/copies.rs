@@ -459,14 +459,11 @@ impl Patch<'_, '_> {
         origin: usize,
         went: &BTreeMap<String, String>,
     ) -> Result<(), PptxError> {
-        if origin == OWN {
-            return Ok(());
-        }
         let known = &self.origins.0[origin].shared;
         let new: Vec<String> = went
             .iter()
             .filter(|(from, here)| {
-                !known.contains_key(*from) && here.to_ascii_lowercase().ends_with(".xml")
+                known.get(*from) != Some(*here) && here.to_ascii_lowercase().ends_with(".xml")
             })
             .map(|(_, here)| here.clone())
             .collect();

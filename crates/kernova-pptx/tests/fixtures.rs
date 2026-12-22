@@ -1,7 +1,7 @@
 //! Importing files written by other programs.
 
 use kernova_pptx::ImportedPresentation;
-use kernova_slides::{Color, Frame, Layout, Presentation, ShapeKind};
+use kernova_slides::{Color, Frame, Layout, Presentation, ShapeKind, ThemeSlot};
 
 fn fixture(name: &str) -> ImportedPresentation {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -154,12 +154,15 @@ fn python_pptx_sample() {
     assert_eq!(rounded.fill, Some(Color::rgb(0x11, 0x22, 0x33)));
     assert_eq!(rounded.outline.unwrap().width, 25_400);
     // The style's font colour, white, for text that sets none.
-    let accent = Color::rgb(0x4F, 0x81, 0xBD);
-    let white = Some(Color::rgb(255, 255, 255));
+    let palette = pres.theme().palette();
+    let accent = Color::theme(ThemeSlot::Accent1).resolved(&palette);
+    assert_eq!(accent.to_hex(), "4F81BD");
+    let white = Some(Color::theme(ThemeSlot::Light1));
     assert_eq!(rounded.text.paragraphs[0].runs[0].format.color, white);
     let oval = geometry(&shapes[1]);
     assert_eq!((oval.preset.as_str(), oval.fill), ("ellipse", Some(accent)));
-    assert_eq!(oval.outline.unwrap().color, accent);
+    let line = oval.outline.unwrap().color;
+    assert_eq!(line.theme_color().unwrap().slot, ThemeSlot::Accent1);
     let connector = geometry(&shapes[2]);
     assert_eq!((connector.preset.as_str(), connector.fill), ("line", None));
     assert_eq!(connector.outline.unwrap().width, 25_400);

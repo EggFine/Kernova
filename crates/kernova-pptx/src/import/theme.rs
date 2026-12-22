@@ -1,10 +1,13 @@
 //! A slide master's theme: its colours, fonts and line widths, and the
 //! colour map that says which theme colour "text 1" or "background 1" is.
 
+use crate::color::Spelled;
 use crate::package::Relationships;
 use crate::units::{parse_number, percentage};
 use crate::xml::Element;
-use kernova_slides::{Background, Color, FontPair, ThemeColors, ThemeFonts};
+use kernova_slides::{
+    Background, Color, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
+};
 use std::collections::HashMap;
 
 /// The colour slots of a theme's colour scheme.
@@ -91,6 +94,7 @@ impl Theme {
                 theme: &Theme::default(),
                 map: &ColorMap::default(),
                 placeholder: None,
+                deck: None,
             };
             for slot in SCHEME_SLOTS {
                 if let Some(color) = scheme
@@ -195,7 +199,12 @@ impl Theme {
             dark: map.is_dark(),
             background: None,
         };
-        theme.background = background.filter(|b| *b != Background::Solid(theme.background_color()));
+        // That of the background's own colour is the plain one.
+        let plain = theme.background_color();
+        theme.background = background.filter(|background| match background {
+            Background::Solid(color) => color.fixed() != plain,
+            _ => true,
+        });
         theme
     }
 
@@ -281,6 +290,23 @@ impl ColorMap {
     }
 }
 
+/// What of the presentation's theme, that of its first master, tells
+/// whether a colour or font of a slide is its.
+#[derive(Clone, Debug)]
+pub(crate) struct Deck {
+    pub palette: Palette,
+    pub fonts: ThemeFonts,
+}
+
+impl From<&kernova_slides::Theme> for Deck {
+    fn from(theme: &kernova_slides::Theme) -> Self {
+        Deck {
+            palette: theme.palette(),
+            fonts: theme.fonts.clone(),
+        }
+    }
+}
+
 /// Everything needed to resolve a colour on a slide.
 #[derive(Clone, Copy)]
 pub(crate) struct ColorContext<'a> {
@@ -288,6 +314,9 @@ pub(crate) struct ColorContext<'a> {
     pub map: &'a ColorMap,
     /// The colour `phClr` stands for, inside a style reference.
     pub placeholder: Option<Color>,
+    /// The presentation's theme, for colours and fonts to be read as its:
+    /// those of a master that has another one are fixed.
+    pub deck: Option<&'a Deck>,
 }
 
 impl ColorContext<'_> {
@@ -319,7 +348,7 @@ impl ColorContext<'_> {
                     if name == "phClr" {
                         self.placeholder
                     } else {
-                        self.theme.colors.get(self.map.slot(name)).copied()
+                        self.scheme(name)
                     }
                 }
                 "a:sysClr" => element
@@ -348,44 +377,153 @@ impl ColorContext<'_> {
                 }
                 _ => None,
             }?;
-        Some(apply_modifiers(base, element))
+        Some(self.modified(base, element))
+    }
+
+    /// A colour of the scheme by its name: the presentation's theme colour
+    /// of that name if it is that here too, or the fixed one it is.
+    fn scheme(&self, name: &str) -> Option<Color> {
+        let direct = self.map.slot(name);
+        let fixed = self.theme.colors.get(direct).copied()?;
+        let of_theme = |name: &str| {
+            let slot = ThemeSlot::from_name(name)?;
+            let color = Color::theme(slot).resolved(&self.deck?.palette);
+            (color.to_hex() == fixed.to_hex()).then_some(color)
+        };
+        Some(of_theme(name).or_else(|| of_theme(direct)).unwrap_or(fixed))
+    }
+
+    /// Applies the colour modifiers Office uses for its palette's lighter
+    /// and darker shades, `lumMod`, `lumOff`, `tint`, `shade` and `satMod`,
+    /// and how opaque it is. Others are ignored.
+    fn modified(&self, color: Color, element: &Element) -> Color {
+        let unit = |v: u8| f64::from(v) / 255.0;
+        let (mut r, mut g, mut b) = (unit(color.r), unit(color.g), unit(color.b));
+        let mut alpha = color.alpha();
+        let mut theme = color.theme_color();
+        for modifier in element.elements() {
+            let Some(value) = modifier.attr("val").and_then(percentage) else {
+                theme = None;
+                continue;
+            };
+            theme = match modifier.name.as_str() {
+                "a:alpha" | "a:alphaMod" => theme,
+                name => theme.and_then(|theme| changed(theme, name, Share::of(value))),
+            };
+            match modifier.name.as_str() {
+                "a:lumMod" | "a:lumOff" | "a:satMod" => {
+                    let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
+                    match modifier.name.as_str() {
+                        "a:lumMod" => l *= value,
+                        "a:lumOff" => l += value,
+                        _ => s *= value,
+                    }
+                    (r, g, b) = hsl_to_rgb(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
+                }
+                "a:shade" => {
+                    let value = value.clamp(0.0, 1.0);
+                    let shade = |c: f64| to_srgb(to_linear(c) * value);
+                    (r, g, b) = (shade(r), shade(g), shade(b));
+                }
+                "a:tint" => {
+                    let value = value.clamp(0.0, 1.0);
+                    let tint = |c: f64| to_srgb(to_linear(c) * value + (1.0 - value));
+                    (r, g, b) = (tint(r), tint(g), tint(b));
+                }
+                "a:alpha" => alpha = Share::of(value.clamp(0.0, 1.0)),
+                "a:alphaMod" => alpha = Share::of((alpha.fraction() * value).clamp(0.0, 1.0)),
+                _ => {}
+            }
+        }
+        let color = match (theme, self.deck) {
+            (Some(theme), Some(deck)) => Color::theme(theme).resolved(&deck.palette),
+            _ => rgb_from_unit(r, g, b),
+        };
+        color.with_alpha(alpha)
+    }
+
+    /// The font a name means, as text has it: by its name for one of the
+    /// presentation's theme's.
+    pub fn font(&self, typeface: &str) -> Option<String> {
+        let (name, font) = (typeface.trim(), self.theme.font(typeface)?);
+        let is_deck_s = ThemeFonts::is_theme_font(name)
+            && self
+                .deck
+                .is_some_and(|deck| deck.fonts.resolve(name) == font);
+        Some(if is_deck_s { name.to_owned() } else { font })
+    }
+
+    /// How a font is written here: a theme's font by its name, unless that
+    /// stands for another one on this slide.
+    pub fn spell_font<'f>(&'f self, font: &'f str) -> &'f str {
+        match self.deck {
+            Some(deck)
+                if ThemeFonts::is_theme_font(font) && self.font(font).as_deref() != Some(font) =>
+            {
+                deck.fonts.resolve(font)
+            }
+            _ => font,
+        }
+    }
+
+    /// The colour an `a:schemeClr` is with the presentation's own theme.
+    pub fn of_deck(&self, element: &Element) -> Option<Color> {
+        let slot = ThemeSlot::from_name(element.attr("val")?)?;
+        let color = Color::theme(slot).resolved(&self.deck?.palette);
+        Some(self.modified(color, element))
+    }
+
+    /// How a colour is written here: as the theme's, unless its name stands
+    /// for another colour on this slide.
+    pub fn spell(&self, color: Color) -> Spelled {
+        let same = color.theme_color().is_some_and(|theme| {
+            let base = self.scheme(theme.slot.name());
+            base.and_then(|base| base.theme_color()) == Some(theme.slot.into())
+        });
+        Spelled::of(if same { color } else { color.fixed() })
     }
 }
 
-/// Applies the colour modifiers Office uses for its palette's lighter and
-/// darker shades: `lumMod`, `lumOff`, `tint`, `shade` and `satMod`. Others,
-/// such as `alpha`, are ignored.
-fn apply_modifiers(color: Color, element: &Element) -> Color {
-    let unit = |v: u8| f64::from(v) / 255.0;
-    let (mut r, mut g, mut b) = (unit(color.r), unit(color.g), unit(color.b));
-    for modifier in element.elements() {
-        let Some(value) = modifier.attr("val").and_then(percentage) else {
-            continue;
-        };
-        match modifier.name.as_str() {
-            "a:lumMod" | "a:lumOff" | "a:satMod" => {
-                let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
-                match modifier.name.as_str() {
-                    "a:lumMod" => l *= value,
-                    "a:lumOff" => l += value,
-                    _ => s *= value,
-                }
-                (r, g, b) = hsl_to_rgb(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
-            }
-            "a:shade" => {
-                let value = value.clamp(0.0, 1.0);
-                let shade = |c: f64| to_srgb(to_linear(c) * value);
-                (r, g, b) = (shade(r), shade(g), shade(b));
-            }
-            "a:tint" => {
-                let value = value.clamp(0.0, 1.0);
-                let tint = |c: f64| to_srgb(to_linear(c) * value + (1.0 - value));
-                (r, g, b) = (tint(r), tint(g), tint(b));
-            }
-            _ => {}
+/// A theme's colour with one more modifier, if it is one that can be kept
+/// on top of those it has.
+fn changed(color: ThemeColor, modifier: &str, value: Share) -> Option<ThemeColor> {
+    let ThemeColor {
+        slot,
+        tint,
+        shade,
+        lum_mod,
+        lum_off,
+        sat_mod,
+    } = color;
+    let plain = ThemeColor::from(slot);
+    // They apply in this order: tint, shade, then saturation and lightness.
+    let light_as_it_was =
+        (sat_mod, lum_mod, lum_off) == (plain.sat_mod, plain.lum_mod, plain.lum_off);
+    match modifier {
+        "a:tint" if tint == Share::ALL && shade == Share::ALL && light_as_it_was => {
+            Some(ThemeColor {
+                tint: value,
+                ..color
+            })
         }
+        "a:shade" if shade == Share::ALL && light_as_it_was => Some(ThemeColor {
+            shade: value,
+            ..color
+        }),
+        "a:satMod" if sat_mod == Share::ALL => Some(ThemeColor {
+            sat_mod: value,
+            ..color
+        }),
+        "a:lumMod" if lum_mod == Share::ALL && lum_off == Share::NONE => Some(ThemeColor {
+            lum_mod: value,
+            ..color
+        }),
+        "a:lumOff" if lum_off == Share::NONE => Some(ThemeColor {
+            lum_off: value,
+            ..color
+        }),
+        _ => None,
     }
-    rgb_from_unit(r, g, b)
 }
 
 fn rgb_from_unit(r: f64, g: f64, b: f64) -> Color {
@@ -508,6 +646,7 @@ mod tests {
             theme: &theme,
             map: &map,
             placeholder: Some(Color::rgb(1, 2, 3)),
+            deck: None,
         }
         .resolve_in(&element)
     }
@@ -587,6 +726,7 @@ mod tests {
             theme: &theme,
             map: &map,
             placeholder: None,
+            deck: None,
         };
         let element = parse(br#"<a:schemeClr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" val="tx1"/>"#).unwrap();
         assert_eq!(context.resolve(&element), Some(Color::rgb(255, 255, 255)));

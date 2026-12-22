@@ -3,6 +3,7 @@
 pub(crate) mod slide;
 pub(crate) mod template;
 
+use crate::color::Spelled;
 use crate::package::PackageWriter;
 use crate::vocab::*;
 use crate::xml::Writer;
@@ -49,7 +50,7 @@ pub(crate) fn export(pres: &Presentation, kind: FileKind) -> Result<Vec<u8>, Ppt
     let mut master_rels = SlideRels::from(Layout::ALL.len() + 2);
     let background = theme.background.as_ref().map(|background| {
         let mut w = Writer::fragment();
-        slide::background_fill(&mut w, &pres, background, &mut master_rels);
+        slide::background_fill(&mut w, &pres, background, &mut master_rels, &Spelled::of);
         w
     });
     package.add(

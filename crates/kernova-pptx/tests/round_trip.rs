@@ -3,7 +3,7 @@
 mod common;
 
 use common::{full_presentation, part, unzip};
-use kernova_slides::{Color, Layout, Origin, Presentation, ShapeKind, SlideId};
+use kernova_slides::{Layout, Origin, Presentation, SlideId};
 
 /// Writes the file where `KERNOVA_PPTX_OUT` points, for checking it in
 /// other programs by hand.
@@ -122,7 +122,7 @@ fn empty_presentations_round_trip() {
 #[test]
 fn edited_presentations_round_trip() {
     let mut pres = Presentation::new();
-    let edited = pres.edit(Origin::User, |tx| {
+    pres.edit(Origin::User, |tx| {
         for (index, layout) in Layout::ALL.into_iter().enumerate() {
             tx.add_slide(index, layout)?;
         }
@@ -133,7 +133,7 @@ fn edited_presentations_round_trip() {
             kernova_slides::Frame::new(0, 0, 4_000_000, 1_000_000),
             "文本框",
         )?;
-        let ellipse = tx.add_geometry(
+        tx.add_geometry(
             SlideId(6),
             "ellipse",
             kernova_slides::Frame::new(0, 0, 1_000_000, 1_000_000),
@@ -145,26 +145,13 @@ fn edited_presentations_round_trip() {
             kernova_slides::Frame::new(0, 2_000_000, 4_000_000, 740_000),
         )?;
         tx.set_cell_text(table, 0, 1, "表头")?;
-        tx.set_notes(SlideId(2), "备注")?;
-        Ok(ellipse)
-    });
-    let (ellipse, _) = edited.unwrap();
+        tx.set_notes(SlideId(2), "备注")
+    })
+    .unwrap();
     let bytes = kernova_pptx::export(&pres).unwrap();
     keep("edited.pptx", &bytes);
     let back = kernova_pptx::import(&bytes).unwrap();
     assert!(back.warnings.is_empty(), "{:?}", back.warnings);
-    // Colours of the theme are written as what they look like.
-    pres.edit(Origin::User, |tx| {
-        tx.update_shape(ellipse, |shape| {
-            if let ShapeKind::Geometry(ellipse) = &mut shape.kind {
-                ellipse.fill = ellipse.fill.map(Color::fixed);
-                if let Some(line) = &mut ellipse.outline {
-                    line.color = line.color.fixed();
-                }
-            }
-        })
-    })
-    .unwrap();
     assert_eq!(back.presentation, pres);
 }
 

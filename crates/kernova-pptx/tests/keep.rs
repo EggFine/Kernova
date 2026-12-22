@@ -9,7 +9,8 @@ use kernova_ooxml::xml::{Element, parse};
 use kernova_pptx::{Exported, FileKind, export, export_as, export_source, has_macros, import};
 use kernova_slides::{
     Background, Color, Frame, History, Layout, Origin, Presentation, Shape, ShapeId, ShapeKind,
-    Slide, SlideId, SlideSize, Table, TableCell, TextBody, TextParagraph, TextRun, Tx, ZOrder,
+    Share, Slide, SlideId, SlideSize, Table, TableCell, TextBody, TextParagraph, TextRun,
+    ThemeColor, ThemeFonts, ThemeSlot, Tx, ZOrder,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
@@ -998,6 +999,131 @@ fn what_the_theme_colours_follows_another_theme() {
     );
 }
 
+fn geometry(shape: &Shape) -> &kernova_slides::Geometry {
+    match &shape.kind {
+        ShapeKind::Geometry(geometry) => geometry,
+        _ => panic!("no geometry"),
+    }
+}
+
+/// How `a:solidFill` in a slide's shape says its colour.
+fn spelled(slide: &Element, shape: &str) -> String {
+    let shape = tree(slide)
+        .elements()
+        .find(|elem| attrs(elem, "p:cNvPr", "name").first().map(String::as_str) == Some(shape))
+        .unwrap();
+    let fill = shape.child("p:spPr").unwrap().child("a:solidFill").unwrap();
+    let color = fill.elements().next().unwrap();
+    let mut said = vec![format!("{} {}", color.name, color.attr("val").unwrap())];
+    said.extend(
+        color
+            .elements()
+            .map(|e| format!("{} {}", e.name, e.attr("val").unwrap())),
+    );
+    said.join(", ")
+}
+
+#[test]
+fn colours_of_the_theme_stay_its_colours() {
+    let mut deck = Deck::rich();
+    // Letters in accent 3, and a line in accent 1 of the other master,
+    // which is not the presentation's accent 1.
+    let glow = &deck.shape(1, "内容 2").text().unwrap().paragraphs[2].runs[1];
+    let accent = glow.format.color.unwrap();
+    assert_eq!(accent, Color::theme(ThemeSlot::Accent3));
+    assert_eq!(
+        accent.to_hex(),
+        deck.pres.theme().colors.accents[2].to_hex()
+    );
+    let line = geometry(deck.shape(3, "山 17")).outline.unwrap().color;
+    assert_eq!(line, Color::rgb(0xC0, 0x39, 0x2B));
+
+    let (second, fourth) = (deck.id(1), deck.id(3));
+    let frame = Frame::new(0, 0, 900_000, 900_000);
+    let pale = ThemeColor::lighter(ThemeSlot::Accent2, 0.4);
+    let glass = Color::theme(ThemeSlot::Text1).with_alpha(Share::of(0.35));
+    deck.edit(|tx| {
+        for (slide, name, color) in [
+            (second, "浅色", Color::theme(pale)),
+            (second, "玻璃", glass),
+            (second, "红色", Color::rgb(200, 0, 0)),
+            (fourth, "另一套", Color::theme(pale)),
+        ] {
+            let shape = tx.add_geometry(slide, "rect", frame).unwrap();
+            tx.set_fill(shape, Some(color)).unwrap();
+            tx.update_shape(shape, |shape| shape.name = name.into())
+                .unwrap();
+        }
+    });
+    let bytes = deck.bytes();
+    let parts = unpack(&bytes);
+    let slide = xml(&parts, SLIDE_2);
+    assert_eq!(
+        spelled(&slide, "浅色"),
+        "a:schemeClr accent2, a:lumMod 60000, a:lumOff 40000"
+    );
+    assert_eq!(spelled(&slide, "玻璃"), "a:schemeClr tx1, a:alpha 35000");
+    assert_eq!(spelled(&slide, "红色"), "a:srgbClr C80000");
+    // There the name would be for another colour.
+    let slide = xml(&parts, SLIDE_4);
+    let look = geometry(deck.slide(3).shapes.last().unwrap()).fill.unwrap();
+    assert_eq!(
+        spelled(&slide, "另一套"),
+        format!("a:srgbClr {}", look.to_hex())
+    );
+
+    // They read back as what they were, and a second save changes nothing.
+    let mut read = Deck::open(bytes);
+    for name in ["浅色", "玻璃", "红色"] {
+        let fill = |deck: &Deck| geometry(deck.shape(1, name)).fill.unwrap();
+        assert_eq!(
+            (fill(&read), fill(&read).to_hex()),
+            (fill(&deck), fill(&deck).to_hex())
+        );
+    }
+
+    // Another theme changes their looks and not the slide.
+    let mut theme = read.pres.theme().clone();
+    theme.colors.accents[1] = Color::rgb(0, 128, 128);
+    read.edit(|tx| tx.apply_theme(theme, &[]).unwrap());
+    assert!(!read.changed().contains(SLIDE_2));
+    // Changing one that is there writes the theme's as well.
+    let button = read.shape(2, "按钮 6").id;
+    let dark = ThemeColor::darker(ThemeSlot::Accent6, 0.25);
+    read.edit(|tx| tx.set_fill(button, Some(Color::theme(dark))).unwrap());
+    let slide = xml(&read.save(), SLIDE_3);
+    assert_eq!(
+        spelled(&slide, "按钮 6"),
+        "a:schemeClr accent6, a:lumMod 75000"
+    );
+}
+
+#[test]
+fn fonts_of_the_theme_stay_its_fonts() {
+    let mut deck = Deck::rich();
+    let shape = deck.shape(1, "内容 2").clone();
+    let mut paragraphs = shape.text().unwrap().paragraphs.clone();
+    for run in &mut paragraphs[0].runs {
+        run.format.font = Some(ThemeFonts::HEADING_LATIN.into());
+        run.format.font_east_asian = Some(ThemeFonts::HEADING_EAST_ASIAN.into());
+    }
+    deck.edit(|tx| tx.set_paragraphs(shape.id, paragraphs).unwrap());
+    let bytes = deck.bytes();
+    let markup = text(&unpack(&bytes), SLIDE_2);
+    assert!(markup.contains("<a:latin typeface=\"+mj-lt\"/><a:ea typeface=\"+mj-ea\"/>"));
+    let mut read = Deck::open(bytes);
+    let run = |deck: &Deck| {
+        let body = deck.shape(1, "内容 2").text().unwrap().clone();
+        body.paragraphs[0].runs[0].format.clone()
+    };
+    assert_eq!(run(&read), run(&deck));
+    // Other fonts for the theme leave the slide alone.
+    let mut theme = read.pres.theme().clone();
+    theme.fonts.heading.latin = "Verdana".into();
+    read.edit(|tx| tx.apply_theme(theme, &[]).unwrap());
+    assert!(!read.changed().contains(SLIDE_2));
+}
+
 #[test]
 fn another_size_scales_the_layouts() {
     let mut deck = Deck::rich();
@@ -1093,6 +1219,7 @@ fn slides_from_another_file_bring_what_is_theirs() {
     .unwrap();
     let mut deck = Deck::open(blank);
     let images: Vec<_> = other.pres.images().clone().into_iter().collect();
+    let with_links = other.slide(3).clone();
     let mut from = other.slide(2).clone();
     let table = other.shape(4, "表格 2").clone();
     let links = other.shape(3, "链接 18").clone();
@@ -1105,6 +1232,7 @@ fn slides_from_another_file_bring_what_is_theirs() {
             }
         }
         tx.insert_slide(1, from).unwrap();
+        tx.insert_slide(2, with_links).unwrap();
         tx.add_shape(first, table).unwrap();
         tx.add_shape(first, links).unwrap();
     });
@@ -1131,9 +1259,16 @@ fn slides_from_another_file_bring_what_is_theirs() {
     // The table's own style is known here as well.
     let styles = text(&parts, "ppt/tableStyles.xml");
     assert!(styles.contains("{11111111-2222-4333-8444-555555555555}"));
-    // The link to a slide of the other file is only text.
-    let first = xml(&parts, SLIDE_1);
-    assert_eq!(all(&first, "a:hlinkClick").len(), 1);
+    // A link to a slide of the other file is only text, on a shape of its
+    // own as on a slide that came whole.
+    for (slide, links) in [(0, 1), (2, 2)] {
+        let part = slides(&parts)[slide].clone();
+        let root = xml(&parts, &part);
+        assert_eq!(all(&root, "a:hlinkClick").len(), links);
+        let known: Vec<String> = rels(&parts, &part).into_iter().map(|rel| rel.0).collect();
+        let used = attrs(&root, "a:hlinkClick", "r:id");
+        assert!(used.iter().all(|id| id.is_empty() || known.contains(id)));
+    }
     // The title looks as it did there.
     let read = import(&deck.bytes()).unwrap().presentation;
     let title = |pres: &Presentation| {

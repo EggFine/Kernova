@@ -18,6 +18,7 @@
 //! master would give something else. A file Kernova wrote reads back
 //! unchanged.
 
+mod color;
 mod export;
 mod import;
 mod patch;

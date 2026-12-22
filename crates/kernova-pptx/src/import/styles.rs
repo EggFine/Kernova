@@ -93,7 +93,7 @@ pub(crate) fn levels(list: &Element, colors: ColorContext<'_>) -> Levels {
             let font = |name: &str| {
                 run.child(name)
                     .and_then(|f| f.attr("typeface"))
-                    .and_then(|f| colors.theme.font(f))
+                    .and_then(|f| colors.font(f))
             };
             style.font = font("a:latin");
             style.font_east_asian = font("a:ea");
