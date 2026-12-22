@@ -102,7 +102,8 @@ const STYLE_ORDER: &[&str] = &[
 const STYLES_SHOWN: usize = 3;
 
 /// The fonts the font lists offer, all of them or only the Chinese ones:
-/// each its family, shown by its name (宋体 for SimSun).
+/// each its family, shown by its name (宋体 for SimSun). A search finds a
+/// font by its family's name too, as Word's list does: "SimSun" finds 宋体.
 pub(in crate::workspace) fn font_options(
     fonts: &FontBook,
     chinese: bool,
@@ -113,7 +114,8 @@ pub(in crate::workspace) fn font_options(
         .filter(|family| !chinese || fonts::is_chinese_family(family))
         .map(|family| {
             let title = fonts::display_name(&family).to_owned();
-            SelectOption::new(family, title)
+            let alias = (title != family.as_ref()).then(|| family.clone());
+            SelectOption::new(family, title).search_aliases(alias)
         })
         .collect()
 }
@@ -182,6 +184,14 @@ pub(in crate::workspace) struct FormatControls {
 }
 
 impl FormatControls {
+    /// Offers these fonts in place of the system's, for a test that needs
+    /// fonts this machine may not have.
+    #[cfg(test)]
+    pub(in crate::workspace) fn use_fonts(&mut self, fonts: FontBook) {
+        self.font_options = font_options(&fonts, false);
+        self.fonts = fonts;
+    }
+
     pub(in crate::workspace) fn new(window: &Window) -> Self {
         let fonts = FontBook::new(window.text_system().all_font_names());
         FormatControls {

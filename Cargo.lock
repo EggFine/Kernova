@@ -4158,7 +4158,7 @@ dependencies = [
 
 [[package]]
 name = "kernova"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -4179,7 +4179,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-document"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4188,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-docx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kernova-document",
  "kernova-ooxml",
@@ -4199,7 +4199,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontdb 0.24.0",
  "gpui-kit",
@@ -4222,7 +4222,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-format"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kernova-document",
  "kernova-docx",
@@ -4241,7 +4241,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-markdown"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kernova-document",
  "pulldown-cmark",
@@ -4249,7 +4249,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "interprocess",
@@ -4262,7 +4262,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-ooxml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "quick-xml 0.42.0",
  "thiserror 2.0.21",
@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-pdf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "hayro-interpret",
@@ -4281,7 +4281,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-pptx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kernova-ooxml",
  "kernova-slides",
@@ -4291,7 +4291,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-sheet"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kernova-document",
  "serde",
@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-slides"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kernova-document",
  "serde",
@@ -4311,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-xlsx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kernova-document",
  "kernova-ooxml",
@@ -4816,8 +4816,8 @@ dependencies = [
 
 [[package]]
 name = "neo-i18n"
-version = "0.1.1"
-source = "git+https://github.com/EggFine/neo-ui?rev=01185e9#01185e924d5102b5d96f0dd19c4b94ee9990fa55"
+version = "0.2.0"
+source = "git+https://github.com/EggFine/neo-ui?rev=cc9d0edb61317b6046d15d1f944a7f6e62597fe5#cc9d0edb61317b6046d15d1f944a7f6e62597fe5"
 dependencies = [
  "gpui-kit",
  "rust-i18n",
@@ -4825,8 +4825,8 @@ dependencies = [
 
 [[package]]
 name = "neo-look"
-version = "0.1.1"
-source = "git+https://github.com/EggFine/neo-ui?rev=01185e9#01185e924d5102b5d96f0dd19c4b94ee9990fa55"
+version = "0.2.0"
+source = "git+https://github.com/EggFine/neo-ui?rev=cc9d0edb61317b6046d15d1f944a7f6e62597fe5#cc9d0edb61317b6046d15d1f944a7f6e62597fe5"
 dependencies = [
  "gpui-kit",
  "image",
@@ -4836,8 +4836,8 @@ dependencies = [
 
 [[package]]
 name = "neo-ui"
-version = "0.1.1"
-source = "git+https://github.com/EggFine/neo-ui?rev=01185e9#01185e924d5102b5d96f0dd19c4b94ee9990fa55"
+version = "0.2.0"
+source = "git+https://github.com/EggFine/neo-ui?rev=cc9d0edb61317b6046d15d1f944a7f6e62597fe5#cc9d0edb61317b6046d15d1f944a7f6e62597fe5"
 dependencies = [
  "gpui-kit",
  "neo-i18n",

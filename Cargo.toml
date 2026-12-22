@@ -37,7 +37,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 
@@ -73,6 +73,6 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # such as `{ path = "../../NeoMC/neo-ui/crates/ui" }`, and pin them again
 # once its commits are pushed. Do not run `cargo fmt --all`
 # while they point at a checkout: it formats path dependencies too.
-neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "01185e9" }
-neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "01185e9" }
-neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "01185e9" }
+neo-i18n = { git = "https://github.com/EggFine/neo-ui", rev = "cc9d0edb61317b6046d15d1f944a7f6e62597fe5" }
+neo-look = { git = "https://github.com/EggFine/neo-ui", rev = "cc9d0edb61317b6046d15d1f944a7f6e62597fe5" }
+neo-ui = { git = "https://github.com/EggFine/neo-ui", rev = "cc9d0edb61317b6046d15d1f944a7f6e62597fe5" }
