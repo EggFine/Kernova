@@ -85,7 +85,7 @@ impl Numerals {
     }
 
     /// A number read out, with its decimals digit by digit: 一百二十三.四五.
-    pub fn read_out(self, digits: &Decimal, out: &mut String) {
+    pub(super) fn read_out(self, digits: &Decimal, out: &mut String) {
         if self == Numerals::Plain {
             digits.write(out);
             return;

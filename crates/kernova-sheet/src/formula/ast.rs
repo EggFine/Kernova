@@ -469,12 +469,14 @@ impl Expr {
             }
             Expr::Ref(reference) => reference.write(out),
             Expr::Name(name) => {
+                let mut name = name.as_str();
                 if in_file {
                     let upper = name.to_uppercase();
                     if given.contains(&upper) {
                         out.push_str("_xlpm.");
                     } else if super::functions::is_known(&upper) {
                         out.push_str("_xleta.");
+                        name = super::functions::file_name(name);
                     }
                 }
                 out.push_str(name);
@@ -521,14 +523,15 @@ impl Expr {
                 b.write_in(out, in_file, given);
             }
             Expr::Call(name, args) => {
-                if in_file {
-                    if given.contains(&name.to_uppercase()) {
-                        out.push_str("_xlpm.");
-                    } else {
-                        out.push_str(super::functions::file_prefix(name));
-                    }
+                if !in_file {
+                    out.push_str(name);
+                } else if given.contains(&name.to_uppercase()) {
+                    out.push_str("_xlpm.");
+                    out.push_str(name);
+                } else {
+                    out.push_str(super::functions::file_prefix(name));
+                    out.push_str(super::functions::file_name(name));
                 }
-                out.push_str(name);
                 let before = given.len();
                 given.extend(names_given(name, args).into_iter().map(|(_, name)| name));
                 write_args(out, args, in_file, given);

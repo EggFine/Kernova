@@ -161,29 +161,17 @@ impl Pattern {
     /// Whether all of `text` fits.
     pub fn matches(&self, text: &str) -> bool {
         let text: Vec<char> = text.to_lowercase().chars().collect();
-        self.length_at(&text, true).is_some()
+        self.fits(&text)
     }
 
-    /// Where the pattern first fits in `text` from `start` on, counted in
-    /// characters.
-    pub fn find(&self, text: &[char], start: usize) -> Option<usize> {
-        let lower: Vec<char> = text
-            .iter()
-            .map(|c| c.to_lowercase().next().unwrap_or(*c))
-            .collect();
-        (start..=lower.len()).find(|&at| self.length_at(&lower[at..], false).is_some())
-    }
-
-    /// Whether the pattern fits at the start of `text`, to its end or not,
-    /// and how much of it it takes.
-    fn length_at(&self, text: &[char], to_end: bool) -> Option<usize> {
+    fn fits(&self, text: &[char]) -> bool {
         let parts = &self.0;
         let (mut t, mut p) = (0, 0);
         // The last `*` and how much text it takes so far.
         let mut star: Option<(usize, usize)> = None;
         loop {
-            if p == parts.len() && (!to_end || t == text.len()) {
-                return Some(t);
+            if p == parts.len() && t == text.len() {
+                return true;
             }
             let fits = match parts.get(p) {
                 Some(Part::Any) => {
@@ -205,7 +193,7 @@ impl Pattern {
                 p = at + 1;
                 t = taken + 1;
             } else {
-                return None;
+                return false;
             }
         }
     }
@@ -353,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn patterns_fit_all_or_part() {
+    fn patterns_fit_whole_texts() {
         let fits = |pattern: &str, text: &str| Pattern::new(pattern).matches(text);
         assert!(fits("a*", "Apple"));
         assert!(fits("?pple", "apple"));
@@ -362,12 +350,5 @@ mod tests {
         assert!(fits("*b*", "abc"));
         assert!(fits("*a*a", "banana"));
         assert!(!fits("a?", "abc"));
-        let find = |pattern: &str, text: &str| {
-            let text: Vec<char> = text.chars().collect();
-            Pattern::new(pattern).find(&text, 0)
-        };
-        assert_eq!(find("n?n", "banana"), Some(2));
-        assert_eq!(find("z", "banana"), None);
-        assert_eq!(find("*n", "banana"), Some(0));
     }
 }

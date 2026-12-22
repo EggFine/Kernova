@@ -193,6 +193,27 @@ pub fn scientific(x: f64, decimals: usize) -> String {
     out
 }
 
+/// A number with exactly `places` digits after the point, or rounded to
+/// tens or hundreds if that is negative, as FIXED writes it. Without its
+/// sign: gives whether it is negative and has one.
+pub(crate) fn fixed(x: f64, places: i32, commas: bool, out: &mut String) -> bool {
+    let mut digits = Decimal::new(x);
+    digits.round(places);
+    for place in (0..digits.whole().max(1)).rev() {
+        out.push(char::from(b'0' + digits.digit(place)));
+        if commas && place > 0 && place % 3 == 0 {
+            out.push(',');
+        }
+    }
+    if places > 0 {
+        out.push('.');
+        for place in 1..=places {
+            out.push(char::from(b'0' + digits.digit(-place)));
+        }
+    }
+    x < 0.0 && !digits.is_zero()
+}
+
 /// Rounds half away from zero at `decimals` places, as Excel's ROUND does,
 /// after taking the number to 15 significant digits.
 pub fn round_half_away(x: f64, decimals: i32) -> f64 {

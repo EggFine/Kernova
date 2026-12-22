@@ -1,7 +1,7 @@
 //! Showing values as Excel does: its General format, its number format
 //! codes and its calendar.
 //!
-//! A code such as `[Red]#,##0.00;(0.00)` is read once by [`code`] and kept;
+//! A code such as `[Red]#,##0.00;(0.00)` is read once by [`read`] and kept;
 //! numbers are then shown by [`number`] from their decimal digits, and
 //! dates and times by [`date`].
 
@@ -11,6 +11,7 @@ mod date;
 mod decimal;
 mod number;
 mod numerals;
+mod read;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,6 +24,7 @@ pub(crate) use calendar::{LAST_DAY, clock, month_start};
 pub use calendar::{date_to_serial, days_in_month, serial_to_date, serial_to_time, weekday};
 use code::{Body, Code, Field, Part, Section};
 use decimal::Decimal;
+pub(crate) use decimal::fixed;
 pub use decimal::{general, round_half_away, round15, scientific};
 pub(crate) use numerals::{Numerals, digit_string, number_string};
 
@@ -39,7 +41,7 @@ thread_local! {
 
 /// A code, read the first time it is met; `None` in it if Excel would
 /// refuse the code.
-fn read(code: &str) -> Rc<Option<Code>> {
+fn kept(code: &str) -> Rc<Option<Code>> {
     CODES.with_borrow_mut(|codes| {
         if let Some(read) = codes.get(code) {
             return read.clone();
@@ -62,7 +64,7 @@ fn is_general(code: &str) -> bool {
 pub fn format_value(value: &Value, code: &str) -> String {
     match value {
         Value::Number(n) => format_number(*n, code),
-        Value::Text(_) | Value::Bool(_) if !is_general(code) => match &*read(code) {
+        Value::Text(_) | Value::Bool(_) if !is_general(code) => match &*kept(code) {
             Some(code) => code.text(&value.display()),
             None => value.display(),
         },
@@ -75,7 +77,7 @@ pub fn format_number(x: f64, code: &str) -> String {
     if is_general(code) {
         return general(x);
     }
-    match &*read(code) {
+    match &*kept(code) {
         Some(code) => match code.number(x) {
             Shown::Text(text) => text,
             Shown::NoDate | Shown::NoSection => UNSHOWN.into(),
@@ -87,7 +89,7 @@ pub fn format_number(x: f64, code: &str) -> String {
 /// A value as TEXT gives it, or `None` for a code or a date Excel does not
 /// take. Cells differ a little: they never fail.
 pub(crate) fn text_of(value: &Value, code: &str) -> Option<String> {
-    let read = read(code);
+    let read = kept(code);
     let code = read.as_ref().as_ref()?;
     match value {
         Value::Number(n) => match code.number(*n) {
@@ -105,7 +107,7 @@ pub fn format_color(value: &Value, code: &str) -> Option<Color> {
     if is_general(code) {
         return None;
     }
-    let read = read(code);
+    let read = kept(code);
     let code = read.as_ref().as_ref()?;
     let section = match value {
         Value::Number(n) => code.section(*n)?.0,
@@ -187,8 +189,11 @@ impl Code {
         };
         let mut out = String::with_capacity(16);
         let is_zero = match &section.body {
-            // Text of its own needs no sign.
-            Body::Literal(text) => return Shown::Text(text.clone()),
+            // Excel puts the minus before mere text too.
+            Body::Literal(text) => {
+                out.push_str(text);
+                false
+            }
             Body::Text(_) => return Shown::Text(general(x)),
             Body::General(before, after) => {
                 out.push_str(before);
@@ -252,7 +257,7 @@ pub fn date_kind(code: &str) -> Option<DateKind> {
     if is_general(code) {
         return None;
     }
-    let read = read(code);
+    let read = kept(code);
     let Body::Date(parts) = &read.as_ref().as_ref()?.numbers.first()?.body else {
         return None;
     };
@@ -336,7 +341,7 @@ mod tests {
         let marks = "[>=90]优秀;[>=60]及格;不及格";
         assert_eq!(format_number(95.0, marks), "优秀");
         assert_eq!(format_number(60.0, marks), "及格");
-        assert_eq!(format_number(-3.0, marks), "不及格");
+        assert_eq!(format_number(3.0, marks), "不及格");
         assert_eq!(format_number(5.0, "[>9]0;[<0]0"), UNSHOWN);
         assert_eq!(
             text_of(&Value::Number(5.0), "[>9]0;[<0]0"),
@@ -345,6 +350,7 @@ mod tests {
         // A section only for negative numbers shows its own sign.
         assert_eq!(format_number(-30.0, "[<-25]0;[>25]0;0"), "30");
         assert_eq!(format_number(-3.0, "[<-25]0;[>25]0;0"), "-3");
+        assert_eq!(format_number(-3.0, "\"甲\""), "-甲");
         assert_eq!(format_value(&Value::Bool(true), ";;;-@-"), "-TRUE-");
         assert_eq!(format_value(&Value::Text("甲".into()), ";;;"), "");
     }
