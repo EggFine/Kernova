@@ -1,4 +1,4 @@
-use crate::{BlockId, ImageId, ListId, StoryId, StyleId, StyleKind, TableId};
+use crate::{BlockId, ImageId, ListId, SectionId, StoryId, StyleId, StyleKind, TableId};
 
 /// Why an edit could not be made. A failed [`Document::edit`](crate::Document::edit)
 /// leaves the document as it was.
@@ -28,6 +28,10 @@ pub enum EditError {
     /// its paragraphs out of order or apart, or with an unusable grid.
     #[error("the change would break table {0}")]
     BrokenTable(TableId),
+    #[error("{0} does not exist, or cannot end there")]
+    UnknownSection(SectionId),
+    #[error("a section can only end in the body of the document, outside tables")]
+    NoSectionHere,
     #[error("a table cannot be put inside another table")]
     TableInTable,
     #[error("list level {0} is deeper than the deepest level")]

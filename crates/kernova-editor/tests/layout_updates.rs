@@ -6,10 +6,10 @@ mod common;
 use common::{Long, Numbers, long_document, prose, push_table, text_system};
 use gpui_kit::{Pixels, Point, WindowTextSystem};
 use kernova_document::{
-    Alignment, BlockId, CellRef, Changes, Document, EditError, IMAGE_CHAR, ImageData, ImageFormat,
-    InlineImage, LINE_BREAK, LineSpacing, ListDef, ListId, ListRef, Origin, PAGE_BREAK, PageSetup,
-    Paragraph, ParagraphProps, Position, Range, Run, RunProps, StyleId, TableDef, TableId,
-    Transaction, Tx,
+    Alignment, BlockId, CellRef, Changes, Document, EditError, FieldKind, IMAGE_CHAR, ImageData,
+    ImageFormat, InlineImage, LINE_BREAK, LineSpacing, ListDef, ListId, ListRef, NumberFormat,
+    Origin, PAGE_BREAK, PageEdge, PageKind, PageSetup, Paragraph, ParagraphProps, Position, Range,
+    Run, RunProps, SectionId, SectionStart, StoryId, StyleId, TableDef, TableId, Transaction, Tx,
 };
 use kernova_editor::fonts::FontBook;
 use kernova_editor::layout::{DocumentLayout, LineRef, PlacedLine, TextPiece};
@@ -42,7 +42,7 @@ fn picture(numbers: &mut Numbers, builder: &mut kernova_document::DocumentBuilde
 /// A document with some of everything the layout knows, and its lists.
 fn mixed_document(numbers: &mut Numbers) -> (Document, Vec<ListId>) {
     let mut builder = Document::builder();
-    builder.page = small_page(numbers);
+    builder.last_section.page = small_page(numbers);
     let lists = vec![
         builder.add_list(ListDef::ordered(3)),
         builder.add_list(ListDef::bullet()),
@@ -113,11 +113,97 @@ fn some_table(doc: &Document, numbers: &mut Numbers) -> Option<TableId> {
     (!cells.is_empty()).then(|| cells[numbers.below(cells.len())])
 }
 
+fn some_section(doc: &Document, numbers: &mut Numbers) -> SectionId {
+    let spans = doc.section_spans();
+    spans[numbers.below(spans.len())].id
+}
+
+fn some_field(numbers: &mut Numbers) -> FieldKind {
+    let kinds = [
+        FieldKind::PageNumber,
+        FieldKind::PageCount,
+        FieldKind::SectionPageCount,
+        FieldKind::SectionNumber,
+    ];
+    kinds[numbers.below(4)]
+}
+
+/// The text of a header or footer: a few lines, with a field in it.
+fn page_text(numbers: &mut Numbers) -> Vec<Paragraph> {
+    let paragraphs = (0..1 + numbers.below(3)).map(|_| {
+        let length = numbers.below(40);
+        let field = Run::field(some_field(numbers), RunProps::default());
+        Paragraph::with_text(prose(numbers, length)).with_run(field)
+    });
+    paragraphs.collect()
+}
+
+/// A change to the sections, or to a header or footer.
+fn change_sections(tx: &mut Tx<'_>, numbers: &mut Numbers) -> Result<(), EditError> {
+    let section = some_section(tx.doc(), numbers);
+    let starts = [
+        SectionStart::NextPage,
+        SectionStart::Continuous,
+        SectionStart::EvenPage,
+        SectionStart::OddPage,
+    ];
+    match numbers.below(8) {
+        0 | 1 => {
+            let at = somewhere(tx.doc(), numbers);
+            tx.insert_section_break(at, starts[numbers.below(4)])?;
+        }
+        2 => tx.remove_section_break(section)?,
+        3 => {
+            let page = small_page(numbers);
+            tx.update_section(section, |section| section.page = page)?;
+        }
+        4 => tx.update_section(section, |section| {
+            section.start = starts[numbers.below(4)];
+            section.first_page_number = numbers.one_in(2).then(|| numbers.below(12) as u32);
+            section.page_number_format = NumberFormat::ALL[numbers.below(6)];
+            section.different_first_page = numbers.one_in(2);
+        })?,
+        5 => tx.update_settings(|settings| {
+            settings.different_even_pages = !settings.different_even_pages;
+        })?,
+        6 => {
+            let edge = [PageEdge::Header, PageEdge::Footer][numbers.below(2)];
+            let kind = [PageKind::Usual, PageKind::First, PageKind::Even][numbers.below(3)];
+            if numbers.one_in(3) {
+                tx.update_section(section, |section| {
+                    *section.stories_mut(edge).get_mut(kind) = None;
+                })?;
+            } else {
+                tx.add_page_story(section, edge, kind, page_text(numbers))?;
+            }
+        }
+        _ => {
+            let stories: Vec<StoryId> = tx.doc().stories().map(|(id, _)| id).collect();
+            if stories.is_empty() {
+                return Ok(());
+            }
+            let story = stories[numbers.below(stories.len())];
+            let blocks = tx.doc().story(story).unwrap();
+            let at = Position::new(blocks[numbers.below(blocks.len())].id, 0);
+            if numbers.one_in(2) {
+                tx.split_block(at)?;
+            } else {
+                tx.insert_text(at, &prose(numbers, 9))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One change of any kind a person or a program makes.
 fn change(tx: &mut Tx<'_>, lists: &[ListId], numbers: &mut Numbers) -> Result<(), EditError> {
     let at = somewhere(tx.doc(), numbers);
     let block: BlockId = at.block;
-    match numbers.below(24) {
+    match numbers.below(29) {
+        24..=27 => change_sections(tx, numbers)?,
+        28 => {
+            tx.insert_field(at, some_field(numbers).into())?;
+        }
         0..=4 => {
             let length = 1 + numbers.below(12);
             tx.insert_text(at, &prose(numbers, length))?;
@@ -242,8 +328,8 @@ fn glyphs(piece: &TextPiece) -> Vec<Glyph> {
 
 fn assert_same_pieces(a: &TextPiece, b: &TextPiece) {
     assert_eq!(
-        (a.x, &a.range, a.baseline_shift),
-        (b.x, &b.range, b.baseline_shift)
+        (a.x, &a.range, a.baseline_shift, &a.shown),
+        (b.x, &b.range, b.baseline_shift, &b.shown)
     );
     assert_eq!(a.runs, b.runs);
     assert_eq!(glyphs(a), glyphs(b));
@@ -286,7 +372,12 @@ fn assert_same_lines(updated: &[PlacedLine], fresh: &[PlacedLine]) {
 }
 
 /// Checks that two layouts of `doc` show the same and find the same places.
-fn assert_same(doc: &Document, updated: &DocumentLayout, fresh: &DocumentLayout) {
+fn assert_same(
+    doc: &Document,
+    updated: &DocumentLayout,
+    fresh: &DocumentLayout,
+    (text_system, fonts): &(WindowTextSystem, FontBook),
+) {
     assert_eq!(updated.page_count(), fresh.page_count());
     assert_eq!(
         (updated.width(), updated.height()),
@@ -296,6 +387,24 @@ fn assert_same(doc: &Document, updated: &DocumentLayout, fresh: &DocumentLayout)
         assert_eq!(a.geometry, b.geometry);
         assert_eq!(a.regions, b.regions);
         assert_eq!(updated.page_top(page), fresh.page_top(page));
+        let sheet = |layout: &DocumentLayout| {
+            (
+                layout.section_of_page(page),
+                layout.page_kind(page),
+                layout.page_number(page),
+                layout.body(page),
+                layout.blank_before(page),
+            )
+        };
+        assert_eq!(sheet(updated), sheet(fresh), "page {page}");
+        let stories = |layout: &DocumentLayout| layout.page_stories(page, doc, fonts, text_system);
+        let (stories, fresh_stories) = (stories(updated), stories(fresh));
+        assert_eq!(stories.len(), fresh_stories.len());
+        for (a, b) in stories.iter().zip(&fresh_stories) {
+            assert_eq!((a.story, a.edge, a.at), (b.story, b.edge, b.at));
+            assert_eq!(a.layout.page_count(), 1);
+            assert_same_lines(&a.layout.pages[0].lines, &b.layout.pages[0].lines);
+        }
         assert_eq!(a.cells, b.cells, "cells of page {page}");
         assert_same_lines(&a.lines, &b.lines);
         assert_eq!(a.repeated.len(), b.repeated.len(), "page {page}");
@@ -316,10 +425,11 @@ fn assert_same(doc: &Document, updated: &DocumentLayout, fresh: &DocumentLayout)
 }
 
 fn edits_agree(seed: u64, steps: usize) {
-    let (text_system, fonts) = text_system();
+    let system = text_system();
+    let (text_system, fonts) = &system;
     let mut numbers = Numbers::new(seed);
     let (mut doc, lists) = mixed_document(&mut numbers);
-    let mut layout = DocumentLayout::new(&doc, &fonts, &text_system);
+    let mut layout = DocumentLayout::new(&doc, fonts, text_system);
     let mut done: Vec<Transaction> = Vec::new();
     let mut kept = 0;
     for step in 0..steps {
@@ -341,17 +451,17 @@ fn edits_agree(seed: u64, steps: usize) {
                 done.push(transaction);
             }
         }
-        let relaid = layout.update(&doc, &fonts, &text_system, &changes);
+        let relaid = layout.update(&doc, fonts, text_system, &changes);
         kept += layout.page_count() - relaid.pages.min(layout.page_count());
-        let fresh = DocumentLayout::new(&doc, &fonts, &text_system);
+        let fresh = DocumentLayout::new(&doc, fonts, text_system);
         let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assert_same(&doc, &layout, &fresh);
+            assert_same(&doc, &layout, &fresh, &system);
         }));
         assert!(compared.is_ok(), "seed {seed}, step {step}: {changes:?}");
         // Keep it from growing or shrinking away.
         if doc.blocks().len() > 260 || doc.blocks().len() < 12 {
             doc = mixed_document(&mut numbers).0;
-            layout = DocumentLayout::new(&doc, &fonts, &text_system);
+            layout = DocumentLayout::new(&doc, fonts, text_system);
             done.clear();
         }
     }
@@ -429,7 +539,7 @@ fn typing_in_a_long_document_fills_only_the_pages_around() {
     }
     assert!(without_more_lines > 30);
     let fresh = DocumentLayout::new(&doc, &system.1, &system.0);
-    assert_same(&doc, &layout, &fresh);
+    assert_same(&doc, &layout, &fresh, &system);
 
     // The header's text is in no page's lines, and nothing changes nothing.
     let relaid = layout.update(&doc, &system.1, &system.0, &Changes::default());
@@ -442,7 +552,7 @@ fn a_heading_follows_the_text_it_keeps_to() {
     let mut moved = 0;
     for filling in 1..30 {
         let mut builder = Document::builder();
-        builder.page = small_page(&mut Numbers::new(1));
+        builder.last_section.page = small_page(&mut Numbers::new(1));
         for _ in 0..filling {
             builder.push(Paragraph::with_text("字"));
         }
@@ -467,6 +577,7 @@ fn a_heading_follows_the_text_it_keeps_to() {
             &doc,
             &layout,
             &DocumentLayout::new(&doc, &system.1, &system.0),
+            &system,
         );
     }
     assert!(
@@ -486,7 +597,7 @@ fn the_rows_of_a_table_kept_with_the_next_stay_with_it() {
     let system = text_system();
     for filling in 1..40 {
         let mut builder = Document::builder();
-        builder.page = small_page(&mut Numbers::new(1));
+        builder.last_section.page = small_page(&mut Numbers::new(1));
         for _ in 0..filling {
             builder.push(Paragraph::with_text("字"));
         }

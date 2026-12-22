@@ -31,13 +31,13 @@ impl Editor {
     }
 
     pub(super) fn neighbour_block(&self, block: BlockId, forward: bool) -> Option<BlockId> {
-        let index = self.doc.index_of(block)?;
+        let (story, index) = self.doc.place_in_story(block)?;
         let next = if forward {
             index.checked_add(1)?
         } else {
             index.checked_sub(1)?
         };
-        self.doc.blocks().get(next).map(|block| block.id)
+        self.doc.story(story)?.get(next).map(|block| block.id)
     }
 
     pub(super) fn step(&self, pos: Position, forward: bool, by_word: bool) -> Position {
@@ -96,25 +96,25 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.commit_composition();
-        let Some(layout) = self.layout.clone() else {
+        let Some(text) = self.text_view() else {
             return;
         };
         let selection = self.selection;
         let (Some(caret), Some(current)) = (
-            layout.caret(selection.head, selection.upstream),
-            layout.placed_line(selection.head, selection.upstream),
+            text.caret(selection.head, selection.upstream),
+            text.placed_line(selection.head, selection.upstream),
         ) else {
             return;
         };
         let goal = self.goal_x.unwrap_or(caret.x);
         let mut target = Some(current);
         for _ in 0..lines.unsigned_abs() {
-            target = target.and_then(|line| layout.vertical(line, lines > 0, goal));
+            target = target.and_then(|line| text.vertical(line, lines > 0, goal));
         }
         let (head, upstream) = match target {
-            Some(target) => layout.hit_line(target, goal),
-            None if lines < 0 => (self.doc.start(), false),
-            None => (self.doc.end(), false),
+            Some(target) => text.hit_line(target, goal),
+            None if lines < 0 => (self.text_start(), false),
+            None => (self.text_end(), false),
         };
         self.move_head(head, upstream, extend, window, cx);
         self.goal_x = Some(goal);
@@ -122,13 +122,13 @@ impl Editor {
 
     fn line_edge(&mut self, end: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition();
-        let Some(layout) = self.layout.clone() else {
+        let Some(text) = self.text_view() else {
             return;
         };
-        let Some(placed) = layout.placed_line(self.selection.head, self.selection.upstream) else {
+        let Some(placed) = text.placed_line(self.selection.head, self.selection.upstream) else {
             return;
         };
-        let (start_pos, end_pos) = layout.line_ends(placed);
+        let (start_pos, end_pos) = text.line_ends(placed);
         let (head, upstream) = if end { end_pos } else { start_pos };
         self.move_head(head, upstream, extend, window, cx);
     }
@@ -142,19 +142,19 @@ impl Editor {
     ) {
         self.commit_composition();
         let head = if end {
-            self.doc.end()
+            self.text_end()
         } else {
-            self.doc.start()
+            self.text_start()
         };
         self.move_head(head, false, extend, window, cx);
     }
 
     fn page(&mut self, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_composition();
-        let Some(layout) = self.layout.clone() else {
+        let (Some(layout), Some(text)) = (self.layout.clone(), self.text_view()) else {
             return;
         };
-        let Some(caret) = layout.caret(self.selection.head, self.selection.upstream) else {
+        let Some(caret) = text.caret(self.selection.head, self.selection.upstream) else {
             return;
         };
         let distance = self.viewport.size.height.max(px(100.));
@@ -164,9 +164,9 @@ impl Editor {
         let target = self.in_content(&layout, caret.page, from) + point(px(0.), distance);
         let (head, upstream) = self.content_hit(&layout, target).unwrap_or((
             if down {
-                self.doc.end()
+                self.text_end()
             } else {
-                self.doc.start()
+                self.text_start()
             },
             false,
         ));
@@ -369,8 +369,8 @@ impl Editor {
     ) {
         self.commit_composition();
         let selection = Selection {
-            anchor: self.doc.start(),
-            head: self.doc.end(),
+            anchor: self.text_start(),
+            head: self.text_end(),
             upstream: false,
         };
         self.select(selection, window, cx);

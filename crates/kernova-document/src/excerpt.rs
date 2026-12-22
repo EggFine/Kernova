@@ -1,7 +1,7 @@
 //! A part of a document by itself, for whoever may see only that part.
 
 use crate::step::Part;
-use crate::{BlockId, Document, TableId};
+use crate::{Block, BlockId, Document, Section, SectionId, TableId};
 use std::collections::BTreeSet;
 
 impl Document {
@@ -38,7 +38,23 @@ impl Document {
         }
         // Not a clone of the whole, whose paragraphs may be many.
         let mut excerpt = Document::new();
-        *excerpt.page_mut() = *self.page();
+        if let Some(last) = excerpt.section_mut(SectionId::LAST) {
+            last.page = *picked
+                .first()
+                .map_or(self.page(), |first| self.page_of(first.id));
+        }
+        // The sections that end among them, without their headers.
+        let ends = |block: &Block| block.as_paragraph()?.section;
+        for id in picked.iter().filter_map(ends) {
+            if let Some(section) = self.sections().get(&id) {
+                let section = Section {
+                    headers: Default::default(),
+                    footers: Default::default(),
+                    ..section.clone()
+                };
+                excerpt.put_part(Part::Section(id, section));
+            }
+        }
         *excerpt.styles_mut() = self.styles().clone();
         for (id, list) in self.lists() {
             excerpt.put_part(Part::List(*id, list.clone()));

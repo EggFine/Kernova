@@ -487,7 +487,7 @@ pub(crate) fn build(extracted: Extracted) -> Imported {
         && (216.0..=1584.0).contains(&width)
         && (216.0..=1584.0).contains(&height)
     {
-        builder.page = PageSetup {
+        builder.last_section.page = PageSetup {
             width,
             height,
             ..PageSetup::a4()

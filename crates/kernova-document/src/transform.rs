@@ -438,6 +438,25 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 )
             }
         },
+        // A section ends with the second half.
+        (Step::Set(Setting::Paragraph(id, change)), Step::Split { at, tail, format })
+            if *id == at.block
+                && matches!(change.new, ParagraphAttribute::Section(_))
+                && change.old.of(format) == change.old =>
+        {
+            let mut format = format.clone();
+            change.new.put(&mut format);
+            let split = Step::Split {
+                at: *at,
+                tail: *tail,
+                format,
+            };
+            let taken = Step::Set(Setting::Paragraph(*id, change.clone().inverted()));
+            Met::both(
+                [Step::Set(Setting::Paragraph(*tail, change.clone()))],
+                [taken, split],
+            )
+        }
         (Step::Set(Setting::Paragraph(id, change)), Step::Split { at, tail, format })
             if *id == at.block =>
         {
@@ -1108,7 +1127,10 @@ impl ParagraphAttribute {
     /// Whether both halves of a paragraph that is split have it.
     fn is_shared(&self) -> bool {
         use crate::ParagraphPropsAttribute::PageBreakBefore;
-        !matches!(self, ParagraphAttribute::Props(PageBreakBefore(_)))
+        !matches!(
+            self,
+            ParagraphAttribute::Props(PageBreakBefore(_)) | ParagraphAttribute::Section(_)
+        )
     }
 }
 
@@ -1129,14 +1151,16 @@ impl Setting {
             (Setting::Paragraph(id, one), Setting::Paragraph(other, two)) if id == other => {
                 same!(one, two, |change| Setting::Paragraph(*id, change))
             }
-            (Setting::Page(one), Setting::Page(two)) => same!(one, two, Setting::Page),
+            (Setting::Section(id, one), Setting::Section(other, two)) if id == other => {
+                same!(one, two, |change| Setting::Section(*id, change))
+            }
             (Setting::Theme(one), Setting::Theme(two)) => {
                 same!(one, two, |change| Setting::Theme(Box::new(change)))
             }
-            (Setting::Meta(one), Setting::Meta(two)) => same!(one, two, Setting::Meta),
-            (Setting::HeaderFooter(one), Setting::HeaderFooter(two)) => {
-                same!(one, two, |change| Setting::HeaderFooter(Box::new(change)))
+            (Setting::Document(one), Setting::Document(two)) => {
+                same!(one, two, Setting::Document)
             }
+            (Setting::Meta(one), Setting::Meta(two)) => same!(one, two, Setting::Meta),
             (Setting::Style(id, one), Setting::Style(other, two)) if id == other => {
                 same!(one, two, |change| Setting::Style(
                     id.clone(),
@@ -1177,6 +1201,7 @@ impl Part {
             (Part::List(one, _), Part::List(other, _)) => one == other,
             (Part::Image(one, _), Part::Image(other, _)) => one == other,
             (Part::Table(one, _), Part::Table(other, _)) => one == other,
+            (Part::Section(one, _), Part::Section(other, _)) => one == other,
             _ => false,
         }
     }
@@ -1196,6 +1221,7 @@ impl Part {
     fn is_in_paragraph(&self, paragraph: &Paragraph) -> bool {
         self.is_style(&paragraph.style)
             || matches!(self, Part::List(id, _) if paragraph.list.is_some_and(|l| l.list == *id))
+            || matches!(self, Part::Section(id, _) if paragraph.section == Some(*id))
             || self.is_in_runs(&paragraph.runs)
     }
 
@@ -1223,6 +1249,7 @@ impl Part {
             Step::Set(Setting::Paragraph(_, change)) => match (&change.new, self) {
                 (ParagraphAttribute::Style(id), _) => self.is_style(id),
                 (ParagraphAttribute::List(Some(list)), Part::List(id, _)) => list.list == *id,
+                (ParagraphAttribute::Section(Some(one)), Part::Section(other, _)) => one == other,
                 _ => false,
             },
             Step::Set(Setting::Style(id, change)) if !self.is_style(id) => match &change.new {
@@ -1251,6 +1278,11 @@ impl Part {
             }
             (Part::List(id, list), Step::Set(Setting::List(other, change))) if id == other => {
                 make(change, list)
+            }
+            (Part::Section(id, section), Step::Set(Setting::Section(other, change)))
+                if id == other =>
+            {
+                make(change, section)
             }
             (Part::Table(id, table), Step::Set(setting)) if setting.table() == Some(*id) => {
                 table.apply_setting(setting)

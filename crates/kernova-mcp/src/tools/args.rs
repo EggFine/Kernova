@@ -1,6 +1,6 @@
 //! What an agent gives a tool, and how it is told that a call is wrong.
 
-use kernova_document::Color;
+use kernova_document::{Color, ThemeColor, ThemeSlot};
 use serde_json::{Map, Value};
 use std::fmt;
 
@@ -220,6 +220,25 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// A colour as [`Args::color`] reads it, or one of the theme's by name,
+    /// lighter or darker by a share: "accent1", "text2 lighter 40%".
+    pub(crate) fn theme_or_fixed_color(
+        &self,
+        name: &str,
+    ) -> Result<Option<Option<Color>>, ToolError> {
+        match self.str(name)? {
+            Some(asked) if !asked.is_empty() => match theme_color(asked) {
+                Some(color) => Ok(Some(Some(color))),
+                None => self.color(name).map_err(|_| {
+                    ToolError::new(format!(
+                        "`{name}` must be a color written as \"#RRGGBB\", or one of the theme's such as \"accent1\" or \"text2 lighter 40%\", not {asked:?}."
+                    ))
+                }),
+            },
+            _ => self.color(name),
+        }
+    }
+
     /// An array of objects, each read as arguments of its own that may only
     /// have the given names.
     pub(crate) fn objects(
@@ -267,4 +286,38 @@ fn either(words: &[String]) -> String {
         [only] => only.clone(),
         [most @ .., last] => format!("{} or {last}", most.join(", ")),
     }
+}
+
+/// One of the theme's colours by name, such as "accent1", "accent1 lighter
+/// 40%" or "text1 darker 5%".
+fn theme_color(asked: &str) -> Option<Color> {
+    const SLOTS: [(&str, ThemeSlot); 10] = [
+        ("background1", ThemeSlot::Background1),
+        ("text1", ThemeSlot::Text1),
+        ("background2", ThemeSlot::Background2),
+        ("text2", ThemeSlot::Text2),
+        ("accent1", ThemeSlot::Accent1),
+        ("accent2", ThemeSlot::Accent2),
+        ("accent3", ThemeSlot::Accent3),
+        ("accent4", ThemeSlot::Accent4),
+        ("accent5", ThemeSlot::Accent5),
+        ("accent6", ThemeSlot::Accent6),
+    ];
+    let words: String = asked.split_whitespace().collect();
+    let words = words.to_ascii_lowercase();
+    let (slot, shade) = SLOTS
+        .iter()
+        .find_map(|(name, slot)| Some((*slot, words.strip_prefix(name)?)))?;
+    if shade.is_empty() {
+        return Some(Color::theme(slot));
+    }
+    let share = |percent: &str| {
+        let percent: f64 = percent.strip_suffix('%')?.parse().ok()?;
+        (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
+    };
+    let color = match shade.strip_prefix("lighter") {
+        Some(percent) => ThemeColor::lighter(slot, share(percent)?),
+        None => ThemeColor::darker(slot, share(shade.strip_prefix("darker")?)?),
+    };
+    Some(Color::theme(color))
 }

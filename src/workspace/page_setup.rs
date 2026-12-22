@@ -1,12 +1,14 @@
-//! The 页面设置 dialog: the paper, its orientation and the margins.
+//! The 页面设置 dialog, as Word's: the margins, the paper and its
+//! orientation, the headers' and footers' places, where the section starts,
+//! and which part of the document it is all for.
 
 use super::{EditPageSetup, Workspace};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kernova_document::{Alignment, FieldNames, HeaderFooter, PageSetup, PageText, PaperSize};
-use kernova_editor::Editor;
+use kernova_document::{Margins, PageSetup, PaperSize, SectionStart};
+use kernova_editor::{Editor, PageScope, PageSettings};
 use neo_ui::{
     Button, Checkbox, Dialog, DialogFooter, Input, Segmented, Select, SelectOption, SelectSize,
     field, fields,
@@ -33,39 +35,48 @@ pub(super) fn points_from_cm(cm: f32) -> f32 {
     ((f64::from(cm) * POINTS_PER_CM * 20.0).round() / 20.0) as f32
 }
 
+/// Centimetres typed into a field, if they can be a distance on a page.
+pub(super) fn typed_cm(text: &str) -> Option<f32> {
+    let cm: f32 = text.trim().parse().ok()?;
+    (0.0..=100.0).contains(&cm).then_some(cm)
+}
+
+/// Where a section starts, in Word's words.
+const STARTS: [(SectionStart, &str); 4] = [
+    (SectionStart::Continuous, "接续本页"),
+    (SectionStart::NextPage, "新建页"),
+    (SectionStart::EvenPage, "偶数页"),
+    (SectionStart::OddPage, "奇数页"),
+];
+
+/// The lengths typed, as the form names them: 上, 下, 左 and 右 of 页边距,
+/// and how far 页眉 and 页脚 are from the edge of the paper.
+const LENGTHS: [&str; 6] = ["上", "下", "左", "右", "页眉", "页脚"];
+
 /// The dialog's state while it is open.
 struct PageSetupForm {
-    /// The page as the form now describes it, apart from margins being typed.
-    draft: PageSetup,
+    /// The settings as the form now describes them, apart from lengths being
+    /// typed.
+    draft: PageSettings,
     /// The paper list, each paper by its name, and the one chosen.
     papers: Rc<[SelectOption<SharedString>]>,
     paper: SharedString,
-    /// Top, bottom, left and right, in centimetres.
-    margins: [Entity<InputState>; 4],
-    /// The header and footer templates, and how each is aligned.
-    header: Entity<InputState>,
-    header_alignment: Alignment,
-    footer: Entity<InputState>,
-    footer_alignment: Alignment,
-    different_first_page: bool,
+    /// The lengths typed, in centimetres, in the order of [`LENGTHS`].
+    lengths: [Entity<InputState>; 6],
+    /// 应用于: what the settings can be for, and are.
+    scopes: Rc<[SelectOption<PageScope>]>,
+    scope: PageScope,
     error: Option<SharedString>,
 }
 
-/// The alignments a header or footer can have, in the order the form lists
-/// them.
-const ALIGNMENTS: [Alignment; 3] = [Alignment::Left, Alignment::Center, Alignment::Right];
-
-/// Field markers as the form shows them.
-const PAGE_FIELD: &str = "{页码}";
-const PAGES_FIELD: &str = "{总页数}";
-
 impl PageSetupForm {
     fn new(
-        page: PageSetup,
-        header_footer: &HeaderFooter,
+        draft: PageSettings,
+        (scopes, scope): (Vec<PageScope>, PageScope),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let page = draft.page;
         let mut papers: Vec<SelectOption<SharedString>> = PaperSize::ALL
             .iter()
             .map(|paper| {
@@ -90,36 +101,24 @@ impl PageSetupForm {
                 CUSTOM.into()
             }
         };
-        let m = page.margins;
-        let margins = [m.top, m.bottom, m.left, m.right]
+        let lengths = lengths_of(&page)
             .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(cm_text(value))));
-        let mut template = |text: &Option<PageText>, placeholder: &'static str| {
-            let value = text
-                .as_ref()
-                .map(|text| text.template(FieldNames::Chinese))
-                .unwrap_or_default();
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(placeholder)
-                    .default_value(value)
-            })
-        };
-        let header = template(&header_footer.header, "例如：公司年度报告");
-        let footer = template(&header_footer.footer, "例如：第 {页码} 页，共 {总页数} 页");
-        let alignment = |text: &Option<PageText>| {
-            text.as_ref()
-                .map_or(Alignment::Center, |text| text.alignment)
-        };
+        let scopes = scopes.into_iter().map(|scope| {
+            let label = match scope {
+                PageScope::Section => "本节",
+                PageScope::Document => "整篇文档",
+                PageScope::FromCursor => "插入点之后",
+                PageScope::Selection => "所选文字",
+            };
+            SelectOption::new(scope, label)
+        });
         PageSetupForm {
-            draft: page,
+            draft,
             papers: papers.into(),
             paper,
-            margins,
-            header_alignment: alignment(&header_footer.header),
-            footer_alignment: alignment(&header_footer.footer),
-            header,
-            footer,
-            different_first_page: header_footer.different_first_page,
+            lengths,
+            scopes: scopes.collect(),
+            scope,
             error: None,
         }
     }
@@ -127,132 +126,60 @@ impl PageSetupForm {
     fn choose_paper(&mut self, name: &SharedString, cx: &mut Context<Self>) {
         self.paper = name.clone();
         if let Some(paper) = PaperSize::named(name) {
-            self.draft = self.draft.with_paper(paper);
+            self.draft.page = self.draft.page.with_paper(paper);
         }
         cx.notify();
     }
 
     /// Turns the page, with the margins as typed so far.
     fn set_landscape(&mut self, landscape: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Ok(margins) = self.typed_margins(cx) {
-            self.set_margins(margins);
+        if let Ok(lengths) = self.typed(cx) {
+            self.set_lengths(lengths);
         }
-        self.draft = self.draft.with_landscape(landscape);
-        let m = self.draft.margins;
-        for (input, value) in self.margins.iter().zip([m.top, m.bottom, m.left, m.right]) {
+        self.draft.page = self.draft.page.with_landscape(landscape);
+        for (input, value) in self.lengths.iter().zip(lengths_of(&self.draft.page)) {
             input.update(cx, |input, cx| input.set_value(cm_text(value), window, cx));
         }
         self.error = None;
         cx.notify();
     }
 
-    /// The margins typed, in points: top, bottom, left and right.
-    fn typed_margins(&self, cx: &App) -> Result<[f32; 4], SharedString> {
-        const NAMES: [&str; 4] = ["上", "下", "左", "右"];
-        let mut values = [0.0; 4];
-        for (ix, input) in self.margins.iter().enumerate() {
-            let text = input.read(cx).value();
-            let value: f32 = text
-                .trim()
-                .parse()
-                .ok()
-                .filter(|value: &f32| (0.0..=100.0).contains(value))
-                .ok_or_else(|| {
-                    SharedString::from(format!(
-                        "{}边距应是 0 到 100 之间的数字，单位为厘米。",
-                        NAMES[ix]
-                    ))
-                })?;
-            values[ix] = points_from_cm(value);
+    /// The lengths typed, in points.
+    fn typed(&self, cx: &App) -> Result<[f32; 6], SharedString> {
+        let mut values = [0.0; 6];
+        for ((value, input), name) in values.iter_mut().zip(&self.lengths).zip(LENGTHS) {
+            let typed = typed_cm(&input.read(cx).value()).ok_or_else(|| {
+                SharedString::from(match name {
+                    "页眉" | "页脚" => {
+                        format!("{name}距边界的距离应是 0 到 100 之间的数字，单位为厘米。")
+                    }
+                    _ => format!("{name}边距应是 0 到 100 之间的数字，单位为厘米。"),
+                })
+            })?;
+            *value = points_from_cm(typed);
         }
         Ok(values)
     }
 
-    fn set_margins(&mut self, [top, bottom, left, right]: [f32; 4]) {
-        let margins = &mut self.draft.margins;
-        margins.top = top;
-        margins.bottom = bottom;
-        margins.left = left;
-        margins.right = right;
-    }
-
-    /// The header and footer the form describes.
-    fn header_footer(&self, cx: &App) -> HeaderFooter {
-        let text = |input: &Entity<InputState>, alignment| {
-            let template = input.read(cx).value();
-            Some(PageText::from_template(&template, alignment))
+    fn set_lengths(&mut self, [top, bottom, left, right, header, footer]: [f32; 6]) {
+        self.draft.page.margins = Margins {
+            top,
+            bottom,
+            left,
+            right,
+            header,
+            footer,
         };
-        HeaderFooter {
-            header: text(&self.header, self.header_alignment),
-            footer: text(&self.footer, self.footer_alignment),
-            different_first_page: self.different_first_page,
-        }
-        .normalized()
     }
 
-    /// A header or footer field: its text, its alignment, and buttons that
-    /// put the page fields in at the cursor.
-    fn page_text_field(
-        &self,
-        id: &'static str,
-        input: &Entity<InputState>,
-        alignment: Alignment,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let insert = |label: &'static str, field: &'static str, cx: &mut Context<Self>| {
-            let input = input.clone();
-            Button::new(SharedString::from(format!("{id}-{field}")))
-                .ghost()
-                .xsmall()
-                .label(label)
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    input.update(cx, |input, cx| {
-                        input.insert(field, window, cx);
-                        input.focus(window, cx);
-                    });
-                }))
-        };
-        let footer = id == "footer";
-        gpui_kit::component::v_flex()
-            .gap_1()
-            .child(Input::new(input).small())
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        Segmented::new(SharedString::from(format!("{id}-alignment")))
-                            .small()
-                            .child("左")
-                            .child("居中")
-                            .child("右")
-                            .selected_index(
-                                ALIGNMENTS.iter().position(|a| *a == alignment).unwrap_or(1),
-                            )
-                            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                                let alignment = ALIGNMENTS[*ix];
-                                if footer {
-                                    this.footer_alignment = alignment;
-                                } else {
-                                    this.header_alignment = alignment;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .child(insert("插入页码", PAGE_FIELD, cx))
-                            .child(insert("插入总页数", PAGES_FIELD, cx)),
-                    ),
-            )
-    }
-
-    /// The page the form describes, or `None` after showing why it cannot
-    /// be used.
-    fn validated(&mut self, cx: &mut Context<Self>) -> Option<PageSetup> {
-        let result = self.typed_margins(cx).and_then(|margins| {
-            self.set_margins(margins);
+    /// The settings the form describes, or `None` after showing why they
+    /// cannot be used.
+    fn validated(&mut self, cx: &mut Context<Self>) -> Option<PageSettings> {
+        let result = self.typed(cx).and_then(|lengths| {
+            self.set_lengths(lengths);
             let min = points_from_cm(MIN_TEXT_CM);
-            if self.draft.content_width() < min || self.draft.content_height() < min {
+            let page = &self.draft.page;
+            if page.content_width() < min || page.content_height() < min {
                 Err("页边距太大，页面上留给正文的地方不到 2 厘米。".into())
             } else {
                 Ok(self.draft)
@@ -264,91 +191,149 @@ impl PageSetupForm {
     }
 }
 
+/// A page's lengths in the order of [`LENGTHS`].
+fn lengths_of(page: &PageSetup) -> [f32; 6] {
+    let m = page.margins;
+    [m.top, m.bottom, m.left, m.right, m.header, m.footer]
+}
+
 impl Render for PageSetupForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let landscape = self.draft.is_landscape();
-        let margin = |label: &'static str, input: &Entity<InputState>| {
-            h_flex().gap_2().child(div().w(px(20.)).child(label)).child(
-                div()
-                    .w(px(120.))
-                    .child(Input::new(input).small().suffix("厘米")),
-            )
+        let landscape = self.draft.page.is_landscape();
+        let length = |at: usize| {
+            let name = LENGTHS[at];
+            let said = match at {
+                4.. => format!("{name}距边界"),
+                _ => format!("{name}边距"),
+            };
+            h_flex()
+                .gap_2()
+                .child(div().w(rems(2.)).text_sm().child(name))
+                .child(
+                    div().w(px(120.)).child(
+                        Input::new(&self.lengths[at])
+                            .small()
+                            .accessibility_label(said)
+                            .suffix("厘米"),
+                    ),
+                )
         };
-        let [top, bottom, left, right] = &self.margins;
+        let pair = |a: usize, b: usize| h_flex().gap_6().child(length(a)).child(length(b));
+        let check = |id: &'static str,
+                     label: &'static str,
+                     checked: bool,
+                     set: fn(&mut PageSettings, bool),
+                     cx: &mut Context<Self>| {
+            Checkbox::new(id)
+                .label(label)
+                .checked(checked)
+                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                    set(&mut this.draft, *checked);
+                    cx.notify();
+                }))
+        };
+        // The first section starts with the document, whatever it says.
+        let starts = self.scope != PageScope::Document;
         fields()
             .child(
-                field().label("纸张").child(
-                    Select::new("paper", self.papers.clone())
-                        .size(SelectSize::Small)
-                        .selected(Some(self.paper.clone()))
-                        .accessibility_label("纸张")
-                        .on_change(cx.listener(|this, name: &SharedString, _, cx| {
-                            this.choose_paper(name, cx)
-                        })),
-                ),
+                field()
+                    .label("页边距")
+                    .child(v_flex().gap_2().child(pair(0, 1)).child(pair(2, 3))),
             )
             .child(
-                field().label("方向").child(
-                    Segmented::new("orientation")
-                        .small()
-                        .child("纵向")
-                        .child("横向")
-                        .selected_index(usize::from(landscape))
-                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                            this.set_landscape(*ix == 1, window, cx)
-                        })),
-                ),
+                h_flex()
+                    .gap_6()
+                    .items_start()
+                    .child(
+                        field().label("纸张方向").child(
+                            Segmented::new("orientation")
+                                .small()
+                                .child("纵向")
+                                .child("横向")
+                                .selected_index(usize::from(landscape))
+                                .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                                    this.set_landscape(*ix == 1, window, cx)
+                                })),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            field().label("纸张大小").child(
+                                Select::new("paper", self.papers.clone())
+                                    .size(SelectSize::Small)
+                                    .selected(Some(self.paper.clone()))
+                                    .accessibility_label("纸张大小")
+                                    .on_change(cx.listener(|this, name: &SharedString, _, cx| {
+                                        this.choose_paper(name, cx)
+                                    })),
+                            ),
+                        ),
+                    ),
             )
             .child(
-                field().label("页边距").child(
-                    gpui_kit::component::v_flex()
+                field().label("页眉和页脚").child(
+                    v_flex()
                         .gap_2()
                         .child(
                             h_flex()
                                 .gap_6()
-                                .child(margin("上", top))
-                                .child(margin("下", bottom)),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_6()
-                                .child(margin("左", left))
-                                .child(margin("右", right)),
-                        ),
-                ),
-            )
-            .child(field().label("页眉").child(self.page_text_field(
-                "header",
-                &self.header.clone(),
-                self.header_alignment,
-                cx,
-            )))
-            .child(field().label("页脚").child(self.page_text_field(
-                "footer",
-                &self.footer.clone(),
-                self.footer_alignment,
-                cx,
-            )))
-            .child(
-                field().child(
-                    gpui_kit::component::v_flex()
-                        .gap_1()
-                        .child(
-                            Checkbox::new("different-first-page")
-                                .label("首页不显示页眉和页脚")
-                                .checked(self.different_first_page)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.different_first_page = *checked;
-                                    cx.notify();
-                                })),
+                                .child(check(
+                                    "odd-even",
+                                    "奇偶页不同",
+                                    self.draft.different_even_pages,
+                                    |draft, on| draft.different_even_pages = on,
+                                    cx,
+                                ))
+                                .child(check(
+                                    "first-page",
+                                    "首页不同",
+                                    self.draft.different_first_page,
+                                    |draft, on| draft.different_first_page = on,
+                                    cx,
+                                )),
                         )
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("{页码} 和 {总页数} 会换成每一页的页码和文档的总页数。"),
-                        ),
+                                .child("到纸张边缘的距离"),
+                        )
+                        .child(pair(4, 5)),
                 ),
+            )
+            .child(
+                h_flex()
+                    .gap_6()
+                    .items_start()
+                    .child(
+                        div().flex_1().child(
+                            field().label("应用于").child(
+                                Select::new("page-scope", self.scopes.clone())
+                                    .size(SelectSize::Small)
+                                    .selected(Some(self.scope))
+                                    .accessibility_label("应用于")
+                                    .on_change(cx.listener(|this, scope: &PageScope, _, cx| {
+                                        this.scope = *scope;
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
+                    )
+                    .child(div().flex_1().when(starts, |place| {
+                        let options = STARTS.map(|(start, label)| SelectOption::new(start, label));
+                        place.child(
+                            field().label("节的起始位置").child(
+                                Select::new("section-start", Rc::from(options))
+                                    .size(SelectSize::Small)
+                                    .selected(Some(self.draft.start))
+                                    .accessibility_label("节的起始位置")
+                                    .on_change(cx.listener(|this, start: &SectionStart, _, cx| {
+                                        this.draft.start = *start;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })),
             )
             .when_some(self.error.clone(), |form, error| {
                 form.child(
@@ -366,12 +351,12 @@ fn apply(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let Some(page) = form.update(cx, |form, cx| form.validated(cx)) else {
+    let Some(settings) = form.update(cx, |form, cx| form.validated(cx)) else {
         return false;
     };
-    let header_footer = form.read(cx).header_footer(cx);
+    let scope = form.read(cx).scope;
     let _ = editor.update(cx, |editor, cx| {
-        editor.set_page_layout(page, header_footer, window, cx)
+        editor.set_page_settings(scope, settings, window, cx)
     });
     true
 }
@@ -383,10 +368,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let doc = self.editor.read(cx).document();
-        let page = *doc.page();
-        let header_footer = doc.header_footer().clone();
-        let form = cx.new(|cx| PageSetupForm::new(page, &header_footer, window, cx));
+        let shown = self.editor.clone();
+        let form = cx.new(|cx| {
+            let draft = shown.read(cx).page_settings();
+            let scopes = shown.read(cx).page_scopes();
+            PageSetupForm::new(draft, scopes, window, cx)
+        });
         let editor = self.editor.downgrade();
         Dialog::open(window, cx, move |dialog, _, _| {
             let ok = {
@@ -400,7 +387,7 @@ impl Workspace {
             };
             dialog
                 .title("页面设置")
-                .w(px(520.))
+                .w(px(480.))
                 .child(form.clone())
                 .on_ok({
                     let form = form.clone();

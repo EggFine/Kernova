@@ -1,7 +1,7 @@
 //! The look of text within a paragraph, and links.
 
 use super::*;
-use kernova_document::{Color, Paragraph, Position, StyleId, VerticalAlign};
+use kernova_document::{Paragraph, Position, StyleId, VerticalAlign};
 
 /// The tools of this file.
 pub(super) const TOOLS: &[Tool<Document>] = &[Tool {
@@ -24,7 +24,11 @@ pub(super) const TOOLS: &[Tool<Document>] = &[Tool {
             },
             "color": {
                 "type": "string",
-                "description": "Text color as \"#RRGGBB\", or \"\" to use the style's color.",
+                "description": "Text color as \"#RRGGBB\", or \"\" to use the style's color. A color of the document's theme, which changes with the theme, is written by name: background1, text1, background2, text2, or accent1 to accent6, alone or as \"accent1 lighter 40%\" or \"accent1 darker 25%\".",
+            },
+            "highlight": {
+                "type": "string",
+                "description": "Color behind the text as \"#RRGGBB\", such as \"#FFFF00\", or \"\" for none.",
             },
             "font_size": {
                 "type": "number",
@@ -73,13 +77,8 @@ fn format_text(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
             )));
         }
     };
-    let color = match args.str("color")? {
-        None => None,
-        Some("") => Some(None),
-        Some(hex) => Some(Some(Color::from_hex(hex).ok_or_else(|| {
-            ToolError::new(format!("`{hex}` is not a color; write it as \"#RRGGBB\"."))
-        })?)),
-    };
+    let color = args.theme_or_fixed_color("color")?;
+    let highlight = args.color("highlight")?;
     let font_size = match args.number("font_size")? {
         None => None,
         Some(0.0) => Some(None),
@@ -105,11 +104,12 @@ fn format_text(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
         .all(Option::is_none)
         && vertical_align.is_none()
         && color.is_none()
+        && highlight.is_none()
         && font_size.is_none()
         && link.is_none()
     {
         return Err(ToolError::new(
-            "Nothing to change: give bold, italic, underline, strikethrough, vertical_align, color, font_size or link.",
+            "Nothing to change: give bold, italic, underline, strikethrough, vertical_align, color, highlight, font_size or link.",
         ));
     }
     let count = ranges.len();
@@ -134,6 +134,9 @@ fn format_text(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
                 }
                 if let Some(color) = color {
                     props.color = color;
+                }
+                if let Some(highlight) = highlight {
+                    props.highlight = highlight;
                 }
                 if let Some(font_size) = font_size {
                     props.font_size = font_size;
