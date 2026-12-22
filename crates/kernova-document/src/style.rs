@@ -284,6 +284,11 @@ impl Styles {
         self.styles.get(id)
     }
 
+    /// A style, to change its settings. Its id must stay.
+    pub(crate) fn get_mut(&mut self, id: &StyleId) -> Option<&mut Style> {
+        self.styles.get_mut(id)
+    }
+
     pub fn contains(&self, id: &StyleId) -> bool {
         self.styles.contains_key(id)
     }

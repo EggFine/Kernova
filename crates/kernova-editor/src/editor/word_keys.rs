@@ -95,7 +95,7 @@ impl Editor {
         };
         let page = layout.page_of(self.selection.head).unwrap_or(0);
         let target = if forward {
-            (page + 1).min(layout.page_count.saturating_sub(1))
+            (page + 1).min(layout.page_count().saturating_sub(1))
         } else {
             page.saturating_sub(1)
         };

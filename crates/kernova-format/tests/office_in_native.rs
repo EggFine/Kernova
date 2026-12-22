@@ -199,3 +199,17 @@ fn a_workbook_made_in_kernova_takes_no_office_file() {
     let package = unpack(&export_workbook(&workbook).unwrap());
     assert!(package.iter().all(|(name, _)| !name.starts_with("office/")));
 }
+
+#[test]
+fn only_a_workbook_older_versions_refuse_asks_for_a_newer_one() {
+    let version = |workbook: &Workbook| {
+        let parts = unpack(&export_workbook(workbook).unwrap());
+        let (_, manifest) = parts.iter().find(|(n, _)| n == "manifest.json").unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(manifest).unwrap();
+        manifest["version"].as_u64().unwrap()
+    };
+    assert_eq!(version(&Workbook::new()), 1);
+    let workbook = open(&rich());
+    assert!(!workbook.styles()[0].is_default());
+    assert_eq!(version(&workbook), 2);
+}

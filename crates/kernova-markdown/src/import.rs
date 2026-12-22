@@ -603,8 +603,8 @@ impl<'a> Importer<'a> {
             for (column, paragraphs) in row.into_iter().take(columns).enumerate() {
                 let cell = CellRef {
                     table: id,
-                    row: row_index as u32,
-                    column: column as u32,
+                    row: row_index as u64,
+                    column: column as u64,
                 };
                 if paragraphs.is_empty() {
                     let blank = cell_paragraph(&table.alignments, column);

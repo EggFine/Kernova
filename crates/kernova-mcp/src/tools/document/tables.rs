@@ -215,7 +215,7 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
                 .ok_or_else(|| {
                     ToolError::new("`indices` is required: the row or column numbers, from 0.")
                 })?;
-            let ids: Vec<u32> = indices
+            let ids: Vec<u64> = indices
                 .iter()
                 .map(|&index| {
                     if is_rows {

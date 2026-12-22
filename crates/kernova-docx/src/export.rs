@@ -502,7 +502,7 @@ fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], cont
         w.empty("w:gridCol", &[("w:w", width)]);
     }
     w.close("w:tblGrid");
-    let in_cell = |paragraph: &&Paragraph, row: u32, column: u32| {
+    let in_cell = |paragraph: &&Paragraph, row: u64, column: u64| {
         paragraph
             .cell
             .is_some_and(|cell| cell.row == row && cell.column == column)
