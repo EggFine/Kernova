@@ -64,10 +64,10 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "insert_section_break",
         title: "Start a new section",
-        description: "Starts a new section at a paragraph outside tables, so that its pages can have their own paper, margins, headers and page numbers: a wide table on landscape pages, or a cover without a header, needs a section of its own. The new section starts out like the one it was in and shows its headers and footers. To make only some paragraphs landscape, start a section at the first of them and another after the last, then use set_page_setup on the one between.",
+        description: "Starts a new section at a paragraph, so that its pages can have their own paper, margins, headers and page numbers: a wide table on landscape pages, or a cover without a header, needs a section of its own. The new section starts out like the one it was in and shows its headers and footers. To make only some paragraphs landscape, start a section at the first of them and another after the last, then use set_page_setup on the one between.",
         properties: || {
             json!({
-                "before": id("Id of the paragraph the new section starts with."),
+                "before": id("Id of the paragraph the new section starts with; for a table, that of its first one."),
                 "starts": starts_input("Where the new section starts. Defaults to \"next_page\"."),
             })
         },
@@ -346,9 +346,11 @@ fn insert_section_break(args: &Args, open: &OpenDocument) -> Result<PreparedEdit
             "{before} is in a header or footer; a section starts in the text of the document."
         )));
     };
-    if doc.paragraph(before).is_some_and(|p| p.cell.is_some()) {
+    let table = doc.paragraph(before).and_then(|paragraph| paragraph.cell);
+    let first = table.and_then(|cell| doc.table_blocks(cell.table));
+    if first.is_some_and(|table| table.start != index || index == 0) {
         return Err(ToolError::new(format!(
-            "{before} is in a table, where no section can start. Give the paragraph before or after the table."
+            "{before} is in a table, where no section can start. Give the table's first paragraph, or the one after the table."
         )));
     }
     if doc

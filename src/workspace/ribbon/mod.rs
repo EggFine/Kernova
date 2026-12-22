@@ -1,11 +1,12 @@
-//! The ribbon, as Word's: 文件, 开始, 插入, 布局 and 视图, and 表布局 while
-//! the cursor is in a table, each tab's commands in Word's groups. Ctrl+F1
+//! The ribbon, as Word's: 文件, 开始, 插入, 布局 and 视图, 页眉和页脚 while
+//! a header is edited, and 表布局 while the cursor is in a table, each tab's commands in Word's groups. Ctrl+F1
 //! or a double-click on a tab folds it to the tabs alone. The tabs' names
 //! and groups are the ones the local Chinese Word shows.
 
 mod home;
 mod insert;
 mod layout;
+mod page_text;
 mod table;
 mod view;
 
@@ -23,6 +24,7 @@ use gpui_kit::*;
 use kernova_editor::Editor;
 use neo_ui::Button;
 use neo_ui::ribbon::{Ribbon, RibbonButton, RibbonGroup, RibbonTab};
+use page_text::PageTextPosition;
 
 actions!(kernova, [ToggleRibbon]);
 
@@ -33,16 +35,19 @@ pub(super) enum RibbonTabId {
     Insert,
     Layout,
     View,
+    /// Word's 页眉和页脚, shown while a header or footer is edited.
+    PageText,
     /// Word's 表布局, shown while the cursor is in a table.
     TableLayout,
 }
 
 impl RibbonTabId {
-    const ALL: [RibbonTabId; 5] = [
+    const ALL: [RibbonTabId; 6] = [
         RibbonTabId::Home,
         RibbonTabId::Insert,
         RibbonTabId::Layout,
         RibbonTabId::View,
+        RibbonTabId::PageText,
         RibbonTabId::TableLayout,
     ];
 
@@ -52,6 +57,7 @@ impl RibbonTabId {
             RibbonTabId::Insert => "insert",
             RibbonTabId::Layout => "layout",
             RibbonTabId::View => "view",
+            RibbonTabId::PageText => "page-text",
             RibbonTabId::TableLayout => "table-layout",
         }
     }
@@ -62,8 +68,14 @@ impl RibbonTabId {
             RibbonTabId::Insert => "插入",
             RibbonTabId::Layout => "布局",
             RibbonTabId::View => "视图",
+            RibbonTabId::PageText => "页眉和页脚",
             RibbonTabId::TableLayout => "表布局",
         }
+    }
+
+    /// Whether it shows only while there is something for it to work on.
+    fn is_contextual(self) -> bool {
+        matches!(self, RibbonTabId::PageText | RibbonTabId::TableLayout)
     }
 
     fn from_id(id: &str) -> Option<RibbonTabId> {
@@ -75,13 +87,19 @@ impl RibbonTabId {
 pub(super) struct RibbonState {
     pub(super) tab: RibbonTabId,
     pub(super) collapsed: bool,
+    /// The tab that showed before a header was gone into.
+    pub(super) before_page_text: Option<RibbonTabId>,
+    /// 位置 on 页眉和页脚.
+    position: PageTextPosition,
 }
 
 impl RibbonState {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         RibbonState {
             tab: RibbonTabId::Home,
             collapsed: false,
+            before_page_text: None,
+            position: PageTextPosition::new(window, cx),
         }
     }
 }
@@ -90,7 +108,9 @@ impl Workspace {
     /// Keeps the tab in step with the cursor: leaving a table while its tab
     /// shows goes back to 开始, as in Word.
     pub(super) fn sync_ribbon(&mut self, cx: &App) {
-        let in_table = self.editor.read(cx).formatting().table.is_some();
+        let editor = self.editor.read(cx);
+        self.sync_page_text_tab(editor.is_editing_page_text());
+        let in_table = editor.formatting().table.is_some();
         if !in_table && self.ribbon.tab == RibbonTabId::TableLayout {
             self.ribbon.tab = RibbonTabId::Home;
         }
@@ -113,11 +133,13 @@ impl Workspace {
     ) -> impl IntoElement {
         let formatting = self.editor.read(cx).formatting();
         let in_table = formatting.table.is_some();
+        let in_page_text = self.editor.read(cx).is_editing_page_text();
         let groups = match self.ribbon.tab {
             RibbonTabId::Home => self.home_groups(&formatting, window, cx),
             RibbonTabId::Insert => self.insert_groups(&formatting, cx),
             RibbonTabId::Layout => self.layout_groups(cx),
             RibbonTabId::View => self.view_groups(cx),
+            RibbonTabId::PageText => self.page_text_groups(window, cx),
             RibbonTabId::TableLayout => self.table_groups(&formatting, cx),
         };
         let workspace = cx.entity().downgrade();
@@ -126,16 +148,18 @@ impl Workspace {
             .tabs(
                 RibbonTabId::ALL
                     .into_iter()
-                    .filter(|tab| *tab != RibbonTabId::TableLayout)
+                    .filter(|tab| !tab.is_contextual())
                     .map(|tab| RibbonTab::new(tab.id(), tab.label())),
             )
-            .tab(
-                RibbonTab::new(
-                    RibbonTabId::TableLayout.id(),
-                    RibbonTabId::TableLayout.label(),
-                )
-                .contextual()
-                .hidden(!in_table),
+            .tabs(
+                [
+                    (RibbonTabId::PageText, in_page_text),
+                    (RibbonTabId::TableLayout, in_table),
+                ]
+                .map(|(tab, shown)| {
+                    let tab = RibbonTab::new(tab.id(), tab.label());
+                    tab.contextual().hidden(!shown)
+                }),
             )
             .selected(self.ribbon.tab.id())
             .collapsed(self.ribbon.collapsed)

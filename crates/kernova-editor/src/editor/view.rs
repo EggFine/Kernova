@@ -10,7 +10,7 @@ use crate::element;
 use crate::layout::{self, DocumentLayout, PageStory, pt};
 use gpui_kit::{Bounds, Context, Hsla, Pixels, Point, Window, point, px};
 use kernova_document::{
-    BlockId, Document, ImageId, PageEdge, Paragraph, Position, Range, RunProps,
+    BlockId, Document, ImageId, PageEdge, Paragraph, Position, Range, RunProps, SectionStart,
 };
 use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
@@ -74,6 +74,8 @@ pub struct ParagraphMarks {
     /// for a paragraph of only a picture is the text's, not the picture's
     /// height.
     pub end: MarkLook,
+    /// Where the next section starts, if one ends with the paragraph.
+    pub section_break: Option<SectionStart>,
 }
 
 impl Editor {
@@ -403,7 +405,12 @@ impl Editor {
                 if let Entry::Vacant(entry) = marks.entry(line.block)
                     && let Some(paragraph) = self.doc.paragraph(line.block)
                 {
-                    entry.insert(paragraph_marks(&self.doc, paragraph));
+                    let marks = entry.insert(paragraph_marks(&self.doc, paragraph));
+                    marks.section_break = paragraph.section.and_then(|id| {
+                        let mut spans = self.doc.section_spans().into_iter();
+                        let next = spans.find(|span| span.id == id).and(spans.next())?;
+                        Some(self.doc.section(next.id)?.start)
+                    });
                 }
             }
         }
@@ -514,7 +521,11 @@ pub(crate) fn paragraph_marks(doc: &Document, paragraph: &Paragraph) -> Paragrap
         start += run.text.len();
     }
     let end = look(&doc.effective_run_props(paragraph, &paragraph.props_at(paragraph.len())));
-    ParagraphMarks { chars, end }
+    ParagraphMarks {
+        chars,
+        end,
+        section_break: None,
+    }
 }
 
 #[cfg(test)]

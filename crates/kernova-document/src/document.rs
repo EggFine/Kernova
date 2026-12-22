@@ -271,6 +271,16 @@ impl Document {
             .filter(|range| range.end <= self.blocks().len())
     }
 
+    /// The blocks of the table a block of the body is in, or itself, as
+    /// indices into [`Document::blocks`].
+    pub(crate) fn whole_table(&self, index: usize) -> std::ops::Range<usize> {
+        let block = self.blocks().get(index).and_then(Block::as_paragraph);
+        let table = block.and_then(|paragraph| paragraph.cell).map(|c| c.table);
+        table
+            .and_then(|table| self.table_blocks(table))
+            .unwrap_or(index..index + 1)
+    }
+
     /// Like [`Document::table_blocks`], among all blocks.
     pub(crate) fn table_places(&self, id: TableId) -> Option<std::ops::Range<usize>> {
         let in_table =

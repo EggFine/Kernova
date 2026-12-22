@@ -147,7 +147,7 @@ fn set_header_footer(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, T
                 continue;
             }
             match own {
-                Some(story) => replace_story(tx, story, paragraphs)?,
+                Some(story) => tx.replace_story(story, paragraphs)?,
                 None => {
                     tx.add_page_story(section, edge, kind, paragraphs)?;
                 }
@@ -232,38 +232,6 @@ fn aligned(doc: &Document, story: StoryId, alignment: Option<Alignment>) -> Vec<
             paragraph
         })
         .collect()
-}
-
-/// Puts other paragraphs in a header or footer, whose first keeps its id.
-fn replace_story(
-    tx: &mut Tx<'_>,
-    story: StoryId,
-    paragraphs: Vec<Paragraph>,
-) -> Result<(), EditError> {
-    let old: Vec<BlockId> = {
-        let blocks = tx.doc().story(story).unwrap_or_default();
-        blocks.iter().map(|block| block.id).collect()
-    };
-    let mut new = paragraphs.into_iter();
-    let keep = old.first().copied();
-    let same_kind = keep
-        .and_then(|id| tx.doc().paragraph(id))
-        .is_some_and(|paragraph| paragraph.cell.is_none());
-    if let Some(keep) = keep.filter(|_| same_kind) {
-        if let Some(first) = new.next() {
-            tx.update_paragraph(keep, |paragraph| *paragraph = first)?;
-        }
-        tx.insert_paragraphs(Some(keep), new.collect())?;
-        for id in &old[1..] {
-            tx.remove_block(*id)?;
-        }
-    } else {
-        tx.insert_paragraphs(old.last().copied(), new.collect())?;
-        for id in &old {
-            tx.remove_block(*id)?;
-        }
-    }
-    Ok(())
 }
 
 /// The headers and footers a section shows, by the kind of page and then

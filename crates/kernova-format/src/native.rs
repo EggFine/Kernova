@@ -23,7 +23,7 @@
 //! manifest's `version` goes up only when a reader of an older version
 //! would misread the file; such a file is refused, not guessed at.
 
-use kernova_document::{Document, ImageData, ImageId, Imported};
+use kernova_document::{Document, ImageData, ImageId, Imported, Section, SectionId, Settings};
 use kernova_ooxml::{OfficeKind, office_kind};
 use kernova_sheet::{CellRef, CellStyle, Change, SheetId, SourceFile, StyleId, Workbook};
 use kernova_slides::Presentation;
@@ -190,10 +190,23 @@ pub enum NativeError {
 /// document, so saving an unchanged document gives the same bytes.
 pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
     let doc = doc.without_unused();
-    let version = match doc.stories().next() {
-        Some(_) => 2,
-        None => 1,
-    };
+    // Older versions know neither texts beside the body nor sections, nor
+    // what only one of these can have.
+    let last = doc.section(SectionId::LAST);
+    let plain = last.is_none_or(|section| {
+        let page = section.page;
+        *section
+            == Section {
+                page,
+                ..Section::default()
+            }
+    });
+    let old = plain
+        && doc.stories().next().is_none()
+        && doc.sections().is_empty()
+        && *doc.settings() == Settings::default()
+        && !doc.paragraphs().any(|(_, p)| p.fields().next().is_some());
+    let version = if old { 1 } else { 2 };
     write_package(PackageKind::Document, version, &doc, doc.images())
 }
 
@@ -665,6 +678,27 @@ mod tests {
         let add = |tx: &mut kernova_document::Tx<'_>| tx.add_story(StoryKind::Footnote, new);
         doc.edit(Origin::User, add).unwrap();
         assert_eq!(version(&doc), 2);
+        // Sections and fields are new as well, without any header.
+        type Edit = fn(&mut kernova_document::Tx<'_>) -> Result<(), kernova_document::EditError>;
+        let edits: [Edit; 4] = [
+            |tx| {
+                let start = tx.doc().start();
+                tx.insert_section_break(start, Default::default())?;
+                Ok(())
+            },
+            |tx| tx.update_section(SectionId::LAST, |last| last.first_page_number = Some(3)),
+            |tx| tx.update_settings(|settings| settings.different_even_pages = true),
+            |tx| {
+                let start = tx.doc().start();
+                tx.insert_field(start, kernova_document::FieldKind::PageNumber.into())?;
+                Ok(())
+            },
+        ];
+        for edit in edits {
+            let mut doc = rich_document();
+            doc.edit(Origin::User, edit).unwrap();
+            assert_eq!(version(&doc), 2);
+        }
     }
 
     #[test]

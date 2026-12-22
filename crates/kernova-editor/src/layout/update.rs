@@ -609,8 +609,17 @@ impl<'a> Update<'a> {
             while old_starts.get(old).is_some_and(|start| start.from < from) {
                 old += 1;
             }
-            let same =
-                |start: &&PageStart| start.from == from && kept(start) && start.frame == frame;
+            let flow = Flow {
+                blocks: &layout.blocks,
+                tables: &layout.tables,
+                sections: &layout.sections,
+            };
+            let keeps_space = flow.keeps_space(from, sheet);
+            let same = |start: &&PageStart| {
+                (start.from, start.keeps_space) == (from, keeps_space)
+                    && kept(start)
+                    && start.frame == frame
+            };
             if let Some(start) = old_starts.get(old).filter(same) {
                 next = old_starts.get(old + 1).map(|start| start.from);
                 let was = first + old;
@@ -628,11 +637,6 @@ impl<'a> Update<'a> {
                 old += 1;
                 continue;
             }
-            let flow = Flow {
-                blocks: &layout.blocks,
-                tables: &layout.tables,
-                sections: &layout.sections,
-            };
             let mut new = flow.page(from, sheet);
             if self.story.is_some() {
                 new.page.end_at(new.bottom);
@@ -643,6 +647,7 @@ impl<'a> Update<'a> {
             layout.starts.push(PageStart {
                 from,
                 frame,
+                keeps_space,
                 reach: new.reach,
             });
             layout.pages.push(Rc::new(new.page));

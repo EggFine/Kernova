@@ -12,7 +12,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style,
     TextAlign, TextRun, Window, fill, point, px, relative, rgb, rgba, size,
 };
-use kernova_document::PageEdge;
+use kernova_document::{PageEdge, SectionStart};
 
 /// Paints an [`Editor`]'s document as pages.
 pub struct DocumentElement {
@@ -318,7 +318,7 @@ fn paint_pages(
             let rects = rects.iter().filter(|(page, _)| *page == index);
             rects.map(|(_, rect)| view.bounds(*rect)).collect()
         };
-        let mut body = Painted::new(page, view, bounds);
+        let mut body = Painted::new(index, page, view, bounds);
         body.found = on_page(&match_rects);
         // The text being edited is over the rest, which is faded.
         let mut quiet = Vec::new();
@@ -328,7 +328,7 @@ fn paint_pages(
                 origin: view.at(story.at.x, story.at.y),
                 ..view
             };
-            let painted = Painted::new(&story.layout.pages[0], view, bounds);
+            let painted = Painted::new(index, &story.layout.pages[0], view, bounds);
             match frame.editing == Some((index, story.edge)) {
                 true => edited = Some(painted),
                 false => quiet.push(painted),
@@ -388,6 +388,8 @@ fn paint_pages(
 
 /// A text on a page in the window: the body's, a header's or a footer's.
 struct Painted<'a> {
+    /// The page it is on.
+    index: usize,
     page: &'a Page,
     view: PageView,
     /// Its lines that may show.
@@ -398,7 +400,7 @@ struct Painted<'a> {
 }
 
 impl<'a> Painted<'a> {
-    fn new(page: &'a Page, view: PageView, bounds: Bounds<Pixels>) -> Self {
+    fn new(index: usize, page: &'a Page, view: PageView, bounds: Bounds<Pixels>) -> Self {
         let repeated = page.repeated.iter().flat_map(|rows| &rows.lines);
         let lines = page
             .lines
@@ -408,6 +410,7 @@ impl<'a> Painted<'a> {
             .filter(|line| line.may_show(bounds))
             .collect();
         Painted {
+            index,
             page,
             view,
             lines,
@@ -449,6 +452,12 @@ impl<'a> Painted<'a> {
             for line in &self.lines {
                 if let Some(marks) = marks.get(&line.placed.block) {
                     paint_marks(marks, line, window, cx);
+                    let start = marks.section_break;
+                    if let Some(start) = start.filter(|_| line.placed.ends_paragraph()) {
+                        let right = frame.layout.body(self.index).right();
+                        let right = self.view.at(right, px(0.)).x;
+                        paint_section_break(start, marks.end, line, right, window, cx);
+                    }
                 }
             }
         }
@@ -581,6 +590,62 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
     }
     if shown.placed.ends_paragraph() {
         paint("¶", marks.end, line.end_x(), false, window, cx);
+    }
+}
+
+/// Draws where a section ends, while formatting marks show: as in Word, two
+/// dotted lines after the paragraph's text to the right margin, with where
+/// the next section starts in their middle.
+fn paint_section_break(
+    start: SectionStart,
+    look: MarkLook,
+    shown: &Line<'_>,
+    right: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let line = shown.placed.layout();
+    let label = SharedString::from(match start {
+        SectionStart::NextPage => "分节符(下一页)",
+        SectionStart::Continuous => "分节符(连续)",
+        SectionStart::EvenPage => "分节符(偶数页)",
+        SectionStart::OddPage => "分节符(奇数页)",
+    });
+    let size = (look.size * shown.zoom * 0.85).max(px(1.));
+    let run = TextRun {
+        len: label.len(),
+        font: window.text_style().font(),
+        color: look.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_line(label, size, &[run], None);
+    // After the paragraph mark, which is about as wide as it is tall.
+    let left = shown.left + (line.end_x() + look.size) * shown.zoom;
+    let label_left = left.max((left + right - shaped.width()) / 2.);
+    let height = shaped.ascent + shaped.descent;
+    let top = shown.baseline - shaped.ascent;
+    let _ = shaped.paint(
+        point(label_left, top),
+        height,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+    let middle = top + height / 2.;
+    let gap = size * 0.4;
+    let label_right = label_left + shaped.width();
+    for (from, to) in [(left, label_left - gap), (label_right + gap, right)] {
+        let mut x = from;
+        while x + px(1.) <= to {
+            for y in [middle - px(1.5), middle + px(1.5)] {
+                let dot = Bounds::new(point(x, y), gpui_kit::size(px(1.), px(1.)));
+                window.paint_quad(fill(dot, look.color));
+            }
+            x += px(3.);
+        }
     }
 }
 

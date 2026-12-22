@@ -30,8 +30,8 @@ pub mod text_box;
 
 pub use editor::{
     CaseChange, CopiedFormat, Editor, EditorEvent, Formatting, MAX_FONT_SIZE, MAX_ZOOM,
-    MIN_FONT_SIZE, MIN_ZOOM, PageTextPlace, SearchStatus, Selection, TableCommand, TablePlace,
-    change_case, next_case, next_font_size,
+    MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings, PageTextPlace, SearchStatus, Selection,
+    TableCommand, TablePlace, change_case, next_case, next_font_size,
 };
 
 /// Registers the editor's key bindings. Call once at startup.

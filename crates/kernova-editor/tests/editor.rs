@@ -3,10 +3,10 @@
 
 use gpui_kit::{Entity, EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
 use kernova_document::{
-    Document, FieldKind, IMAGE_CHAR, ListDef, ListRef, Origin, PageEdge, PageKind, Paragraph,
-    Position, SectionStart, StyleId,
+    Alignment, Document, FieldKind, IMAGE_CHAR, ListDef, ListRef, NumberFormat, Origin, PageEdge,
+    PageKind, PageText, Paragraph, Position, SectionStart, StyleId,
 };
-use kernova_editor::Editor;
+use kernova_editor::{Editor, PageScope};
 
 fn open(cx: &mut TestAppContext, doc: Document) -> (Entity<Editor>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -826,6 +826,184 @@ fn each_section_can_have_headers_of_its_own(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("end");
     cx.simulate_input("！");
     assert!(page_texts(&editor, cx).contains(&"书名！".to_owned()));
+}
+
+/// Whether the pages of each section are turned.
+fn turned(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<bool> {
+    editor.read_with(cx, |editor, _| {
+        let doc = editor.document();
+        let sections = doc.section_spans().into_iter();
+        let turned = sections.map(|span| doc.section(span.id).unwrap().page.is_landscape());
+        turned.collect()
+    })
+}
+
+#[gpui_kit::test]
+fn the_paper_turns_for_the_part_asked_for(cx: &mut TestAppContext) {
+    let paragraphs = ["一", "二", "三", "四"].map(Paragraph::with_text);
+    let (editor, cx) = open(cx, doc_of(paragraphs.into(), &[]));
+    let turn = |scope: PageScope, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let mut settings = editor.page_settings();
+                settings.page = settings.page.with_landscape(true);
+                editor.set_page_settings(scope, settings, window, cx)
+            })
+        });
+        cx.run_until_parked();
+    };
+    let scopes = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.page_scopes());
+    assert_eq!(
+        scopes(cx),
+        (
+            vec![PageScope::FromCursor, PageScope::Document],
+            PageScope::Document
+        )
+    );
+    // The paragraphs selected, whole, get pages of their own in one step.
+    cx.simulate_keystrokes("down shift-down shift-right");
+    turn(PageScope::Selection, cx);
+    assert_eq!(turned(&editor, cx), [false, true, false]);
+    let text = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.document().plain_text())
+    };
+    assert_eq!(text(cx), "一\n二\n三\n四");
+    assert_eq!(editor.read_with(cx, |editor, _| editor.page_count()), 3);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(turned(&editor, cx), [false]);
+
+    // From within a paragraph on, its rest goes along.
+    cx.simulate_keystrokes("ctrl-home end");
+    cx.simulate_input("二分");
+    cx.simulate_keystrokes("left");
+    turn(PageScope::FromCursor, cx);
+    assert_eq!(text(cx), "一二\n分\n二\n三\n四");
+    assert_eq!(turned(&editor, cx), [false, true]);
+    // The cursor went along, so this is about the second section.
+    let back = |page: kernova_document::PageSetup| page.with_landscape(false);
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.change_page(back, window, cx));
+    });
+    assert_eq!(turned(&editor, cx), [false, false]);
+    turn(PageScope::Section, cx);
+    assert_eq!(turned(&editor, cx), [false, true]);
+    turn(PageScope::Document, cx);
+    assert_eq!(turned(&editor, cx), [true, true]);
+    let (_, usual) = scopes(cx);
+    assert_eq!(usual, PageScope::Section);
+}
+
+#[gpui_kit::test]
+fn page_numbers_go_in_and_come_out_again(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("正文")], &[]));
+    let number = |edge: PageEdge, template: &str, cx: &mut VisualTestContext| {
+        let text = PageText::from_template(template, Alignment::Center);
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.insert_page_number(edge, &text, window, cx)
+            })
+        });
+        cx.run_until_parked();
+    };
+    let numbered = |cx: &mut VisualTestContext| editor.read_with(cx, |e, _| e.has_page_numbers());
+    assert!(!numbered(cx));
+    number(PageEdge::Footer, "第 {page} 页，共 {pages} 页", cx);
+    assert_eq!(page_texts(&editor, cx), ["第 # 页，共 # 页"]);
+    // The cursor is after it.
+    cx.simulate_input("。");
+    assert_eq!(page_texts(&editor, cx), ["第 # 页，共 # 页。"]);
+    // Another takes its place.
+    number(PageEdge::Footer, "{page}", cx);
+    assert_eq!(page_texts(&editor, cx), ["#"]);
+    edit_header(&editor, 0, cx);
+    cx.simulate_input("报告");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.insert_field(FieldKind::PageNumber.into(), window, cx);
+            editor.set_page_numbering(Some(3), NumberFormat::LowerRoman, window, cx);
+        })
+    });
+    assert_eq!(page_texts(&editor, cx), ["报告#", "#"]);
+    assert!(numbered(cx));
+
+    // The number goes from the header; the footer had no more than that.
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.remove_page_numbers(window, cx)));
+    assert!(!numbered(cx));
+    let shown = editor.read_with(cx, |editor, _| {
+        let section = editor.section();
+        (section.headers.usual.is_some(), section.footers.usual)
+    });
+    assert_eq!(shown, (true, None));
+    assert!(page_texts(&editor, cx).contains(&"报告".to_owned()));
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(numbered(cx));
+}
+
+#[gpui_kit::test]
+fn headers_hold_tables_and_pictures(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("正文")], &[]));
+    edit_header(&editor, 0, cx);
+    let png = {
+        // One black pixel.
+        let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+        kernova_document::base64::decode(data).unwrap()
+    };
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let picture = kernova_document::ImageData::from_bytes(png).unwrap();
+            editor.insert_picture(picture, window, cx);
+            editor.insert_table(1, 2, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_input("左");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("右");
+    let texts = page_texts(&editor, cx);
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains("#") && texts[0].contains("左|右"), "{texts:?}");
+    // The body has none of it.
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.document().plain_text(), "正文");
+        assert!(editor.is_editing_page_text());
+    });
+    cx.simulate_keystrokes("escape ctrl-z ctrl-z ctrl-z ctrl-z");
+    assert_eq!(page_texts(&editor, cx), Vec::<String>::new());
+}
+
+#[gpui_kit::test]
+fn section_breaks_go_in_the_text_only(cx: &mut TestAppContext) {
+    let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("前后")], &[]));
+    let cut = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.insert_section_break(SectionStart::OddPage, window, cx)
+            })
+        });
+        cx.run_until_parked();
+    };
+    cx.simulate_keystrokes("right");
+    cut(cx);
+    assert_eq!(turned(&editor, cx).len(), 2);
+    // The second section starts on the third page; the page between is
+    // blank.
+    cx.simulate_input("新");
+    let state = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            (editor.document().plain_text(), editor.current_page())
+        })
+    };
+    assert_eq!(state(cx).0, "前\n新后");
+    edit_header(&editor, 0, cx);
+    cut(cx);
+    cx.simulate_keystrokes("ctrl-enter");
+    assert_eq!(turned(&editor, cx).len(), 2);
+    assert_eq!(state(cx).0, "前\n新后");
+    cx.simulate_keystrokes("escape");
+    // Backspace at its start takes the break away again.
+    cx.simulate_keystrokes("left backspace");
+    assert_eq!(state(cx).0, "前新后");
+    assert_eq!(turned(&editor, cx).len(), 1);
 }
 
 /// The left indents of the document's paragraphs, in points.

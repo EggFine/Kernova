@@ -400,6 +400,53 @@ mod tests {
     }
 
     #[test]
+    fn a_table_gets_pages_of_its_own() {
+        let mut doc = document(&["前", "后"]);
+        let before = Position::new(doc.blocks()[0].id, 3);
+        edit(&mut doc, |tx| {
+            tx.insert_table(before, TableDef::new(2, 2, 100.0))
+        });
+        let table = *doc.tables().keys().next().unwrap();
+        let cells = doc.table_blocks(table).unwrap();
+        // A cell in its middle stands for the table.
+        let cell = doc.blocks()[cells.start + 1].id;
+        let own = edit(&mut doc, |tx| {
+            tx.own_sections(cell, Some(cell), SectionStart::NextPage)
+        });
+        let spans = doc.section_spans();
+        assert_eq!(texts(&doc), ["前", "||||", "后"]);
+        assert_eq!(own, [spans[1].id]);
+        assert_eq!(
+            doc.table_blocks(table).unwrap().start,
+            spans[1].blocks.start
+        );
+        // It has them now, and nothing more is cut.
+        let first = doc.blocks()[0].id;
+        let all = edit(&mut doc, |tx| {
+            tx.own_sections(first, Some(cell), SectionStart::NextPage)
+        });
+        assert_eq!(all, [spans[0].id, spans[1].id]);
+        assert_eq!(doc.section_spans(), spans);
+    }
+
+    #[test]
+    fn text_from_the_cursor_on_gets_pages_of_its_own() {
+        let mut doc = document(&["一", "二", "三"]);
+        let second = doc.blocks()[1].id;
+        let own = edit(&mut doc, |tx| {
+            tx.own_sections(second, None, SectionStart::NextPage)
+        });
+        assert_eq!(texts(&doc), ["一", "二|三"]);
+        assert_eq!(own, [SectionId::LAST]);
+        // From the start of a section on is the section.
+        let own = edit(&mut doc, |tx| {
+            tx.own_sections(second, None, SectionStart::NextPage)
+        });
+        assert_eq!(own, [SectionId::LAST]);
+        assert_eq!(doc.section_spans().len(), 2);
+    }
+
+    #[test]
     fn headers_no_section_shows_are_not_saved() {
         let mut doc = document(&["一"]);
         let add = |tx: &mut Tx<'_>, text: &str| {

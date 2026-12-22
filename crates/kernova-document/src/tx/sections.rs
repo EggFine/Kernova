@@ -3,9 +3,9 @@
 use super::Tx;
 use crate::step::{Part, Setting, Step, format_of};
 use crate::{
-    Attribute, BlockId, Change, EditError, PageEdge, PageKind, PageSetup, Paragraph,
-    ParagraphAttribute, Position, Section, SectionAttribute, SectionId, SectionStart, Settings,
-    SettingsAttribute, StoryId, StoryKind, StyleId, Styles,
+    Attribute, Block, BlockId, Change, Document, EditError, PageEdge, PageKind, PageSetup,
+    Paragraph, ParagraphAttribute, Position, Section, SectionAttribute, SectionId, SectionStart,
+    Settings, SettingsAttribute, StoryId, StoryKind, StyleId, Styles,
 };
 
 impl Tx<'_> {
@@ -15,25 +15,23 @@ impl Tx<'_> {
     /// one before it.
     ///
     /// At the start of a paragraph, the section ends with the one before,
-    /// without leaving an empty one behind.
+    /// without leaving an empty one behind. So it does at the start of a
+    /// table, inside of which none can end.
     pub fn insert_section_break(
         &mut self,
         at: Position,
         start: SectionStart,
     ) -> Result<Position, EditError> {
         let (index, paragraph) = self.doc.checked(at)?;
-        if index >= self.doc.blocks().len() || paragraph.cell.is_some() {
+        if index >= self.doc.blocks().len() {
             return Err(EditError::NoSectionHere);
         }
+        let table = paragraph.cell.map(|cell| cell.table);
         let mut format = format_of(paragraph);
         if at.offset > 0 {
             format.props.page_break_before = None;
         }
-        let after = self.doc.section_of(index);
-        let section = self.doc.section(after);
-        let section = section.ok_or(EditError::UnknownSection(after))?.clone();
-        let id = self.doc.alloc_section_id();
-        self.push(Step::Add(Box::new(Part::Section(id, section))))?;
+        // Where the paragraph before can end the section, it does.
         let before = index
             .checked_sub(1)
             .map(|index| &self.doc.blocks()[index])
@@ -43,6 +41,14 @@ impl Tx<'_> {
                 paragraph.is_some_and(|p| p.cell.is_none() && p.section.is_none())
             })
             .map(|block| block.id);
+        if table.is_some() && before.is_none() {
+            return Err(EditError::NoSectionHere);
+        }
+        let after = self.doc.section_of(index);
+        let section = self.doc.section(after);
+        let section = section.ok_or(EditError::UnknownSection(after))?.clone();
+        let id = self.doc.alloc_section_id();
+        self.push(Step::Add(Box::new(Part::Section(id, section))))?;
         let (last, next) = match before {
             Some(before) => (before, at),
             None => (at.block, self.split(at, format)?),
@@ -58,6 +64,48 @@ impl Tx<'_> {
             };
         })?;
         Ok(next)
+    }
+
+    /// Gives paragraphs sections of their own, whose pages can be made unlike
+    /// those of the text around them, and returns these: one, unless the
+    /// paragraphs are in several already. They and the text after them start
+    /// as `start` says. Tables go whole.
+    ///
+    /// Without a last paragraph, they go on to the end of the document.
+    pub fn own_sections(
+        &mut self,
+        first: BlockId,
+        last: Option<BlockId>,
+        start: SectionStart,
+    ) -> Result<Vec<SectionId>, EditError> {
+        let index = |doc: &Document, id| doc.index_of(id).ok_or(EditError::NoSectionHere);
+        let starts = |doc: &Document, at| {
+            let mut spans = doc.section_spans().into_iter();
+            spans.any(|span| span.blocks.start == at)
+        };
+        if let Some(last) = last {
+            let mut after = self.doc.whole_table(index(self.doc, last)?).end;
+            // An empty paragraph that only ends the section, as after a
+            // table, goes with them.
+            let next = self.doc.blocks().get(after).and_then(Block::as_paragraph);
+            if next.is_some_and(|next| next.is_empty() && next.section.is_some()) {
+                after += 1;
+            }
+            if after < self.doc.blocks().len() && !starts(self.doc, after) {
+                let next = Position::new(self.doc.blocks()[after].id, 0);
+                self.insert_section_break(next, start)?;
+            }
+        }
+        let from = self.doc.whole_table(index(self.doc, first)?).start;
+        if from > 0 && !starts(self.doc, from) {
+            self.insert_section_break(Position::new(self.doc.blocks()[from].id, 0), start)?;
+        }
+        let first = index(self.doc, first)?;
+        let end = self.doc.blocks().len() - 1;
+        let last = last.map_or(Ok(end), |last| index(self.doc, last))?;
+        let spans = self.doc.section_spans().into_iter();
+        let touched = spans.filter(|s| s.blocks.start <= last && first < s.blocks.end);
+        Ok(touched.map(|span| span.id).collect())
     }
 
     /// Takes away where a section ends: its text becomes part of the one

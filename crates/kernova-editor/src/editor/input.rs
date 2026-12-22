@@ -205,7 +205,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.insert_break(kernova_document::PAGE_BREAK, window, cx);
+        // A header has no pages of its own to break.
+        if !self.is_editing_page_text() {
+            self.insert_break(kernova_document::PAGE_BREAK, window, cx);
+        }
     }
 
     fn insert_break(&mut self, ch: char, window: &mut Window, cx: &mut Context<Self>) {

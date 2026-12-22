@@ -12,8 +12,8 @@ use gpui_kit::{
     ParentElement, Pixels, Point, Render, Styled, Window, div, px,
 };
 use kernova_document::{
-    Block, BlockId, Changes, Document, EditError, History, ImageId, Origin, PageSetup, Paragraph,
-    Position, Range, RequestId, RunProps, Transaction, Tx,
+    Block, BlockId, Changes, Document, EditError, History, ImageId, Origin, Paragraph, Position,
+    Range, RequestId, RunProps, Transaction, Tx,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -34,6 +34,7 @@ mod per_block;
 mod pictures;
 mod requests;
 mod search;
+mod sections;
 mod tables;
 mod text_view;
 mod view;
@@ -54,6 +55,7 @@ pub(crate) use mouse::thumb;
 pub(crate) use page_text::EdgeMark;
 pub use page_text::PageTextPlace;
 pub use search::SearchStatus;
+pub use sections::{PageScope, PageSettings};
 pub use tables::{TableCommand, TablePlace};
 pub(crate) use text_view::TextView;
 pub(crate) use view::{Frame, MarkLook, ParagraphMarks};
@@ -521,15 +523,6 @@ impl Editor {
         self.fonts
             .get_or_insert_with(|| FontBook::new(window.text_system().all_font_names()))
             .clone()
-    }
-
-    /// Changes the paper and margins of the whole document, as one step to
-    /// undo.
-    pub fn set_page_setup(&mut self, page: PageSetup, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
-            tx.set_page(page)?;
-            Ok(selection)
-        });
     }
 
     pub fn undo_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {

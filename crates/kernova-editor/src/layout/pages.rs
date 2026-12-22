@@ -122,6 +122,8 @@ pub(super) struct FlowPoint {
 pub(super) struct PageStart {
     pub from: FlowPoint,
     pub frame: PageFrame,
+    /// Whether the space above its first paragraph shows.
+    pub keeps_space: bool,
     /// The last block that was looked at, which is often the first on the
     /// next page. It is one past the last block if the page took them all:
     /// blocks added there would be on this page.
@@ -154,6 +156,16 @@ impl Flow<'_> {
         Some((cell, self.tables.get(&cell.table)?))
     }
 
+    /// Whether the document, a section or the paragraph itself has a page
+    /// start at `from`, rather than only that the page before was full. Then
+    /// the space above the paragraph shows, as in Word.
+    pub fn keeps_space(&self, from: FlowPoint, sheet: Sheet) -> bool {
+        let FlowPoint { block, line } = from;
+        let starts_section = self.sections[sheet.section].blocks.start == block;
+        let breaks = |block: &BlockLayout| block.paragraph.page_break_before;
+        line == 0 && (starts_section || self.blocks.get(block).is_some_and(breaks))
+    }
+
     /// Fills the page that starts at `from`, on the sheet that is for it.
     pub fn page(&self, from: FlowPoint, sheet: Sheet) -> Filled {
         let geometry = self.sections[sheet.section].geometry;
@@ -175,6 +187,8 @@ impl Flow<'_> {
             },
             region: body,
             y: px(0.),
+            top: px(0.),
+            keeps_space: self.keeps_space(from, sheet),
             kept: false,
             section_end: 0,
         };
@@ -212,7 +226,7 @@ enum Ended {
 
 /// A paragraph, or rows of a table that stay together.
 struct Unit {
-    /// The space above it, unless it is at the top of a page.
+    /// The space above it, unless a full page put it at the top of the next.
     space_before: Pixels,
     height: Pixels,
     /// The height of the least of it that can be at the bottom of a page.
@@ -231,6 +245,12 @@ struct Filling<'a> {
     region: Bounds<Pixels>,
     /// Where the next line goes, from the region's top.
     y: Pixels,
+    /// Where the first line at the top of the page goes: something is above
+    /// `y` if that is further down.
+    top: Pixels,
+    /// Whether what comes next is at the top of the page and keeps the space
+    /// above it.
+    keeps_space: bool,
     /// Whether what is above in the region is kept on one page with what
     /// goes next, so that the page cannot break between them.
     kept: bool,
@@ -260,6 +280,7 @@ impl Filling<'_> {
                 size(column.end - column.start, body.size.height),
             );
             self.y = top;
+            self.top = px(0.);
             self.kept = false;
             let first_line = self.filled.page.lines.len();
             let ended = self.region(from);
@@ -327,7 +348,7 @@ impl Filling<'_> {
     /// Whether something `height` tall no longer fits. Something always
     /// goes in a region, however tall.
     fn overflows(&self, height: Pixels) -> bool {
-        self.y > px(0.) && self.y + height > self.region.size.height
+        self.y > self.top && self.y + height > self.region.size.height
     }
 
     /// Places a paragraph from one of its lines on.
@@ -343,6 +364,12 @@ impl Filling<'_> {
                 return Next::Break(Ended::Region(at));
             }
             self.y += paragraph.space_before;
+        } else if starts && std::mem::take(&mut self.keeps_space) {
+            // As far down as leaves room for a line.
+            let line = paragraph.lines.first().map_or(px(0.), |line| line.height);
+            let room = (self.region.size.height - line).max(px(0.));
+            self.y = paragraph.space_before.min(room);
+            self.top = self.y;
         }
         let unbroken = paragraph.unbroken(at.line);
         let end = self.lines_here(paragraph, unbroken.clone());
@@ -382,7 +409,7 @@ impl Filling<'_> {
         let mut y = self.y;
         let fit = (paragraph.lines[lines.clone()].iter())
             .take_while(|line| {
-                let fits = y == px(0.) || y + line.height <= self.region.size.height;
+                let fits = y == self.top || y + line.height <= self.region.size.height;
                 y += line.height;
                 fits
             })
@@ -403,7 +430,7 @@ impl Filling<'_> {
             }
         }
         // At the top of a page there is no better place to go to.
-        if end <= lines.start && self.y == px(0.) {
+        if end <= lines.start && self.y == self.top {
             fit
         } else {
             end.max(lines.start)
@@ -814,6 +841,45 @@ mod tests {
             ),
             [vec![(1, 0..1), (2, 0..2), (3, 0..1)]]
         );
+    }
+
+    #[test]
+    fn space_above_shows_where_a_page_is_meant_to_start() {
+        let spaced = |id, lines: usize| ruled(id, lines, |p| p.space_before = px(LINE * 2.0));
+        let tops = |blocks: &[BlockLayout], sections: &[SectionLayout]| -> Vec<f32> {
+            let mut from = Some(start());
+            let mut before = None;
+            let tables = HashMap::new();
+            let flow = Flow {
+                blocks,
+                tables: &tables,
+                sections,
+            };
+            let mut tops = Vec::new();
+            while let Some(at) = from {
+                let sheet = Sheet::at(sections, false, at, before);
+                let filled = flow.page(at, sheet);
+                let top = filled.page.lines[0].at.y - filled.page.regions[0].bounds.top();
+                tops.push(f32::from(top) / LINE);
+                (from, before) = (filled.next, Some(sheet));
+            }
+            tops
+        };
+        // At the start of the text, but not where a page is full.
+        let blocks = [spaced(1, 3), spaced(2, 1), spaced(3, 2)];
+        assert_eq!(tops(&blocks, &[section(0..3, &[0.], 5.)]), [2., 0.]);
+        // At the start of a section and of what starts a page itself.
+        let sections = [section(0..1, &[0.], 5.), section(1..3, &[0.], 5.)];
+        assert_eq!(tops(&blocks, &sections), [2., 2., 0.]);
+        let breaks = ruled(2, 1, |p| {
+            p.space_before = px(LINE * 2.0);
+            p.page_break_before = true;
+        });
+        let blocks = [spaced(1, 1), breaks];
+        assert_eq!(tops(&blocks, &[section(0..2, &[0.], 5.)]), [2., 2.]);
+        // More than the page has room for leaves room for a line.
+        let far = ruled(1, 2, |p| p.space_before = px(LINE * 9.0));
+        assert_eq!(tops(&[far], &[section(0..1, &[0.], 5.)]), [4., 0.]);
     }
 
     #[test]

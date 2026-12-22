@@ -195,6 +195,45 @@ impl Tx<'_> {
         Ok(id)
     }
 
+    /// Puts other paragraphs in a story, beside the body, in place of its
+    /// own. Its first paragraph keeps its id.
+    pub fn replace_story(
+        &mut self,
+        id: StoryId,
+        paragraphs: Vec<Paragraph>,
+    ) -> Result<(), EditError> {
+        let blocks = self.doc().story(id).filter(|_| id != StoryId::BODY);
+        let blocks = blocks.ok_or(EditError::StoryNotFound(id))?;
+        let (mut old, mut tables) = (Vec::new(), Vec::new());
+        for block in blocks {
+            match block.as_paragraph().and_then(|paragraph| paragraph.cell) {
+                Some(cell) if tables.contains(&cell.table) => {}
+                Some(cell) => tables.push(cell.table),
+                None => old.push(block.id),
+            }
+        }
+        let last = blocks.last().map(|block| block.id);
+        let mut new = paragraphs.into_iter();
+        let first = new.next().unwrap_or_default();
+        match old.first().copied() {
+            Some(keep) => {
+                self.update_paragraph(keep, |paragraph| *paragraph = first)?;
+                self.insert_paragraphs(last, new.collect())?;
+                old.remove(0);
+            }
+            None => {
+                self.insert_paragraphs(last, std::iter::once(first).chain(new).collect())?;
+            }
+        }
+        for table in tables {
+            self.remove_table(table)?;
+        }
+        for id in old {
+            self.remove_block(id)?;
+        }
+        Ok(())
+    }
+
     /// Removes a story with its text.
     pub fn remove_story(&mut self, id: StoryId) -> Result<(), EditError> {
         let place = self.doc().place_of(id.0);

@@ -11,8 +11,8 @@ use crate::actions::*;
 use crate::layout::{DocumentLayout, PageStory};
 use gpui_kit::{Context, Pixels, Point, SharedString, Window, px};
 use kernova_document::{
-    EditError, Field, NumberFormat, Origin, PageEdge, PageKind, Paragraph, Position, SectionId,
-    StoryId, Transaction, Tx,
+    EditError, Field, Origin, PageEdge, PageKind, Paragraph, Position, SectionId, StoryId,
+    Transaction, Tx,
 };
 use std::rc::Rc;
 
@@ -328,7 +328,7 @@ impl Editor {
 
     /// Goes on editing at the same edge of the same page after a change of
     /// which header or footer it shows.
-    fn edit_page_text_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_page_text_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.page_text.as_mut() else {
             return;
         };
@@ -450,24 +450,6 @@ impl Editor {
         self.edit(EditKind::Other, window, cx, |tx, selection| {
             let at = delete_selection(tx, selection)?;
             Ok(Selection::collapsed(tx.insert_field(at, field)?))
-        });
-    }
-
-    /// Sets how the pages of the section at the cursor are numbered: from
-    /// which number, or on from the section before, and in what form.
-    pub fn set_page_numbering(
-        &mut self,
-        first: Option<u32>,
-        format: NumberFormat,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let section = self.section_here();
-        self.change_page_text(window, cx, |tx| {
-            tx.update_section(section, |section| {
-                section.first_page_number = first;
-                section.page_number_format = format;
-            })
         });
     }
 
