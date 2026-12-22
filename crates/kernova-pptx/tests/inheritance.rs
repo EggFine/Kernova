@@ -172,7 +172,12 @@ fn theme_colours_fonts_and_styles_are_resolved() {
     let imported = kernova_pptx::import(&bytes).unwrap();
     let pres = imported.presentation;
     let slide = &pres.slides()[0];
-    assert_eq!(slide.background, Some(Color::rgb(0xEE, 0xEE, 0xEE)));
+    assert_eq!(
+        slide.background,
+        Some(kernova_slides::Background::Solid(Color::rgb(
+            0xEE, 0xEE, 0xEE
+        )))
+    );
     let ShapeKind::Geometry(styled) = &slide.shapes[0].kind else {
         panic!()
     };

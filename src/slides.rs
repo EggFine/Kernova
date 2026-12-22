@@ -22,6 +22,7 @@ mod show;
 mod tests;
 mod text_edit;
 mod text_ops;
+mod themes;
 mod view;
 
 use crate::workspace;

@@ -1,0 +1,393 @@
+//! 设计's 主题 and 变体: Kernova's own themes to pick from, each drawn as a
+//! small slide in its colours and fonts, and 颜色 and 字体, which take only
+//! a theme's colours or only its fonts. A theme goes to every slide: what
+//! was coloured in the old theme's colours, or set in its fonts, takes the
+//! new theme's, and slides without a background of their own show the new
+//! theme's.
+
+use super::PresentationWindow;
+use super::ribbon::{theme_palette, to_color};
+use gpui_kit::assets::IconName;
+use gpui_kit::*;
+use kernova_slides::{Background, Color, FontPair, Gradient, Theme, ThemeColors, ThemeFonts};
+use neo_ui::DropdownMenu as _;
+use neo_ui::ribbon::{RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup};
+use neo_ui::{MenuItem, theme_shades};
+
+fn hex(hex: &str) -> Color {
+    Color::from_hex(hex).unwrap_or(Color::BLACK)
+}
+
+/// A theme's colours from their hex codes: the two darks and lights, six
+/// accents and the two link colours.
+fn colors(dark: [&str; 2], light: [&str; 2], accents: [&str; 6], links: [&str; 2]) -> ThemeColors {
+    ThemeColors {
+        dark1: hex(dark[0]),
+        light1: hex(light[0]),
+        dark2: hex(dark[1]),
+        light2: hex(light[1]),
+        accents: accents.map(hex),
+        link: hex(links[0]),
+        followed_link: hex(links[1]),
+    }
+}
+
+fn fonts(heading: (&str, &str), body: (&str, &str)) -> ThemeFonts {
+    ThemeFonts {
+        heading: FontPair::new(heading.0, heading.1),
+        body: FontPair::new(body.0, body.1),
+    }
+}
+
+/// Kernova's themes, with the names 主题 shows them by. The first is the
+/// one presentations start with.
+pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
+    let theme = |name: &str, colors, fonts, dark, background| Theme {
+        name: name.to_owned(),
+        colors,
+        fonts,
+        dark,
+        background,
+    };
+    vec![
+        ("默认", Theme::default()),
+        (
+            "海洋",
+            theme(
+                "Kernova 海洋",
+                colors(
+                    ["1B2A3A", "1F4E79"],
+                    ["FFFFFF", "E3EEF7"],
+                    ["1F77B4", "17BECF", "2CA58D", "F4A259", "5B8E7D", "BC4B51"],
+                    ["1F77B4", "7F5A83"],
+                ),
+                fonts(("Arial", "微软雅黑"), ("Arial", "微软雅黑")),
+                false,
+                Some(Background::Gradient(Gradient::two(
+                    hex("FFFFFF"),
+                    hex("E3EEF7"),
+                    90.0,
+                ))),
+            ),
+        ),
+        (
+            "森林",
+            theme(
+                "Kernova 森林",
+                colors(
+                    ["1E2B1E", "2E4A2E"],
+                    ["FFFFFF", "EEF3E6"],
+                    ["4E7D3A", "A3B86C", "D9A441", "7A5C3E", "3E7C7A", "C26D3A"],
+                    ["3E7C7A", "7A5C3E"],
+                ),
+                fonts(("Georgia", "宋体"), ("Calibri", "等线")),
+                false,
+                Some(Background::Solid(hex("F7F9F2"))),
+            ),
+        ),
+        (
+            "日落",
+            theme(
+                "Kernova 日落",
+                colors(
+                    ["3B1F1F", "5A2A27"],
+                    ["FFFFFF", "FDF0E6"],
+                    ["E4572E", "F3A712", "A8C686", "669BBC", "8E6C88", "D95D39"],
+                    ["669BBC", "8E6C88"],
+                ),
+                fonts(("Cambria", "宋体"), ("Calibri", "等线")),
+                false,
+                Some(Background::Gradient(Gradient::two(
+                    hex("FFF6EC"),
+                    hex("FFE1C7"),
+                    45.0,
+                ))),
+            ),
+        ),
+        (
+            "薰衣草",
+            theme(
+                "Kernova 薰衣草",
+                colors(
+                    ["2D2440", "4B3F72"],
+                    ["FFFFFF", "F1EDF8"],
+                    ["7B61FF", "B084CC", "E07A9F", "5DA9E9", "6CC5A0", "F2C14E"],
+                    ["5DA9E9", "B084CC"],
+                ),
+                fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
+                false,
+                Some(Background::Solid(hex("FAF8FD"))),
+            ),
+        ),
+        (
+            "暖沙",
+            theme(
+                "Kernova 暖沙",
+                colors(
+                    ["3E3428", "6B5B45"],
+                    ["FFFFFF", "F3ECE0"],
+                    ["C08552", "8C6E54", "DDA15E", "606C38", "BC6C25", "7F5539"],
+                    ["BC6C25", "7F5539"],
+                ),
+                fonts(("Georgia", "楷体"), ("Calibri", "等线")),
+                false,
+                Some(Background::Solid(hex("F7F1E8"))),
+            ),
+        ),
+        (
+            "石墨",
+            theme(
+                "Kernova 石墨",
+                colors(
+                    ["20232A", "3A3F4B"],
+                    ["F2F2F2", "D9DCE1"],
+                    ["4FC3F7", "FFB74D", "81C784", "E57373", "BA68C8", "FFD54F"],
+                    ["80D8FF", "CE93D8"],
+                ),
+                fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
+                true,
+                None,
+            ),
+        ),
+        (
+            "夜空",
+            theme(
+                "Kernova 夜空",
+                colors(
+                    ["0B1026", "1B2450"],
+                    ["EEF2FF", "C7D2FE"],
+                    ["38BDF8", "A78BFA", "F472B6", "FBBF24", "34D399", "F87171"],
+                    ["7DD3FC", "C4B5FD"],
+                ),
+                fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
+                true,
+                Some(Background::Gradient(Gradient::two(
+                    hex("0B1026"),
+                    hex("1B2450"),
+                    90.0,
+                ))),
+            ),
+        ),
+    ]
+}
+
+/// A colour for the screen.
+fn hsla(color: Color) -> Hsla {
+    Rgba {
+        r: f32::from(color.r) / 255.0,
+        g: f32::from(color.g) / 255.0,
+        b: f32::from(color.b) / 255.0,
+        a: 1.0,
+    }
+    .into()
+}
+
+/// A theme drawn as a small slide: its background, "Aa" in its heading
+/// colour and a bar of each of its first four accents.
+fn preview(theme: &Theme) -> AnyElement {
+    let background = theme.slide_background();
+    let base = div()
+        .relative()
+        .flex_none()
+        .w(px(60.))
+        .h(px(34.))
+        .rounded_sm()
+        .overflow_hidden()
+        .border_1()
+        .border_color(hsla(Color::rgb(0xBF, 0xBF, 0xBF)));
+    let base = match &background {
+        Background::Solid(color) => base.bg(hsla(*color)),
+        Background::Gradient(gradient) => {
+            let (first, last) = (
+                gradient.stops.first().map_or(Color::BLACK, |s| s.color),
+                gradient.stops.last().map_or(Color::BLACK, |s| s.color),
+            );
+            base.bg(linear_gradient(
+                (gradient.angle + 90.0).rem_euclid(360.0),
+                linear_color_stop(hsla(first), 0.0),
+                linear_color_stop(hsla(last), 1.0),
+            ))
+        }
+        Background::Picture(_) => base.bg(hsla(theme.background_color())),
+    };
+    let bars = theme
+        .colors
+        .accents
+        .iter()
+        .take(4)
+        .map(|accent| div().w(px(8.)).h(px(4.)).bg(hsla(*accent)));
+    base.child(
+        div()
+            .absolute()
+            .left(px(5.))
+            .top(px(3.))
+            .text_size(px(13.))
+            .font_family(SharedString::from(theme.fonts.heading.latin.clone()))
+            .text_color(hsla(theme.text_color()))
+            .child("Aa"),
+    )
+    .child(
+        div()
+            .absolute()
+            .left(px(5.))
+            .bottom(px(4.))
+            .flex()
+            .flex_row()
+            .gap(px(2.))
+            .children(bars),
+    )
+    .into_any_element()
+}
+
+/// A swatch row for 颜色's menu: the theme's accents side by side.
+fn colour_row(theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(1.))
+        .children(
+            [theme.colors.dark1, theme.colors.light2]
+                .into_iter()
+                .chain(theme.colors.accents)
+                .map(|color| {
+                    div()
+                        .w(px(12.))
+                        .h(px(12.))
+                        .border_1()
+                        .border_color(hsla(Color::rgb(0xBF, 0xBF, 0xBF)))
+                        .bg(hsla(color))
+                }),
+        )
+        .into_any_element()
+}
+
+impl PresentationWindow {
+    /// 主题 and 变体.
+    pub(super) fn theme_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
+        let current = self.presentation.theme().clone();
+        let themes = gallery();
+        let selected = themes
+            .iter()
+            .position(|(_, theme)| theme.name == current.name)
+            .map(|at| format!("{at}"));
+        let shown = cx.entity().downgrade();
+        let items = themes.iter().enumerate().map(|(at, (label, theme))| {
+            let theme = theme.clone();
+            RibbonGalleryItem::new(format!("{at}"), *label).preview(move |_, _| preview(&theme))
+        });
+        let picker = RibbonGallery::new("design-themes", "主题")
+            .items(items)
+            .selected(selected)
+            .visible(5)
+            .on_select(move |id, window, cx| {
+                let Some(theme) = id
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|at| gallery().into_iter().nth(at))
+                    .map(|(_, theme)| theme)
+                else {
+                    return;
+                };
+                let _ = shown.update(cx, |this, cx| this.apply_theme(theme, window, cx));
+            });
+        let shown = cx.entity().downgrade();
+        let colours_now = current.colors.clone();
+        let colours = RibbonButton::new("theme-colours", IconName::Palette, "颜色")
+            .caret()
+            .tooltip("颜色：只换主题的颜色，字体不变")
+            .dropdown_menu(move |menu, _, _| {
+                gallery().into_iter().fold(menu, |menu, (label, theme)| {
+                    let shown = shown.clone();
+                    let checked = theme.colors == colours_now;
+                    let row = theme.clone();
+                    menu.item(
+                        MenuItem::element(move |_, _| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(colour_row(&row))
+                                .child(label)
+                        })
+                        .accessibility_label(label)
+                        .checked(checked)
+                        .on_click(move |_, window, cx| {
+                            let _ = shown.update(cx, |this, cx| {
+                                let mut next = this.presentation.theme().clone();
+                                next.colors = theme.colors.clone();
+                                next.dark = theme.dark;
+                                next.background = theme.background.clone();
+                                this.apply_theme(next, window, cx)
+                            });
+                        }),
+                    )
+                })
+            });
+        let shown = cx.entity().downgrade();
+        let fonts_now = current.fonts.clone();
+        let fonts = RibbonButton::new("theme-fonts", IconName::Type, "字体")
+            .caret()
+            .tooltip("字体：只换标题和正文的字体，颜色不变")
+            .dropdown_menu(move |menu, _, _| {
+                let mut seen: Vec<ThemeFonts> = Vec::new();
+                gallery().into_iter().fold(menu, |menu, (_, theme)| {
+                    if seen.contains(&theme.fonts) {
+                        return menu;
+                    }
+                    seen.push(theme.fonts.clone());
+                    let shown = shown.clone();
+                    let label = format!(
+                        "{} / {}",
+                        theme.fonts.heading.east_asian, theme.fonts.body.east_asian
+                    );
+                    let description =
+                        format!("{} / {}", theme.fonts.heading.latin, theme.fonts.body.latin);
+                    menu.item(
+                        MenuItem::new(label)
+                            .description(description)
+                            .checked(theme.fonts == fonts_now)
+                            .on_click(move |_, window, cx| {
+                                let _ = shown.update(cx, |this, cx| {
+                                    let mut next = this.presentation.theme().clone();
+                                    next.fonts = theme.fonts.clone();
+                                    this.apply_theme(next, window, cx)
+                                });
+                            }),
+                    )
+                })
+            });
+        vec![
+            RibbonGroup::new("design-theme-gallery", "主题")
+                .icon(IconName::Palette)
+                .fold_order(2)
+                .child(picker),
+            RibbonGroup::new("design-variants", "变体")
+                .icon(IconName::Palette)
+                .fold_order(3)
+                .child(colours)
+                .child(fonts),
+        ]
+    }
+
+    /// Changes the theme of every slide, in one step to undo.
+    pub(super) fn apply_theme(
+        &mut self,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The rows under each theme colour in the colour menus, old and
+        // new, so colours picked from them change with the theme.
+        let rows = |theme: &Theme| theme_shades(&theme_palette(theme));
+        let (old, new) = (rows(self.presentation.theme()), rows(&theme));
+        let shades: Vec<(Color, Color)> = old
+            .iter()
+            .skip(1)
+            .flatten()
+            .zip(new.iter().skip(1).flatten())
+            .map(|(from, to)| (to_color(*from), to_color(*to)))
+            .collect();
+        self.try_edit(window, cx, move |tx| tx.apply_theme(theme, &shades));
+    }
+}
