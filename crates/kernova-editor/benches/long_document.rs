@@ -149,6 +149,12 @@ fn in_a_window(name: &str, doc: Document) {
     timed(cx, "scroll with all selected", 20, &mut |cx| {
         cx.update(|_, cx| editor.update(cx, |_, cx| cx.notify()))
     });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    timed(cx, "type for a screen reader", 60, &mut |cx| {
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.insert("字", window, cx)))
+    });
 }
 
 /// The start of the paragraph of plain text nearest the middle.

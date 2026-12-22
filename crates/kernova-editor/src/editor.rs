@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod accessibility;
 mod clipboard;
 mod formatting;
 mod hyperlinks;
@@ -38,6 +39,7 @@ mod word_count;
 mod word_formatting;
 mod word_keys;
 
+use accessibility::SharedText;
 use hyperlinks::HoveredLink;
 use input::Composition;
 use mouse::Drag;
@@ -162,6 +164,8 @@ pub struct Editor {
     /// The document as it was last laid out, and what changed since.
     layout: Option<Rc<DocumentLayout>>,
     not_laid_out: Changes,
+    /// The text as screen readers get it, while there are any.
+    accessible_text: SharedText,
     /// The page count and cursor page last reported.
     pages_reported: (usize, usize),
     word_count: WordCount,
@@ -211,6 +215,7 @@ impl Editor {
             fonts: None,
             layout: None,
             not_laid_out: Changes::default(),
+            accessible_text: SharedText::default(),
             pages_reported: (0, 0),
             search: None,
             images: Rc::new(HashMap::new()),
@@ -548,8 +553,8 @@ impl Render for Editor {
         // The header or footer input sits outside the editor's key context,
         // so typing in it does not reach the body's commands.
         let overlay = self.page_text_overlay(cx);
-        let editor = div()
-            .id("kernova-editor")
+        let editor = self
+            .accessible(div().id("kernova-editor"), cx)
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
