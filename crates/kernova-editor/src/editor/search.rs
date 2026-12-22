@@ -1,9 +1,9 @@
 //! Finding and replacing text.
 
-use super::{EditKind, Editor, Selection, navigation::next_grapheme};
+use super::{EditKind, Editor, Selection, navigation::next_grapheme, per_block::PerBlock};
 use gpui_kit::{Context, Window};
-use kernova_document::{EditError, Position, Range, Tx};
-use std::rc::Rc;
+use kernova_document::{Block, Changes, Document, EditError, Position, Range, Tx, find_in_text};
+use std::{cmp::Ordering, rc::Rc};
 
 /// Where the selection is among the matches of the search a find bar set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,26 +19,69 @@ pub struct SearchStatus {
 pub(super) struct Search {
     pub(super) query: String,
     pub(super) case_sensitive: bool,
+    /// Where the text is in each block.
+    by_block: PerBlock<Vec<std::ops::Range<usize>>>,
+    /// Those places one after another.
     pub(super) matches: Rc<Vec<Range>>,
+}
+
+impl Search {
+    fn new(doc: &Document, query: &str, case_sensitive: bool) -> Self {
+        let mut search = Search {
+            by_block: PerBlock::new(doc, |block| find_in_block(block, query, case_sensitive)),
+            query: query.to_owned(),
+            case_sensitive,
+            matches: Rc::default(),
+        };
+        search.line_up(doc);
+        search
+    }
+
+    fn line_up(&mut self, doc: &Document) {
+        let at = |block: &Block, found: &std::ops::Range<usize>| {
+            Range::new(
+                Position::new(block.id, found.start),
+                Position::new(block.id, found.end),
+            )
+        };
+        self.matches = Rc::new(
+            (doc.blocks().iter().zip(self.by_block.iter()))
+                .flat_map(|(block, places)| places.iter().map(move |found| at(block, found)))
+                .collect(),
+        );
+    }
+}
+
+fn find_in_block(block: &Block, query: &str, case_sensitive: bool) -> Vec<std::ops::Range<usize>> {
+    block.as_paragraph().map_or_else(Vec::new, |paragraph| {
+        find_in_text(&paragraph.text(), query, case_sensitive)
+    })
 }
 
 impl Editor {
     /// Highlights where `query` occurs, as a find bar sets it; an empty
     /// query ends the search. Matches follow the document as it changes.
     pub fn set_search(&mut self, query: &str, case_sensitive: bool, cx: &mut Context<Self>) {
-        self.search = (!query.is_empty()).then(|| Search {
-            query: query.to_owned(),
-            case_sensitive,
-            matches: Rc::default(),
-        });
-        self.find_matches();
+        self.search = (!query.is_empty()).then(|| Search::new(&self.doc, query, case_sensitive));
         cx.notify();
     }
 
-    /// Looks for the search's text again.
+    /// Looks for the search's text in a document that took the place of
+    /// another.
     pub(super) fn find_matches(&mut self) {
         if let Some(search) = &mut self.search {
-            search.matches = Rc::new(self.doc.find(&search.query, search.case_sensitive));
+            *search = Search::new(&self.doc, &search.query, search.case_sensitive);
+        }
+    }
+
+    /// Looks for the search's text again where the document changed.
+    pub(super) fn follow_matches(&mut self, changes: &Changes) {
+        if let Some(search) = &mut self.search {
+            let (query, case_sensitive) = (&search.query, search.case_sensitive);
+            search.by_block.update(&self.doc, changes, |block| {
+                find_in_block(block, query, case_sensitive)
+            });
+            search.line_up(&self.doc);
         }
     }
 
@@ -82,19 +125,16 @@ impl Editor {
         let collapsed = self.selection.is_collapsed();
         let order = |found: &Range| self.doc.compare(found.start, start);
         let target = if forward {
-            matches
-                .iter()
-                .find(|found| match order(found) {
-                    Some(std::cmp::Ordering::Greater) => true,
-                    Some(std::cmp::Ordering::Equal) => collapsed,
-                    _ => false,
-                })
-                .unwrap_or(&matches[0])
+            let next = matches.partition_point(|found| match order(found) {
+                Some(Ordering::Less) => true,
+                Some(Ordering::Equal) => !collapsed,
+                _ => false,
+            });
+            matches.get(next).unwrap_or(&matches[0])
         } else {
-            matches
-                .iter()
-                .rev()
-                .find(|found| order(found) == Some(std::cmp::Ordering::Less))
+            let from = matches.partition_point(|found| order(found) == Some(Ordering::Less));
+            matches[..from]
+                .last()
                 .unwrap_or(&matches[matches.len() - 1])
         };
         self.goal_x = None;

@@ -6,6 +6,7 @@ use crate::editor::{
 };
 use crate::layout::{CellBox, PageGeometry, PlacedLine, TextPiece};
 use crate::paint_text::{hairline, paint_highlights, paint_piece};
+use gpui_kit::accesskit::Action;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
@@ -173,6 +174,13 @@ impl Element for DocumentElement {
             paint_pages(&state.frame, bounds, focused, window, cx);
             paint_scrollbars(&state.frame, bounds, window, cx);
         });
+
+        for (line, at) in self.editor.read(cx).accessible_lines() {
+            let editor = self.editor.clone();
+            window.on_a11y_action(line, Action::ScrollIntoView, move |_, _, cx| {
+                editor.update(cx, |editor, cx| editor.show_line(at, cx));
+            });
+        }
 
         let editor = self.editor.clone();
         let hitbox = state.hitbox.clone();

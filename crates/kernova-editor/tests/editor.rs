@@ -505,6 +505,12 @@ fn search_steps_through_matches_and_replaces_them(cx: &mut TestAppContext) {
     type_text(&editor, cx, "苹果");
     assert_eq!(status(&editor, cx), Some((None, 3)));
 
+    // A paragraph broken inside a match loses it until that is undone.
+    cx.simulate_keystrokes("left enter");
+    assert_eq!(status(&editor, cx), Some((None, 2)));
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(status(&editor, cx), Some((None, 3)));
+
     // Replacing the selected match moves on to the next one.
     assert!(next(&editor, cx));
     let replaced = cx.update(|window, cx| {
