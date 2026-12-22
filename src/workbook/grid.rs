@@ -1,0 +1,526 @@
+//! What the grid shows of a workbook: the cells of its active sheet with
+//! their looks, read from `kernova_sheet`, and every change the grid asks
+//! for made through `Workbook::edit`, so that it can be undone.
+
+use gpui_kit::*;
+use kernova_sheet::{
+    BorderKind, BorderLine, CellContent, CellRange, CellRef, CellStyle, Color, EditError, HAlign,
+    History, Origin, Sheet, SheetId, Transaction, Tx, VAlign, Value, Workbook,
+};
+use neo_ui::grid::{
+    AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
+    CellVAlign, CellView, DataGrid, GridCell, GridDelegate, GridRange, GridSelection, tsv,
+};
+use std::sync::Arc;
+
+/// The most cells one copy, paste, fill or Ctrl+Enter takes, so that a
+/// whole column selected does not stall the window.
+pub(super) const MOST_CELLS: u64 = 200_000;
+
+/// The undo limit, as `History::default`'s.
+const UNDO_LIMIT: usize = 1000;
+
+/// The grid's delegate: the workbook, its history, and the sheet shown.
+pub(crate) struct SheetGrid {
+    pub(super) workbook: Workbook,
+    history: History,
+    /// The sheet the grid shows.
+    pub(super) sheet: SheetId,
+    /// Each style's look, by `StyleId`; `None` for the default style.
+    looks: Vec<Option<Arc<CellLook>>>,
+    /// Ids that mirror the history's undo and redo stacks, to tell whether
+    /// the workbook is as it was saved.
+    undo_ids: Vec<u64>,
+    redo_ids: Vec<u64>,
+    next_id: u64,
+    /// The id on top of the undo stack when the workbook was saved; `None`
+    /// when nothing was done since.
+    saved: Option<u64>,
+    /// What was cut (Ctrl+X), emptied once it is pasted.
+    cut_from: Option<(SheetId, GridRange)>,
+    /// Set by a change the grid did not make itself (paste, clear), for the
+    /// window to refresh it.
+    pub(super) changed: bool,
+    functions: Vec<SharedString>,
+}
+
+impl SheetGrid {
+    pub(crate) fn new(workbook: Workbook) -> Self {
+        let sheet = shown_sheet(&workbook, workbook.active());
+        let mut grid = SheetGrid {
+            workbook,
+            history: History::new(UNDO_LIMIT),
+            sheet,
+            looks: Vec::new(),
+            undo_ids: Vec::new(),
+            redo_ids: Vec::new(),
+            next_id: 0,
+            saved: None,
+            cut_from: None,
+            changed: false,
+            functions: kernova_sheet::formula::FUNCTIONS
+                .iter()
+                .map(|name| SharedString::from(*name))
+                .collect(),
+        };
+        grid.rebuild_looks();
+        grid
+    }
+
+    pub(super) fn current_sheet(&self) -> &Sheet {
+        self.workbook
+            .sheet(self.sheet)
+            .unwrap_or(&self.workbook.sheets()[0])
+    }
+
+    /// Makes an edit as the user, recording it for undo. A failed edit
+    /// changes nothing.
+    pub(super) fn edit<T>(
+        &mut self,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
+        let (value, transaction) = self.workbook.edit(Origin::User, f)?;
+        self.record(transaction);
+        Ok(value)
+    }
+
+    fn record(&mut self, transaction: Transaction) {
+        if transaction.is_empty() {
+            return;
+        }
+        self.history.record(transaction);
+        self.next_id += 1;
+        self.undo_ids.push(self.next_id);
+        if self.undo_ids.len() > UNDO_LIMIT {
+            let excess = self.undo_ids.len() - UNDO_LIMIT;
+            self.undo_ids.drain(..excess);
+        }
+        self.redo_ids.clear();
+        self.after_change();
+    }
+
+    pub(super) fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub(super) fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Undoes the last edit; whether there was one.
+    pub(super) fn undo(&mut self) -> bool {
+        match self.history.undo(&mut self.workbook) {
+            Ok(Some(_)) => {
+                if let Some(id) = self.undo_ids.pop() {
+                    self.redo_ids.push(id);
+                }
+                self.after_change();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Redoes the edit last undone; whether there was one.
+    pub(super) fn redo(&mut self) -> bool {
+        match self.history.redo(&mut self.workbook) {
+            Ok(Some(_)) => {
+                if let Some(id) = self.redo_ids.pop() {
+                    self.undo_ids.push(id);
+                }
+                self.after_change();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_modified(&self) -> bool {
+        self.undo_ids.last().copied() != self.saved
+    }
+
+    pub(super) fn mark_saved(&mut self) {
+        self.saved = self.undo_ids.last().copied();
+    }
+
+    /// After any change: the looks again if the styles changed, and the
+    /// sheet shown kept to one the workbook still has.
+    fn after_change(&mut self) {
+        if self.looks.len() != self.workbook.styles().len() {
+            self.rebuild_looks();
+        }
+        if self
+            .workbook
+            .sheet(self.sheet)
+            .is_none_or(|sheet| sheet.hidden())
+        {
+            self.sheet = shown_sheet(&self.workbook, self.workbook.active());
+        }
+        self.changed = true;
+    }
+
+    fn rebuild_looks(&mut self) {
+        self.looks = self
+            .workbook
+            .styles()
+            .iter()
+            .map(|style| (!style.is_default()).then(|| Arc::new(look_of(style))))
+            .collect();
+    }
+
+    /// The workbook to save: as it is, with the sheet shown as the one that
+    /// opens, as Excel saves it.
+    pub(super) fn workbook_to_save(&self) -> Workbook {
+        let mut workbook = self.workbook.clone();
+        if workbook.active() != self.sheet {
+            let sheet = self.sheet;
+            let _ = workbook.edit(Origin::User, |tx| tx.set_active(sheet));
+        }
+        workbook
+    }
+
+    /// The rows and columns of the sheet shown, its merges and its frozen
+    /// panes, pushed to the grid.
+    pub(super) fn push_shape(grid: &mut DataGrid<Self>, cx: &mut Context<DataGrid<Self>>) {
+        let sheet = grid.delegate().current_sheet();
+        let props = sheet.props();
+        let default_row = row_pixels(kernova_sheet::DEFAULT_ROW_HEIGHT);
+        let rows = AxisSizes::uniform(kernova_sheet::MAX_ROWS, default_row).with(
+            props
+                .rows
+                .iter()
+                .map(|(row, height)| (*row, row_pixels(*height))),
+        );
+        let default_col = column_pixels(kernova_sheet::DEFAULT_COLUMN_WIDTH);
+        let cols = AxisSizes::uniform(kernova_sheet::MAX_COLS, default_col).with(
+            props
+                .columns
+                .iter()
+                .map(|(col, width)| (*col, column_pixels(*width))),
+        );
+        let merges: Vec<GridRange> = props.merges.iter().map(|range| to_range(*range)).collect();
+        let frozen = props.frozen.map_or((0, 0), |at| (at.row, at.col));
+        grid.set_rows(rows, cx);
+        grid.set_columns(cols, cx);
+        grid.set_merges(merges, cx);
+        grid.set_frozen(frozen.0, frozen.1, cx);
+    }
+
+    /// The values of `ranges`' cells, for the status bar: how many hold
+    /// something, and the sum and count of the numbers.
+    pub(super) fn summary(&self, selection: &GridSelection) -> Summary {
+        let mut summary = Summary::default();
+        for (at, cell) in self.current_sheet().cells() {
+            if !selection.contains(to_cell(at)) {
+                continue;
+            }
+            match cell.computed() {
+                Value::Empty => {}
+                Value::Number(n) => {
+                    summary.count += 1;
+                    summary.numbers += 1;
+                    summary.sum += n;
+                }
+                _ => summary.count += 1,
+            }
+        }
+        summary
+    }
+
+    /// Keeps `rows` of typed text from `start`, in one edit.
+    fn put_rows(
+        tx: &mut Tx<'_>,
+        sheet: SheetId,
+        start: GridCell,
+        rows: &[Vec<String>],
+    ) -> Result<(), EditError> {
+        for (r, row) in rows.iter().enumerate() {
+            for (c, text) in row.iter().enumerate() {
+                let at = CellRef::new(start.row + r as u32, start.col + c as u32);
+                if at.is_valid() {
+                    tx.set_input(sheet, at, text)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The numbers of the cells selected, as Excel's status bar shows them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Summary {
+    /// Cells holding anything.
+    pub count: usize,
+    /// Cells holding numbers.
+    pub numbers: usize,
+    pub sum: f64,
+}
+
+/// The sheet to show: `wanted` if it is shown, else the first that is.
+fn shown_sheet(workbook: &Workbook, wanted: SheetId) -> SheetId {
+    match workbook.sheet(wanted) {
+        Some(sheet) if !sheet.hidden() => wanted,
+        _ => workbook
+            .sheets()
+            .iter()
+            .find(|sheet| !sheet.hidden())
+            .unwrap_or(&workbook.sheets()[0])
+            .id(),
+    }
+}
+
+/// A column width in Excel's characters, in logical pixels at 100%: 7
+/// pixels a digit of Calibri 11 and 5 of padding, as Excel draws it.
+pub(super) fn column_pixels(width: f64) -> f32 {
+    if width <= 0.0 {
+        0.0
+    } else {
+        (width * 7.0 + 5.0).round() as f32
+    }
+}
+
+/// The other way: pixels back to characters, for a column resized.
+pub(super) fn column_chars(pixels: f32) -> f64 {
+    if pixels <= 0.0 {
+        0.0
+    } else {
+        ((f64::from(pixels) - 5.0) / 7.0 * 100.0).round().max(0.0) / 100.0
+    }
+}
+
+/// A row height in points, in pixels at 96 to the inch.
+pub(super) fn row_pixels(points: f64) -> f32 {
+    (points * 96.0 / 72.0).round() as f32
+}
+
+pub(super) fn row_points(pixels: f32) -> f64 {
+    (f64::from(pixels) * 72.0 / 96.0 * 4.0).round() / 4.0
+}
+
+pub(super) fn to_ref(at: GridCell) -> CellRef {
+    CellRef::new(at.row, at.col)
+}
+
+pub(super) fn to_cell(at: CellRef) -> GridCell {
+    GridCell::new(at.row, at.col)
+}
+
+pub(super) fn to_range(range: CellRange) -> GridRange {
+    GridRange::new(to_cell(range.start), to_cell(range.end))
+}
+
+pub(super) fn to_cell_range(range: GridRange) -> CellRange {
+    CellRange::new(to_ref(range.start), to_ref(range.end))
+}
+
+fn colour(color: Color) -> Hsla {
+    Rgba {
+        r: f32::from(color.r) / 255.,
+        g: f32::from(color.g) / 255.,
+        b: f32::from(color.b) / 255.,
+        a: 1.,
+    }
+    .into()
+}
+
+fn stroke(line: Option<BorderLine>) -> Option<BorderStroke> {
+    line.map(|line| BorderStroke {
+        style: match line.kind {
+            BorderKind::Thin => BorderStyle::Thin,
+            BorderKind::Medium => BorderStyle::Medium,
+            BorderKind::Thick => BorderStyle::Thick,
+            BorderKind::Dashed => BorderStyle::Dashed,
+            BorderKind::Dotted => BorderStyle::Dotted,
+            BorderKind::Double => BorderStyle::Double,
+        },
+        color: line.color.map(colour),
+    })
+}
+
+/// How the grid draws a style. The font is named only where the style
+/// names one, so that cells without fall back on the grid's.
+fn look_of(style: &CellStyle) -> CellLook {
+    CellLook {
+        font: style.font.clone().map(SharedString::from),
+        size: style.font_size.map(|points| px(points * 96. / 72.)),
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        strike: style.strike,
+        color: style.color.map(colour),
+        fill: style.fill.map(colour),
+        align: match style.h_align {
+            HAlign::General => CellAlign::General,
+            HAlign::Left => CellAlign::Left,
+            HAlign::Center => CellAlign::Center,
+            HAlign::Right => CellAlign::Right,
+            HAlign::Fill => CellAlign::Fill,
+            HAlign::Justify => CellAlign::Justify,
+            HAlign::CenterAcross => CellAlign::CenterAcross,
+        },
+        v_align: match style.v_align {
+            VAlign::Top => CellVAlign::Top,
+            VAlign::Center => CellVAlign::Center,
+            VAlign::Bottom => CellVAlign::Bottom,
+        },
+        wrap: style.wrap,
+        borders: CellBorders {
+            left: stroke(style.borders.left),
+            right: stroke(style.borders.right),
+            top: stroke(style.borders.top),
+            bottom: stroke(style.borders.bottom),
+        },
+    }
+}
+
+/// The cells of `ranges`, at most [`MOST_CELLS`] of them.
+fn cells_of(ranges: &[GridRange]) -> impl Iterator<Item = GridCell> + '_ {
+    ranges
+        .iter()
+        .flat_map(|range| {
+            range
+                .rows()
+                .flat_map(move |row| range.cols().map(move |col| GridCell::new(row, col)))
+        })
+        .take(MOST_CELLS as usize)
+}
+
+fn too_many(range: GridRange) -> bool {
+    u64::from(range.end.row - range.start.row + 1) * u64::from(range.end.col - range.start.col + 1)
+        > MOST_CELLS
+}
+
+impl GridDelegate for SheetGrid {
+    fn cell(&self, at: GridCell, _: &App) -> Option<CellView> {
+        let cell = self.current_sheet().cell(to_ref(at))?;
+        let kind = match cell.computed() {
+            Value::Number(_) => CellKind::Number,
+            Value::Bool(_) => CellKind::Logical,
+            Value::Error(_) => CellKind::Error,
+            Value::Empty | Value::Text(_) => CellKind::Text,
+        };
+        let text = self.workbook.display(self.sheet, to_ref(at));
+        let mut view = CellView::text(text).kind(kind);
+        view.look = self.looks.get(cell.style.0 as usize).cloned().flatten();
+        Some(view)
+    }
+
+    /// A formula with its `=`; a value as Excel's General format writes it,
+    /// whatever format it is shown in.
+    fn edit_text(&self, at: GridCell, _: &App) -> SharedString {
+        let Some(cell) = self.current_sheet().cell(to_ref(at)) else {
+            return SharedString::default();
+        };
+        match &cell.content {
+            CellContent::Formula { text, .. } => format!("={text}").into(),
+            CellContent::Value(value) => value.display().into(),
+        }
+    }
+
+    fn commit(
+        &mut self,
+        commit: CellCommit,
+        _: &mut Window,
+        _: &mut Context<DataGrid<Self>>,
+    ) -> Result<(), SharedString> {
+        let sheet = self.sheet;
+        let cells: Vec<GridCell> = if commit.to_selection {
+            cells_of(&commit.ranges).collect()
+        } else {
+            vec![commit.cell]
+        };
+        self.edit(|tx| {
+            for at in cells {
+                tx.set_input(sheet, to_ref(at), &commit.text)?;
+            }
+            Ok(())
+        })
+        .map_err(|error| SharedString::from(error.to_string()))
+    }
+
+    fn used_range(&self, _: &App) -> Option<GridRange> {
+        self.current_sheet().used_range().map(to_range)
+    }
+
+    fn copy(
+        &mut self,
+        selection: &GridSelection,
+        cut: bool,
+        _: &mut Window,
+        cx: &mut Context<DataGrid<Self>>,
+    ) {
+        let range = selection.last();
+        if too_many(range) {
+            return;
+        }
+        let rows: Vec<Vec<String>> = range
+            .rows()
+            .map(|row| {
+                range
+                    .cols()
+                    .map(|col| {
+                        let at = GridCell::new(row, col);
+                        // Excel copies what a cell shows, and a formula
+                        // as itself.
+                        match self.current_sheet().cell(to_ref(at)) {
+                            Some(cell) if cell.formula_text().is_some() => {
+                                self.edit_text(at, cx).to_string()
+                            }
+                            Some(_) => self.workbook.display(self.sheet, to_ref(at)),
+                            None => String::new(),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        cx.write_to_clipboard(ClipboardItem::new_string(tsv::encode(&rows)));
+        self.cut_from = cut.then_some((self.sheet, range));
+    }
+
+    fn paste(
+        &mut self,
+        selection: &GridSelection,
+        _: &mut Window,
+        cx: &mut Context<DataGrid<Self>>,
+    ) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let rows = tsv::decode(&text);
+        let cut = self.cut_from.take();
+        let sheet = self.sheet;
+        let start = selection.last().start;
+        let _ = self.edit(|tx| {
+            if let Some((from, range)) = cut {
+                tx.clear_contents(from, to_cell_range(range))?;
+            }
+            Self::put_rows(tx, sheet, start, &rows)
+        });
+        cx.notify();
+    }
+
+    fn clear(
+        &mut self,
+        selection: &GridSelection,
+        _: &mut Window,
+        cx: &mut Context<DataGrid<Self>>,
+    ) {
+        let sheet = self.sheet;
+        let ranges: Vec<CellRange> = selection
+            .ranges()
+            .iter()
+            .map(|range| to_cell_range(*range))
+            .collect();
+        let _ = self.edit(|tx| {
+            for range in ranges {
+                tx.clear_contents(sheet, range)?;
+            }
+            Ok(())
+        });
+        cx.notify();
+    }
+
+    fn function_names(&self) -> &[SharedString] {
+        &self.functions
+    }
+}

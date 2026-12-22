@@ -14,7 +14,7 @@ use neo_ui::Button;
 use neo_ui::chrome::Titlebar;
 
 /// The window options for a window that draws its own title bar.
-pub(super) fn titlebar_options() -> TitlebarOptions {
+pub(crate) fn titlebar_options() -> TitlebarOptions {
     TitlebarOptions {
         title: Some("Kernova".into()),
         ..gpui_kit::component::TitleBar::title_bar_options()

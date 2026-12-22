@@ -6,6 +6,7 @@
 mod assets;
 mod recovery;
 mod state;
+mod workbook;
 mod workspace;
 
 use gpui_kit::*;
@@ -47,6 +48,7 @@ fn main() {
             );
             kernova_editor::init(cx);
             workspace::bind_keys(cx);
+            workbook::bind_keys(cx);
             // The documents used lately and where the window was.
             cx.set_global(state::StateStore::for_user());
             cx.on_window_closed(|cx, _| {
@@ -56,6 +58,12 @@ fn main() {
             })
             .detach();
 
+            // A workbook opens in a workbook window, anything else in a
+            // document window.
+            if let Some(book) = path.as_ref().filter(|path| workbook::is_workbook(path)) {
+                workbook::open_workbook(book.clone(), cx);
+                return;
+            }
             let opening = workspace::open_window(cx);
             cx.spawn(async move |cx| {
                 let (window, workspace) = opening.await?;

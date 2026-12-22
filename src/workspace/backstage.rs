@@ -350,23 +350,42 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// 新建: a blank document, the one choice Kernova has.
+    /// 新建: a blank document here, or a blank workbook in a window of its
+    /// own.
     fn new_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new("new-blank")
-            .outline()
-            .icon(IconName::File)
-            .label("空白文档")
-            .tooltip("空白文档 (Ctrl+N)")
-            .h(rems(7.))
-            .w(rems(10.))
-            .flex_col()
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.run_from_backstage(
-                    |this, window, cx| this.new_document(&NewDocument, window, cx),
-                    window,
-                    cx,
-                )
-            }))
+        h_flex()
+            .gap_3()
+            .child(
+                Button::new("new-blank")
+                    .outline()
+                    .icon(IconName::File)
+                    .label("空白文档")
+                    .tooltip("空白文档 (Ctrl+N)")
+                    .h(rems(7.))
+                    .w(rems(10.))
+                    .flex_col()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run_from_backstage(
+                            |this, window, cx| this.new_document(&NewDocument, window, cx),
+                            window,
+                            cx,
+                        )
+                    })),
+            )
+            .child(
+                Button::new("new-workbook")
+                    .outline()
+                    .icon(IconName::FileSpreadsheet)
+                    .label("空白工作簿")
+                    .tooltip("在新窗口中新建空白工作簿")
+                    .h(rems(7.))
+                    .w(rems(10.))
+                    .flex_col()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_backstage(window, cx);
+                        crate::workbook::open_window(cx).detach_and_log_err(cx);
+                    })),
+            )
     }
 
     /// 打开: the documents used lately, and 浏览.

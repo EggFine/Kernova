@@ -19,6 +19,8 @@ mod paragraph;
 mod ribbon;
 mod title_bar;
 
+pub(crate) use title_bar::titlebar_options;
+
 use find_bar::FindBar;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
@@ -299,7 +301,7 @@ impl Workspace {
     }
 
     /// The name of the document's file, if it has one.
-    fn file_name(&self) -> Option<String> {
+    pub(crate) fn file_name(&self) -> Option<String> {
         self.file
             .as_ref()
             .and_then(|file| file.path.file_name())
@@ -419,8 +421,13 @@ impl Workspace {
         self.confirm_discard(AfterSave::NewDocument, window, cx);
     }
 
-    /// Opens a file, asking first about unsaved changes.
+    /// Opens a file, asking first about unsaved changes. A workbook opens
+    /// in a window of its own, leaving the document as it is.
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::workbook::is_workbook(&path) {
+            crate::workbook::open_workbook(path, cx);
+            return;
+        }
         self.confirm_discard(AfterSave::Open(Some(path)), window, cx);
     }
 
@@ -438,7 +445,13 @@ impl Workspace {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let _ = this.update_in(cx, |this, window, cx| this.load(path, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if crate::workbook::is_workbook(&path) {
+                    crate::workbook::open_workbook(path, cx);
+                } else {
+                    this.load(path, window, cx)
+                }
+            });
         })
         .detach();
     }
@@ -874,7 +887,7 @@ impl Render for Workspace {
 }
 
 /// Whether two paths name the same file, which need not exist yet.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -938,7 +951,7 @@ fn format_label(format: Format) -> &'static str {
     }
 }
 
-fn default_directory() -> PathBuf {
+pub(crate) fn default_directory() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)

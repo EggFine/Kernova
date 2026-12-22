@@ -1,0 +1,1105 @@
+//! A workbook's window, as Excel lays one out: the title bar with save,
+//! undo and redo, the formula bar with the name box, the grid of the sheet
+//! shown, the sheet tabs, and a status bar with the selection's average,
+//! count and sum, and the zoom. Workbooks open from the command line, from
+//! a document window's 文件 → 打开, or Ctrl+O here, each in its own window,
+//! and are saved in the format they came in, or as `.kns`, `.xlsx` or
+//! `.csv`.
+
+mod grid;
+#[cfg(test)]
+mod tests;
+
+use crate::workspace::{self, system_mode};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use grid::SheetGrid;
+use kernova_format::{FileKind, WorkbookFormat};
+use kernova_sheet::{CellRange, CellRef, SheetId, Workbook};
+use neo_ui::chrome::Titlebar;
+use neo_ui::grid::{DataGrid, EditMode, FormulaBar, GridEvent, GridSelection, GridViewState};
+use neo_ui::{Button, SheetTab, SheetTabs, Toast, ZoomControl};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+actions!(
+    kernova_workbook,
+    [
+        NewWorkbook,
+        OpenFile,
+        SaveWorkbook,
+        SaveWorkbookAs,
+        CloseWorkbook,
+        UndoEdit,
+        RedoEdit
+    ]
+);
+
+const CONTEXT: &str = "Workbook";
+
+/// The zoom the grid draws at, from 10% to 400%, as in Excel.
+const LEAST_ZOOM: f32 = 10.;
+const MOST_ZOOM: f32 = 400.;
+
+pub fn bind_keys(cx: &mut App) {
+    let key = |mac: &'static str, other: &'static str| {
+        if cfg!(target_os = "macos") {
+            mac
+        } else {
+            other
+        }
+    };
+    cx.bind_keys([
+        // Ctrl+N makes another blank workbook, as in Excel.
+        KeyBinding::new(key("cmd-n", "ctrl-n"), NewWorkbook, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-o", "ctrl-o"), OpenFile, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-o", "ctrl-f12"), OpenFile, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-s", "ctrl-s"), SaveWorkbook, Some(CONTEXT)),
+        // Excel's, as Word's: F12 saves as, Shift+F12 saves.
+        KeyBinding::new(key("cmd-shift-s", "f12"), SaveWorkbookAs, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-s", "shift-f12"), SaveWorkbook, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-w", "ctrl-w"), CloseWorkbook, Some(CONTEXT)),
+        KeyBinding::new("ctrl-f4", CloseWorkbook, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-z", "ctrl-z"), UndoEdit, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-shift-z", "ctrl-y"), RedoEdit, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-y", "ctrl-shift-z"), RedoEdit, Some(CONTEXT)),
+    ]);
+}
+
+/// Whether a file holds a workbook: by its extension, or by its content
+/// when the extension is not one Kernova knows.
+pub fn is_workbook(path: &Path) -> bool {
+    let kind = FileKind::from_path(path).or_else(|| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| FileKind::detect(path, &bytes))
+    });
+    kind == Some(FileKind::Workbook)
+}
+
+/// Opens a file in a window of its kind: a workbook in a workbook window,
+/// anything else in a document window.
+pub fn open_file(path: PathBuf, cx: &mut App) {
+    if is_workbook(&path) {
+        open_workbook(path, cx);
+        return;
+    }
+    let opening = workspace::open_window(cx);
+    cx.spawn(async move |cx| {
+        let (window, workspace) = opening.await?;
+        window.update(cx, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.open_path(path, window, cx));
+        })?;
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Opens a workbook from a file in a window of its own.
+pub fn open_workbook(path: PathBuf, cx: &mut App) {
+    let opening = open_window(cx);
+    cx.spawn(async move |cx| {
+        let (window, book) = opening.await?;
+        window.update(cx, |_, window, cx| {
+            book.update(cx, |book, cx| book.load(path, window, cx));
+        })?;
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Opens a window with a blank workbook.
+pub fn open_window(
+    cx: &mut App,
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<WorkbookWindow>)>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(760.)), cx)),
+        titlebar: Some(workspace::titlebar_options()),
+        app_owns_titlebar_drag: true,
+        window_min_size: Some(size(px(480.), px(320.))),
+        app_id: Some("kernova".into()),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| WorkbookWindow::new(window, cx))
+    })
+}
+
+/// The file a workbook came from or was saved to.
+#[derive(Clone, Debug)]
+struct SheetFile {
+    path: PathBuf,
+    format: WorkbookFormat,
+    /// What could not be imported, which saving over the file would lose;
+    /// empty once the user agreed to that or saved elsewhere.
+    dropped: Vec<String>,
+}
+
+pub struct WorkbookWindow {
+    grid: Entity<DataGrid<SheetGrid>>,
+    file: Option<SheetFile>,
+    busy: bool,
+    /// Set once the user agreed to close, so the next close goes through.
+    closing: bool,
+    /// Each sheet's selection and scroll, to come back to, as Excel keeps
+    /// them.
+    views: HashMap<SheetId, GridViewState>,
+    /// The tab being renamed.
+    renaming: Option<u64>,
+    bar_expanded: bool,
+    /// A CSV file the user agreed to keep only one sheet's values in.
+    csv_agreed: Option<PathBuf>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl WorkbookWindow {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let grid = cx.new(|cx| {
+            let mut grid = DataGrid::new(SheetGrid::new(Workbook::new()), window, cx);
+            SheetGrid::push_shape(&mut grid, cx);
+            grid
+        });
+        let heard = cx.subscribe_in(&grid, window, Self::grid_event);
+        let changed = cx.observe_in(&grid, window, |this, grid, window, cx| {
+            if grid.read(cx).delegate().changed {
+                grid.update(cx, |grid, cx| {
+                    grid.delegate_mut().changed = false;
+                    SheetGrid::push_shape(grid, cx);
+                    grid.refresh(cx);
+                });
+            }
+            this.update_title(window, cx);
+            cx.notify();
+        });
+        let edit = grid.read(cx).edit();
+        let typed = cx.observe(&edit, |_, _, cx| cx.notify());
+        // The look follows the system from light to dark and back.
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            let mode = system_mode(window.appearance());
+            if neo_look::chosen(cx).mode() != mode {
+                neo_look::choose(neo_look::chosen(cx).with_mode(mode), cx);
+                cx.refresh_windows();
+            }
+        });
+        let book = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            book.update(cx, |this, cx| this.should_close(window, cx))
+                .unwrap_or(true)
+        });
+        window.focus(&grid.focus_handle(cx), cx);
+        #[cfg(test)]
+        tests::OPENED.with(|opened| opened.borrow_mut().push(cx.entity().downgrade()));
+        let this = WorkbookWindow {
+            grid,
+            file: None,
+            busy: false,
+            closing: false,
+            views: HashMap::new(),
+            renaming: None,
+            bar_expanded: false,
+            csv_agreed: None,
+            _subscriptions: vec![heard, changed, typed, appearance],
+        };
+        this.update_title(window, cx);
+        this
+    }
+
+    fn sheet_grid<'a>(&self, cx: &'a App) -> &'a SheetGrid {
+        self.grid.read(cx).delegate()
+    }
+
+    fn is_modified(&self, cx: &App) -> bool {
+        self.sheet_grid(cx).is_modified()
+    }
+
+    fn display_name(&self) -> String {
+        self.file
+            .as_ref()
+            .and_then(|file| file.path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未命名工作簿".to_owned())
+    }
+
+    fn update_title(&self, window: &mut Window, cx: &App) {
+        let modified = if self.is_modified(cx) { "*" } else { "" };
+        window.set_window_title(&format!("{}{} - Kernova", self.display_name(), modified));
+    }
+
+    fn focus_grid(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.grid.focus_handle(cx), cx);
+    }
+
+    fn notify(&self, toast: Toast, window: &mut Window, cx: &mut App) {
+        window.push_notification(toast, cx);
+    }
+
+    /// Asks a question in the window and calls `answered` with the index of
+    /// the answer.
+    fn ask(
+        &self,
+        question: Asked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        answered: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Asked {
+            title,
+            detail,
+            answers,
+            escape,
+        } = question;
+        let book = cx.entity().downgrade();
+        let asked = detail
+            .into_iter()
+            .fold(neo_ui::Question::new(title), |asked, line| {
+                asked.detail(line)
+            });
+        let asked = answers
+            .iter()
+            .fold(asked, |asked, (label, answer)| match answer {
+                Answer::Primary => asked.primary(*label),
+                Answer::Danger => asked.danger(*label),
+                Answer::Normal => asked.answer(*label),
+            });
+        asked
+            .escape(escape)
+            .w(px(440.))
+            .ask(window, cx, move |index, window, cx| {
+                let _ = book.update(cx, |this, cx| answered(this, index, window, cx));
+            });
+    }
+
+    // ----- Editing ---------------------------------------------------------
+
+    fn undo(&mut self, _: &UndoEdit, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            grid.cancel_edit(window, cx);
+            if grid.delegate_mut().undo() {
+                cx.notify();
+            }
+        });
+        self.after_history(window, cx);
+    }
+
+    fn redo(&mut self, _: &RedoEdit, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            grid.cancel_edit(window, cx);
+            if grid.delegate_mut().redo() {
+                cx.notify();
+            }
+        });
+        self.after_history(window, cx);
+    }
+
+    /// After an undo or a redo the sheet shown may be another, as when a
+    /// sheet's adding is undone.
+    fn after_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_grid(window, cx);
+        cx.notify();
+    }
+
+    fn grid_event(
+        &mut self,
+        grid: &Entity<DataGrid<SheetGrid>>,
+        event: &GridEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            GridEvent::ColumnsResized { cols, size } => {
+                let width = grid::column_chars(f32::from(*size));
+                let cols = cols.clone();
+                grid.update(cx, |grid, cx| {
+                    let book = grid.delegate_mut();
+                    let sheet = book.sheet;
+                    let _ = book.edit(|tx| {
+                        for col in cols {
+                            tx.set_column_width(sheet, col, Some(width))?;
+                        }
+                        Ok(())
+                    });
+                    cx.notify();
+                });
+            }
+            GridEvent::RowsResized { rows, size } => {
+                let height = grid::row_points(f32::from(*size));
+                let rows = rows.clone();
+                grid.update(cx, |grid, cx| {
+                    let book = grid.delegate_mut();
+                    let sheet = book.sheet;
+                    let _ = book.edit(|tx| {
+                        for row in rows {
+                            tx.set_row_height(sheet, row, Some(height))?;
+                        }
+                        Ok(())
+                    });
+                    cx.notify();
+                });
+            }
+            GridEvent::ZoomBy(notches) => {
+                let now = grid.read(cx).zoom() * 100.;
+                // Excel's Ctrl+wheel moves by 15% a notch.
+                let percent = ((now + notches * 15.) / 5.).round() * 5.;
+                self.set_zoom(percent, cx);
+            }
+            _ => cx.notify(),
+        }
+    }
+
+    fn set_zoom(&mut self, percent: f32, cx: &mut Context<Self>) {
+        let percent = percent.clamp(LEAST_ZOOM, MOST_ZOOM);
+        self.grid
+            .update(cx, |grid, cx| grid.set_zoom(percent / 100., cx));
+        cx.notify();
+    }
+
+    // ----- Sheets ----------------------------------------------------------
+
+    /// Shows another sheet, with the selection and the scroll it had.
+    fn select_sheet(&mut self, sheet: SheetId, window: &mut Window, cx: &mut Context<Self>) {
+        let (now, state) = {
+            let grid = self.grid.read(cx);
+            (grid.delegate().sheet, grid.view_state())
+        };
+        if now == sheet || self.sheet_grid(cx).workbook.sheet(sheet).is_none() {
+            return;
+        }
+        self.views.insert(now, state);
+        let restored = self.views.get(&sheet).cloned();
+        self.grid.update(cx, |grid, cx| {
+            grid.cancel_edit(window, cx);
+            grid.delegate_mut().sheet = sheet;
+            SheetGrid::push_shape(grid, cx);
+            match restored {
+                Some(state) => grid.restore(state, cx),
+                None => grid.set_selection(GridSelection::cell(Default::default()), cx),
+            }
+            grid.refresh(cx);
+        });
+        self.focus_grid(window, cx);
+        cx.notify();
+    }
+
+    fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let added = self.grid.update(cx, |grid, _| {
+            grid.delegate_mut().edit(|tx| tx.add_sheet(None, None))
+        });
+        match added {
+            Ok(sheet) => self.select_sheet(sheet, window, cx),
+            Err(error) => self.notify(Toast::error(error.to_string()), window, cx),
+        }
+    }
+
+    fn rename_sheet(
+        &mut self,
+        sheet: SheetId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SharedString> {
+        let name = name.trim().to_owned();
+        let renamed = self.grid.update(cx, |grid, cx| {
+            let renamed = grid.delegate_mut().edit(|tx| tx.rename_sheet(sheet, &name));
+            cx.notify();
+            renamed
+        });
+        renamed.map_err(|error| error.to_string().into())
+    }
+
+    fn move_sheet(&mut self, sheet: SheetId, before: Option<SheetId>, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            let book = grid.delegate_mut();
+            let sheets = book.workbook.sheets();
+            let Some(from) = sheets.iter().position(|kept| kept.id() == sheet) else {
+                return;
+            };
+            let before = before
+                .and_then(|before| sheets.iter().position(|kept| kept.id() == before))
+                .unwrap_or(sheets.len());
+            let to = if before > from { before - 1 } else { before };
+            let _ = book.edit(|tx| tx.move_sheet(sheet, to));
+            cx.notify();
+        });
+    }
+
+    /// The name box: a cell (`B3`) or a range (`B3:D7`) to select.
+    fn go_to(&mut self, name: &str, cx: &mut Context<Self>) -> Result<(), SharedString> {
+        let name = name.trim();
+        let range = name
+            .parse::<CellRange>()
+            .ok()
+            .or_else(|| name.parse::<CellRef>().ok().map(CellRange::cell))
+            .ok_or_else(|| SharedString::from(format!("“{name}”不是有效的单元格引用。")))?;
+        let start = grid::to_cell(range.start);
+        let end = grid::to_cell(range.end);
+        self.grid.update(cx, |grid, cx| {
+            grid.set_selection(GridSelection::range(start, end), cx)
+        });
+        cx.notify();
+        Ok(())
+    }
+
+    // ----- Opening ---------------------------------------------------------
+
+    fn new_workbook(&mut self, _: &NewWorkbook, _: &mut Window, cx: &mut Context<Self>) {
+        open_window(cx).detach_and_log_err(cx);
+    }
+
+    /// Ctrl+O: a file from a folder, opened in a window of its kind.
+    fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("打开".into()),
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            if let Some(path) = paths.into_iter().next() {
+                let _ = cx.update(|_, cx| open_file(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Reads a workbook into this window.
+    pub(crate) fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let task = cx.background_spawn({
+            let path = path.clone();
+            async move { kernova_format::workbook::open(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok((format, imported)) => {
+                        crate::state::update(cx, |state| state.recent.add(&path));
+                        this.file = Some(SheetFile {
+                            path,
+                            format,
+                            dropped: imported.warnings.clone(),
+                        });
+                        this.views.clear();
+                        this.grid.update(cx, |grid, cx| {
+                            *grid.delegate_mut() = SheetGrid::new(imported.workbook);
+                            SheetGrid::push_shape(grid, cx);
+                            grid.set_selection(GridSelection::cell(Default::default()), cx);
+                            grid.refresh(cx);
+                        });
+                        this.update_title(window, cx);
+                        this.focus_grid(window, cx);
+                        if !imported.warnings.is_empty() {
+                            this.notify(
+                                Toast::warning(imported.warnings.join("\n"))
+                                    .title("部分内容未能完整导入"),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => this.notify(
+                        Toast::error(error.to_string()).title("无法打开文件"),
+                        window,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ----- Saving ----------------------------------------------------------
+
+    fn save_workbook(&mut self, _: &SaveWorkbook, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(false, window, cx);
+    }
+
+    fn save_workbook_as(
+        &mut self,
+        _: &SaveWorkbookAs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_typing(window, cx);
+        self.choose_save_path(false, window, cx);
+    }
+
+    /// Keeps what is being typed into a cell before saving, as Excel does.
+    fn commit_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            if grid.edit().read(cx).is_editing() {
+                let _ = grid.commit_edit(neo_ui::grid::CommitMove::Stay, window, cx);
+            }
+        });
+    }
+
+    /// Saves to the workbook's file, or asks for one; `then_close` closes
+    /// the window once it is saved.
+    fn save(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_typing(window, cx);
+        match self.file.clone() {
+            Some(file) => self.write(file, then_close, window, cx),
+            None => self.choose_save_path(then_close, window, cx),
+        }
+    }
+
+    fn choose_save_path(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (directory, name) = match &self.file {
+            Some(file) => (
+                file.path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(workspace::default_directory),
+                self.display_name(),
+            ),
+            None => (
+                workspace::default_directory(),
+                "未命名工作簿.kns".to_owned(),
+            ),
+        };
+        let path = cx.prompt_for_new_path(&directory, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut path))) = path.await else {
+                return;
+            };
+            let format = WorkbookFormat::from_path(&path).unwrap_or_else(|| {
+                path.set_extension(WorkbookFormat::Native.extension());
+                WorkbookFormat::Native
+            });
+            let _ = this.update_in(cx, |this, window, cx| {
+                let file = SheetFile {
+                    path,
+                    format,
+                    dropped: Vec::new(),
+                };
+                this.write(file, then_close, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Saves to `file`, first asking whether to where saving loses
+    /// something: what could not be imported from the file it came from,
+    /// or, in a CSV file, every sheet but the one shown, its formulas and
+    /// its formatting.
+    fn write(
+        &mut self,
+        file: SheetFile,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let lost = self
+            .file
+            .as_ref()
+            .filter(|current| {
+                !current.dropped.is_empty() && workspace::same_file(&current.path, &file.path)
+            })
+            .map(|current| current.dropped.clone());
+        if let Some(lost) = lost {
+            let mut detail = vec!["打开这个文件时，以下内容没有导入 Kernova：".to_owned()];
+            detail.extend(lost.iter().map(|line| format!("· {line}")));
+            detail
+                .push("保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。".into());
+            self.ask(
+                Asked {
+                    title: format!("覆盖“{name}”会丢失其中未能导入的内容"),
+                    detail,
+                    answers: &[
+                        ("另存为…", Answer::Primary),
+                        ("仍然覆盖", Answer::Danger),
+                        ("取消", Answer::Normal),
+                    ],
+                    escape: 2,
+                },
+                window,
+                cx,
+                move |this, answer, window, cx| match answer {
+                    0 => this.choose_save_path(then_close, window, cx),
+                    1 => {
+                        let mut file = file.clone();
+                        file.dropped.clear();
+                        if let Some(current) = this.file.as_mut() {
+                            current.dropped.clear();
+                        }
+                        this.write(file, then_close, window, cx)
+                    }
+                    _ => {}
+                },
+            );
+            return;
+        }
+        let csv_loses = file.format == WorkbookFormat::Csv
+            && self.csv_agreed.as_ref() != Some(&file.path)
+            && loses_in_csv(&self.sheet_grid(cx).workbook);
+        if csv_loses {
+            let sheet = self.sheet_grid(cx).current_sheet().name().to_owned();
+            self.ask(
+                Asked {
+                    title: format!("“{name}”是 CSV 文件，保存后会丢失部分内容"),
+                    detail: vec![
+                    format!(
+                        "CSV 只保存当前工作表“{sheet}”中显示的值。其他工作表、公式和格式都不会保存。"
+                    ),
+                    "要保留全部内容，请另存为 Kernova 表格（.kns）或 Excel 工作簿（.xlsx）。"
+                        .into(),
+                ],
+                    answers: &[
+                    ("另存为…", Answer::Primary),
+                    ("仍然保存为 CSV", Answer::Danger),
+                    ("取消", Answer::Normal),
+                ],
+                    escape: 2,
+                },
+                window,
+                cx,
+                move |this, answer, window, cx| match answer {
+                    0 => this.choose_save_path(then_close, window, cx),
+                    1 => {
+                        this.csv_agreed = Some(file.path.clone());
+                        this.write(file.clone(), then_close, window, cx)
+                    }
+                    _ => {}
+                },
+            );
+            return;
+        }
+        self.write_now(file, then_close, window, cx);
+    }
+
+    fn write_now(
+        &mut self,
+        mut file: SheetFile,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        file.dropped.clear();
+        let workbook = self.sheet_grid(cx).workbook_to_save();
+        self.busy = true;
+        cx.notify();
+        let task = cx.background_spawn({
+            let path = file.path.clone();
+            async move { kernova_format::workbook::save(&path, file.format, &workbook) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        crate::state::update(cx, |state| state.recent.add(&file.path));
+                        let format = file.format;
+                        this.file = Some(file);
+                        this.grid
+                            .update(cx, |grid, _| grid.delegate_mut().mark_saved());
+                        this.update_title(window, cx);
+                        if format == WorkbookFormat::Xlsx {
+                            this.notify(
+                                Toast::info(
+                                    "已保存为“Excel 工作簿”格式。Kernova 表格的个别设置可能无法保留，如需完整保留，请另存为 .kns 文件。",
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
+                        if then_close {
+                            this.closing = true;
+                            window.remove_window();
+                        }
+                    }
+                    Err(error) => this.notify(
+                        Toast::error(error.to_string()).title("保存失败"),
+                        window,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ----- Closing ---------------------------------------------------------
+
+    fn close_workbook(&mut self, _: &CloseWorkbook, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing || !self.is_modified(cx) {
+            return true;
+        }
+        self.ask(
+            Asked {
+                title: format!("是否保存对“{}”的更改？", self.display_name()),
+                detail: vec!["如果不保存，所做的更改将会丢失。".into()],
+                answers: &[
+                    ("保存", Answer::Primary),
+                    ("不保存", Answer::Normal),
+                    ("取消", Answer::Normal),
+                ],
+                escape: 2,
+            },
+            window,
+            cx,
+            |this, answer, window, cx| match answer {
+                0 => this.save(true, window, cx),
+                1 => {
+                    this.closing = true;
+                    window.remove_window();
+                }
+                _ => {}
+            },
+        );
+        false
+    }
+}
+
+/// A question for the user: what each answer does is the caller's.
+struct Asked {
+    title: String,
+    /// Lines below the title: what the answer decides.
+    detail: Vec<String>,
+    answers: &'static [(&'static str, Answer)],
+    /// The answer Escape gives.
+    escape: usize,
+}
+
+/// How a question's answer looks.
+#[derive(Clone, Copy)]
+enum Answer {
+    Primary,
+    Danger,
+    Normal,
+}
+
+/// Whether saving the workbook as CSV loses anything but the shown sheet's
+/// plain values: other sheets, formulas, or formatting.
+fn loses_in_csv(workbook: &Workbook) -> bool {
+    workbook.sheets().len() > 1
+        || workbook.sheets().iter().any(|sheet| {
+            sheet
+                .cells()
+                .any(|(_, cell)| cell.formula_text().is_some() || !cell.style.is_default())
+        })
+}
+
+/// A number as Excel's status bar shows it.
+fn status_number(n: f64) -> String {
+    kernova_sheet::format::general(n)
+}
+
+impl WorkbookWindow {
+    fn title_bar(&self, cx: &mut Context<Self>) -> Titlebar {
+        let theme = cx.theme();
+        let (foreground, muted, primary) =
+            (theme.foreground, theme.muted_foreground, theme.primary);
+        let book = self.sheet_grid(cx);
+        let (modified, can_undo, can_redo) = (book.is_modified(), book.can_undo(), book.can_redo());
+        let name = div()
+            .id("workbook-title")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .min_w_0()
+            .gap_1()
+            .text_sm()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(foreground)
+                    .child(self.display_name()),
+            )
+            .when(modified, |row| {
+                row.child(div().flex_shrink_0().text_color(muted).child("· 已修改"))
+            });
+        let mark = Icon::new(IconName::FileSpreadsheet)
+            .size_5()
+            .text_color(primary);
+        let save = Button::new("quick-save")
+            .ghost()
+            .icon(IconName::Save)
+            .accessibility_label("保存")
+            .tooltip("保存 (Ctrl+S)")
+            .disabled(self.busy)
+            .on_click(
+                cx.listener(|this, _, window, cx| this.save_workbook(&SaveWorkbook, window, cx)),
+            );
+        let undo = Button::new("undo")
+            .ghost()
+            .icon(IconName::Undo2)
+            .accessibility_label("撤销")
+            .tooltip("撤销 (Ctrl+Z)")
+            .disabled(!can_undo)
+            .on_click(cx.listener(|this, _, window, cx| this.undo(&UndoEdit, window, cx)));
+        let redo = Button::new("redo")
+            .ghost()
+            .icon(IconName::Redo2)
+            .accessibility_label("重做")
+            .tooltip("重做 (Ctrl+Y)")
+            .disabled(!can_redo)
+            .on_click(cx.listener(|this, _, window, cx| this.redo(&RedoEdit, window, cx)));
+        let titlebar = Titlebar::new("Kernova", mark)
+            .navigation(false)
+            .mode_toggle(false)
+            .push_left(save)
+            .push_left(undo)
+            .push_left(redo)
+            .center(name);
+        if !cfg!(target_os = "linux") {
+            return titlebar;
+        }
+        let book = cx.entity().downgrade();
+        titlebar
+            .on_minimize(|window, _| window.minimize_window())
+            .on_maximize(|window, _| window.zoom_window())
+            .on_close(move |window, cx| {
+                let close = book
+                    .update(cx, |this, cx| this.should_close(window, cx))
+                    .unwrap_or(true);
+                if close {
+                    window.remove_window();
+                }
+            })
+    }
+
+    fn formula_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let edit = self.grid.read(cx).edit();
+        let (go_to, insert, expand) = (
+            cx.entity().downgrade(),
+            self.grid.downgrade(),
+            cx.entity().downgrade(),
+        );
+        div()
+            .id("formula-bar")
+            .flex_shrink_0()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                FormulaBar::new("formula", &edit)
+                    .names(Rc::from(Vec::new()))
+                    .on_go_to(move |name, _, cx| {
+                        go_to
+                            .update(cx, |this, cx| this.go_to(name, cx))
+                            .unwrap_or(Ok(()))
+                    })
+                    .on_insert_function(move |window, cx| {
+                        let _ = insert.update(cx, |grid, cx| {
+                            grid.begin_edit(Some("=".into()), window, cx);
+                        });
+                    })
+                    .expanded(self.bar_expanded)
+                    .on_expand_change(move |expanded, _, cx| {
+                        let _ = expand.update(cx, |this, cx| {
+                            this.bar_expanded = expanded;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn sheet_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let book = self.sheet_grid(cx);
+        let tabs: Vec<SheetTab> = book
+            .workbook
+            .sheets()
+            .iter()
+            .filter(|sheet| !sheet.hidden())
+            .map(|sheet| {
+                SheetTab::new(sheet.id().0, sheet.name().to_owned()).colour(
+                    sheet.props().tab_color.map(|color| {
+                        Hsla::from(Rgba {
+                            r: f32::from(color.r) / 255.,
+                            g: f32::from(color.g) / 255.,
+                            b: f32::from(color.b) / 255.,
+                            a: 1.,
+                        })
+                    }),
+                )
+            })
+            .collect();
+        let active = book.sheet.0;
+        let view = cx.entity().downgrade();
+        let (select, renaming, rename, reorder, add) =
+            (view.clone(), view.clone(), view.clone(), view.clone(), view);
+        div()
+            .id("sheet-tab-row")
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                SheetTabs::new("sheet-tabs")
+                    .tabs(tabs)
+                    .active(active)
+                    .renaming(self.renaming)
+                    .on_select(move |key, window, cx| {
+                        let _ = select
+                            .update(cx, |this, cx| this.select_sheet(SheetId(key), window, cx));
+                    })
+                    .on_renaming_change(move |key, _, cx| {
+                        let _ = renaming.update(cx, |this, cx| {
+                            this.renaming = key;
+                            cx.notify();
+                        });
+                    })
+                    .on_rename(move |key, name, _, cx| {
+                        rename
+                            .update(cx, |this, cx| this.rename_sheet(SheetId(key), name, cx))
+                            .unwrap_or(Ok(()))
+                    })
+                    .on_reorder(move |key, before, _, cx| {
+                        let _ = reorder.update(cx, |this, cx| {
+                            this.move_sheet(SheetId(key), before.map(SheetId), cx)
+                        });
+                    })
+                    .on_add(move |window, cx| {
+                        let _ = add.update(cx, |this, cx| this.add_sheet(window, cx));
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Excel's status bar: the mode at the left; the average, count and sum
+    /// of what is selected, and the zoom, at the right.
+    fn status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let grid = self.grid.read(cx);
+        let selection = grid.selection().clone();
+        let mode = grid.edit().read(cx).mode();
+        let percent = grid.zoom() * 100.;
+        let book = grid.delegate();
+        let several = !selection.bounds().is_cell() || selection.ranges().len() > 1;
+        let summary = several.then(|| book.summary(&selection));
+        let mode = match mode {
+            None => "就绪",
+            Some(EditMode::Enter) => "输入",
+            Some(EditMode::Edit) => "编辑",
+            Some(EditMode::Point) => "点",
+        };
+        let roomy = window.viewport_size().width >= window.rem_size() * 40.;
+        h_flex()
+            .id("status-bar")
+            .flex_shrink_0()
+            .min_w_0()
+            .overflow_hidden()
+            .px_3()
+            .py_0p5()
+            .gap_3()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .id("status-mode")
+                    .flex_shrink_0()
+                    .child(mode)
+                    .test_support(),
+            )
+            .child(div().flex_1())
+            .when(self.busy, |row| {
+                row.child(div().flex_shrink_0().child("正在处理…"))
+            })
+            .when_some(
+                summary.filter(|summary| summary.count > 0),
+                |row, summary| {
+                    let average = (summary.numbers > 0)
+                        .then(|| status_number(summary.sum / summary.numbers as f64));
+                    row.when_some(average, |row, average| {
+                        row.child(div().flex_shrink_0().child(format!("平均值：{average}")))
+                    })
+                    .child(
+                        div()
+                            .id("status-count")
+                            .flex_shrink_0()
+                            .child(format!("计数：{}", summary.count))
+                            .test_support(),
+                    )
+                    .when(summary.numbers > 0, |row| {
+                        row.child(
+                            div()
+                                .id("status-sum")
+                                .flex_shrink_0()
+                                .child(format!("求和：{}", status_number(summary.sum)))
+                                .test_support(),
+                        )
+                    })
+                },
+            )
+            .child(
+                ZoomControl::new("zoom", percent)
+                    .range(LEAST_ZOOM, MOST_ZOOM)
+                    .centred_on(100.)
+                    .slider_shown(roomy)
+                    .on_change(cx.listener(|this, asked: &f32, window, cx| {
+                        let by_key = window.last_input_was_keyboard();
+                        this.set_zoom(*asked, cx);
+                        if !by_key {
+                            this.focus_grid(window, cx);
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The cell the name box and the tests read: the active one.
+    #[cfg(test)]
+    fn active_cell(&self, cx: &App) -> String {
+        neo_ui::grid::a1_cell(self.grid.read(cx).selection().active()).to_string()
+    }
+}
+
+impl Render for WorkbookWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title_bar = self.title_bar(cx);
+        let formula_bar = self.formula_bar(cx);
+        let tabs = self.sheet_tabs(cx);
+        let status = self.status_bar(window, cx);
+        v_flex()
+            .key_context(CONTEXT)
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .on_action(cx.listener(Self::new_workbook))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::save_workbook))
+            .on_action(cx.listener(Self::save_workbook_as))
+            .on_action(cx.listener(Self::close_workbook))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .child(title_bar)
+            .child(formula_bar)
+            .child(
+                div()
+                    .id("sheet-area")
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.grid.clone())
+                    .test_support(),
+            )
+            .child(tabs)
+            .child(status)
+    }
+}

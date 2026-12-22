@@ -94,6 +94,8 @@ gpui_kit::assets::icon_assets!(
         SaveAll,
         FileOutput,
         FileX,
+        // The workbook window's mark and 新建's blank workbook.
+        FileSpreadsheet,
     ]
 );
 
