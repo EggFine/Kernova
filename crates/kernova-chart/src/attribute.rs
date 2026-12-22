@@ -249,7 +249,7 @@ impl Attribute for PointAttribute {
 }
 
 /// Something of a chart that has an id.
-trait Known: Clone + Default {
+trait Known: PartialEq + Clone + Default {
     fn id(&self) -> u32;
     fn with_id(id: u32) -> Self;
 }
@@ -284,7 +284,8 @@ impl Known for Axis {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listing<T> {
     pub ids: Vec<Vec<u32>>,
-    /// Those that the other side of the change does not have.
+    /// Those that the other side of the change does not have, or has as
+    /// something else.
     pub whole: BTreeMap<u32, T>,
 }
 
@@ -332,6 +333,29 @@ impl<T: Known> Listing<T> {
 
     fn all(&self) -> BTreeSet<u32> {
         self.ids.iter().flatten().copied().collect()
+    }
+
+    /// The same lists as one side of a change whose other side is `other`,
+    /// given what is known of each on either side. One that both have, but
+    /// not alike, each says all of: two may have put it in at one time.
+    fn beside<'a>(
+        &self,
+        other: &Self,
+        own: impl Fn(&u32) -> Option<&'a T>,
+        others: impl Fn(&u32) -> Option<&'a T>,
+    ) -> Self
+    where
+        T: 'a,
+    {
+        let there = other.all();
+        let ids = self.ids.iter().flatten();
+        Listing {
+            ids: self.ids.clone(),
+            whole: ids
+                .filter(|id| !there.contains(id) || own(id) != others(id))
+                .filter_map(|id| Some((*id, own(id)?.clone())))
+                .collect(),
+        }
     }
 }
 
@@ -652,20 +676,14 @@ impl ChartAttribute {
         if let (Plots(Groups(was, old)), Plots(Groups(is, new))) = (&whole.old, &whole.new)
             && let (Plots(Order(before)), Plots(Order(after))) = (&part.old, &part.new)
         {
-            // Of those one of the two put in or took out, one says all.
-            let all = [old, new, before, after].map(|list| &list.whole);
-            let only = |there: &Listing<Series>, others: &BTreeSet<u32>| Listing {
-                ids: there.ids.clone(),
-                whole: (there.all().difference(others))
-                    .filter_map(|id| {
-                        let series = all.iter().find_map(|whole| whole.get(id))?;
-                        Some((*id, series.clone()))
-                    })
-                    .collect(),
-            };
+            // What a series is at the start, after the one and after the
+            // other; nothing for those that neither says all of.
+            let start = |id: &u32| old.whole.get(id).or_else(|| before.whole.get(id));
+            let one = |id: &u32| after.whole.get(id).or_else(|| start(id));
+            let two = |id: &u32| new.whole.get(id).or_else(|| start(id));
             return Some(Change::new(
-                Plots(Groups(was.clone(), only(after, &new.all()))),
-                Plots(Groups(is.clone(), only(new, &after.all()))),
+                Plots(Groups(was.clone(), after.beside(new, one, two))),
+                Plots(Groups(is.clone(), new.beside(after, two, one))),
             ));
         }
         let mut chart = whole.old.alone();
@@ -856,6 +874,38 @@ mod tests {
         let mut wanted = old.clone();
         wanted.groups[0].series[1].look = Look::filled(Color::rgb(4, 5, 6));
         assert_eq!(new, wanted);
+    }
+
+    #[test]
+    fn two_series_of_one_id_are_told_apart() {
+        let start = chart();
+        let of = |chart: &Chart| -> Change<ChartAttribute> {
+            let changes = goes_both_ways(&start, chart).into_iter();
+            let mut lists = changes.filter(|change| change.new.is_list());
+            lists.next().expect("a change to which series there are")
+        };
+        let put_in = |chart: &mut Chart, name: &str| {
+            let series = Series {
+                name: Name {
+                    text: name.into(),
+                    ..Name::default()
+                },
+                ..Series::with_id(9)
+            };
+            chart.groups[0].series.push(series);
+        };
+        // One puts in a series; the other does too, and a group.
+        let (mut one, mut two) = (start.clone(), start.clone());
+        put_in(&mut one, "甲");
+        put_in(&mut two, "乙");
+        two.groups.push(Group::default());
+        let two_after_one = ChartAttribute::taking(&of(&two), &of(&one)).unwrap();
+        assert_eq!(two_after_one.old.of(&one), two_after_one.old);
+        let mut both = one.clone();
+        two_after_one.new.put(&mut both);
+        assert_eq!(both, two);
+        two_after_one.old.put(&mut both);
+        assert_eq!(both, one);
     }
 
     #[test]
