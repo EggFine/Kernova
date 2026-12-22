@@ -927,6 +927,18 @@ impl Tx<'_> {
         })
     }
 
+    /// Sets the zoom a sheet opens at, in percent; `None` or 100 is 100%.
+    pub fn set_sheet_zoom(&mut self, sheet: SheetId, zoom: Option<u16>) -> Result<(), EditError> {
+        let zoom = zoom.filter(|percent| *percent != 100);
+        if zoom.is_some_and(|percent| !(10..=400).contains(&percent)) {
+            return Err(EditError::Invalid("缩放比例要在 10% 到 400% 之间。"));
+        }
+        self.update_props(sheet, |props| {
+            props.zoom = zoom;
+            Ok(())
+        })
+    }
+
     /// Sets how a sheet prints: its paper, orientation, scale, print area
     /// and gridlines.
     pub fn set_page_setup(&mut self, sheet: SheetId, page: PageSetup) -> Result<(), EditError> {

@@ -654,6 +654,11 @@ fn read_sheet(
         let off = |name: &str| view.attr(name).is_some_and(|v| v == "0" || v == "false");
         props.gridlines_hidden = off("showGridLines");
         props.headings_hidden = off("showRowColHeaders");
+        props.zoom = view
+            .attr("zoomScale")
+            .and_then(|zoom| zoom.trim().parse::<u16>().ok())
+            .map(|zoom| zoom.clamp(10, 400))
+            .filter(|zoom| *zoom != 100);
     }
     if let Some(pane) = xml
         .child("x:sheetViews")

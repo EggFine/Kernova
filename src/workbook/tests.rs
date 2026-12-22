@@ -1702,3 +1702,41 @@ async fn the_view_tab_freezes_panes_and_shows_or_hides_what_the_sheet_shows(
     assert!(zoom(&book, cx) > 200., "{}", zoom(&book, cx));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui_kit::test]
+async fn each_sheet_keeps_its_zoom_and_the_file_keeps_it_too(cx: &mut TestAppContext) {
+    let dir = folder("zoom", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path.clone(), cx);
+    click_label(window, "视图", cx);
+    click_id(window, gpui_kit::ElementId::from("zoom-dialog"), cx);
+    click_label(window, "75%", cx);
+    click_id(window, gpui_kit::ElementId::from("apply-zoom"), cx);
+    assert_eq!(zoom(&book, cx), 75.);
+    // Zooming is no edit, as in Excel: nothing to undo or save.
+    assert!(!modified(&book, cx));
+    click_label(window, "汇总", cx);
+    assert_eq!(zoom(&book, cx), 100.);
+    click_label(window, "销售", cx);
+    assert_eq!(zoom(&book, cx), 75.);
+    // Saved, each sheet opens at its own zoom, in .kns and in .xlsx.
+    press(window, "ctrl-s", cx);
+    let xlsx = dir.join("另存.xlsx");
+    press(window, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(xlsx.clone()));
+    settle(window, cx);
+    for saved in [path, xlsx] {
+        let (_, again) = kernova_format::workbook::open(&saved).expect("read back");
+        let zooms: Vec<Option<u16>> = again
+            .workbook
+            .sheets()
+            .iter()
+            .map(|sheet| sheet.props().zoom)
+            .collect();
+        assert_eq!(zooms, [Some(75), None], "{}", saved.display());
+        load(window, &book, saved, cx);
+        assert_eq!(zoom(&book, cx), 75.);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

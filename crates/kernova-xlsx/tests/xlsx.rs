@@ -393,13 +393,18 @@ fn page_setup_print_areas_and_sheet_views_go_both_ways() {
             Ok(second)
         })
         .unwrap();
-    wb.edit(Origin::User, |tx| tx.set_sheet_view(second, false, false))
-        .unwrap();
+    wb.edit(Origin::User, |tx| {
+        tx.set_sheet_view(second, false, false)?;
+        tx.set_sheet_zoom(second, Some(326))
+    })
+    .unwrap();
     let bytes = kernova_xlsx::export(&wb).unwrap();
     let imported = kernova_xlsx::import(&bytes).unwrap().workbook;
     let page = |sheet| imported.sheet(sheet).unwrap().props().page.clone();
     let props = imported.sheet(second).unwrap().props();
     assert!(props.gridlines_hidden && props.headings_hidden);
+    assert_eq!(props.zoom, Some(326));
+    assert_eq!(imported.sheet(first).unwrap().props().zoom, None);
     assert!(!imported.sheet(first).unwrap().props().gridlines_hidden);
     assert_eq!(page(first), wb.sheet(first).unwrap().props().page);
     assert_eq!(page(second), wb.sheet(second).unwrap().props().page);

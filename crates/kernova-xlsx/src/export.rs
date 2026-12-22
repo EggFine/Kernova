@@ -666,6 +666,12 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
     if props.headings_hidden {
         view.push(("showRowColHeaders", "0"));
     }
+    let zoom = props.zoom.map(|percent| percent.to_string());
+    if let Some(zoom) = &zoom {
+        // Excel writes the zoom of the normal view both ways.
+        view.push(("zoomScale", zoom));
+        view.push(("zoomScaleNormal", zoom));
+    }
     match props.frozen {
         Some(at) => {
             w.open("sheetView", &view);

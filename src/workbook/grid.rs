@@ -12,6 +12,7 @@ use neo_ui::grid::{
     AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
     CellVAlign, CellView, DataGrid, GridCell, GridDelegate, GridRange, GridSelection, tsv,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The most cells one copy, paste, fill or Ctrl+Enter takes, so that a
@@ -37,6 +38,10 @@ pub(crate) struct SheetGrid {
     /// The id on top of the undo stack when the workbook was saved; `None`
     /// when nothing was done since.
     saved: Option<u64>,
+    /// Each sheet's zoom in percent, where it was changed since the
+    /// workbook opened. As in Excel, zooming is no edit: it is not undone,
+    /// and goes into the file when it is saved.
+    zooms: HashMap<SheetId, u16>,
     /// What was last copied or cut here; a cut is let go of once it is
     /// pasted.
     pub(super) copied: Option<Copied>,
@@ -63,6 +68,7 @@ impl SheetGrid {
             redo_ids: Vec::new(),
             next_id: 0,
             saved: None,
+            zooms: HashMap::new(),
             copied: None,
             pasted: None,
             problem: None,
@@ -181,11 +187,33 @@ impl SheetGrid {
     /// opens, as Excel saves it.
     pub(super) fn workbook_to_save(&self) -> Workbook {
         let mut workbook = self.workbook.clone();
-        if workbook.active() != self.sheet {
-            let sheet = self.sheet;
-            let _ = workbook.edit(Origin::User, |tx| tx.set_active(sheet));
-        }
+        let active = (workbook.active() != self.sheet).then_some(self.sheet);
+        let _ = workbook.edit(Origin::User, |tx| {
+            if let Some(sheet) = active {
+                tx.set_active(sheet)?;
+            }
+            for (sheet, zoom) in &self.zooms {
+                if tx.workbook().sheet(*sheet).is_some() {
+                    tx.set_sheet_zoom(*sheet, Some(*zoom))?;
+                }
+            }
+            Ok(())
+        });
         workbook
+    }
+
+    /// The zoom the sheet shown is at, in percent.
+    pub(super) fn zoom(&self) -> u16 {
+        self.zooms
+            .get(&self.sheet)
+            .copied()
+            .or(self.current_sheet().props().zoom)
+            .unwrap_or(100)
+    }
+
+    /// Keeps the sheet shown at `percent`.
+    pub(super) fn set_zoom(&mut self, percent: u16) {
+        self.zooms.insert(self.sheet, percent);
     }
 
     /// The rows and columns of the sheet shown, its merges and its frozen
@@ -216,6 +244,10 @@ impl SheetGrid {
         grid.set_frozen(frozen.0, frozen.1, cx);
         grid.set_gridlines(gridlines, cx);
         grid.set_headers(headings, cx);
+        let zoom = f32::from(grid.delegate().zoom()) / 100.;
+        if (grid.zoom() - zoom).abs() > f32::EPSILON {
+            grid.set_zoom(zoom, cx);
+        }
     }
 
     /// The values of `ranges`' cells, for the status bar: how many hold

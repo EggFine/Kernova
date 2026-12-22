@@ -396,9 +396,11 @@ impl WorkbookWindow {
     }
 
     fn set_zoom(&mut self, percent: f32, cx: &mut Context<Self>) {
-        let percent = percent.clamp(LEAST_ZOOM, MOST_ZOOM);
-        self.grid
-            .update(cx, |grid, cx| grid.set_zoom(percent / 100., cx));
+        let percent = percent.clamp(LEAST_ZOOM, MOST_ZOOM).round();
+        self.grid.update(cx, |grid, cx| {
+            grid.delegate_mut().set_zoom(percent as u16);
+            grid.set_zoom(percent / 100., cx);
+        });
         cx.notify();
     }
 

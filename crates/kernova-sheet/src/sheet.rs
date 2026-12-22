@@ -191,6 +191,10 @@ pub struct SheetProps {
     /// The row and column headings left off the screen (视图 → 标题 off).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub headings_hidden: bool,
+    /// The zoom the sheet shows at, in percent from 10 to 400, where not
+    /// 100%.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<u16>,
 }
 
 /// A worksheet: its id, name and layout, and its cells, kept sparsely.
