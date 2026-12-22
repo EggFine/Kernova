@@ -393,7 +393,7 @@ impl Turn {
 }
 
 impl PresentationWindow {
-    fn shown_slide(&self) -> Option<&Slide> {
+    pub(super) fn shown_slide(&self) -> Option<&Slide> {
         self.presentation.slides().get(self.current)
     }
 

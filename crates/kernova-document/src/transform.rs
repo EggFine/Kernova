@@ -1154,6 +1154,9 @@ impl Setting {
             (Setting::Section(id, one), Setting::Section(other, two)) if id == other => {
                 same!(one, two, |change| Setting::Section(*id, change))
             }
+            (Setting::Comment(id, one), Setting::Comment(other, two)) if id == other => {
+                same!(one, two, |change| Setting::Comment(*id, change))
+            }
             (Setting::Theme(one), Setting::Theme(two)) => {
                 same!(one, two, |change| Setting::Theme(Box::new(change)))
             }
@@ -1202,6 +1205,7 @@ impl Part {
             (Part::Image(one, _), Part::Image(other, _)) => one == other,
             (Part::Table(one, _), Part::Table(other, _)) => one == other,
             (Part::Section(one, _), Part::Section(other, _)) => one == other,
+            (Part::Comment(one, _), Part::Comment(other, _)) => one == other,
             _ => false,
         }
     }
@@ -1283,6 +1287,11 @@ impl Part {
                 if id == other =>
             {
                 make(change, section)
+            }
+            (Part::Comment(id, comment), Step::Set(Setting::Comment(other, change)))
+                if id == other =>
+            {
+                make(change, comment)
             }
             (Part::Table(id, table), Step::Set(setting)) if setting.table() == Some(*id) => {
                 table.apply_setting(setting)

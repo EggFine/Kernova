@@ -15,7 +15,7 @@
 
 use crate::headless::HeadlessDocument;
 use crate::relay::{self, CallError, RelayClient};
-use crate::tools::{self, Reach};
+use crate::tools::{self, Kind, Reach};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::time::Duration;
@@ -24,18 +24,19 @@ use std::time::Duration;
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-const INSTRUCTIONS: &str = "Kernova is a word processor. These tools read and edit one document. \
-While the user has a Kernova window open, it is the document in that window: edits show there at once, the user can undo each tool call with Ctrl+Z, and the user opens and saves files. \
-Without a window, the tools work headless on a document of their own: open a .knd, .docx or .md file with open_document, or start with new_document, edit it, and write it with save_document; nothing is saved until you do. \
-get_document says which: its `mode` is \"window\" or \"headless\". \
-Paragraphs have stable ids such as \"b12\": get them from get_document, read_paragraphs, search or get_selection, and pass them to the editing tools. \
-For changes inside a paragraph prefer replace_text, which keeps its formatting; insert_paragraphs and replace_paragraph take Markdown. undo takes back the last change made through these tools.";
+const INSTRUCTIONS: &str = "Kernova is an office app for documents, workbooks and presentations. These tools read and edit the files open in its windows: edits show there at once, the user can undo each tool call with Ctrl+Z, and the user opens and saves files. \
+get_document, get_workbook and get_presentation tell what the user has open of that kind, in the window they used last, and its file's name. The other tools then work on that same file, even when the user goes to another window; when they ask about another file, call the get_ tool again. \
+Documents: paragraphs have stable ids such as \"b12\", from get_document, read_paragraphs, search or get_selection. For changes inside a paragraph prefer replace_text, which keeps its formatting; insert_paragraphs and replace_paragraph take Markdown. \
+Workbooks: cells go by their addresses, such as \"B2:D10\"; write formulas rather than numbers you worked out. \
+Presentations: slides have ids such as \"s3\" and shapes such as \"sh12\", from get_presentation and read_slides. \
+undo takes back the last change made through these tools. \
+Without a window, the tools for documents work headless on a document of their own: open a .knd, .docx or .md file with open_document, or start with new_document, edit it, and write it with save_document; nothing is saved until you do. get_document says which it is: its `mode` is \"window\" or \"headless\".";
 
-const READ_FIRST: &str = "This session's calls now go to a Kernova window it has not read yet: the window opened after you worked on the headless document, or the connection to Kernova was made again. So that a change does not land in a document you have not seen, read it first with get_document or read_paragraphs, then make the change.";
+const READ_FIRST: &str = "This session's calls now go to a Kernova window it has not read yet: the window opened after you worked on the headless document, or the connection to Kernova was made again. So that a change does not land in a document you have not seen, read it first with get_document, get_workbook or get_presentation, then make the change.";
 
-const NOT_RUNNING: &str = "The Kernova window this session works with has closed. Ask the user to open Kernova and the document again, then read it before editing.";
-const LOST: &str = "The connection to Kernova broke before it answered, so the change may or may not have been made. Read the document to check before trying again.";
-const TIMED_OUT: &str = "Kernova did not answer within 60 seconds; it may be waiting for the user in a dialog. Ask the user to check the Kernova window, and read the document before trying again.";
+const NOT_RUNNING: &str = "Kernova has closed since this session began. Ask the user to open it and the file again, then read the file before editing it.";
+const LOST: &str = "The connection to Kernova broke before it answered, so the change may or may not have been made. Read the file to check before trying again.";
+const TIMED_OUT: &str = "Kernova did not answer within 60 seconds; it may be waiting for the user in a dialog. Ask the user to check the Kernova window, and read the file before trying again.";
 
 /// Runs `kernova mcp` until standard input closes and returns the process's
 /// exit code. With `headless`, the session never looks for a window.
@@ -72,10 +73,10 @@ struct Server {
     /// Whether a tool call has been answered, by the headless document or
     /// over a connection to the window.
     answered: bool,
-    /// Whether the calls went to a document the agent has not read since:
-    /// a window that opened after headless calls, or one reached over a new
-    /// connection. Calls that change the document wait for a read.
-    unread: bool,
+    /// The kinds of files the calls went to that the agent has not read
+    /// since: a window that opened after headless calls, or one reached over
+    /// a new connection. Calls that change such a file wait for a read.
+    unread: Vec<Kind>,
 }
 
 impl Server {
@@ -87,7 +88,7 @@ impl Server {
             relay: None,
             headless: HeadlessDocument::new(),
             answered: false,
-            unread: false,
+            unread: Vec::new(),
         }
     }
 
@@ -121,9 +122,15 @@ impl Server {
         let relay = RelayClient::connect(&self.address, &self.client).map_err(|_| ())?;
         self.relay = Some(relay);
         if self.answered {
-            self.unread = true;
+            self.unread = Kind::ALL.to_vec();
         }
         Ok(())
+    }
+
+    /// Whether the agent has read a file of a kind the tool works on.
+    fn has_read_for(&self, tool: &str) -> bool {
+        let mut kinds = Kind::ALL.into_iter().filter(|kind| kind.has(tool));
+        kinds.any(|kind| !self.unread.contains(&kind))
     }
 
     fn run(&mut self, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
@@ -273,14 +280,14 @@ impl Server {
             if self.relay.is_none() && self.connect().is_err() {
                 return Err(NOT_RUNNING.into());
             }
-            if self.unread && changes_document(tool) {
+            if changes_document(tool) && !self.has_read_for(tool) {
                 return Err(READ_FIRST.into());
             }
             let relay = self.relay.as_mut().expect("connected above");
             let failure = match relay.call(tool, arguments, CALL_TIMEOUT) {
                 Ok(answer) => {
                     if answer.is_ok() && tools::is_read(tool) {
-                        self.unread = false;
+                        self.unread.retain(|kind| !kind.has(tool));
                     }
                     return answer;
                 }
@@ -561,7 +568,7 @@ mod tests {
             ],
         );
         assert_eq!(answers[1]["result"]["isError"], false);
-        assert!(!server.unread);
+        assert!(server.unread.is_empty());
         // The connection breaks; the next call makes a new one, which may
         // reach a window that opened another document meanwhile.
         server.relay = None;
@@ -578,6 +585,18 @@ mod tests {
         assert_eq!(answers[2]["result"]["isError"], false);
         drop(server);
         assert_eq!(window.join().unwrap().plain_text(), "标题\n二。");
+    }
+
+    #[test]
+    fn a_file_of_one_kind_read_does_not_tell_of_another() {
+        let mut server = Server::new(test_address("kinds"));
+        server.unread = vec![Kind::Document, Kind::Presentation];
+        assert!(server.has_read_for("set_cells"));
+        assert!(!server.has_read_for("replace_paragraph"));
+        // Of whichever was used last.
+        assert!(server.has_read_for("undo"));
+        server.unread = Kind::ALL.to_vec();
+        assert!(!server.has_read_for("undo"));
     }
 
     #[test]

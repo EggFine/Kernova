@@ -5,13 +5,16 @@ use crate::package::PackageWriter;
 use crate::units::{MAX_TWIPS, half_points, line_240ths, twips, unsigned_twips};
 use crate::vocab::*;
 use crate::xml::Writer;
+use comments::{Comments, ParagraphNames};
 use kernova_document::{
-    Alignment, Document, Field, ImageId, InlineImage, LineSpacing, ListId, ListKind, Paragraph,
-    ParagraphProps, Run, RunProps, SectionId, Style, StyleId, StyleKind, TableDef, VerticalAlign,
+    Alignment, BlockId, Document, Field, ImageId, InlineImage, LineSpacing, ListId, ListKind,
+    Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style, StyleId, StyleKind,
+    TableDef, VerticalAlign,
 };
-use sections::{PageTextPart, PageTexts, write_section};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use sections::{PageTexts, write_section};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod comments;
 mod sections;
 
 pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
@@ -19,14 +22,20 @@ pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let mut links = Links::default();
     let mut pictures = Pictures::new(doc);
     let page_texts = PageTexts::new(doc, &numbering, &mut pictures);
-    let pages = &page_texts.parts;
-    let document_xml = document_part(doc, &numbering, &mut links, &mut pictures, &page_texts);
+    let comments = Comments::new(doc, &numbering, &mut pictures);
+    let body = Body {
+        pages: &page_texts,
+        comments: &comments,
+    };
+    let document_xml = document_part(doc, &numbering, &mut links, &mut pictures, body);
+    let pages = page_texts.parts.iter().map(|page| &page.part);
+    let parts: Vec<&SidePart> = pages.chain(&comments.parts).collect();
     let has_numbering = !numbering.ids.is_empty();
 
     let mut package = PackageWriter::new();
     package.add(
         "[Content_Types].xml",
-        &content_types(has_numbering, &pictures.formats(doc), pages),
+        &content_types(has_numbering, &pictures.formats(doc), &parts),
     )?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(doc))?;
@@ -34,9 +43,9 @@ pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
     package.add("word/document.xml", &document_xml)?;
     package.add(
         "word/_rels/document.xml.rels",
-        &document_rels(has_numbering, &links, &pictures, pages),
+        &document_rels(has_numbering, &links, &pictures, &parts),
     )?;
-    for part in pages {
+    for part in parts {
         package.add(&format!("word/{}", part.name), &part.xml)?;
         if let Some(rels) = &part.rels {
             package.add(&format!("word/_rels/{}.rels", part.name), rels)?;
@@ -47,12 +56,27 @@ pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
             package.add_stored(&format!("word/{part}"), &image.bytes)?;
         }
     }
-    package.add("word/styles.xml", &styles_part(doc))?;
+    package.add("word/styles.xml", &styles_part(doc, !comments.is_empty()))?;
     package.add("word/settings.xml", &settings_part(doc))?;
     if has_numbering {
         package.add("word/numbering.xml", &numbering_part(doc, &numbering))?;
     }
     Ok(package.finish()?)
+}
+
+/// A part of the package that the main document names, beside those it always
+/// does.
+struct SidePart {
+    /// The id the main document names it by.
+    id: String,
+    /// Its name, from `word/`.
+    name: String,
+    /// What Word calls such parts in their content type.
+    content: &'static str,
+    relation: &'static str,
+    xml: String,
+    /// Its own relationships, for its pictures and links.
+    rels: Option<String>,
 }
 
 /// Relationship ids of the parts the main document always refers to.
@@ -84,6 +108,21 @@ impl Links {
         links
             .map(|(id, target)| (id.as_str(), REL_HYPERLINK, encode_uri(target), true))
             .collect()
+    }
+
+    /// The relationships of a part that has the links and shows some of the
+    /// pictures. None if it has neither.
+    fn rels_with(&self, images: BTreeSet<ImageId>, pictures: &Pictures) -> Option<String> {
+        let links = self.rels();
+        let links = links
+            .iter()
+            .map(|(id, kind, target, external)| (*id, *kind, target.as_str(), *external));
+        let images = images.iter().filter_map(|image| {
+            let (id, part) = pictures.parts.get(image)?;
+            Some((id.as_str(), REL_IMAGE, part.as_str(), false))
+        });
+        let rels: Vec<_> = links.chain(images).collect();
+        (!rels.is_empty()).then(|| relationships(rels))
     }
 }
 
@@ -143,7 +182,7 @@ impl NumberingIds {
 fn content_types(
     has_numbering: bool,
     pictures: &BTreeMap<&str, &str>,
-    pages: &[PageTextPart],
+    parts: &[&SidePart],
 ) -> String {
     const MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
     let mut w = Writer::new();
@@ -168,28 +207,27 @@ fn content_types(
         "Default",
         &[("Extension", "xml"), ("ContentType", "application/xml")],
     );
-    let mut parts = vec![
+    let mut named = vec![
         ("/word/document.xml", format!("{MAIN}.document.main+xml")),
         ("/word/styles.xml", format!("{MAIN}.styles+xml")),
         ("/word/settings.xml", format!("{MAIN}.settings+xml")),
     ];
     if has_numbering {
-        parts.push(("/word/numbering.xml", format!("{MAIN}.numbering+xml")));
+        named.push(("/word/numbering.xml", format!("{MAIN}.numbering+xml")));
     }
-    let page_names: Vec<String> = pages.iter().map(|p| format!("/word/{}", p.name)).collect();
-    for (part, name) in pages.iter().zip(&page_names) {
-        let kind = sections::edge_name(part.edge);
-        parts.push((name.as_str(), format!("{MAIN}.{kind}+xml")));
+    let names: Vec<String> = parts.iter().map(|p| format!("/word/{}", p.name)).collect();
+    for (part, name) in parts.iter().zip(&names) {
+        named.push((name.as_str(), format!("{MAIN}.{}+xml", part.content)));
     }
-    parts.push((
+    named.push((
         "/docProps/core.xml",
         "application/vnd.openxmlformats-package.core-properties+xml".into(),
     ));
-    parts.push((
+    named.push((
         "/docProps/app.xml",
         "application/vnd.openxmlformats-officedocument.extended-properties+xml".into(),
     ));
-    for (part, content_type) in &parts {
+    for (part, content_type) in &named {
         w.empty(
             "Override",
             &[("PartName", part), ("ContentType", content_type)],
@@ -225,7 +263,7 @@ fn document_rels(
     has_numbering: bool,
     links: &Links,
     pictures: &Pictures,
-    pages: &[PageTextPart],
+    parts: &[&SidePart],
 ) -> String {
     let mut rels = vec![
         (RID_STYLES, REL_STYLES, "styles.xml", false),
@@ -243,12 +281,8 @@ fn document_rels(
     for (id, part) in pictures.parts.values() {
         rels.push((id, REL_IMAGE, part, false));
     }
-    for part in pages {
-        let kind = match part.edge {
-            kernova_document::PageEdge::Header => REL_HEADER,
-            kernova_document::PageEdge::Footer => REL_FOOTER,
-        };
-        rels.push((&part.id, kind, &part.name, false));
+    for part in parts {
+        rels.push((&part.id, part.relation, &part.name, false));
     }
     relationships(rels)
 }
@@ -341,22 +375,19 @@ fn document_part(
     numbering: &NumberingIds,
     links: &mut Links,
     pictures: &mut Pictures,
-    pages: &PageTexts,
+    body: Body,
 ) -> String {
     let mut w = Writer::new();
     w.open("w:document", &NAMESPACES);
     w.open("w:body", &[]);
-    let paragraphs: Vec<&Paragraph> = doc.paragraphs().map(|(_, p)| p).collect();
+    let paragraphs: Vec<(BlockId, &Paragraph)> = doc.paragraphs().collect();
     let mut context = Context {
-        doc,
-        numbering,
-        links,
-        pictures,
-        pages: Some(pages),
+        body: Some(body),
+        ..beside_the_body(doc, numbering, links, pictures)
     };
     write_paragraphs(&mut w, &paragraphs, &mut context);
     if let Some(last) = doc.section(SectionId::LAST) {
-        write_section(&mut w, last, pages);
+        write_section(&mut w, last, body.pages);
     }
     w.close("w:body");
     w.close("w:document");
@@ -373,28 +404,30 @@ const NAMESPACES: [(&str, &str); 5] = [
 ];
 
 /// The paragraphs of a text, with those in tables in theirs.
-fn write_paragraphs(w: &mut Writer, paragraphs: &[&Paragraph], context: &mut Context) {
+fn write_paragraphs(w: &mut Writer, paragraphs: &[(BlockId, &Paragraph)], context: &mut Context) {
     let doc = context.doc;
     let mut index = 0;
     while index < paragraphs.len() {
-        let table = paragraphs[index]
+        let (block, paragraph) = paragraphs[index];
+        let table = paragraph
             .cell
             .and_then(|cell| Some((cell.table, doc.table(cell.table)?)));
         let Some((id, table)) = table else {
-            write_paragraph(w, paragraphs[index], context);
+            write_paragraph(w, block, paragraph, context);
             index += 1;
             continue;
         };
         let end = paragraphs[index..]
             .iter()
-            .position(|p| p.cell.is_none_or(|cell| cell.table != id))
+            .position(|(_, p)| p.cell.is_none_or(|cell| cell.table != id))
             .map_or(paragraphs.len(), |len| index + len);
         write_table(w, table, &paragraphs[index..end], context);
         index = end;
     }
     // Word wants a paragraph after a table that ends a text.
-    if paragraphs.last().is_some_and(|p| p.cell.is_some()) {
-        w.empty("w:p", &[]);
+    if paragraphs.last().is_some_and(|(_, p)| p.cell.is_some()) {
+        open_paragraph(w, context);
+        w.close("w:p");
     }
 }
 
@@ -404,14 +437,53 @@ struct Context<'a> {
     numbering: &'a NumberingIds,
     links: &'a mut Links,
     pictures: &'a mut Pictures,
-    /// The headers and footers the sections of the text name; other texts
-    /// than the body have no sections.
-    pages: Option<&'a PageTexts>,
+    /// What only the body has.
+    body: Option<Body<'a>>,
+    /// In a comment, the names its paragraphs get.
+    names: Option<ParagraphNames<'a>>,
+}
+
+/// What the body has and other texts have not.
+#[derive(Clone, Copy)]
+struct Body<'a> {
+    /// The headers and footers its sections name.
+    pages: &'a PageTexts,
+    comments: &'a Comments,
+}
+
+/// What writing the paragraphs of a text beside the body needs.
+fn beside_the_body<'a>(
+    doc: &'a Document,
+    numbering: &'a NumberingIds,
+    links: &'a mut Links,
+    pictures: &'a mut Pictures,
+) -> Context<'a> {
+    Context {
+        doc,
+        numbering,
+        links,
+        pictures,
+        body: None,
+        names: None,
+    }
+}
+
+/// Begins a paragraph, which has a name in a comment.
+fn open_paragraph(w: &mut Writer, context: &mut Context) {
+    match &mut context.names {
+        Some(names) => w.open("w:p", &[("w14:paraId", &names.next())]),
+        None => w.open("w:p", &[]),
+    }
 }
 
 /// A table with its grid, borders and heading rows, and the paragraphs of
 /// its cells, which are in reading order.
-fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], context: &mut Context) {
+fn write_table(
+    w: &mut Writer,
+    table: &TableDef,
+    paragraphs: &[(BlockId, &Paragraph)],
+    context: &mut Context,
+) {
     let border = if table.borders { "single" } else { "nil" };
     w.open("w:tbl", &[]);
     w.open("w:tblPr", &[]);
@@ -448,7 +520,7 @@ fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], cont
         w.empty("w:gridCol", &[("w:w", width)]);
     }
     w.close("w:tblGrid");
-    let in_cell = |paragraph: &&Paragraph, row: u64, column: u64| {
+    let in_cell = |(_, paragraph): &&(BlockId, &Paragraph), row: u64, column: u64| {
         paragraph
             .cell
             .is_some_and(|cell| cell.row == row && cell.column == column)
@@ -499,8 +571,8 @@ fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], cont
             if count == 0 {
                 w.empty("w:p", &[]);
             }
-            for paragraph in &rest[..count] {
-                write_paragraph(w, paragraph, context);
+            for (block, paragraph) in &rest[..count] {
+                write_paragraph(w, *block, paragraph, context);
             }
             rest = &rest[count..];
             w.close("w:tc");
@@ -510,15 +582,16 @@ fn write_table(w: &mut Writer, table: &TableDef, paragraphs: &[&Paragraph], cont
     w.close("w:tbl");
 }
 
-fn write_paragraph(w: &mut Writer, paragraph: &Paragraph, context: &mut Context) {
-    w.open("w:p", &[]);
+fn write_paragraph(w: &mut Writer, block: BlockId, paragraph: &Paragraph, context: &mut Context) {
+    let is_first = context.names.as_ref().is_some_and(|names| names.is_first());
+    open_paragraph(w, context);
     let style = (paragraph.style != StyleId::NORMAL).then_some(&paragraph.style);
     let list = paragraph
         .list
         .and_then(|list| Some((*context.numbering.ids.get(&list.list)?, list.level.min(8))));
-    let section = (paragraph.section.zip(context.pages)).and_then(|(id, pages)| {
+    let section = (paragraph.section.zip(context.body)).and_then(|(id, body)| {
         let mut section = Writer::fragment();
-        write_section(&mut section, context.doc.section(id)?, pages);
+        write_section(&mut section, context.doc.section(id)?, body.pages);
         Some(section)
     });
     write_paragraph_props(
@@ -531,12 +604,34 @@ fn write_paragraph(w: &mut Writer, paragraph: &Paragraph, context: &mut Context)
             ..Default::default()
         },
     );
+    if is_first {
+        comments::write_reference(w, "w:annotationRef", &[]);
+    }
+    let comments = context.body.map(|body| body.comments);
+    let comments = comments.filter(|comments| !comments.is_empty());
+    let mut offset = 0;
+    // What comments are on begins and ends where runs do.
+    let mut write_run = |w: &mut Writer, run: Option<&Run>, pictures: &mut Pictures| {
+        if let Some(comments) = comments {
+            comments.write_starts(w, Position::new(block, offset));
+        }
+        if let Some(run) = run {
+            write_run(w, run, pictures);
+            offset += run.text.len();
+        }
+        if let Some(comments) = comments {
+            comments.write_ends(w, Position::new(block, offset));
+        }
+    };
     let runs = &paragraph.runs;
+    if runs.is_empty() {
+        write_run(w, None, context.pictures);
+    }
     let mut i = 0;
     while i < runs.len() {
         let link = runs[i].props.link.as_deref().map(str::trim);
         let Some(link) = link.filter(|link| !link.is_empty() && *link != "#") else {
-            write_run(w, &runs[i], context.pictures);
+            write_run(w, Some(&runs[i]), context.pictures);
             i += 1;
             continue;
         };
@@ -552,7 +647,7 @@ fn write_paragraph(w: &mut Writer, paragraph: &Paragraph, context: &mut Context)
             }
         }
         for run in &runs[i..end] {
-            write_run(w, run, context.pictures);
+            write_run(w, Some(run), context.pictures);
         }
         w.close("w:hyperlink");
         i = end;
@@ -855,7 +950,9 @@ fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool) {
         r.empty("w:sz", &[("w:val", &size)]);
         r.empty("w:szCs", &[("w:val", &size)]);
     }
-    let highlight = props.highlight.map(|color| (color, highlight_name(color)));
+    // Styles have no highlight, but shading does the same.
+    let name = |color| highlight_name(color).filter(|_| with_style);
+    let highlight = props.highlight.map(|color| (color, name(color)));
     if let Some((_, Some(name))) = highlight {
         r.empty("w:highlight", &[("w:val", name)]);
     }
@@ -889,7 +986,7 @@ fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool) {
     }
 }
 
-fn styles_part(doc: &Document) -> String {
+fn styles_part(doc: &Document, has_comments: bool) -> String {
     let mut w = Writer::new();
     w.open("w:styles", &[("xmlns:w", NS_W)]);
     w.open("w:docDefaults", &[]);
@@ -922,6 +1019,9 @@ fn styles_part(doc: &Document) -> String {
     let mut names = HashSet::new();
     for style in ordered {
         write_style(&mut w, doc, style, &mut names);
+    }
+    if has_comments && !styles.contains(&COMMENT_REFERENCE) {
+        write_style(&mut w, doc, &comments::reference_style(), &mut names);
     }
     w.close("w:styles");
     w.finish()
@@ -976,20 +1076,18 @@ fn write_style(w: &mut Writer, doc: &Document, style: &Style, names: &mut HashSe
     {
         w.empty("w:next", &[("w:val", next.id.as_str())]);
     }
-    let priority = match style.id.as_str() {
-        "Title" => Some("10"),
-        "Quote" => Some("29"),
-        "Hyperlink" | "Header" | "Footer" => Some("99"),
-        id if id.starts_with("Heading") && is_builtin => Some("9"),
-        _ => None,
-    };
-    if let Some(priority) = priority {
-        w.empty("w:uiPriority", &[("w:val", priority)]);
+    let listing = style.listing();
+    if listing.priority > 0 {
+        w.empty("w:uiPriority", &[("w:val", &listing.priority.to_string())]);
     }
-    if [StyleId::HYPERLINK, StyleId::HEADER, StyleId::FOOTER].contains(&style.id) {
-        w.empty("w:unhideWhenUsed", &[]);
-    } else {
-        w.empty("w:qFormat", &[]);
+    for (name, is_on) in [
+        ("w:semiHidden", listing.hidden),
+        ("w:unhideWhenUsed", listing.until_used),
+        ("w:qFormat", listing.quick),
+    ] {
+        if is_on {
+            w.empty(name, &[]);
+        }
     }
     if style.kind == StyleKind::Paragraph {
         write_paragraph_props(

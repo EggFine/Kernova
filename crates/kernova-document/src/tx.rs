@@ -65,7 +65,13 @@ impl<'a> Tx<'a> {
             let block = self.new_block(BlockContent::Paragraph(Paragraph::new()));
             self.insert_blocks(Some(last), vec![block])?;
         }
+        self.drop_loose_comments()?;
         self.doc.validate_tables(&self.tables)
+    }
+
+    /// The steps recorded so far.
+    pub(crate) fn steps(&self) -> &[Step] {
+        &self.steps
     }
 
     /// The document as changed so far.
@@ -94,10 +100,11 @@ impl<'a> Tx<'a> {
 
     /// Inserts runs of text, and returns the position after them.
     fn insert_runs(&mut self, at: Position, runs: Vec<Run>) -> Result<Position, EditError> {
-        self.doc.checked(at)?;
+        let in_body = self.doc.checked(at)?.0 < self.doc.blocks().len();
         // As a paragraph holds them.
         let mut inserted = Paragraph::new();
         inserted.append(runs);
+        self.drop_unknown_comments(&mut inserted, in_body);
         if inserted.is_empty() {
             return Ok(at);
         }
@@ -197,6 +204,7 @@ impl<'a> Tx<'a> {
     /// paragraph ends with that part.
     fn split(&mut self, at: Position, mut format: Box<Paragraph>) -> Result<Position, EditError> {
         format.section = self.doc.checked(at)?.1.section;
+        format.comments = Default::default();
         self.end_section(at.block, None)?;
         let tail = self.doc.alloc_block_id();
         self.push(Step::Split { at, tail, format })?;
@@ -311,6 +319,7 @@ impl<'a> Tx<'a> {
     ) -> Result<Vec<Block>, EditError> {
         for paragraph in &mut paragraphs {
             self.own_section(paragraph, in_body)?;
+            self.drop_unknown_comments(paragraph, in_body);
             self.doc.validate_paragraph(paragraph)?;
         }
         let blocks = paragraphs.into_iter().map(|mut paragraph| {
@@ -387,6 +396,7 @@ impl<'a> Tx<'a> {
         for pasted in &mut fragment {
             pasted.cell = cell;
             self.own_section(pasted, in_body)?;
+            self.drop_unknown_comments(pasted, in_body);
             pasted.normalize();
             self.doc.validate_paragraph(pasted)?;
         }
@@ -508,7 +518,7 @@ impl<'a> Tx<'a> {
     }
 
     /// Records a step for each change of a setting.
-    fn set_all<A>(
+    pub(crate) fn set_all<A>(
         &mut self,
         changes: Vec<Change<A>>,
         setting: impl Fn(Change<A>) -> Setting,

@@ -1,8 +1,9 @@
 //! Reading and writing presentations: Kernova's own `.knp` and
 //! PowerPoint's PPTX.
 
-use crate::{FormatError, ImportedPresentation, PackageKind, native, save_with};
+use crate::{FormatError, ImportedPresentation, PackageKind, Saved, native, save_with};
 use kernova_ooxml::OfficeKind;
+use kernova_pptx::FileKind;
 use kernova_slides::Presentation;
 use std::fmt;
 use std::fs;
@@ -13,7 +14,9 @@ use std::path::Path;
 pub enum PresentationFormat {
     /// Kernova's own format, `.knp`; keeps everything.
     Native,
-    /// PowerPoint's Office Open XML format.
+    /// PowerPoint's Office Open XML format. A `.pptm` may hold macros,
+    /// which Kernova keeps and does not run; a `.ppsx` or `.ppsm` starts as
+    /// a show in PowerPoint.
     Pptx,
 }
 
@@ -22,18 +25,26 @@ impl PresentationFormat {
 
     /// The extension new files get, without a dot.
     pub fn extension(self) -> &'static str {
+        self.extensions()[0]
+    }
+
+    /// Every extension recognized as this format, without dots.
+    pub fn extensions(self) -> &'static [&'static str] {
         match self {
-            PresentationFormat::Native => PackageKind::Presentation.extension(),
-            PresentationFormat::Pptx => "pptx",
+            PresentationFormat::Native => &["knp"],
+            PresentationFormat::Pptx => &["pptx", "pptm", "ppsx", "ppsm"],
         }
     }
 
     /// The format with this extension, ignoring case and a leading dot.
     pub fn from_extension(extension: &str) -> Option<PresentationFormat> {
         let extension = extension.strip_prefix('.').unwrap_or(extension);
-        PresentationFormat::ALL
-            .into_iter()
-            .find(|format| format.extension().eq_ignore_ascii_case(extension))
+        PresentationFormat::ALL.into_iter().find(|format| {
+            format
+                .extensions()
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
     }
 
     /// The format of a file, judged by its extension.
@@ -92,6 +103,7 @@ pub fn import(
             Ok(ImportedPresentation {
                 presentation,
                 warnings,
+                kept: Vec::new(),
             })
         }
         PresentationFormat::Pptx => Ok(kernova_pptx::import(bytes)?),
@@ -132,6 +144,7 @@ pub fn open(path: &Path) -> Result<(PresentationFormat, ImportedPresentation), F
             ImportedPresentation {
                 presentation,
                 warnings: Vec::new(),
+                kept: Vec::new(),
             },
         ));
     }
@@ -150,12 +163,49 @@ pub fn open(path: &Path) -> Result<(PresentationFormat, ImportedPresentation), F
 
 /// Saves a presentation in the given format, the way [`crate::save`]
 /// saves a document.
+///
+/// A PowerPoint file says of itself what kind it is, and PowerPoint opens
+/// it only if its name says the same, so the kind is that of the name.
 pub fn save(
     path: &Path,
     format: PresentationFormat,
     presentation: &Presentation,
-) -> Result<(), FormatError> {
-    save_with(path, || export(format, presentation))
+) -> Result<Saved, FormatError> {
+    let mut saved = Saved::default();
+    save_with(path, || {
+        if format != PresentationFormat::Pptx {
+            return export(format, presentation);
+        }
+        let file = kernova_pptx::export_as(presentation, kind_of(path))?;
+        saved.signature_removed = file.signature_removed;
+        Ok(file.bytes)
+    })?;
+    Ok(saved)
+}
+
+/// Whether saving under this name leaves out macros of the PowerPoint file
+/// the presentation came from: only `.pptm` and `.ppsm` may hold them.
+pub fn loses_macros(path: &Path, format: PresentationFormat, presentation: &Presentation) -> bool {
+    format == PresentationFormat::Pptx
+        && !kind_of(path).has_macros()
+        && kernova_pptx::has_macros(presentation)
+}
+
+/// Saves a presentation as a `.knp` file to read back after a crash; see
+/// [`native::export_presentation_copy`].
+pub fn save_copy(path: &Path, presentation: &Presentation) -> Result<(), FormatError> {
+    save_with(path, || Ok(native::export_presentation_copy(presentation)?))
+}
+
+/// The kind of PowerPoint file a name says a file is.
+fn kind_of(path: &Path) -> FileKind {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("pptm") => FileKind::MacroPresentation,
+        Some("ppsx") => FileKind::Show,
+        Some("ppsm") => FileKind::MacroShow,
+        _ => FileKind::Presentation,
+    }
 }
 
 #[cfg(test)]

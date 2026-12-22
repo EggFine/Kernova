@@ -22,14 +22,23 @@ use gpui_kit::{
 };
 use kernova_ai::{
     AiError, Asking, Conversation, Endpoint, ErrorKind, Heard, Piece, Reply, Service, Stop,
-    ToolResult,
+    ToolCall, ToolResult,
 };
 use kernova_document::{RequestId, RequestState};
 use neo_ui::chat::{ChatListState, PromptInputEvent, PromptInputState};
 use neo_ui::{MarkdownState, Toast};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// How many times a model may come back with tool calls for one question.
 const MAX_ROUNDS: usize = 30;
+
+/// How long it waits before it looks again whether the user is done typing.
+const AFTER_YOU: Duration = Duration::from_millis(200);
+
+/// How long an answer's calls are run one after the other before the window
+/// draws, and hears 停止, in between.
+const AT_ONCE: Duration = Duration::from_millis(16);
 
 /// What holds in every window, before what the window says of its file.
 const PROMPT: &str = "\
@@ -62,7 +71,8 @@ pub(crate) struct Assistant {
     entries: Vec<Entry>,
     conversation: Option<Conversation>,
     running: Option<Running>,
-    bring: Bring,
+    /// What the user chose to have go along; the usual until they do.
+    bring: Option<Bring>,
     /// The user wants answers only, and no changes.
     answers_only: bool,
     next_id: u64,
@@ -91,6 +101,8 @@ struct Answer {
     request: RequestId,
     may_edit: bool,
     parts: Vec<Part>,
+    /// The model was asked again: what it writes next begins a part.
+    asked_again: bool,
     end: End,
 }
 
@@ -121,17 +133,25 @@ enum Doing {
     Writing,
     /// The service is busy, and is asked again in so many seconds.
     Waiting(u64),
+    /// The user is typing where it would work, and goes first.
+    AfterYou,
 }
 
 /// The question being answered.
 struct Running {
+    /// The one asked from the first word to the last: what the file holds
+    /// went to it, and goes nowhere else because another is chosen now.
+    asked: Rc<Asked>,
     rounds: usize,
+    /// What the calls of the last answer have given, while they are run.
+    results: Option<Vec<ToolResult>>,
     /// Dropping it closes the connection.
     _task: Task<()>,
 }
 
 /// Which model is asked, and with what.
 struct Asked {
+    service: Service,
     endpoint: Endpoint,
     model: String,
     longest: Option<u64>,
@@ -149,6 +169,7 @@ fn asked(service: Service, cx: &App) -> Option<Asked> {
     };
     let model = prefs.model(service)?.to_owned();
     Some(Asked {
+        service,
         endpoint,
         longest: prefs.longest(service, &model),
         model,
@@ -195,11 +216,23 @@ impl Assistant {
             entries: Vec::new(),
             conversation: None,
             running: None,
-            bring: Bring::default(),
+            bring: None,
             answers_only: false,
             next_id: 0,
             _subscriptions: vec![heard],
         }
+    }
+
+    /// What goes along with the next question: what the user chose, while
+    /// there is any of that.
+    fn brings(&self, cx: &App) -> Bring {
+        let choices = self.surface.choices(cx);
+        self.bring
+            .filter(|chosen| {
+                let mut there = choices.iter().filter(|choice| !choice.disabled);
+                there.any(|choice| choice.bring == *chosen)
+            })
+            .unwrap_or_else(|| self.surface.usual(cx))
     }
 
     /// Whether there is a service to ask.
@@ -288,11 +321,12 @@ impl Assistant {
             let text = "这个模型看不到上面的对话，从这里重新开始。".into();
             self.push(Entry::Note { id, text }, cx);
         }
+        self.surface.settle(window, cx);
         let mode = Mode {
             tools: asked.tools,
             edits: asked.tools && !self.answers_only,
         };
-        let brought = self.surface.bring(self.bring, mode, cx);
+        let brought = self.surface.bring(self.brings(cx), mode, cx);
         let surface = &self.surface;
         self.conversation
             .get_or_insert_with(|| {
@@ -316,16 +350,17 @@ impl Assistant {
             request: RequestId::new(),
             may_edit: mode.edits,
             parts: Vec::new(),
+            asked_again: false,
             end: End::Running(Doing::Thinking),
         };
         self.push(Entry::Answer(answer), cx);
         self.list.update(cx, |list, cx| list.scroll_to_end(cx));
-        self.run(window, cx);
+        self.run(asked, window, cx);
     }
 
     /// Asks for the answer at the end of the conversation, and runs what it
     /// calls, until it is done.
-    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn run(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(Some(asking)) = this.update(cx, |this, cx| this.ask(cx)) else {
@@ -345,14 +380,36 @@ impl Assistant {
                         return;
                     }
                 };
-                let more = this.update_in(cx, |this, window, cx| this.answered(reply, window, cx));
-                if !matches!(more, Ok(true)) {
+                let Ok(Some(calls)) = this.update(cx, |this, cx| this.answered(reply, cx)) else {
+                    return;
+                };
+                let mut begun = Instant::now();
+                for call in calls {
+                    while let Ok(false) =
+                        this.update_in(cx, |this, window, cx| this.may_go_on(window, cx))
+                    {
+                        cx.background_executor().timer(AFTER_YOU).await;
+                    }
+                    let ran = this.update_in(cx, |this, window, cx| this.call(&call, window, cx));
+                    if ran.is_err() {
+                        return;
+                    }
+                    if begun.elapsed() >= AT_ONCE {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1))
+                            .await;
+                        begun = Instant::now();
+                    }
+                }
+                if !matches!(this.update(cx, |this, cx| this.called(cx)), Ok(true)) {
                     return;
                 }
             }
         });
         self.running = Some(Running {
+            asked: Rc::new(asked),
             rounds: 0,
+            results: None,
             _task: task,
         });
         self.prompt
@@ -362,12 +419,16 @@ impl Assistant {
 
     /// The next answer to the conversation as it is.
     fn ask(&mut self, cx: &mut Context<Self>) -> Option<Asking> {
-        let service = prefs::current(cx).service();
-        let Some(asked) = asked(service, cx) else {
-            self.end(End::Failed(service, ErrorKind::NoKey.into()), cx);
+        let asked = self.running.as_ref()?.asked.clone();
+        // Its key may have been taken away meanwhile.
+        if self::asked(asked.service, cx).is_none() {
+            self.end(End::Failed(asked.service, ErrorKind::NoKey.into()), cx);
             return None;
-        };
+        }
         self.doing(Doing::Thinking, cx);
+        if let Some(answer) = self.last() {
+            answer.asked_again = true;
+        }
         let conversation = self.conversation.as_ref()?;
         Some(kernova_ai::ask(
             &asked.endpoint,
@@ -399,7 +460,7 @@ impl Assistant {
             Heard::Waiting(seconds) => self.doing(Doing::Waiting(seconds), cx),
             Heard::Answer(reply) => return Some(reply),
             Heard::Failed(error) => {
-                let service = prefs::current(cx).service();
+                let service = self.running.as_ref()?.asked.service;
                 self.end(End::Failed(service, error), cx);
             }
         }
@@ -411,7 +472,7 @@ impl Assistant {
             return;
         };
         let writing = match answer.parts.last() {
-            Some(Part::Text(writing)) => writing.clone(),
+            Some(Part::Text(writing)) if !answer.asked_again => writing.clone(),
             _ => {
                 // The blank lines some models begin with would leave a gap.
                 if text.trim().is_empty() {
@@ -419,6 +480,7 @@ impl Assistant {
                 }
                 let writing = cx.new(MarkdownState::new);
                 answer.parts.push(Part::Text(writing.clone()));
+                answer.asked_again = false;
                 writing
             }
         };
@@ -433,13 +495,26 @@ impl Assistant {
         }
     }
 
-    /// Takes in a whole answer and runs its calls. True when the model is
-    /// to be asked again, with their results.
-    fn answered(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Whether the next call can be run now, or the user is typing in the
+    /// file and is let finish.
+    fn may_go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ready = self.surface.settle(window, cx);
+        self.doing(
+            if ready {
+                Doing::Thinking
+            } else {
+                Doing::AfterYou
+            },
+            cx,
+        );
+        ready
+    }
+
+    /// Takes in a whole answer. Gives the calls to run; nothing once it is
+    /// done.
+    fn answered(&mut self, reply: Reply, cx: &mut Context<Self>) -> Option<Vec<ToolCall>> {
         self.finish_writing(cx);
-        let Some(conversation) = &mut self.conversation else {
-            return false;
-        };
+        let conversation = self.conversation.as_mut()?;
         let stop = reply.stop.clone();
         let calls = conversation.answered(reply);
         if calls.is_empty() {
@@ -449,29 +524,41 @@ impl Assistant {
                 Stop::Refused(why) => End::Refused(why),
             };
             self.end(end, cx);
-            return false;
+            return None;
         }
+        self.running.as_mut()?.results = Some(Vec::new());
+        Some(calls)
+    }
+
+    /// Runs one call of the last answer.
+    fn call(&mut self, call: &ToolCall, window: &mut Window, cx: &mut Context<Self>) {
         let Some((request, may_edit)) = self.last().map(|it| (it.request, it.may_edit)) else {
-            return false;
+            return;
         };
-        let mut results = Vec::new();
-        for call in calls {
-            let Ran { outcome, step } = self.surface.run(&call, may_edit, request, window, cx);
+        let Ran { outcome, step } = self.surface.run(call, may_edit, request, window, cx);
+        if let Some(results) = self.running.as_mut().and_then(|it| it.results.as_mut()) {
             results.push(ToolResult {
-                id: call.id,
+                id: call.id.clone(),
                 outcome,
             });
-            if let (Some(step), Some(answer)) = (step, self.last()) {
-                answer.did(step);
-            }
         }
-        if let Some(conversation) = &mut self.conversation {
-            conversation.ran(results);
+        if let (Some(step), Some(answer)) = (step, self.last()) {
+            answer.did(step);
         }
         cx.notify();
+    }
+
+    /// Every call was run. True when the model is to be asked again, with
+    /// their results.
+    fn called(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(running) = &mut self.running else {
             return false;
         };
+        if let (Some(results), Some(conversation)) =
+            (running.results.take(), &mut self.conversation)
+        {
+            conversation.ran(results);
+        }
         running.rounds += 1;
         if running.rounds >= MAX_ROUNDS {
             self.end(End::TooManyRounds, cx);
@@ -493,8 +580,15 @@ impl Assistant {
 
     /// Stops the answer being written; what it said and did stays.
     fn stop(&mut self, cx: &mut Context<Self>) {
-        if self.running.is_none() {
+        let Some(running) = &mut self.running else {
             return;
+        };
+        // The answer was whole, and some of its calls were run.
+        if let Some(results) = running.results.take() {
+            if let Some(conversation) = &mut self.conversation {
+                conversation.ran(results);
+            }
+            return self.end(End::Stopped, cx);
         }
         let words = self.last().and_then(|answer| {
             let last = answer.parts.last()?;
@@ -513,8 +607,14 @@ impl Assistant {
         if self.running.is_some() {
             return;
         }
+        let service = prefs::current(cx).service();
+        let asked = asked(service, cx);
         let Some(answer) = self.last() else {
             return;
+        };
+        let Some(asked) = asked else {
+            answer.end = End::Failed(service, ErrorKind::NoKey.into());
+            return cx.notify();
         };
         // Those words come again.
         if matches!(answer.end, End::Failed(..))
@@ -523,7 +623,7 @@ impl Assistant {
             answer.parts.pop();
         }
         answer.end = End::Running(Doing::Thinking);
-        self.run(window, cx);
+        self.run(asked, window, cx);
     }
 
     /// Whether the last answer can be asked for anew: not when what it

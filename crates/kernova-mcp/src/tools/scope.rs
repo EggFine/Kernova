@@ -9,7 +9,7 @@
 
 use super::args::ToolError;
 use super::registry::{File, Open, Prepared, PreparedEdit, prepare};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// A part of a file, or all of it.
 pub trait Scope<F: File> {
@@ -21,8 +21,40 @@ pub trait Scope<F: File> {
     /// edit.
     fn check(&self, before: &F, after: &F, alone: Option<&F>) -> Result<(), &'static str>;
 
+    /// What to leave out of the answer to an edit that led from `before` to
+    /// `after`: an answer worked out on the whole file may list all of it.
+    fn untold(&self, before: &F, after: &F) -> Untold;
+
     /// Takes in what an edit added.
     fn grow(&mut self, before: &F, after: &F);
+}
+
+/// Tells the entries of lists in an answer that are not of a part.
+pub struct Untold(Option<Outside>);
+
+type Outside = Box<dyn Fn(&Map<String, Value>) -> bool>;
+
+impl Untold {
+    /// With all of the file brought along.
+    pub const NOTHING: Untold = Untold(None);
+
+    pub fn entries(outside: impl Fn(&Map<String, Value>) -> bool + 'static) -> Self {
+        Untold(Some(Box::new(outside)))
+    }
+
+    fn leave_out(&self, answer: &mut Value) {
+        let Some(outside) = &self.0 else {
+            return;
+        };
+        match answer {
+            Value::Array(entries) => {
+                entries.retain(|entry| !entry.as_object().is_some_and(outside));
+                entries.iter_mut().for_each(|entry| self.leave_out(entry));
+            }
+            Value::Object(fields) => fields.values_mut().for_each(|value| self.leave_out(value)),
+            _ => {}
+        }
+    }
 }
 
 /// What a [`Scope`] leaves of a file.
@@ -78,10 +110,20 @@ pub fn prepare_within<F: File>(
         let checked = made.and_then(|after| {
             scope
                 .check(open.content, &after, Some(&alone))
-                .map_err(ToolError::new)
+                .map_err(ToolError::new)?;
+            Ok(scope.untold(open.content, &after))
         });
         match checked {
-            Ok(()) => return prepare(tool, arguments, on),
+            Ok(untold) => {
+                return Ok(match prepare(tool, arguments, on)? {
+                    Prepared::Edit(edit) => Prepared::Edit(PreparedEdit::new(move |tx| {
+                        let mut answer = edit.apply(tx)?;
+                        untold.leave_out(&mut answer);
+                        Ok(answer)
+                    })),
+                    other => other,
+                });
+            }
             Err(error) => refusal = error,
         }
     }

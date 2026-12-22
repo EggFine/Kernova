@@ -197,7 +197,9 @@ fn replace_paragraph(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, T
                 (Some(new), Some(old)) if new.list == old.list && new.level == 0 => Some(old),
                 (new, _) => new,
             };
+            let old = paragraph.clone();
             paragraph.runs = first.runs;
+            paragraph.take_comments_of(&old);
         })?;
         let inserted = tx.insert_paragraphs(Some(id), paragraphs.collect())?;
         Ok(json!({

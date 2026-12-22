@@ -1,6 +1,6 @@
 //! Shapes on a slide: their place, and what they show.
 
-use crate::{EditError, ShapeId, Theme};
+use crate::{EditError, FileOrigin, ShapeId, Theme};
 use kernova_document::{Color, ImageId};
 use kernova_drawing::style::Fill;
 use kernova_shapes::MAX_COORDINATE;
@@ -379,6 +379,9 @@ pub struct Shape {
     pub placeholder: Option<Placeholder>,
     #[serde(flatten)]
     pub kind: ShapeKind,
+    /// The shape of a PowerPoint file it was read from.
+    #[serde(skip)]
+    pub origin: FileOrigin,
 }
 
 impl Shape {
@@ -391,6 +394,7 @@ impl Shape {
             frame,
             placeholder: None,
             kind,
+            origin: FileOrigin::default(),
         }
     }
 

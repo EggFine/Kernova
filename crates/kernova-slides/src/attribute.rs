@@ -12,7 +12,7 @@ attributes! {
     /// A setting of a slide. Its shapes and notes are recorded by
     /// themselves.
     SlideAttribute of Slide, all Slide {
-        id: _, layout, shapes: _, notes: _, background, hidden, transition, advance,
+        id: _, origin: _, layout, shapes: _, notes: _, background, hidden, transition, advance,
     } =>
     Layout(Layout) = layout;
     Background(Option<Fill>) = background;
@@ -127,6 +127,7 @@ impl Attribute for ShapeAttribute {
     fn compare(old: &Shape, new: &Shape, changes: &mut Vec<Change<Self>>) {
         let Shape {
             id: _,
+            origin: _,
             name,
             frame,
             placeholder,

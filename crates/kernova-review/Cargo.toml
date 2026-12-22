@@ -1,0 +1,13 @@
+[package]
+name = "kernova-review"
+description = "Who did what and when, for comments and tracked changes in Kernova's documents, workbooks and presentations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

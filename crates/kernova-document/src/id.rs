@@ -121,6 +121,8 @@ impl StyleId {
     pub const HEADER: StyleId = StyleId::from_static("Header");
     /// The style of the text in footers.
     pub const FOOTER: StyleId = StyleId::from_static("Footer");
+    /// The style of the text of comments.
+    pub const COMMENT_TEXT: StyleId = StyleId::from_static("CommentText");
     /// The inline code character style.
     pub const INLINE_CODE: StyleId = StyleId::from_static("InlineCode");
     /// The hyperlink character style.

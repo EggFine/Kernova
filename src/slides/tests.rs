@@ -612,6 +612,199 @@ async fn saving_over_a_file_with_lost_content_asks_first(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The sample as a PowerPoint file with something Kernova does not show: 溶解
+/// as a transition, or macros.
+fn write_with(dir: &Path, name: &str, macros: bool) -> PathBuf {
+    let path = write_sample(dir, name, PresentationFormat::Pptx);
+    let bytes = std::fs::read(&path).expect("read the sample");
+    let mut editor = kernova_ooxml::edit::Editor::open(&bytes).expect("open the package");
+    if macros {
+        let content_type = "application/vnd.ms-office.vbaProject";
+        let part = editor
+            .add("ppt/vbaProject.bin", content_type, b"macros".to_vec())
+            .expect("add it");
+        let kind = "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
+        editor
+            .relate("ppt/presentation.xml", kind, &part, false)
+            .expect("relate it");
+    } else {
+        let slide = "ppt/slides/slide1.xml";
+        let markup = editor.read(slide).expect("read it").expect("a slide");
+        let markup = String::from_utf8(markup).expect("text");
+        let end = "</p:sld>";
+        assert!(markup.ends_with(end));
+        let markup = markup.replace(
+            end,
+            "<p:transition spd=\"slow\"><p:dissolve/></p:transition></p:sld>",
+        );
+        editor.put(slide, markup.into_bytes()).expect("write it");
+    }
+    let edited = editor.finish().expect("write the package");
+    std::fs::write(&path, edited.bytes).expect("write the file");
+    path
+}
+
+/// Hides the slide shown, or shows it again.
+fn change(window: AnyWindowHandle, shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| {
+        shown.update(cx, |this, cx| {
+            let slide = &this.presentation.slides()[this.current];
+            let (slide, hidden) = (slide.id, slide.hidden);
+            this.edit(super::EditKind::Other, window, cx, |tx| {
+                tx.set_hidden(slide, !hidden)
+            })
+            .expect("a slide that is there");
+        })
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+fn press_save(
+    window: AnyWindowHandle,
+    shown: &Entity<PresentationWindow>,
+    cx: &mut TestAppContext,
+) {
+    focus_slide(window, shown, cx);
+    press(window, "ctrl-s", cx);
+    assert!(!modified(shown, cx), "saved");
+}
+
+fn modified(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| shown.read(cx).is_modified())
+}
+
+/// What a PowerPoint file holds besides stays in it: saving says nothing
+/// and asks nothing.
+#[gpui_kit::test]
+async fn saving_a_powerpoint_file_keeps_what_does_not_show(cx: &mut TestAppContext) {
+    let dir = folder("keep", cx);
+    let path = write_with(&dir, "规划.pptx", false);
+    let kept = |path: &Path| {
+        let (_, imported) = kernova_format::presentation::open(path).expect("read");
+        (imported.kept, imported.presentation.slides()[0].hidden)
+    };
+    let transition = vec!["切换效果（1 张幻灯片）".to_owned()];
+    assert_eq!(kept(&path), (transition.clone(), false));
+    let (window, shown) = open_slides(cx).await;
+    load(window, &shown, path.clone(), cx);
+    change(window, &shown, cx);
+    press(window, "ctrl-s", cx);
+    assert!(!modified(&shown, cx), "saved without a question");
+    assert_eq!(kept(&path), (transition.clone(), true));
+
+    // By way of a .knp as well.
+    let native = dir.join("规划.knp");
+    press(window, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(native.clone()));
+    settle(window, cx);
+    let (window, shown) = open_slides(cx).await;
+    load(window, &shown, native, cx);
+    change(window, &shown, cx);
+    let again = dir.join("又一份.pptx");
+    press(window, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(again.clone()));
+    settle(window, cx);
+    assert_eq!(kept(&again), (transition, false));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 溶解 is played as 淡入/淡出, but it is not that: choosing 淡入/淡出 makes
+/// it so, and 应用到全部 gives it to all.
+#[gpui_kit::test]
+async fn an_effect_only_the_file_knows_is_its_own(cx: &mut TestAppContext) {
+    use kernova_slides::{Effect, Transition};
+    let dir = folder("dissolve", cx);
+    let path = write_with(&dir, "规划.pptx", false);
+    let (window, shown) = open_slides(cx).await;
+    load(window, &shown, path.clone(), cx);
+    let slides = |path: &Path| {
+        let markup = |slide: usize| {
+            let bytes = std::fs::read(path).expect("read the file");
+            let mut editor = kernova_ooxml::edit::Editor::open(&bytes).expect("open the package");
+            let part = format!("ppt/slides/slide{slide}.xml");
+            let markup = editor.read(&part).expect("read it").expect("a slide");
+            String::from_utf8(markup).expect("text")
+        };
+        [markup(1), markup(2)]
+    };
+    click_id(window, "ribbon-tab-transitions", cx);
+    click_id(window, "transition-apply-all", cx);
+    press_save(window, &shown, cx);
+    for slide in slides(&path) {
+        assert!(slide.contains("<p:dissolve/>"), "{slide}");
+    }
+    click_id(window, "transition-gallery-2", cx);
+    let fade = Transition::new(Effect::Fade {
+        through_black: false,
+    });
+    cx.update(|cx| {
+        let slides = shown.read(cx).presentation.slides();
+        assert_eq!(slides[0].transition, Some(fade));
+        assert!(slides[1].transition.is_some_and(|it| it.other.is_some()));
+    });
+    press_save(window, &shown, cx);
+    let [first, second] = slides(&path);
+    assert!(first.contains("<p:fade/>") && !first.contains("<p:dissolve/>"));
+    assert!(second.contains("<p:dissolve/>"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn macros_go_only_when_the_user_says_so(cx: &mut TestAppContext) {
+    let dir = folder("macros", cx);
+    let source = write_with(&dir, "规划.pptm", true);
+    let (window, shown) = open_slides(cx).await;
+    load(window, &shown, source.clone(), cx);
+    change(window, &shown, cx);
+    // The file's own kind takes them.
+    press(window, "ctrl-s", cx);
+    assert!(!modified(&shown, cx));
+    let kept = |path: &Path| {
+        kernova_format::presentation::open(path)
+            .expect("read")
+            .1
+            .kept
+    };
+    assert_eq!(kept(&source), ["宏（不会运行）"]);
+    // Another kind does not, and the question offers one that does.
+    let plain = dir.join("规划.pptx");
+    press(window, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(plain.clone()));
+    settle(window, cx);
+    assert!(!plain.exists(), "not before the answer");
+    click_id(window, answer(1), cx);
+    assert!(plain.exists() && kept(&plain).is_empty());
+    // Asked once for a file.
+    change(window, &shown, cx);
+    press(window, "ctrl-s", cx);
+    assert!(!modified(&shown, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn changes_another_program_made_are_not_saved_over_unasked(cx: &mut TestAppContext) {
+    let dir = folder("elsewhere", cx);
+    let path = write_sample(&dir, "规划.knp", PresentationFormat::Native);
+    let (window, shown) = open_slides(cx).await;
+    load(window, &shown, path.clone(), cx);
+    // Saving here is no change made elsewhere.
+    for _ in 0..2 {
+        change(window, &shown, cx);
+        press(window, "ctrl-s", cx);
+        assert!(!modified(&shown, cx));
+    }
+    std::fs::write(&path, b"from elsewhere").expect("write over it");
+    change(window, &shown, cx);
+    press(window, "ctrl-s", cx);
+    assert!(modified(&shown, cx), "not saved yet");
+    assert_eq!(std::fs::read(&path).unwrap(), b"from elsewhere");
+    click_id(window, answer(1), cx);
+    assert!(!modified(&shown, cx));
+    kernova_format::presentation::open(&path).expect("a presentation again");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui_kit::test]
 async fn presentations_open_in_their_own_window_from_the_others(cx: &mut TestAppContext) {
     let dir = folder("route", cx);
@@ -1528,6 +1721,86 @@ async fn typing_goes_into_empty_placeholders_and_undoes_in_one_step(cx: &mut Tes
     // A click elsewhere stops editing.
     click_at(window, on_slide(&shown, 4.0, 4.0, cx), cx);
     assert!(!editing(&shown, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Has an AI tool from outside make a change.
+fn tool(
+    window: AnyWindowHandle,
+    shown: &Entity<PresentationWindow>,
+    name: &str,
+    args: serde_json::Value,
+    cx: &mut TestAppContext,
+) {
+    use crate::file_window::{By, FileWindow};
+    act(window, shown, cx, |this, window, cx| {
+        let prepared = kernova_mcp::tools::prepare(name, &args, &FileWindow::open_file(this, cx));
+        let Ok(kernova_mcp::tools::Prepared::Edit(edit)) = prepared else {
+            panic!("{name} is refused");
+        };
+        this.make_edit(By::Agent, edit, window, cx).expect("made");
+    });
+}
+
+#[gpui_kit::test]
+async fn the_caret_stays_in_its_words_when_a_tool_changes_the_slide(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("beside", cx).await;
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    focus_slide(window, &shown, cx);
+    click_at(window, middle_of(&shown, PlaceholderKind::Object, cx), cx);
+    press(window, "ctrl-end", cx);
+    let (body, _) = placeholder(&shown, PlaceholderKind::Object, cx);
+    let texts = |cx: &mut TestAppContext| -> Vec<String> {
+        let paragraphs = paragraphs_of(&shown, PlaceholderKind::Object, cx);
+        paragraphs.into_iter().map(|(text, _)| text).collect()
+    };
+    let was = texts(cx);
+    // Two more above it: the caret goes along with its own.
+    let mut more = vec!["新一".to_owned(), "新二".to_owned()];
+    more.extend(was.clone());
+    let args = serde_json::json!({ "shape": body.to_string(), "paragraphs": more });
+    tool(window, &shown, "set_slide_text", args, cx);
+    assert!(editing(&shown, cx));
+    type_in(window, "尾", cx);
+    let now = texts(cx);
+    assert_eq!(now.len(), was.len() + 2);
+    assert_eq!(*now.last().unwrap(), format!("{}尾", was.last().unwrap()));
+    // Its words gone, what is typed goes nowhere.
+    let args = serde_json::json!({ "shape": body.to_string(), "paragraphs": ["别的"] });
+    tool(window, &shown, "set_slide_text", args, cx);
+    assert!(!editing(&shown, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn what_a_tool_changes_while_the_file_is_saved_to_close_is_saved_too(
+    cx: &mut TestAppContext,
+) {
+    let (dir, window, shown) = sample_window("closing", cx).await;
+    let path = dir.join("最后.knp");
+    cx.update_window(window, |_, window, cx| {
+        shown.update(cx, |this, cx| {
+            let file = super::SlidesFile {
+                path: path.clone(),
+                format: PresentationFormat::Native,
+                dropped: Vec::new(),
+                stamp: None,
+            };
+            this.write_now(file, None, true, window, cx);
+            let slide = this.presentation.slides()[0].id;
+            std::rc::Rc::make_mut(&mut this.presentation)
+                .edit(kernova_slides::Origin::Mcp, |tx| {
+                    tx.set_notes(slide, "赶上了")
+                })
+                .map(|((), transaction)| this.history.record(transaction))
+                .expect("made");
+        });
+    })
+    .expect("window is open");
+    cx.run_until_parked();
+    let saved = kernova_format::presentation::open(&path).expect("saved").1;
+    assert_eq!(saved.presentation.slides()[0].notes, "赶上了");
+    assert!(cx.update_window(window, |_, _, _| ()).is_err(), "closed");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3770,6 +4043,7 @@ async fn transitions_go_on_the_chosen_slides_and_the_show_plays_them_and_goes_on
         Some(Transition {
             effect: Effect::Push { from: Side::Left },
             seconds: 1.0,
+            other: None,
         }),
         Advance {
             on_click: true,

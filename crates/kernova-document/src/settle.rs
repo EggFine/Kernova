@@ -50,6 +50,7 @@ impl Document {
             && !lacks_end(blocks.last())
             && paragraphs_fit
             && self.wrong_section_ends().is_empty()
+            && self.has_settled_comments()
             && blocks.iter().all(named)
             && self.validate_tables(&tables).is_ok()
     }
@@ -132,7 +133,8 @@ impl Tx<'_> {
         self.settle_styles()?;
         self.settle_sections()?;
         let blocks = self.settled_blocks();
-        self.arrange(0..self.doc().all_blocks().len(), blocks)
+        self.arrange(0..self.doc().all_blocks().len(), blocks)?;
+        self.settle_comments()
     }
 
     /// Splits merged cells that overlap others, and removes grids without

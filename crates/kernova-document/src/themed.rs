@@ -111,6 +111,7 @@ impl Document {
         };
         let is_new = self.stories().next().is_some()
             || !self.sections().is_empty()
+            || !self.comments().is_empty()
             || *self.last_section() != last
             || *self.settings() != Settings::default()
             || !self.theme().is_default()

@@ -1173,30 +1173,8 @@ impl Patch<'_, '_> {
     fn properties(&mut self) -> Result<(), XlsxError> {
         let follow = self.follow;
         let (was, now) = (self.base.workbook.meta(), follow.now.meta());
-        if was != now {
-            let part = "docProps/core.xml";
-            let mut tree = match self.tree(part, &[])? {
-                Some(tree) => tree,
-                None => {
-                    let scope = Scope::of(&["cp", "dc", "dcterms"]);
-                    let tree = Tree::new(Elem::new(&scope, "cp:coreProperties"));
-                    self.editor.add(
-                        part,
-                        "application/vnd.openxmlformats-package.core-properties+xml",
-                        Vec::new(),
-                    )?;
-                    self.editor.relate(
-                        "",
-                        "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
-                        part,
-                        false,
-                    )?;
-                    tree
-                }
-            };
-            book::update_core(&mut tree.root, was, now);
-            self.editor.put_tree(part, &tree)?;
-        }
+        self.editor
+            .set_core_properties(&book::changed_properties(was, now))?;
         if let Some(part) = self.editor.related("", "/extended-properties")?
             && let Some(mut tree) = self.tree(&part, &[])?
         {

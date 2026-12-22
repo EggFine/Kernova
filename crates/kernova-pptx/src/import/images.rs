@@ -1,7 +1,8 @@
 //! The pictures slides show, each part read once.
 
+use super::cards::{self, Card};
 use super::{Warning, Warnings};
-use crate::package::Package;
+use crate::package::Parts;
 use kernova_slides::{ImageData, ImageId};
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,6 +14,9 @@ pub(crate) const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct Images {
     by_part: HashMap<String, Option<ImageId>>,
+    /// The names of the parts they were read from, as the file has them.
+    names: HashMap<ImageId, String>,
+    cards: HashMap<(Card, (u32, u32)), ImageId>,
     total: u64,
     pub data: BTreeMap<ImageId, ImageData>,
 }
@@ -23,7 +27,7 @@ impl Images {
     /// knows.
     pub fn get(
         &mut self,
-        package: &mut Package<'_>,
+        package: &mut dyn Parts,
         part: &str,
         warnings: &mut Warnings,
     ) -> Option<ImageId> {
@@ -33,12 +37,15 @@ impl Images {
         }
         let id = self.read(package, part, warnings);
         self.by_part.insert(key, id);
+        if let Some(id) = id {
+            self.names.insert(id, part.to_owned());
+        }
         id
     }
 
     fn read(
         &mut self,
-        package: &mut Package<'_>,
+        package: &mut dyn Parts,
         part: &str,
         warnings: &mut Warnings,
     ) -> Option<ImageId> {
@@ -48,26 +55,36 @@ impl Images {
         }
         let bytes = match package.read(part) {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => {
-                warnings.add(Warning::MissingPictures);
-                return None;
-            }
-            Err(_) => {
-                warnings.add(Warning::MissingPictures);
-                return None;
-            }
+            Ok(None) | Err(_) => return None,
         };
         self.total += bytes.len() as u64;
         if self.total > MAX_IMAGE_BYTES {
             warnings.add(Warning::TooManyPictures);
             return None;
         }
-        let Some(data) = ImageData::from_bytes(bytes) else {
-            warnings.add(Warning::UnknownPictures);
-            return None;
-        };
+        let data = ImageData::from_bytes(bytes)?;
+        Some(self.add(data))
+    }
+
+    fn add(&mut self, data: ImageData) -> ImageId {
         let id = ImageId(self.data.keys().next_back().map_or(1, |id| id.0 + 1));
         self.data.insert(id, data);
+        id
+    }
+
+    /// The picture of a card for a frame of this size in EMU.
+    pub fn card(&mut self, card: Card, width: i64, height: i64) -> Option<ImageId> {
+        let size = cards::size(width, height);
+        if let Some(id) = self.cards.get(&(card, size)) {
+            return Some(*id);
+        }
+        let id = self.add(ImageData::from_bytes(cards::draw(card, size))?);
+        self.cards.insert((card, size), id);
         Some(id)
+    }
+
+    /// The part each picture was read from.
+    pub fn parts(&self) -> &HashMap<ImageId, String> {
+        &self.names
     }
 }

@@ -318,6 +318,13 @@ fn paint_pages(
         };
         let mut body = Painted::new(index, page, view, bounds);
         body.found = on_page(&match_rects);
+        body.commented = (frame.comments.iter())
+            .flat_map(|tint| {
+                on_page(&tint.rects)
+                    .into_iter()
+                    .map(|rect| (rect, tint.color))
+            })
+            .collect();
         // The text being edited is over the rest, which is faded.
         let mut quiet = Vec::new();
         let mut edited = None;
@@ -395,6 +402,8 @@ struct Painted<'a> {
     /// What is found and what is selected in it, in the window.
     found: Vec<Bounds<Pixels>>,
     selected: Vec<Bounds<Pixels>>,
+    /// Where it has comments, in the window, and in which colour.
+    commented: Vec<(Bounds<Pixels>, Hsla)>,
 }
 
 impl<'a> Painted<'a> {
@@ -414,6 +423,7 @@ impl<'a> Painted<'a> {
             lines,
             found: Vec::new(),
             selected: Vec::new(),
+            commented: Vec::new(),
         }
     }
 
@@ -427,6 +437,9 @@ impl<'a> Painted<'a> {
         }
         for line in &self.lines {
             line.paint_highlights(window);
+        }
+        for (rect, color) in &self.commented {
+            window.paint_quad(fill(*rect, *color));
         }
         for line in &self.lines {
             line.paint_images(frame, window, cx);

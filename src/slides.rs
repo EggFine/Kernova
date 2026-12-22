@@ -6,6 +6,7 @@
 //! 打开, or Ctrl+O here, each in its own window, and are saved in the
 //! format they came in, or as `.knp` or `.pptx`.
 
+mod assistant;
 mod autosave;
 mod backstage;
 mod design;
@@ -29,6 +30,8 @@ mod themes;
 mod transitions;
 mod view;
 
+use crate::assistant::{Sidebar, SidebarHost as _};
+use crate::file_window::undo_tooltip;
 use crate::workspace;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -40,7 +43,7 @@ use kernova_editor::layout::PX_PER_PT;
 use kernova_editor::slide_view::{
     SlideOptions, SlidePictures, paint_slide, paint_slide_with, slide_points,
 };
-use kernova_format::{FileKind, PresentationFormat};
+use kernova_format::{FileKind, FileStamp, PresentationFormat};
 use kernova_slides::{EditError, History, Layout, Origin, Presentation, Revision, SlideId, Tx};
 use neo_ui::chrome::Titlebar;
 use neo_ui::{Button, ThumbnailDelegate, ThumbnailEvent, ThumbnailList, Toast, ZoomControl};
@@ -133,6 +136,7 @@ pub fn bind_keys(cx: &mut App) {
     print::bind_keys(cx, key);
     view::bind_keys(cx);
     find::bind_keys(cx);
+    crate::assistant::bind_keys(CONTEXT, cx);
 }
 
 /// 演示文稿's choices Kernova keeps from one run to the next.
@@ -214,8 +218,12 @@ struct SlidesFile {
     path: PathBuf,
     format: PresentationFormat,
     /// What could not be imported, which saving over the file would lose;
-    /// empty once the user agreed to that or saved elsewhere.
+    /// empty once the user agreed to that or saved elsewhere. Only copies
+    /// that an older Kernova kept after a crash have any: a presentation
+    /// takes what it does not show along.
     dropped: Vec<String>,
+    /// The file as it was when it was opened or saved here.
+    stamp: Option<FileStamp>,
 }
 
 /// What the slide pane asks about the slides.
@@ -343,6 +351,10 @@ pub struct PresentationWindow {
     /// and the box being drawn, from the press to the pointer.
     placing: Option<insert::Placing>,
     drawing: Option<(crate::frame_edit::Pt, crate::frame_edit::Pt)>,
+    /// The AI assistant beside the slides.
+    sidebar: Sidebar,
+    /// A file the user agreed to save without macros.
+    macros_agreed: Option<PathBuf>,
     /// The copy kept for after a crash.
     autosave: Option<crate::recovery::Autosave<Revision>>,
     _subscriptions: Vec<Subscription>,
@@ -414,6 +426,8 @@ impl PresentationWindow {
             text: None,
             placing: None,
             drawing: None,
+            sidebar: Sidebar::new(cx),
+            macros_agreed: None,
             autosave: None,
             _subscriptions: vec![picked, appearance, typed],
         };
@@ -422,6 +436,7 @@ impl PresentationWindow {
         this.show_slide(0, cx);
         this.update_title(window, cx);
         this.start_autosave(window, cx);
+        crate::agents::join(window, cx);
         this
     }
 
@@ -456,6 +471,8 @@ impl PresentationWindow {
         self.refresh_slides(cx);
         self.current = usize::MAX;
         self.show_slide(0, cx);
+        crate::agents::file_replaced(cx);
+        self.sidebar.file_replaced(cx);
     }
 
     /// Makes an edit, recorded for undo. `kind` says what it is: one in a
@@ -747,31 +764,32 @@ impl PresentationWindow {
         cx.notify();
         let task = cx.background_spawn({
             let path = path.clone();
-            async move { kernova_format::presentation::open(&path) }
+            async move {
+                let stamp = FileStamp::of(&path);
+                kernova_format::presentation::open(&path)
+                    .map(|(format, imported)| (format, imported, stamp))
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok((format, imported)) => {
+                    Ok((format, imported, stamp)) => {
                         crate::state::update(cx, |state| state.recent.add(&path));
                         this.file = Some(SlidesFile {
                             path,
                             format,
-                            dropped: imported.warnings.clone(),
+                            dropped: Vec::new(),
+                            stamp,
                         });
                         this.replace(imported.presentation, cx);
                         this.fit_to_window(cx);
                         this.update_title(window, cx);
                         window.focus(&this.focus, cx);
-                        if !imported.warnings.is_empty() {
-                            this.notify(
-                                Toast::warning(imported.warnings.join("\n"))
-                                    .title("部分内容未能完整导入"),
-                                window,
-                                cx,
-                            );
+                        let told = workspace::told_on_opening(&imported.kept, &imported.warnings);
+                        if let Some(told) = told {
+                            this.notify(told, window, cx);
                         }
                     }
                     Err(error) => this.notify(
@@ -816,20 +834,27 @@ impl PresentationWindow {
     }
 
     fn choose_save_path(&mut self, then_close: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (directory, name) = match &self.file {
-            Some(file) => (
-                file.path
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(workspace::default_directory),
-                self.display_name(),
-            ),
-            None => (
-                workspace::default_directory(),
-                "未命名演示文稿.knp".to_owned(),
-            ),
+        let name = match &self.file {
+            Some(_) => self.display_name(),
+            None => "未命名演示文稿.knp".to_owned(),
         };
-        let path = cx.prompt_for_new_path(&directory, Some(&name));
+        self.choose_save_path_as(&name, then_close, window, cx);
+    }
+
+    /// Asks where to save, with a name to start from.
+    fn choose_save_path_as(
+        &mut self,
+        name: &str,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self
+            .file
+            .as_ref()
+            .and_then(|file| file.path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(workspace::default_directory);
+        let path = cx.prompt_for_new_path(&directory, Some(name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut path))) = path.await else {
                 return;
@@ -843,6 +868,7 @@ impl PresentationWindow {
                     path,
                     format,
                     dropped: Vec::new(),
+                    stamp: None,
                 };
                 this.write(file, then_close, window, cx)
             });
@@ -850,8 +876,9 @@ impl PresentationWindow {
         .detach();
     }
 
-    /// Saves to `file`, first asking whether to where saving over the file
-    /// it came from loses what could not be imported from it.
+    /// Saves to `file`, first asking whether to where saving loses
+    /// something: what could not be imported from the file it came from, or
+    /// macros that a file of this kind cannot hold.
     fn write(
         &mut self,
         file: SlidesFile,
@@ -871,19 +898,97 @@ impl PresentationWindow {
                 !current.dropped.is_empty() && workspace::same_file(&current.path, &file.path)
             })
             .map(|current| current.dropped.clone());
-        let Some(lost) = lost else {
-            self.write_now(file, then_close, window, cx);
+        if let Some(lost) = lost {
+            let mut detail = vec!["打开这个文件时，以下内容没有导入 Kernova：".to_owned()];
+            detail.extend(lost.iter().map(|line| format!("· {line}")));
+            detail
+                .push("保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。".into());
+            let asked = detail.into_iter().fold(
+                neo_ui::Question::new(format!("覆盖“{name}”会丢失其中未能导入的内容")),
+                |asked, line| asked.detail(line),
+            );
+            let shown = cx.entity().downgrade();
+            asked
+                .primary("另存为…")
+                .danger("仍然覆盖")
+                .answer("取消")
+                .escape(2)
+                .w(px(440.))
+                .ask(window, cx, move |answer, window, cx| {
+                    let _ = shown.update(cx, |this, cx| match answer {
+                        0 => this.choose_save_path(then_close, window, cx),
+                        1 => {
+                            let mut file = file.clone();
+                            file.dropped.clear();
+                            if let Some(current) = this.file.as_mut() {
+                                current.dropped.clear();
+                            }
+                            this.write(file, then_close, window, cx)
+                        }
+                        _ => {}
+                    });
+                });
             return;
-        };
-        let mut detail = vec!["打开这个文件时，以下内容没有导入 Kernova：".to_owned()];
-        detail.extend(lost.iter().map(|line| format!("· {line}")));
-        detail.push("保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。".into());
+        }
+        let macros_go = self.macros_agreed.as_ref() != Some(&file.path)
+            && kernova_format::presentation::loses_macros(
+                &file.path,
+                file.format,
+                &self.presentation,
+            );
+        if macros_go {
+            let shown = cx.entity().downgrade();
+            neo_ui::Question::new(format!("“{name}”里不能有宏"))
+                .detail(
+                    "这个演示文稿带着宏。Kernova 不运行宏，只替你留着；这种格式的文件放不下它们。",
+                )
+                .detail("要留着宏，请存成 .pptm。")
+                .primary("存成 .pptm…")
+                .danger("去掉宏再保存")
+                .answer("取消")
+                .escape(2)
+                .w(px(440.))
+                .ask(window, cx, move |answer, window, cx| {
+                    let _ = shown.update(cx, |this, cx| match answer {
+                        0 => {
+                            let name = file.path.with_extension("pptm");
+                            let name = name.file_name().unwrap_or_default().to_string_lossy();
+                            this.choose_save_path_as(&name, then_close, window, cx)
+                        }
+                        1 => {
+                            this.macros_agreed = Some(file.path.clone());
+                            this.write(file.clone(), then_close, window, cx)
+                        }
+                        _ => {}
+                    });
+                });
+            return;
+        }
+        // The stamp of the file as this window last knew it.
+        let known = self
+            .file
+            .as_ref()
+            .filter(|current| workspace::same_file(&current.path, &file.path))
+            .and_then(|current| current.stamp.clone());
+        self.write_now(file, known, then_close, window, cx);
+    }
+
+    /// Another program changed the file since: saving would undo that.
+    fn ask_about_other_changes(
+        &mut self,
+        file: SlidesFile,
+        then_close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let shown = cx.entity().downgrade();
-        let asked = detail.into_iter().fold(
-            neo_ui::Question::new(format!("覆盖“{name}”会丢失其中未能导入的内容")),
-            |asked, line| asked.detail(line),
-        );
-        asked
+        neo_ui::Question::new(format!("“{name}”在别处改过了"))
+            .detail("在这里打开以后，别的程序又改了这个文件。现在保存会盖掉那边的改动。")
             .primary("另存为…")
             .danger("仍然覆盖")
             .answer("取消")
@@ -892,22 +997,18 @@ impl PresentationWindow {
             .ask(window, cx, move |answer, window, cx| {
                 let _ = shown.update(cx, |this, cx| match answer {
                     0 => this.choose_save_path(then_close, window, cx),
-                    1 => {
-                        let mut file = file.clone();
-                        file.dropped.clear();
-                        if let Some(current) = this.file.as_mut() {
-                            current.dropped.clear();
-                        }
-                        this.write_now(file, then_close, window, cx)
-                    }
+                    1 => this.write_now(file.clone(), None, then_close, window, cx),
                     _ => {}
                 });
             });
     }
 
+    /// Saves without asking, unless the file is not what `known` says any
+    /// more.
     fn write_now(
         &mut self,
         mut file: SlidesFile,
+        known: Option<FileStamp>,
         then_close: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -922,27 +1023,40 @@ impl PresentationWindow {
         let task = cx.background_spawn({
             let path = file.path.clone();
             let presentation = (*presentation).clone();
-            async move { kernova_format::presentation::save(&path, file.format, &presentation) }
+            async move {
+                if known.is_some_and(|known| known.is_outdated(&path)) {
+                    return Ok(None);
+                }
+                let saved = kernova_format::presentation::save(&path, file.format, &presentation)?;
+                Ok(Some((saved, FileStamp::of(&path))))
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let result: Result<_, kernova_format::FormatError> = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => {
+                    Ok(None) => this.ask_about_other_changes(file, then_close, window, cx),
+                    Ok(Some((saved, stamp))) => {
                         crate::state::update(cx, |state| state.recent.add(&file.path));
-                        let format = file.format;
+                        file.stamp = stamp;
                         this.file = Some(file);
                         this.saved_revision = Some(revision);
                         this.update_title(window, cx);
-                        if format == PresentationFormat::Pptx {
+                        if saved.signature_removed {
                             this.notify(
                                 Toast::info(
-                                    "已保存为“PowerPoint 演示文稿”格式。Kernova 演示文稿的个别设置可能无法保留，如需完整保留，请另存为 .knp 文件。",
+                                    "这个文件有过数字签名。签名是给改动以前的内容签的，改了就不再有效，已经去掉。",
                                 ),
                                 window,
                                 cx,
                             );
+                        }
+                        if then_close && this.is_modified() {
+                            // Changed meanwhile, as by the assistant.
+                            let file = this.file.clone().expect("just saved");
+                            let known = file.stamp.clone();
+                            return this.write_now(file, known, true, window, cx);
                         }
                         if then_close {
                             this.closing = true;
@@ -1045,7 +1159,7 @@ impl PresentationWindow {
             .ghost()
             .icon(IconName::Undo2)
             .accessibility_label("撤销")
-            .tooltip("撤销 (Ctrl+Z)")
+            .tooltip(undo_tooltip(self.history.undo_origin()))
             .disabled(!can_undo)
             .on_click(cx.listener(|this, _, window, cx| this.undo(&UndoEdit, window, cx)));
         let redo = Button::new("redo")
@@ -1061,7 +1175,8 @@ impl PresentationWindow {
             .push_left(save)
             .push_left(undo)
             .push_left(redo)
-            .center(name);
+            .center(name)
+            .push_right(self.sidebar.button(cx));
         if !cfg!(target_os = "linux") {
             return titlebar;
         }
@@ -1524,6 +1639,7 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::print_presentation))
             .map(|root| Self::view_actions(root, cx))
             .map(|root| Self::find_actions(root, cx))
+            .on_action(cx.listener(Self::toggle_assistant))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::start_from_beginning))
@@ -1609,8 +1725,18 @@ impl Render for PresentationWindow {
                 Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
                 None => root
                     .child(ribbon)
-                    .children(find_bar)
-                    .child(work)
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            self.sidebar.beside(
+                                v_flex()
+                                    .size_full()
+                                    .min_w_0()
+                                    .children(find_bar)
+                                    .child(work)
+                                    .into_any_element(),
+                            ),
+                        ),
+                    )
                     .child(status),
             })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))
