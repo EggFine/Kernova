@@ -22,8 +22,10 @@ fn describe(pres: &Presentation) -> String {
                 ShapeKind::Geometry(g) => format!(
                     "{} fill={:?} line={:?}",
                     g.preset,
-                    g.fill.map(|c| c.to_hex()),
-                    g.outline.map(|o| (o.color.to_hex(), o.width))
+                    g.fill.color().map(Color::to_hex),
+                    g.outline
+                        .as_ref()
+                        .map(|o| (o.color().map(Color::to_hex), o.width))
                 ),
                 ShapeKind::Picture(p) => format!("picture {} {:?}", p.image, p.crop),
                 ShapeKind::Table(t) => format!("table {}x{}", t.rows.len(), t.columns.len()),
@@ -146,18 +148,24 @@ fn python_pptx_sample() {
     let rounded = geometry(&shapes[0]);
     assert_eq!(shapes[0].frame.rotation, 30.0);
     assert_eq!(rounded.preset, "roundRect");
-    assert_eq!(rounded.fill, Some(Color::rgb(0x11, 0x22, 0x33)));
-    assert_eq!(rounded.outline.unwrap().width, 25_400);
+    assert_eq!(rounded.fill.color(), Some(Color::rgb(0x11, 0x22, 0x33)));
+    assert_eq!(rounded.outline.as_ref().unwrap().width, 25_400);
     // The style's font colour, white, for text that sets none.
     let accent = Color::rgb(0x4F, 0x81, 0xBD);
     let white = Some(Color::rgb(255, 255, 255));
     assert_eq!(rounded.text.paragraphs[0].runs[0].format.color, white);
     let oval = geometry(&shapes[1]);
-    assert_eq!((oval.preset.as_str(), oval.fill), ("ellipse", Some(accent)));
-    assert_eq!(oval.outline.unwrap().color, accent);
+    assert_eq!(
+        (oval.preset.as_str(), oval.fill.color()),
+        ("ellipse", Some(accent))
+    );
+    assert_eq!(oval.outline.as_ref().unwrap().color(), Some(accent));
     let connector = geometry(&shapes[2]);
-    assert_eq!((connector.preset.as_str(), connector.fill), ("line", None));
-    assert_eq!(connector.outline.unwrap().width, 25_400);
+    assert_eq!(
+        (connector.preset.as_str(), connector.fill.is_none()),
+        ("line", true)
+    );
+    assert_eq!(connector.outline.as_ref().unwrap().width, 25_400);
     let ShapeKind::Picture(picture) = &shapes[3].kind else {
         panic!()
     };
@@ -190,9 +198,7 @@ fn python_pptx_sample() {
     assert!(slides[3].hidden);
     assert_eq!(
         slides[3].background,
-        Some(kernova_slides::Background::Solid(Color::rgb(
-            0x20, 0x40, 0x60
-        )))
+        Some(Color::rgb(0x20, 0x40, 0x60).into())
     );
 
     // It all survives Kernova's own round trip.
@@ -246,9 +252,7 @@ fn libreoffice_resaved() {
     assert!(slides[3].hidden);
     assert_eq!(
         slides[3].background,
-        Some(kernova_slides::Background::Solid(Color::rgb(
-            0x20, 0x40, 0x60
-        )))
+        Some(Color::rgb(0x20, 0x40, 0x60).into())
     );
     let body = geometry(&slides[1].shapes[1]);
     let runs = &body.text.paragraphs[2].runs;
@@ -264,7 +268,7 @@ fn libreoffice_resaved() {
     assert_eq!(geometry(rounded).adjustments[0].value, 16_667);
     // The gradient the theme gave the oval stands as its first colour.
     assert_eq!(
-        geometry(&slides[2].shapes[1]).fill,
+        geometry(&slides[2].shapes[1]).fill.color(),
         Some(Color::rgb(0x3E, 0x7F, 0xCC))
     );
     assert!(matches!(slides[2].shapes[3].kind, ShapeKind::Picture(_)));

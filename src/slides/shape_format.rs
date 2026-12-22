@@ -7,7 +7,7 @@ use super::PresentationWindow;
 use super::ribbon::{arrange_menu, to_color, to_hex};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use kernova_slides::{Color, Dash, LineEnd, Outline, Shape, ShapeId, ShapeKind};
+use kernova_slides::{Color, Dash, Fill, LineEndKind, Outline, Shape, ShapeId, ShapeKind};
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
 use neo_ui::{Button, ColourMenu, DropdownMenu as _, MenuItem, Popover};
@@ -35,15 +35,15 @@ const DASHES: [(Dash, &str); 8] = [
 ];
 
 /// The ends 箭头 offers a line: what its start and its end look like.
-const ARROWS: [(LineEnd, LineEnd, &str); 8] = [
-    (LineEnd::None, LineEnd::None, "无箭头"),
-    (LineEnd::None, LineEnd::Triangle, "末端箭头"),
-    (LineEnd::Triangle, LineEnd::None, "始端箭头"),
-    (LineEnd::Triangle, LineEnd::Triangle, "两端箭头"),
-    (LineEnd::None, LineEnd::Stealth, "末端燕尾箭头"),
-    (LineEnd::None, LineEnd::Oval, "末端圆点"),
-    (LineEnd::Oval, LineEnd::Oval, "两端圆点"),
-    (LineEnd::None, LineEnd::Diamond, "末端菱形"),
+const ARROWS: [(LineEndKind, LineEndKind, &str); 8] = [
+    (LineEndKind::None, LineEndKind::None, "无箭头"),
+    (LineEndKind::None, LineEndKind::Triangle, "末端箭头"),
+    (LineEndKind::Triangle, LineEndKind::None, "始端箭头"),
+    (LineEndKind::Triangle, LineEndKind::Triangle, "两端箭头"),
+    (LineEndKind::None, LineEndKind::Stealth, "末端燕尾箭头"),
+    (LineEndKind::None, LineEndKind::Oval, "末端圆点"),
+    (LineEndKind::Oval, LineEndKind::Oval, "两端圆点"),
+    (LineEndKind::None, LineEndKind::Diamond, "末端菱形"),
 ];
 
 /// Whether the tab's colour menus are open, and the colours used lately.
@@ -101,7 +101,7 @@ impl PresentationWindow {
     fn fill_shown(&self) -> Option<Color> {
         if let Some((id, row, column)) = self.editing_cell() {
             return match &self.shape_on_slide(id)?.kind {
-                ShapeKind::Table(table) => table.cell(row, column)?.fill,
+                ShapeKind::Table(table) => table.cell(row, column)?.fill.as_ref()?.color(),
                 _ => None,
             };
         }
@@ -109,8 +109,8 @@ impl PresentationWindow {
             .into_iter()
             .find(|shape| takes_fill(shape))
             .and_then(|shape| match &shape.kind {
-                ShapeKind::Geometry(geometry) => geometry.fill,
-                ShapeKind::Table(table) => table.cell(0, 0).and_then(|cell| cell.fill),
+                ShapeKind::Geometry(geometry) => geometry.fill.color(),
+                ShapeKind::Table(table) => table.cell(0, 0)?.fill.as_ref()?.color(),
                 ShapeKind::Picture(_) => None,
             })
     }
@@ -120,7 +120,7 @@ impl PresentationWindow {
         self.selected_on_slide()
             .into_iter()
             .find_map(|shape| match &shape.kind {
-                ShapeKind::Geometry(geometry) => Some(geometry.outline),
+                ShapeKind::Geometry(geometry) => Some(geometry.outline.clone()),
                 _ => None,
             })
             .flatten()
@@ -168,7 +168,7 @@ impl PresentationWindow {
                                 let edited =
                                     cell.is_none_or(|(at, cell)| at != id || cell == (r, c));
                                 if edited {
-                                    each.fill = fill;
+                                    each.fill = fill.map(Fill::Solid);
                                 }
                             }
                         }
@@ -191,7 +191,7 @@ impl PresentationWindow {
             .selected_on_slide()
             .into_iter()
             .filter_map(|shape| match &shape.kind {
-                ShapeKind::Geometry(geometry) => Some((shape.id, geometry.outline)),
+                ShapeKind::Geometry(geometry) => Some((shape.id, geometry.outline.clone())),
                 _ => None,
             })
             .collect();
@@ -230,7 +230,7 @@ impl PresentationWindow {
         }
         let picked = colour.map(to_color);
         self.outline_shapes(window, cx, move |outline| match picked {
-            Some(color) => Self::some_line(outline).color = color,
+            Some(color) => Self::some_line(outline).ink = color.into(),
             None => *outline = None,
         });
     }
@@ -263,13 +263,13 @@ impl PresentationWindow {
             IconName::PenLine,
             "形状轮廓：所选形状线条的颜色",
             self.home.shape.outline_open,
-            outline.map(|line| line.color),
+            outline.as_ref().and_then(Outline::color),
             "无轮廓",
             lines,
             cx,
         );
         let shown = cx.entity().downgrade();
-        let width_now = outline.map(|line| line.width);
+        let width_now = outline.as_ref().map(|line| line.width);
         let weight = Button::new("shape-weight")
             .ghost()
             .compact()
@@ -295,7 +295,7 @@ impl PresentationWindow {
                 })
             });
         let shown = cx.entity().downgrade();
-        let dash_now = outline.map(|line| line.dash);
+        let dash_now = outline.as_ref().map(|line| line.dash.clone());
         let dash = Button::new("shape-dash")
             .ghost()
             .compact()
@@ -308,11 +308,11 @@ impl PresentationWindow {
                     let shown = shown.clone();
                     menu.item(
                         MenuItem::new(label)
-                            .checked(dash_now == Some(dash))
+                            .checked(dash_now.as_ref() == Some(&dash))
                             .on_click(move |_, window, cx| {
                                 let _ = shown.update(cx, |this, cx| {
-                                    this.outline_shapes(window, cx, move |outline| {
-                                        Self::some_line(outline).dash = dash
+                                    this.outline_shapes(window, cx, |outline| {
+                                        Self::some_line(outline).dash = dash.clone()
                                     })
                                 });
                             }),
@@ -320,7 +320,7 @@ impl PresentationWindow {
                 })
             });
         let shown = cx.entity().downgrade();
-        let ends_now = outline.map(|line| (line.head, line.tail));
+        let ends_now = outline.map(|line| (line.head.kind, line.tail.kind));
         let arrows = Button::new("shape-arrows")
             .ghost()
             .compact()
@@ -338,8 +338,8 @@ impl PresentationWindow {
                                 let _ = shown.update(cx, |this, cx| {
                                     this.outline_shapes(window, cx, move |outline| {
                                         let line = Self::some_line(outline);
-                                        line.head = head;
-                                        line.tail = tail;
+                                        line.head.kind = head;
+                                        line.tail.kind = tail;
                                     })
                                 });
                             }),

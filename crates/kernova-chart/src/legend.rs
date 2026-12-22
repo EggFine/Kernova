@@ -1,10 +1,12 @@
 //! The legend.
 
+use crate::axes::Rulers;
 use crate::layout::{GAP, Layout, is_flat, push_look, push_shape};
 use crate::look;
 use crate::model::{Categories, Grouping, Kind, Legend, LegendSide, Trend};
 use crate::picture::{Mark, Part};
 use crate::plot;
+use crate::solid;
 use crate::text::{Block, Flush};
 use kernova_drawing::style::{Effects, Fill, Outline};
 use kernova_drawing::{Path, Rect};
@@ -80,7 +82,7 @@ pub(crate) fn key_of(
 }
 
 /// The legend's entries, in the order they are read.
-pub(crate) fn entries(layout: &Layout, wanted: &Legend) -> Vec<Entry> {
+pub(crate) fn entries(layout: &Layout, rulers: &Rulers, wanted: &Legend) -> Vec<Entry> {
     let chart = layout.chart;
     let mut entries: Vec<Vec<Entry>> = Vec::new();
     let mut trends = Vec::new();
@@ -114,6 +116,7 @@ pub(crate) fn entries(layout: &Layout, wanted: &Legend) -> Vec<Entry> {
                     .map(|(name, fill, line)| (name, Key::Patch(fill, line)))
                     .collect(),
             ),
+            (Kind::Surface(surface), _) => Some(solid::band_keys(layout, rulers, group, surface)),
             _ => None,
         };
         if let Some(named) = named {
@@ -186,6 +189,7 @@ pub(crate) fn entries(layout: &Layout, wanted: &Legend) -> Vec<Entry> {
         let upwards = match &group.kind {
             Kind::Bar(bars) => (bars.grouping == Grouping::Standard) == bars.sideways,
             Kind::Area(areas) => areas.grouping != Grouping::Standard,
+            Kind::Surface(_) => true,
             _ => false,
         };
         if upwards && !is_flat(wanted.side) {

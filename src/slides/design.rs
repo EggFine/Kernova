@@ -12,9 +12,9 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_slides::{
-    Background, BackgroundPicture, Color, Frame, Gradient, MAX_FONT_SIZE, MAX_SLIDE_SIDE,
-    MIN_FONT_SIZE, MIN_SLIDE_SIDE, RunFormat, Shape, ShapeId, ShapeKind, SlideId, SlideSize,
-    Spacing, TextBody, Theme, ThemeColor, ThemeSlot,
+    Color, Fill, Frame, Gradient, MAX_FONT_SIZE, MAX_SLIDE_SIDE, MIN_FONT_SIZE, MIN_SLIDE_SIDE,
+    PictureMode, RunFormat, Shape, ShapeId, ShapeKind, SlideId, SlideSize, Spacing, TextBody,
+    Theme, ThemeColor, ThemeSlot, picture_fill,
 };
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
@@ -380,7 +380,7 @@ impl PresentationWindow {
     // ----- 设置背景格式 ------------------------------------------------------------
 
     /// The slide shown's own background; `None` shows the theme's.
-    fn background_shown(&self) -> Option<Background> {
+    fn background_shown(&self) -> Option<Fill> {
         self.presentation
             .slides()
             .get(self.current)
@@ -388,7 +388,7 @@ impl PresentationWindow {
     }
 
     /// What the slide shown shows: its own background or the theme's.
-    fn background_seen(&self) -> Background {
+    fn background_seen(&self) -> Fill {
         self.presentation
             .slides()
             .get(self.current)
@@ -401,10 +401,10 @@ impl PresentationWindow {
     fn gradient_seen(&self) -> Gradient {
         let theme = self.presentation.theme();
         match self.background_seen() {
-            Background::Gradient(gradient) => gradient,
-            other => Gradient::two(
+            Fill::Gradient(gradient) => gradient,
+            other => Gradient::linear(
                 other
-                    .main_color()
+                    .color()
                     .unwrap_or(Color::theme(ThemeSlot::Background1).resolved(&theme.palette())),
                 themed(theme, ThemeColor::lighter(ThemeSlot::Accent1, 0.6)),
                 90.0,
@@ -422,7 +422,7 @@ impl PresentationWindow {
     fn gradient_presets(&self) -> Vec<Gradient> {
         let theme = self.presentation.theme();
         let two = |from: ThemeColor, to: ThemeColor| {
-            Gradient::two(themed(theme, from), themed(theme, to), 90.0)
+            Gradient::linear(themed(theme, from), themed(theme, to), 90.0)
         };
         let accents = [
             ThemeSlot::Accent1,
@@ -461,9 +461,9 @@ impl PresentationWindow {
             this.home.background_open = *open;
             if *open {
                 this.home.background_kind = match this.background_seen() {
-                    Background::Solid(_) => 0,
-                    Background::Gradient(_) => 1,
-                    Background::Picture(_) => 2,
+                    Fill::None | Fill::Solid(_) | Fill::Pattern(_) => 0,
+                    Fill::Gradient(_) => 1,
+                    Fill::Picture(_) => 2,
                 };
             }
             cx.notify();
@@ -508,10 +508,7 @@ impl PresentationWindow {
     /// 纯色填充: a colour menu.
     fn solid_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = cx.entity().downgrade();
-        let now = match self.background_seen() {
-            Background::Solid(color) => Some(color),
-            _ => None,
-        };
+        let now = self.background_seen().color();
         ColourMenu::new("background-colour-menu")
             .theme(super::ribbon::theme_rows(self.presentation.theme()))
             .standard(neo_look::standard_colours())
@@ -553,9 +550,10 @@ impl PresentationWindow {
                     }))
             });
         let directions = DIRECTIONS.into_iter().map(|(angle, icon, label)| {
-            let mut turned = gradient.clone();
-            turned.angle = angle;
-            let chosen = (gradient.angle - angle).abs() < 0.5;
+            let turned = gradient.clone().along(angle);
+            let chosen = gradient
+                .angle()
+                .is_some_and(|now| (now - angle).abs() < 0.5);
             Button::new(SharedString::from(format!("background-direction-{angle}")))
                 .ghost()
                 .xsmall()
@@ -625,7 +623,7 @@ impl PresentationWindow {
     /// 图片填充: a picture from a file, stretched over the slide or tiled.
     fn picture_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tiled = match self.background_seen() {
-            Background::Picture(picture) => Some(picture.tile),
+            Fill::Picture(picture) => Some(matches!(picture.mode, PictureMode::Tile { .. })),
             _ => None,
         };
         let choose = Button::new("background-picture-choose")
@@ -642,10 +640,13 @@ impl PresentationWindow {
             .selected_index(usize::from(tiled.unwrap_or(false)))
             .disabled(tiled.is_none())
             .on_click(cx.listener(|this, chosen: &usize, window, cx| {
-                if let Background::Picture(mut picture) = this.background_seen() {
-                    picture.tile = *chosen == 1;
+                if let Fill::Picture(mut picture) = this.background_seen() {
+                    picture.mode = match *chosen {
+                        1 => PictureMode::tiled(),
+                        _ => PictureMode::default(),
+                    };
                     let chosen = this.chosen_slides(cx);
-                    this.set_backgrounds(chosen, Some(Background::Picture(picture)), window, cx);
+                    this.set_backgrounds(chosen, Some(picture.into()), window, cx);
                 }
             }));
         let muted = cx.theme().muted_foreground;
@@ -666,7 +667,7 @@ impl PresentationWindow {
 
     fn pick_gradient(&mut self, gradient: Gradient, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = self.chosen_slides(cx);
-        self.set_backgrounds(chosen, Some(Background::Gradient(gradient)), window, cx);
+        self.set_backgrounds(chosen, Some(gradient.into()), window, cx);
     }
 
     /// 选择图片…: a picture file for the chosen slides' background.
@@ -721,7 +722,7 @@ impl PresentationWindow {
         let chosen = self.chosen_slides(cx);
         self.try_edit(window, cx, move |tx| {
             let image = tx.add_image(data)?;
-            let background = Background::Picture(BackgroundPicture { image, tile: false });
+            let background = Fill::from(picture_fill(image));
             for slide in chosen {
                 tx.set_background(slide, Some(background.clone()))?;
             }
@@ -778,7 +779,7 @@ impl PresentationWindow {
         }
         let chosen = self.chosen_slides(cx);
         let theme = self.presentation.theme();
-        let background = colour.map(|colour| Background::Solid(theme_color(theme, colour)));
+        let background = colour.map(|colour| theme_color(theme, colour).into());
         self.set_backgrounds(chosen, background, window, cx);
     }
 
@@ -787,7 +788,7 @@ impl PresentationWindow {
     pub(super) fn set_backgrounds(
         &mut self,
         slides: Vec<SlideId>,
-        background: Option<Background>,
+        background: Option<Fill>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -829,7 +830,7 @@ fn gradient_swatch(gradient: &Gradient, width: Pixels, height: Pixels) -> Div {
         gradient.stops.last().map_or(Color::BLACK, |s| s.color),
     );
     div().w(width).h(height).rounded_sm().bg(linear_gradient(
-        (gradient.angle + 90.0).rem_euclid(360.0),
+        (gradient.angle().unwrap_or(0.0) + 90.0).rem_euclid(360.0),
         linear_color_stop(hsla(first), 0.0),
         linear_color_stop(hsla(last), 1.0),
     ))

@@ -10,6 +10,7 @@ use crate::model::{
 use crate::picture::{Mark, Part};
 use crate::plot::{self, Layer};
 use crate::scale::{Bands, Scale, Wanted};
+use crate::solid;
 use crate::table;
 use crate::text::{Block, Flush, Hand, shortened};
 use kernova_drawing::style::{Effects, Fill};
@@ -60,7 +61,7 @@ impl Ruler {
     }
 
     /// Where another axis crosses this one.
-    fn crossing(&self, crosses: Crosses) -> f64 {
+    pub fn crossing(&self, crosses: Crosses) -> f64 {
         match (&self.measure, crosses) {
             (Measure::Values(scale), Crosses::Auto) => scale.share_within(scale.base()),
             (Measure::Values(scale), Crosses::Min) => scale.share_within(scale.min),
@@ -140,6 +141,83 @@ impl Plane<'_> {
     }
 }
 
+/// How the axes of a plot lie on the page: flat, or around a box that is
+/// seen at a slant.
+pub(crate) trait Frame {
+    /// The plot's front, by which things along the axes are measured.
+    fn front(&self) -> Rect;
+
+    /// Everything of the plot, which what is around it keeps clear of.
+    fn reach(&self) -> Rect;
+
+    /// The place of a share along an axis that crosses its other one at
+    /// `cross`.
+    fn at(&self, ruler: &Ruler, cross: f64, share: f64) -> (f32, f32);
+
+    /// Where an axis crosses its other one that would cross it at `cross` on
+    /// a flat plot.
+    fn cross(&self, _: &Ruler, cross: f64) -> f64 {
+        cross
+    }
+
+    /// How far below their places the labels beside an axis are, as a share
+    /// of their height.
+    fn drop(&self, _: &Ruler) -> f32 {
+        0.0
+    }
+
+    /// How much further from an axis its labels are than on a flat plot.
+    fn gap(&self, _: &Ruler) -> f32 {
+        0.0
+    }
+
+    /// How far to a side the labels under an axis are that runs down the
+    /// page as well as across it: from all to the left at -1 to all to the
+    /// right at 1.
+    fn lean(&self, _: &Ruler) -> f32 {
+        0.0
+    }
+
+    /// Whether an axis's labels are above it or to its right. `far` says it
+    /// of a flat plot.
+    fn is_far(&self, ruler: &Ruler, far: bool) -> bool;
+
+    /// Whether one sees along an axis, so that there is nothing of it to
+    /// see.
+    fn is_hidden(&self, ruler: &Ruler) -> bool;
+}
+
+/// Axes along the sides of a rectangle.
+struct Flat(Rect);
+
+impl Frame for Flat {
+    fn front(&self) -> Rect {
+        self.0
+    }
+
+    fn reach(&self) -> Rect {
+        self.0
+    }
+
+    fn at(&self, ruler: &Ruler, cross: f64, share: f64) -> (f32, f32) {
+        let plot = self.0;
+        let along = ruler.place(share, plot);
+        if ruler.across {
+            (along, plot.bottom() - cross as f32 * plot.height)
+        } else {
+            (plot.x + cross as f32 * plot.width, along)
+        }
+    }
+
+    fn is_far(&self, _: &Ruler, far: bool) -> bool {
+        far
+    }
+
+    fn is_hidden(&self, _: &Ruler) -> bool {
+        false
+    }
+}
+
 /// What an axis measures, before how large the plot is is known.
 enum Source {
     Values {
@@ -164,7 +242,7 @@ struct Names {
 }
 
 pub(crate) struct Rulers {
-    axes: Vec<Axis>,
+    pub axes: Vec<Axis>,
     sources: Vec<Option<Source>>,
 }
 
@@ -182,6 +260,7 @@ fn has_axes(kind: &Kind) -> bool {
             | Kind::Histogram(_)
             | Kind::Pareto(_)
             | Kind::Funnel { .. }
+            | Kind::Surface(_)
     )
 }
 
@@ -229,18 +308,18 @@ impl Rulers {
         self.sources.iter().all(Option::is_none)
     }
 
-    fn index_of(&self, id: u32) -> Option<usize> {
+    pub fn index_of(&self, id: u32) -> Option<usize> {
         self.axes.iter().position(|axis| axis.id == id)
     }
 
     /// The axes over a plot: how fine their steps are depends on its size.
-    fn measure(&self, layout: &Layout, plot: Rect) -> Vec<Option<Ruler>> {
+    pub fn measure(&self, layout: &Layout, plot: Rect) -> Vec<Option<Ruler>> {
         self.axes
             .iter()
             .zip(&self.sources)
             .enumerate()
             .map(|(i, (axis, source))| {
-                let across = axis.side.is_across();
+                let across = axis.side.is_across() && axis.kind != AxisKind::Series;
                 let measure = match source.as_ref()? {
                     Source::Bands { bands, .. } => Measure::Bands(bands.clone()),
                     Source::Values {
@@ -272,7 +351,7 @@ impl Rulers {
                                 .fold(0.0, f32::max);
                             plot.width / (widest + line.height() * 1.2).max(line.height() * 3.4)
                         } else {
-                            plot.height / (line.height() * 1.55)
+                            (plot.height / (line.height() * 1.55)).max(3.0)
                         };
                         Measure::Values(scale(most))
                     }
@@ -342,6 +421,25 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
             format,
         });
     }
+    // The axis of depth has the series' names on it.
+    let deep = groups
+        .iter()
+        .find(|group| solid::is_deep(&group.kind) && group.axes.get(2) == Some(&axis.id));
+    if let Some(group) = deep {
+        let between = !matches!(group.kind, Kind::Surface(_));
+        let names = group
+            .series
+            .iter()
+            .map(|series| layout.series_name(&series.name.text, series.id as usize));
+        return Some(Source::Bands {
+            bands: Bands::new(group.series.len(), between, axis.reversed),
+            names: Names {
+                first: names.collect(),
+                groups: Vec::new(),
+                ordered: false,
+            },
+        });
+    }
     let on_it: Vec<&&Group> = groups
         .iter()
         .filter(|group| {
@@ -383,6 +481,9 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
     let categories = series
         .find(|series| !series.categories.is_empty())
         .map(|series| &series.categories);
+    // A surface goes from the first category to the last, whatever is said.
+    let sheet = |group: &&&Group| matches!(group.kind, Kind::Surface(_));
+    let between = axis.between && !on_it.iter().any(sheet);
     let numeral = |value: f64, own: &str| {
         let code = axis.format.as_deref().unwrap_or(own);
         layout.env.numerals.format(value, code)
@@ -398,7 +499,7 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
                 &numbers.values,
                 axis.base_unit,
                 (axis.min, axis.max),
-                axis.between,
+                between,
                 axis.reversed,
                 chart.date1904,
             )
@@ -421,7 +522,7 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
             });
         }
     }
-    let bands = Bands::new(count, axis.between, axis.reversed);
+    let bands = Bands::new(count, between, axis.reversed);
     let shown = bands.count.min(MOST_LABELS);
     let number = |i: usize| (i + 1).to_string();
     let mut groups = Vec::new();
@@ -478,7 +579,7 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
     })
 }
 
-fn label_of(layout: &Layout, axis: &Axis, format: &str, value: f64) -> String {
+pub(crate) fn label_of(layout: &Layout, axis: &Axis, format: &str, value: f64) -> String {
     let by = axis.units.as_ref().map_or(1.0, |units| units.by);
     let value = if by > 0.0 { value / by } else { value };
     layout.env.numerals.format(value, format)
@@ -487,27 +588,64 @@ fn label_of(layout: &Layout, axis: &Axis, format: &str, value: f64) -> String {
 /// Lays the plot area out in `room`, axes and all, and draws it. Returns
 /// the plot inside the axes.
 pub(crate) fn draw(layout: &mut Layout, rulers: Rulers, room: Rect) -> Rect {
+    let fitted = fit(layout, &rulers, room, Flat);
+    let (Flat(plot), made, mut marks) = (fitted.frame, fitted.made, fitted.marks);
+    layout.taken.add(&marks);
+    layout.plot_background(plot);
+    gridlines(layout, &rulers, &made, plot);
+    plot::draw_on_axes(layout, &rulers, &made, plot, Layer::Under);
+    let titles = split_titles(&mut marks);
+    layout.marks.append(&mut marks);
+    plot::draw_on_axes(layout, &rulers, &made, plot, Layer::Over);
+    layout.marks.extend(titles);
+    plot
+}
+
+/// Takes the axes' titles, which come last, off the other marks.
+pub(crate) fn split_titles(marks: &mut Vec<Mark>) -> Vec<Mark> {
+    let titles = marks
+        .iter()
+        .position(|mark| matches!(mark.part, Part::AxisTitle(_)))
+        .unwrap_or(marks.len());
+    marks.split_off(titles)
+}
+
+/// A plot that leaves room for all that is written around it.
+pub(crate) struct Fitted<F> {
+    pub frame: F,
+    pub made: Vec<Option<Ruler>>,
+    /// The axes, their titles last.
+    pub marks: Vec<Mark>,
+}
+
+/// Finds the largest plot in `room` that its axes fit around. `frame` makes
+/// one of a rectangle.
+pub(crate) fn fit<F: Frame>(
+    layout: &Layout,
+    rulers: &Rulers,
+    room: Rect,
+    frame: impl Fn(Rect) -> F,
+) -> Fitted<F> {
     let place = layout.chart.plot_place;
     let inner = place.is_some_and(|place| place.inner);
     let outer = layout.set_place(place, room);
     let mut plot = outer;
-    let mut made = Vec::new();
-    let mut marks = Vec::new();
     // What the axes need depends on the plot's size, and the other way
     // round; a few turns settle it.
-    for turn in 0..6 {
-        made = rulers.measure(layout, plot);
-        let (dressed, bounds) = dress(layout, &rulers, &made, plot);
-        marks = dressed;
-        if inner {
-            break;
-        }
+    let mut turn = 0;
+    loop {
+        let frame = frame(plot);
+        let made = rulers.measure(layout, frame.front());
+        let (marks, bounds) = dress(layout, rulers, &made, &frame);
+        let fitted = Fitted { frame, made, marks };
         let left = outer.x - bounds.x;
         let top = outer.y - bounds.y;
         let right = bounds.right() - outer.right();
         let bottom = bounds.bottom() - outer.bottom();
-        if turn > 0 && [left, top, right, bottom].iter().all(|off| off.abs() < 0.3) {
-            break;
+        let settled = [left, top, right, bottom].iter().all(|off| off.abs() < 0.3);
+        turn += 1;
+        if inner || turn >= 7 || (turn > 1 && settled) {
+            return fitted;
         }
         let x = plot.x + left;
         let y = plot.y + top;
@@ -520,19 +658,6 @@ pub(crate) fn draw(layout: &mut Layout, rulers: Rulers, room: Rect) -> Rect {
                 .max(1.0),
         );
     }
-
-    layout.plot_background(plot);
-    gridlines(layout, &rulers, &made, plot);
-    plot::draw_on_axes(layout, &rulers, &made, plot, Layer::Under);
-    let titles = marks
-        .iter()
-        .position(|mark| matches!(mark.part, Part::AxisTitle(_)))
-        .unwrap_or(marks.len());
-    let titles = marks.split_off(titles);
-    layout.marks.append(&mut marks);
-    plot::draw_on_axes(layout, &rulers, &made, plot, Layer::Over);
-    layout.marks.extend(titles);
-    plot
 }
 
 impl Rulers {
@@ -622,7 +747,7 @@ fn gridlines(layout: &mut Layout, rulers: &Rulers, made: &[Option<Ruler>], plot:
 }
 
 /// Where along an axis its ticks and gridlines are.
-fn tick_shares(axis: &Axis, ruler: &Ruler, minor: bool) -> Vec<f64> {
+pub(crate) fn tick_shares(axis: &Axis, ruler: &Ruler, minor: bool) -> Vec<f64> {
     match &ruler.measure {
         Measure::Values(scale) => {
             let ticks = if minor {
@@ -666,26 +791,27 @@ fn dress(
     layout: &Layout,
     rulers: &Rulers,
     made: &[Option<Ruler>],
-    plot: Rect,
+    frame: &dyn Frame,
 ) -> (Vec<Mark>, Rect) {
+    let plot = frame.front();
     let mut marks = Vec::new();
-    let mut bounds = plot;
+    let mut bounds = frame.reach();
     let mut lines = Vec::new();
     let table = layout.chart.data_table.as_ref();
     let mut tabled = None;
     for ruler in made.iter().flatten() {
         let axis = &rulers.axes[ruler.axis];
-        if axis.deleted {
+        if axis.deleted || frame.is_hidden(ruler) {
             continue;
         }
         let other = rulers
             .index_of(axis.across)
             .and_then(|index| made[index].as_ref());
         let share = other.map_or(0.0, |other| other.crossing(axis.crosses));
+        let share = frame.cross(ruler, share);
         // Labels are outside where the axis is at an end of the other.
         let far = share > 1.0 - 1e-6;
-        let line_at = cross_place(ruler, share, plot);
-        let label_at = match axis.labels {
+        let (label_share, label_far) = match axis.labels {
             AxisLabels::Low | AxisLabels::High => {
                 let low = other.map_or(0.0, Ruler::low_end);
                 let low = if axis.labels == AxisLabels::Low {
@@ -693,35 +819,44 @@ fn dress(
                 } else {
                     1.0 - low
                 };
-                (cross_place(ruler, low, plot), low > 0.5)
+                (low, low > 0.5)
             }
-            _ => (line_at, far),
+            _ => (share, far),
         };
+        let far = frame.is_far(ruler, far);
+        let label_far = frame.is_far(ruler, label_far);
+        let line_at = |along: f64| frame.at(ruler, share, along);
+        let label_at = |along: f64| frame.at(ruler, label_share, along);
         let is_date_or_name = ruler.bands().is_some();
-        axis_line(axis, ruler, line_at, far, plot, &mut lines, is_date_or_name);
+        axis_line(axis, ruler, &line_at, far, &mut lines, is_date_or_name);
         let ticks = match axis.major_ticks {
             Ticks::Outside | Ticks::Cross if axis.labels == AxisLabels::NextToAxis => TICK,
             _ => 0.0,
         };
         let labels = marks.len();
         if axis.labels != AxisLabels::None {
-            let gap = ticks + 4.0 * axis.label_offset.clamp(0.0, 10.0);
+            let gap = ticks + 4.0 * axis.label_offset.clamp(0.0, 10.0) + frame.gap(ruler);
             let at = Labels {
-                at: label_at.0,
-                far: label_at.1,
+                at: &label_at,
+                far: label_far,
                 gap,
+                lean: frame.lean(ruler),
+                drop: frame.drop(ruler),
             };
             match &rulers.sources[ruler.axis] {
                 Some(Source::Values { format, .. }) => {
-                    value_labels(layout, axis, ruler, format, at, plot, &mut marks);
+                    value_labels(layout, axis, ruler, format, &at, &mut marks);
                 }
                 // The table says the names itself.
                 Some(Source::Bands { names, .. }) if ruler.across && table.is_some() => {
                     tabled = Some((ruler, names));
                 }
                 Some(Source::Bands { names, .. }) => {
-                    tabled = tabled.or(Some((ruler, names)));
-                    band_labels(layout, axis, ruler, names, at, plot, &mut marks, &mut lines);
+                    // Not the axis of depth: the table has the series' names.
+                    if axis.kind != AxisKind::Series {
+                        tabled = tabled.or(Some((ruler, names)));
+                    }
+                    band_labels(layout, axis, ruler, names, &at, &mut marks, &mut lines);
                 }
                 None => {}
             }
@@ -740,7 +875,7 @@ fn dress(
                 axis,
                 title,
                 side,
-                label_at.1,
+                label_far,
                 plot,
                 &mut bounds,
                 &mut marks,
@@ -753,7 +888,7 @@ fn dress(
         // of its own.
         let (top, centers): (f32, Vec<f32>) =
             if let (true, Some(bands)) = (ruler.across, ruler.bands()) {
-                let center = |place| ruler.place(bands.center(place as f64), plot);
+                let center = |place| frame.at(ruler, 0.0, bands.center(place as f64)).0;
                 (plot.bottom(), (0..count).map(center).collect())
             } else {
                 let column = plot.width / count.max(1) as f32;
@@ -766,11 +901,12 @@ fn dress(
     let mut titles = Vec::new();
     for ruler in made.iter().flatten() {
         let axis = &rulers.axes[ruler.axis];
-        let Some(title) = axis.title.as_ref().filter(|_| !axis.deleted) else {
+        let shown = !axis.deleted && !frame.is_hidden(ruler);
+        let Some(title) = axis.title.as_ref().filter(|_| shown) else {
             continue;
         };
         let part = Part::AxisTitle(ruler.axis);
-        let far = matches!(axis.side, Side::Top | Side::Right);
+        let far = frame.is_far(ruler, matches!(axis.side, Side::Top | Side::Right));
         axis_title(
             layout,
             axis,
@@ -787,31 +923,17 @@ fn dress(
     (lines, bounds)
 }
 
-/// Where on the page an axis is that crosses the other one at `share`: a
-/// height for one that runs across.
-fn cross_place(ruler: &Ruler, share: f64, plot: Rect) -> f32 {
-    if ruler.across {
-        plot.bottom() - share as f32 * plot.height
-    } else {
-        plot.x + share as f32 * plot.width
-    }
-}
-
 fn axis_line(
     axis: &Axis,
     ruler: &Ruler,
-    at: f32,
+    at: &dyn Fn(f64) -> (f32, f32),
     far: bool,
-    plot: Rect,
     marks: &mut Vec<Mark>,
     names: bool,
 ) {
     let mut path = Path::new();
-    if ruler.across {
-        path.move_to(plot.x, at).line_to(plot.right(), at);
-    } else {
-        path.move_to(at, plot.bottom()).line_to(at, plot.y);
-    }
+    let (from, to) = (at(0.0), at(1.0));
+    path.move_to(from.0, from.1).line_to(to.0, to.1);
     // Outwards is down and left, or up and right at the far end.
     let out = if ruler.across == far { -1.0 } else { 1.0 };
     let out = if ruler.across { out } else { -out };
@@ -826,12 +948,13 @@ fn axis_line(
             Ticks::Cross => (length, length),
         };
         for share in tick_shares(axis, ruler, minor) {
-            let along = ruler.place(share, plot);
-            let (from, to) = (at - out * inside, at + out * outside);
+            let (x, y) = at(share);
             if ruler.across {
-                path.move_to(along, from).line_to(along, to);
+                path.move_to(x, y - out * inside)
+                    .line_to(x, y + out * outside);
             } else {
-                path.move_to(from, along).line_to(to, along);
+                path.move_to(x - out * inside, y)
+                    .line_to(x + out * outside, y);
             }
         }
     }
@@ -854,13 +977,27 @@ fn axis_line(
 }
 
 /// Where the labels of an axis go.
-#[derive(Clone, Copy)]
-struct Labels {
+struct Labels<'a> {
     /// The line they are along.
-    at: f32,
+    at: &'a dyn Fn(f64) -> (f32, f32),
     /// Above or to the right of it, rather than below or to the left.
     far: bool,
     gap: f32,
+    /// As [`Frame::lean`] and [`Frame::drop`] say.
+    lean: f32,
+    drop: f32,
+}
+
+impl Labels<'_> {
+    /// How far the line goes across the page, or up it.
+    fn length(&self, across: bool) -> f32 {
+        let (from, to) = ((self.at)(0.0), (self.at)(1.0));
+        if across {
+            (to.0 - from.0).abs()
+        } else {
+            (to.1 - from.1).abs()
+        }
+    }
 }
 
 fn value_labels(
@@ -868,8 +1005,7 @@ fn value_labels(
     axis: &Axis,
     ruler: &Ruler,
     format: &str,
-    labels: Labels,
-    plot: Rect,
+    labels: &Labels,
     marks: &mut Vec<Mark>,
 ) {
     let Some(scale) = ruler.scale() else { return };
@@ -884,27 +1020,19 @@ fn value_labels(
         }
         let text = label_of(layout, axis, format, value);
         let block = Block::of(&text, &hand, f32::INFINITY, layout.env.fonts);
-        let along = ruler.place(share, plot);
-        put(
-            block,
-            angle,
-            ruler.across,
-            along,
-            labels,
-            Part::Axis(ruler.axis),
-            marks,
-        );
+        let part = Part::Axis(ruler.axis);
+        put(block, angle, ruler.across, share, labels, part, marks);
     }
 }
 
-/// Puts a label beside an axis at `along`, turned by `angle`. A slanted one
+/// Puts a label beside an axis at a share of it, turned by `angle`. A slanted one
 /// has its end where it belongs, not its middle.
 fn put(
     block: Block,
     angle: f32,
     across: bool,
-    along: f32,
-    labels: Labels,
+    share: f64,
+    labels: &Labels,
     part: Part,
     marks: &mut Vec<Mark>,
 ) {
@@ -912,17 +1040,20 @@ fn put(
     let out = labels.gap;
     let down = if labels.far { -1.0 } else { 1.0 };
     let slanted = (1.0..=89.0).contains(&angle.abs());
+    let (x, y) = (labels.at)(share);
     let middle = if across && slanted {
         let (sin, cos) = angle.to_radians().sin_cos();
         // The end of its middle line that is nearest the axis.
         let half = block.width / 2.0;
         let toward = if sin * down > 0.0 { 1.0 } else { -1.0 };
-        let near = labels.at + down * (out + block.height / 2.0 * cos);
-        (along + toward * half * cos, near + toward * half * sin)
+        let near = y + down * (out + block.height / 2.0 * cos);
+        (x + toward * half * cos, near + toward * half * sin)
     } else if across {
-        (along, labels.at + down * (out + height / 2.0))
+        let x = x + labels.lean * width / 2.0;
+        (x, y + down * (out + height / 2.0))
     } else {
-        (labels.at - down * (out + width / 2.0), along)
+        let y = y + labels.drop * height;
+        (x - down * (out + width / 2.0), y)
     };
     let flush = match (across, labels.far) {
         (true, _) => Flush::Center,
@@ -933,7 +1064,7 @@ fn put(
 }
 
 /// How category labels are written so that they do not run into each other.
-struct Fitted {
+struct Writing {
     /// How many places apart; or, for dates further apart than two weeks,
     /// how many months.
     every: Every,
@@ -1020,10 +1151,10 @@ fn fit_across(
     bands: &Bands,
     names: &Names,
     hand: &Hand,
-    plot: Rect,
-) -> Fitted {
+    (length, rise): (f32, f32),
+) -> Writing {
     let fonts = layout.env.fonts;
-    let width = plot.width * bands.width() as f32;
+    let width = length * bands.width() as f32;
     let line = fonts.measure("0", &hand.font).height();
     let longest = names
         .first
@@ -1053,7 +1184,7 @@ fn fit_across(
         .map(|every| Every::Places(every.max(1) as usize))
         .or_else(|| set_step(axis, bands));
     let one = Every::Places(1);
-    let upright = |every: Every, broken: bool| Fitted {
+    let upright = |every: Every, broken: bool| Writing {
         every,
         angle: 0.0,
         room: (width * every.places() as f32 - space).max(1.0),
@@ -1061,7 +1192,7 @@ fn fit_across(
     };
     let slanted = |angle: f32, every: Every| {
         let (sin, _) = angle.to_radians().sin_cos();
-        Fitted {
+        Writing {
             every,
             angle,
             room: layout.height * 0.28 / sin.abs().max(0.2),
@@ -1082,6 +1213,14 @@ fn fit_across(
         let need = line / angle.to_radians().sin().abs().max(0.2);
         return slanted(angle, fixed.unwrap_or_else(|| steps(need)));
     }
+    // On an axis that runs down the page each is under the one before it.
+    let under = rise * bands.width() as f32 >= line;
+    if under {
+        return Writing {
+            room: f32::INFINITY,
+            ..upright(fixed.unwrap_or(one), false)
+        };
+    }
     if longest + space <= width {
         return upright(fixed.unwrap_or(one), false);
     }
@@ -1099,7 +1238,7 @@ fn fit_across(
             block.fits(room) && block.line_count() <= 4
         });
         if fits && most < layout.height * 0.25 {
-            return Fitted {
+            return Writing {
                 room,
                 ..upright(every, true)
             };
@@ -1117,8 +1256,7 @@ fn band_labels(
     axis: &Axis,
     ruler: &Ruler,
     names: &Names,
-    labels: Labels,
-    plot: Rect,
+    labels: &Labels,
     marks: &mut Vec<Mark>,
     lines: &mut Vec<Mark>,
 ) {
@@ -1127,8 +1265,10 @@ fn band_labels(
     let hand = layout.hand(&axis.text);
     let part = Part::Axis(ruler.axis);
     let start = marks.len();
+    let length = labels.length(ruler.across);
     if ruler.across {
-        let fitted = fit_across(layout, axis, bands, names, &hand, plot);
+        let rise = labels.length(false);
+        let fitted = fit_across(layout, axis, bands, names, &hand, (length, rise));
         for place in fitted.every.on(bands, layout.chart.date1904) {
             let Some(name) = names.first.get(place) else {
                 break;
@@ -1139,12 +1279,12 @@ fn band_labels(
                 let name = shortened(name, &hand.font, fitted.room, fonts);
                 Block::of(&name, &hand, f32::INFINITY, fonts)
             };
-            let along = ruler.place(bands.center(place as f64), plot);
-            put(block, fitted.angle, true, along, labels, part, marks);
+            let share = bands.center(place as f64);
+            put(block, fitted.angle, true, share, labels, part, marks);
         }
     } else {
         let line = fonts.measure("0", &hand.font).height();
-        let high = plot.height * bands.width() as f32;
+        let high = length * bands.width() as f32;
         let every = match axis.label_every {
             Some(every) => every.max(1) as usize,
             None => ((line / high.max(1e-3)).ceil().max(1.0)) as usize,
@@ -1157,8 +1297,8 @@ fn band_labels(
                 let name = shortened(name, &hand.font, room, fonts);
                 block = Block::of(&name, &hand, f32::INFINITY, fonts);
             }
-            let along = ruler.place(bands.center(place as f64), plot);
-            put(block, angle, false, along, labels, part, marks);
+            let share = bands.center(place as f64);
+            put(block, angle, false, share, labels, part, marks);
         }
     }
 
@@ -1171,49 +1311,52 @@ fn band_labels(
         let Some(so_far) = reach else { break };
         let from = marks.len();
         let mut path = Path::new();
-        let beyond = Labels {
-            at: match (ruler.across, labels.far) {
-                (true, false) => so_far.bottom(),
-                (true, true) => so_far.y,
-                (false, false) => so_far.x,
-                (false, true) => so_far.right(),
-            },
-            gap: 3.0,
-            ..labels
+        let line = match (ruler.across, labels.far) {
+            (true, false) => so_far.bottom(),
+            (true, true) => so_far.y,
+            (false, false) => so_far.x,
+            (false, true) => so_far.right(),
         };
-        let mut furthest = beyond.at;
+        let at = |share: f64| {
+            let (x, y) = (labels.at)(share);
+            if ruler.across { (x, line) } else { (line, y) }
+        };
+        let beyond = Labels {
+            at: &at,
+            gap: 3.0,
+            far: labels.far,
+            lean: 0.0,
+            drop: 0.0,
+        };
+        let mut furthest = line;
         for (first, last, name) in level {
             let (a, b) = (bands.edge(*first), bands.edge(*last));
-            let span = ((a - b).abs() as f32)
-                * if ruler.across {
-                    plot.width
-                } else {
-                    plot.height
-                };
+            let span = (a - b).abs() as f32 * length;
             let angle = if ruler.across { 0.0 } else { -90.0 };
             let name = shortened(name, &hand.font, (span - 4.0).max(1.0), fonts);
             let block = Block::of(&name, &hand, f32::INFINITY, fonts);
             let deep = block.height + beyond.gap * 2.0;
             furthest = match (ruler.across, labels.far) {
-                (true, false) | (false, true) => furthest.max(beyond.at + deep),
-                _ => furthest.min(beyond.at - deep),
+                (true, false) | (false, true) => furthest.max(line + deep),
+                _ => furthest.min(line - deep),
             };
             put(
                 block,
                 angle,
                 ruler.across,
-                ruler.place((a + b) / 2.0, plot),
-                beyond,
+                (a + b) / 2.0,
+                &beyond,
                 part,
                 marks,
             );
         }
         for place in level.iter().map(|(first, ..)| *first).chain([bands.count]) {
-            let at = ruler.place(bands.edge(place), plot);
+            let (x, y) = (labels.at)(bands.edge(place));
+            path.move_to(x, y);
             if ruler.across {
-                path.move_to(at, labels.at).line_to(at, furthest);
+                path.line_to(x, furthest);
             } else {
-                path.move_to(labels.at, at).line_to(furthest, at);
+                path.line_to(furthest, y);
             }
         }
         push_shape(
@@ -1245,7 +1388,8 @@ fn axis_title(
     bounds: &mut Rect,
     marks: &mut Vec<Mark>,
 ) {
-    let across = axis.side.is_across();
+    let deep = axis.kind == AxisKind::Series;
+    let across = axis.side.is_across() && !deep;
     let mut text = title.text.over(&layout.chart.text);
     if text.bold.is_none() {
         text.bold = Some(true);
@@ -1253,7 +1397,7 @@ fn axis_title(
     let angle = title
         .text
         .rotation
-        .unwrap_or(if across { 0.0 } else { -90.0 });
+        .unwrap_or(if across || deep { 0.0 } else { -90.0 });
     let room = if across || angle.abs() < 1.0 {
         plot.width
     } else {
@@ -1268,6 +1412,11 @@ fn axis_title(
         (true, false) => (cx, bounds.bottom() + GAP + height / 2.0),
         (true, true) => (cx, bounds.y - GAP - height / 2.0),
         (false, false) => (bounds.x - GAP - width / 2.0, cy),
+        // An axis into the page is at the foot of its side.
+        (false, true) if deep => (
+            bounds.right() + GAP + width / 2.0,
+            (cy + plot.bottom()) / 2.0,
+        ),
         (false, true) => (bounds.right() + GAP + width / 2.0, cy),
     };
     let own = block.rect_at(middle, angle);

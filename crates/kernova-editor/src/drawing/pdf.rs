@@ -46,6 +46,14 @@ pub(crate) struct PdfCanvas<'a, 's, 'g> {
     scales: Vec<f32>,
 }
 
+impl PdfPictures {
+    /// Has the PDF hold `image` where dots are drawn that it is the file
+    /// of: smaller, and as sharp as it was.
+    pub(crate) fn keep_file(&mut self, bitmap: &Bitmap, image: Image) {
+        self.made.insert((bitmap.id(), 255), Some(image));
+    }
+}
+
 impl<'a, 's, 'g> PdfCanvas<'a, 's, 'g> {
     pub(crate) fn new(
         surface: &'a mut Surface<'s>,

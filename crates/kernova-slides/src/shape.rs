@@ -1,8 +1,9 @@
 //! Shapes on a slide: their place, and what they show.
 
 use crate::text::TextBody;
-use crate::{EditError, ShapeId};
+use crate::{EditError, ShapeId, Theme};
 use kernova_document::{Color, ImageId};
+use kernova_drawing::style::{Effects, Fill, Outline, PictureFill, PictureId};
 use serde::{Deserialize, Serialize};
 
 /// The largest coordinate or length, in EMU, that Office Open XML can hold.
@@ -333,86 +334,6 @@ pub struct Placeholder {
     pub index: u32,
 }
 
-/// The line around a shape, or the line a line shape is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Outline {
-    pub color: Color,
-    /// Width in EMU, up to [`MAX_LINE_WIDTH`]; 12 700 is one point.
-    pub width: i64,
-    #[serde(skip_serializing_if = "is_solid")]
-    pub dash: Dash,
-    /// The end at the line's start.
-    #[serde(skip_serializing_if = "is_no_end")]
-    pub head: LineEnd,
-    /// The end at the line's end.
-    #[serde(skip_serializing_if = "is_no_end")]
-    pub tail: LineEnd,
-}
-
-fn is_solid(dash: &Dash) -> bool {
-    *dash == Dash::Solid
-}
-
-fn is_no_end(end: &LineEnd) -> bool {
-    *end == LineEnd::None
-}
-
-impl Default for Outline {
-    /// A black line of one point.
-    fn default() -> Self {
-        Outline {
-            color: Color::BLACK,
-            width: 12_700,
-            dash: Dash::Solid,
-            head: LineEnd::None,
-            tail: LineEnd::None,
-        }
-    }
-}
-
-impl Outline {
-    /// A solid line of the given colour and width in EMU.
-    pub fn new(color: Color, width: i64) -> Self {
-        Outline {
-            color,
-            width,
-            ..Outline::default()
-        }
-    }
-}
-
-/// Dashes of a line, as DrawingML's preset dashes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Dash {
-    #[default]
-    Solid,
-    Dot,
-    Dash,
-    LongDash,
-    DashDot,
-    LongDashDot,
-    LongDashDotDot,
-    SystemDash,
-    SystemDot,
-    SystemDashDot,
-    SystemDashDotDot,
-}
-
-/// What a line's end looks like.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LineEnd {
-    #[default]
-    None,
-    Triangle,
-    Stealth,
-    Diamond,
-    Oval,
-    Arrow,
-}
-
 /// The most adjustment values a shape may have.
 pub const MAX_ADJUSTMENTS: usize = 16;
 
@@ -439,12 +360,13 @@ pub struct Geometry {
     /// Values that change the preset's shape; none keeps its defaults.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adjustments: Vec<Adjustment>,
-    /// `None` is no fill.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Color>,
+    #[serde(skip_serializing_if = "Fill::is_none")]
+    pub fill: Fill,
     /// `None` is no line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline: Option<Outline>,
+    #[serde(skip_serializing_if = "Effects::is_none")]
+    pub effects: Effects,
     pub text: TextBody,
     /// A text box, which PowerPoint grows to fit its text.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -456,8 +378,9 @@ impl Default for Geometry {
         Geometry {
             preset: "rect".into(),
             adjustments: Vec::new(),
-            fill: None,
+            fill: Fill::None,
             outline: None,
+            effects: Effects::default(),
             text: TextBody::default(),
             text_box: false,
         }
@@ -544,8 +467,9 @@ pub struct TableRow {
 #[serde(default, rename_all = "camelCase")]
 pub struct TableCell {
     pub text: TextBody,
+    /// `None` is what the table's style fills it with.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Color>,
+    pub fill: Option<Fill>,
     /// How many columns the cell spans, at least 1.
     #[serde(skip_serializing_if = "is_one")]
     pub column_span: u32,
@@ -715,6 +639,7 @@ impl Table {
         for (r, row) in self.rows.iter().enumerate() {
             for (c, cell) in row.cells.iter().enumerate() {
                 cell.text.check()?;
+                cell.fill.iter().try_for_each(check_fill)?;
                 if cell.row_span == 0 || cell.column_span == 0 {
                     return Err(EditError::Invalid(
                         "a cell must span at least one row and column",
@@ -766,6 +691,7 @@ impl Table {
             row.cells.resize_with(columns, TableCell::default);
             for cell in &mut row.cells {
                 cell.text.repair();
+                cell.fill.iter_mut().for_each(Fill::repair);
             }
         }
         if self.style.as_deref().is_some_and(|s| !is_guid(s)) {
@@ -778,6 +704,30 @@ impl Table {
                 cell.column_span = 1;
             }
         }
+    }
+}
+
+/// A picture over all of what it fills.
+pub fn picture_fill(image: ImageId) -> PictureFill {
+    PictureId(image.0).into()
+}
+
+/// The picture a fill shows, if it is one: its number in
+/// [`Presentation::images`](crate::Presentation::images).
+pub fn image_of(fill: &Fill) -> Option<ImageId> {
+    fill.picture().map(|picture| ImageId(picture.0))
+}
+
+/// Checks a fill as an edit leaves it, but not whether its picture exists.
+pub(crate) fn check_fill(fill: &Fill) -> Result<(), EditError> {
+    match (fill.is_sound(), fill) {
+        (true, _) => Ok(()),
+        (false, Fill::Gradient(_)) => Err(EditError::Invalid(
+            "a gradient needs 2 to 10 stops in order, at places from 0 to 1",
+        )),
+        (false, _) => Err(EditError::Invalid(
+            "a picture filling a shape must keep some of itself, at a size above 0",
+        )),
     }
 }
 
@@ -802,6 +752,8 @@ pub fn is_guid(text: &str) -> bool {
 /// What a shape shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+// Nearly every shape is a geometry, so the room it takes is not wasted.
+#[allow(clippy::large_enum_variant)]
 pub enum ShapeKind {
     Geometry(Geometry),
     Picture(Picture),
@@ -851,6 +803,18 @@ impl Shape {
         }
     }
 
+    /// The colour of its text that has none of its own, where the shape's
+    /// fill settles it; `None` leaves it to the theme. A placeholder's text
+    /// is as the master has it, whatever is behind it.
+    pub fn text_color(&self, theme: &Theme) -> Option<Color> {
+        match &self.kind {
+            ShapeKind::Geometry(geometry) if self.placeholder.is_none() => {
+                theme.text_color_on(&geometry.fill)
+            }
+            _ => None,
+        }
+    }
+
     /// Every piece of text the shape holds: its own, or its table's cells.
     pub fn text_bodies(&self) -> Vec<&TextBody> {
         match &self.kind {
@@ -891,6 +855,40 @@ impl Shape {
         self.placeholder.is_some_and(|p| p.kind.is_title())
     }
 
+    /// Everything its surfaces are filled with: the shape, its line and its
+    /// table's cells.
+    pub fn fills(&self) -> Vec<&Fill> {
+        match &self.kind {
+            ShapeKind::Geometry(geometry) => std::iter::once(&geometry.fill)
+                .chain(geometry.outline.as_ref().map(|outline| &outline.ink))
+                .collect(),
+            ShapeKind::Table(table) => {
+                let cells = table.rows.iter().flat_map(|row| &row.cells);
+                cells.filter_map(|cell| cell.fill.as_ref()).collect()
+            }
+            ShapeKind::Picture(_) => Vec::new(),
+        }
+    }
+
+    pub(crate) fn fills_mut(&mut self) -> Vec<&mut Fill> {
+        match &mut self.kind {
+            ShapeKind::Geometry(geometry) => std::iter::once(&mut geometry.fill)
+                .chain(geometry.outline.as_mut().map(|outline| &mut outline.ink))
+                .collect(),
+            ShapeKind::Table(table) => {
+                let cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
+                cells.filter_map(|cell| cell.fill.as_mut()).collect()
+            }
+            ShapeKind::Picture(_) => Vec::new(),
+        }
+    }
+
+    /// Every picture the shape shows: the one it is, and those filling it.
+    pub fn images(&self) -> Vec<ImageId> {
+        let fills = self.fills().into_iter().filter_map(image_of);
+        self.image().into_iter().chain(fills).collect()
+    }
+
     /// The picture's data id, for a picture.
     pub fn image(&self) -> Option<ImageId> {
         match &self.kind {
@@ -926,11 +924,23 @@ impl Shape {
                         "a shape may have 16 adjustments, named with 1 to 16 letters or digits",
                     ));
                 }
-                if let Some(outline) = &geometry.outline
-                    && !(0..=MAX_LINE_WIDTH).contains(&outline.width)
-                {
+                check_fill(&geometry.fill)?;
+                if let Some(outline) = &geometry.outline {
+                    if !(0..=MAX_LINE_WIDTH).contains(&outline.width) {
+                        return Err(EditError::Invalid(
+                            "an outline must be 0 to 1584 points wide",
+                        ));
+                    }
+                    check_fill(&outline.ink)?;
+                    if !outline.is_sound() {
+                        return Err(EditError::Invalid(
+                            "an outline's dashes and corners must be numbers from 0 to 1000",
+                        ));
+                    }
+                }
+                if !geometry.effects.is_sound() {
                     return Err(EditError::Invalid(
-                        "an outline must be 0 to 1584 points wide",
+                        "a shape's effects must reach at most 2000 points and their shares be from 0 to 1",
                     ));
                 }
                 geometry.text.check()
@@ -957,9 +967,12 @@ impl Shape {
                 }
                 geometry.adjustments.retain(|a| is_guide_name(&a.name));
                 geometry.adjustments.truncate(MAX_ADJUSTMENTS);
+                geometry.fill.repair();
                 if let Some(outline) = &mut geometry.outline {
                     outline.width = outline.width.clamp(0, MAX_LINE_WIDTH);
+                    outline.repair();
                 }
+                geometry.effects.repair();
                 geometry.text.repair();
             }
             ShapeKind::Picture(picture) => {

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 kernova-document.workspace = true
+kernova-drawing.workspace = true
 kernova-history.workspace = true
 kernova-theme.workspace = true
 serde.workspace = true

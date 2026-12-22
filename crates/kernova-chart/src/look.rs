@@ -9,7 +9,7 @@ pub const POINT: i64 = 12_700;
 
 /// What Office's colour lists change the accents by, once each has been
 /// used: lighter and darker in turn.
-const VARIATIONS: [(f32, f32); 9] = [
+const VARIATIONS: [(f64, f64); 9] = [
     (1.0, 0.0),
     (0.6, 0.0),
     (0.8, 0.2),
@@ -34,7 +34,7 @@ pub fn series_color(chart: &Chart, index: usize) -> Color {
     if lum_mod == 1.0 {
         color
     } else {
-        color.lum(color.lum_mod * lum_mod, color.lum_off * lum_mod + lum_off)
+        color.lit(lum_mod, lum_off)
     }
 }
 
@@ -174,7 +174,7 @@ pub fn marker(chart: &Chart, group: &Group, series: &Series, point: usize) -> Op
 
 /// A thin line in the text's colour, `share` as strong, unless `look` says
 /// another.
-pub fn rule(look: &Look, share: f32) -> Option<Outline> {
+pub fn rule(look: &Look, share: f64) -> Option<Outline> {
     visible(
         look.line
             .clone()

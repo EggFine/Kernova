@@ -268,30 +268,10 @@ pub(super) fn bullet_word(bullet: &Bullet) -> String {
     }
 }
 
-/// How the first text in a shape looks: white on a dark fill, as in the
-/// window, unless the slide's layout or a text box says otherwise.
-pub(super) fn first_format(shape: &Shape) -> RunFormat {
-    let dark = geometry(shape)
-        .filter(|geometry| shape.placeholder.is_none() && !geometry.text_box)
-        .and_then(|geometry| geometry.fill)
-        .is_some_and(|fill| {
-            0.299 * f32::from(fill.r) + 0.587 * f32::from(fill.g) + 0.114 * f32::from(fill.b)
-                < 150.0
-        });
-    RunFormat {
-        color: dark.then(|| Color::rgb(0xFF, 0xFF, 0xFF)),
-        ..RunFormat::default()
-    }
-}
-
 /// The paragraphs an agent wrote, looking as `old` did: each like the old
 /// one in its place if that is of the same level, else like the first of
-/// its level. Where there was no text, it gets the format `first`.
-pub(super) fn paragraphs_like(
-    written: &[Written],
-    old: &TextBody,
-    first: &RunFormat,
-) -> Vec<TextParagraph> {
+/// its level.
+pub(super) fn paragraphs_like(written: &[Written], old: &TextBody) -> Vec<TextParagraph> {
     written
         .iter()
         .enumerate()
@@ -312,7 +292,7 @@ pub(super) fn paragraphs_like(
                     link: None,
                     ..run.format
                 })
-                .unwrap_or_else(|| first.clone());
+                .unwrap_or_default();
             paragraph.level = new.level;
             if let Some(bullet) = &new.bullet {
                 paragraph.bullet.clone_from(bullet);
@@ -356,11 +336,10 @@ fn set_slide_text(args: &Args, open: &OpenPresentation) -> Result<PreparedEdit, 
     let (shape, old) = text_shape(open.content, args.required_str("shape")?)?;
     let written = paragraphs_of(args, "paragraphs")?
         .ok_or_else(|| ToolError::new("`paragraphs` is required: the shape's new text."))?;
-    let first = first_format(shape);
     let paragraphs = if written.is_empty() {
-        paragraphs_like(&[Written::default()], old, &first)
+        paragraphs_like(&[Written::default()], old)
     } else {
-        paragraphs_like(&written, old, &first)
+        paragraphs_like(&written, old)
     };
     let id = shape.id;
     plan(

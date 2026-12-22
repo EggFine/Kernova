@@ -1,13 +1,14 @@
 //! The Office Open XML plumbing that Kernova's DOCX, XLSX and PPTX crates
 //! share: reading and writing the ZIP package and its relationships
-//! ([`package`]), and a small XML tree with canonical namespace prefixes
-//! ([`xml`]).
+//! ([`package`]), a small XML tree with canonical namespace prefixes
+//! ([`xml`]), and how shapes look in DrawingML ([`shapes`]).
 //!
 //! Errors here are generic; each format crate turns them into messages that
 //! name its own kind of file.
 
 pub mod edit;
 pub mod package;
+pub mod shapes;
 pub mod tree;
 pub mod xml;
 

@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_editor::slide_view::slide_points;
 use kernova_slides::{
-    Alignment, Color, Frame, Geometry, LineEnd, Placeholder, PlaceholderKind, RunFormat, Shape,
+    Alignment, Color, Frame, Geometry, LineEndKind, Placeholder, PlaceholderKind, RunFormat, Shape,
     ShapeId, ShapeKind, Table, TextBody, TextParagraph, TextRun,
 };
 use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Input, Segmented, Select, SelectOption};
@@ -395,10 +395,10 @@ impl PresentationWindow {
                     }];
                     if let Some(outline) = &mut geometry.outline {
                         if choice.arrows.0 {
-                            outline.head = LineEnd::Triangle;
+                            outline.head = LineEndKind::Triangle.into();
                         }
                         if choice.arrows.1 {
-                            outline.tail = LineEnd::Triangle;
+                            outline.tail = LineEndKind::Triangle.into();
                         }
                     }
                 })?;

@@ -2,7 +2,7 @@
 
 use crate::affine::Affine;
 use crate::canvas::{Bitmap, Canvas, Paint};
-use crate::color::{Color, Palette, Rgba};
+use crate::color::Rgba;
 use crate::effects::{Subject, draw_with_effects, look_key};
 use crate::geometry::{Drawn, Shade, ShapePath};
 use crate::kept::PictureCache;
@@ -13,6 +13,7 @@ use crate::style::{
     Fill, Gradient, GradientShape, Insets, Mirror, PictureFill, PictureId, PictureMode, ShapeStyle,
     points,
 };
+use kernova_theme::{Color, Palette};
 use std::cell::OnceCell;
 use std::sync::Arc;
 
@@ -117,6 +118,8 @@ fn fill_part(canvas: &mut dyn Canvas, part: &ShapePath, whole: Rect, fill: &Fill
         Shade::LightenLess => (Rgba::WHITE, 0.2),
         Shade::Darken => (Rgba::BLACK, 0.4),
         Shade::DarkenLess => (Rgba::BLACK, 0.2),
+        Shade::Percent(more) if more >= 0 => (Rgba::WHITE, f32::from(more) / 100.0),
+        Shade::Percent(less) => (Rgba::BLACK, f32::from(less) / -100.0),
     };
     let Some(mut paint) = paint_of(fill, whole, canvas.density(), Some(&part.path), scene) else {
         return;
@@ -153,7 +156,7 @@ pub fn paint_of(
     outline: Option<&Path>,
     scene: &Scene,
 ) -> Option<Paint> {
-    let color = |color: &Color| color.resolve(scene.palette);
+    let color = |color: &Color| Rgba::of(*color, scene.palette);
     match fill {
         Fill::None => None,
         Fill::Solid(solid) => Some(Paint::Solid(color(solid))),
@@ -163,10 +166,15 @@ pub fn paint_of(
             let bitmap = kept(scene, &("pattern", hatch.pattern, ink, paper), || {
                 hatch.pattern.tile(ink, paper)
             })?;
+            // A whole number of the surface's dots, as Office has it: other
+            // sizes would make a pattern of their own over it.
+            let dot = match density > 0.0 {
+                true => (pattern::DOT * density).round().max(1.0) / density,
+                false => pattern::DOT,
+            };
             Some(Paint::Picture {
                 bitmap,
-                place: Affine::translate(whole.x, whole.y)
-                    .then(Affine::scale(pattern::DOT, pattern::DOT)),
+                place: Affine::translate(whole.x, whole.y).then(Affine::scale(dot, dot)),
                 tiled: true,
                 smooth: false,
                 alpha: 1.0,
@@ -198,7 +206,7 @@ fn gradient_paint(
     let mut stops: Vec<(f32, Rgba)> = gradient
         .stops
         .iter()
-        .map(|stop| (stop.at.clamp(0.0, 1.0), stop.color.resolve(scene.palette)))
+        .map(|stop| (stop.at.clamp(0.0, 1.0), Rgba::of(stop.color, scene.palette)))
         .collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     if stops.len() < 2 {

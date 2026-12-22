@@ -178,7 +178,7 @@ fn a_kept_effect_looks_as_when_it_was_made() {
     let cache = PictureCache::default();
     let mut style = filled(red());
     style.effects.glow = Some(Glow {
-        color: Color::rgb(0, 0, 255).alpha(0.5),
+        color: Color::rgb(0, 0, 255).with_alpha(Share::of(0.5)),
         radius: 6 * 12_700,
     });
     let first = picture("star5", 30.0, &style, Some(&cache));

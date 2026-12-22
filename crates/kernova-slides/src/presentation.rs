@@ -1,9 +1,10 @@
 //! The presentation: its slides, its pictures and its size.
 
-use crate::shape::{Frame, Shape, ShapeKind};
+use crate::shape::{Frame, Shape, ShapeKind, image_of};
 use crate::slide::Slide;
-use crate::{Background, EditError, ShapeId, SlideId, Theme};
+use crate::{EditError, ShapeId, SlideId, Theme};
 use kernova_document::{ImageData, ImageId, Metadata};
+use kernova_drawing::style::Fill;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -182,7 +183,7 @@ impl Presentation {
 
     /// What a slide shows behind its shapes: its own background, or the
     /// theme's.
-    pub fn background_of(&self, slide: &Slide) -> Background {
+    pub fn background_of(&self, slide: &Slide) -> Fill {
         slide
             .background
             .clone()
@@ -246,9 +247,9 @@ impl Presentation {
             .iter()
             .filter_map(|slide| slide.background.as_ref())
             .chain(self.theme.background.as_ref())
-            .filter_map(Background::image);
+            .filter_map(image_of);
         self.shapes()
-            .filter_map(|(_, shape)| shape.image())
+            .flat_map(|(_, shape)| shape.images())
             .chain(backgrounds)
             .collect()
     }
@@ -364,12 +365,11 @@ impl Presentation {
     /// picture's data exists.
     pub(crate) fn check_shape(&self, shape: &Shape) -> Result<(), EditError> {
         shape.check()?;
-        if let ShapeKind::Picture(picture) = &shape.kind
-            && !self.images.contains_key(&picture.image)
-        {
-            return Err(EditError::UnknownImage(picture.image));
+        let mut images = shape.images().into_iter();
+        match images.find(|image| !self.images.contains_key(image)) {
+            Some(missing) => Err(EditError::UnknownImage(missing)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     pub(crate) fn check_slide(&self, slide: &Slide) -> Result<(), EditError> {
@@ -382,11 +382,8 @@ impl Presentation {
     }
 
     /// Checks that a background's picture exists.
-    pub(crate) fn check_background(
-        &self,
-        background: Option<&Background>,
-    ) -> Result<(), EditError> {
-        match background.and_then(Background::image) {
+    pub(crate) fn check_background(&self, background: Option<&Fill>) -> Result<(), EditError> {
+        match background.and_then(image_of) {
             Some(image) if !self.images.contains_key(&image) => Err(EditError::UnknownImage(image)),
             _ => Ok(()),
         }
@@ -466,10 +463,10 @@ impl PresentationBuilder {
         let mut next_shape = 1;
         let mut slides = self.slides;
         let images = &self.images;
-        let missing = |background: &Option<Background>| {
+        let missing = |background: &Option<Fill>| {
             background
                 .as_ref()
-                .and_then(Background::image)
+                .and_then(image_of)
                 .is_some_and(|image| !images.contains_key(&image))
         };
         let mut theme = self.theme;
@@ -491,6 +488,11 @@ impl PresentationBuilder {
                 shape.id = ShapeId(next_shape);
                 next_shape += 1;
                 shape.repair();
+                for fill in shape.fills_mut() {
+                    if image_of(fill).is_some_and(|image| !images.contains_key(&image)) {
+                        *fill = Fill::None;
+                    }
+                }
             }
         }
         let mut presentation = Presentation {
