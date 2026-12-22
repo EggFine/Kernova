@@ -4,7 +4,6 @@
 
 use super::PresentationWindow;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use kernova_slides::{Advance, Effect, SlideId, Transition};
 use neo_ui::ribbon::{RibbonButton, RibbonGallery, RibbonGalleryItem, RibbonGroup, ribbon_rows};
@@ -77,15 +76,12 @@ impl PresentationWindow {
         let items = effects.iter().enumerate().map(|(at, effect)| {
             let label = effect.map_or("无", Effect::name);
             let icon = icon(*effect);
-            RibbonGalleryItem::new(format!("{at}"), label).preview(move |_, cx| {
-                let muted = cx.theme().muted;
+            RibbonGalleryItem::new(format!("{at}"), label).preview(move |_, _| {
                 div()
                     .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_sm()
-                    .bg(muted)
                     .child(gpui_kit::component::Icon::new(icon).size_5())
                     .into_any_element()
             })
@@ -234,7 +230,7 @@ impl PresentationWindow {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(label("持续时间:"))
+                            .child(label("持续时间"))
                             .child(div().w(rems(5.)).child(duration)),
                     )
                     .child(apply_all),

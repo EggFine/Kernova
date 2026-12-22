@@ -10,18 +10,21 @@
 //! A slide with a transition (切换) comes on with it when the show goes
 //! forward to it, and one set to go on after a time (设置自动换片时间) goes
 //! on by itself; one not set to go on with a click (单击鼠标时) waits for
-//! the keyboard.
+//! the keyboard. The slide shown and the one after it are drawn ahead as
+//! pictures, so a transition moves and fades whole pages.
 
 use super::PresentationWindow;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kernova_editor::drawing::page::{SlideDrawing, SlideImage};
 use kernova_editor::fonts::FontBook;
 use kernova_editor::slide_view::{SlidePictures, link_at, paint_slide, slide_points};
 use kernova_slides::{Effect, Presentation, Side, Way};
 use neo_ui::ribbon::{RibbonButton, RibbonGroup};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -187,6 +190,17 @@ impl Playing {
     }
 }
 
+/// Slides drawn as pictures before a transition needs them: the one shown,
+/// which the next transition leaves, and the one the show goes on to.
+#[derive(Default)]
+pub(super) struct Pages {
+    /// The size the screen shows a slide at, and the dots to a pixel, that
+    /// they are drawn for.
+    size: Option<(Size<Pixels>, f32)>,
+    pub(super) drawn: HashMap<usize, SlideImage>,
+    drawing: HashMap<usize, Task<()>>,
+}
+
 /// The show's window.
 pub(super) struct SlideShow {
     owner: WeakEntity<PresentationWindow>,
@@ -213,6 +227,7 @@ pub(super) struct SlideShow {
     pub(super) playing: Option<Playing>,
     /// Goes on by itself when the slide shown is set to.
     advancing: Option<Task<()>>,
+    pub(super) pages: Pages,
     /// The presenter's window, which closes with the show.
     pub(super) presenter: Option<AnyWindowHandle>,
 }
@@ -338,6 +353,61 @@ impl SlideShow {
             }));
         }
         cx.notify();
+    }
+
+    /// Draws the pictures of the slide shown and of the one after it, for
+    /// slides `size` large on the screen, if they are not drawn yet. Each
+    /// is taken down here and drawn on another thread. Others go, but for
+    /// the one a transition playing comes from.
+    fn draw_ahead(&mut self, size: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let size = (size, window.scale_factor());
+        if self.pages.size != Some(size) {
+            self.pages = Pages {
+                size: Some(size),
+                ..Pages::default()
+            };
+        }
+        let Place::Slide(index) = self.run.at else {
+            return;
+        };
+        let from = self.playing.and_then(|playing| playing.from);
+        let wanted = [Some(index), self.run.peek_next(), from];
+        let wanted = wanted.into_iter().flatten().collect::<Vec<_>>();
+        self.pages.drawn.retain(|at, _| wanted.contains(at));
+        self.pages.drawing.retain(|at, _| wanted.contains(at));
+        for at in wanted {
+            if self.pages.drawn.contains_key(&at) || self.pages.drawing.contains_key(&at) {
+                continue;
+            }
+            let Some(drawing) = SlideDrawing::new(
+                &self.presentation,
+                at,
+                size,
+                &self.fonts,
+                &self.pictures,
+                window.text_system(),
+                cx.svg_renderer(),
+            ) else {
+                continue;
+            };
+            let task = cx.spawn(async move |this, cx| {
+                let page = cx
+                    .background_executor()
+                    .spawn(async move { drawing.draw() })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(page) = page
+                        && this.pages.size == Some(size)
+                    {
+                        this.pages.drawn.insert(at, page);
+                        if this.playing.is_some() {
+                            cx.notify();
+                        }
+                    }
+                });
+            });
+            self.pages.drawing.insert(at, task);
+        }
     }
 
     /// Whether a click on the slide shown goes on: not when the slide is
@@ -523,7 +593,13 @@ impl Render for SlideShow {
                     Bounds::new(Point::default(), viewport),
                     slide_points(&self.presentation),
                 );
+                self.draw_ahead(slide.size, window, cx);
+                // A page as its picture where it is drawn, else drawn live.
+                let pages = &self.pages.drawn;
                 let layer = |at: usize| {
+                    if let Some(page) = pages.get(&at) {
+                        return img(page.image.clone()).size_full().into_any_element();
+                    }
                     let (presentation, fonts, pictures) = (
                         self.presentation.clone(),
                         self.fonts.clone(),
@@ -560,6 +636,12 @@ impl Render for SlideShow {
                 .test_support()
                 .into_any_element(),
             (None, Place::Slide(index)) => {
+                let viewport = window.viewport_size();
+                let slide = fitted(
+                    Bounds::new(Point::default(), viewport),
+                    slide_points(&self.presentation),
+                );
+                self.draw_ahead(slide.size, window, cx);
                 let (presentation, fonts, pictures, drawn) = (
                     self.presentation.clone(),
                     self.fonts.clone(),
@@ -617,12 +699,12 @@ fn way_of(side: Side) -> Way {
 /// clipped or faded over the place on the screen the slide takes.
 ///
 /// This is the one place a transition is drawn: given the two pages and
-/// how far it has got, it draws. The effects here move, clip and fade
-/// layers of elements. Effects that need a page as one picture (立方体,
-/// 翻页, 溶解) take the drawing lane's off-screen pages when they come,
-/// behind this same call. Fading a layer fades each shape on its own, so
-/// where shapes overlap the one underneath shows through for the moment;
-/// PowerPoint fades the page as one, which waits for those pages too.
+/// how far it has got, it draws. A page is its picture once it is drawn
+/// (see [`Pages`]), so it moves and fades as one, as PowerPoint's do; the
+/// first slide of a show, and one gone to before its picture is ready,
+/// are drawn live, which fades each shape on its own. Effects that bend or
+/// break a page up (立方体, 翻页, 溶解) can paint strips of those pictures
+/// behind this same call.
 fn transition_screen(
     effect: Effect,
     t: f32,
@@ -889,6 +971,7 @@ impl PresentationWindow {
                     pointer_hidden: false,
                     playing: None,
                     advancing: None,
+                    pages: Pages::default(),
                     presenter: None,
                 }
             })
