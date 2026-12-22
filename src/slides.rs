@@ -8,6 +8,7 @@
 
 mod backstage;
 mod design;
+mod find;
 mod insert;
 mod notes;
 mod objects;
@@ -19,6 +20,7 @@ mod show;
 mod tests;
 mod text_edit;
 mod text_ops;
+mod view;
 
 use crate::workspace;
 use gpui_kit::assets::IconName;
@@ -122,6 +124,8 @@ pub fn bind_keys(cx: &mut App) {
     insert::bind_keys(cx, key);
     show::bind_keys(cx);
     print::bind_keys(cx, key);
+    view::bind_keys(cx);
+    find::bind_keys(cx);
 }
 
 /// Whether a file holds a presentation: by its extension, or by its
@@ -307,6 +311,10 @@ pub struct PresentationWindow {
     recent: Vec<crate::start::RecentShown>,
     /// What 打印 and 导出 take, and the page the preview shows.
     print: print::PrintState,
+    /// 视图's view and what it shows.
+    view: view::ViewState,
+    /// 查找 and 替换's bar.
+    find: find::FindBar,
     /// 字体's lists and its colour button.
     home: ribbon::TextTools,
     /// The shapes selected on the slide shown, and a drag on it.
@@ -380,6 +388,8 @@ impl PresentationWindow {
             backstage_focus: cx.focus_handle(),
             recent: Vec::new(),
             print: print::PrintState::new(window, cx),
+            view: view::ViewState::new(cx),
+            find: find::FindBar::new(window, cx),
             home,
             objects: objects::Objects::default(),
             text: None,
@@ -387,6 +397,8 @@ impl PresentationWindow {
             drawing: None,
             _subscriptions: vec![picked, appearance, typed],
         };
+        let watched = this.watch_find(window, cx);
+        this._subscriptions.extend(watched);
         this.show_slide(0, cx);
         this.update_title(window, cx);
         this
@@ -633,20 +645,13 @@ impl PresentationWindow {
     /// The wheel over the slide: with Ctrl it zooms, by 10% a notch; with
     /// the slide fitted it pages through the slides, a slide a notch, as
     /// PowerPoint does.
-    fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+    /// The wheel over 备注页 while it fits: a slide a notch.
+    fn wheel_pages(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let lines = match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 40.,
             ScrollDelta::Pages(pages) => pages.y * 3.,
         };
-        if event.modifiers.secondary(cx) {
-            let percent = ((self.shown_zoom() + lines * 10.) / 5.).round() * 5.;
-            self.set_zoom(percent, cx);
-            return true;
-        }
-        if !self.fit {
-            return false;
-        }
         let turned = self.wheel.get() - lines;
         if turned >= 1. {
             self.wheel.set(0.);
@@ -661,6 +666,23 @@ impl PresentationWindow {
         } else {
             self.wheel.set(turned);
         }
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+        let lines = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 40.,
+            ScrollDelta::Pages(pages) => pages.y * 3.,
+        };
+        if event.modifiers.secondary(cx) {
+            let percent = ((self.shown_zoom() + lines * 10.) / 5.).round() * 5.;
+            self.set_zoom(percent, cx);
+            return true;
+        }
+        if !self.fit {
+            return false;
+        }
+        self.wheel_pages(event, cx);
         true
     }
 
@@ -1089,8 +1111,10 @@ impl PresentationWindow {
             let moved = self.moved_frames();
             let editing = self.editing_shape();
             let drawn = self.objects.bounds.clone();
+            let marks = self.view_marks(cx);
             div()
                 .id("slide")
+                .relative()
                 .flex_shrink_0()
                 .w(slide_size.width)
                 .h(slide_size.height)
@@ -1119,6 +1143,7 @@ impl PresentationWindow {
                     )
                     .size_full(),
                 )
+                .children(marks)
                 .test_support()
         });
         let shown = cx.entity().downgrade();
@@ -1284,6 +1309,7 @@ impl PresentationWindow {
     /// the right.
     fn status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let place = self.place_text();
+        let mode = self.view.mode;
         let roomy = window.viewport_size().width >= window.rem_size() * 40.;
         h_flex()
             .id("status-bar")
@@ -1309,6 +1335,7 @@ impl PresentationWindow {
             .when(self.busy, |row| {
                 row.child(div().flex_shrink_0().child("正在处理…"))
             })
+            .children(self.view_switches(cx))
             .child(
                 Button::new("toggle-notes")
                     .ghost()
@@ -1317,6 +1344,7 @@ impl PresentationWindow {
                     .label("备注")
                     .tooltip("显示或隐藏备注窗格")
                     .selected(self.notes.shown)
+                    .disabled(mode != view::ViewMode::Normal)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_notes(window, cx))),
             )
             .child(
@@ -1331,32 +1359,79 @@ impl PresentationWindow {
                         this.start_from_current(&show::StartFromCurrent, window, cx)
                     })),
             )
-            .child(
-                ZoomControl::new("zoom", self.shown_zoom().round())
-                    .range(LEAST_ZOOM, MOST_ZOOM)
-                    .centred_on(100.)
-                    .slider_shown(roomy)
-                    .on_change(cx.listener(|this, asked: &f32, window, cx| {
-                        let by_key = window.last_input_was_keyboard();
-                        this.set_zoom(*asked, cx);
-                        if !by_key {
+            .when(mode == view::ViewMode::Normal, |row| {
+                row.child(
+                    ZoomControl::new("zoom", self.shown_zoom().round())
+                        .range(LEAST_ZOOM, MOST_ZOOM)
+                        .centred_on(100.)
+                        .slider_shown(roomy)
+                        .on_change(cx.listener(|this, asked: &f32, window, cx| {
+                            let by_key = window.last_input_was_keyboard();
+                            this.set_zoom(*asked, cx);
+                            if !by_key {
+                                window.focus(&this.focus, cx);
+                            }
+                        })),
+                )
+            })
+            .when(mode == view::ViewMode::Sorter, |row| {
+                row.child(
+                    ZoomControl::new("zoom", self.view.sorter_zoom.round())
+                        .range(view::SORTER_LEAST, view::SORTER_MOST)
+                        .centred_on(100.)
+                        .slider_shown(roomy)
+                        .on_change(cx.listener(|this, asked: &f32, window, cx| {
+                            let by_key = window.last_input_was_keyboard();
+                            this.set_sorter_zoom(*asked, cx);
+                            if !by_key {
+                                window.focus(&this.view.sorter_focus, cx);
+                            }
+                        })),
+                )
+            })
+            .when(mode == view::ViewMode::NotesPage, |row| {
+                row.child(
+                    ZoomControl::new("zoom", self.notes_zoom_shown().round())
+                        .range(view::NOTES_LEAST, view::NOTES_MOST)
+                        .centred_on(100.)
+                        .slider_shown(roomy)
+                        .on_change(cx.listener(|this, asked: &f32, window, cx| {
+                            let by_key = window.last_input_was_keyboard();
+                            this.set_notes_zoom(Some(*asked), cx);
+                            if !by_key {
+                                window.focus(&this.focus, cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("fit-notes-page")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Maximize)
+                        .accessibility_label("适应窗口大小")
+                        .tooltip("使备注页适应当前窗口")
+                        .selected(self.view.notes_zoom.is_none())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.set_notes_zoom(None, cx);
                             window.focus(&this.focus, cx);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("fit-slide")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Maximize)
-                    .accessibility_label("适应窗口大小")
-                    .tooltip("使幻灯片适应当前窗口")
-                    .selected(self.fit)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.fit_to_window(cx);
-                        window.focus(&this.focus, cx);
-                    })),
-            )
+                        })),
+                )
+            })
+            .when(mode == view::ViewMode::Normal, |row| {
+                row.child(
+                    Button::new("fit-slide")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Maximize)
+                        .accessibility_label("适应窗口大小")
+                        .tooltip("使幻灯片适应当前窗口")
+                        .selected(self.fit)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.fit_to_window(cx);
+                            window.focus(&this.focus, cx);
+                        })),
+                )
+            })
             .into_any_element()
     }
 }
@@ -1367,9 +1442,62 @@ impl Render for PresentationWindow {
         let title_bar = self.title_bar(cx);
         let backstage = self.backstage.map(|page| self.backstage_view(page, cx));
         let ribbon = self.ribbon(cx);
-        let pane = self.slide_pane(cx);
-        let area = self.slide_area(window, cx);
-        let notes = self.notes_pane(cx);
+        let mode = self.view.mode;
+        let work = match mode {
+            view::ViewMode::Normal => {
+                let pane = self.slide_pane(cx);
+                let area = self.slide_area(window, cx);
+                let notes = self.notes_pane(cx);
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(pane)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(area)
+                            .children(notes),
+                    )
+                    .into_any_element()
+            }
+            view::ViewMode::Sorter => h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(self.sorter(cx))
+                .into_any_element(),
+            view::ViewMode::NotesPage => {
+                let page = self.notes_page(cx);
+                let area = self.area.clone();
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(page)
+                    .child(
+                        // Where the page has room, for fitting it.
+                        canvas(
+                            move |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
+                                if area.get() != bounds {
+                                    area.set(bounds);
+                                    window.refresh();
+                                }
+                            },
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .into_any_element()
+            }
+        };
+        let find_bar = self.find_bar(cx);
         let status = self.status_bar(window, cx);
         v_flex()
             .key_context(CONTEXT)
@@ -1383,6 +1511,8 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::save_presentation_as))
             .on_action(cx.listener(Self::close_presentation))
             .on_action(cx.listener(Self::print_presentation))
+            .map(|root| Self::view_actions(root, cx))
+            .map(|root| Self::find_actions(root, cx))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::start_from_beginning))
@@ -1467,21 +1597,8 @@ impl Render for PresentationWindow {
                 Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
                 None => root
                     .child(ribbon)
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .items_stretch()
-                            .child(pane)
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .child(area)
-                                    .children(notes),
-                            ),
-                    )
+                    .children(find_bar)
+                    .child(work)
                     .child(status),
             })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))

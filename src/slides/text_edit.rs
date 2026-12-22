@@ -844,7 +844,7 @@ impl PresentationWindow {
 
     // ----- The clipboard -----------------------------------------------------------
 
-    fn selected_text(&self) -> Option<String> {
+    pub(super) fn selected_text(&self) -> Option<String> {
         let edit = self.text.as_ref()?;
         if edit.collapsed() {
             return None;

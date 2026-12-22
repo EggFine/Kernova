@@ -177,6 +177,8 @@ impl PresentationWindow {
             self.design_groups(cx)
         } else if self.home.tab == SHOW {
             self.show_groups(cx)
+        } else if self.home.tab == super::view::VIEW {
+            self.view_groups(cx)
         } else {
             vec![
                 self.clipboard_group(cx),
@@ -193,6 +195,7 @@ impl PresentationWindow {
             .tab(RibbonTab::new(INSERT, "插入"))
             .tab(RibbonTab::new(DESIGN, "设计"))
             .tab(RibbonTab::new(SHOW, "幻灯片放映"))
+            .tab(RibbonTab::new(super::view::VIEW, "视图"))
             .selected(self.home.tab)
             // 文件 opens the backstage, at 打开.
             .on_app(move |_, window, cx| {
@@ -205,6 +208,7 @@ impl PresentationWindow {
                     INSERT => INSERT,
                     DESIGN => DESIGN,
                     SHOW => SHOW,
+                    super::view::VIEW => super::view::VIEW,
                     _ => HOME,
                 };
                 window.focus(&this.focus, cx);

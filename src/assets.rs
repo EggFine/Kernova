@@ -168,6 +168,9 @@ gpui_kit::assets::icon_assets!(
         Shapes,
         SquareDashedText,
         Calendar,
+        // The presentation's 视图.
+        LayoutPanelLeft,
+        NotebookText,
     ]
 );
 

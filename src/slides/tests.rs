@@ -2624,3 +2624,213 @@ async fn ctrl_p_prints_the_slides_chosen_as_slides_notes_or_handouts(cx: &mut Te
     .expect("window is open");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ----- 第 9 步: 视图 and 查找替换 -----------------------------------------------
+
+fn mode(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> super::view::ViewMode {
+    cx.update(|cx| shown.read(cx).view.mode)
+}
+
+fn chosen_places(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> Vec<usize> {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        this.chosen_slides(cx)
+            .into_iter()
+            .filter_map(|id| this.presentation.slide_index(id))
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn the_sorter_picks_moves_and_deletes_slides_and_opens_one(cx: &mut TestAppContext) {
+    use super::view::{SorterDrag, ViewMode};
+    let (dir, window, shown) = sample_window("sorter", cx).await;
+    click_id(window, "ribbon-tab-view", cx);
+    click_id(window, "view-sorter", cx);
+    assert_eq!(mode(&shown, cx), ViewMode::Sorter);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("slide-sorter").is_some());
+        assert!(window.try_find("slide-pane").is_none(), "no pane beside it");
+        assert!(window.try_find("notes-pane").is_none());
+    })
+    .expect("window is open");
+    // A click picks one, Shift a run, the arrows move on.
+    click_id(window, ("sorter-slide", 1usize), cx);
+    hold(window, Modifiers::shift(), cx);
+    click_id(window, ("sorter-slide", 3usize), cx);
+    hold(window, Modifiers::default(), cx);
+    assert_eq!(chosen_places(&shown, cx), vec![1, 2, 3]);
+    press(window, "right", cx);
+    assert_eq!(chosen_places(&shown, cx), vec![4]);
+    press(window, "shift-left", cx);
+    assert_eq!(chosen_places(&shown, cx), vec![3, 4]);
+    // A drop: the fifth takes the second's place, in one step.
+    let titles_before = titles(&shown, cx);
+    let fifth = cx.update(|cx| shown.read(cx).presentation.slides()[4].id.0);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.sorter_drop(&SorterDrag { keys: vec![fifth] }, 1, window, cx)
+    });
+    let after = titles(&shown, cx);
+    assert_eq!(after[1], titles_before[4]);
+    assert_eq!(after[2], titles_before[1]);
+    press(window, "ctrl-z", cx);
+    assert_eq!(titles(&shown, cx), titles_before);
+    // Delete deletes the chosen ones.
+    click_id(window, ("sorter-slide", 2usize), cx);
+    press(window, "delete", cx);
+    assert_eq!(cx.update(|cx| shown.read(cx).slide_count()), 5);
+    press(window, "ctrl-z", cx);
+    assert_eq!(cx.update(|cx| shown.read(cx).slide_count()), 6);
+    // Enter opens the one chosen in 普通.
+    click_id(window, ("sorter-slide", 3usize), cx);
+    press(window, "enter", cx);
+    assert_eq!(mode(&shown, cx), ViewMode::Normal);
+    assert_eq!(place(&shown, cx).0, 4, "the fourth, counted from one");
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("slide-pane").is_some());
+    })
+    .expect("window is open");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn the_notes_page_shows_the_notes_under_the_slide_and_pages(cx: &mut TestAppContext) {
+    use super::view::ViewMode;
+    let (dir, window, shown) = sample_window("notes-page", cx).await;
+    let first = cx.update(|cx| shown.read(cx).presentation.slides()[0].id);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.try_edit(window, cx, |tx| tx.set_notes(first, "开场先讲目标"));
+        this.sync_notes(cx);
+    });
+    click_id(window, "ribbon-tab-view", cx);
+    click_id(window, "view-notes-page", cx);
+    assert_eq!(mode(&shown, cx), ViewMode::NotesPage);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("notes-page").is_some());
+        assert!(window.try_find("notes-page-notes").is_some());
+        assert!(
+            window.try_find("notes-pane").is_none(),
+            "the notes are on the page"
+        );
+    })
+    .expect("window is open");
+    let held = cx.update(|cx| shown.read(cx).notes.input.read(cx).value().to_string());
+    assert_eq!(held, "开场先讲目标");
+    // Page Down goes to the next slide's page, and its notes.
+    click_id(window, "notes-page-area", cx);
+    press(window, "pagedown", cx);
+    assert_eq!(place(&shown, cx).0, 2, "the second, counted from one");
+    // 100% and back to fitting the window.
+    click_id(window, "view-zoom-100", cx);
+    assert_eq!(cx.update(|cx| shown.read(cx).view.notes_zoom), Some(100.));
+    click_id(window, "fit-notes-page", cx);
+    assert_eq!(cx.update(|cx| shown.read(cx).view.notes_zoom), None);
+    click_id(window, "status-normal", cx);
+    assert_eq!(mode(&shown, cx), ViewMode::Normal);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn guides_show_move_and_take_the_shapes_dragged_to_them(cx: &mut TestAppContext) {
+    let (dir, window, shown) = boxes_window("guides", cx).await;
+    press(window, "shift-f9", cx);
+    press(window, "alt-f9", cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        assert!(this.view.gridlines && this.view.guides);
+        let (width, height) = kernova_editor::slide_view::slide_points(&this.presentation);
+        assert_eq!(
+            this.guides_at(),
+            (f64::from(width) / 2.0, f64::from(height) / 2.0)
+        );
+        assert_eq!(this.guide_items().len(), 2);
+    });
+    // A press on the upright guide and a drag move it, a tenth of a
+    // centimetre at a time; the shapes stay as they were.
+    let (x, y) = cx.update(|cx| shown.read(cx).guides_at());
+    let on = on_slide(&shown, x as f32, y as f32 - 40.0, cx);
+    let before = every_shape(&shown, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_down(on, MouseButton::Left, cx);
+        window.pointer_move(on + point(px(30.), px(0.)), Some(MouseButton::Left), cx);
+        window.pointer_up(on + point(px(30.), px(0.)), MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    let (moved, _) = cx.update(|cx| shown.read(cx).guides_at());
+    assert!(moved > x + 1.0, "{moved} after {x}");
+    let tenths = moved / (super::view::GRID_STEP / 10.0);
+    assert!((tenths - tenths.round()).abs() < 1e-6);
+    assert_eq!(every_shape(&shown, cx), before);
+    // Off again.
+    press(window, "alt-f9", cx);
+    cx.update(|cx| assert!(shown.read(cx).guide_items().is_empty()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn find_goes_through_shapes_tables_and_notes_and_replaces_them(cx: &mut TestAppContext) {
+    use super::find::{Place, Query, find_all};
+    let (dir, window, shown) = sample_window("find", cx).await;
+    let second = cx.update(|cx| shown.read(cx).presentation.slides()[1].id);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.try_edit(window, cx, |tx| tx.set_notes(second, "表格部分只演示排序"));
+    });
+    let query = |text: &str| Query {
+        text: text.to_owned(),
+        case_sensitive: false,
+        whole_word: false,
+    };
+    let all = cx.update(|cx| find_all(&shown.read(cx).presentation, &query("表格")));
+    assert!(
+        all.iter()
+            .any(|found| matches!(found.place, Place::Shape(_)))
+    );
+    assert!(all.iter().any(|found| found.place == Place::Notes));
+    let count = all.len();
+    // Ctrl+H, the words, Enter: the first one, selected in its shape.
+    press(window, "ctrl-h", cx);
+    act(window, &shown, cx, |this, window, cx| {
+        let query = this.find.query.clone();
+        query.update(cx, |input, cx| input.set_value("表格", window, cx));
+        let replacement = this.find.replacement.clone();
+        replacement.update(cx, |input, cx| input.set_value("工作簿", window, cx));
+        query.update(cx, |input, cx| input.focus(window, cx));
+    });
+    press(window, "enter", cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let last = this.find.last.clone().expect("a match is shown");
+        assert_eq!(last.place, all[0].place);
+        assert_eq!(
+            this.presentation.slide_index(last.slide),
+            Some(place_of(&all[0], this))
+        );
+        assert!(this.text.is_some(), "its words are selected in the shape");
+    });
+    // 替换 changes that one and goes to the next.
+    click_id(window, "replace-one", cx);
+    let left = cx.update(|cx| find_all(&shown.read(cx).presentation, &query("表格")).len());
+    assert_eq!(left, count - 1);
+    // 全部替换: the rest, in one step to undo.
+    click_id(window, "replace-all", cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        assert!(find_all(&this.presentation, &query("表格")).is_empty());
+        assert_eq!(find_all(&this.presentation, &query("工作簿")).len(), count);
+        assert_eq!(this.presentation.slides()[1].notes, "工作簿部分只演示排序");
+    });
+    press(window, "escape", cx);
+    cx.update(|cx| assert!(shown.read(cx).find.mode.is_none()));
+    press(window, "escape", cx);
+    press(window, "ctrl-z", cx);
+    let back = cx.update(|cx| find_all(&shown.read(cx).presentation, &query("表格")).len());
+    assert_eq!(back, count - 1, "全部替换 undoes in one step");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn place_of(found: &super::find::Found, this: &PresentationWindow) -> usize {
+    this.presentation
+        .slide_index(found.slide)
+        .unwrap_or(usize::MAX)
+}

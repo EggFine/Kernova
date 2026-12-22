@@ -264,41 +264,62 @@ fn notes_page(
     presentation: &Presentation,
     index: usize,
     slide: (f32, f32),
-    (width, height): (f32, f32),
+    size: (f32, f32),
 ) -> PrintPage {
+    let (mut page, notes) = notes_page_layout(index, slide, size);
+    let text = presentation
+        .slides()
+        .get(index)
+        .map_or("", |each| each.notes.as_str());
+    if !text.trim().is_empty() {
+        page.marks.shapes.insert(
+            1,
+            text_mark(
+                notes,
+                text,
+                NOTES_SIZE,
+                Color::BLACK,
+                Alignment::Left,
+                VerticalAnchor::Top,
+            ),
+        );
+    }
+    page
+}
+
+/// How large a notes page's notes are, in points.
+pub const NOTES_SIZE: f32 = 12.0;
+
+/// A notes page of the slide at `index` without its notes, for 备注页's
+/// view, which types them in place, and where the notes go on it.
+/// `slide` is the slide's size and `size` the page's, in points.
+pub fn notes_page_layout(
+    index: usize,
+    slide: (f32, f32),
+    size: (f32, f32),
+) -> (PrintPage, PageRect) {
+    let (width, height) = size;
     let margin = 54.0;
     let room = (margin, margin, width - 2.0 * margin, height * 0.42 - margin);
     let rect = fit(room, slide, true);
     let mut marks = blank_marks();
     marks.shapes.push(frame_mark(rect));
-    let notes = presentation
-        .slides()
-        .get(index)
-        .map_or("", |each| each.notes.as_str());
-    if !notes.trim().is_empty() {
-        let top = rect.1 + rect.3 + 24.0;
-        marks.shapes.push(text_mark(
-            (
-                margin,
-                top,
-                width - 2.0 * margin,
-                height - margin - 24.0 - top,
-            ),
-            notes,
-            12.0,
-            Color::BLACK,
-            Alignment::Left,
-            VerticalAnchor::Top,
-        ));
-    }
+    let top = rect.1 + rect.3 + 24.0;
+    let notes = (
+        margin,
+        top,
+        width - 2.0 * margin,
+        height - margin - 24.0 - top,
+    );
     marks
         .shapes
         .push(page_number(index + 1, (width, height), margin));
-    PrintPage {
+    let page = PrintPage {
         size: (width, height),
         slides: vec![PageSlide { index, rect }],
         marks,
-    }
+    };
+    (page, notes)
 }
 
 /// How 讲义 places `per_page` slides: columns and rows, upright or across.

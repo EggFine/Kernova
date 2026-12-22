@@ -443,6 +443,11 @@ impl PresentationWindow {
             .unwrap_or_default()
     }
 
+    /// Where the slide is on the screen, and how large.
+    pub(super) fn view_of_slide(&self) -> Option<View> {
+        self.view()
+    }
+
     fn view(&self) -> Option<View> {
         view_of(
             self.objects.bounds.get(),
@@ -518,6 +523,11 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A press on a 参考线 moves it.
+        if self.guide_down(event, cx) {
+            window.focus(&self.focus, cx);
+            return;
+        }
         let Some(view) = self.view() else {
             return;
         };
@@ -584,11 +594,13 @@ impl PresentationWindow {
                     chosen = vec![key];
                 }
                 self.select_shapes(chosen.iter().copied().map(ShapeId).collect(), cx);
-                let others: Vec<Item> = items
+                let mut others: Vec<Item> = items
                     .iter()
                     .filter(|item| !chosen.contains(&item.key))
                     .copied()
                     .collect();
+                // The 参考线 too, while they show.
+                others.extend(self.guide_items());
                 Gesture::moving(at, pick(&chosen), &others, self.page())
             }
             Hit::Empty => {
