@@ -1,18 +1,32 @@
 //! The presentation window's ribbon, as PowerPoint's 开始 tab has it so far:
 //! 剪贴板 (粘贴, 剪切, 复制, for the selected shapes or else the chosen
 //! slides), 幻灯片 (新建幻灯片 with its layouts, 版式, 重设, 复制幻灯片 and
-//! 删除) and 绘图's 排列 (the order, alignment and turning of the selected
-//! shapes). The other tabs come with the steps that need them.
+//! 删除), 字体 and 段落 (for the text being edited, or all the text of the
+//! selected shapes) and 绘图's 排列 (the order, alignment and turning of the
+//! selected shapes). The other tabs come with the steps that need them.
 
 use super::objects::{Align, PasteObjects, Turn};
 use super::operations::layout_name;
+use super::text_edit::{
+    AlignCentre, AlignLeft, AlignRight, ClearFormatting, GrowFont, Justify, SIZES, ShrinkFont,
+    ToggleBold, ToggleItalic, ToggleStrike, ToggleUnderline,
+};
 use super::{DuplicateSlides, NewSlide, PresentationWindow};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-use kernova_slides::{Layout, SlideSize, ZOrder};
+use kernova_editor::fonts::{self, FontBook};
+use kernova_editor::text_box::BoxStyle;
+use kernova_slides::{
+    Alignment, Bullet, Color, Layout, SlideSize, Spacing, VerticalAnchor, ZOrder,
+};
+use neo_look::Hex;
 use neo_ui::ribbon::{Ribbon, RibbonGroup, RibbonSplitButton, RibbonTab, ribbon_row, ribbon_rows};
-use neo_ui::{Button, DropdownMenu as _, MenuItem};
+use neo_ui::{
+    Button, ColourMenu, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize,
+    theme_shades,
+};
+use std::rc::Rc;
 
 const HOME: &str = "home";
 
@@ -80,11 +94,62 @@ fn h_flex_row() -> Div {
     div().flex().flex_row().items_center().gap_2().py_0p5()
 }
 
+/// What 字体's lists offer, and its colour button's state.
+pub(super) struct TextTools {
+    font_options: Rc<[SelectOption<SharedString>]>,
+    size_options: Rc<[SelectOption<usize>]>,
+    color_open: bool,
+    color_recent: Vec<Hex>,
+    /// What the font colour button applies: the colour used last,
+    /// PowerPoint's red to begin with; `None` is 自动.
+    last_color: Option<Hex>,
+}
+
+impl TextTools {
+    pub(super) fn new(fonts: &FontBook) -> Self {
+        TextTools {
+            font_options: crate::workspace::font_options(fonts, false),
+            size_options: SIZES
+                .iter()
+                .enumerate()
+                .map(|(at, points)| SelectOption::new(at, size_text(*points)))
+                .collect(),
+            color_open: false,
+            color_recent: Vec::new(),
+            last_color: Some(Hex::new(0xFF, 0x00, 0x00)),
+        }
+    }
+}
+
+/// A size as the list writes it: 10.5, or 18 without a point.
+fn size_text(points: f32) -> String {
+    if points.fract() == 0. {
+        format!("{points:.0}")
+    } else {
+        format!("{}", (points * 10.).round() / 10.)
+    }
+}
+
+fn to_hex(color: Color) -> Hex {
+    Hex::new(color.r, color.g, color.b)
+}
+
+fn to_color(hex: Hex) -> Color {
+    let [r, g, b] = hex.parts();
+    let part = |value: f32| (value * 255.).round() as u8;
+    Color::rgb(part(r), part(g), part(b))
+}
+
+/// The line spacings 行距 offers, in lines.
+const LINE_SPACINGS: [f32; 6] = [1.0, 1.5, 2.0, 2.5, 3.0, 0.9];
+
 impl PresentationWindow {
     pub(super) fn ribbon(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let groups = vec![
             self.clipboard_group(cx),
             self.slides_group(cx),
+            self.font_group(cx),
+            self.paragraph_group(cx),
             self.drawing_group(cx),
         ];
         Ribbon::new("presentation-ribbon")
@@ -252,6 +317,393 @@ impl PresentationWindow {
                     .child(ribbon_row().child(delete))
                     .child(ribbon_row().child(hide)),
             )
+    }
+
+    /// A small button of 字体 or 段落: its id, icon, name and tooltip.
+    fn tool(
+        &self,
+        (id, icon, label, tooltip): (&'static str, IconName, &'static str, &'static str),
+        selected: bool,
+        cx: &mut Context<Self>,
+        command: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Button {
+        Button::new(id)
+            .ghost()
+            .compact()
+            .icon(icon)
+            .accessibility_label(label)
+            .tooltip(tooltip)
+            .selected(selected)
+            .disabled(!self.can_format())
+            .on_click(cx.listener(move |this, _, window, cx| command(this, window, cx)))
+    }
+
+    /// How the text formatted looks: its run formatting over what the
+    /// slide's master gives it.
+    fn shown_style(
+        &self,
+    ) -> (
+        BoxStyle,
+        Alignment,
+        VerticalAnchor,
+        kernova_slides::TextParagraph,
+    ) {
+        let (format, _, paragraph) = self.current_format();
+        let shape = self.formatted_shape();
+        let defaults = shape.and_then(|id| {
+            kernova_editor::slide_view::shape_defaults(
+                &self.presentation,
+                self.current,
+                id,
+                paragraph.level,
+                &format,
+            )
+        });
+        let (style, alignment, anchor) =
+            defaults.unwrap_or((BoxStyle::default(), Alignment::Left, VerticalAnchor::Top));
+        let anchor = shape
+            .and_then(|id| self.shape_on_slide(id))
+            .and_then(|shape| shape.text())
+            .and_then(|text| text.anchor)
+            .unwrap_or(anchor);
+        let alignment = paragraph.alignment.unwrap_or(alignment);
+        (style, alignment, anchor, paragraph)
+    }
+
+    /// 字体: the font and its size, growing and shrinking it, clearing the
+    /// formatting, bold, italic, underline, strikethrough and the colour.
+    fn font_group(&self, cx: &mut Context<Self>) -> RibbonGroup {
+        let (style, _, _, _) = self.shown_style();
+        let (_, formats, _) = self.current_format();
+        let all = |get: fn(&kernova_slides::RunFormat) -> Option<bool>, inherited: bool| {
+            formats
+                .iter()
+                .all(|format| get(format).unwrap_or(inherited))
+        };
+        let family = self.fonts.latin(style.font.as_deref());
+        let points = style.size;
+        let size_at = SIZES.iter().position(|size| (size - points).abs() < 0.01);
+        let enabled = self.can_format();
+        let first_row = ribbon_row()
+            .child(
+                div().flex_none().w(rems(7.5)).child(
+                    Select::new("text-font", self.home.font_options.clone())
+                        .size(SelectSize::Compact)
+                        .searchable(true)
+                        .menu_width(rems(15.))
+                        .disabled(!enabled)
+                        .selected(Some(family.clone()))
+                        .shown_text(fonts::display_name(&family).to_owned())
+                        .accessibility_label("字体")
+                        .on_change(cx.listener(|this, family: &SharedString, window, cx| {
+                            let family = family.to_string();
+                            let chinese = fonts::is_chinese_family(&family);
+                            this.format_runs(window, cx, move |format| {
+                                format.font = Some(family.clone());
+                                if chinese {
+                                    format.font_east_asian = Some(family.clone());
+                                }
+                            });
+                        })),
+                ),
+            )
+            .child(
+                div().flex_none().w(rems(4.)).child(
+                    Select::new("text-font-size", self.home.size_options.clone())
+                        .size(SelectSize::Compact)
+                        .disabled(!enabled)
+                        .selected(size_at)
+                        .shown_text(size_text(points))
+                        .accessibility_label("字号")
+                        .on_change(cx.listener(|this, at: &usize, window, cx| {
+                            let points = SIZES[*at];
+                            this.format_runs(window, cx, move |format| format.size = Some(points));
+                        })),
+                ),
+            )
+            .child(self.tool(
+                (
+                    "grow-font",
+                    IconName::AArrowUp,
+                    "增大字号",
+                    "增大字号 (Ctrl+Shift+>)",
+                ),
+                false,
+                cx,
+                |this, window, cx| this.grow_font(&GrowFont, window, cx),
+            ))
+            .child(self.tool(
+                (
+                    "shrink-font",
+                    IconName::AArrowDown,
+                    "减小字号",
+                    "减小字号 (Ctrl+Shift+<)",
+                ),
+                false,
+                cx,
+                |this, window, cx| this.shrink_font(&ShrinkFont, window, cx),
+            ))
+            .child(self.tool(
+                (
+                    "clear-formatting",
+                    IconName::RemoveFormatting,
+                    "清除所有格式",
+                    "清除所有格式 (Ctrl+空格)",
+                ),
+                false,
+                cx,
+                |this, window, cx| this.clear_formatting(&ClearFormatting, window, cx),
+            ));
+        let second_row = ribbon_row()
+            .child(self.tool(
+                ("bold", IconName::Bold, "加粗", "加粗 (Ctrl+B)"),
+                enabled && all(|f| f.bold, style.bold),
+                cx,
+                |this, window, cx| this.toggle_bold(&ToggleBold, window, cx),
+            ))
+            .child(self.tool(
+                ("italic", IconName::Italic, "倾斜", "倾斜 (Ctrl+I)"),
+                enabled && all(|f| f.italic, style.italic),
+                cx,
+                |this, window, cx| this.toggle_italic(&ToggleItalic, window, cx),
+            ))
+            .child(self.tool(
+                (
+                    "underline",
+                    IconName::Underline,
+                    "下划线",
+                    "下划线 (Ctrl+U)",
+                ),
+                enabled && all(|f| f.underline, style.underline),
+                cx,
+                |this, window, cx| this.toggle_underline(&ToggleUnderline, window, cx),
+            ))
+            .child(self.tool(
+                ("strike", IconName::Strikethrough, "删除线", "删除线"),
+                enabled && all(|f| f.strike, style.strike),
+                cx,
+                |this, window, cx| this.toggle_strike(&ToggleStrike, window, cx),
+            ))
+            .child(self.colour_button(style.color, cx));
+        RibbonGroup::new("font", "字体")
+            .icon(IconName::Type)
+            .fold_order(2)
+            .child(ribbon_rows().child(first_row).child(second_row))
+    }
+
+    fn colour_button(&self, now: Color, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, label) = ("font-color", "字体颜色");
+        let last = self.home.last_color;
+        let open = self.home.color_open;
+        let shown = cx.entity().downgrade();
+        let menu = ColourMenu::new("font-color-menu")
+            .theme(theme_shades(&neo_look::theme_colours()))
+            .standard(neo_look::standard_colours())
+            .recent(self.home.color_recent.clone())
+            .more("其他颜色…")
+            .automatic("自动")
+            .selected(Some(to_hex(now)))
+            .accessibility_label(label)
+            .on_pick(move |colour, _, window, cx| {
+                let _ = shown.update(cx, |this, cx| this.apply_colour(colour, window, cx));
+            });
+        let on_open_change = cx.listener(move |this, open: &bool, _, cx| {
+            this.home.color_open = *open;
+            cx.notify();
+        });
+        RibbonSplitButton::new(id, IconName::Baseline, label)
+            .tooltip(label)
+            .arrow_label("字体颜色选项")
+            .disabled(!self.can_format())
+            .on_click(cx.listener(move |this, _, window, cx| this.apply_colour(last, window, cx)))
+            .with_arrow(move |arrow| {
+                Popover::new("font-color-popover")
+                    .open(open)
+                    .on_open_change(on_open_change)
+                    .trigger(arrow.selected(open))
+                    .p_2()
+                    .child(menu)
+                    .into_any_element()
+            })
+    }
+
+    fn apply_colour(&mut self, colour: Option<Hex>, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.color_open = false;
+        self.home.last_color = colour;
+        if let Some(colour) = colour {
+            ColourMenu::remember(&mut self.home.color_recent, colour);
+        }
+        let picked = colour.map(to_color);
+        self.format_runs(window, cx, move |format| format.color = picked);
+    }
+
+    /// 段落: bullets and numbering, the list level, the line spacing, the
+    /// paragraphs' alignment and where the text sits in its shape.
+    fn paragraph_group(&self, cx: &mut Context<Self>) -> RibbonGroup {
+        let (_, alignment, anchor, paragraph) = self.shown_style();
+        let enabled = self.can_format();
+        let bulleted = matches!(paragraph.bullet, Some(Bullet::Char { .. }));
+        let numbered = matches!(paragraph.bullet, Some(Bullet::Numbered { .. }));
+        let shown = cx.entity().downgrade();
+        let spacing_now = match paragraph.line_spacing {
+            Some(Spacing::Lines(lines)) => Some(lines),
+            None => Some(1.0),
+            _ => None,
+        };
+        let spacing = Button::new("line-spacing")
+            .ghost()
+            .compact()
+            .icon(IconName::ListChevronsUpDown)
+            .accessibility_label("行距")
+            .tooltip("行距")
+            .disabled(!enabled)
+            .dropdown_menu({
+                let shown = shown.clone();
+                move |menu, _, _| {
+                    LINE_SPACINGS.iter().fold(menu, |menu, lines| {
+                        let shown = shown.clone();
+                        let lines = *lines;
+                        menu.item(
+                            MenuItem::new(format!("{lines:.1}"))
+                                .checked(spacing_now.is_some_and(|now| (now - lines).abs() < 0.01))
+                                .on_click(move |_, window, cx| {
+                                    let _ = shown.update(cx, |this, cx| {
+                                        this.set_line_spacing(lines, window, cx)
+                                    });
+                                }),
+                        )
+                    })
+                }
+            });
+        let anchor_menu = Button::new("text-anchor")
+            .ghost()
+            .compact()
+            .icon(match anchor {
+                VerticalAnchor::Top => IconName::AlignVerticalJustifyStart,
+                VerticalAnchor::Middle => IconName::AlignVerticalJustifyCenter,
+                VerticalAnchor::Bottom => IconName::AlignVerticalJustifyEnd,
+            })
+            .accessibility_label("对齐文本")
+            .tooltip("对齐文本")
+            .disabled(!enabled)
+            .dropdown_menu(move |menu, _, _| {
+                [
+                    (
+                        "顶端对齐",
+                        VerticalAnchor::Top,
+                        IconName::AlignVerticalJustifyStart,
+                    ),
+                    (
+                        "中部对齐",
+                        VerticalAnchor::Middle,
+                        IconName::AlignVerticalJustifyCenter,
+                    ),
+                    (
+                        "底端对齐",
+                        VerticalAnchor::Bottom,
+                        IconName::AlignVerticalJustifyEnd,
+                    ),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (label, how, icon)| {
+                    let shown = shown.clone();
+                    menu.item(
+                        MenuItem::new(label)
+                            .icon(icon)
+                            .checked(anchor == how)
+                            .on_click(move |_, window, cx| {
+                                let _ =
+                                    shown.update(cx, |this, cx| this.set_anchor(how, window, cx));
+                            }),
+                    )
+                })
+            });
+        let first_row = ribbon_row()
+            .child(self.tool(
+                ("bullets", IconName::List, "项目符号", "项目符号"),
+                enabled && bulleted,
+                cx,
+                |this, window, cx| this.toggle_bullets(false, window, cx),
+            ))
+            .child(self.tool(
+                ("numbering", IconName::ListOrdered, "编号", "编号"),
+                enabled && numbered,
+                cx,
+                |this, window, cx| this.toggle_bullets(true, window, cx),
+            ))
+            .child(self.tool(
+                (
+                    "outdent",
+                    IconName::ListIndentDecrease,
+                    "降低列表级别",
+                    "降低列表级别 (Shift+Tab)",
+                ),
+                false,
+                cx,
+                |this, window, cx| this.shift_level(false, window, cx),
+            ))
+            .child(self.tool(
+                (
+                    "indent",
+                    IconName::ListIndentIncrease,
+                    "提高列表级别",
+                    "提高列表级别 (Tab)",
+                ),
+                false,
+                cx,
+                |this, window, cx| this.shift_level(true, window, cx),
+            ))
+            .child(spacing);
+        let second_row = ribbon_row()
+            .child(self.tool(
+                (
+                    "align-left",
+                    IconName::TextAlignStart,
+                    "左对齐",
+                    "左对齐 (Ctrl+L)",
+                ),
+                enabled && alignment == Alignment::Left,
+                cx,
+                |this, window, cx| this.align_left(&AlignLeft, window, cx),
+            ))
+            .child(self.tool(
+                (
+                    "align-centre",
+                    IconName::TextAlignCenter,
+                    "居中",
+                    "居中 (Ctrl+E)",
+                ),
+                enabled && alignment == Alignment::Center,
+                cx,
+                |this, window, cx| this.align_centre(&AlignCentre, window, cx),
+            ))
+            .child(self.tool(
+                (
+                    "align-right",
+                    IconName::TextAlignEnd,
+                    "右对齐",
+                    "右对齐 (Ctrl+R)",
+                ),
+                enabled && alignment == Alignment::Right,
+                cx,
+                |this, window, cx| this.align_right(&AlignRight, window, cx),
+            ))
+            .child(self.tool(
+                (
+                    "justify",
+                    IconName::TextAlignJustify,
+                    "两端对齐",
+                    "两端对齐 (Ctrl+J)",
+                ),
+                enabled && alignment == Alignment::Justify,
+                cx,
+                |this, window, cx| this.justify(&Justify, window, cx),
+            ))
+            .child(anchor_menu);
+        RibbonGroup::new("paragraph", "段落")
+            .icon(IconName::Pilcrow)
+            .fold_order(1)
+            .child(ribbon_rows().child(first_row).child(second_row))
     }
 
     /// 绘图's 排列, for the selected shapes: their order, then aligning

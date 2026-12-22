@@ -15,15 +15,19 @@ use crate::layout::PX_PER_PT;
 use crate::slide_draw::{
     Affine, Canvas, Segment, ShapePath, SlidePainter, dash_pattern, emu, line_width,
 };
+use crate::text_box::BoxStyle;
 use crate::text_box::TextBox;
 use gpui_kit::{
     App, Bounds, ContentMask, Hsla, Image, PathBuilder, Pixels, Point, RenderImage, ShapedLine,
     TextAlign, TextRun, TransformationMatrix, Window, fill, point, px, size,
 };
 use kernova_document::ImageFormat;
-use kernova_slides::{Color, Frame, ImageId, Outline, Presentation, ShapeId};
+use kernova_slides::{
+    Alignment, Color, Frame, ImageId, Outline, Presentation, RunFormat, ShapeId, VerticalAnchor,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -106,28 +110,40 @@ pub fn paint_slide(
     window: &mut Window,
     cx: &mut App,
 ) {
-    paint_slide_moved(
+    paint_slide_with(
         presentation,
         index,
         bounds,
         fonts,
         pictures,
-        None,
+        SlideOptions::default(),
         window,
         cx,
     );
 }
 
-/// [`paint_slide`], with the shapes in `moved` drawn in the frames it gives
-/// them: where a drag has them before it is let go.
+/// How the slide being edited is drawn, beyond the slide itself.
+#[derive(Clone, Copy, Default)]
+pub struct SlideOptions<'a> {
+    /// Frames to draw shapes in instead of their own: where a drag has
+    /// them before it is let go.
+    pub moved: Option<&'a HashMap<ShapeId, Frame>>,
+    /// Empty placeholders show their dashed outline and their prompt, as
+    /// PowerPoint's normal view does.
+    pub prompts: bool,
+    /// The shape whose text is being edited, which shows no prompt.
+    pub editing: Option<ShapeId>,
+}
+
+/// [`paint_slide`], as `options` say.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_slide_moved(
+pub fn paint_slide_with(
     presentation: &Presentation,
     index: usize,
     bounds: Bounds<Pixels>,
     fonts: &FontBook,
     pictures: &SlidePictures,
-    moved: Option<&HashMap<ShapeId, Frame>>,
+    options: SlideOptions<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -144,7 +160,9 @@ pub fn paint_slide_moved(
         presentation,
         fonts,
         text_system: &text_system,
-        moved,
+        moved: options.moved,
+        prompts: options.prompts,
+        editing: options.editing,
     };
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         let mut canvas = ScreenCanvas {
@@ -158,6 +176,339 @@ pub fn paint_slide_moved(
         };
         painter.slide(&mut canvas, slide, index + 1, (width, height));
     });
+}
+
+/// Where a shape's text lies on its slide, for editing it: each line, and
+/// each place between its characters, in the slide's points. Places are
+/// counted as a paragraph and a byte offset in the paragraph's text (its
+/// runs' text one after another).
+pub struct ShapeText {
+    lines: Vec<TextLine>,
+    /// From the text box's own coordinates to the slide's.
+    transform: Affine,
+    origin: (f32, f32),
+    /// How many times larger than its points the text was laid out.
+    scale: f32,
+    /// For each paragraph, where its runs are in its text and in the laid
+    /// out text, which differ for a field such as the slide number.
+    runs: Vec<Vec<(Range<usize>, Range<usize>)>>,
+    height: f32,
+}
+
+struct TextLine {
+    paragraph: usize,
+    x: f32,
+    top: f32,
+    height: f32,
+    stops: Vec<(usize, f32)>,
+}
+
+/// A place in a shape's text: a paragraph, and a byte offset in its text.
+pub type TextSpot = (usize, usize);
+
+/// Where the text of the shape `shape` on the slide at `index` lies, laid
+/// out as a slide drawn `pixels_per_point` pixels a point lays it out.
+pub fn shape_text(
+    presentation: &Presentation,
+    index: usize,
+    shape: ShapeId,
+    fonts: &FontBook,
+    pixels_per_point: f32,
+    window: &Window,
+) -> Option<ShapeText> {
+    let slide = presentation.slides().get(index)?;
+    let shape = slide.shapes.iter().find(|each| each.id == shape)?;
+    let body = shape.text()?;
+    let text_system = window.text_system().clone();
+    let painter = SlidePainter {
+        presentation,
+        fonts,
+        text_system: &text_system,
+        moved: None,
+        prompts: false,
+        editing: Some(shape.id),
+    };
+    let scale = (pixels_per_point / PX_PER_PT).max(f32::EPSILON);
+    let placed = painter.shape_text(scale, slide, shape, index + 1)?;
+    let number = (index + 1).to_string();
+    let runs = body
+        .paragraphs
+        .iter()
+        .map(|paragraph| {
+            let (mut model, mut laid) = (0usize, 0usize);
+            paragraph
+                .runs
+                .iter()
+                .map(|run| {
+                    let length = run.text.len();
+                    let shown = match run.field.as_deref() {
+                        Some("slidenum") => number.len(),
+                        _ => length,
+                    };
+                    let pair = (model..model + length, laid..laid + shown);
+                    model += length;
+                    laid += shown;
+                    pair
+                })
+                .collect()
+        })
+        .collect();
+    Some(ShapeText {
+        lines: placed
+            .laid
+            .lines
+            .iter()
+            .map(|line| TextLine {
+                paragraph: line.paragraph,
+                x: line.x,
+                top: line.top,
+                height: line.height,
+                stops: line.stops.clone(),
+            })
+            .collect(),
+        transform: placed.transform,
+        origin: (placed.x, placed.y),
+        scale,
+        runs,
+        height: placed.laid.height / scale,
+    })
+}
+
+/// How a run of the shape `shape`'s text shows, at a paragraph's `level`,
+/// once the master fills in what `format` leaves unset; and the alignment
+/// and anchor its paragraphs and text box get when they leave theirs unset.
+pub fn shape_defaults(
+    presentation: &Presentation,
+    index: usize,
+    shape: ShapeId,
+    level: u8,
+    format: &RunFormat,
+) -> Option<(BoxStyle, Alignment, VerticalAnchor)> {
+    let slide = presentation.slides().get(index)?;
+    let shape = slide.shapes.iter().find(|each| each.id == shape)?;
+    Some(crate::slide_draw::shape_defaults(
+        slide, shape, level, format,
+    ))
+}
+
+impl ShapeText {
+    /// How tall the text is, in points.
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    fn to_slide(&self, x: f32, y: f32) -> (f32, f32) {
+        self.transform.apply(self.origin.0 + x, self.origin.1 + y)
+    }
+
+    fn to_box(&self, x: f32, y: f32) -> (f32, f32) {
+        let [a, b, c, d, e, f] = self.transform.0;
+        let determinant = a * d - b * c;
+        if determinant.abs() < 1e-9 {
+            return (0.0, 0.0);
+        }
+        let (x, y) = (x - e, y - f);
+        (
+            (d * x - c * y) / determinant - self.origin.0,
+            (-b * x + a * y) / determinant - self.origin.1,
+        )
+    }
+
+    fn laid_offset(&self, (paragraph, offset): TextSpot) -> usize {
+        let Some(runs) = self.runs.get(paragraph) else {
+            return offset;
+        };
+        for (model, laid) in runs {
+            if offset >= model.start && offset <= model.end {
+                return if model.len() == laid.len() {
+                    laid.start + (offset - model.start)
+                } else if offset == model.start {
+                    laid.start
+                } else {
+                    laid.end
+                };
+            }
+        }
+        runs.last().map_or(offset, |(_, laid)| laid.end)
+    }
+
+    fn model_offset(&self, paragraph: usize, laid_at: usize) -> usize {
+        let Some(runs) = self.runs.get(paragraph) else {
+            return laid_at;
+        };
+        for (model, laid) in runs {
+            if laid_at >= laid.start && laid_at <= laid.end {
+                return if model.len() == laid.len() {
+                    model.start + (laid_at - laid.start)
+                } else if laid_at == laid.start {
+                    model.start
+                } else {
+                    model.end
+                };
+            }
+        }
+        runs.last().map_or(laid_at, |(model, _)| model.end)
+    }
+
+    /// The line a place is on: the one it starts or lies inside, or the
+    /// paragraph's last at its end.
+    fn line_of(&self, spot: TextSpot) -> Option<usize> {
+        let at = self.laid_offset(spot);
+        let mut last = None;
+        for (index, line) in self.lines.iter().enumerate() {
+            if line.paragraph != spot.0 {
+                continue;
+            }
+            let (first, end) = match (line.stops.first(), line.stops.last()) {
+                (Some(first), Some(end)) => (first.0, end.0),
+                _ => (0, 0),
+            };
+            if at >= first && at < end {
+                return Some(index);
+            }
+            last = Some(index);
+        }
+        last
+    }
+
+    /// How far into its line a place is, in points from the box's left.
+    fn x_in(&self, line: &TextLine, at: usize) -> f32 {
+        let stop = line
+            .stops
+            .iter()
+            .rev()
+            .find(|(offset, _)| *offset <= at)
+            .or(line.stops.first())
+            .map_or(0.0, |(_, x)| *x);
+        (line.x + stop / PX_PER_PT) / self.scale
+    }
+
+    fn nearest(&self, line: &TextLine, x: f32) -> usize {
+        line.stops
+            .iter()
+            .min_by(|a, b| {
+                let da = ((line.x + a.1 / PX_PER_PT) / self.scale - x).abs();
+                let db = ((line.x + b.1 / PX_PER_PT) / self.scale - x).abs();
+                da.total_cmp(&db)
+            })
+            .map_or(0, |(offset, _)| *offset)
+    }
+
+    /// The caret at a place: its top and its bottom on the slide.
+    pub fn caret(&self, spot: TextSpot) -> Option<((f32, f32), (f32, f32))> {
+        let line = &self.lines[self.line_of(spot)?];
+        let x = self.x_in(line, self.laid_offset(spot));
+        let (top, bottom) = (line.top / self.scale, (line.top + line.height) / self.scale);
+        Some((self.to_slide(x, top), self.to_slide(x, bottom)))
+    }
+
+    /// The place nearest a point of the slide.
+    pub fn spot_at(&self, x: f32, y: f32) -> TextSpot {
+        let (x, y) = self.to_box(x, y);
+        let line = self
+            .lines
+            .iter()
+            .find(|line| y < (line.top + line.height) / self.scale)
+            .or(self.lines.last());
+        let Some(line) = line else {
+            return (0, 0);
+        };
+        let nearest = self.nearest(line, x);
+        (line.paragraph, self.model_offset(line.paragraph, nearest))
+    }
+
+    /// The start and end of the line a place is on.
+    pub fn line_ends(&self, spot: TextSpot) -> (TextSpot, TextSpot) {
+        let Some(line) = self.line_of(spot).map(|index| &self.lines[index]) else {
+            return (spot, spot);
+        };
+        let first = line.stops.first().map_or(0, |stop| stop.0);
+        let end = line.stops.last().map_or(0, |stop| stop.0);
+        // A wrapped line goes on to the next: its end is where that starts,
+        // which is the next line's place, so End stops before it.
+        let wrapped = self
+            .lines
+            .iter()
+            .any(|other| other.paragraph == line.paragraph && other.top > line.top);
+        let end = if wrapped && end > first {
+            line.stops
+                .iter()
+                .rev()
+                .nth(1)
+                .map_or(end, |stop| stop.0)
+                .max(first)
+        } else {
+            end
+        };
+        (
+            (line.paragraph, self.model_offset(line.paragraph, first)),
+            (line.paragraph, self.model_offset(line.paragraph, end)),
+        )
+    }
+
+    /// The place on the line above or below, nearest `x` (in points from
+    /// the box's left; the caret's own when `None`), and that `x`; `None`
+    /// at the first or last line.
+    pub fn vertical(&self, spot: TextSpot, x: Option<f32>, down: bool) -> Option<(TextSpot, f32)> {
+        let index = self.line_of(spot)?;
+        let line = &self.lines[index];
+        let x = x.unwrap_or_else(|| self.x_in(line, self.laid_offset(spot)));
+        let next = if down {
+            index + 1
+        } else {
+            index.checked_sub(1)?
+        };
+        let other = self.lines.get(next)?;
+        let nearest = self.nearest(other, x);
+        Some((
+            (other.paragraph, self.model_offset(other.paragraph, nearest)),
+            x,
+        ))
+    }
+
+    /// The selection from `from` to `to` as a quadrilateral for each line
+    /// it covers, corners on the slide.
+    pub fn highlight(&self, from: TextSpot, to: TextSpot) -> Vec<[(f32, f32); 4]> {
+        let (from, to) = if from <= to { (from, to) } else { (to, from) };
+        let mut shapes = Vec::new();
+        for line in &self.lines {
+            let (first, end) = match (line.stops.first(), line.stops.last()) {
+                (Some(first), Some(end)) => (first.0, end.0),
+                _ => continue,
+            };
+            let starts = (line.paragraph, self.model_offset(line.paragraph, first));
+            let ends = (line.paragraph, self.model_offset(line.paragraph, end));
+            if ends < from || starts >= to {
+                continue;
+            }
+            let left = if from > starts {
+                self.x_in(line, self.laid_offset(from))
+            } else {
+                self.x_in(line, first)
+            };
+            let mut right = if to < ends {
+                self.x_in(line, self.laid_offset(to))
+            } else {
+                self.x_in(line, end)
+            };
+            // A selection going on past a paragraph's end shows a little
+            // of the end, as a space would.
+            if to.0 > line.paragraph && to > ends {
+                right += 4.0;
+            }
+            if right <= left {
+                continue;
+            }
+            let (top, bottom) = (line.top / self.scale, (line.top + line.height) / self.scale);
+            shapes.push([
+                self.to_slide(left, top),
+                self.to_slide(right, top),
+                self.to_slide(right, bottom),
+                self.to_slide(left, bottom),
+            ]);
+        }
+        shapes
+    }
 }
 
 /// The screen, for [`SlidePainter`]: points are drawn `scale` pixels

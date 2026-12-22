@@ -246,7 +246,49 @@ pub(crate) struct SlidePainter<'a> {
     /// Frames to draw shapes in instead of their own: where a drag on
     /// the screen has them for now.
     pub(crate) moved: Option<&'a HashMap<ShapeId, Frame>>,
+    /// Whether empty placeholders show their dashed outline and prompt,
+    /// such as 单击此处添加标题, as PowerPoint's normal view does; not in a
+    /// PDF or a thumbnail.
+    pub(crate) prompts: bool,
+    /// The shape whose text is being edited: its prompt gives way to the
+    /// caret.
+    pub(crate) editing: Option<ShapeId>,
 }
+
+/// Laid out text, and where it goes: the box's top left corner at `(x, y)`
+/// in the coordinates `transform` makes.
+pub(crate) struct PlacedText {
+    pub(crate) laid: TextBox,
+    pub(crate) transform: Affine,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+/// What an empty placeholder prompts for, as Chinese PowerPoint says it.
+fn prompt(kind: PlaceholderKind) -> Option<&'static str> {
+    use PlaceholderKind::*;
+    match kind {
+        Title | CenterTitle => Some("单击此处添加标题"),
+        Subtitle => Some("单击此处添加副标题"),
+        Body | Object => Some("单击此处添加文本"),
+        Picture => Some("单击此处添加图片"),
+        Table => Some("单击此处添加表格"),
+        Chart => Some("单击此处添加图表"),
+        Media => Some("单击此处添加媒体"),
+        Diagram | ClipArt => Some("单击此处添加对象"),
+        Date | Footer | SlideNumber | Header | SlideImage => None,
+    }
+}
+
+/// Whether PowerPoint shrinks the text of a placeholder of this kind when
+/// it overflows (溢出时缩排文字), as its default master has it.
+fn shrinks(kind: PlaceholderKind) -> bool {
+    use PlaceholderKind::*;
+    matches!(kind, Title | CenterTitle | Subtitle | Body | Object)
+}
+
+/// How far an overflowing placeholder's text is shrunk, step by step.
+const SHRINK_STEPS: [f32; 7] = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3];
 
 impl SlidePainter<'_> {
     /// Draws `slide`, whose number is `number`, on a canvas `(width,
@@ -305,13 +347,86 @@ impl SlidePainter<'_> {
         }
         canvas.pop_transform();
 
-        if geometry.text.is_empty() {
+        let editing = self.editing == Some(shape.id);
+        if geometry.text.is_empty() && !editing {
+            if self.prompts
+                && let Some(placeholder) = shape.placeholder
+            {
+                self.prompt(canvas, slide, shape, placeholder.kind, &placed, number);
+            }
             return;
         }
+        if let Some(text) = self.shape_text(canvas.text_scale(), slide, shape, number) {
+            canvas.push_transform(text.transform);
+            canvas.text(&text.laid, text.x, text.y);
+            canvas.pop_transform();
+        }
+    }
+
+    /// An empty placeholder: its dashed outline, and its prompt in grey.
+    fn prompt(
+        &self,
+        canvas: &mut impl Canvas,
+        slide: &Slide,
+        shape: &Shape,
+        kind: PlaceholderKind,
+        placed: &Placed,
+        number: usize,
+    ) {
+        let grey = Color::rgb(0x8C, 0x8C, 0x8C);
+        if let Some(path) = rect_path(0.0, 0.0, placed.width, placed.height) {
+            canvas.push_transform(placed.shape);
+            let mut dashed = Outline::new(Color::rgb(0xA6, 0xA6, 0xA6), 9_525);
+            dashed.dash = Dash::Dash;
+            canvas.stroke_path(&path, &dashed);
+            canvas.pop_transform();
+        }
+        let Some(said) = prompt(kind) else {
+            return;
+        };
+        let mut shown = shape.clone();
+        if let Some(text) = shown.text_mut() {
+            let mut paragraph = text.paragraphs.first().cloned().unwrap_or_default();
+            let format = RunFormat {
+                color: Some(grey),
+                ..paragraph
+                    .runs
+                    .first()
+                    .map(|run| run.format.clone())
+                    .unwrap_or_default()
+            };
+            paragraph.runs = vec![kernova_slides::TextRun {
+                format,
+                ..kernova_slides::TextRun::new(said)
+            }];
+            text.paragraphs = vec![paragraph];
+        }
+        if let Some(text) = self.shape_text(canvas.text_scale(), slide, &shown, number) {
+            canvas.push_transform(text.transform);
+            canvas.text(&text.laid, text.x, text.y);
+            canvas.pop_transform();
+        }
+    }
+
+    /// A shape's text laid out for a canvas whose [`Canvas::text_scale`]
+    /// is `scale`, and where it goes in the slide's coordinates; `None` for
+    /// a shape without text of its own (a picture or a table).
+    pub(crate) fn shape_text(
+        &self,
+        scale: f32,
+        slide: &Slide,
+        shape: &Shape,
+        number: usize,
+    ) -> Option<PlacedText> {
+        let ShapeKind::Geometry(geometry) = &shape.kind else {
+            return None;
+        };
+        let placed = Placed::new(&shape.frame);
+        let outline = preset_outline(geometry, placed.width, placed.height);
         let defaults = TextDefaults::for_shape(slide, shape);
         let (x, y, width, height) = outline.text_rect;
-        self.text(
-            canvas,
+        let shrink = shape.placeholder.is_some_and(|p| shrinks(p.kind));
+        Some(self.place_text(
             &geometry.text,
             &defaults,
             placed.text,
@@ -322,22 +437,34 @@ impl SlidePainter<'_> {
                 height - 2.0 * INSET_Y,
             ),
             number,
-        );
+            scale,
+            shrink,
+        ))
     }
 
-    /// Lays out a text body and draws it in `(x, y, width, height)` of a
-    /// shape, placed by `transform`.
-    fn text(
+    /// Lays out a text body in `(x, y, width, height)` of a shape, placed
+    /// by `transform`, `scale` times larger; shrunk to fit when `shrink`
+    /// and it overflows.
+    #[allow(clippy::too_many_arguments)]
+    fn place_text(
         &self,
-        canvas: &mut impl Canvas,
         text: &TextBody,
         defaults: &TextDefaults,
         transform: Affine,
         (x, y, width, height): (f32, f32, f32, f32),
         number: usize,
-    ) {
-        let scale = canvas.text_scale();
-        let laid = self.layout(text, defaults, width, number, scale);
+        scale: f32,
+        shrink: bool,
+    ) -> PlacedText {
+        let mut laid = self.layout(text, defaults, width, number, scale, 1.0);
+        if shrink && laid.height / scale > height + 0.01 {
+            for factor in SHRINK_STEPS {
+                laid = self.layout(text, defaults, width, number, scale, factor);
+                if laid.height / scale <= height + 0.01 {
+                    break;
+                }
+            }
+        }
         let laid_height = laid.height / scale;
         let anchor = text.anchor.unwrap_or(defaults.anchor);
         let offset = match anchor {
@@ -345,12 +472,16 @@ impl SlidePainter<'_> {
             VerticalAnchor::Middle => (height - laid_height) / 2.0,
             VerticalAnchor::Bottom => height - laid_height,
         };
-        canvas.push_transform(transform);
-        canvas.text(&laid, x, y + offset);
-        canvas.pop_transform();
+        PlacedText {
+            laid,
+            transform,
+            x,
+            y: y + offset,
+        }
     }
 
-    /// Lays out a text body `width` points wide, `scale` times larger.
+    /// Lays out a text body `width` points wide, `scale` times larger, its
+    /// text `shrink` times its size.
     fn layout(
         &self,
         text: &TextBody,
@@ -358,11 +489,12 @@ impl SlidePainter<'_> {
         width: f32,
         number: usize,
         scale: f32,
+        shrink: f32,
     ) -> TextBox {
         let mut paragraphs = box_paragraphs(text, defaults, number);
-        if scale != 1.0 {
+        if scale * shrink != 1.0 {
             for paragraph in &mut paragraphs {
-                scale_paragraph(paragraph, scale);
+                scale_paragraph(paragraph, scale * shrink);
             }
         }
         layout_text_box(
@@ -425,7 +557,7 @@ impl SlidePainter<'_> {
                 let span = (cell.column_span.max(1) as usize).min(columns.len() - c);
                 let width = column_x[c + span] - column_x[c] - 2.0 * INSET_X;
                 let defaults = TextDefaults::table_cell(look.header(r));
-                let text = self.layout(&cell.text, &defaults, width, number, scale);
+                let text = self.layout(&cell.text, &defaults, width, number, scale, 1.0);
                 if cell.row_span <= 1 {
                     height = height.max(text.height / scale + 2.0 * INSET_Y);
                 }
@@ -812,6 +944,23 @@ fn line_ends(canvas: &mut impl Canvas, outline: &Outline, points: &[(f32, f32); 
             canvas.fill_path(&path, outline.color);
         }
     }
+}
+
+/// What a run of a shape's text shows as once the master fills in what it
+/// leaves unset, at a paragraph's `level`; and the alignment and anchor a
+/// paragraph and the text box leave unset get.
+pub(crate) fn shape_defaults(
+    slide: &Slide,
+    shape: &Shape,
+    level: u8,
+    format: &RunFormat,
+) -> (BoxStyle, Alignment, VerticalAnchor) {
+    let defaults = TextDefaults::for_shape(slide, shape);
+    (
+        box_style(format, &defaults, level),
+        defaults.alignment,
+        defaults.anchor,
+    )
 }
 
 /// What a text body's paragraphs and runs leave unset comes from Kernova's

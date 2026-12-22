@@ -134,6 +134,13 @@ pub struct BoxLine {
     /// A paragraph's bullet, on its first line, and where it starts in
     /// points from the box's left edge.
     pub marker: Option<(f32, Fragment)>,
+    /// Which paragraph the line is of, counted from 0.
+    pub paragraph: usize,
+    /// Where each place between characters of the line is: a byte offset
+    /// in the paragraph's text (its runs' text one after another), and the
+    /// distance from the line's `x` in the layout's pixels. The first and
+    /// last are the line's ends.
+    pub stops: Vec<(usize, f32)>,
 }
 
 /// Paragraphs laid out in a box.
@@ -169,7 +176,8 @@ pub fn layout_text_box(
     for (index, paragraph) in paragraphs.iter().enumerate() {
         y += paragraph.space_before.max(0.0);
         let lines = layout_paragraph(paragraph, width.max(0.0), wrap, y, fonts, text_system);
-        for line in lines {
+        for mut line in lines {
+            line.paragraph = index;
             y = line.top + line.height;
             text_box.width = text_box.width.max(line.x + line.width);
             text_box.lines.push(line);
@@ -634,6 +642,11 @@ fn layout_paragraph(
             },
             fragments,
             marker: line_marker.map(|marker| (to_pt(indent_at), marker)),
+            paragraph: 0,
+            stops: positions
+                .iter()
+                .map(|(offset, x)| (*offset, f32::from(*x)))
+                .collect(),
         });
         y += to_pt(height);
     }

@@ -36,6 +36,8 @@ pub fn export_presentation_pdf(
         fonts,
         text_system,
         moved: None,
+        prompts: false,
+        editing: None,
     };
     let mut glyphs = GlyphWriter::new(text_system);
     let mut images = HashMap::new();

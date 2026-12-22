@@ -1359,3 +1359,266 @@ async fn the_selection_is_ordered_aligned_distributed_and_turned(cx: &mut TestAp
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ----- 第 4 步: editing text, and 开始's 字体 and 段落 ---------------------
+
+use kernova_slides::PlaceholderKind;
+
+/// The placeholder of `kind` on the slide shown.
+fn placeholder(
+    shown: &Entity<PresentationWindow>,
+    kind: PlaceholderKind,
+    cx: &mut TestAppContext,
+) -> (ShapeId, Frame) {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shapes
+            .iter()
+            .find(|shape| shape.placeholder.is_some_and(|p| p.kind == kind))
+            .map(|shape| (shape.id, shape.frame))
+            .unwrap_or_else(|| panic!("a {kind:?} placeholder"))
+    })
+}
+
+/// Where the middle of a placeholder is in the window.
+fn middle_of(
+    shown: &Entity<PresentationWindow>,
+    kind: PlaceholderKind,
+    cx: &mut TestAppContext,
+) -> Point<Pixels> {
+    let (_, frame) = placeholder(shown, kind, cx);
+    on_slide(
+        shown,
+        pt(frame.x + frame.width / 2),
+        pt(frame.y + frame.height / 2),
+        cx,
+    )
+}
+
+/// A placeholder's paragraphs: each one's text and level.
+fn paragraphs_of(
+    shown: &Entity<PresentationWindow>,
+    kind: PlaceholderKind,
+    cx: &mut TestAppContext,
+) -> Vec<(String, u8)> {
+    let (id, _) = placeholder(shown, kind, cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current]
+            .shape(id)
+            .and_then(|shape| shape.text())
+            .map(|text| {
+                text.paragraphs
+                    .iter()
+                    .map(|paragraph| (paragraph.text(), paragraph.level))
+                    .filter(|(text, _)| !text.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn type_in(window: AnyWindowHandle, text: &str, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
+        .expect("window is open");
+    settle(window, cx);
+}
+
+fn editing(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| shown.read(cx).is_editing())
+}
+
+#[gpui_kit::test]
+async fn typing_goes_into_empty_placeholders_and_undoes_in_one_step(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("typing", cx).await;
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    assert_eq!(place(&shown, cx), (2, 7));
+    // A click on the empty title, without a drag, puts the caret in it.
+    click_at(window, middle_of(&shown, PlaceholderKind::Title, cx), cx);
+    assert!(editing(&shown, cx));
+    type_in(window, "明年的", cx);
+    type_in(window, "三件事", cx);
+    assert_eq!(
+        paragraphs_of(&shown, PlaceholderKind::Title, cx),
+        vec![("明年的三件事".to_owned(), 0)]
+    );
+    // Both bursts of typing are one step back, and one forward.
+    press(window, "ctrl-z", cx);
+    assert!(paragraphs_of(&shown, PlaceholderKind::Title, cx).is_empty());
+    press(window, "ctrl-y", cx);
+    assert_eq!(paragraphs_of(&shown, PlaceholderKind::Title, cx).len(), 1);
+    // In the body Enter starts a paragraph; Tab puts it a level down and
+    // Shift+Tab back up.
+    click_at(window, middle_of(&shown, PlaceholderKind::Object, cx), cx);
+    assert!(editing(&shown, cx));
+    type_in(window, "文档", cx);
+    press(window, "enter", cx);
+    press(window, "tab", cx);
+    type_in(window, "先做显示", cx);
+    press(window, "enter", cx);
+    press(window, "shift-tab", cx);
+    type_in(window, "表格", cx);
+    assert_eq!(
+        paragraphs_of(&shown, PlaceholderKind::Object, cx),
+        vec![
+            ("文档".to_owned(), 0),
+            ("先做显示".to_owned(), 1),
+            ("表格".to_owned(), 0)
+        ]
+    );
+    // Backspace takes back a character, and at a paragraph's start joins
+    // it to the one before.
+    press(window, "backspace", cx);
+    press(window, "backspace", cx);
+    press(window, "backspace", cx);
+    assert_eq!(
+        paragraphs_of(&shown, PlaceholderKind::Object, cx),
+        vec![("文档".to_owned(), 0), ("先做显示".to_owned(), 1)]
+    );
+    // Escape stops editing and leaves the body selected; Enter goes back
+    // in with all its text selected, so typing replaces it.
+    press(window, "escape", cx);
+    assert!(!editing(&shown, cx));
+    assert_eq!(selected(&shown, cx).len(), 1);
+    press(window, "enter", cx);
+    assert!(editing(&shown, cx));
+    type_in(window, "全换了", cx);
+    assert_eq!(
+        paragraphs_of(&shown, PlaceholderKind::Object, cx),
+        vec![("全换了".to_owned(), 0)]
+    );
+    // A click elsewhere stops editing.
+    click_at(window, on_slide(&shown, 4.0, 4.0, cx), cx);
+    assert!(!editing(&shown, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn an_input_method_selection_and_formatting_change_the_text(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+    let (dir, window, shown) = sample_window("format", cx).await;
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    focus_slide(window, &shown, cx);
+    click_at(window, middle_of(&shown, PlaceholderKind::Object, cx), cx);
+    assert!(editing(&shown, cx));
+    press(window, "ctrl-home", cx);
+    // An input method composes "xin" in place, then puts in 新.
+    act(window, &shown, cx, |this, window, cx| {
+        this.replace_and_mark_text_in_range(None, "xin", Some(3..3), window, cx);
+    });
+    act(window, &shown, cx, |this, window, cx| {
+        assert_eq!(this.marked_text_range(window, cx), Some(0..3));
+    });
+    assert!(
+        paragraphs_of(&shown, PlaceholderKind::Object, cx)[0]
+            .0
+            .starts_with("xin文档")
+    );
+    act(window, &shown, cx, |this, window, cx| {
+        this.replace_text_in_range(None, "新", window, cx);
+    });
+    let body = paragraphs_of(&shown, PlaceholderKind::Object, cx);
+    assert_eq!(body[0].0, "新文档：Word 常用的功能都能用");
+    // Home, then Shift+End selects the line; Ctrl+B makes it bold and
+    // nothing else; 加粗 shows it.
+    press(window, "home", cx);
+    press(window, "shift-end", cx);
+    press(window, "ctrl-c", cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("新文档：Word 常用的功能都能用".to_owned())
+    );
+    press(window, "ctrl-b", cx);
+    let (id, _) = placeholder(&shown, PlaceholderKind::Object, cx);
+    let bold = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| -> Vec<bool> {
+        cx.update(|cx| {
+            let this = shown.read(cx);
+            let text = this.presentation.slides()[this.current]
+                .shape(id)
+                .and_then(|shape| shape.text())
+                .cloned()
+                .unwrap_or_default();
+            text.paragraphs
+                .iter()
+                .map(|p| p.runs.iter().all(|run| run.format.bold == Some(true)))
+                .collect()
+        })
+    };
+    assert_eq!(bold(&shown, cx), vec![true, false, false, false, false]);
+    cx.update(|cx| assert_eq!(shown.read(cx).current_format().0.bold, Some(true)));
+    // Ctrl+X cuts the line, Ctrl+V puts it back.
+    press(window, "ctrl-x", cx);
+    assert_eq!(
+        paragraphs_of(&shown, PlaceholderKind::Object, cx)[0].0,
+        "页眉页脚、目录、批注和修订"
+    );
+    press(window, "ctrl-v", cx);
+    assert_eq!(
+        paragraphs_of(&shown, PlaceholderKind::Object, cx)[0].0,
+        "新文档：Word 常用的功能都能用"
+    );
+    // With the body selected and no text edited, 居中 and 增大字号 change
+    // all its text.
+    press(window, "escape", cx);
+    click_id(window, "align-centre", cx);
+    click_id(window, "grow-font", cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let text = this.presentation.slides()[this.current]
+            .shape(id)
+            .and_then(|shape| shape.text())
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            text.paragraphs
+                .iter()
+                .all(|p| p.alignment == Some(kernova_slides::Alignment::Center))
+        );
+        assert!(
+            text.runs().all(|run| run.format.size.is_some()),
+            "增大字号 sizes every run"
+        );
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn text_too_long_for_a_placeholder_shrinks_to_fit(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("shrink", cx).await;
+    click_label(window, "幻灯片 2：今年做了什么", cx);
+    focus_slide(window, &shown, cx);
+    let (id, frame) = placeholder(&shown, PlaceholderKind::Object, cx);
+    click_at(window, middle_of(&shown, PlaceholderKind::Object, cx), cx);
+    press(window, "ctrl-end", cx);
+    for line in 0..12 {
+        press(window, "enter", cx);
+        type_in(
+            window,
+            &format!("多出来的第 {line} 行，放不下的时候缩小"),
+            cx,
+        );
+    }
+    let height = cx
+        .update_window(window, |_, window, cx| {
+            let this = shown.read(cx);
+            kernova_editor::slide_view::shape_text(
+                &this.presentation,
+                this.current,
+                id,
+                &this.fonts,
+                1.0,
+                window,
+            )
+            .map(|text| text.height())
+        })
+        .expect("window is open")
+        .expect("the body's text");
+    assert!(
+        height <= pt(frame.height) + 0.5,
+        "the text, {height} points tall, fits the body's {} points",
+        pt(frame.height)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

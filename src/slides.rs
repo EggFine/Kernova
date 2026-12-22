@@ -12,6 +12,8 @@ mod operations;
 mod ribbon;
 #[cfg(test)]
 mod tests;
+mod text_edit;
+mod text_ops;
 
 use crate::workspace::{self, system_mode};
 use gpui_kit::assets::IconName;
@@ -21,7 +23,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_editor::fonts::FontBook;
 use kernova_editor::layout::PX_PER_PT;
-use kernova_editor::slide_view::{SlidePictures, paint_slide, paint_slide_moved, slide_points};
+use kernova_editor::slide_view::{
+    SlideOptions, SlidePictures, paint_slide, paint_slide_with, slide_points,
+};
 use kernova_format::{FileKind, PresentationFormat};
 use kernova_slides::{EditError, History, Layout, Origin, Presentation, SlideId, Tx};
 use neo_ui::chrome::Titlebar;
@@ -105,6 +109,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-v", "ctrl-v"), PasteSlides, Some(CONTEXT)),
     ]);
     objects::bind_keys(cx, key);
+    text_edit::bind_keys(cx, key);
 }
 
 /// Whether a file holds a presentation: by its extension, or by its
@@ -246,6 +251,8 @@ fn slide_label(presentation: &Presentation, ix: usize) -> String {
 enum EditKind {
     Other,
     Notes(SlideId),
+    /// Typing in a shape's text.
+    Text(kernova_slides::ShapeId),
 }
 
 pub struct PresentationWindow {
@@ -282,8 +289,12 @@ pub struct PresentationWindow {
     context_menu: Option<neo_ui::PointMenu>,
     notes: notes::NotesPane,
     ribbon_collapsed: bool,
+    /// 字体's lists and its colour button.
+    home: ribbon::TextTools,
     /// The shapes selected on the slide shown, and a drag on it.
     objects: objects::Objects,
+    /// The shape whose text is being edited, and where in it.
+    text: Option<text_edit::TextEdit>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -320,6 +331,7 @@ impl PresentationWindow {
         tests::OPENED.with(|opened| opened.borrow_mut().push(cx.entity().downgrade()));
         let notes = notes::NotesPane::new(window, cx);
         let typed = cx.subscribe_in(&notes.input, window, Self::notes_event);
+        let home = ribbon::TextTools::new(&fonts);
         let mut this = PresentationWindow {
             presentation,
             history: History::new(100),
@@ -345,7 +357,9 @@ impl PresentationWindow {
             context_menu: None,
             notes,
             ribbon_collapsed: false,
+            home,
             objects: objects::Objects::default(),
+            text: None,
             _subscriptions: vec![picked, appearance, typed],
         };
         this.show_slide(0, cx);
@@ -1045,7 +1059,7 @@ impl PresentationWindow {
 
     /// The slide shown, on the grey of PowerPoint's work area: centred while
     /// it fits, scrolled once it is larger than the window.
-    fn slide_area(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn slide_area(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (work, border, muted) = (theme.muted, theme.border, theme.muted_foreground);
         let zoom = self.shown_zoom();
@@ -1067,6 +1081,7 @@ impl PresentationWindow {
                 self.pictures.clone(),
             );
             let moved = self.moved_frames();
+            let editing = self.editing_shape();
             let drawn = self.objects.bounds.clone();
             div()
                 .id("slide")
@@ -1080,13 +1095,17 @@ impl PresentationWindow {
                     canvas(
                         move |bounds, _, _| drawn.set(bounds),
                         move |bounds, _, window, cx| {
-                            paint_slide_moved(
+                            paint_slide_with(
                                 &presentation,
                                 current,
                                 bounds,
                                 &fonts,
                                 &pictures,
-                                moved.as_ref(),
+                                SlideOptions {
+                                    moved: moved.as_ref(),
+                                    prompts: true,
+                                    editing,
+                                },
                                 window,
                                 cx,
                             )
@@ -1098,8 +1117,11 @@ impl PresentationWindow {
         });
         let shown = cx.entity().downgrade();
         let area = self.area.clone();
-        let overlay = self.objects_overlay();
-        let context = if self.any_selected() {
+        let overlay = self.objects_overlay(self.text_marks(window));
+        let typing = self.is_editing().then(|| (self.focus.clone(), cx.entity()));
+        let context = if self.is_editing() {
+            "SlideView Objects Text"
+        } else if self.any_selected() {
             "SlideView Objects"
         } else {
             SLIDE_CONTEXT
@@ -1193,11 +1215,18 @@ impl PresentationWindow {
                 let laid = overlay.clone();
                 canvas(
                     move |_, window, _| laid.prepaint(window),
-                    move |bounds, hitboxes: Vec<(Hitbox, CursorStyle)>, window, _| {
+                    move |bounds, hitboxes: Vec<(Hitbox, CursorStyle)>, window, cx| {
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
                             overlay.paint(&hitboxes, window)
                         });
-                        if !overlay.dragging {
+                        if let Some((focus, shown)) = typing.clone() {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, shown),
+                                cx,
+                            );
+                        }
+                        if !overlay.dragging && !overlay.selecting {
                             return;
                         }
                         let moving = shown.clone();
@@ -1310,7 +1339,7 @@ impl Render for PresentationWindow {
         let title_bar = self.title_bar(cx);
         let ribbon = self.ribbon(cx);
         let pane = self.slide_pane(cx);
-        let area = self.slide_area(cx);
+        let area = self.slide_area(window, cx);
         let notes = self.notes_pane(cx);
         let status = self.status_bar(window, cx);
         v_flex()
@@ -1355,6 +1384,43 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::nudge_right_little))
             .on_action(cx.listener(Self::nudge_up_little))
             .on_action(cx.listener(Self::nudge_down_little))
+            .on_action(cx.listener(Self::edit_text))
+            .on_action(cx.listener(Self::stop_editing_text))
+            .on_action(cx.listener(Self::text_backspace))
+            .on_action(cx.listener(Self::text_delete))
+            .on_action(cx.listener(Self::text_new_paragraph))
+            .on_action(cx.listener(Self::text_line_break))
+            .on_action(cx.listener(Self::text_left))
+            .on_action(cx.listener(Self::text_right))
+            .on_action(cx.listener(Self::text_up))
+            .on_action(cx.listener(Self::text_down))
+            .on_action(cx.listener(Self::text_home))
+            .on_action(cx.listener(Self::text_end))
+            .on_action(cx.listener(Self::text_start))
+            .on_action(cx.listener(Self::text_finish))
+            .on_action(cx.listener(Self::text_select_left))
+            .on_action(cx.listener(Self::text_select_right))
+            .on_action(cx.listener(Self::text_select_up))
+            .on_action(cx.listener(Self::text_select_down))
+            .on_action(cx.listener(Self::text_select_home))
+            .on_action(cx.listener(Self::text_select_end))
+            .on_action(cx.listener(Self::text_select_all))
+            .on_action(cx.listener(Self::text_copy))
+            .on_action(cx.listener(Self::text_cut))
+            .on_action(cx.listener(Self::text_paste))
+            .on_action(cx.listener(Self::text_indent))
+            .on_action(cx.listener(Self::text_outdent))
+            .on_action(cx.listener(Self::toggle_bold))
+            .on_action(cx.listener(Self::toggle_italic))
+            .on_action(cx.listener(Self::toggle_underline))
+            .on_action(cx.listener(Self::toggle_strike))
+            .on_action(cx.listener(Self::grow_font))
+            .on_action(cx.listener(Self::shrink_font))
+            .on_action(cx.listener(Self::align_left))
+            .on_action(cx.listener(Self::align_centre))
+            .on_action(cx.listener(Self::align_right))
+            .on_action(cx.listener(Self::justify))
+            .on_action(cx.listener(Self::clear_formatting))
             .child(title_bar)
             .child(ribbon)
             .child(

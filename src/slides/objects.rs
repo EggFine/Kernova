@@ -12,6 +12,7 @@
 //! The frames, handles and guides are [`crate::frame_edit`]'s, which knows
 //! nothing of slides; this is what ties them to the presentation.
 
+use super::text_edit::{TextMarks, clicks_into_text, has_text};
 use super::{CopySlides, CutSlides, PasteSlides, PresentationWindow, SLIDE_CONTEXT};
 use crate::frame_edit::{
     self, FrameBox, Gesture, Hit, Item, Kind, Look, Mods, Preview, Pt, Rect, View,
@@ -124,6 +125,9 @@ pub(super) struct ObjectDrag {
     clicked: Option<ShapeId>,
     /// A marquee with Shift or Ctrl adds to the selection.
     extend: bool,
+    /// A placeholder or text box pressed, and where on the slide: a click
+    /// on it, without a drag, puts the caret there.
+    text_at: Option<(ShapeId, (f32, f32))>,
 }
 
 /// Which shapes are selected, on which slide, and the drag under way.
@@ -159,6 +163,10 @@ pub(super) struct ObjectsOverlay {
     pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) width: f32,
     pub(super) dragging: bool,
+    /// The text selected and the caret, in the shape being edited.
+    pub(super) marks: TextMarks,
+    /// Whether a drag is selecting text.
+    pub(super) selecting: bool,
 }
 
 impl ObjectsOverlay {
@@ -185,6 +193,40 @@ impl ObjectsOverlay {
         frame_edit::paint_guides(&self.guides, &view, &self.look, window);
         if let Some(area) = self.marquee {
             frame_edit::paint_marquee(area, &view, &self.look, window);
+        }
+        self.paint_marks(&view, window);
+    }
+
+    /// The text selected, an input method's composition underlined, and
+    /// the caret.
+    fn paint_marks(&self, view: &View, window: &mut Window) {
+        let screen = |(x, y): (f32, f32)| view.screen(Pt::new(f64::from(x), f64::from(y)));
+        for quad in &self.marks.highlight {
+            let mut path = PathBuilder::fill();
+            path.move_to(screen(quad[0]));
+            for corner in &quad[1..] {
+                path.line_to(screen(*corner));
+            }
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, gpui_kit::hsla(0.58, 0.75, 0.55, 0.32));
+            }
+        }
+        for quad in &self.marks.composing {
+            let mut line = PathBuilder::stroke(px(1.0));
+            line.move_to(screen(quad[3]));
+            line.line_to(screen(quad[2]));
+            if let Ok(path) = line.build() {
+                window.paint_path(path, gpui_kit::black());
+            }
+        }
+        if let Some((top, bottom)) = self.marks.caret {
+            let mut line = PathBuilder::stroke(px(1.5));
+            line.move_to(screen(top));
+            line.line_to(screen(bottom));
+            if let Ok(path) = line.build() {
+                window.paint_path(path, gpui_kit::black());
+            }
         }
     }
 }
@@ -365,6 +407,11 @@ impl PresentationWindow {
     }
 
     /// The selected shapes on the slide shown, back to front.
+    /// A shape on the slide shown.
+    pub(super) fn shape_on_slide(&self, id: ShapeId) -> Option<&Shape> {
+        self.presentation.slides().get(self.current)?.shape(id)
+    }
+
     pub(super) fn selected_shapes(&self) -> Vec<ShapeId> {
         let Some(slide) = self.shown_slide() else {
             return Vec::new();
@@ -420,7 +467,7 @@ impl PresentationWindow {
         })
     }
 
-    pub(super) fn objects_overlay(&self) -> ObjectsOverlay {
+    pub(super) fn objects_overlay(&self, marks: TextMarks) -> ObjectsOverlay {
         let selected = self.selected_shapes();
         let moved: HashMap<u64, FrameBox> = self
             .objects
@@ -458,6 +505,8 @@ impl PresentationWindow {
             bounds: self.objects.bounds.clone(),
             width: slide_points(&self.presentation).0,
             dragging: self.objects.drag.is_some(),
+            marks,
+            selecting: self.is_selecting_text(),
         }
     }
 
@@ -475,8 +524,30 @@ impl PresentationWindow {
         let items = self.items();
         let selected: Vec<u64> = self.selected_shapes().iter().map(|id| id.0).collect();
         let at = view.page(event.position);
+        let point = (at.x as f32, at.y as f32);
         let held = mods(&event.modifiers, cx);
         let adding = held.shift || held.ctrl;
+        let target = frame_edit::hit(&items, &selected, event.position, &view);
+        window.focus(&self.focus, cx);
+        // While a shape's text is edited, a press in it moves the caret or
+        // selects; a press anywhere else stops editing first.
+        if let Some(editing) = self.editing_shape() {
+            if matches!(target, Hit::Item(key) if key == editing.0) {
+                self.text_press(point, held.shift, event.click_count, window, cx);
+                return;
+            }
+            self.stop_editing(cx);
+        }
+        // A double click on a shape with text picks the word there.
+        if let Hit::Item(key) = target
+            && event.click_count >= 2
+            && !adding
+            && self.shape_on_slide(ShapeId(key)).is_some_and(has_text)
+        {
+            self.select_shapes(vec![ShapeId(key)], cx);
+            self.edit_at(ShapeId(key), point, true, window, cx);
+            return;
+        }
         let pick = |keys: &[u64]| -> Vec<Item> {
             items
                 .iter()
@@ -485,10 +556,14 @@ impl PresentationWindow {
                 .collect()
         };
         let mut clicked = None;
-        let gesture = match frame_edit::hit(&items, &selected, event.position, &view) {
+        let mut text_at = None;
+        let gesture = match target {
             Hit::Handle(key, handle) => Gesture::resizing(at, key, handle, pick(&selected)),
             Hit::Item(key) => {
                 let id = ShapeId(key);
+                if !adding && self.shape_on_slide(id).is_some_and(clicks_into_text) {
+                    text_at = Some((id, point));
+                }
                 let mut chosen = selected.clone();
                 if adding {
                     // Shift or Ctrl adds the shape, or takes it away.
@@ -524,9 +599,9 @@ impl PresentationWindow {
             started: false,
             clicked,
             extend: adding,
+            text_at,
         });
         self.objects.preview = None;
-        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -536,6 +611,15 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_selecting_text() {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.text_release();
+            } else if let Some(view) = self.view() {
+                let at = view.page(event.position);
+                self.text_drag((at.x as f32, at.y as f32), window, cx);
+            }
+            return;
+        }
         let Some(drag) = &mut self.objects.drag else {
             return;
         };
@@ -570,6 +654,10 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_selecting_text() {
+            self.text_release();
+            cx.notify();
+        }
         let Some(drag) = self.objects.drag.take() else {
             return;
         };
@@ -578,6 +666,9 @@ impl PresentationWindow {
         if !drag.started {
             if let Some(id) = drag.clicked {
                 self.select_shapes(vec![id], cx);
+            }
+            if let Some((id, at)) = drag.text_at {
+                self.edit_at(id, at, false, window, cx);
             }
             return;
         }
