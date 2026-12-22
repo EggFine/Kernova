@@ -51,7 +51,7 @@ impl PresentationWindow {
                 .unwrap_or_default(),
             saved_at: recovery::now(),
         };
-        let revision = self.revision;
+        let revision = self.history.revision();
         let Some(autosave) = &mut self.autosave else {
             return;
         };
@@ -108,7 +108,10 @@ impl PresentationWindow {
     /// Opens recovered copies: the first presentation in this window if it
     /// holds nothing yet, the others in windows of their own kind.
     fn recover(&mut self, mut orphans: Vec<Orphan>, window: &mut Window, cx: &mut Context<Self>) {
-        let pristine = self.file.is_none() && self.revision == 0 && !self.is_modified();
+        let pristine = self.file.is_none()
+            && !self.history.can_undo()
+            && !self.history.can_redo()
+            && !self.is_modified();
         let first = orphans
             .iter()
             .position(|orphan| orphan.info().kind == CopyKind::Presentation);
@@ -149,9 +152,9 @@ impl PresentationWindow {
             })
         });
         self.replace(presentation, cx);
-        // Not saved: a revision no edit reaches.
-        self.saved_revision = u64::MAX;
-        let revision = self.revision;
+        // Not saved in any state the history has.
+        self.saved_revision = None;
+        let revision = self.history.revision();
         match &mut self.autosave {
             Some(autosave) => autosave.adopt(orphan, revision),
             None => orphan.discard(),

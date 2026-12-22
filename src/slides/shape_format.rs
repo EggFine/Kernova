@@ -269,7 +269,7 @@ impl PresentationWindow {
         let weight = Button::new("shape-weight")
             .ghost()
             .compact()
-            .icon(IconName::LineStyle)
+            .icon(gpui_kit::component::Icon::default().path(crate::assets::LINE_WEIGHT))
             .label("粗细")
             .tooltip("粗细：所选形状线条的宽度")
             .disabled(!lines)
@@ -371,7 +371,9 @@ impl PresentationWindow {
         let fill = id == "shape-fill";
         let shown = cx.entity().downgrade();
         let menu = ColourMenu::new(SharedString::from(format!("{id}-menu")))
-            .theme(theme_shades(&neo_look::theme_colours()))
+            .theme(theme_shades(&super::ribbon::theme_palette(
+                self.presentation.theme(),
+            )))
             .standard(neo_look::standard_colours())
             .recent(self.home.shape.recent.clone())
             .none(none)

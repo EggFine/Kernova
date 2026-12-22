@@ -154,3 +154,55 @@ fn edited_presentations_round_trip() {
     assert!(back.warnings.is_empty(), "{:?}", back.warnings);
     assert_eq!(back.presentation, pres);
 }
+
+#[test]
+fn gradient_and_picture_backgrounds_are_written() {
+    use kernova_slides::{Background, BackgroundPicture, Color, Gradient, ImageData};
+    let mut pres = Presentation::new();
+    pres.edit(Origin::User, |tx| {
+        let first = tx.add_slide(0, Layout::Blank)?;
+        let second = tx.add_slide(1, Layout::Blank)?;
+        tx.set_background(
+            first,
+            Some(Background::Gradient(Gradient::two(
+                Color::rgb(0x10, 0x20, 0x30),
+                Color::rgb(0xF0, 0xE0, 0xD0),
+                90.0,
+            ))),
+        )?;
+        let image = tx.add_image(ImageData::from_bytes(common::png()).unwrap())?;
+        tx.set_background(
+            second,
+            Some(Background::Picture(BackgroundPicture { image, tile: true })),
+        )
+    })
+    .unwrap();
+    let bytes = kernova_pptx::export(&pres).unwrap();
+    keep("backgrounds.pptx", &bytes);
+    let first = part(&bytes, "ppt/slides/slide1.xml").unwrap();
+    for wanted in [
+        "<p:bg><p:bgPr><a:gradFill",
+        "<a:gs pos=\"0\"><a:srgbClr val=\"102030\"/></a:gs>",
+        "<a:gs pos=\"100000\"><a:srgbClr val=\"F0E0D0\"/></a:gs>",
+        "<a:lin ang=\"5400000\"",
+    ] {
+        assert!(first.contains(wanted), "{wanted} not in {first}");
+    }
+    let second = part(&bytes, "ppt/slides/slide2.xml").unwrap();
+    assert!(second.contains("<a:blipFill"), "{second}");
+    assert!(second.contains("<a:tile "), "{second}");
+    let rels = part(&bytes, "ppt/slides/_rels/slide2.xml.rels").unwrap();
+    let target = rels
+        .split("Target=\"../media/")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the picture is related");
+    assert!(
+        unzip(&bytes)
+            .iter()
+            .any(|(name, _)| name == &format!("ppt/media/{target}")),
+        "ppt/media/{target} is missing"
+    );
+    // The file opens again, whatever of the backgrounds is read back.
+    kernova_pptx::import(&bytes).unwrap();
+}

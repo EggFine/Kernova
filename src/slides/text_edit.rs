@@ -697,9 +697,9 @@ impl PresentationWindow {
         });
     }
 
-    /// How the first text typed in an empty shape looks: white on a dark
-    /// fill, as PowerPoint's shapes write it, unless it is a placeholder
-    /// or a text box, whose text comes from the master.
+    /// How the first text typed in an empty shape looks: the theme's first
+    /// light colour on a dark fill, as PowerPoint's shapes write it, unless
+    /// it is a placeholder or a text box, whose text comes from the master.
     fn first_typing(&self) -> RunFormat {
         let Some(shape) = self.editing_shape().and_then(|id| self.shape_on_slide(id)) else {
             return RunFormat::default();
@@ -713,7 +713,7 @@ impl PresentationWindow {
         });
         if shape.placeholder.is_none() && !geometry.text_box && dark {
             RunFormat {
-                color: Some(kernova_slides::Color::rgb(0xFF, 0xFF, 0xFF)),
+                color: Some(self.presentation.theme().colors.light1),
                 ..RunFormat::default()
             }
         } else {

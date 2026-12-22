@@ -4,9 +4,9 @@
 use crate::shape::{Crop, Frame, Geometry, Outline, Picture, Shape, ShapeKind, Table};
 use crate::slide::{Layout, Slide, SlideProps};
 use crate::text::{RunFormat, TextBody, TextParagraph, paragraphs_from_text};
-use crate::{EditError, Presentation, ShapeId, SlideId, SlideSize};
+use crate::{Background, EditError, Presentation, ShapeId, SlideId, SlideSize, Theme};
 use kernova_document::{Color, ImageData, ImageId, Metadata, Origin};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// One reversible change. Each step records the state it replaces, so
@@ -40,6 +40,10 @@ pub enum Step {
     SetMeta {
         old: Box<Metadata>,
         new: Box<Metadata>,
+    },
+    SetTheme {
+        old: Box<Theme>,
+        new: Box<Theme>,
     },
     /// Adds (`old` is `None`) or removes (`new` is `None`) a picture's
     /// data.
@@ -83,6 +87,10 @@ impl Step {
                 new: *old,
             },
             Step::SetMeta { old, new } => Step::SetMeta {
+                old: new.clone(),
+                new: old.clone(),
+            },
+            Step::SetTheme { old, new } => Step::SetTheme {
                 old: new.clone(),
                 new: old.clone(),
             },
@@ -269,6 +277,8 @@ impl Presentation {
                 if self.slides()[index].props() != **old {
                     return Err(EditError::Mismatch);
                 }
+                self.check_background(new.background.as_ref())
+                    .map_err(|_| EditError::Mismatch)?;
                 self.slides_mut()[index].set_props((**new).clone());
             }
             Step::SetSlideSize { old, new } => {
@@ -282,6 +292,13 @@ impl Presentation {
                     return Err(EditError::Mismatch);
                 }
                 self.set_meta_raw((**new).clone());
+            }
+            Step::SetTheme { old, new } => {
+                if self.theme() != &**old {
+                    return Err(EditError::Mismatch);
+                }
+                self.check_theme(new).map_err(|_| EditError::Mismatch)?;
+                self.set_theme_raw((**new).clone());
             }
             Step::SetImage { id, old, new } => {
                 if self.image(*id) != old.as_deref() {
@@ -429,13 +446,90 @@ impl Tx<'_> {
         self.update_props(slide, |props| props.notes = notes)
     }
 
-    /// Gives the slide a solid background, or with `None` the master's.
+    /// Gives the slide a background of its own, or with `None` the
+    /// theme's.
     pub fn set_background(
         &mut self,
         slide: SlideId,
-        background: Option<Color>,
+        background: Option<Background>,
     ) -> Result<(), EditError> {
+        if let Some(background) = &background {
+            background.check()?;
+        }
+        self.pres.check_background(background.as_ref())?;
         self.update_props(slide, |props| props.background = background)
+    }
+
+    /// Changes the theme, and nothing else.
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), EditError> {
+        self.pres.check_theme(&theme)?;
+        let old = self.pres.theme().clone();
+        if old == theme {
+            return Ok(());
+        }
+        self.push(Step::SetTheme {
+            old: Box::new(old),
+            new: Box::new(theme),
+        })
+    }
+
+    /// Changes the theme as PowerPoint's 设计 tab does: what is coloured in
+    /// the old theme's colours takes the new theme's, in shapes, their
+    /// text, tables and slides' backgrounds, and text set in the old
+    /// theme's fonts takes the new one's.
+    ///
+    /// `shades` pairs more colours of the old theme with the new theme's:
+    /// the lighter and darker rows a colour menu offers under each theme
+    /// colour, so a colour picked from them follows the theme too.
+    pub fn apply_theme(
+        &mut self,
+        theme: Theme,
+        shades: &[(Color, Color)],
+    ) -> Result<(), EditError> {
+        let old = self.pres.theme().clone();
+        let mut recolor = old.recolor(&theme);
+        for &(from, to) in shades {
+            if from != to {
+                for map in [
+                    &mut recolor.colors,
+                    &mut recolor.text,
+                    &mut recolor.background,
+                ] {
+                    map.entry(from).or_insert(to);
+                }
+            }
+        }
+        let fonts: Vec<(String, String)> = [
+            (&old.fonts.heading.latin, &theme.fonts.heading.latin),
+            (
+                &old.fonts.heading.east_asian,
+                &theme.fonts.heading.east_asian,
+            ),
+            (&old.fonts.body.latin, &theme.fonts.body.latin),
+            (&old.fonts.body.east_asian, &theme.fonts.body.east_asian),
+        ]
+        .into_iter()
+        .filter(|(from, to)| from != to && !from.is_empty())
+        .map(|(from, to)| (from.clone(), to.clone()))
+        .collect();
+        self.set_theme(theme)?;
+        let slides: Vec<(SlideId, Option<Background>)> = self
+            .pres
+            .slides()
+            .iter()
+            .map(|slide| (slide.id, slide.background.clone()))
+            .collect();
+        for (slide, background) in slides {
+            let recolored = crate::theme::recolor_background(&background, &recolor.background);
+            if recolored != background {
+                self.update_props(slide, |props| props.background = recolored)?;
+            }
+        }
+        let ids: Vec<ShapeId> = self.pres.shapes().map(|(_, shape)| shape.id).collect();
+        for id in ids {
+            self.update_shape(id, |shape| recolor_shape(shape, &recolor, &fonts))?;
+        }
+        Ok(())
     }
 
     /// Hides the slide from the slide show, or shows it again.
@@ -583,14 +677,18 @@ impl Tx<'_> {
     ) -> Result<ShapeId, EditError> {
         let number = self.shape_number(slide)?;
         let line = preset == "line" || preset.contains("Connector");
+        let accent = self.pres.theme().accent1();
         let shape = Shape::new(
             ShapeId(0),
             format!("{} {number}", if line { "Connector" } else { "Shape" }),
             frame,
             ShapeKind::Geometry(Geometry {
                 preset: preset.to_owned(),
-                fill: (!line).then_some(Color::rgb(0x44, 0x72, 0xC4)),
-                outline: Some(Outline::new(Color::rgb(0x2F, 0x52, 0x8F), 12_700)),
+                fill: (!line).then_some(accent),
+                outline: Some(Outline::new(
+                    crate::shade(accent, crate::LINE_SHADE),
+                    12_700,
+                )),
                 ..Geometry::default()
             }),
         );
@@ -982,6 +1080,59 @@ impl Tx<'_> {
         self.pres.apply_step(&step)?;
         self.steps.push(step);
         Ok(())
+    }
+}
+
+/// A shape with its colours mapped through `recolor` and its fonts
+/// through `fonts`: its fill and line, its text's colours and fonts, and
+/// its table's cells. Text on a filled shape or in a table keeps to its
+/// slot's colour; text over the slide follows the themes' text colours.
+fn recolor_shape(shape: &mut Shape, recolor: &crate::Recolor, fonts: &[(String, String)]) {
+    let swap = |map: &HashMap<Color, Color>, color: &mut Color| {
+        if let Some(next) = map.get(color) {
+            *color = *next;
+        }
+    };
+    let text = |body: &mut TextBody, map: &HashMap<Color, Color>| {
+        for run in body.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
+            if let Some(color) = &mut run.format.color {
+                swap(map, color);
+            }
+            for font in [&mut run.format.font, &mut run.format.font_east_asian]
+                .into_iter()
+                .flatten()
+            {
+                if let Some((_, next)) = fonts.iter().find(|(from, _)| from == font) {
+                    *font = next.clone();
+                }
+            }
+        }
+    };
+    match &mut shape.kind {
+        ShapeKind::Geometry(geometry) => {
+            let filled = geometry.fill.is_some();
+            if let Some(fill) = &mut geometry.fill {
+                swap(&recolor.colors, fill);
+            }
+            if let Some(outline) = &mut geometry.outline {
+                swap(&recolor.colors, &mut outline.color);
+            }
+            let map = if filled {
+                &recolor.colors
+            } else {
+                &recolor.text
+            };
+            text(&mut geometry.text, map);
+        }
+        ShapeKind::Table(table) => {
+            for cell in table.rows.iter_mut().flat_map(|row| row.cells.iter_mut()) {
+                if let Some(fill) = &mut cell.fill {
+                    swap(&recolor.colors, fill);
+                }
+                text(&mut cell.text, &recolor.colors);
+            }
+        }
+        ShapeKind::Picture(_) => {}
     }
 }
 
