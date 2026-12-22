@@ -14,7 +14,7 @@ use std::borrow::Cow;
 
 /// Elements nested deeper than this are rejected, which keeps recursive
 /// walks over the tree (and dropping it) well within the stack.
-const MAX_DEPTH: usize = 256;
+pub(crate) const MAX_DEPTH: usize = 256;
 
 const NAMESPACES: &[(&str, &str)] = &[
     (
@@ -80,7 +80,130 @@ const NAMESPACES: &[(&str, &str)] = &[
     ),
     ("http://purl.oclc.org/ooxml/officeDocument/math", "m"),
     ("http://www.w3.org/XML/1998/namespace", "xml"),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
+        "ap",
+    ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes",
+        "vt",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes",
+        "vt",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2014/chartex",
+        "cx",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2010/slicer",
+        "sle",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2012/timeslicer",
+        "tsle",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/extendedProperties",
+        "ap",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/chart",
+        "c",
+    ),
+    ("http://purl.oclc.org/ooxml/drawingml/chart", "c"),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+        "xdr",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing",
+        "xdr",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+        "dgm",
+    ),
+    ("http://purl.oclc.org/ooxml/drawingml/diagram", "dgm"),
+    ("urn:schemas-microsoft-com:office:office", "o"),
+    ("urn:schemas-microsoft-com:office:excel", "xvml"),
+    (
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        "wps",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+        "wpg",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+        "wpc",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2010/wordml",
+        "w14",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2012/wordml",
+        "w15",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2016/wordml/cid",
+        "w16cid",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2018/wordml/cex",
+        "w16cex",
+    ),
+    (
+        "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main",
+        "x14",
+    ),
+    (
+        "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main",
+        "x15",
+    ),
+    (
+        "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments",
+        "x18tc",
+    ),
+    ("http://schemas.microsoft.com/office/excel/2006/main", "xm"),
+    (
+        "http://schemas.microsoft.com/office/powerpoint/2010/main",
+        "p14",
+    ),
+    (
+        "http://schemas.microsoft.com/office/powerpoint/2012/main",
+        "p15",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2010/main",
+        "a14",
+    ),
 ];
+
+/// The fixed prefix of a namespace, if Kernova knows it.
+pub(crate) fn short_prefix(uri: &str) -> Option<&'static str> {
+    NAMESPACES
+        .iter()
+        .find(|(known, _)| *known == uri)
+        .map(|(_, short)| *short)
+}
+
+/// The namespace a fixed prefix stands for: its Strict form if `strict`
+/// and it has one, or else its Transitional one.
+pub(crate) fn namespace_uri(short: &str, strict: bool) -> Option<&'static str> {
+    let is_strict = |uri: &str| uri.starts_with("http://purl.oclc.org/ooxml/");
+    let mut found = NAMESPACES
+        .iter()
+        .filter(|(_, known)| *known == short)
+        .map(|(uri, _)| *uri);
+    let mut other = found.clone();
+    found
+        .find(|uri| is_strict(uri) == strict)
+        .or_else(|| other.next())
+}
 
 /// An element with canonical names.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -124,6 +247,27 @@ impl Element {
         self.elements().filter(move |element| element.is(name))
     }
 
+    /// The children named `name` of a list whose places count, those in an
+    /// `mc:AlternateContent` as well: of its choices the fallback, the one
+    /// for readers that know nothing special.
+    pub fn entries<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> {
+        self.elements().flat_map(move |element| {
+            let inside = element.is("mc:AlternateContent").then(|| {
+                element
+                    .child("mc:Fallback")
+                    .or_else(|| element.child("mc:Choice"))
+            });
+            std::iter::once(element)
+                .chain(
+                    inside
+                        .flatten()
+                        .into_iter()
+                        .flat_map(|choice| choice.elements()),
+                )
+                .filter(move |element| element.is(name))
+        })
+    }
+
     /// The text directly inside the element.
     pub fn text(&self) -> String {
         let mut text = String::new();
@@ -149,7 +293,7 @@ impl Element {
 
 /// Decodes the bytes of a part: UTF-8 with or without a byte order mark, or
 /// UTF-16 with one. Invalid UTF-8 is replaced rather than rejected.
-fn decode(bytes: &[u8]) -> Cow<'_, str> {
+pub fn decode(bytes: &[u8]) -> Cow<'_, str> {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return String::from_utf8_lossy(rest);
     }
@@ -203,8 +347,8 @@ impl Scopes {
             // An undeclared prefix: keep the name as written, which lets
             // files that forgot their declarations still be read.
             None => qname.to_owned(),
-            Some(uri) => match NAMESPACES.iter().find(|(known, _)| *known == uri) {
-                Some((_, short)) => format!("{short}:{local}"),
+            Some(uri) => match short_prefix(uri) {
+                Some(short) => format!("{short}:{local}"),
                 None => format!("{{{uri}}}{local}"),
             },
         }
@@ -213,6 +357,18 @@ impl Scopes {
 
 /// Parses a part into a tree.
 pub fn parse(bytes: &[u8]) -> Result<Element, String> {
+    parse_with(bytes, "", "", &mut |_| {})
+}
+
+/// Parses a part into a tree without the elements `item` in `list`, which
+/// go to `take` one at a time: the rows of a worksheet, of which there may
+/// be a million.
+pub fn parse_with(
+    bytes: &[u8],
+    list: &str,
+    item: &str,
+    take: &mut dyn FnMut(Element),
+) -> Result<Element, String> {
     let text = decode(bytes);
     let mut reader = Reader::from_str(&text);
     let mut scopes = Scopes::default();
@@ -240,14 +396,14 @@ pub fn parse(bytes: &[u8]) -> Result<Element, String> {
                 let mark = scopes.bindings.len();
                 let element = open(&start, &mut scopes);
                 scopes.bindings.truncate(mark);
-                close(element, &mut stack, &mut root);
+                close(element, &mut stack, &mut root, list, item, take);
             }
             Event::End(_) => {
                 let (element, mark) = stack
                     .pop()
                     .ok_or_else(|| "an end tag without a start tag".to_string())?;
                 scopes.bindings.truncate(mark);
-                close(element, &mut stack, &mut root);
+                close(element, &mut stack, &mut root, list, item, take);
             }
             Event::Text(text) => {
                 if let Some((top, _)) = stack.last_mut() {
@@ -310,8 +466,16 @@ fn open(start: &BytesStart<'_>, scopes: &mut Scopes) -> Element {
     }
 }
 
-fn close(element: Element, stack: &mut [(Element, usize)], root: &mut Option<Element>) {
+fn close(
+    element: Element,
+    stack: &mut [(Element, usize)],
+    root: &mut Option<Element>,
+    list: &str,
+    item: &str,
+    take: &mut dyn FnMut(Element),
+) {
     match stack.last_mut() {
+        Some((parent, _)) if element.is(item) && parent.is(list) => take(element),
         Some((parent, _)) => parent.children.push(Node::Element(element)),
         None => *root = Some(element),
     }
@@ -400,7 +564,7 @@ pub fn is_xml_char(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
 }
 
-fn escape_into(out: &mut String, text: &str, attribute: bool) {
+pub(crate) fn escape_into(out: &mut String, text: &str, attribute: bool) {
     for ch in text.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -419,6 +583,19 @@ fn escape_into(out: &mut String, text: &str, attribute: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_can_be_taken_one_by_one() {
+        let part = br#"<s xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols/><sheetData><row r="1"><c/></row><row r="2"/><other/></sheetData><row r="3"/></s>"#;
+        let mut rows = Vec::new();
+        let root = super::parse_with(part, "x:sheetData", "x:row", &mut |row| {
+            rows.push(row.attr("r").unwrap().to_owned());
+        })
+        .unwrap();
+        assert_eq!(rows, ["1", "2"]);
+        assert_eq!(root.elements().count(), 3);
+        assert_eq!(root.child("x:sheetData").unwrap().elements().count(), 1);
+    }
 
     #[test]
     fn canonicalizes_namespace_prefixes() {

@@ -87,7 +87,7 @@ impl<'a> Package<'a> {
 
     /// The archive entry holding a part. Part names are compared without
     /// regard to case, as the packaging conventions require.
-    fn entry_name(&self, part: &str) -> Option<String> {
+    pub(crate) fn entry_name(&self, part: &str) -> Option<String> {
         let part = part.trim_start_matches('/');
         let decoded = percent_decode(part);
         [part, decoded.as_str()].into_iter().find_map(|wanted| {
@@ -105,6 +105,26 @@ impl<'a> Package<'a> {
 
     pub fn has_part(&self, part: &str) -> bool {
         self.entry_name(part).is_some()
+    }
+
+    /// The names of the archive's entries, in order.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Copies an entry into another archive as it is, without unpacking
+    /// it.
+    pub(crate) fn copy_entry(
+        &mut self,
+        name: &str,
+        to: &mut ZipWriter<Cursor<Vec<u8>>>,
+    ) -> Result<(), OpcError> {
+        let index = self
+            .archive
+            .index_for_name(name)
+            .ok_or(zip::result::ZipError::FileNotFound)?;
+        to.raw_copy_file(self.archive.by_index_raw(index)?)?;
+        Ok(())
     }
 
     /// The bytes of a part, or `None` if the package has no such part.
@@ -136,12 +156,8 @@ impl<'a> Package<'a> {
 
     /// The relationships of a part; `""` names the package itself.
     pub fn relationships(&mut self, source: &str) -> Result<Relationships, OpcError> {
-        let (dir, file) = split_part(source);
-        let rels_part = if source.is_empty() {
-            "_rels/.rels".to_owned()
-        } else {
-            join(dir, &format!("_rels/{file}.rels"))
-        };
+        let (dir, _) = split_part(source);
+        let rels_part = rels_part(source);
         let Some(root) = self.read_xml(&rels_part)? else {
             return Ok(Relationships::default());
         };
@@ -172,8 +188,19 @@ impl<'a> Package<'a> {
     }
 }
 
+/// The part that holds the relationships of `source`; `""` names the
+/// package itself.
+pub(crate) fn rels_part(source: &str) -> String {
+    let (dir, file) = split_part(source);
+    if source.is_empty() {
+        "_rels/.rels".to_owned()
+    } else {
+        join(dir, &format!("_rels/{file}.rels"))
+    }
+}
+
 /// Splits a part name into its folder and file name.
-fn split_part(part: &str) -> (&str, &str) {
+pub(crate) fn split_part(part: &str) -> (&str, &str) {
     let part = part.trim_start_matches('/');
     match part.rsplit_once('/') {
         Some((dir, file)) => (dir, file),
@@ -190,7 +217,7 @@ fn join(dir: &str, path: &str) -> String {
 }
 
 /// Resolves a relationship target against the folder of its source part.
-fn resolve(dir: &str, target: &str) -> String {
+pub(crate) fn resolve(dir: &str, target: &str) -> String {
     let target = target.split(['#', '?']).next().unwrap_or_default();
     let combined = match target.strip_prefix('/') {
         Some(absolute) => absolute.to_owned(),
