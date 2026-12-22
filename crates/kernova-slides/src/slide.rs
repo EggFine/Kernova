@@ -2,8 +2,7 @@
 
 use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind};
 use crate::text::TextBody;
-use crate::{EditError, ShapeId, SlideId, SlideSize};
-use kernova_document::Color;
+use crate::{Background, EditError, ShapeId, SlideId, SlideSize};
 use serde::{Deserialize, Serialize};
 
 /// The layout a slide was made from, which says what placeholders it
@@ -142,9 +141,9 @@ pub struct Slide {
     /// The speaker notes, as plain text.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
-    /// A solid background; `None` keeps the master's.
+    /// The slide's own background; `None` shows the theme's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<Color>,
+    pub background: Option<Background>,
     /// Left out of the slide show.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -156,7 +155,7 @@ pub struct Slide {
 pub struct SlideProps {
     pub layout: Layout,
     pub notes: String,
-    pub background: Option<Color>,
+    pub background: Option<Background>,
     pub hidden: bool,
 }
 
@@ -177,7 +176,7 @@ impl Slide {
         SlideProps {
             layout: self.layout,
             notes: self.notes.clone(),
-            background: self.background,
+            background: self.background.clone(),
             hidden: self.hidden,
         }
     }
@@ -257,12 +256,18 @@ impl Slide {
     /// The notes lose control characters other than tabs and line breaks.
     pub fn normalize(&mut self) {
         self.notes = crate::text::clean_plain_text(&self.notes, true);
+        if let Some(background) = &mut self.background {
+            background.repair();
+        }
         for shape in &mut self.shapes {
             shape.normalize();
         }
     }
 
     pub(crate) fn check(&self) -> Result<(), EditError> {
+        if let Some(background) = &self.background {
+            background.check()?;
+        }
         self.shapes.iter().try_for_each(Shape::check)
     }
 }

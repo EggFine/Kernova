@@ -159,6 +159,52 @@ impl Canvas for PdfCanvas<'_, '_, '_> {
         self.surface.set_fill(None);
     }
 
+    /// A gradient across `(width, height)`, its line through the box's
+    /// middle at the gradient's angle, long enough to reach the corners.
+    fn fill_gradient(
+        &mut self,
+        path: &ShapePath,
+        gradient: &kernova_slides::Gradient,
+        (width, height): (f32, f32),
+    ) {
+        let Some(path) = pdf_path(path) else {
+            return;
+        };
+        let (sin, cos) = gradient.angle.to_radians().sin_cos();
+        let reach = (width * cos.abs() + height * sin.abs()) / 2.0;
+        let (cx, cy) = (width / 2.0, height / 2.0);
+        let stops = gradient
+            .stops
+            .iter()
+            .map(|stop| {
+                let color = stop.color;
+                krilla::paint::Stop {
+                    offset: krilla::num::NormalizedF32::new(stop.position.clamp(0.0, 1.0))
+                        .unwrap_or(krilla::num::NormalizedF32::ZERO),
+                    color: krilla::color::rgb::Color::new(color.r, color.g, color.b).into(),
+                    opacity: krilla::num::NormalizedF32::ONE,
+                }
+            })
+            .collect();
+        let paint = krilla::paint::LinearGradient {
+            x1: cx - cos * reach,
+            y1: cy - sin * reach,
+            x2: cx + cos * reach,
+            y2: cy + sin * reach,
+            transform: Transform::identity(),
+            spread_method: krilla::paint::SpreadMethod::Pad,
+            stops,
+            anti_alias: false,
+        };
+        self.surface.set_fill(Some(krilla::paint::Fill {
+            paint: paint.into(),
+            ..Default::default()
+        }));
+        self.surface.set_stroke(None);
+        self.surface.draw_path(&path);
+        self.surface.set_fill(None);
+    }
+
     fn stroke_path(&mut self, path: &ShapePath, outline: &Outline) {
         let Some(path) = pdf_path(path) else {
             return;
