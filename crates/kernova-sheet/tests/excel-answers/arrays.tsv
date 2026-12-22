@@ -1,0 +1,222 @@
+# 数组函数：取一部分、拼起来、改形状、筛选、排序、去重、分组汇总
+# CHOOSECOLS、CHOOSEROWS
+A1:E3:{1,2,3,4,5;6,7,8,9,10;11,12,13,14,15}	CHOOSECOLS(A1:E3,1,3,5,1)	{1,3,5,1;6,8,10,6;11,13,15,11}	docs
+A1:D3:{1,2,3,4;5,6,7,8;9,10,11,12}	CHOOSECOLS(A1:D3,3,4)	{3,4;7,8;11,12}	docs
+A1:D3:{1,2,3,4;5,6,7,8;9,10,11,12}	CHOOSECOLS(A1:D3,-1,-2)	{4,3;8,7;12,11}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	CHOOSECOLS(A1:C3,{3,1})	{3,1;6,4;9,7}	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	CHOOSECOLS(A1:C3,0)	#VALUE!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	CHOOSECOLS(A1:C3,4)	#VALUE!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	CHOOSECOLS(A1:C3,-4)	#VALUE!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	CHOOSECOLS(A1:C3,2.9)	{2;5;8}	rule
+A1:B6:{1,2;3,4;5,6;7,8;9,10;11,12}	CHOOSEROWS(A1:B6,1,3,5,1)	{1,2;5,6;9,10;1,2}	docs
+A1:B6:{1,2;3,4;5,6;7,8;9,10;11,12}	CHOOSEROWS(A1:B6,{1;4;2})	{1,2;7,8;3,4}	docs
+A1:B6:{1,2;3,4;5,6;7,8;9,10;11,12}	CHOOSEROWS(A1:B6,-1,-2)	{11,12;9,10}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	CHOOSEROWS(A1:C3,{3;2;1})	{7,8,9;4,5,6;1,2,3}	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	CHOOSEROWS(A1:C3,4)	#VALUE!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	CHOOSEROWS(A1:C3,"x")	#VALUE!	rule
+# TAKE、DROP
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,2)	{1,2,3;4,5,6}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,,2)	{1,2;4,5;7,8}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,-2)	{4,5,6;7,8,9}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,2,2)	{1,2;4,5}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,-1,-1)	9	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,9,9)	{1,2,3;4,5,6;7,8,9}	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,0)	#CALC!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,1,0)	#CALC!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	ISREF(TAKE(A1:C3,1))	TRUE	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	SUM(TAKE(A1:C3,1,1):TAKE(A1:C3,-1,2))	27	math
+A1:C3:{1,2,3;4,5,6;7,8,9}	TAKE(A1:C3,1/0)	#DIV/0!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	DROP(A1:C3,2)	{7,8,9}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	DROP(A1:C3,,2)	{3;6;9}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	DROP(A1:C3,-2)	{1,2,3}	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	DROP(A1:C3,2,2)	9	docs
+A1:C3:{1,2,3;4,5,6;7,8,9}	DROP(A1:C3,0)	{1,2,3;4,5,6;7,8,9}	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	DROP(A1:C3,3)	#CALC!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	DROP(A1:C3,,-5)	#CALC!	rule
+A1:C3:{1,2,3;4,5,6;7,8,9}	ISREF(DROP(A1:C3,1))	TRUE	rule
+-	DROP({1,2;3,4},1,-1)	3	rule
+# EXPAND
+A1:B2:{1,2;3,4}	EXPAND(A1:B2,3,3)	{1,2,#N/A;3,4,#N/A;#N/A,#N/A,#N/A}	docs
+-	EXPAND(1,3,3,"-")	{1,"-","-";"-","-","-";"-","-","-"}	docs
+A1:B2:{1,2;3,4}	EXPAND(A1:B2,,3,0)	{1,2,0;3,4,0}	rule
+A1:B2:{1,2;3,4}	EXPAND(A1:B2,3)	{1,2;3,4;#N/A,#N/A}	rule
+A1:B2:{1,2;3,4}	EXPAND(A1:B2,1,2)	#VALUE!	rule
+A1:B2:{1,2;3,4}	EXPAND(A1:B2,2,2)	{1,2;3,4}	rule
+A1:B2:{1,2;3,4}	EXPAND(A1:B2,2,1)	#VALUE!	rule
+A1:B2:{1,2;3,4}	EXPAND(A1:B2,1E9,1E9)	#NUM!	rule
+# HSTACK、VSTACK
+A2:C3:{"A","B","C";"D","E","F"} | E2:G3:{1,2,3;4,5,6}	HSTACK(A2:C3,E2:G3)	{"A","B","C",1,2,3;"D","E","F",4,5,6}	docs
+A2:B4:{1,2;3,4;5,6} | D2:E3:{"A","B";"C","D"} | G2:H5:{"X","Y";"Z","W";"U","V";"S","T"}	HSTACK(A2:B4,D2:E3,G2:H5)	{1,2,"A","B","X","Y";3,4,"C","D","Z","W";5,6,#N/A,#N/A,"U","V";#N/A,#N/A,#N/A,#N/A,"S","T"}	docs
+-	HSTACK(1,"a",TRUE)	{1,"a",TRUE}	rule
+-	HSTACK({1;2},9)	{1,9;2,#N/A}	rule
+A2:C3:{"A","B","C";"D","E","F"} | E2:G3:{1,2,3;4,5,6}	VSTACK(A2:C3,E2:G3)	{"A","B","C";"D","E","F";1,2,3;4,5,6}	docs
+A2:B4:{1,2;3,4;5,6} | D2:F3:{"A","B","C";"D","E","F"}	VSTACK(A2:B4,D2:F3)	{1,2,#N/A;3,4,#N/A;5,6,#N/A;"A","B","C";"D","E","F"}	docs
+-	IFERROR(VSTACK({1,2},3),"")	{1,2;3,""}	rule
+-	VSTACK(1/0,1)	{#DIV/0!;1}	rule
+A1:1	VSTACK(A1:A2,5)	{1;0;5}	rule
+# TOCOL、TOROW
+A2:D4:{"Ben","Peter","Mary","Sam";"John","Hillary","Jenny","James";"Agnes","Harry","Felicity","Joe"}	TOCOL(A2:D4)	{"Ben";"Peter";"Mary";"Sam";"John";"Hillary";"Jenny";"James";"Agnes";"Harry";"Felicity";"Joe"}	docs
+A1:1 | C1:=NA() | A2:C2:{2,3,4}	TOCOL(A1:C2)	{1;0;#N/A;2;3;4}	docs
+A1:1 | C1:=NA() | A2:C2:{2,3,4}	TOCOL(A1:C2,1)	{1;#N/A;2;3;4}	docs
+A1:1 | C1:=NA() | A2:C2:{2,3,4}	TOCOL(A1:C2,2)	{1;0;2;3;4}	rule
+A1:1 | C1:=NA() | A2:C2:{2,3,4}	TOCOL(A1:C2,3)	{1;2;3;4}	docs
+A1:1 | C1:=NA() | A2:C2:{2,3,4}	TOCOL(A1:C2,3,TRUE)	{1;2;3;4}	docs
+-	TOCOL({1,2;3,4},,TRUE)	{1;3;2;4}	docs
+-	TOCOL({1,"";3,4},1)	{1;"";3;4}	rule
+-	TOCOL({1,2},4)	#VALUE!	rule
+-	TOCOL(A1:B2,1)	#CALC!	rule
+A1:3 | B2:4	TOCOL(A:B,1)	{3;4}	rule
+-	TOCOL(5)	5	rule
+A1:1 | C1:=NA() | A2:C2:{2,3,4}	TOROW(A1:C2,3)	{1,2,3,4}	docs
+-	TOROW({1,2;3,4})	{1,2,3,4}	docs
+-	TOROW({1,2;3,4},0,TRUE)	{1,3,2,4}	docs
+-	TOROW({1,2},-1)	#VALUE!	rule
+# WRAPCOLS、WRAPROWS
+A2:G2:{"A","B","C","D","E","F","G"}	WRAPROWS(A2:G2,3)	{"A","B","C";"D","E","F";"G",#N/A,#N/A}	docs
+A2:G2:{"A","B","C","D","E","F","G"}	WRAPROWS(A2:G2,3,"x")	{"A","B","C";"D","E","F";"G","x","x"}	docs
+A2:G2:{"A","B","C","D","E","F","G"}	WRAPCOLS(A2:G2,3)	{"A","D","G";"B","E",#N/A;"C","F",#N/A}	docs
+A2:G2:{"A","B","C","D","E","F","G"}	WRAPCOLS(A2:G2,3,"x")	{"A","D","G";"B","E","x";"C","F","x"}	docs
+-	WRAPROWS({1;2;3;4},2)	{1,2;3,4}	rule
+-	WRAPROWS({1,2;3,4},2)	#VALUE!	rule
+-	WRAPROWS({1,2,3},0)	#NUM!	rule
+-	WRAPROWS({1,2,3},1)	{1;2;3}	rule
+-	WRAPROWS({1,2,3},9)	{1,2,3}	docs
+-	WRAPCOLS({1,2,3},9)	{1;2;3}	docs
+-	WRAPCOLS({1,2,3},-1)	#NUM!	rule
+-	WRAPCOLS({1,2;3,4},2)	#VALUE!	rule
+# TRANSPOSE
+A1:B4:{100,1;200,2;150,3;300,4}	TRANSPOSE(A1:B4)	{100,200,150,300;1,2,3,4}	docs
+-	TRANSPOSE({1,2,3})	{1;2;3}	rule
+A1:1	TRANSPOSE(A1:A2)	{1,0}	rule
+-	TRANSPOSE(1/0)	#DIV/0!	rule
+# TRIMRANGE
+B2:1 | C4:2	TRIMRANGE(A1:E9)	{1,0;0,0;0,2}	rule
+B2:1 | C4:2	TRIMRANGE(A1:D5,1,1)	{1,0,0;0,0,0;0,2,0;0,0,0}	rule
+B2:1 | C4:2	TRIMRANGE(A1:D5,2,2)	{0,0,0;0,1,0;0,0,0;0,0,2}	rule
+B2:1 | C4:2	ROWS(TRIMRANGE(A1:D5,0,3))	5	rule
+B2:1 | C4:2	COLUMNS(TRIMRANGE(A1:D5,3,0))	4	rule
+A1:A3:{1;2;3}	SUM(TRIMRANGE(A:A))	6	rule
+A1:A3:{1;2;3}	ROWS(TRIMRANGE(A:A))	3	rule
+A1:A3:{1;2;3}	ISREF(TRIMRANGE(A:A))	TRUE	rule
+A1:1	TRIMRANGE(A1:A3,4)	#VALUE!	rule
+? -	TRIMRANGE(A1:A3)	#REF!	rule 全是空白时微软没有写明，网上有人得 #REF!
+# FILTER
+A1:D9:{"Region","Rep","Product","Units";"East","Tom","Apple",6380;"West","Fred","Grape",5619;"North","Amy","Pear",4565;"South","Sal","Banana",5323;"East","Fritz","Apple",4394;"West","Sravan","Grape",7195;"North","Xi","Pear",5231;"South","Hector","Banana",2427}	FILTER(A2:D9,C2:C9="Apple","")	{"East","Tom","Apple",6380;"East","Fritz","Apple",4394}	docs
+A1:D9:{"Region","Rep","Product","Units";"East","Tom","Apple",6380;"West","Fred","Grape",5619;"North","Amy","Pear",4565;"South","Sal","Banana",5323;"East","Fritz","Apple",4394;"West","Sravan","Grape",7195;"North","Xi","Pear",5231;"South","Hector","Banana",2427}	FILTER(A2:D9,(C2:C9="Apple")*(A2:A9="East"),"")	{"East","Tom","Apple",6380;"East","Fritz","Apple",4394}	docs
+A1:D9:{"Region","Rep","Product","Units";"East","Tom","Apple",6380;"West","Fred","Grape",5619;"North","Amy","Pear",4565;"South","Sal","Banana",5323;"East","Fritz","Apple",4394;"West","Sravan","Grape",7195;"North","Xi","Pear",5231;"South","Hector","Banana",2427}	SORT(FILTER(B2:D9,(C2:C9="Apple")+(A2:A9="North"),""),3,-1)	{"Tom","Apple",6380;"Xi","Pear",5231;"Amy","Pear",4565;"Fritz","Apple",4394}	docs
+A1:D9:{"Region","Rep","Product","Units";"East","Tom","Apple",6380;"West","Fred","Grape",5619;"North","Amy","Pear",4565;"South","Sal","Banana",5323;"East","Fritz","Apple",4394;"West","Sravan","Grape",7195;"North","Xi","Pear",5231;"South","Hector","Banana",2427}	FILTER(A2:D9,C2:C9="Kiwi","没有")	"没有"	docs
+A1:D9:{"Region","Rep","Product","Units";"East","Tom","Apple",6380;"West","Fred","Grape",5619;"North","Amy","Pear",4565;"South","Sal","Banana",5323;"East","Fritz","Apple",4394;"West","Sravan","Grape",7195;"North","Xi","Pear",5231;"South","Hector","Banana",2427}	FILTER(A2:D9,C2:C9="Kiwi")	#CALC!	rule
+A1:D9:{"Region","Rep","Product","Units";"East","Tom","Apple",6380;"West","Fred","Grape",5619;"North","Amy","Pear",4565;"South","Sal","Banana",5323;"East","Fritz","Apple",4394;"West","Sravan","Grape",7195;"North","Xi","Pear",5231;"South","Hector","Banana",2427}	FILTER(A2:D9,C2:C9="Kiwi",{1,2})	{1,2}	rule
+A1:D9:{"Region","Rep","Product","Units";"East","Tom","Apple",6380;"West","Fred","Grape",5619;"North","Amy","Pear",4565;"South","Sal","Banana",5323;"East","Fritz","Apple",4394;"West","Sravan","Grape",7195;"North","Xi","Pear",5231;"South","Hector","Banana",2427}	FILTER(A2:D9,C2:C8="Apple")	#VALUE!	rule
+A1:D9:{"Region","Rep","Product","Units";"East","Tom","Apple",6380;"West","Fred","Grape",5619;"North","Amy","Pear",4565;"South","Sal","Banana",5323;"East","Fritz","Apple",4394;"West","Sravan","Grape",7195;"North","Xi","Pear",5231;"South","Hector","Banana",2427}	FILTER(A2:D3,{1,0,0,1})	{"East",6380;"West",5619}	rule
+-	FILTER({1,2,3},{TRUE,FALSE,TRUE})	{1,3}	rule
+-	FILTER({1;2;3},{1;"x";1})	#VALUE!	rule
+-	FILTER({1;2;3},{1;#N/A;1})	#N/A	rule
+A1:A3:{1;2;3} | B1:1 | B3:5	FILTER(A1:A3,B1:B3)	{1;3}	rule
+A1:A4:{1;2;3;4}	SUM(FILTER(A:A,A:A>2))	7	rule
+A1:1 | A3:3	FILTER(A1:A3,{1;1;0})	{1;0}	rule
+-	FILTER(5,TRUE)	5	rule
+A1:A3:{1;2;3}	FILTER(A1:A3,TRUE)	{1;2;3}	rule
+A1:B3:{1,4;2,5;3,6}	FILTER(A1:B3,TRUE)	#VALUE!	rule
+-	FILTER({1,2},{1,0},1/0)	1	rule
+# SORT
+A1:A5:{622;961;691;445;378}	SORT(A1:A5)	{378;445;622;691;961}	docs
+A1:A5:{622;961;691;445;378}	SORT(A1:A5,1,-1)	{961;691;622;445;378}	docs
+-	SORT({3,1,2},,,TRUE)	{1,2,3}	docs
+-	SORT({3,1,2})	{3,1,2}	rule
+-	SORT({"b",2;"a",1;"c",3},2,-1)	{"c",3;"b",2;"a",1}	rule
+-	SORT({"b",1;"a",1;"c",0},2)	{"c",0;"b",1;"a",1}	rule
+-	SORT({"b",1;"a",1;"c",0},{2,1})	{"c",0;"a",1;"b",1}	rule
+-	SORT({"b",1;"a",1;"c",0},{2,1},{-1,1})	{"a",1;"b",1;"c",0}	rule
+-	SORT({"b",1;"a",1;"c",0},{2,1},-1)	{"b",1;"a",1;"c",0}	rule
+-	SORT({TRUE;"a";1;#N/A;FALSE;"B";-5})	{-5;1;"a";"B";FALSE;TRUE;#N/A}	rule
+-	SORT({TRUE;"a";1;#N/A;FALSE;"B";-5},,-1)	{#N/A;TRUE;FALSE;"B";"a";1;-5}	rule
+A1:5 | A3:1	SORT(A1:A3)	{1;5;0}	rule
+A1:5 | A3:1	SORT(A1:A3,,-1)	{5;1;0}	rule
+-	SORT({1,2},3)	#VALUE!	rule
+-	SORT({1,2},0)	#VALUE!	rule
+-	SORT({1,2},1,0)	#VALUE!	rule
+-	SORT({1,2},1,2)	#VALUE!	rule
+-	SORT({"b";"A";"a";"B"})	{"A";"a";"b";"B"}	rule
+A1:A3:{3;1;2}	TAKE(SORT(A:A),3)	{1;2;3}	rule
+-	SORT({"埔";"安";"中"})	{"安";"埔";"中"}	rule
+# SORTBY
+A2:B9:{"Tom",52;"Fred",65;"Amy",22;"Sal",73;"Fritz",19;"Srivan",39;"Xi",19;"Hector",66}	SORTBY(A2:B9,B2:B9)	{"Fritz",19;"Xi",19;"Amy",22;"Srivan",39;"Tom",52;"Fred",65;"Hector",66;"Sal",73}	docs
+A2:B9:{"Tom",52;"Fred",65;"Amy",22;"Sal",73;"Fritz",19;"Srivan",39;"Xi",19;"Hector",66}	SORTBY(A2:A9,B2:B9,-1)	{"Sal";"Hector";"Fred";"Tom";"Srivan";"Amy";"Fritz";"Xi"}	rule
+-	SORTBY({"a";"b";"c";"d"},{1;1;2;2},-1,{2;1;2;1},1)	{"d";"c";"b";"a"}	docs
+-	SORTBY({"a","b","c"},{3,1,2})	{"b","c","a"}	rule
+-	SORTBY({"a";"b"},{1;2;3})	#VALUE!	rule
+-	SORTBY({"a";"b"},{2,1})	#VALUE!	rule
+-	SORTBY({"a";"b"},{1;2},3)	#VALUE!	rule
+-	SORTBY({1,2;3,4},{2;1},,{1;1})	{3,4;1,2}	rule
+-	SORTBY({1,2;3,4},{1,2;3,4})	#VALUE!	rule
+# UNIQUE
+A1:A6:{1;2;2;3;"a";"A"}	UNIQUE(A1:A6)	{1;2;3;"a"}	rule
+-	UNIQUE({1,2;1,2;3,4})	{1,2;3,4}	docs
+-	UNIQUE({1,1,2},TRUE)	{1,2}	docs
+-	UNIQUE({1,1,2})	{1,1,2}	rule
+-	UNIQUE({1;1;2;3;3},,TRUE)	2	docs
+-	UNIQUE({1;1;2;2},FALSE,TRUE)	#CALC!	rule
+-	UNIQUE({1;"1";TRUE;1})	{1;"1";TRUE}	rule
+-	UNIQUE({#N/A;1;#N/A})	{#N/A;1}	rule
+A1:1 | A3:1 | A5:0	UNIQUE(A1:A5)	{1;0;0}	rule
+A1:A3:{1;2;1}	ROWS(UNIQUE(A:A))	3	rule
+-	UNIQUE({1,2,1;3,4,3},TRUE,TRUE)	{2;4}	rule
+# GROUPBY：分组、排序、总计按真 Excel 的截图；按拼音排
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A2:A19,C2:C19,SUM)	{"北路",1304;"东阳",9521;"平城",1176;"西壤",2783;"中埔",21067;"总计",35851}	excel
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A2:A19,C2:C19,SUM,2)	{"行字段 1","值 1";"北路",1304;"东阳",9521;"平城",1176;"西壤",2783;"中埔",21067;"总计",35851}	excel
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A1:A19,C1:C19,SUM,3)	{"入库地点","入库数量";"北路",1304;"东阳",9521;"平城",1176;"西壤",2783;"中埔",21067;"总计",35851}	excel
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A1:A19,C1:C19,SUM)	{"北路",1304;"东阳",9521;"平城",1176;"西壤",2783;"中埔",21067;"总计",35851}	excel
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A1:A19,C1:C19,SUM,1,0)	{"北路",1304;"东阳",9521;"平城",1176;"西壤",2783;"中埔",21067}	rule
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A2:A19,C2:C19,SUM,,0,-2)	{"中埔",21067;"东阳",9521;"西壤",2783;"北路",1304;"平城",1176}	rule
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A2:A19,C2:C19,SUM,,-1,-1)	{"总计",35851;"中埔",21067;"西壤",2783;"平城",1176;"东阳",9521;"北路",1304}	rule
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A1:B19,C1:D19,SUM,,,-4,,0)	{"东阳","启动棘轮",3586,32274;"东阳","平键",2541,19464.1;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"东阳","复位弹簧",122,391.62;"东阳","",9521,76842.22;"中埔","螺栓",20901,68973.3;"中埔","启动轴",166,1105.56;"中埔","",21067,70078.86;"北路","螺栓",159,8140.8;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","轴承",45,2979.9;"北路","",1304,22512.35;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"西壤","",2783,22167.38;"平城","启动轴",530,11538.1;"平城","启动齿轮",322,4862.2;"平城","平键",324,3084.48;"平城","",1176,19484.78;"总计","",35851,211085.59}	excel
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	TAKE(GROUPBY(A1:B19,C1:D19,SUM,,,-4,,1),4)	{"中埔","螺栓",20901,68973.3;"东阳","启动棘轮",3586,32274;"东阳","平键",2541,19464.1;"西壤","启动棘轮",2215,18384.5}	excel
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	TAKE(GROUPBY(A1:B19,C1:D19,SUM,,,-4,,1),-1)	{"总计","",35851,211085.59}	excel
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	ROWS(GROUPBY(A1:B19,C1:D19,SUM,,,-4,,1))	17	excel
+A1:D19:{"入库地点","部件","入库数量","成本";"平城","启动轴",315,6857.55;"平城","启动齿轮",322,4862.2;"平城","启动轴",215,4680.55;"平城","平键",324,3084.48;"西壤","启动棘轮",2215,18384.5;"西壤","平键",568,3782.88;"东阳","平键",2541,19464.1;"东阳","启动棘轮",3586,32274;"东阳","复位弹簧",122,391.62;"东阳","弹簧座",25,13900;"东阳","启动轴",3247,10812.5;"北路","输出轴",855,6156;"北路","联轴器",245,5235.65;"北路","螺栓",159,8140.8;"北路","轴承",45,2979.9;"中埔","螺栓",15638,51605.4;"中埔","启动轴",166,1105.56;"中埔","螺栓",5263,17367.9}	GROUPBY(A2:A19,C2:C19,SUM,,0,,C2:C19>3000)	{"东阳",6833;"中埔",20901}	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A1:A5,B1:B5,SUM,3,,,C1:C5="Paid")	{"Kind","Qty";"Card",100;"Cash",300;"总计",400}	excel
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A1:A5,B1:B5,SUM,3,,,C1:C5="None")	#CALC!	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,LAMBDA(x,MAX(x)-MIN(x)))	{"Card",20;"Cash",201;"总计",260}	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,LAMBDA(x,y,SUM(x)/SUM(y)),,0)	{"Card",0.20040080160320642;"Cash",0.7995991983967936}	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,C2:C5,LAMBDA(x,TEXTJOIN("/",,x)),,0)	{"Card","Paid/Paid";"Cash","Paid/Due"}	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,HSTACK(SUM,COUNT))	{"","SUM","COUNT";"Card",100,2;"Cash",399,2;"总计",499,4}	excel
+? A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A1:A5,B1:B5,HSTACK(SUM,COUNT))	{"","SUM","COUNT";"Kind","Qty","Qty";"Card",100,2;"Cash",399,2;"总计",499,4}	excel 几个函数时自动显示标题，只有一张截图为证
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,VSTACK(SUM,COUNT),,0)	{"Card","SUM",100;"Card","COUNT",2;"Cash","SUM",399;"Cash","COUNT",2}	excel
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,VSTACK(HSTACK(SUM,COUNT),{"合计","个数"}),,0)	{"","合计","个数";"Card",100,2;"Cash",399,2}	excel
+? A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,HSTACK(SUM,LAMBDA(x,1)),,0)	{"","SUM","CUSTOM";"Card",100,1;"Cash",399,1}	rule 自己写的 LAMBDA 叫什么没有写明
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,SUM,4)	#VALUE!	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,SUM,,2)	#VALUE!	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B4,SUM)	#VALUE!	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,SUM,,,3)	#VALUE!	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,SUM,,,,{1;0})	#VALUE!	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,5)	#VALUE!	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(A2:A5,B2:B5,LAMBDA(x,x),,0)	{"Card",#CALC!;"Cash",#CALC!}	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(HSTACK(A2:A5,C2:C5),B2:B5,SUM,,2)	{"Card","Paid",100;"Card","",100;"Cash","Due",99;"Cash","Paid",300;"Cash","",399;"总计","",499}	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(HSTACK(A2:A5,C2:C5),B2:B5,SUM,,-2)	{"总计","",499;"Card","",100;"Card","Paid",100;"Cash","",399;"Cash","Due",99;"Cash","Paid",300}	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(HSTACK(A2:A5,C2:C5),B2:B5,SUM,,0,{-1,2})	{"Cash","Due",99;"Cash","Paid",300;"Card","Paid",100}	rule
+A1:C5:{"Kind","Qty","Paid";"Card",40,"Paid";"Cash",300,"Paid";"Card",60,"Paid";"Cash",99,"Due"}	GROUPBY(HSTACK(A2:A5,C2:C5),B2:B5,SUM,,2,,,1)	#VALUE!	rule
+-	GROUPBY({"a";"A";"b"},{1;2;4},SUM,0,0)	{"a",3;"b",4}	rule
+-	GROUPBY({3;1;3},{1;2;4},SUM,0,0)	{1,2;3,5}	rule
+A1:B3:{"b",1;"a",2;"b",3}	GROUPBY(A:A,B:B,SUM,0,0,,A:A<>"")	{"a",2;"b",4}	rule
+? A1:B3:{"b",1;"a",2;"b",3}	GROUPBY(A:A,B:B,COUNTA,0,0)	{"a",1;"b",2;0,0}	rule 空白的一组写成什么没有写明
+# PIVOTBY
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(A2:B7,C2:C7,D2:D7,SUM,0,2)	{"","","M1","M2","总计";"Brad","Loan",1000,"",1000;"Brad","Payment",-200,"",-200;"Brad","",800,"",800;"Jane","Loan","",500,500;"Jane","Payment","",-100,-100;"Jane","","",400,400;"Jim","Loan",500,"",500;"Jim","Payment",-100,"",-100;"Jim","",400,"",400;"总计","",1200,400,1600}	excel
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,SUM)	{"","M1","M2","总计";"Loan",1500,500,2000;"Payment",-300,-100,-400;"总计",1200,400,1600}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,SUM,,0,,0)	{"","M1","M2";"Loan",1500,500;"Payment",-300,-100}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,SUM,,0,-2,0,-1)	{"","M2","M1";"Loan",500,1500;"Payment",-100,-300}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,SUM,,-1,2,-1,2)	{"","总计","M2","M1";"总计",1600,400,1200;"Payment",-400,-100,-300;"Loan",2000,500,1500}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B1:B7,C1:C7,D1:D7,SUM,3,0,,0)	{"","Month","";"","M1","M2";"Type","Amount","Amount";"Loan",1500,500;"Payment",-300,-100}	excel
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(,C2:C7,D2:D7,SUM)	{"M1","M2","总计";1200,400,1600}	excel
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,,D2:D7,SUM)	{"Loan",2000;"Payment",-400;"总计",1600}	excel
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(,,D2:D7,SUM)	#VALUE!	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,SUM,,0,,0,,A2:A7="Jim")	{"","M1";"Loan",500;"Payment",-100}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,HSTACK(SUM,COUNT),0,0,,0)	{"","M1","M1","M2","M2";"","SUM","COUNT","SUM","COUNT";"Loan",1500,2,500,1;"Payment",-300,2,-100,1}	excel
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,LAMBDA(x,y,SUM(x)/SUM(y)),,0,,0)	{"","M1","M2";"Loan",1.25,1.25;"Payment",-0.25,-0.25}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,LAMBDA(x,y,SUM(x)/SUM(y)),,0,,0,,,1)	{"","M1","M2";"Loan",0.75,0.25;"Payment",0.75,0.25}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,LAMBDA(x,y,SUM(x)/SUM(y)),,0,,0,,,2)	{"","M1","M2";"Loan",0.9375,0.3125;"Payment",-0.1875,-0.0625}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(A2:B7,C2:C7,D2:D7,LAMBDA(x,y,SUM(x)/SUM(y)),,0,,0,,,4)	{"","","M1","M2";"Brad","Loan",1.25,"";"Brad","Payment",-0.25,"";"Jane","Loan","",1.25;"Jane","Payment","",-0.25;"Jim","Loan",1.25,"";"Jim","Payment",-0.25,""}	excel
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,HSTACK(C2:C7,A2:A7),D2:D7,LAMBDA(x,y,SUM(x)/SUM(y)),,0,,0,,,3)	{"","M1","M1","M2";"","Brad","Jim","Jane";"Loan",0.6666666666666666,0.3333333333333333,1;"Payment",0.6666666666666666,0.3333333333333333,1}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,HSTACK(C2:C7,A2:A7),D2:D7,SUM,,0,,2)	{"","M1","M1","M1","M2","M2","总计";"","Brad","Jim","","Jane","","";"Loan",1000,500,1500,500,500,2000;"Payment",-200,-100,-300,-100,-100,-400}	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,SUM,,,,,,,5)	#VALUE!	rule
+A1:D7:{"Name","Type","Month","Amount";"Jim","Loan","M1",500;"Brad","Loan","M1",1000;"Brad","Payment","M1",-200;"Jim","Payment","M1",-100;"Jane","Loan","M2",500;"Jane","Payment","M2",-100}	PIVOTBY(B2:B7,C2:C7,D2:D7,SUM,,2)	#VALUE!	rule

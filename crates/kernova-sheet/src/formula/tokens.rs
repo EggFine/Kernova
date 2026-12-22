@@ -44,17 +44,28 @@ struct End {
 }
 
 struct Scanner<'a> {
-    chars: Vec<(usize, char)>,
     text: &'a str,
+    /// The characters with their places, unless each is a byte.
+    chars: Option<Vec<(usize, char)>>,
 }
 
 impl Scanner<'_> {
     fn at(&self, i: usize) -> Option<char> {
-        self.chars.get(i).map(|(_, c)| *c)
+        match &self.chars {
+            None => self.text.as_bytes().get(i).map(|byte| char::from(*byte)),
+            Some(chars) => chars.get(i).map(|(_, c)| *c),
+        }
     }
 
     fn byte(&self, i: usize) -> usize {
-        self.chars.get(i).map_or(self.text.len(), |(at, _)| *at)
+        match &self.chars {
+            None => i.min(self.text.len()),
+            Some(chars) => chars.get(i).map_or(self.text.len(), |(at, _)| *at),
+        }
+    }
+
+    fn slice(&self, from: usize, to: usize) -> &str {
+        &self.text[self.byte(from)..self.byte(to)]
     }
 
     fn end_at(&self, from: usize) -> Option<End> {
@@ -65,14 +76,11 @@ impl Scanner<'_> {
         while self.at(i).is_some_and(|c| c.is_ascii_alphabetic()) {
             i += 1;
         }
-        let letters: String = self.chars[letters_from..i]
-            .iter()
-            .map(|(_, c)| *c)
-            .collect();
+        let letters = self.slice(letters_from, i);
         let col = if letters.is_empty() {
             None
         } else {
-            let col = (parse_column(&letters)?, dollar);
+            let col = (parse_column(letters)?, dollar);
             dollar = self.at(i) == Some('$');
             i += usize::from(dollar);
             Some(col)
@@ -89,7 +97,7 @@ impl Scanner<'_> {
                 end: i,
             });
         }
-        let digits: String = self.chars[digits_from..i].iter().map(|(_, c)| *c).collect();
+        let digits = self.slice(digits_from, i);
         let row: u32 = digits.parse().ok()?;
         if row == 0 || row > MAX_ROWS || digits.starts_with('0') {
             return None;
@@ -179,7 +187,7 @@ impl Scanner<'_> {
                 _ => {}
             }
         }
-        i.min(self.chars.len())
+        i.min(self.chars.as_ref().map_or(self.text.len(), Vec::len))
     }
 
     fn past_word(&self, mut i: usize) -> usize {
@@ -207,7 +215,7 @@ impl Scanner<'_> {
     }
 
     fn word(&self, from: usize, to: usize) -> String {
-        self.chars[from..to].iter().map(|(_, c)| *c).collect()
+        self.slice(from, to).to_owned()
     }
 
     /// Past an area that is none of this workbook's, such as the one in
@@ -222,10 +230,10 @@ impl Scanner<'_> {
 /// left out, and so are names, table references, and anything in quotes.
 pub(crate) fn references(text: &str) -> Vec<Found> {
     let scan = Scanner {
-        chars: text.char_indices().collect(),
         text,
+        chars: (!text.is_ascii()).then(|| text.char_indices().collect()),
     };
-    let mut found = Vec::new();
+    let mut found = Vec::with_capacity(4);
     let mut i = 0;
     while let Some(c) = scan.at(i) {
         let start = i;
