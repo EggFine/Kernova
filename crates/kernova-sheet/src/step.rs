@@ -5,15 +5,18 @@
 //! fit. None is bigger than what it changes: moving cells about is one
 //! small step however many there are, see [`Rearrange`].
 
+use crate::attribute::ObjectAttribute;
 use crate::changes::Changes;
 use crate::rearrange::{Follow, Rearrange};
 use crate::settings::SheetSetting;
 use crate::trail::Change;
 use crate::{
     Cell, CellContent, CellRange, CellRef, CellStyle, Cells, DefinedName, EditError, MAX_COLS,
-    MAX_ROWS, Sheet, SheetId, StyleId, Workbook,
+    MAX_ROWS, Object, ObjectId, Sheet, SheetId, StyleId, Workbook,
 };
-use kernova_document::Metadata;
+use kernova_document::{ImageData, ImageId, Metadata};
+use kernova_history::{Attribute, Change as Setting};
+use kernova_shapes::TextDelta;
 use kernova_theme::Theme;
 
 /// What an edit changes about one cell. A place without a cell is one that
@@ -72,6 +75,32 @@ pub enum Step {
         new: String,
     },
     Sheets(Box<SheetList>),
+    /// Puts an object over a sheet's cells (`old` is `None`), takes one off
+    /// or changes it.
+    Object {
+        sheet: SheetId,
+        old: Option<Box<Object>>,
+        new: Option<Box<Object>>,
+    },
+    /// Changes a setting of an object.
+    SetObject {
+        sheet: SheetId,
+        object: ObjectId,
+        change: Box<Setting<ObjectAttribute>>,
+    },
+    /// Changes the text of a shape.
+    ObjectText {
+        sheet: SheetId,
+        object: ObjectId,
+        delta: TextDelta,
+    },
+    /// Keeps a picture for objects to show, or lets go of one that none
+    /// shows.
+    SetImage {
+        id: ImageId,
+        old: Option<Box<ImageData>>,
+        new: Option<Box<ImageData>>,
+    },
     /// Puts a style in at a place in the list of styles. Those after it
     /// move up, and so do the ids of the cells that have them.
     AddStyle {
@@ -232,6 +261,34 @@ impl Step {
                 new: old.clone(),
             },
             Step::Sheets(list) => Step::Sheets(Box::new(list.inverted())),
+            Step::Object { sheet, old, new } => Step::Object {
+                sheet: *sheet,
+                old: new.clone(),
+                new: old.clone(),
+            },
+            Step::SetObject {
+                sheet,
+                object,
+                change,
+            } => Step::SetObject {
+                sheet: *sheet,
+                object: *object,
+                change: Box::new((**change).clone().inverted()),
+            },
+            Step::ObjectText {
+                sheet,
+                object,
+                delta,
+            } => Step::ObjectText {
+                sheet: *sheet,
+                object: *object,
+                delta: delta.inverted(),
+            },
+            Step::SetImage { id, old, new } => Step::SetImage {
+                id: *id,
+                old: new.clone(),
+                new: old.clone(),
+            },
             Step::AddStyle { id, style } => Step::RemoveStyle {
                 id: *id,
                 style: style.clone(),
@@ -264,9 +321,40 @@ impl Step {
 /// Puts a step at the end of others, as a part of the last one where it can
 /// be.
 pub(crate) fn push_joined(steps: &mut Vec<Step>, step: Step) {
-    match (steps.last_mut(), step) {
-        (Some(Step::Cells(cells)), Step::Cells(more)) => cells.extend(more),
-        (_, step) => steps.push(step),
+    let is_nothing = match (steps.last_mut(), step) {
+        (Some(Step::Cells(cells)), Step::Cells(more)) => {
+            cells.extend(more);
+            false
+        }
+        (
+            Some(Step::ObjectText { object, delta, .. }),
+            Step::ObjectText {
+                object: same,
+                delta: next,
+                ..
+            },
+        ) if *object == same => {
+            *delta = delta.then(&next);
+            delta.is_empty()
+        }
+        (
+            Some(Step::SetObject { object, change, .. }),
+            Step::SetObject {
+                object: same,
+                change: next,
+                ..
+            },
+        ) if *object == same && change.new.is_same_setting(&next.new) && !change.new.is_list() => {
+            change.new = next.new;
+            change.old == change.new
+        }
+        (_, step) => {
+            steps.push(step);
+            false
+        }
+    };
+    if is_nothing {
+        steps.pop();
     }
 }
 
@@ -365,6 +453,30 @@ impl Workbook {
             Step::Sheets(list) => {
                 self.set_sheets(list)?;
                 changes.set_sheets(list);
+            }
+            Step::Object { sheet, old, new } => {
+                self.set_object(*sheet, old.as_deref(), new.as_deref())?;
+            }
+            Step::SetObject {
+                sheet,
+                object,
+                change,
+            } => {
+                let known = |image: &ImageId| self.images.contains_key(image);
+                if !change.new.images().iter().all(known) {
+                    return Err(EditError::Mismatch);
+                }
+                self.change_object(*sheet, *object, |object| object.make(change))?;
+            }
+            Step::ObjectText {
+                sheet,
+                object,
+                delta,
+            } => {
+                self.change_object(*sheet, *object, |object| object.make_text(delta))?;
+            }
+            Step::SetImage { id, old, new } => {
+                self.set_image(*id, old.as_deref(), new.as_deref())?;
             }
             Step::AddStyle { id, style } => {
                 let at = id.0 as usize;
@@ -572,6 +684,9 @@ impl Workbook {
         }
         let ids = list.new.iter().map(|id| id.0).max().unwrap_or(0);
         self.next_sheet_id = self.next_sheet_id.max(ids + 1);
+        let objects = list.added.iter().flat_map(|sheet| sheet.objects.0.keys());
+        let ids = objects.map(|id| id.0).max().unwrap_or(0);
+        self.next_object_id = self.next_object_id.max(ids + 1);
         Ok(())
     }
 }
@@ -604,6 +719,7 @@ impl Sheet {
             false => self.cells.shift_columns(at, count),
         }
         self.props.follow(self.id, &step.change);
+        self.objects.follow(self.id, &step.change);
         Ok(())
     }
 
@@ -651,7 +767,8 @@ impl Sheet {
         true
     }
 
-    /// Lets the sheet's formulas follow a change, and tells which do.
+    /// Lets the sheet's formulas follow a change, those of its objects
+    /// among them, and tells which cells do.
     pub(crate) fn reword(
         &mut self,
         follow: &Follow,
@@ -663,12 +780,20 @@ impl Sheet {
             tell(at);
             Some(new)
         });
+        for object in self.objects.0.values_mut() {
+            object.each_formula(&mut |formula| {
+                if let Some(new) = follow.after(formula, own, own) {
+                    *formula = new;
+                }
+            });
+        }
     }
 
     /// Whether both have the same input, whatever their formulas last gave.
     pub(crate) fn is_input(&self, other: &Sheet) -> bool {
         self.id == other.id
             && self.props == other.props
+            && self.objects == other.objects
             && self.cells.len() == other.cells.len()
             && self
                 .cells

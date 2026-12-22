@@ -58,6 +58,7 @@ gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast
 hayro-interpret = "0.10"
 interprocess = "2.4"
 kernova-ai = { path = "crates/kernova-ai" }
+kernova-chart = { path = "crates/kernova-chart" }
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-drawing = { path = "crates/kernova-drawing" }

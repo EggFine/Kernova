@@ -4319,12 +4319,15 @@ dependencies = [
 name = "kernova-format"
 version = "0.2.0"
 dependencies = [
+ "kernova-chart",
  "kernova-document",
  "kernova-docx",
+ "kernova-drawing",
  "kernova-markdown",
  "kernova-ooxml",
  "kernova-pdf",
  "kernova-pptx",
+ "kernova-shapes",
  "kernova-sheet",
  "kernova-slides",
  "kernova-xlsx",
@@ -4423,8 +4426,11 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "jiff 1.1.1",
+ "kernova-chart",
  "kernova-document",
+ "kernova-drawing",
  "kernova-history",
+ "kernova-shapes",
  "kernova-theme",
  "libm",
  "quick-xml 0.42.0",

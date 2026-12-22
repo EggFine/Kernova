@@ -24,6 +24,20 @@ pub use parse::{ParseError, parse};
 pub use scan::{FoundReference, call_at_end, references_in};
 pub use template::Template;
 
+/// Cells of a sheet as a formula names them wherever it stands:
+/// `Sheet1!$A$1:$B$5`.
+pub fn fixed(sheet: &str, range: crate::CellRange) -> String {
+    let mut text = String::new();
+    ast::write_sheet(&mut text, sheet);
+    let cell = |at: crate::CellRef| format!("${}${}", crate::column_name(at.col), at.row + 1);
+    text.push_str(&cell(range.start));
+    if range.start != range.end {
+        text.push(':');
+        text.push_str(&cell(range.end));
+    }
+    text
+}
+
 /// A formula's text as it would read copied `rows` down and `cols` right,
 /// relative references moved. References that would leave the sheet become
 /// `#REF!`. In a formula Kernova cannot read, everything else stays as it

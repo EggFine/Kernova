@@ -12,8 +12,7 @@
 //!   1, "generator": ...}`.
 //! - `document.json`, `workbook.json` or `presentation.json`: the model, as
 //!   serialized by `kernova-document`, `kernova-sheet` or `kernova-slides`.
-//! - `media/…`: the pictures of a document or a presentation, stored as they
-//!   are.
+//! - `media/…`: the pictures the model shows, stored as they are.
 //! - `office/…`: for a file that began as an Office one, that file with
 //!   every edit since, so that saving as an Office file again still finds
 //!   what Kernova does not show; and notes on how the two belong together.
@@ -289,15 +288,21 @@ fn write_workbook(
         extra.push((OFFICE_WORKBOOK, bytes));
     }
     let version = workbook.format_version();
-    write_package_with(kind, version, workbook, &BTreeMap::new(), &extra)
+    let workbook = workbook.without_unused();
+    write_package_with(kind, version, &workbook, workbook.images(), &extra)
 }
 
-/// Reads a `.kns` package. The workbook is recalculated as it is read.
-pub fn import_workbook(bytes: &[u8]) -> Result<Workbook, NativeError> {
+/// Reads a `.kns` package, with notes on pictures whose data is missing. The
+/// workbook is recalculated as it is read.
+pub fn import_workbook(bytes: &[u8]) -> Result<(Workbook, Vec<String>), NativeError> {
     let kind = PackageKind::Spreadsheet;
     let (mut archive, json) = read_package(kind, bytes)?;
     let mut workbook: Workbook =
         serde_json::from_slice(&json).map_err(|error| damaged(kind, error))?;
+    let images = read_images(kind, &mut archive, workbook.images())?;
+    for (id, bytes) in images.found {
+        workbook.set_image_bytes(id, bytes);
+    }
     if let Some(file) = read_entry(kind, &mut archive, OFFICE_WORKBOOK)?
         && office_kind(&file) == Some(OfficeKind::Excel)
         && let Some(notes) = read_entry(kind, &mut archive, OFFICE_NOTES)?
@@ -309,7 +314,7 @@ pub fn import_workbook(bytes: &[u8]) -> Result<Workbook, NativeError> {
             workbook.set_cell_format(sheet, at, format);
         }
     }
-    Ok(workbook)
+    Ok((workbook, missing_pictures(images.missing)))
 }
 
 /// Writes a presentation as a `.knp` package, with its pictures beside it.

@@ -1,4 +1,6 @@
-use crate::{CellRef, SheetId, StyleId};
+use crate::{CellRef, ObjectId, SheetId, StyleId};
+use kernova_document::ImageId;
+use kernova_shapes::ShapeError;
 
 /// Why an edit could not be made. A failed
 /// [`Workbook::edit`](crate::Workbook::edit) leaves the workbook as it
@@ -23,6 +25,12 @@ pub enum EditError {
     LastVisibleSheet,
     #[error("样式 {0} 不存在")]
     UnknownStyle(StyleId),
+    #[error("图形 {0} 不存在")]
+    ObjectNotFound(ObjectId),
+    #[error("图片 {0} 不存在")]
+    UnknownImage(ImageId),
+    #[error("图形的位置、大小或样式不在允许的范围内")]
+    InvalidObject(#[from] ShapeError),
     #[error("{0} 不是这里可用的位置")]
     InvalidIndex(usize),
     /// Content outside what the model allows. The message is a whole

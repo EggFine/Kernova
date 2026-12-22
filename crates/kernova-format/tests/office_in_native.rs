@@ -66,10 +66,14 @@ fn area(text: &str) -> CellRange {
 #[test]
 fn an_excel_file_comes_out_of_a_kns_as_it_went_in() {
     let source = rich();
-    let again = import_workbook(&export_workbook(&open(&source)).unwrap()).unwrap();
+    let again = import_workbook(&export_workbook(&open(&source)).unwrap())
+        .unwrap()
+        .0;
     assert_eq!(xlsx(&again), source);
     // And a second time.
-    let again = import_workbook(&export_workbook(&again).unwrap()).unwrap();
+    let again = import_workbook(&export_workbook(&again).unwrap())
+        .unwrap()
+        .0;
     assert_eq!(xlsx(&again), source);
 }
 
@@ -84,7 +88,9 @@ fn edits_before_and_after_the_stay_add_up() {
         tx.update_style(sheet, area("F1:F7"), |style| style.bold = true)
     });
     let direct = xlsx(&workbook);
-    let mut again = import_workbook(&export_workbook(&workbook).unwrap()).unwrap();
+    let mut again = import_workbook(&export_workbook(&workbook).unwrap())
+        .unwrap()
+        .0;
     for (now, was) in unpack(&xlsx(&again)).iter().zip(unpack(&direct)) {
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         assert_eq!((&now.0, text(&now.1)), (&was.0, text(&was.1)));
@@ -148,7 +154,9 @@ fn a_recovery_copy_goes_on_where_the_workbook_was() {
         tx.insert_rows(sheet, 1, 2)?;
         tx.update_style(sheet, area("F1:F7"), |style| style.bold = true)
     });
-    let copy = import_workbook(&export_workbook_copy(&workbook).unwrap()).unwrap();
+    let copy = import_workbook(&export_workbook_copy(&workbook).unwrap())
+        .unwrap()
+        .0;
     assert_eq!(copy.source().unwrap().bytes(), source);
     assert_eq!(xlsx(&copy), xlsx(&workbook));
 }
@@ -186,7 +194,7 @@ fn a_damaged_note_about_the_office_file_is_left_alone() {
                 *bytes = notes.as_bytes().to_vec();
             }
         }
-        let again = import_workbook(&pack(&parts)).unwrap();
+        let again = import_workbook(&pack(&parts)).unwrap().0;
         assert!(again.source().is_none(), "{notes}");
         assert_eq!(again, workbook);
         xlsx(&again);

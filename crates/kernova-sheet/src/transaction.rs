@@ -1,12 +1,14 @@
 //! Undoable edits: [`Workbook::edit`], its [`Tx`] and the [`Transaction`]
 //! of [`Step`]s it records.
 
+use crate::attribute::object_steps;
 use crate::changes::Changes;
 use crate::format::date_kind;
 use crate::formula::eval::evaluable;
 use crate::formula::refs::{Axis, transpose_formula};
 use crate::formula::{Expr, offset_text, parse};
 use crate::input::{Input, parse_input};
+use crate::objects::{self, Objects};
 use crate::rearrange::{Follow, Rearrange, Reworded};
 use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, SeriesType};
 use crate::settings::SheetSetting;
@@ -175,6 +177,12 @@ impl Workbook {
                 });
             }
         }
+        for sheet in &self.sheets {
+            for object in sheet.objects.0.values() {
+                let traced = objects::trace_moved(object, sheet.id, step);
+                steps.extend(object_steps(sheet.id, Some(object), traced.before.as_ref()));
+            }
+        }
         let back = step.change.inverted();
         for sheet in self.sheets.iter().filter(|s| s.id == from || s.id == to) {
             for (_, setting) in SheetProps::default().changes(&sheet.props) {
@@ -215,7 +223,7 @@ impl Tx<'_> {
         self.wb
     }
 
-    fn push(&mut self, step: Step) -> Result<(), EditError> {
+    pub(crate) fn push(&mut self, step: Step) -> Result<(), EditError> {
         self.wb.apply_step(&step, Making::New, &mut self.changes)?;
         push_joined(&mut self.steps, step);
         Ok(())
@@ -552,6 +560,7 @@ impl Tx<'_> {
                 ..SheetProps::default()
             },
             cells: Cells::default(),
+            objects: Objects::default(),
         };
         self.set_sheets(Vec::new(), Some(sheet), |order| order.insert(index, id))?;
         Ok(id)
@@ -648,6 +657,17 @@ impl Tx<'_> {
         }
         if !cells.is_empty() {
             self.push(Step::Cells(cells))?;
+        }
+        let sheets = self.wb.sheets.iter().filter(|s| Some(s.id) != except);
+        let objects = sheets.flat_map(|sheet| {
+            let objects = sheet.objects.0.values();
+            objects.flat_map(|object| {
+                let before = objects::trace(object, sheet.id, std::slice::from_ref(follow)).before;
+                object_steps(sheet.id, Some(object), before.as_ref())
+            })
+        });
+        for step in objects.collect::<Vec<_>>() {
+            self.push(step)?;
         }
         let names: Vec<(String, DefinedName)> = self
             .wb
@@ -1017,9 +1037,10 @@ impl Tx<'_> {
             };
             let step = Rearrange {
                 reworded,
-                ..Rearrange::new(change, name, name)
+                ..Rearrange::new(change.clone(), name, name)
             };
             self.rearrange(step)?;
+            self.sort_objects(&change)?;
         }
         let filtered = self
             .sheet(sheet)?
@@ -1202,7 +1223,8 @@ impl Tx<'_> {
                 props.merges.push(CellRange::new(start, end));
             }
             Ok(())
-        })
+        })?;
+        self.copy_objects(from_sheet, from, to_sheet, to)
     }
 
     /// Fills `to` with copies of `from`, repeated across and down as
@@ -1544,6 +1566,11 @@ impl Tx<'_> {
                 Ok(())
             })?;
         }
+        if options.what == PasteWhat::All && !options.transpose {
+            for origin in origins {
+                self.copy_objects(from_sheet, from, to_sheet, origin)?;
+            }
+        }
         Ok(pasted)
     }
 
@@ -1591,7 +1618,8 @@ impl Tx<'_> {
             at: to,
         };
         let step = Rearrange::new(change, source.name(), target.name());
-        self.rearrange(step)
+        self.rearrange(step)?;
+        self.move_objects(from_sheet, from, to_sheet, to)
     }
 
     pub fn set_active(&mut self, sheet: SheetId) -> Result<(), EditError> {
