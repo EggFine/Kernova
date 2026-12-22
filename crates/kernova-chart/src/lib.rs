@@ -14,6 +14,8 @@ pub mod numerals;
 pub mod picture;
 mod plot;
 pub mod scale;
+mod solid;
+mod space;
 pub mod stats;
 mod table;
 mod text;

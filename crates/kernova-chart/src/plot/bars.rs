@@ -8,8 +8,9 @@ use crate::layout::Layout;
 use crate::look;
 use crate::model::{Bars, Bubbles, Grouping};
 use crate::picture::Part;
-use kernova_drawing::style::Fill;
-use kernova_drawing::{Path, Rect};
+use crate::solid;
+use kernova_drawing::style::{Fill, Gradient, GradientShape, Insets, Stop};
+use kernova_drawing::{Color, Path, Rect};
 
 pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, bars: &Bars, plane: &Plane) {
     let chart = layout.chart;
@@ -83,6 +84,33 @@ fn plane_is_down(plane: &Plane) -> bool {
     plane.up.scale().is_some_and(|scale| scale.reversed)
 }
 
+/// A ball of a colour, lit from above on the left.
+fn ball(color: Color) -> Fill {
+    let shades = [
+        (0.0, 0.5),
+        (0.22, 0.22),
+        (0.55, 0.0),
+        (0.82, -0.2),
+        (1.0, -0.36),
+    ];
+    let stops = shades.map(|(at, more)| Stop {
+        at,
+        color: solid::lit(color, more),
+    });
+    Fill::Gradient(Gradient {
+        stops: stops.to_vec(),
+        shape: GradientShape::Circle {
+            focus: Insets {
+                left: 0.34,
+                top: 0.3,
+                right: 0.66,
+                bottom: 0.7,
+            },
+        },
+        turns: false,
+    })
+}
+
 pub(super) fn draw_bubbles(
     layout: &Layout,
     drawing: &mut Drawing,
@@ -139,6 +167,9 @@ pub(super) fn draw_bubbles(
             let color = look::own_color(chart, group, series, Some(i));
             line = Some(kernova_drawing::style::Outline::new(color, look::POINT));
             fill = Fill::None;
+        }
+        if let (true, Fill::Solid(color)) = (bubbles.deep, &fill) {
+            fill = ball(*color);
         }
         let part = Part::Point(drawing.at(s), i);
         drawing.shape(

@@ -8,6 +8,7 @@ use crate::model::{Chart, LegendSide, Place, TextLook, Title, Words, no_line};
 use crate::numerals::Numerals;
 use crate::picture::{Ink, Mark, Part, Picture, kept};
 use crate::plot;
+use crate::solid;
 use crate::text::{Block, Flush, Hand};
 use kernova_drawing::canvas::Fonts;
 use kernova_drawing::style::{Effects, Fill, Outline};
@@ -164,9 +165,10 @@ impl<'a> Layout<'a> {
         if let Some(title) = &chart.title {
             self.chart_title(title, &mut room, &mut over);
         }
-        let rulers = Rulers::of(self);
+        let mut rulers = Rulers::of(self);
+        solid::settle(self, &mut rulers, room);
         if let Some(wanted) = &chart.legend {
-            let entries = legend::entries(self, wanted);
+            let entries = legend::entries(self, &rulers, wanted);
             legend::place(self, wanted, entries, &mut room, &mut over);
         }
 
@@ -175,6 +177,8 @@ impl<'a> Layout<'a> {
             self.plot_background(plot);
             plot::draw(self, &rulers, plot);
             plot
+        } else if let Some(group) = solid::leader(chart) {
+            solid::draw(self, rulers, group, room)
         } else {
             axes::draw(self, rulers, room)
         };

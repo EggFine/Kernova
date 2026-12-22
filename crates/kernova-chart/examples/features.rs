@@ -1,4 +1,5 @@
-//! Charts with everything on them, to look at: `features DIR [light|dark]`.
+//! Charts with everything on them, to look at: `features DIR [light|dark]`,
+//! and those in three dimensions with `solids`.
 
 use kernova_chart::model::*;
 use kernova_chart::{Chart, ChartKind, Env, Phrases, PlainNumerals, Table};
@@ -282,10 +283,193 @@ fn charts(phrases: &Phrases) -> Vec<Chart> {
     made
 }
 
+/// Everything a chart in three dimensions can be.
+fn solids(phrases: &Phrases) -> Vec<Chart> {
+    let new = |kind: ChartKind| Chart::new(kind, &Table::sample(kind, phrases), 9.0);
+    let mut made = Vec::new();
+    let bodies = |kind: ChartKind, body: Body| {
+        let mut chart = new(kind);
+        if let Kind::Bar(bars) = &mut chart.groups[0].kind {
+            bars.body = Some(body);
+        }
+        chart
+    };
+    let turned = |mut chart: Chart, rotation: f32, elevation: f32| {
+        let view = chart.view.get_or_insert_default();
+        view.rotation = rotation;
+        view.elevation = elevation;
+        chart
+    };
+    made.push(bodies(ChartKind::Column3dClustered, Body::Cylinder));
+    made.push(bodies(ChartKind::Column3dStacked, Body::Cone));
+    made.push(bodies(ChartKind::Column3dClustered, Body::PyramidToMax));
+    made.push(bodies(ChartKind::Bar3dClustered, Body::Cylinder));
+    made.push(bodies(ChartKind::Bar3dStacked, Body::Pyramid));
+    made.push(bodies(ChartKind::Column3d, Body::Cylinder));
+
+    // Below zero, labelled, with titles.
+    let mut chart = Chart::new(
+        ChartKind::Column3dClustered,
+        &Table {
+            categories: Categories::names(["一月", "二月", "三月", "四月", "五月", "六月"]),
+            series: vec![
+                (
+                    Name::from("利润"),
+                    Numbers::new([32.0, -18.0, 24.0, -36.0, 12.0, 41.0]),
+                ),
+                (
+                    Name::from("上年"),
+                    Numbers::new([22.0, -8.0, 30.0, -12.0, 18.0, 25.0]),
+                ),
+            ],
+        },
+        9.0,
+    );
+    chart.groups[0].labels = Some(labelled(LabelLook::default()));
+    chart.axes[0].labels = AxisLabels::Low;
+    chart.axes[0].title = Some(Title::plain("月份"));
+    chart.axes[1].title = Some(Title::plain("利润（万元）"));
+    made.push(chart);
+    let mut chart = new(ChartKind::Column3dStacked);
+    chart.groups[0].labels = Some(labelled(LabelLook::default()));
+    chart.legend.as_mut().unwrap().side = LegendSide::Right;
+    made.push(chart);
+    let mut chart = new(ChartKind::Bar3dClustered);
+    chart.groups[0].labels = Some(labelled(LabelLook::default()));
+    made.push(chart);
+
+    // Turned all ways.
+    made.push(turned(new(ChartKind::Column3d), 50.0, 30.0));
+    made.push(turned(new(ChartKind::Column3d), 130.0, 20.0));
+    made.push(turned(new(ChartKind::Column3d), 320.0, 20.0));
+    made.push(turned(new(ChartKind::Column3dClustered), 340.0, 25.0));
+    made.push(turned(new(ChartKind::Column3d), 20.0, -15.0));
+    let mut chart = turned(new(ChartKind::Column3d), 30.0, 25.0);
+    chart.axes[2].title = Some(Title::plain("系列"));
+    chart.axes[0].title = Some(Title::plain("类别"));
+    chart.axes[1].title = Some(Title::plain("数值"));
+    chart.view.as_mut().unwrap().perspective = 120.0;
+    made.push(chart);
+
+    // Seen through, lined, with gradients and shadows.
+    let mut chart = new(ChartKind::Column3dClustered);
+    for (i, series) in chart.groups[0].series.iter_mut().enumerate() {
+        let color = Color::theme(ThemeSlot::ACCENTS[i]);
+        series.look = Look {
+            fill: Some(color.alpha(0.5).into()),
+            line: Some(kernova_drawing::style::Outline::new(color, 9525)),
+            ..Look::default()
+        };
+    }
+    made.push(chart);
+    let mut chart = new(ChartKind::Column3dStacked);
+    for (i, series) in chart.groups[0].series.iter_mut().enumerate() {
+        let color = Color::theme(ThemeSlot::ACCENTS[i]);
+        let gradient = kernova_drawing::style::Gradient::linear(color, color.lum(0.5, 0.0), 90.0);
+        series.look.fill = Some(kernova_drawing::style::Fill::Gradient(gradient));
+    }
+    chart.data_table = Some(DataTable::default());
+    chart.legend = None;
+    made.push(chart);
+    let mut chart = new(ChartKind::Column3d);
+    chart.axes[0].major_gridlines = chart.axes[1].major_gridlines.clone();
+    chart.axes[2].major_gridlines = chart.axes[1].major_gridlines.clone();
+    chart.walls.back = Look::filled(soft_text(0.04));
+    chart.walls.side = Look::filled(soft_text(0.08));
+    chart.view.as_mut().unwrap().depth = 1.5;
+    chart.view.as_mut().unwrap().height = Some(0.8);
+    made.push(chart);
+
+    // Pies.
+    let mut chart = new(ChartKind::Pie3d);
+    chart.groups[0].labels = Some(labelled(LabelLook {
+        value: false,
+        category: true,
+        percent: true,
+        ..LabelLook::default()
+    }));
+    chart.legend = None;
+    made.push(chart);
+    let small = Table {
+        categories: Categories::names(["办公用品", "差旅", "培训", "软件", "招待", "邮寄", "其他"]),
+        series: vec![(
+            Name::from("支出"),
+            Numbers::new([42.0, 31.0, 12.0, 3.0, 2.5, 2.0, 1.5]),
+        )],
+    };
+    let mut chart = Chart::new(ChartKind::Pie3d, &small, 9.0);
+    chart.groups[0].series[0].explosion = 0.15;
+    chart.groups[0].labels = Some(labelled(LabelLook {
+        value: false,
+        category: true,
+        percent: true,
+        separator: Some(" ".into()),
+        side: Some(LabelSide::OutsideEnd),
+        ..LabelLook::default()
+    }));
+    chart.legend = None;
+    made.push(turned(chart, 60.0, 35.0));
+    let mut chart = Chart::new(ChartKind::Pie3d, &small, 9.0);
+    chart.groups[0].series[0].points.insert(
+        1,
+        Point {
+            explosion: Some(0.25),
+            ..Point::default()
+        },
+    );
+    chart.legend.as_mut().unwrap().side = LegendSide::Right;
+    made.push(turned(chart, 200.0, 20.0));
+
+    // Many of everything.
+    let wave = |x: f64, z: f64| {
+        let far = ((x - 0.5).powi(2) + (z - 0.5).powi(2)).sqrt() * 16.0;
+        if far < 1e-6 { 1.0 } else { far.sin() / far }
+    };
+    let sheet = Table {
+        categories: Categories::Numbers(Numbers::new((0..25).map(f64::from))),
+        series: (0..25)
+            .map(|z| {
+                let values = (0..25).map(|x| wave(f64::from(x) / 24.0, f64::from(z) / 24.0));
+                (Name::from(format!("{z}")), Numbers::new(values))
+            })
+            .collect(),
+    };
+    let mut chart = turned(Chart::new(ChartKind::Surface, &sheet, 9.0), 35.0, 30.0);
+    chart.legend.as_mut().unwrap().side = LegendSide::Right;
+    made.push(chart);
+    let mut chart = Chart::new(ChartKind::Surface, &sheet, 9.0);
+    if let Kind::Surface(surface) = &mut chart.groups[0].kind {
+        surface.graded = false;
+    }
+    made.push(chart);
+    made.push(Chart::new(ChartKind::Contour, &sheet, 9.0));
+    let months = Table {
+        categories: Categories::names((1..=12).map(|i| format!("{i} 月"))),
+        series: (0..3)
+            .map(|s| {
+                let values = (0..12).map(|i| {
+                    let t = f64::from(i) + s as f64 * 2.0;
+                    (30.0 + 14.0 * (t / 2.0).sin() + s as f64 * 9.0).round()
+                });
+                (
+                    Name::from(["北京", "上海", "广州"][s]),
+                    Numbers::new(values),
+                )
+            })
+            .collect(),
+    };
+    made.push(Chart::new(ChartKind::Line3d, &months, 9.0));
+    made.push(Chart::new(ChartKind::Area3d, &months, 9.0));
+    made.push(Chart::new(ChartKind::Column3dClustered, &months, 9.0));
+    made
+}
+
 fn main() {
     let mut words = std::env::args().skip(1);
     let folder = words.next().expect("a folder to write to");
-    let dark = words.any(|word| word == "dark");
+    let words: Vec<String> = words.collect();
+    let dark = words.iter().any(|word| word == "dark");
+    let solid = words.iter().any(|word| word == "solids");
     let fonts = SystemFonts;
     let phrases = Phrases::chinese();
     let mut palette = Palette::default();
@@ -306,7 +490,11 @@ fn main() {
         pictures: &NoPictures,
         kept: None,
     };
-    let charts = charts(&phrases);
+    let charts = if solid {
+        solids(&phrases)
+    } else {
+        charts(&phrases)
+    };
     let (width, height, gap) = (360.0, 216.0, 12.0);
     let across = 3.0 * (width + gap) + gap;
     let down = charts.len().div_ceil(3) as f32 * (height + gap) + gap;
@@ -329,5 +517,6 @@ fn main() {
     }
     let look = if dark { "dark" } else { "light" };
     let picture = png(&canvas.finish().unwrap()).unwrap();
-    std::fs::write(format!("{folder}/features-{look}.png"), picture).unwrap();
+    let name = if solid { "solids" } else { "features" };
+    std::fs::write(format!("{folder}/{name}-{look}.png"), picture).unwrap();
 }

@@ -30,7 +30,31 @@ pub(crate) enum Anchor {
         outer: f32,
         angle: f32,
         sweep: f32,
+        lying: Lying,
     },
+}
+
+/// How a pie lies that is seen at a slant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Lying {
+    /// Its height on the page against its width.
+    pub squash: f32,
+    /// How much of its side shows below it.
+    pub thick: f32,
+}
+
+impl Lying {
+    /// Not at all: seen from above.
+    pub const FLAT: Lying = Lying {
+        squash: 1.0,
+        thick: 0.0,
+    };
+
+    /// How far below a slice's edge its side goes, where its middle is
+    /// `down` of the way to the front.
+    fn below(self, down: f32) -> f32 {
+        self.thick * down.max(0.0).sqrt()
+    }
 }
 
 /// Somewhere a label can be.
@@ -482,10 +506,16 @@ fn edge(anchor: &Anchor) -> (f32, f32) {
         Anchor::Bar { rect, .. } => rect.center(),
         Anchor::Dot { x, y, .. } | Anchor::Within { x, y } => (x, y),
         Anchor::Slice {
-            x, y, outer, angle, ..
+            x,
+            y,
+            outer,
+            angle,
+            lying,
+            ..
         } => {
             let (sin, cos) = angle.to_radians().sin_cos();
-            (x + cos * outer, y + sin * outer)
+            let down = sin * outer * lying.squash + lying.below(sin);
+            (x + cos * outer, y + down)
         }
     }
 }
@@ -528,13 +558,19 @@ fn middle(anchor: &Anchor, side: LabelSide, (width, height): (f32, f32)) -> (f32
             outer,
             angle,
             sweep,
+            lying,
         } => {
             let (sin, cos) = angle.to_radians().sin_cos();
-            let reach = (width * cos.abs() + height * sin.abs()) / 2.0;
+            let squash = lying.squash;
+            let reach = (width * cos.abs() + height / squash.max(0.1) * sin.abs()) / 2.0;
             let far = match side {
+                LabelSide::OutsideEnd if lying != Lying::FLAT => {
+                    return outside_lying((x, y), outer, angle, lying, (width, height));
+                }
                 LabelSide::OutsideEnd => {
                     // Its box beside the circle, not only its middle.
-                    let (dx, dy) = (cos * (outer + AWAY), sin * (outer + AWAY));
+                    let dx = cos * (outer + AWAY);
+                    let dy = sin * (outer + AWAY);
                     let share = cos.abs().powf(0.6).min(1.0);
                     let down = sin.abs().powf(0.6).min(1.0);
                     return (
@@ -549,9 +585,43 @@ fn middle(anchor: &Anchor, side: LabelSide, (width, height): (f32, f32)) -> (f32
                 _ if inner <= 0.0 && sweep < 180.0 => outer * 0.6,
                 _ => (inner + outer) / 2.0,
             };
-            (x + cos * far, y + sin * far)
+            (x + cos * far, y + sin * far * squash)
         }
     }
+}
+
+/// The middle of a label just outside of a pie that lies down, whose side
+/// shows below it.
+fn outside_lying(
+    (x, y): (f32, f32),
+    outer: f32,
+    angle: f32,
+    lying: Lying,
+    (width, height): (f32, f32),
+) -> (f32, f32) {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (dx, dy) = (cos, sin * lying.squash);
+    let length = dx.hypot(dy).max(1e-3);
+    let (dx, dy) = (dx / length, dy / length);
+    let from = (cos * outer, sin * outer * lying.squash + lying.below(sin));
+    let is_clear = |(cx, cy): (f32, f32)| {
+        // Where the box comes nearest to the pie's middle.
+        let near = 0.0f32.clamp(cx - width / 2.0, cx + width / 2.0);
+        let reach = outer + AWAY;
+        if near.abs() >= reach {
+            return true;
+        }
+        let half = (1.0 - (near / reach).powi(2)).sqrt() * (outer * lying.squash + AWAY);
+        cy + height / 2.0 <= -half || cy - height / 2.0 >= half + lying.thick
+    };
+    let mut at = from;
+    for _ in 0..200 {
+        if is_clear(at) {
+            break;
+        }
+        at = (at.0 + dx * 2.0, at.1 + dy * 2.0);
+    }
+    (x + at.0, y + at.1)
 }
 
 fn fits_in_slice(anchor: &Anchor, side: LabelSide, (width, height): (f32, f32)) -> bool {
@@ -562,6 +632,7 @@ fn fits_in_slice(anchor: &Anchor, side: LabelSide, (width, height): (f32, f32)) 
         outer,
         angle,
         sweep,
+        lying,
     } = *anchor
     else {
         return true;
@@ -569,7 +640,7 @@ fn fits_in_slice(anchor: &Anchor, side: LabelSide, (width, height): (f32, f32)) 
     let (cx, cy) = middle(anchor, side, (width, height));
     let (w, h) = (width / 2.0 + 1.0, height / 2.0 + 0.5);
     [(-w, -h), (w, -h), (-w, h), (w, h)].iter().all(|(dx, dy)| {
-        let (px, py) = (cx + dx - x, cy + dy - y);
+        let (px, py) = (cx + dx - x, (cy + dy - y) / lying.squash.max(0.1));
         let far = px.hypot(py);
         let off = (py.atan2(px).to_degrees() - angle + 540.0).rem_euclid(360.0) - 180.0;
         far <= outer && far >= inner && off.abs() <= sweep / 2.0
@@ -586,6 +657,10 @@ fn spread(labels: &mut [(Label, Rect, Anchor)], ends: (f32, f32)) {
             x, y, outer, angle, ..
         } => (x, y, outer, angle.to_radians().cos() >= 0.0),
         _ => (0.0, 0.0, 0.0, true),
+    };
+    let lies = |anchor: &Anchor| match *anchor {
+        Anchor::Slice { lying, .. } => lying,
+        _ => Lying::FLAT,
     };
     // A pie of a pie has two circles, far enough apart to tell by.
     let mut sides: Vec<(i32, bool)> = labels
@@ -619,6 +694,12 @@ fn spread(labels: &mut [(Label, Rect, Anchor)], ends: (f32, f32)) {
             let (x, y, outer, right) = around(anchor);
             // The nearest the box comes to the middle's height.
             let near = y.clamp(rect.y, rect.bottom()) - y;
+            let lying = lies(anchor);
+            let near = if near > 0.0 {
+                (near - lying.thick).max(0.0)
+            } else {
+                near
+            } / lying.squash.max(0.1);
             let reach = outer + AWAY * 1.5;
             let beside = (reach * reach - near * near).max(0.0).sqrt();
             rect.x = if right {

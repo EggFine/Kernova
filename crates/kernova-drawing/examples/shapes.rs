@@ -75,6 +75,7 @@ fn main() {
                 Shade::LightenLess => Some(185),
                 Shade::Darken => Some(100),
                 Shade::DarkenLess => Some(130),
+                Shade::Percent(more) => Some((160 + i16::from(more)).clamp(0, 255) as u8),
             };
             let mut paint = tiny_skia::Paint {
                 anti_alias: true,

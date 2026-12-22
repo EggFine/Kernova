@@ -394,6 +394,11 @@ impl Chart {
                 group.axes.push(SERIES_AXIS);
             }
         };
+        // Something to stand on, or bodies would seem to float.
+        let floor = Walls {
+            floor: Look::filled(soft_text(0.06)),
+            ..Walls::default()
+        };
         let deep_view = View {
             elevation: 15.0,
             rotation: 20.0,
@@ -559,7 +564,15 @@ impl Chart {
                     kind,
                     ChartKind::SurfaceWireframe | ChartKind::ContourWireframe
                 );
-                let mut group = group(Kind::Surface(Surface { contour, wireframe }), Dress::Body);
+                let mut group = group(
+                    Kind::Surface(Surface {
+                        contour,
+                        wireframe,
+                        graded: true,
+                        bands: Vec::new(),
+                    }),
+                    Dress::Body,
+                );
                 for series in &mut group.series {
                     series.look = Look::default();
                 }
@@ -669,6 +682,9 @@ impl Chart {
             ChartKind::ColumnLine | ChartKind::ColumnLineSecondary | ChartKind::AreaColumn => {
                 combine(&mut chart, kind, columns(Standard), lines(Standard, false));
             }
+        }
+        if chart.view.is_some_and(|view| view.elevation < 89.0) && !chart.axes.is_empty() {
+            chart.walls = floor;
         }
         chart
     }

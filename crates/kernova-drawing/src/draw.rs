@@ -117,6 +117,8 @@ fn fill_part(canvas: &mut dyn Canvas, part: &ShapePath, whole: Rect, fill: &Fill
         Shade::LightenLess => (Rgba::WHITE, 0.2),
         Shade::Darken => (Rgba::BLACK, 0.4),
         Shade::DarkenLess => (Rgba::BLACK, 0.2),
+        Shade::Percent(more) if more >= 0 => (Rgba::WHITE, f32::from(more) / 100.0),
+        Shade::Percent(less) => (Rgba::BLACK, f32::from(less) / -100.0),
     };
     let Some(mut paint) = paint_of(fill, whole, canvas.density(), Some(&part.path), scene) else {
         return;
