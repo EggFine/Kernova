@@ -36,7 +36,7 @@ fn drawn(presentation: &Presentation) -> SlideImage {
         gpui_kit::platform::current_text_system(),
     )));
     let fonts = FontBook::new(text_system.all_font_names());
-    let pictures = SlidePictures::new(presentation);
+    let pictures = SlidePictures::new(presentation.images());
     let (width, height) = kernova_editor::slide_view::slide_points(presentation);
     // Half a pixel to a point, and two dots to a pixel.
     let page = (size(px(width / 2.0), px(height / 2.0)), 2.0);

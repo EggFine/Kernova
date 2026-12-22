@@ -51,12 +51,12 @@ pub use presentation::{
     Presentation, PresentationBuilder, SlideSize,
 };
 pub use shape::{
-    DEFAULT_TABLE_STYLE, MAX_TABLE_SIZE, Placeholder, PlaceholderKind, Shape, ShapeKind, Table,
-    TableCell, TableRow, is_guid,
+    DARK_TABLE_STYLE, DEFAULT_TABLE_STYLE, MAX_TABLE_SIZE, Placeholder, PlaceholderKind, Shape,
+    ShapeKind, Table, TableCell, TableRow, is_guid,
 };
 pub use slide::{Layout, PlaceholderTemplate, Slide, SlideProps};
 pub use step::{Listed, Step, TextPlace};
-pub use theme::{BAND_TINT, LIGHT_BAND_TINT, LINE_SHADE, Recolor, Theme, shade, tint};
+pub use theme::{BAND_TINT, LIGHT_BAND_TINT, LINE_SHADE, Theme, shade, tint};
 pub use transaction::{Transaction, Tx, ZOrder};
 
 // The types the model shares with Kernova's documents.

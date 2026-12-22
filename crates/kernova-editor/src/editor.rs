@@ -53,7 +53,7 @@ use search::Search;
 use tables::ColumnBorder;
 
 pub(crate) use comments::CommentTint;
-pub use comments::{CommentAnchor, CommentPlaces, author_color, comment_text};
+pub use comments::{CardColumn, CommentAnchor, CommentPlaces, author_color, comment_text};
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
 pub(crate) use page_text::EdgeMark;
