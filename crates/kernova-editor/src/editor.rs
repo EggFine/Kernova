@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     BlockId, Document, EditError, History, ImageId, Origin, PageSetup, Paragraph, Position, Range,
-    RunProps, Tx,
+    RequestId, RunProps, Tx,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -30,6 +30,7 @@ mod navigation;
 mod page_text;
 mod paragraphs;
 mod pictures;
+mod requests;
 mod search;
 mod tables;
 mod view;
@@ -409,6 +410,19 @@ impl Editor {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
+        self.make_edit(origin, None, window, cx, f)
+    }
+
+    /// Makes an edit for [`Editor::edit_document`], or for a request to the
+    /// assistant.
+    fn make_edit<T>(
+        &mut self,
+        origin: Origin,
+        request: Option<RequestId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
         self.commit_composition();
         let before = self.selection;
         let (value, mut transaction) = self.doc.edit(origin, f)?;
@@ -422,7 +436,10 @@ impl Editor {
         };
         transaction.selection_before = Some(before.range());
         transaction.selection_after = Some(after.range());
-        self.history.record(transaction);
+        match request {
+            Some(request) => self.history.record_for(request, transaction),
+            None => self.history.record(transaction),
+        }
         self.changed(window, cx);
         self.last_typing = None;
         self.last_formatting = None;
