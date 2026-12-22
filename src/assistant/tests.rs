@@ -11,15 +11,18 @@ use kernova_ai::Service;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
 const KEY: &str = "sk-test-0123456789abcdef";
 
 pub(crate) fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
-    let tag = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
+    // Counted, since tests that start together can read the same time.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tag = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("kernova-ai-{}-{tag}", std::process::id()));
+    // What an earlier process with the same number left.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("make the folder");
     let store = StateStore::at(Some(dir.join("state.json")));
     cx.update(|cx| {
