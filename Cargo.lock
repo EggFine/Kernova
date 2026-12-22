@@ -4219,6 +4219,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-chart"
+version = "0.2.0"
+dependencies = [
+ "kernova-drawing",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kernova-document"
 version = "0.2.0"
 dependencies = [
@@ -4240,6 +4249,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-drawing"
+version = "0.2.0"
+dependencies = [
+ "fontdb 0.24.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tiny-skia",
+ "ttf-parser",
+]
+
+[[package]]
 name = "kernova-editor"
 version = "0.2.0"
 dependencies = [
@@ -4248,6 +4269,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "kernova-document",
+ "kernova-drawing",
  "kernova-pdf",
  "kernova-pptx",
  "kernova-sheet",
