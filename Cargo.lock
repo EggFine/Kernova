@@ -4224,6 +4224,7 @@ dependencies = [
 name = "kernova-editor"
 version = "0.2.0"
 dependencies = [
+ "accesskit_consumer 0.39.3",
  "fontdb 0.24.0",
  "gpui-kit",
  "image",
