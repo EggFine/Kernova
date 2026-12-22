@@ -93,6 +93,8 @@ pub(crate) struct ServiceForm {
     /// The models of a service as the select takes them, made anew when
     /// they change.
     models: (Service, Rc<[SelectOption<SharedString>]>),
+    /// In the sidebar, where a name and its control never share a line.
+    narrow: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,10 +120,17 @@ impl ServiceForm {
             checks: 0,
             said: None,
             models: (Service::default(), Rc::new([])),
+            narrow: false,
             _subscriptions: vec![on_address],
         };
         form.clear_key(window, cx);
         form
+    }
+
+    /// For the sidebar.
+    pub(super) fn narrow(mut self) -> Self {
+        self.narrow = true;
+        self
     }
 
     /// An empty field for a key. A new one, so that nothing typed before
@@ -797,7 +806,7 @@ impl Render for ServiceForm {
         let service = prefs.service();
         // As the settings' own pages do, a name and its control share a line
         // where there is room.
-        let wide = window.viewport_size().width >= window.rem_size() * 46.;
+        let wide = !self.narrow && window.viewport_size().width >= window.rem_size() * 46.;
         let custom = service == Service::Custom;
         let ready = keys::key(service, cx).is_some() || (custom && prefs.address().is_some());
         let privacy = match service {

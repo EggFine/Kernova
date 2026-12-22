@@ -270,39 +270,15 @@ impl Editor {
         self.selection
     }
 
-    /// Words as Word counts them for Chinese: each Chinese, Japanese or
-    /// Korean character, plus each run of other letters and digits.
+    /// How many words the document has; see [`crate::count_words`].
     pub fn word_count(&self) -> usize {
         if let Some((revision, count)) = self.word_count.get()
             && revision == self.revision
         {
             return count;
         }
-        let count = self.count_words();
+        let count = crate::words::count_words(&self.doc);
         self.word_count.set(Some((self.revision, count)));
-        count
-    }
-
-    fn count_words(&self) -> usize {
-        let mut count = 0;
-        for (_, paragraph) in self.doc.paragraphs() {
-            let mut in_word = false;
-            for run in &paragraph.runs {
-                for ch in run.text.chars() {
-                    if crate::breaking::is_east_asian(ch) && ch.is_alphanumeric() {
-                        count += 1;
-                        in_word = false;
-                    } else if ch.is_alphanumeric() {
-                        if !in_word {
-                            count += 1;
-                        }
-                        in_word = true;
-                    } else {
-                        in_word = false;
-                    }
-                }
-            }
-        }
         count
     }
 

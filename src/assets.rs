@@ -55,6 +55,8 @@ gpui_kit::assets::icon_assets!(
         RotateCcw,
         // The AI assistant, its keys, and showing one as it is typed.
         Sparkles,
+        SquarePen,
+        Pencil,
         KeyRound,
         Eye,
         EyeOff,

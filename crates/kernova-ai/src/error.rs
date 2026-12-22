@@ -125,47 +125,46 @@ impl AiError {
 
     /// What the user reads: what happened and what to do about it.
     pub fn said(&self, service: Service) -> String {
-        let name = match service {
-            Service::Custom => "这个服务",
-            other => other.label(),
+        // A Latin name has a space on each side of it in a Chinese line.
+        let (gap, name) = match service {
+            Service::Custom => ("", "这个服务".to_owned()),
+            other => (" ", format!("{} ", other.label())),
         };
-        let company = service.company();
+        let (company, label) = (service.company(), service.label());
         match self.kind {
-            ErrorKind::NoKey => format!("还没有填 {name} 的密钥。"),
-            ErrorKind::BadKey => format!("{name} 不认这个密钥。检查一下有没有贴全，或者换一个。"),
+            ErrorKind::NoKey => format!("还没有填{gap}{name}的密钥。"),
+            ErrorKind::BadKey => format!("{name}不认这个密钥。检查一下有没有贴全，或者换一个。"),
             ErrorKind::NotAllowed => {
-                format!(
-                    "这个密钥没有权限这样用 {name}。换一个模型，或者到 {company} 的网站看看账号。"
-                )
+                format!("这个密钥没有权限这样用。换一个模型，或者到 {company} 的网站看看账号。")
             }
             ErrorKind::NoCredit => {
-                format!("{name} 的账号没有余额了。充值以后再试。")
+                format!("{name}的账号没有余额了。充值以后再试。")
             }
             ErrorKind::NotFound => match service {
                 Service::Custom => "没找到这个模型，或者地址不对。检查一下地址和模型名。".into(),
-                _ => format!("{name} 没有这个模型，或者你的账号用不了它。换一个模型试试。"),
+                _ => format!("{name}没有这个模型，或者你的账号用不了它。换一个模型试试。"),
             },
             ErrorKind::TooLong => {
                 "这次带的内容太长了。只选中要处理的部分，或者开一个新对话。".into()
             }
-            ErrorKind::BadRequest => format!("{name} 没接受这次请求。"),
+            ErrorKind::BadRequest => format!("{name}没接受这次请求。"),
             ErrorKind::Limited => match self.retry_after {
-                Some(wait) if wait < 120 => format!("问得太快了，{name} 要等 {wait} 秒。"),
+                Some(wait) if wait < 120 => format!("问得太快了，{name}要等 {wait} 秒。"),
                 Some(wait) => format!(
-                    "用到 {name} 的上限了，约 {} 分钟后再试。",
+                    "用到{gap}{name}的上限了，约 {} 分钟后再试。",
                     wait.div_ceil(60)
                 ),
-                None => format!("问得太快，或者用到 {name} 的上限了。过一会儿再试。"),
+                None => format!("问得太快，或者用到{gap}{name}的上限了。过一会儿再试。"),
             },
-            ErrorKind::Busy => format!("{name} 现在忙不过来，过一会儿再试。"),
+            ErrorKind::Busy => format!("{name}现在忙不过来，过一会儿再试。"),
             ErrorKind::Offline => match service {
                 Service::Custom => "连不上这个地址。看看服务开着没有，地址和端口对不对。".into(),
-                _ => format!("连不上 {name}。检查一下网络，或者代理设置。"),
+                _ => format!("连不上 {label}。检查一下网络，或者代理设置。"),
             },
             ErrorKind::Certificate => {
-                format!("{name} 的证书这台电脑不信任，为了不泄露密钥，没有发送。")
+                format!("{name}的证书这台电脑不信任，为了不泄露密钥，没有发送。")
             }
-            ErrorKind::Timeout => format!("等了很久，{name} 没有回答。再试一次。"),
+            ErrorKind::Timeout => format!("等了很久，{name}没有回答。再试一次。"),
             ErrorKind::Cut => "回答到一半，连接断了。".into(),
             ErrorKind::Redirected => {
                 "这个地址转到了别处。为了不把密钥带过去，Kernova 没有跟着走。请填最终的地址。"
@@ -175,7 +174,7 @@ impl AiError {
                 Service::Custom => {
                     "这个地址的回答看不懂。它要支持 OpenAI 的 Chat Completions 接口。".into()
                 }
-                _ => format!("{name} 的回答看不懂。再试一次。"),
+                _ => format!("{name}的回答看不懂。再试一次。"),
             },
         }
     }

@@ -24,6 +24,9 @@ pub struct AiPrefs {
     /// Whether the models at that address are given tools to change the
     /// document with; those that cannot take tools answer with an error.
     custom_edits: bool,
+    /// How wide the sidebar was left, in logical pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<f32>,
 }
 
 /// One service's.
@@ -55,6 +58,7 @@ impl Default for AiPrefs {
             custom: ServicePrefs::default(),
             address: String::new(),
             custom_edits: true,
+            width: None,
         }
     }
 }
@@ -104,6 +108,19 @@ impl AiPrefs {
         })
     }
 
+    /// The name to show for a model.
+    pub(super) fn name_of<'a>(&'a self, service: Service, model: &'a str) -> &'a str {
+        self.models(service)
+            .find(|(id, _)| *id == model)
+            .map_or(model, |(_, name)| name)
+    }
+
+    /// The longest answer `model` gives, where its service said.
+    pub(super) fn longest(&self, service: Service, model: &str) -> Option<u64> {
+        let models = &self.of(service).models;
+        models.iter().find(|known| known.id == model)?.longest
+    }
+
     /// Keeps the models a service has now. A model chosen that is not among
     /// them any more is let go of, for the usual one if that is, or else the
     /// first.
@@ -147,6 +164,14 @@ impl AiPrefs {
 
     pub(super) fn set_custom_edits(&mut self, on: bool) {
         self.custom_edits = on;
+    }
+
+    pub(super) fn width(&self) -> Option<f32> {
+        self.width.filter(|width| width.is_finite())
+    }
+
+    pub(super) fn set_width(&mut self, width: f32) {
+        self.width = Some(width);
     }
 }
 

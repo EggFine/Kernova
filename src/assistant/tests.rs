@@ -15,7 +15,7 @@ use std::sync::mpsc;
 
 const KEY: &str = "sk-test-0123456789abcdef";
 
-fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
+pub(super) fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
     let tag = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
@@ -159,7 +159,7 @@ fn models(ids: &[&str]) -> String {
 }
 
 /// Everything under `dir`, as text.
-fn files_in(dir: &std::path::Path) -> String {
+pub(super) fn files_in(dir: &std::path::Path) -> String {
     std::fs::read_dir(dir)
         .expect("the folder")
         .flatten()

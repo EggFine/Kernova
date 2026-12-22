@@ -26,12 +26,14 @@ pub mod slide_view;
 pub mod slides_pdf;
 pub mod slides_print;
 pub mod text_box;
+mod words;
 
 pub use editor::{
     CaseChange, CopiedFormat, Editor, EditorEvent, Formatting, MAX_FONT_SIZE, MAX_ZOOM,
     MIN_FONT_SIZE, MIN_ZOOM, PageTextKind, SearchStatus, Selection, TableCommand, TablePlace,
     change_case, next_case, next_font_size,
 };
+pub use words::count_words;
 
 /// Registers the editor's key bindings. Call once at startup.
 pub fn init(cx: &mut gpui_kit::App) {
