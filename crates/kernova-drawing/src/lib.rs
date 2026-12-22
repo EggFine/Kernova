@@ -31,11 +31,12 @@ pub mod style;
 
 pub use affine::Affine;
 pub use canvas::{Bitmap, Canvas, Paint};
-pub use color::{Base, Color, Palette, Rgba, ThemeSlot};
+pub use color::Rgba;
 pub use draw::{NoPictures, Pictures, Scene, color_at, draw_shape, paint_of};
 pub use effects::{Subject, draw_with_effects, look_key};
 pub use formula::FormulaError;
 pub use frame::{Frame, GroupFrame};
 pub use kept::PictureCache;
+pub use kernova_theme::{Color, Palette, Share, ThemeColor, ThemeColors, ThemeSlot};
 pub use path::{Path, Rect, Segment};
 pub use recording::{LatePicture, Recording};

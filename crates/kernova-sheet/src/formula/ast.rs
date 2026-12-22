@@ -1,8 +1,8 @@
 //! Formulas as trees, and printing them back as text.
 
-use crate::cell::{MAX_COLS, MAX_ROWS, column_name};
+use crate::cell::{MAX_COLS, MAX_ROWS, push_column, push_row};
 use crate::{CellError, Value};
-use std::fmt::{self, Write};
+use std::fmt;
 
 /// One end of a reference: a cell's place, and whether the row and the
 /// column are absolute (`$`).
@@ -285,15 +285,11 @@ impl Expr {
 
     /// Calls `f` on every defined name.
     pub fn visit_names(&self, f: &mut impl FnMut(&str)) {
-        match self {
-            Expr::Name(name) => f(name),
-            Expr::Unary(_, e) | Expr::Percent(e) | Expr::Paren(e) => e.visit_names(f),
-            Expr::Binary(_, a, b) => {
-                a.visit_names(f);
-                b.visit_names(f);
-            }
-            Expr::Call(_, args) => args.iter().for_each(|arg| arg.visit_names(f)),
-            _ => {}
+        if let Expr::Name(name) = self {
+            f(name);
+        }
+        for part in self.parts() {
+            part.visit_names(f);
         }
     }
 
@@ -355,11 +351,11 @@ fn write_addr(out: &mut String, addr: Addr) {
     if addr.col_abs {
         out.push('$');
     }
-    out.push_str(&column_name(addr.col));
+    push_column(out, addr.col);
     if addr.row_abs {
         out.push('$');
     }
-    let _ = write!(out, "{}", addr.row as u64 + 1);
+    push_row(out, addr.row);
 }
 
 fn write_line(out: &mut String, line: Line, column: bool) {
@@ -367,9 +363,9 @@ fn write_line(out: &mut String, line: Line, column: bool) {
         out.push('$');
     }
     if column {
-        out.push_str(&column_name(line.index));
+        push_column(out, line.index);
     } else {
-        let _ = write!(out, "{}", line.index as u64 + 1);
+        push_row(out, line.index);
     }
 }
 

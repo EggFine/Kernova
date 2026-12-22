@@ -2,8 +2,9 @@
 //! and pictures a background takes, and what a saved presentation keeps.
 
 use kernova_slides::{
-    Background, BackgroundPicture, Color, FontPair, Frame, Gradient, GradientStop, History,
-    LINE_SHADE, Layout, Origin, Presentation, ShapeKind, Theme, ThemeColors, ThemeFonts, shade,
+    Color, Fill, FontPair, Frame, Gradient, GradientShape, History, LINE_SHADE, Layout, Origin,
+    PictureFill, PictureMode, Presentation, ShapeKind, Stop, Theme, ThemeColors, ThemeFonts,
+    picture_fill, shade,
 };
 
 fn png(width: u32, height: u32) -> Vec<u8> {
@@ -60,7 +61,7 @@ fn a_new_theme_recolours_what_followed_the_old_one_and_undoes_in_one_step() {
                 let own = tx.add_geometry(slide, "ellipse", Frame::new(0, 0, 900_000, 600_000))?;
                 tx.update_shape(own, |shape| {
                     if let ShapeKind::Geometry(geometry) = &mut shape.kind {
-                        geometry.fill = Some(hex(0x12_3456));
+                        geometry.fill = hex(0x12_3456).into();
                     }
                 })?;
                 let text = tx.add_text_box(slide, Frame::new(0, 0, 900_000, 300_000), "标题")?;
@@ -68,7 +69,7 @@ fn a_new_theme_recolours_what_followed_the_old_one_and_undoes_in_one_step() {
                     format.color = Some(old.colors.accents[1]);
                     format.font = Some(old.fonts.heading.latin.clone());
                 })?;
-                tx.set_background(slide, Some(Background::Solid(old.colors.light2)))?;
+                tx.set_background(slide, Some(old.colors.light2.into()))?;
                 Ok((slide, shape, own, text))
             })
             .unwrap();
@@ -92,22 +93,25 @@ fn a_new_theme_recolours_what_followed_the_old_one_and_undoes_in_one_step() {
     // new accent; a colour of one's own stays.
     let recoloured = geometry(&pres, shape);
     assert_eq!(recoloured.fill, geometry(&before, shape).fill);
-    assert_eq!(recoloured.fill.map(Color::fixed), Some(next.accent1()));
     assert_eq!(
-        recoloured.outline.map(|line| line.color.fixed()),
+        recoloured.fill.color().map(Color::fixed),
+        Some(next.accent1())
+    );
+    assert_eq!(
+        recoloured
+            .outline
+            .and_then(|line| line.color())
+            .map(Color::fixed),
         Some(shade(next.accent1(), LINE_SHADE))
     );
-    assert_eq!(geometry(&pres, own).fill, Some(hex(0x12_3456)));
+    assert_eq!(geometry(&pres, own).fill, Fill::Solid(hex(0x12_3456)));
     // Text in the second accent and the heading font takes the new ones.
     let run = &geometry(&pres, text).text.paragraphs[0].runs[0];
     assert_eq!(run.format.color, Some(next.colors.accents[1]));
     assert_eq!(run.format.font.as_deref(), Some("Georgia"));
     // The slide's background in the old second light colour moves too.
     let background = pres.slides().iter().find(|s| s.id == slide).unwrap();
-    assert_eq!(
-        background.background,
-        Some(Background::Solid(next.colors.light2))
-    );
+    assert_eq!(background.background, Some(Fill::Solid(next.colors.light2)));
 
     history.undo(&mut pres).unwrap().unwrap();
     assert_eq!(pres, before);
@@ -127,26 +131,30 @@ fn backgrounds_take_gradients_and_pictures_and_refuse_bad_ones() {
         .unwrap();
     let gradient = Gradient {
         stops: vec![
-            GradientStop {
-                position: 0.0,
+            Stop {
+                at: 0.0,
                 color: hex(0xFF_0000),
             },
-            GradientStop {
-                position: 0.5,
+            Stop {
+                at: 0.5,
                 color: hex(0x00_FF00),
             },
-            GradientStop {
-                position: 1.0,
+            Stop {
+                at: 1.0,
                 color: hex(0x00_00FF),
             },
         ],
-        angle: 45.0,
+        shape: GradientShape::Linear {
+            angle: 45.0,
+            scaled: false,
+        },
+        turns: true,
     };
     assert_eq!(gradient.color_at(0.5), hex(0x00_FF00));
     assert_eq!(gradient.color_at(0.0), hex(0xFF_0000));
     assert_eq!(gradient.color_at(1.0), hex(0x00_00FF));
     pres.edit(Origin::User, |tx| {
-        tx.set_background(slide, Some(Background::Gradient(gradient.clone())))
+        tx.set_background(slide, Some(Fill::Gradient(gradient.clone())))
     })
     .unwrap();
 
@@ -156,16 +164,13 @@ fn backgrounds_take_gradients_and_pictures_and_refuse_bad_ones() {
     backwards.stops.reverse();
     let lone = Gradient {
         stops: vec![gradient.stops[0]],
-        angle: 0.0,
+        ..gradient.clone()
     };
-    let missing = BackgroundPicture {
-        image: kernova_slides::ImageId(999),
-        tile: false,
-    };
+    let missing = picture_fill(kernova_slides::ImageId(999));
     for bad in [
-        Background::Gradient(backwards),
-        Background::Gradient(lone),
-        Background::Picture(missing),
+        Fill::Gradient(backwards),
+        Fill::Gradient(lone),
+        Fill::Picture(missing),
     ] {
         let refused = pres.edit(Origin::User, |tx| {
             tx.set_background(slide, Some(bad.clone()))
@@ -174,11 +179,14 @@ fn backgrounds_take_gradients_and_pictures_and_refuse_bad_ones() {
     }
     assert_eq!(
         pres.slides()[0].background,
-        Some(Background::Gradient(gradient.clone()))
+        Some(Fill::Gradient(gradient.clone()))
     );
 
     // A tiled picture: the picture counts as used, so saving keeps it.
-    let picture = Background::Picture(BackgroundPicture { image, tile: true });
+    let picture = Fill::Picture(PictureFill {
+        mode: PictureMode::tiled(),
+        ..picture_fill(image)
+    });
     pres.edit(Origin::User, |tx| {
         tx.set_background(slide, Some(picture.clone()))
     })
@@ -192,11 +200,7 @@ fn themes_and_backgrounds_survive_saving() {
     let mut pres = Presentation::new();
     let theme = Theme {
         dark: true,
-        background: Some(Background::Gradient(Gradient::two(
-            hex(0x0B_1026),
-            hex(0x2B_3A67),
-            90.0,
-        ))),
+        background: Some(Gradient::linear(hex(0x0B_1026), hex(0x2B_3A67), 90.0).into()),
         ..ocean()
     };
     pres.edit(Origin::User, |tx| {
@@ -204,14 +208,8 @@ fn themes_and_backgrounds_survive_saving() {
         let second = tx.add_slide(1, Layout::Blank)?;
         tx.set_theme(theme.clone())?;
         let image = tx.add_image(kernova_slides::ImageData::from_bytes(png(8, 8)).unwrap())?;
-        tx.set_background(
-            first,
-            Some(Background::Picture(BackgroundPicture {
-                image,
-                tile: false,
-            })),
-        )?;
-        tx.set_background(second, Some(Background::Solid(hex(0x33_3333))))
+        tx.set_background(first, Some(picture_fill(image).into()))?;
+        tx.set_background(second, Some(hex(0x33_3333).into()))
     })
     .unwrap();
 

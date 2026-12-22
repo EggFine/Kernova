@@ -1,8 +1,9 @@
 //! Slides and the layouts they start from.
 
-use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind};
+use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind, check_fill};
 use crate::text::TextBody;
-use crate::{Background, EditError, ShapeId, SlideId, SlideSize};
+use crate::{Advance, EditError, ShapeId, SlideId, SlideSize, Transition};
+use kernova_drawing::style::Fill;
 use serde::{Deserialize, Serialize};
 
 /// The layout a slide was made from, which says what placeholders it
@@ -143,10 +144,16 @@ pub struct Slide {
     pub notes: String,
     /// The slide's own background; `None` shows the theme's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<Background>,
+    pub background: Option<Fill>,
     /// Left out of the slide show.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// How the slide comes on in the show; `None` at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
+    /// When the show goes on from the slide.
+    #[serde(default, skip_serializing_if = "Advance::is_default")]
+    pub advance: Advance,
 }
 
 /// The properties of a slide apart from its shapes, which
@@ -155,8 +162,10 @@ pub struct Slide {
 pub struct SlideProps {
     pub layout: Layout,
     pub notes: String,
-    pub background: Option<Background>,
+    pub background: Option<Fill>,
     pub hidden: bool,
+    pub transition: Option<Transition>,
+    pub advance: Advance,
 }
 
 impl Slide {
@@ -169,6 +178,8 @@ impl Slide {
             notes: String::new(),
             background: None,
             hidden: false,
+            transition: None,
+            advance: Advance::default(),
         }
     }
 
@@ -178,6 +189,8 @@ impl Slide {
             notes: self.notes.clone(),
             background: self.background.clone(),
             hidden: self.hidden,
+            transition: self.transition,
+            advance: self.advance,
         }
     }
 
@@ -186,6 +199,8 @@ impl Slide {
         self.notes = props.notes;
         self.background = props.background;
         self.hidden = props.hidden;
+        self.transition = props.transition;
+        self.advance = props.advance;
     }
 
     pub fn shape(&self, id: ShapeId) -> Option<&Shape> {
@@ -256,6 +271,10 @@ impl Slide {
     /// The notes lose control characters other than tabs and line breaks.
     pub fn normalize(&mut self) {
         self.notes = crate::text::clean_plain_text(&self.notes, true);
+        if let Some(transition) = &mut self.transition {
+            transition.repair();
+        }
+        self.advance.repair();
         if let Some(background) = &mut self.background {
             background.repair();
         }
@@ -265,9 +284,11 @@ impl Slide {
     }
 
     pub(crate) fn check(&self) -> Result<(), EditError> {
-        if let Some(background) = &self.background {
-            background.check()?;
+        self.background.iter().try_for_each(check_fill)?;
+        if let Some(transition) = &self.transition {
+            transition.check()?;
         }
+        self.advance.check()?;
         self.shapes.iter().try_for_each(Shape::check)
     }
 }

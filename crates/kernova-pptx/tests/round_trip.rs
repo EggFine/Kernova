@@ -157,9 +157,10 @@ fn edited_presentations_round_trip() {
     pres.edit(Origin::User, |tx| {
         tx.update_shape(ellipse, |shape| {
             if let ShapeKind::Geometry(ellipse) = &mut shape.kind {
-                ellipse.fill = ellipse.fill.map(Color::fixed);
+                let fix = &mut |color: &mut Color| *color = color.fixed();
+                ellipse.fill.each_color(fix);
                 if let Some(line) = &mut ellipse.outline {
-                    line.color = line.color.fixed();
+                    line.each_color(fix);
                 }
             }
         })
@@ -170,24 +171,28 @@ fn edited_presentations_round_trip() {
 
 #[test]
 fn gradient_and_picture_backgrounds_are_written() {
-    use kernova_slides::{Background, BackgroundPicture, Color, Gradient, ImageData};
+    use kernova_slides::{Color, Gradient, ImageData, PictureFill, PictureMode, picture_fill};
     let mut pres = Presentation::new();
     pres.edit(Origin::User, |tx| {
         let first = tx.add_slide(0, Layout::Blank)?;
         let second = tx.add_slide(1, Layout::Blank)?;
         tx.set_background(
             first,
-            Some(Background::Gradient(Gradient::two(
-                Color::rgb(0x10, 0x20, 0x30),
-                Color::rgb(0xF0, 0xE0, 0xD0),
-                90.0,
-            ))),
+            Some(
+                Gradient::linear(
+                    Color::rgb(0x10, 0x20, 0x30),
+                    Color::rgb(0xF0, 0xE0, 0xD0),
+                    90.0,
+                )
+                .into(),
+            ),
         )?;
         let image = tx.add_image(ImageData::from_bytes(common::png()).unwrap())?;
-        tx.set_background(
-            second,
-            Some(Background::Picture(BackgroundPicture { image, tile: true })),
-        )
+        let tiled = PictureFill {
+            mode: PictureMode::tiled(),
+            ..picture_fill(image)
+        };
+        tx.set_background(second, Some(tiled.into()))
     })
     .unwrap();
     let bytes = kernova_pptx::export(&pres).unwrap();
@@ -218,4 +223,62 @@ fn gradient_and_picture_backgrounds_are_written() {
     );
     // The file opens again, whatever of the backgrounds is read back.
     kernova_pptx::import(&bytes).unwrap();
+}
+
+/// Text without a colour of its own is written on a filled shape in what can
+/// be read there. Office would write it in the slide's text colour, so the
+/// file says it; and what an Office file leaves to that colour stays it.
+#[test]
+fn text_on_filled_shapes_is_the_same_in_office() {
+    use kernova_slides::{Color, Frame};
+    let night = Color::rgb(0x20, 0x38, 0x64);
+    let mut pres = Presentation::new();
+    pres.edit(Origin::User, |tx| {
+        let slide = tx.add_slide(0, Layout::Blank)?;
+        let shape = tx.add_geometry(slide, "rect", Frame::new(0, 0, 900_000, 600_000))?;
+        tx.set_fill(shape, night)?;
+        tx.set_text(shape, "夜")?;
+        let table = tx.add_table(slide, 2, 1, Frame::new(0, 0, 900_000, 600_000))?;
+        tx.set_cell_text(table, 1, 0, "格")?;
+        tx.update_shape(table, |shape| {
+            if let ShapeKind::Table(table) = &mut shape.kind {
+                table.rows[1].cells[0].fill = Some(night.into());
+            }
+        })
+    })
+    .unwrap();
+    let bytes = kernova_pptx::export(&pres).unwrap();
+    keep("text-on-fills.pptx", &bytes);
+    let back = kernova_pptx::import(&bytes).unwrap().presentation;
+    for shape in &back.slides()[0].shapes {
+        let written = shape
+            .text_bodies()
+            .into_iter()
+            .find(|text| !text.is_empty());
+        let color = written.unwrap().paragraphs[0].runs[0].format.color;
+        assert_eq!(color, Some(Color::WHITE), "{}", shape.name);
+    }
+
+    // Without what Kernova says of it, it is black in Office, and here.
+    let slide = part(&bytes, "ppt/slides/slide1.xml").unwrap();
+    let white = "<a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill>";
+    assert_eq!(slide.matches(white).count(), 2, "{slide}");
+    let slide = slide.replace(white, "");
+    let parts = unzip(&bytes);
+    let parts: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, content)| match name.as_str() {
+            "ppt/slides/slide1.xml" => (name.as_str(), slide.as_bytes()),
+            _ => (name.as_str(), &content[..]),
+        })
+        .collect();
+    let plain = kernova_pptx::import(&common::package(&parts)).unwrap();
+    for shape in &plain.presentation.slides()[0].shapes {
+        let written = shape
+            .text_bodies()
+            .into_iter()
+            .find(|text| !text.is_empty());
+        let color = written.unwrap().paragraphs[0].runs[0].format.color;
+        assert_eq!(color, Some(Color::BLACK), "{}", shape.name);
+    }
 }

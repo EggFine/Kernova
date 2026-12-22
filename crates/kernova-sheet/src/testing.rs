@@ -1,0 +1,288 @@
+//! Random workbooks and edits, for tests that hold two ways of doing the
+//! same thing against each other.
+
+use crate::*;
+
+/// A small pseudo-random sequence, the same for a seed every time.
+pub(crate) struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    pub fn below(&mut self, n: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 16) % u64::from(n)) as u32
+    }
+
+    fn one<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+        &of[self.below(of.len() as u32) as usize]
+    }
+
+    fn cell(&mut self) -> CellRef {
+        CellRef::new(self.below(9), self.below(5))
+    }
+
+    fn range(&mut self) -> CellRange {
+        let start = self.cell();
+        let end = CellRef::new(start.row + self.below(4), start.col + self.below(3));
+        CellRange::new(start, end)
+    }
+}
+
+/// A reference as someone might write it.
+fn reference(book: &Workbook, rng: &mut Rng) -> String {
+    let abs = |rng: &mut Rng| if rng.below(4) == 0 { "$" } else { "" };
+    let at = |rng: &mut Rng, at: CellRef| {
+        let (col, row) = (abs(rng), abs(rng));
+        format!("{col}{}{row}{}", column_name(at.col), at.row + 1)
+    };
+    let sheet = match rng.below(4) {
+        0 => {
+            let name = rng.one(book.sheets()).name().to_owned();
+            if formula::ast::needs_quotes(&name) {
+                format!("'{name}'!")
+            } else {
+                format!("{name}!")
+            }
+        }
+        _ => String::new(),
+    };
+    let area = match rng.below(9) {
+        0..=3 => {
+            let cell = rng.cell();
+            at(rng, cell)
+        }
+        4..=6 => {
+            let range = rng.range();
+            format!("{}:{}", at(rng, range.start), at(rng, range.end))
+        }
+        7 => {
+            let col = rng.below(4);
+            format!("{}:{}", column_name(col), column_name(col + 1))
+        }
+        _ => {
+            let row = rng.below(8);
+            format!("{}:{}", row + 1, row + 2)
+        }
+    };
+    sheet + &area
+}
+
+fn formula(book: &Workbook, rng: &mut Rng) -> String {
+    let one = reference(book, rng);
+    match rng.below(4) {
+        0 => format!("SUM({one})+1"),
+        1 => format!("COUNT({one},{})", reference(book, rng)),
+        2 => format!("IF({one}=1,\"A1\",0)"),
+        _ => one,
+    }
+}
+
+/// Puts something in a cell: at times a formula as a file has it, which
+/// Kernova cannot read and has to follow all the same.
+fn put(tx: &mut Tx<'_>, sheet: SheetId, at: CellRef, rng: &mut Rng) -> Result<(), EditError> {
+    if rng.below(8) == 0 {
+        let one = reference(tx.workbook(), rng).to_lowercase();
+        let text = format!("SUM( 表1[[#This Row],[A1]] ,{one};\"B2\")");
+        return tx.set_cell(sheet, at, Cell::formula(text));
+    }
+    let text = cell_text(tx.workbook(), rng);
+    tx.set_input(sheet, at, &text)
+}
+
+fn some_sheet(book: &Workbook, rng: &mut Rng) -> SheetId {
+    rng.one(book.sheets()).id()
+}
+
+fn cell_text(book: &Workbook, rng: &mut Rng) -> String {
+    match rng.below(5) {
+        0 => String::new(),
+        1 | 2 => format!("={}", formula(book, rng)),
+        3 => format!("t{}", rng.below(5)),
+        _ => rng.below(9).to_string(),
+    }
+}
+
+/// One of the things a person does. `mark` tells names given on one side
+/// from those on the other, now and then.
+fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditError> {
+    let sheet = some_sheet(tx.workbook(), rng);
+    let (at, range) = (rng.cell(), rng.range());
+    let count = 1 + rng.below(3);
+    match rng.below(38) {
+        0..=7 => {
+            for _ in 0..=rng.below(4) {
+                let at = rng.cell();
+                put(tx, sheet, at, rng)?;
+            }
+            Ok(())
+        }
+        8 | 9 => {
+            let (bold, size) = (rng.below(2) == 0, 8.0 + rng.below(4) as f32);
+            tx.update_style(sheet, range, |style| {
+                if bold {
+                    style.bold = !style.bold;
+                } else {
+                    style.font_size = Some(size);
+                }
+            })
+        }
+        10..=12 => tx.insert_rows(sheet, at.row, count),
+        13..=15 => tx.delete_rows(sheet, at.row, count),
+        16 => tx.insert_columns(sheet, at.col, count),
+        17 => tx.delete_columns(sheet, at.col, 1),
+        18 | 19 => {
+            let left_to_right = rng.below(4) == 0;
+            let start = range.start;
+            let key = SortKey {
+                line: if left_to_right { start.row } else { start.col },
+                descending: rng.below(2) == 0,
+            };
+            tx.sort(
+                sheet,
+                range,
+                &SortOptions {
+                    keys: vec![key],
+                    left_to_right,
+                    ..SortOptions::default()
+                },
+            )
+        }
+        20..=22 => {
+            let to = if rng.below(3) == 0 {
+                some_sheet(tx.workbook(), rng)
+            } else {
+                sheet
+            };
+            tx.move_range(sheet, range, to, at)
+        }
+        23 => tx.copy_range(sheet, range, sheet, at),
+        24 | 25 => tx.merge(sheet, range),
+        26 => tx.unmerge(sheet, range),
+        27 => tx.set_column_width(sheet, at.col, Some(f64::from(rng.below(30)))),
+        28 => tx.set_row_height(sheet, at.row, (rng.below(3) > 0).then_some(20.0)),
+        29 => {
+            tx.set_auto_filter(sheet, Some(range))?;
+            let condition = ColumnFilter::Values {
+                texts: [rng.below(9).to_string()].into(),
+                blanks: rng.below(2) == 0,
+            };
+            tx.filter_column(sheet, range.start.col, Some(condition))
+        }
+        30 => {
+            let mut page = tx
+                .workbook()
+                .sheet(sheet)
+                .expect("a sheet")
+                .props()
+                .page
+                .clone();
+            page.print_area = (rng.below(3) > 0).then_some(range);
+            tx.set_page_setup(sheet, page)
+        }
+        31 | 32 => {
+            let name = format!("名{}", rng.below(2));
+            let text = reference(tx.workbook(), rng);
+            tx.define_name(&name, (rng.below(4) > 0).then_some(&text), sheet)
+        }
+        33 => {
+            let name = format!("新{mark}{}", rng.below(4));
+            let index = rng.below(tx.workbook().sheets().len() as u32 + 1);
+            let new = tx.add_sheet(Some(&name), Some(index as usize))?;
+            let text = format!("={}", formula(tx.workbook(), rng));
+            tx.set_input(new, at, &text)?;
+            tx.update_style(new, range, |style| style.italic = true)
+        }
+        34 => tx.delete_sheet(sheet),
+        35 => {
+            let index = rng.below(tx.workbook().sheets().len() as u32);
+            tx.move_sheet(sheet, index as usize)
+        }
+        36 => {
+            let name = format!("改 {mark}{}", rng.below(4));
+            tx.rename_sheet(sheet, &name)
+        }
+        _ => match rng.below(3) {
+            0 => tx.set_active(sheet),
+            1 => tx.set_sheet_hidden(sheet, rng.below(2) == 0),
+            _ => tx.freeze(sheet, Some(at)),
+        },
+    }
+}
+
+/// The seeds a random test runs with: `count` of them, or as many as
+/// `KERNOVA_SEEDS` says, from `KERNOVA_FIRST_SEED` on.
+pub(crate) fn seeds(count: u64) -> std::ops::Range<u64> {
+    let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
+    let first = number("KERNOVA_FIRST_SEED").unwrap_or(1);
+    first..first + number("KERNOVA_SEEDS").unwrap_or(count)
+}
+
+/// Makes a random edit of up to three changes, or none where the workbook
+/// refuses it.
+pub(crate) fn random_edit(book: &mut Workbook, rng: &mut Rng, mark: &str) -> Transaction {
+    let changes = 1 + rng.below(3);
+    let before = book.clone();
+    let made = book.edit(Origin::User, |tx| {
+        for _ in 0..changes {
+            random_change(tx, rng, mark)?;
+        }
+        Ok(())
+    });
+    match made {
+        Ok(((), transaction)) => {
+            assert_calculated(book);
+            transaction
+        }
+        Err(_) => {
+            assert!(*book == before, "a refused edit changes nothing");
+            Transaction::default()
+        }
+    }
+}
+
+pub(crate) fn random_workbook(rng: &mut Rng) -> Workbook {
+    let mut book = Workbook::new();
+    book.edit(Origin::User, |tx| {
+        tx.add_sheet(Some("Data"), None)?;
+        tx.add_sheet(Some("表 三"), None)?;
+        for sheet in 1..=3 {
+            for _ in 0..12 {
+                let at = rng.cell();
+                put(tx, SheetId(sheet), at, rng)?;
+            }
+        }
+        Ok(())
+    })
+    .expect("a workbook to start from");
+    for _ in 0..rng.below(4) {
+        random_edit(&mut book, rng, "");
+    }
+    book
+}
+
+/// Whether the workbook keeps what it promises: saving and reading it gives
+/// the same.
+pub(crate) fn is_sound(book: &Workbook) -> bool {
+    let json = serde_json::to_string(book).expect("a workbook is saved");
+    serde_json::from_str::<Workbook>(&json).is_ok_and(|back| back == *book)
+}
+
+/// Fails if a formula gives something else than when everything is
+/// calculated from the start.
+fn assert_calculated(book: &Workbook) {
+    let mut afresh = book.clone();
+    afresh.engine = Default::default();
+    afresh.recalculate();
+    for (now, right) in book.sheets().iter().zip(afresh.sheets()) {
+        let spills = |book: &Workbook| book.spills(now.id()).collect::<Vec<_>>();
+        assert_eq!(spills(book), spills(&afresh), "{}", now.name());
+        for ((at, now), (_, right)) in now.cells().zip(right.cells()) {
+            assert_eq!(now.content, right.content, "{at}");
+        }
+    }
+}

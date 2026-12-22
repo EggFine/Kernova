@@ -317,6 +317,23 @@ impl Groups {
         &ids[from..to.max(from)]
     }
 
+    /// The cells of a range that have formulas, as (sheet, column, row).
+    pub fn cells_in(&self, sheet: usize, range: CellRange) -> Vec<(usize, u32, u32)> {
+        let mut cells = Vec::new();
+        for &(there, col) in self.columns.keys() {
+            if there != sheet || col < range.start.col || col > range.end.col {
+                continue;
+            }
+            for id in self.in_rows(sheet, col, range.start.row, range.end.row) {
+                if let Some(group) = self.get(*id) {
+                    let rows = group.first.max(range.start.row)..=group.last.min(range.end.row);
+                    cells.extend(rows.map(|row| (sheet, col, row)));
+                }
+            }
+        }
+        cells
+    }
+
     /// Takes in a whole sheet that has no groups yet, its formulas given
     /// row by row.
     pub fn load<'a>(

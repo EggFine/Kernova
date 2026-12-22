@@ -22,7 +22,7 @@ use gpui_kit::{
     size,
 };
 use kernova_document::ImageFormat;
-use kernova_drawing::{Affine, Canvas, Paint, Path, Rect, Segment};
+use kernova_drawing::{Affine, Bitmap, Canvas, Paint, Path, Rect, Segment};
 use kernova_slides::{
     Alignment, Frame, ImageId, Presentation, RunFormat, ShapeId, ShapeKind, VerticalAnchor,
 };
@@ -366,7 +366,7 @@ pub fn cell_defaults(
     presentation: &Presentation,
     index: usize,
     shape: ShapeId,
-    row: usize,
+    cell: (usize, usize),
     format: &RunFormat,
 ) -> Option<BoxStyle> {
     let slide = presentation.slides().get(index)?;
@@ -377,7 +377,7 @@ pub fn cell_defaults(
     Some(crate::slide_draw::cell_defaults(
         presentation.theme(),
         table,
-        row,
+        cell,
         format,
     ))
 }
@@ -798,6 +798,13 @@ impl SlideCanvas for SlideScreen<'_> {
             let shown = Rect::new(0.0, 0.0, width, height);
             canvas.fill(&Path::rect(shown), &paint);
         }
+    }
+
+    fn dots(&mut self, image: ImageId) -> Option<Arc<Bitmap>> {
+        let file = self.pictures.file(image)?;
+        let (window, cx) = (&mut *self.canvas.window, &mut *self.canvas.cx);
+        let decoded = file.image.clone().use_render_image(window, cx)?;
+        file.dots(|| page::decoded(&decoded))
     }
 
     fn text(&mut self, text: &TextBox, x: f32, y: f32) {

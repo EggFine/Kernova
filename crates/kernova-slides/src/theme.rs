@@ -7,200 +7,15 @@
 //! own. A dark theme shows its light colour as text on its dark one, as
 //! PowerPoint's colour map does when it swaps them.
 //!
-//! A [`Background`] is a colour, a [`Gradient`] or a picture, for a slide
-//! or for the theme's master.
+//! A slide's background, and the master's, is a [`Fill`] as a shape's is.
 
 use crate::EditError;
-use kernova_document::{Color, ImageId};
+use crate::shape::check_fill;
+use kernova_document::Color;
+use kernova_drawing::style::Fill;
 use kernova_theme::{DEFAULT_THEME_NAME, Palette, ThemeColors, ThemeFonts};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-
-/// The most stops a gradient may have, as PowerPoint allows.
-pub const MAX_GRADIENT_STOPS: usize = 10;
-
-/// What fills a slide's background.
-///
-/// In a file, a colour is written as its hex code, which a background from
-/// before gradients and pictures were possible is.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Background {
-    Solid(Color),
-    Gradient(Gradient),
-    Picture(BackgroundPicture),
-}
-
-/// A linear gradient: colours at places from 0 to 1 along a direction.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Gradient {
-    /// Two to [`MAX_GRADIENT_STOPS`], in order of their places.
-    pub stops: Vec<GradientStop>,
-    /// The direction, in degrees clockwise from left to right, as
-    /// DrawingML's `a:lin` gives it: 90 goes from the top down.
-    #[serde(default)]
-    pub angle: f32,
-}
-
-/// A colour at a place along a gradient, from 0 to 1.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GradientStop {
-    pub position: f32,
-    pub color: Color,
-}
-
-/// A picture over the whole slide: stretched to it, or tiled at its own
-/// size.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackgroundPicture {
-    pub image: ImageId,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub tile: bool,
-}
-
-impl Gradient {
-    /// A gradient from one colour to another, `angle` degrees clockwise
-    /// from left to right.
-    pub fn two(from: Color, to: Color, angle: f32) -> Self {
-        Gradient {
-            stops: vec![
-                GradientStop {
-                    position: 0.0,
-                    color: from,
-                },
-                GradientStop {
-                    position: 1.0,
-                    color: to,
-                },
-            ],
-            angle,
-        }
-    }
-
-    /// The colour at a place from 0 to 1, between the stops either side.
-    pub fn color_at(&self, at: f32) -> Color {
-        let Some(first) = self.stops.first() else {
-            return Color::BLACK;
-        };
-        if at <= first.position {
-            return first.color;
-        }
-        for pair in self.stops.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if at <= b.position {
-                let span = (b.position - a.position).max(f32::EPSILON);
-                return mix(a.color, b.color, (at - a.position) / span);
-            }
-        }
-        self.stops.last().map_or(first.color, |stop| stop.color)
-    }
-
-    fn check(&self) -> Result<(), EditError> {
-        let count = (2..=MAX_GRADIENT_STOPS).contains(&self.stops.len());
-        let places = self
-            .stops
-            .iter()
-            .all(|stop| stop.position.is_finite() && (0.0..=1.0).contains(&stop.position));
-        let ordered = self
-            .stops
-            .windows(2)
-            .all(|pair| pair[0].position <= pair[1].position);
-        if count && places && ordered && self.angle.is_finite() {
-            Ok(())
-        } else {
-            Err(EditError::Invalid(
-                "a gradient needs 2 to 10 stops in order, at places from 0 to 1",
-            ))
-        }
-    }
-
-    /// The gradient made fit to keep: stops in order and in range, at least
-    /// two, the angle within a turn.
-    fn repair(&mut self) {
-        self.stops.retain(|stop| stop.position.is_finite());
-        for stop in &mut self.stops {
-            stop.position = stop.position.clamp(0.0, 1.0);
-        }
-        self.stops.sort_by(|a, b| a.position.total_cmp(&b.position));
-        self.stops.truncate(MAX_GRADIENT_STOPS);
-        match self.stops.len() {
-            0 => *self = Gradient::two(Color::rgb(0xFF, 0xFF, 0xFF), Color::BLACK, 90.0),
-            1 => {
-                let only = self.stops[0].color;
-                *self = Gradient::two(only, only, self.angle);
-            }
-            _ => {}
-        }
-        if !self.angle.is_finite() {
-            self.angle = 0.0;
-        }
-        self.angle = self.angle.rem_euclid(360.0);
-    }
-}
-
-/// Partway from one colour to another.
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
-    let part = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    Color::rgb(part(a.r, b.r), part(a.g, b.g), part(a.b, b.b))
-}
-
-impl Background {
-    /// The picture the background shows, if it is one.
-    pub fn image(&self) -> Option<ImageId> {
-        match self {
-            Background::Picture(picture) => Some(picture.image),
-            _ => None,
-        }
-    }
-
-    /// A colour that stands for the background, as a slide's thumbnail or
-    /// the choice of a text colour on it would take: the colour, or a
-    /// gradient's middle. `None` for a picture.
-    pub fn main_color(&self) -> Option<Color> {
-        match self {
-            Background::Solid(color) => Some(*color),
-            Background::Gradient(gradient) => Some(gradient.color_at(0.5)),
-            Background::Picture(_) => None,
-        }
-    }
-
-    pub(crate) fn check(&self) -> Result<(), EditError> {
-        match self {
-            Background::Gradient(gradient) => gradient.check(),
-            _ => Ok(()),
-        }
-    }
-
-    pub(crate) fn repair(&mut self) {
-        if let Background::Gradient(gradient) = self {
-            gradient.repair();
-        }
-    }
-
-    /// The background with its colours mapped through `map`.
-    fn recolored(&self, map: &HashMap<Color, Color>) -> Background {
-        let swap = |color: Color| map.get(&color).copied().unwrap_or(color);
-        match self {
-            Background::Solid(color) => Background::Solid(swap(*color)),
-            Background::Gradient(gradient) => Background::Gradient(Gradient {
-                stops: gradient
-                    .stops
-                    .iter()
-                    .map(|stop| GradientStop {
-                        color: swap(stop.color),
-                        ..*stop
-                    })
-                    .collect(),
-                angle: gradient.angle,
-            }),
-            Background::Picture(picture) => Background::Picture(*picture),
-        }
-    }
-}
 
 /// A presentation's theme.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -216,7 +31,7 @@ pub struct Theme {
     /// The master's background, which slides without their own show; `None`
     /// is the background colour alone.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub background: Option<Background>,
+    pub background: Option<Fill>,
 }
 
 impl Default for Theme {
@@ -262,10 +77,19 @@ impl Theme {
     }
 
     /// What slides without a background of their own show.
-    pub fn slide_background(&self) -> Background {
+    pub fn slide_background(&self) -> Fill {
         self.background
             .clone()
-            .unwrap_or(Background::Solid(self.background_color()))
+            .unwrap_or(Fill::Solid(self.background_color()))
+    }
+
+    /// The colour of text over a fill that has none of its own: the
+    /// theme's dark or light one, whichever can be read there. `None` where
+    /// the fill does not settle it, as no fill or a picture does not.
+    pub fn text_color_on(&self, fill: &Fill) -> Option<Color> {
+        let palette = self.palette();
+        let behind = fill.ground(self.background_color(), &palette)?;
+        Some(palette.readable_on(behind))
     }
 
     pub fn accent1(&self) -> Color {
@@ -321,9 +145,7 @@ impl Theme {
                 "a theme names a Latin font for headings and for body text",
             ));
         }
-        if let Some(background) = &self.background {
-            background.check()?;
-        }
+        self.background.iter().try_for_each(check_fill)?;
         Ok(())
     }
 
@@ -390,7 +212,6 @@ fn map_linear(color: Color, f: impl Fn(f32) -> f32) -> Color {
     Color::rgb(part(color.r), part(color.g), part(color.b))
 }
 
-/// Maps the colours of a slide's background through `map`.
 /// What colours become when a presentation changes theme, by what they
 /// colour. A colour of the old theme takes the same slot's colour of the
 /// new one; but white can be a light theme's background or the text on an
@@ -407,36 +228,9 @@ pub struct Recolor {
     pub background: HashMap<Color, Color>,
 }
 
-pub(crate) fn recolor_background(
-    background: &Option<Background>,
-    map: &HashMap<Color, Color>,
-) -> Option<Background> {
-    background
-        .as_ref()
-        .map(|background| background.recolored(map))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_solid_background_reads_and_writes_as_a_colour() {
-        let solid = Background::Solid(Color::rgb(0x20, 0x40, 0x60));
-        let json = serde_json::to_string(&solid).unwrap();
-        assert_eq!(json, "\"#204060\"");
-        let back: Background = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, solid);
-        let gradient = Background::Gradient(Gradient::two(Color::BLACK, Color::rgb(1, 2, 3), 90.0));
-        let json = serde_json::to_string(&gradient).unwrap();
-        assert_eq!(serde_json::from_str::<Background>(&json).unwrap(), gradient);
-        let picture = Background::Picture(BackgroundPicture {
-            image: ImageId(3),
-            tile: true,
-        });
-        let json = serde_json::to_string(&picture).unwrap();
-        assert_eq!(serde_json::from_str::<Background>(&json).unwrap(), picture);
-    }
 
     #[test]
     fn shades_and_tints_match_powerpoints_line_and_table_colours() {
@@ -452,23 +246,6 @@ mod tests {
         assert!(near(band, Color::rgb(0xCF, 0xD5, 0xEA)), "{band:?}");
         let light = tint(accent, LIGHT_BAND_TINT);
         assert!(near(light, Color::rgb(0xE9, 0xEB, 0xF5)), "{light:?}");
-    }
-
-    #[test]
-    fn gradients_mix_between_their_stops() {
-        let gradient = Gradient::two(Color::BLACK, Color::rgb(200, 100, 0), 0.0);
-        assert_eq!(gradient.color_at(0.5), Color::rgb(100, 50, 0));
-        assert_eq!(gradient.color_at(-1.0), Color::BLACK);
-        assert_eq!(gradient.color_at(2.0), Color::rgb(200, 100, 0));
-        let mut broken = Gradient {
-            stops: vec![GradientStop {
-                position: 3.0,
-                color: Color::BLACK,
-            }],
-            angle: f32::NAN,
-        };
-        broken.repair();
-        assert!(broken.check().is_ok());
     }
 
     #[test]

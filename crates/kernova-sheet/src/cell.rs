@@ -39,15 +39,30 @@ impl CellRef {
 
 /// A column's letters: 0 is `A`, 26 is `AA`.
 pub fn column_name(col: u32) -> String {
-    let mut n = col as u64 + 1;
-    let mut letters = Vec::new();
-    while n > 0 {
-        let rem = ((n - 1) % 26) as u8;
-        letters.push(b'A' + rem);
-        n = (n - 1) / 26;
+    let mut letters = String::new();
+    push_column(&mut letters, col);
+    letters
+}
+
+/// Writes a column's letters.
+pub(crate) fn push_column(out: &mut String, col: u32) {
+    if col >= 26 {
+        push_column(out, col / 26 - 1);
     }
-    letters.reverse();
-    String::from_utf8(letters).unwrap_or_default()
+    out.push(char::from(b'A' + (col % 26) as u8));
+}
+
+/// Writes a row as people count it, from 1.
+pub(crate) fn push_row(out: &mut String, row: u32) {
+    let mut left = u64::from(row) + 1;
+    let mut digits = [0u8; 10];
+    let mut from = digits.len();
+    while left > 0 {
+        from -= 1;
+        digits[from] = b'0' + (left % 10) as u8;
+        left /= 10;
+    }
+    out.extend(digits[from..].iter().map(|digit| char::from(*digit)));
 }
 
 /// A column from its letters, in either case; `None` if not letters or

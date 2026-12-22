@@ -213,13 +213,6 @@ const WORTH_KEEPING: usize = 64;
 /// How many values of ranges are kept as arrays at most.
 const MAX_KEPT: usize = 4_000_000;
 
-/// The last row and column of a sheet that hold a cell.
-fn last_used(sheet: &Sheet) -> Option<(u32, u32)> {
-    let row = sheet.cells.keys().next_back()?.row;
-    let col = sheet.cells.keys().map(|at| at.col).max()?;
-    Some((row, col))
-}
-
 impl<'a> Calc<'a> {
     pub(crate) fn new(sheets: &'a [Sheet], book: &'a Book, styles: &'a [CellStyle]) -> Self {
         Calc {
@@ -539,6 +532,14 @@ impl<'a> Calc<'a> {
         let free = wanted.filter(|range| self.is_free(sheet, *range));
         let spills = Arc::make_mut(&mut self.spills);
         if let Some(range) = free {
+            for from in spills.meeting(sheet, range) {
+                if from != at
+                    && let Some(gone) = spills.take(sheet, from)
+                {
+                    spills.block(sheet, gone);
+                    self.reshaped.push((sheet, from, gone));
+                }
+            }
             spills.put(sheet, Spill { range, values });
             if before == Some(range) {
                 return;
@@ -560,7 +561,9 @@ impl<'a> Calc<'a> {
     }
 
     /// Whether a formula in the first cell of a range may spill over the
-    /// rest of it.
+    /// rest of it: nothing is there but what formulas further down or to
+    /// the right have spilled, which gives way. So which of two arrays has
+    /// the cells both want does not depend on which was there before.
     fn is_free(&self, sheet: usize, range: CellRange) -> bool {
         let data = &self.sheets[sheet];
         if data
@@ -575,17 +578,13 @@ impl<'a> Calc<'a> {
             .spills
             .meeting(sheet, range)
             .iter()
-            .any(|from| *from != range.start)
+            .any(|from| *from < range.start)
         {
             return false;
         }
-        let mut free = true;
-        walk(data, range, &mut |at, cell| {
-            let blank = matches!(&cell.content, CellContent::Value(Value::Empty));
-            free = blank || at == range.start;
-            free
-        });
-        free
+        data.cells.range(range).all(|(at, cell)| {
+            at == range.start || matches!(&cell.content, CellContent::Value(Value::Empty))
+        })
     }
 
     /// Whether the calculation has come to nothing, because a formula it
@@ -715,10 +714,9 @@ impl<'a> Calc<'a> {
             start: range.start,
             end,
         };
-        walk(data, range, &mut |at, cell| {
+        for (at, cell) in data.cells.range(range) {
             visit(at, cell);
-            true
-        });
+        }
     }
 
     /// Waits for every formula a reference has, whether or not a function
@@ -1586,36 +1584,6 @@ fn is_odd_root(y: f64) -> bool {
     whole % 2.0 != 0.0 && (root - whole).abs() <= whole.abs() * 4e-15
 }
 
-/// Calls `f` on the cells of a range, row by row, until it gives `false`.
-fn walk(sheet: &Sheet, range: CellRange, f: &mut dyn FnMut(CellRef, &Cell) -> bool) {
-    let (left, right) = (range.start.col, range.end.col);
-    // Cells are kept row by row, so those of a narrow range lie among
-    // others: a few are passed over, more are jumped.
-    let mut from = range.start;
-    'jump: loop {
-        let mut passed = 0;
-        for (at, cell) in sheet.cells.range(from..=range.end) {
-            if at.col < left || at.col > right {
-                passed += 1;
-                if passed < 12 {
-                    continue;
-                }
-                let row = at.row + u32::from(at.col > right);
-                if row > range.end.row {
-                    return;
-                }
-                from = CellRef::new(row, left);
-                continue 'jump;
-            }
-            passed = 0;
-            if !f(*at, cell) {
-                return;
-            }
-        }
-        return;
-    }
-}
-
 /// What a formula gives in a cell of a sheet, by the values the cells have.
 pub(crate) fn evaluate(
     sheets: &[Sheet],
@@ -1630,6 +1598,6 @@ pub(crate) fn evaluate(
     let circular = QuickSet::default();
     let calc = Calc::new(sheets, &book, styles)
         .with_spills(spills.clone(), &circular)
-        .within(sheets.iter().map(last_used).collect());
+        .within(sheets.iter().map(|sheet| sheet.cells.last()).collect());
     Some(calc.whole(&node, sheet, own))
 }

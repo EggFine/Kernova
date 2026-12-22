@@ -1,11 +1,12 @@
 //! Undoable edits: [`Presentation::edit`], its [`Tx`] and the [`Step`]s it
 //! records.
 
-use crate::shape::{Crop, Frame, Geometry, Outline, Picture, Shape, ShapeKind, Table};
+use crate::shape::{Crop, Frame, Geometry, Picture, Shape, ShapeKind, Table, check_fill};
 use crate::slide::{Layout, Slide, SlideProps};
 use crate::text::{RunFormat, TextBody, TextParagraph, paragraphs_from_text};
-use crate::{Background, EditError, Presentation, ShapeId, SlideId, SlideSize, Theme};
+use crate::{EditError, Presentation, ShapeId, SlideId, SlideSize, Theme};
 use kernova_document::{ImageData, ImageId, Metadata, Origin};
+use kernova_drawing::style::{Effects, Fill, Outline};
 use kernova_theme::{Color, Share, ThemeColor, ThemeSlot};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -453,10 +454,10 @@ impl Tx<'_> {
     pub fn set_background(
         &mut self,
         slide: SlideId,
-        background: Option<Background>,
+        background: Option<Fill>,
     ) -> Result<(), EditError> {
         if let Some(background) = &background {
-            background.check()?;
+            check_fill(background)?;
         }
         self.pres.check_background(background.as_ref())?;
         self.update_props(slide, |props| props.background = background)
@@ -515,14 +516,17 @@ impl Tx<'_> {
         .map(|(from, to)| (from.clone(), to.clone()))
         .collect();
         self.set_theme(theme)?;
-        let slides: Vec<(SlideId, Option<Background>)> = self
+        let slides: Vec<(SlideId, Option<Fill>)> = self
             .pres
             .slides()
             .iter()
             .map(|slide| (slide.id, slide.background.clone()))
             .collect();
         for (slide, background) in slides {
-            let recolored = crate::theme::recolor_background(&background, &recolor.background);
+            let mut recolored = background.clone();
+            if let Some(fill) = &mut recolored {
+                fill.each_color(&mut |color| swap(&recolor.background, color));
+            }
             if recolored != background {
                 self.update_props(slide, |props| props.background = recolored)?;
             }
@@ -689,7 +693,7 @@ impl Tx<'_> {
             frame,
             ShapeKind::Geometry(Geometry {
                 preset: preset.to_owned(),
-                fill: (!line).then(|| Color::theme(ThemeSlot::Accent1)),
+                fill: (!line).then(|| Color::theme(ThemeSlot::Accent1)).into(),
                 outline: Some(Outline::new(Color::theme(darker), 12_700)),
                 ..Geometry::default()
             }),
@@ -904,9 +908,11 @@ impl Tx<'_> {
         })
     }
 
-    /// Fills a shape with a solid colour, or with `None` leaves it unfilled.
-    pub fn set_fill(&mut self, id: ShapeId, fill: Option<Color>) -> Result<(), EditError> {
+    /// Fills a shape: with a colour, a gradient, a pattern or a picture, or
+    /// with [`Fill::None`] nothing.
+    pub fn set_fill(&mut self, id: ShapeId, fill: impl Into<Fill>) -> Result<(), EditError> {
         self.geometry_of(id)?;
+        let fill = fill.into();
         self.update_shape(id, |shape| {
             if let ShapeKind::Geometry(geometry) = &mut shape.kind {
                 geometry.fill = fill;
@@ -920,6 +926,17 @@ impl Tx<'_> {
         self.update_shape(id, |shape| {
             if let ShapeKind::Geometry(geometry) = &mut shape.kind {
                 geometry.outline = outline;
+            }
+        })
+    }
+
+    /// Gives a shape a shadow, a glow and the other effects, in place of
+    /// those it has.
+    pub fn set_effects(&mut self, id: ShapeId, effects: Effects) -> Result<(), EditError> {
+        self.geometry_of(id)?;
+        self.update_shape(id, |shape| {
+            if let ShapeKind::Geometry(geometry) = &mut shape.kind {
+                geometry.effects = effects;
             }
         })
     }
@@ -1028,7 +1045,7 @@ impl Tx<'_> {
             ShapeKind::Geometry(geometry) => Some(geometry),
             _ => None,
         }
-        .ok_or(EditError::WrongShapeKind(id, "fill or outline"))
+        .ok_or(EditError::WrongShapeKind(id, "fill, outline or effects"))
     }
 
     /// The number for a new shape's name, one more than the slide has
@@ -1045,7 +1062,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn update_props(
+    pub(crate) fn update_props(
         &mut self,
         slide: SlideId,
         f: impl FnOnce(&mut SlideProps),
@@ -1085,16 +1102,18 @@ impl Tx<'_> {
     }
 }
 
+/// A colour as `map` has it, if it does.
+fn swap(map: &HashMap<Color, Color>, color: &mut Color) {
+    if let Some(next) = map.get(color) {
+        *color = *next;
+    }
+}
+
 /// A shape with its colours mapped through `recolor` and its fonts
 /// through `fonts`: its fill and line, its text's colours and fonts, and
 /// its table's cells. Text on a filled shape or in a table keeps to its
 /// slot's colour; text over the slide follows the themes' text colours.
 fn recolor_shape(shape: &mut Shape, recolor: &crate::Recolor, fonts: &[(String, String)]) {
-    let swap = |map: &HashMap<Color, Color>, color: &mut Color| {
-        if let Some(next) = map.get(color) {
-            *color = *next;
-        }
-    };
     let text = |body: &mut TextBody, map: &HashMap<Color, Color>| {
         for run in body.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
             if let Some(color) = &mut run.format.color {
@@ -1110,15 +1129,15 @@ fn recolor_shape(shape: &mut Shape, recolor: &crate::Recolor, fonts: &[(String, 
             }
         }
     };
+    for fill in shape.fills_mut() {
+        fill.each_color(&mut |color| swap(&recolor.colors, color));
+    }
     match &mut shape.kind {
         ShapeKind::Geometry(geometry) => {
-            let filled = geometry.fill.is_some();
-            if let Some(fill) = &mut geometry.fill {
-                swap(&recolor.colors, fill);
-            }
-            if let Some(outline) = &mut geometry.outline {
-                swap(&recolor.colors, &mut outline.color);
-            }
+            let filled = !geometry.fill.is_none();
+            geometry
+                .effects
+                .each_color(&mut |color| swap(&recolor.colors, color));
             let map = if filled {
                 &recolor.colors
             } else {
@@ -1128,9 +1147,6 @@ fn recolor_shape(shape: &mut Shape, recolor: &crate::Recolor, fonts: &[(String, 
         }
         ShapeKind::Table(table) => {
             for cell in table.rows.iter_mut().flat_map(|row| row.cells.iter_mut()) {
-                if let Some(fill) = &mut cell.fill {
-                    swap(&recolor.colors, fill);
-                }
                 text(&mut cell.text, &recolor.colors);
             }
         }

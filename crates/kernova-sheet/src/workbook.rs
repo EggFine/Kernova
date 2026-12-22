@@ -1,11 +1,12 @@
 //! The workbook: its sheets, shared styles and active sheet.
 
-use crate::calc::{Calculation, Changes, Engine, Parts};
+use crate::calc::{Calculation, Engine, Parts};
+use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
 use crate::formula::FileFormula;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{
-    Cell, CellRange, CellRef, CellStyle, Change, Sheet, SheetId, SheetProps, StyleId, Value,
+    Cell, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps, StyleId, Value,
 };
 use kernova_document::{Metadata, SourceFile};
 use kernova_theme::Theme;
@@ -178,18 +179,20 @@ impl Workbook {
     /// The same for one cell, whose format in the source is not the one
     /// that its style started as.
     pub fn set_cell_format(&mut self, sheet: SheetId, at: CellRef, format: u32) {
-        let Some(cell) = self
+        let Some(owner) = self
             .sheets
             .iter_mut()
             .find(|known| known.id == sheet)
-            .and_then(|sheet| sheet.cells.get_mut(&at))
+            .filter(|sheet| sheet.cell(at).is_some())
         else {
             return;
         };
-        let mut style = self.styles[cell.style.0 as usize].clone();
+        let id = owner.cell(at).map_or(StyleId::DEFAULT, |cell| cell.style);
+        let mut style = self.styles[id.0 as usize].clone();
         style.file_format = Some(format);
         let known = self.styles.iter().position(|known| *known == style);
-        cell.style = StyleId(known.unwrap_or(self.styles.len()) as u32);
+        let id = StyleId(known.unwrap_or(self.styles.len()) as u32);
+        owner.cells.update(&at, |cell| cell.style = id);
         if known.is_none() {
             self.styles.push(style);
         }
@@ -326,13 +329,13 @@ impl Workbook {
         self.with_engine(Engine::recalculate);
     }
 
-    /// Recalculates what depends on what some steps changed.
-    pub(crate) fn recalculate_after(&mut self, steps: &[crate::Step]) {
-        let changes = Changes::of(steps);
-        if changes.is_empty() {
-            return;
+    /// Recalculates what depends on what an edit did.
+    pub(crate) fn recalculate_after(&mut self, changes: Changes) {
+        if !changes.is_empty() {
+            self.with_engine(|engine, parts| engine.update(parts, &changes));
         }
-        self.with_engine(|engine, parts| engine.update(parts, &changes));
+        #[cfg(test)]
+        crate::changes::LAST.set(changes);
     }
 
     fn parts(&mut self) -> Parts<'_> {
@@ -474,7 +477,7 @@ pub struct WorkbookBuilder {
     meta: Metadata,
     theme: Theme,
     styles: Vec<CellStyle>,
-    sheets: Vec<(SheetProps, BTreeMap<CellRef, Cell>)>,
+    sheets: Vec<(SheetProps, Cells)>,
     active: usize,
     names: BTreeMap<String, DefinedName>,
     calculation: Calculation,
@@ -542,8 +545,12 @@ impl WorkbookBuilder {
     }
 
     /// Adds a sheet and returns its place.
-    pub fn sheet(&mut self, props: SheetProps, cells: BTreeMap<CellRef, Cell>) -> usize {
-        self.sheets.push((props, cells));
+    pub fn sheet(
+        &mut self,
+        props: SheetProps,
+        cells: impl IntoIterator<Item = (CellRef, Cell)>,
+    ) -> usize {
+        self.sheets.push((props, cells.into_iter().collect()));
         self.sheets.len() - 1
     }
 
@@ -571,7 +578,7 @@ impl WorkbookBuilder {
         let mut sheets: Vec<Sheet> = Vec::new();
         let mut parts = self.sheets;
         if parts.is_empty() {
-            parts.push((SheetProps::default(), BTreeMap::new()));
+            parts.push((SheetProps::default(), Cells::default()));
         }
         for (index, (mut props, cells)) in parts.into_iter().enumerate() {
             let mut name = sanitize_name(&props.name);
@@ -589,9 +596,10 @@ impl WorkbookBuilder {
             props.name = name;
             repair_props(&mut props);
             let cells = cells
-                .into_iter()
+                .iter()
                 .filter(|(at, _)| at.is_valid())
-                .map(|(at, mut cell)| {
+                .map(|(at, cell)| {
+                    let mut cell = cell.clone();
                     if cell.style.0 >= style_count {
                         cell.style = StyleId::DEFAULT;
                     }
@@ -668,6 +676,8 @@ fn repair_props(props: &mut SheetProps) {
             merges.push(merge);
         }
     }
+    // Always in this order, which is how edits keep them.
+    merges.sort_unstable();
     props.merges = merges;
     if props
         .frozen

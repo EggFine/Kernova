@@ -9,12 +9,13 @@ use super::theme::ColorContext;
 use super::{Budget, Warning, Warnings};
 use crate::package::{Package, Relationships};
 use crate::units::{coordinate, emu, is_true, length, parse_number, percentage};
-use crate::vocab::{DASHES, LINE_ENDS, URI_CHART, URI_DIAGRAM, URI_TABLE, placeholder_kind};
+use crate::vocab::{URI_CHART, URI_DIAGRAM, URI_TABLE, placeholder_kind};
 use crate::xml::Element;
+use kernova_ooxml::shapes::{DASHES, LINE_ENDS};
 use kernova_slides::{
-    Adjustment, Color, Crop, Dash, Frame, Geometry, LineEnd, MAX_ADJUSTMENTS, MAX_LINE_WIDTH,
-    MAX_TABLE_SIZE, Outline, Picture, Placeholder, Shape, ShapeId, ShapeKind, Table, TableCell,
-    TableRow, TextBody, is_guid, is_preset_geometry,
+    Adjustment, Color, Crop, Dash, Effects, Frame, Geometry, LineEnd, MAX_ADJUSTMENTS,
+    MAX_LINE_WIDTH, MAX_TABLE_SIZE, Outline, Picture, Placeholder, Shape, ShapeId, ShapeKind,
+    Table, TableCell, TableRow, TextBody, is_guid, is_preset_geometry,
 };
 
 /// The most shapes read from one slide; a file with more is hostile or
@@ -335,6 +336,9 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
         let font_color = style
             .and_then(|s| s.child("a:fontRef"))
             .and_then(|f| colors.resolve_in(f))
+            // Kernova writes on a filled shape in what can be read there;
+            // Office keeps to the slide's text colour, so that is said.
+            .or_else(|| fill.and_then(|_| colors.slot("tx1")))
             .filter(|_| placeholder.is_none());
         let text = match element.child("p:txBody") {
             Some(body) => {
@@ -350,8 +354,9 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
         let geometry = Geometry {
             preset,
             adjustments,
-            fill,
+            fill: fill.into(),
             outline,
+            effects: Effects::default(),
             text,
             text_box,
         };
@@ -473,19 +478,18 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
             .child("a:prstDash")
             .and_then(|d| d.attr("val"))
             .and_then(|val| DASHES.iter().find(|(_, name)| *name == val))
-            .map_or(Dash::Solid, |(dash, _)| *dash);
+            .map_or(Dash::Solid, |(dash, _)| dash.clone());
         let end = |name: &str| {
             line.child(name)
                 .and_then(|e| e.attr("type"))
                 .and_then(|val| LINE_ENDS.iter().find(|(_, n)| *n == val))
-                .map_or(LineEnd::None, |(end, _)| *end)
+                .map_or(LineEnd::default(), |(kind, _)| (*kind).into())
         };
         Some(Outline {
-            color: color?,
-            width,
             dash,
             head: end("a:headEnd"),
             tail: end("a:tailEnd"),
+            ..Outline::new(color?, width)
         })
     }
 
@@ -613,12 +617,22 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
                 };
                 let covered = cell.attr("hMerge").is_some_and(is_true)
                     || cell.attr("vMerge").is_some_and(is_true);
-                let text = cell
-                    .child("a:txBody")
-                    .map(|body| context.body(body, None, self.warnings))
-                    .unwrap_or_default();
-                let mut text = text;
                 let cell_props = cell.child("a:tcPr");
+                let fill = cell_props.and_then(|p| {
+                    p.elements().find_map(|fill| match fill.name.as_str() {
+                        "a:solidFill" => colors.resolve_in(fill),
+                        "a:gradFill" => first_gradient_color(&colors, fill),
+                        _ => None,
+                    })
+                });
+                // On a fill of the cell's own the table's style still says
+                // what colour its text is.
+                let header = flag("firstRow") && style.is_some() && rows.is_empty();
+                let font_color = fill.and_then(|_| colors.slot(if header { "bg1" } else { "tx1" }));
+                let mut text = cell
+                    .child("a:txBody")
+                    .map(|body| context.body(body, font_color, self.warnings))
+                    .unwrap_or_default();
                 if let Some(anchor) = cell_props.and_then(|p| p.attr("anchor")) {
                     text.anchor = match anchor {
                         "t" => Some(kernova_slides::VerticalAnchor::Top),
@@ -627,13 +641,6 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
                         _ => None,
                     };
                 }
-                let fill = cell_props.and_then(|p| {
-                    p.elements().find_map(|fill| match fill.name.as_str() {
-                        "a:solidFill" => colors.resolve_in(fill),
-                        "a:gradFill" => first_gradient_color(&colors, fill),
-                        _ => None,
-                    })
-                });
                 if cell_props.is_some_and(|p| {
                     ["a:lnL", "a:lnR", "a:lnT", "a:lnB"]
                         .iter()
@@ -643,7 +650,7 @@ impl<'s, 'p> ShapeReader<'s, 'p> {
                 }
                 cells.push(TableCell {
                     text,
-                    fill,
+                    fill: fill.map(Into::into),
                     column_span: if covered { 1 } else { span("gridSpan") },
                     row_span: if covered { 1 } else { span("rowSpan") },
                 });

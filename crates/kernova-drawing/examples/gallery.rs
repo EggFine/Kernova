@@ -34,7 +34,7 @@ fn main() {
     let rows = names.len().div_ceil(COLUMNS);
     for dark in [false, true] {
         let palette = if dark {
-            Palette::default().on_dark()
+            ThemeColors::default().palette(true)
         } else {
             Palette::default()
         };
@@ -68,10 +68,10 @@ fn main() {
                 } else {
                     Default::default()
                 },
-                ..Outline::new(accent.lum(0.75, 0.0), 9_525)
+                ..Outline::new(accent.lit(0.75, 0.0), 9_525)
             };
             let style = ShapeStyle {
-                fill: accent.lum(0.6, 0.4).into(),
+                fill: accent.lit(0.6, 0.4).into(),
                 outline: Some(outline),
                 ..ShapeStyle::default()
             };

@@ -12,7 +12,6 @@
 //! what depends on cells newly covered, or free again, is calculated in
 //! another round.
 
-mod changes;
 mod dirty;
 mod groups;
 pub(crate) mod hash;
@@ -20,11 +19,13 @@ mod options;
 mod ranges;
 pub(crate) mod spill;
 
-pub(crate) use changes::Changes;
 pub use options::Calculation;
 
+use crate::changes::Changes;
 use crate::formula::eval::{Book, Calc, Outcome, Work};
-use crate::{Cell, CellContent, CellRange, CellRef, CellStyle, DefinedName, Sheet, SheetId, Value};
+use crate::{
+    Cell, CellContent, CellRange, CellRef, CellStyle, Change, DefinedName, Sheet, SheetId, Value,
+};
 use dirty::{Dirty, tag};
 use groups::{Changed, Groups, Run};
 use hash::{QuickMap, QuickSet, key};
@@ -170,6 +171,7 @@ impl Engine {
             return;
         };
         self.circles.clear();
+        drop_orphans(&mut self.spills, &loaded.groups);
         let mut dirty = Dirty::default();
         for (id, group) in loaded.groups.iter() {
             dirty.add(id, group, group.first, group.last);
@@ -190,18 +192,16 @@ impl Engine {
     /// Calculates what depends on some changes, which the workbook has
     /// already.
     pub fn update(&mut self, parts: &mut Parts, changes: &Changes) {
-        if changes.is_empty() {
-            return;
-        }
         let manual = parts.options.manual;
-        if manual && changes.sheets {
-            self.loaded = None;
-            self.stale = true;
-            return;
-        }
-        if changes.sheets || (self.circular && !manual) {
-            self.recalculate(parts);
-            return;
+        // Lines put in or taken out give nearly every formula below them
+        // another place.
+        let shifted = |change: &Change| matches!(change, Change::Shift { .. });
+        let shifted = changes.moves.iter().any(shifted);
+        if shifted && !self.spills.is_bare() {
+            let spills = Arc::make_mut(&mut self.spills);
+            for change in &changes.moves {
+                spills.follow(change);
+            }
         }
         let places: QuickMap<u64, usize> = parts
             .sheets
@@ -216,13 +216,65 @@ impl Engine {
             .collect();
         cells.sort_unstable();
         cells.dedup();
+        if shifted || !changes.sheets.is_empty() || (self.circular && !manual) {
+            if manual {
+                self.load(parts);
+                self.stale = true;
+                self.calculate_new(parts, &cells);
+            } else {
+                self.recalculate(parts);
+            }
+            return;
+        }
         let known = self.loaded.is_some();
+        // What formulas had spilled that have gone or are others now is
+        // free again.
+        let mut free = Vec::new();
         if !known {
             self.load(parts);
+            if let Some(loaded) = &self.loaded {
+                free = drop_orphans(&mut self.spills, &loaded.groups);
+            }
         }
         let Some(loaded) = &mut self.loaded else {
             return;
         };
+        // Where ranges were sorted, cut or pasted over, every cell may be
+        // another.
+        let mut stirred: Vec<(usize, CellRange)> = Vec::new();
+        for change in &changes.moves {
+            let ranges = match change {
+                Change::Sort { sheet, range, .. } => [Some((sheet, *range)), None],
+                Change::Move {
+                    from,
+                    range,
+                    to,
+                    at,
+                } => {
+                    let end = at.offset(i64::from(range.rows()) - 1, i64::from(range.cols()) - 1);
+                    let there = end.map(|end| CellRange { start: *at, end });
+                    [Some((from, *range)), there.map(|there| (to, there))]
+                }
+                Change::Shift { .. } => [None, None],
+            };
+            for (sheet, range) in ranges.into_iter().flatten() {
+                let Some(&sheet) = places.get(&sheet.0) else {
+                    continue;
+                };
+                stirred.push((sheet, range));
+                for (at, cell) in parts.sheets[sheet].cells.range(range) {
+                    loaded.uses(sheet, at);
+                    if cell.formula_text().is_some() {
+                        cells.push((sheet, at.col, at.row));
+                    }
+                }
+                cells.extend(loaded.groups.cells_in(sheet, range));
+            }
+        }
+        if !stirred.is_empty() {
+            cells.sort_unstable();
+            cells.dedup();
+        }
         let mut dirty = Dirty::default();
         let mut disturbed: Vec<(usize, CellRef)> = Vec::new();
         if !self.circles.is_empty() {
@@ -230,9 +282,6 @@ impl Engine {
                 self.circles.remove(&(sheet, row, col));
             }
         }
-        // What formulas had spilled that have gone or are others now is
-        // free again.
-        let mut free = Vec::new();
         if !self.spills.is_bare() {
             let spills = Arc::make_mut(&mut self.spills);
             for (sheet, col, row) in &cells {
@@ -278,6 +327,10 @@ impl Engine {
                 self.spills.disturbed(sheet, range, &mut disturbed);
             }
         }
+        for (sheet, range) in stirred {
+            dirty.touch(&loaded.groups, &loaded.index, sheet, range);
+            self.spills.disturbed(sheet, range, &mut disturbed);
+        }
         for sheet in &changes.merged {
             if let Some(&sheet) = places.get(&sheet.0) {
                 disturbed.extend(self.spills.all_on(sheet));
@@ -287,7 +340,7 @@ impl Engine {
             loaded.mark(&mut dirty, sheet, at);
         }
         loaded.mark_restless(&mut dirty);
-        if changes.rows_shown {
+        if !changes.rows_shown.is_empty() {
             for (id, group) in loaded.groups.iter() {
                 if group.code.reads.shown {
                     dirty.add(id, group, group.first, group.last);
@@ -302,17 +355,28 @@ impl Engine {
         }
         if manual {
             self.stale |= !dirty.is_empty();
-            let mut typed = Dirty::default();
-            for (sheet, at) in &changes.typed {
-                if let Some(&sheet) = places.get(&sheet.0) {
-                    loaded.mark(&mut typed, sheet, *at);
-                }
-            }
-            self.calculate_only(parts, typed);
+            self.calculate_new(parts, &cells);
             return;
         }
         self.settle(parts, dirty);
         self.straighten(parts);
+    }
+
+    /// Calculates those formulas of some cells that were just put there and
+    /// have given nothing yet.
+    fn calculate_new(&mut self, parts: &mut Parts, cells: &[(usize, u32, u32)]) {
+        let Some(loaded) = &self.loaded else {
+            return;
+        };
+        let mut new = Dirty::default();
+        for &(sheet, col, row) in cells {
+            let at = CellRef::new(row, col);
+            let cell = parts.sheets[sheet].cell(at);
+            if cell.is_some_and(|cell| cell.computed().is_empty()) {
+                loaded.mark(&mut new, sheet, at);
+            }
+        }
+        self.calculate_only(parts, new);
     }
 
     /// Calculates what is marked and nothing that depends on it.
@@ -388,13 +452,8 @@ impl Engine {
         let mut groups = Groups::default();
         let mut used = Vec::new();
         for (i, sheet) in parts.sheets.iter().enumerate() {
-            let mut bounds: Option<(u32, u32)> = None;
-            let formulas = sheet.cells.iter().filter_map(|(at, cell)| {
-                let (row, col) = bounds.unwrap_or_default();
-                bounds = Some((row.max(at.row), col.max(at.col)));
-                Some((*at, cell.formula_text()?))
-            });
-            groups.load(i, formulas, &book);
+            groups.load(i, sheet.cells.formulas(), &book);
+            let mut bounds = sheet.cells.last();
             for (_, spill) in self.spills.on(i) {
                 let (row, col) = bounds.unwrap_or_default();
                 let end = spill.range.end;
@@ -454,18 +513,42 @@ impl Engine {
     }
 }
 
-/// Puts what a formula gives in its cell.
+/// Takes away what formulas have spilled that are no longer there, and gives
+/// the ranges it was in.
+fn drop_orphans(spills: &mut Arc<Spills>, groups: &Groups) -> Vec<(usize, CellRange)> {
+    let orphans: Vec<(usize, CellRef)> = spills
+        .all()
+        .filter(|(sheet, at)| groups.at(*sheet, *at).is_none())
+        .collect();
+    if orphans.is_empty() {
+        return Vec::new();
+    }
+    let spills = Arc::make_mut(spills);
+    let gone = orphans.into_iter();
+    gone.filter_map(|(sheet, at)| Some((sheet, spills.take(sheet, at)?)))
+        .collect()
+}
+
+/// Puts what a formula gives in its cell. Only what is another value is
+/// written, so that copies of the workbook go on sharing the rest.
 fn set(sheets: &mut [Sheet], sheet: usize, at: CellRef, value: Value) {
-    if let Some(Cell {
-        content: CellContent::Formula { cached, .. },
-        ..
-    }) = sheets[sheet].cells.get_mut(&at)
-    {
-        *cached = value;
+    let cells = &mut sheets[sheet].cells;
+    if cells.get(&at).is_some_and(|cell| *cell.computed() != value) {
+        cells.update(&at, |cell| {
+            if let CellContent::Formula { cached, .. } = &mut cell.content {
+                *cached = value;
+            }
+        });
     }
 }
 
 impl Loaded {
+    /// Notes that a cell of a sheet is in use.
+    fn uses(&mut self, sheet: usize, at: CellRef) {
+        let (row, col) = self.used[sheet].unwrap_or_default();
+        self.used[sheet] = Some((row.max(at.row), col.max(at.col)));
+    }
+
     /// Reads the changed cells of a column again: each a sheet, a column
     /// and a row.
     fn read_again(&mut self, data: &Sheet, sheet: usize, col: u32, cells: &[(usize, u32, u32)]) {
@@ -473,8 +556,7 @@ impl Loaded {
         for (.., row) in cells {
             let cell = data.cell(CellRef::new(*row, col));
             if cell.is_some() {
-                let (last_row, last_col) = self.used[sheet].unwrap_or_default();
-                self.used[sheet] = Some((last_row.max(*row), last_col.max(col)));
+                self.uses(sheet, CellRef::new(*row, col));
             }
             changed.push((*row, cell.and_then(Cell::formula_text)));
         }

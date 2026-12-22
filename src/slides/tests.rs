@@ -12,8 +12,8 @@ use gpui_kit::{
 };
 use kernova_format::PresentationFormat;
 use kernova_slides::{
-    Alignment, Bullet, Color, Crop, Frame, Geometry, ImageData, ImageFormat, LineEnd, Origin,
-    Outline, Picture, Presentation, Shape, ShapeId, ShapeKind, SlideSize, Table, TextBody,
+    Alignment, Bullet, Color, Crop, Fill, Frame, Geometry, ImageData, ImageFormat, LineEndKind,
+    Origin, Outline, Picture, Presentation, Shape, ShapeId, ShapeKind, SlideSize, Table, TextBody,
     TextParagraph, TextRun, VerticalAnchor,
 };
 use neo_look::{Look, Motion};
@@ -37,7 +37,7 @@ fn geometry(preset: &str, frame: Frame, fill: Option<Color>, text: &str) -> Shap
         frame,
         ShapeKind::Geometry(Geometry {
             preset: preset.into(),
-            fill,
+            fill: fill.into(),
             text: TextBody {
                 anchor: Some(VerticalAnchor::Middle),
                 ..TextBody::from_text(text)
@@ -159,7 +159,7 @@ pub(crate) fn sample() -> Presentation {
                     );
                     if let ShapeKind::Geometry(line) = &mut arrow.kind {
                         line.outline = Some(Outline {
-                            tail: LineEnd::Triangle,
+                            tail: LineEndKind::Triangle.into(),
                             ..Outline::new(Color::rgb(0x59, 0x59, 0x59), 28_575)
                         });
                     }
@@ -1725,10 +1725,10 @@ async fn shapes_and_text_boxes_are_drawn_with_the_pointer(cx: &mut TestAppContex
         let paragraph = &text.paragraphs[0];
         assert_eq!(paragraph.alignment, Some(kernova_slides::Alignment::Center));
         assert_eq!(paragraph.runs[0].text, "下一步");
-        assert_eq!(
-            paragraph.runs[0].format.color,
-            Some(Color::rgb(0xFF, 0xFF, 0xFF))
-        );
+        // The text keeps no colour, so it can be read on any fill.
+        assert_eq!(paragraph.runs[0].format.color, None);
+        let ink = shape.text_color(this.presentation.theme());
+        assert_eq!(ink.map(Color::to_hex).as_deref(), Some("FFFFFF"));
     });
     press(window, "escape", cx);
     // 文本框, clicked: four inches wide, with the caret in it.
@@ -2347,9 +2347,7 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
         gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-6"))),
         cx,
     );
-    let blue = Some(kernova_slides::Background::Solid(Color::rgb(
-        0x00, 0xB0, 0xF0,
-    )));
+    let blue = Some(Color::rgb(0x00, 0xB0, 0xF0).into());
     let mut expected = vec![None; count];
     expected[0] = blue.clone();
     assert_eq!(backgrounds(&shown, cx), expected);
@@ -2988,9 +2986,7 @@ async fn a_new_deck_through_the_nine_steps_saves_and_reopens_as_knp_and_pptx(
     act(window, &shown, cx, move |this, window, cx| {
         this.set_backgrounds(
             everyone,
-            Some(kernova_slides::Background::Solid(Color::rgb(
-                0xDA, 0xE3, 0xF3,
-            ))),
+            Some(Color::rgb(0xDA, 0xE3, 0xF3).into()),
             window,
             cx,
         )
@@ -3297,7 +3293,9 @@ fn look_of(
 ) -> (Option<Color>, Option<Outline>) {
     cx.update(
         |cx| match shown.read(cx).presentation.shape(id).map(|s| &s.kind) {
-            Some(ShapeKind::Geometry(geometry)) => (geometry.fill, geometry.outline),
+            Some(ShapeKind::Geometry(geometry)) => {
+                (geometry.fill.color(), geometry.outline.clone())
+            }
             _ => (None, None),
         },
     )
@@ -3306,7 +3304,7 @@ fn look_of(
 #[gpui_kit::test]
 async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut TestAppContext) {
     use super::shape_format::SHAPE_FORMAT;
-    use kernova_slides::{Dash, LineEnd};
+    use kernova_slides::Dash;
     let (dir, window, shown) = sample_window("shape-format", cx).await;
     focus_slide(window, &shown, cx);
     press(window, "ctrl-m", cx);
@@ -3372,8 +3370,8 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
     click_label(window, "末端箭头", cx);
     let outline = look_of(&shown, line, cx).1.expect("a line");
     assert_eq!(
-        (outline.head, outline.tail),
-        (LineEnd::None, LineEnd::Triangle)
+        (outline.head.kind, outline.tail.kind),
+        (LineEndKind::None, LineEndKind::Triangle)
     );
     // In a table, the cell edited, or with none edited, every cell.
     act(window, &shown, cx, |this, _, cx| {
@@ -3397,7 +3395,8 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
                 Some(ShapeKind::Table(table)) => table
                     .rows
                     .iter()
-                    .flat_map(|row| row.cells.iter().map(|cell| cell.fill))
+                    .flat_map(|row| &row.cells)
+                    .map(|cell| cell.fill.as_ref().and_then(Fill::color))
                     .collect(),
                 _ => Vec::new(),
             },
@@ -3428,7 +3427,7 @@ async fn shape_format_fills_and_outlines_shapes_lines_and_table_cells(cx: &mut T
 async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures(
     cx: &mut TestAppContext,
 ) {
-    use kernova_slides::{Background, ShapeKind};
+    use kernova_slides::PictureMode;
     let (dir, window, shown) = sample_window("themes", cx).await;
     click_id(window, "ribbon-tab-design", cx);
     let theme = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
@@ -3441,7 +3440,7 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
                 .presentation
                 .shapes()
                 .filter_map(|(_, shape)| match &shape.kind {
-                    ShapeKind::Geometry(geometry) => geometry.fill,
+                    ShapeKind::Geometry(geometry) => geometry.fill.color(),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -3473,16 +3472,20 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
     click_id(window, "format-background", cx);
     click_label(window, "渐变", cx);
     click_id(window, ("background-gradient-preset", 0usize), cx);
-    let Some(Background::Gradient(preset)) = background(&shown, cx) else {
+    let Some(Fill::Gradient(preset)) = background(&shown, cx) else {
         panic!("no gradient: {:?}", background(&shown, cx));
     };
     assert_eq!(preset.stops.len(), 2);
-    assert_eq!(preset.stops[1].color, before.accent1());
+    // Two near tints of the first accent, which dark text reads on.
+    assert_eq!(
+        preset.stops[1].color,
+        kernova_slides::tint(before.accent1(), 0.45)
+    );
     click_id(window, "background-direction-0", cx);
-    let Some(Background::Gradient(turned)) = background(&shown, cx) else {
+    let Some(Fill::Gradient(turned)) = background(&shown, cx) else {
         panic!("no gradient");
     };
-    assert_eq!(turned.angle, 0.0);
+    assert_eq!(turned.angle(), Some(0.0));
     assert_eq!(turned.stops, preset.stops);
 
     // 图片: a picture stretched over the slide, then tiled; 设置背景格式
@@ -3492,18 +3495,18 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
     act(window, &shown, cx, |this, window, cx| {
         this.set_background_picture(bytes, window, cx)
     });
-    let Some(Background::Picture(picture)) = background(&shown, cx) else {
+    let Some(Fill::Picture(picture)) = background(&shown, cx) else {
         panic!("no picture");
     };
-    assert!(!picture.tile);
+    assert_eq!(picture.mode, PictureMode::default());
     click_id(window, "format-background", cx);
     cx.update(|cx| assert_eq!(shown.read(cx).home.background_kind, 2));
     click_label(window, "平铺", cx);
-    let Some(Background::Picture(tiled)) = background(&shown, cx) else {
+    let Some(Fill::Picture(tiled)) = background(&shown, cx) else {
         panic!("no picture");
     };
-    assert!(tiled.tile);
-    assert_eq!(tiled.image, picture.image);
+    assert_eq!(tiled.mode, PictureMode::tiled());
+    assert_eq!(tiled.picture, picture.picture);
     // The picture and the gradient's slide are saved, and come back.
     press(window, "escape", cx);
     focus_slide(window, &shown, cx);
@@ -3516,6 +3519,229 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
         .iter()
         .find(|slide| slide.background.is_some())
         .expect("the slide with its background");
-    assert_eq!(slide.background, Some(Background::Picture(tiled)));
-    assert!(again.presentation.image(tiled.image).is_some());
+    assert_eq!(slide.background, Some(Fill::Picture(tiled.clone())));
+    let image = kernova_slides::ImageId(tiled.picture.0);
+    assert!(again.presentation.image(image).is_some());
+}
+
+#[gpui_kit::test]
+async fn transitions_go_on_the_chosen_slides_and_the_show_plays_them_and_goes_on(
+    cx: &mut TestAppContext,
+) {
+    use kernova_slides::{Advance, Effect, Side, Transition};
+    let (dir, window, shown) = sample_window("transitions", cx).await;
+    let transitions = |shown: &Entity<PresentationWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            shown
+                .read(cx)
+                .presentation
+                .slides()
+                .iter()
+                .map(|slide| (slide.transition, slide.advance))
+                .collect::<Vec<_>>()
+        })
+    };
+    let count = transitions(&shown, cx).len();
+    click_id(window, "ribbon-tab-transitions", cx);
+    // 推入 on the first slide, taking PowerPoint's second, from the bottom.
+    click_id(window, "transition-gallery-3", cx);
+    let pushed = Transition::new(Effect::Push { from: Side::Bottom });
+    assert_eq!(pushed.seconds, 1.0);
+    assert_eq!(transitions(&shown, cx)[0].0, Some(pushed));
+    assert!(
+        transitions(&shown, cx)[1..]
+            .iter()
+            .all(|(t, _)| t.is_none())
+    );
+    // 效果选项: 自左侧.
+    click_id(window, "transition-options", cx);
+    click_label(window, "自左侧", cx);
+    assert_eq!(
+        transitions(&shown, cx)[0].0.map(|t| t.effect),
+        Some(Effect::Push { from: Side::Left })
+    );
+    // 设置自动换片时间, then 应用到全部.
+    click_id(window, "transition-after", cx);
+    assert_eq!(transitions(&shown, cx)[0].1.after, Some(0.0));
+    act(window, &shown, cx, |this, window, cx| {
+        this.change_advances(window, cx, |advance| advance.after = Some(2.0))
+    });
+    click_id(window, "transition-apply-all", cx);
+    let all = transitions(&shown, cx);
+    let wanted = (
+        Some(Transition {
+            effect: Effect::Push { from: Side::Left },
+            seconds: 1.0,
+        }),
+        Advance {
+            on_click: true,
+            after: Some(2.0),
+        },
+    );
+    assert_eq!(all, vec![wanted; count]);
+    // 无 takes the first slide's off; each change one step to undo.
+    click_id(window, "transition-gallery-0", cx);
+    assert_eq!(transitions(&shown, cx)[0].0, None);
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(transitions(&shown, cx), vec![wanted; count]);
+
+    // The show: the first slide comes on out of black with its push, and
+    // goes on by itself once the push and the two seconds are over.
+    press(window, "f5", cx);
+    settle_all(cx);
+    let (show, view) = the_show(cx).expect("F5 opens the show");
+    let playing = cx.update(|cx| view.read(cx).playing);
+    let playing = playing.expect("the first slide's push plays");
+    assert_eq!(playing.from, None);
+    assert_eq!(playing.effect, Effect::Push { from: Side::Left });
+    cx.update_window(show, |_, window, _| {
+        assert!(window.try_find("show-transition").is_some());
+    })
+    .expect("the show is open");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs_f32(3.1));
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(1));
+    let playing = cx.update(|cx| view.read(cx).playing);
+    assert_eq!(playing.map(|playing| playing.from), Some(Some(0)));
+    // Going back shows the slide at once.
+    press(show, "left", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    assert!(cx.update(|cx| view.read(cx).playing).is_none());
+    press_in_show(show, "escape", cx);
+
+    // A slide not to go on with a click waits for the keyboard.
+    act(window, &shown, cx, |this, window, cx| {
+        this.change_advances(window, cx, |advance| {
+            *advance = Advance {
+                on_click: false,
+                after: None,
+            }
+        })
+    });
+    focus_slide(window, &shown, cx);
+    press(window, "f5", cx);
+    settle_all(cx);
+    let (show, view) = the_show(cx).expect("F5 opens the show");
+    cx.update_window(show, |_, window, cx| {
+        let at = gpui_kit::point(px(300.), px(300.));
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("the show is open");
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    press(show, "space", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(1));
+    press_in_show(show, "escape", cx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 演示者视图's window, while it is open.
+fn the_presenter(
+    cx: &mut TestAppContext,
+) -> Option<(AnyWindowHandle, Entity<super::presenter::PresenterView>)> {
+    for window in cx.windows() {
+        let Some(root) = window
+            .downcast::<gpui_kit::base::Root>()
+            .and_then(|root| root.root(cx).ok())
+        else {
+            continue;
+        };
+        let view = cx.update(|cx| {
+            root.read(cx)
+                .view()
+                .clone()
+                .downcast::<super::presenter::PresenterView>()
+                .ok()
+        });
+        if let Some(view) = view {
+            return Some((window, view));
+        }
+    }
+    None
+}
+
+#[gpui_kit::test]
+async fn the_presenter_view_pages_the_show_shows_the_notes_and_ends_with_it(
+    cx: &mut TestAppContext,
+) {
+    let (dir, window, shown) = sample_window("presenter", cx).await;
+    // One screen: F5 opens the show alone.
+    focus_slide(window, &shown, cx);
+    press(window, "f5", cx);
+    settle_all(cx);
+    assert!(the_show(cx).is_some());
+    assert!(the_presenter(cx).is_none(), "one screen, no presenter view");
+    let (show, _) = the_show(cx).expect("the show is open");
+    press_in_show(show, "escape", cx);
+    // The second slide's notes, for the presenter to read.
+    let second = cx.update(|cx| shown.read(cx).presentation.slides()[1].id);
+    act(window, &shown, cx, move |this, window, cx| {
+        this.try_edit(window, cx, move |tx| tx.set_notes(second, "先讲结论。"));
+    });
+    // Alt+F5 opens it with 演示者视图, from the beginning.
+    focus_slide(window, &shown, cx);
+    press(window, "alt-f5", cx);
+    settle_all(cx);
+    let (_, view) = the_show(cx).expect("Alt+F5 opens the show");
+    let (presenter, panel) = the_presenter(cx).expect("and 演示者视图");
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    let notes = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let show = view.read(cx);
+            match show.run.at {
+                Place::Slide(index) => show.presentation.slides()[index].notes.clone(),
+                Place::End => String::new(),
+            }
+        })
+    };
+    let first_notes = notes(cx);
+    cx.update_window(presenter, |_, window, _| {
+        assert!(window.try_find("presenter-notes").is_some());
+        assert!(window.try_find("presenter-next-slide").is_some());
+    })
+    .expect("the presenter view is open");
+    // Its keys and buttons page the show.
+    press(presenter, "space", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(1));
+    assert_ne!(notes(cx), first_notes);
+    assert_eq!(notes(cx), "先讲结论。");
+    click_id(presenter, "presenter-previous", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    click_id(presenter, "presenter-black", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).1, Some(super::show::Blank::Black));
+    press(presenter, "b", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).1, None);
+    // A number and Enter, typed in the presenter view.
+    press(presenter, "3", cx);
+    press(presenter, "enter", cx);
+    settle_all(cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(2));
+    // The timer pauses and goes on.
+    click_id(presenter, "presenter-pause", cx);
+    assert!(cx.update(|cx| panel.read(cx).timer.is_paused()));
+    click_id(presenter, "presenter-pause", cx);
+    assert!(!cx.update(|cx| panel.read(cx).timer.is_paused()));
+    // 放大文字 makes the notes larger.
+    let size = cx.update(|cx| panel.read(cx).note_size);
+    click_id(presenter, "presenter-notes-larger", cx);
+    assert_eq!(cx.update(|cx| panel.read(cx).note_size), size + 1);
+    // 结束放映 closes both, and the window shows the slide shown last.
+    cx.update_window(presenter, |_, window: &mut Window, cx| {
+        let at = window.find("presenter-end").bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("the presenter view is open");
+    settle_all(cx);
+    assert!(the_show(cx).is_none());
+    assert!(the_presenter(cx).is_none());
+    assert_eq!(cx.update(|cx| shown.read(cx).current), 2);
+    let _ = std::fs::remove_dir_all(dir);
 }

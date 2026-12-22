@@ -113,7 +113,7 @@ fn main() {
     let accent = |i: usize| Color::theme(ThemeSlot::ACCENTS[i]);
     for dark in [false, true] {
         let palette = if dark {
-            Palette::default().on_dark()
+            ThemeColors::default().palette(true)
         } else {
             Palette::default()
         };
@@ -124,7 +124,7 @@ fn main() {
             kept: Some(&cache),
         };
         let look = if dark { "dark" } else { "light" };
-        let line = Outline::new(Color::theme(ThemeSlot::Dark1), 9_525);
+        let line = Outline::new(Color::theme(ThemeSlot::Text1), 9_525);
 
         // Fills.
         let mut sheet = Sheet::new(6, 4, (130.0, 100.0), dark);
@@ -133,7 +133,7 @@ fn main() {
                 stops: vec![
                     Stop {
                         at: 0.0,
-                        color: accent(0).lum(0.2, 0.8),
+                        color: accent(0).lit(0.2, 0.8),
                     },
                     Stop {
                         at: 0.5,
@@ -141,7 +141,7 @@ fn main() {
                     },
                     Stop {
                         at: 1.0,
-                        color: accent(0).lum(0.5, 0.0),
+                        color: accent(0).lit(0.5, 0.0),
                     },
                 ],
                 shape,
@@ -262,7 +262,7 @@ fn main() {
             ("flowChartMagneticDisk", Fill::Solid(accent(5))),
             ("bevel", Fill::Solid(accent(3))),
             ("foldedCorner", Fill::Solid(accent(4))),
-            ("cloud", Fill::Solid(accent(4).lum(0.4, 0.6))),
+            ("cloud", Fill::Solid(accent(4).lit(0.4, 0.6))),
             ("curvedRightArrow", Fill::Solid(accent(1))),
             ("ribbon2", Fill::Solid(accent(3))),
             ("smileyFace", Fill::Solid(accent(3))),
@@ -285,7 +285,7 @@ fn main() {
                 fill: Fill::Pattern(PatternFill {
                     pattern: *pattern,
                     ink: accent(0),
-                    paper: Color::theme(ThemeSlot::Light1),
+                    paper: Color::theme(ThemeSlot::Background1),
                 }),
                 outline: Some(line.clone()),
                 effects: Effects::default(),
@@ -473,7 +473,7 @@ fn main() {
         let mut sheet = Sheet::new(6, 4, (140.0, 120.0), dark);
         let shadow = Shadow::default();
         let glow = Glow {
-            color: accent(1).alpha(0.4),
+            color: accent(1).with_alpha(Share::of(0.4)),
             radius: 101_600,
         };
         let effects = [
@@ -508,7 +508,7 @@ fn main() {
                     scale_y: 0.23,
                     skew_x: 20.0,
                     align: Corner::Bottom,
-                    color: Color::BLACK.alpha(0.3),
+                    color: Color::BLACK.with_alpha(Share::of(0.3)),
                     ..shadow
                 }),
                 ..Default::default()

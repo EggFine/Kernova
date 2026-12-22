@@ -180,8 +180,9 @@ fn same(a: &Value, b: &Value) -> bool {
 /// with every formula calculated again.
 fn check(wb: &Workbook, what: &str) {
     let now = shown(wb);
-    let mut all = wb.clone();
-    all.recalculate();
+    // What was spilled is not in it.
+    let text = serde_json::to_string(wb).unwrap();
+    let all: Workbook = serde_json::from_str(&text).unwrap();
     let right = shown(&all);
     if std::env::var("SHOW").is_ok() && now.0 != right.0 {
         println!("== everything calculated again");

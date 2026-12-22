@@ -7,7 +7,7 @@
 use super::ranges::Ranges;
 use crate::formula::eval::finish;
 use crate::formula::value::Array;
-use crate::{CellRange, CellRef, SheetId, Value};
+use crate::{CellRange, CellRef, Change, SheetId, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -186,6 +186,14 @@ impl Spills {
         found.extend(self.meeting(sheet, range).into_iter().map(|at| (sheet, at)));
     }
 
+    /// Every formula that spills or would: its sheet and cell.
+    pub fn all(&self) -> impl Iterator<Item = (usize, CellRef)> + '_ {
+        self.from
+            .keys()
+            .chain(self.blocked.keys())
+            .map(|(sheet, col, row)| (*sheet, CellRef::new(*row, *col)))
+    }
+
     /// Every formula on a sheet that spills or would.
     pub fn all_on(&self, sheet: usize) -> Vec<(usize, CellRef)> {
         let blocked = self.blocked.range((sheet, 0, 0)..(sheet + 1, 0, 0));
@@ -193,6 +201,31 @@ impl Spills {
             .map(|(at, _)| (sheet, at))
             .chain(blocked.map(|(_, wanted)| (sheet, wanted.start)))
             .collect()
+    }
+
+    /// Takes what is spilled along with cells that moved. What would lie
+    /// over another goes; the formulas are calculated again anyway.
+    pub fn follow(&mut self, change: &Change) {
+        let order = std::mem::take(&mut self.order);
+        let spilled = std::mem::take(&mut self.from);
+        self.clear();
+        for ((sheet, ..), mut spill) in spilled {
+            let Some((there, at)) = change.cell(order[sheet], spill.range.start) else {
+                continue;
+            };
+            let Some(sheet) = order.iter().position(|id| *id == there) else {
+                continue;
+            };
+            let (rows, cols) = (spill.range.rows(), spill.range.cols());
+            let Some(end) = at.offset(i64::from(rows) - 1, i64::from(cols) - 1) else {
+                continue;
+            };
+            spill.range = CellRange { start: at, end };
+            if self.meeting(sheet, spill.range).is_empty() {
+                self.put(sheet, spill);
+            }
+        }
+        self.order = order;
     }
 
     /// Takes everything away.
@@ -204,8 +237,7 @@ impl Spills {
     }
 
     /// Follows the sheets to their new places, before every formula is
-    /// calculated again. Only what has room already is kept: it goes before
-    /// what comes to want the same cells.
+    /// calculated again.
     pub fn rearrange(&mut self, order: Vec<SheetId>) {
         let old = std::mem::replace(&mut self.order, order);
         if old == self.order {

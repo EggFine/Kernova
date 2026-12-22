@@ -5,27 +5,39 @@
 //! changes the theme, makes it look right here, so that it always does.
 
 use crate::transaction::Step;
-use crate::{Background, Presentation, Shape, ShapeId, ShapeKind, TextBody};
+use crate::{Advance, Presentation, Shape, ShapeId, ShapeKind, TextBody};
+use kernova_drawing::style::{Fill, Outline};
 use kernova_theme::Color;
 
 impl Shape {
     /// Goes through every colour of the shape, its text and its cells.
     fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
-        match &mut self.kind {
+        for fill in self.fills_mut() {
+            fill.each_color(f);
+        }
+        if let ShapeKind::Geometry(geometry) = &mut self.kind {
+            geometry.effects.each_color(f);
+        }
+        for text in self.text_bodies_mut() {
+            text.each_color(f);
+        }
+    }
+
+    /// Whether its surfaces are all as shapes first were: filled with a
+    /// colour or nothing, lined with a colour, and without effects.
+    fn is_plain(&self) -> bool {
+        let plain = |fill: &Fill| fill.is_none() || fill.color().is_some();
+        match &self.kind {
             ShapeKind::Geometry(geometry) => {
-                geometry.fill.iter_mut().for_each(&mut *f);
-                if let Some(outline) = &mut geometry.outline {
-                    f(&mut outline.color);
-                }
-                geometry.text.each_color(f);
+                plain(&geometry.fill)
+                    && geometry.outline.iter().all(Outline::is_plain)
+                    && geometry.effects.is_none()
             }
             ShapeKind::Table(table) => {
-                for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
-                    cell.fill.iter_mut().for_each(&mut *f);
-                    cell.text.each_color(f);
-                }
+                let mut cells = table.rows.iter().flat_map(|row| &row.cells);
+                cells.all(|cell| cell.fill.iter().all(|fill| fill.color().is_some()))
             }
-            ShapeKind::Picture(_) => {}
+            ShapeKind::Picture(_) => true,
         }
     }
 }
@@ -34,21 +46,6 @@ impl TextBody {
     fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
         let runs = self.paragraphs.iter_mut().flat_map(|p| &mut p.runs);
         runs.filter_map(|run| run.format.color.as_mut()).for_each(f);
-    }
-}
-
-impl Background {
-    fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
-        match self {
-            Background::Solid(color) => f(color),
-            Background::Gradient(gradient) => {
-                gradient
-                    .stops
-                    .iter_mut()
-                    .for_each(|stop| f(&mut stop.color));
-            }
-            Background::Picture(_) => {}
-        }
     }
 }
 
@@ -118,8 +115,9 @@ impl Presentation {
     }
 
     /// The oldest version of Kernova's file format that can hold the
-    /// presentation whole: 1, or 2 for a theme, backgrounds of more than one
-    /// colour, and colours that follow the theme.
+    /// presentation whole: 1, or 2 for a theme, fills, lines and backgrounds
+    /// of more than one colour, effects, colours that follow the theme, and
+    /// how slides come on in the show.
     pub fn format_version(&self) -> u32 {
         let backgrounds = self
             .slides()
@@ -127,7 +125,12 @@ impl Presentation {
             .filter_map(|slide| slide.background.as_ref());
         let mut backgrounds = backgrounds.chain(&self.theme().background);
         let mut is_new = !self.theme().is_default()
-            || backgrounds.any(|background| !matches!(background, Background::Solid(_)));
+            || backgrounds.any(|background| background.color().is_none())
+            || self
+                .slides()
+                .iter()
+                .any(|slide| slide.transition.is_some() || slide.advance != Advance::default())
+            || !self.shapes().all(|(_, shape)| shape.is_plain());
         let mut copy = self.clone();
         copy.each_color(&mut |color| is_new |= !color.is_plain());
         if is_new { 2 } else { 1 }
@@ -144,7 +147,7 @@ mod tests {
             run.format.color = Some(text);
         }
         let geometry = Geometry {
-            fill: Some(fill),
+            fill: fill.into(),
             outline: Some(Outline::new(fill, 12_700)),
             text: body,
             ..Geometry::default()
@@ -159,8 +162,8 @@ mod tests {
             panic!("a shape")
         };
         let text = geometry.text.paragraphs[0].runs[0].format.color.unwrap();
-        let line = geometry.outline.unwrap().color;
-        [geometry.fill.unwrap(), line, text].map(Color::to_hex)
+        let line = geometry.outline.as_ref().and_then(Outline::color).unwrap();
+        [geometry.fill.color().unwrap(), line, text].map(Color::to_hex)
     }
 
     #[test]
@@ -170,7 +173,7 @@ mod tests {
         let mut builder = Presentation::builder();
         let mut slide = Slide::new(SlideId(1), Layout::Blank);
         slide.shapes.push(shape_with(fill, text));
-        slide.background = Some(Background::Solid(Color::theme(ThemeSlot::Background1)));
+        slide.background = Some(Color::theme(ThemeSlot::Background1).into());
         builder.push(slide);
         let mut pres = builder.build();
         assert_eq!(look(&pres), ["4472C4", "4472C4", "FFFFFF"]);
@@ -185,7 +188,7 @@ mod tests {
         let (_, tx) = pres.edit(Origin::User, |tx| tx.set_theme(dark)).unwrap();
         assert_eq!(look(&pres), ["1F8A70", "1F8A70", "000000"]);
         let background = pres.slides()[0].background.clone().unwrap();
-        assert_eq!(background.main_color().unwrap().to_hex(), "000000");
+        assert_eq!(background.color().unwrap().to_hex(), "000000");
 
         let json = serde_json::to_string(&pres).unwrap();
         let back: Presentation = serde_json::from_str(&json).unwrap();
@@ -194,13 +197,13 @@ mod tests {
         // A colour put in later looks right too, whatever it looked like.
         let shape = pres.slides()[0].shapes[0].id;
         let ink = Color::theme(ThemeSlot::Text1);
-        pres.edit(Origin::User, |tx| tx.set_fill(shape, Some(ink)))
+        pres.edit(Origin::User, |tx| tx.set_fill(shape, ink))
             .unwrap();
         assert_eq!(
             (ink.to_hex(), look(&pres)[0].clone()),
             ("000000".into(), "FFFFFF".into())
         );
-        pres.edit(Origin::User, |tx| tx.set_fill(shape, Some(fill)))
+        pres.edit(Origin::User, |tx| tx.set_fill(shape, fill))
             .unwrap();
         pres.apply(&tx.inverted()).unwrap();
         assert_eq!(look(&pres), ["4472C4", "4472C4", "FFFFFF"]);
@@ -211,7 +214,7 @@ mod tests {
         let mut builder = Presentation::builder();
         let mut slide = Slide::new(SlideId(1), Layout::Blank);
         slide.shapes.push(shape_with(Color::BLACK, Color::WHITE));
-        slide.background = Some(Background::Solid(Color::BLACK));
+        slide.background = Some(Color::BLACK.into());
         builder.push(slide);
         assert_eq!(builder.build().format_version(), 1);
     }
