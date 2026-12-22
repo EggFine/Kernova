@@ -197,7 +197,7 @@ impl WorkbookWindow {
             form
         });
         let book = cx.entity().downgrade();
-        let apply: Rc<dyn Fn(&mut Window, &mut App)> = {
+        let apply: PutIn = {
             let form = form.downgrade();
             Rc::new(move |window, cx| {
                 let chosen = form
@@ -294,30 +294,22 @@ fn functions_menu(
     book: &WeakEntity<WorkbookWindow>,
     functions: impl Iterator<Item = &'static FunctionHelp>,
 ) -> Menu {
-    let item =
-        |label: SharedString,
-         run: fn(&mut WorkbookWindow, &'static str, &mut Window, &mut Context<WorkbookWindow>),
-         name: &'static str| {
-            let book = book.clone();
-            MenuItem::new(label).on_click(move |_, window, cx| {
-                let _ = book.update(cx, |this, cx| run(this, name, window, cx));
-            })
-        };
+    let more = book.clone();
     functions
         .fold(menu, |menu, help| {
-            menu.item(item(
-                help.name.into(),
-                |this, name, window, cx| this.insert_function(name, window, cx),
-                help.name,
-            ))
+            let book = book.clone();
+            menu.item(MenuItem::new(help.name).on_click(move |_, window, cx| {
+                let _ = book.update(cx, |this, cx| this.insert_function(help.name, window, cx));
+            }))
         })
         .separator()
-        .item(item(
-            "插入函数…".into(),
-            |this, _, window, cx| this.ask_insert_function(window, cx),
-            "",
-        ))
+        .item(MenuItem::new("插入函数…").on_click(move |_, window, cx| {
+            let _ = more.update(cx, |this, cx| this.ask_insert_function(window, cx));
+        }))
 }
+
+/// What 确定 does.
+type PutIn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The 插入函数 dialog.
 struct InsertFunctionForm {
@@ -327,8 +319,8 @@ struct InsertFunctionForm {
     listed: Rc<Vec<&'static FunctionHelp>>,
     chosen: usize,
     scroll: SmoothUniformScroll,
-    /// 确定, for a double click.
-    put_in: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// For a double click.
+    put_in: PutIn,
     _typed: Subscription,
 }
 
@@ -451,6 +443,7 @@ impl Render for InsertFunctionForm {
                             .aria_selected(on)
                             .aria_position_in_set(at + 1)
                             .aria_size_of_set(count)
+                            .w_full()
                             .h(ROW)
                             .px_2()
                             .flex()
