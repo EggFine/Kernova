@@ -13,6 +13,8 @@ gpui-kit.workspace = true
 # Turns BMP and TIFF pictures into pixels for PDFs, which cannot hold them.
 image = { version = "0.25", default-features = false, features = ["bmp", "tiff"] }
 kernova-document.workspace = true
+# Shapes and charts: their geometry, fills, outlines and effects.
+kernova-drawing = { workspace = true, features = ["fonts"] }
 # Workbooks, for writing them as PDF.
 kernova-sheet.workspace = true
 # Presentations, for writing them as PDF.
@@ -27,6 +29,8 @@ thiserror.workspace = true
 unicode-segmentation = "1"
 
 [dev-dependencies]
+# Reads the accessibility tree as the platforms' adapters do.
+accesskit_consumer = "0.39"
 gpui-kit = { workspace = true, features = ["test-support"] }
 # Read back the PDFs the tests write, and the presentations they print.
 kernova-pdf.workspace = true

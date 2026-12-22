@@ -1,0 +1,15 @@
+[package]
+name = "kernova-chart"
+description = "Kernova's charts: their data and formatting as Office files have them, laid out and drawn on any surface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+kernova-drawing.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+kernova-drawing = { workspace = true, features = ["fonts"] }
+serde_json.workspace = true

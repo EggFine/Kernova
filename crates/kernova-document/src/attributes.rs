@@ -10,6 +10,7 @@ use crate::{
     Margins, Metadata, PageSetup, PageText, Paragraph, ParagraphProps, RunProps, Style, StyleId,
     StyleKind, TableColumn, TableDef, TableRow, VerticalAlign,
 };
+use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
 use std::mem::discriminant;
 
 /// What a setting was, and what it became.
@@ -154,7 +155,7 @@ attributes! {
     /// A setting of [`ParagraphProps`].
     ParagraphPropsAttribute of ParagraphProps, all ParagraphProps {
         alignment, indent_left, indent_right, first_line_indent, space_before, space_after,
-        line_spacing, page_break_before, keep_with_next,
+        line_spacing, page_break_before, keep_with_next, keep_lines, widow_control,
     } =>
     Alignment(Option<Alignment>) = alignment;
     IndentLeft(Option<f32>) = indent_left;
@@ -165,6 +166,8 @@ attributes! {
     LineSpacing(Option<LineSpacing>) = line_spacing;
     PageBreakBefore(Option<bool>) = page_break_before;
     KeepWithNext(Option<bool>) = keep_with_next;
+    KeepLines(Option<bool>) = keep_lines;
+    WidowControl(Option<bool>) = widow_control;
 }
 
 attributes! {
@@ -206,6 +209,16 @@ attributes! {
     MarginLeft(f32) = margins.left;
     HeaderDistance(f32) = margins.header;
     FooterDistance(f32) = margins.footer;
+}
+
+attributes! {
+    /// A part of the theme. Few of them are ever held, and boxed as they are.
+    #[allow(clippy::large_enum_variant)]
+    ThemeAttribute of Theme, all Theme { name, colors, fonts: ThemeFonts { heading, body } } =>
+    Name(String) = name;
+    Colors(ThemeColors) = colors;
+    HeadingFonts(FontPair) = fonts.heading;
+    BodyFonts(FontPair) = fonts.body;
 }
 
 attributes! {

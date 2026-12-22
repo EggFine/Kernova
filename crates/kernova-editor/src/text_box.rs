@@ -36,6 +36,8 @@ pub struct BoxStyle {
     pub underline: bool,
     pub strike: bool,
     pub color: Color,
+    /// How opaque it is, from 0 to 1.
+    pub opacity: f32,
     pub vertical_align: VerticalAlign,
 }
 
@@ -51,6 +53,7 @@ impl Default for BoxStyle {
             underline: false,
             strike: false,
             color: Color::BLACK,
+            opacity: 1.0,
             vertical_align: VerticalAlign::Baseline,
         }
     }
@@ -251,7 +254,10 @@ impl Shaping {
             size,
             latin: font(fonts.latin(family(fonts, style.font.as_deref()))),
             east_asian: font(fonts.east_asian(family(fonts, style.font_east_asian.as_deref()))),
-            color: to_hsla(style.color),
+            color: Hsla {
+                a: style.opacity.clamp(0.0, 1.0),
+                ..to_hsla(style.color)
+            },
             underline: style.underline,
             strike: style.strike,
             shift,

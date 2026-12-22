@@ -1,8 +1,7 @@
 //! Placing lines and table rows on pages, one page at a time.
 
 use super::table::{CellBox, TableLayout};
-use super::{BlockLayout, ParagraphLayout, pt};
-use crate::breaking::LineEnd;
+use super::{BlockLayout, CellPlace, ParagraphLayout, pt};
 use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 use kernova_document::{BlockId, PageSetup, TableId};
 use std::collections::HashMap;
@@ -136,6 +135,12 @@ pub(super) struct Flow<'a> {
 }
 
 impl Flow<'_> {
+    /// The cell a block is in, and its table.
+    fn table_at(&self, block: usize) -> Option<(CellPlace, &TableLayout)> {
+        let cell = self.blocks[block].cell?;
+        Some((cell, self.tables.get(&cell.table)?))
+    }
+
     /// Fills the page that starts at `from`.
     pub fn page(&self, from: FlowPoint) -> Filled {
         let mut filling = Filling {
@@ -154,6 +159,7 @@ impl Flow<'_> {
             },
             region: Bounds::default(),
             y: px(0.),
+            kept: false,
             page_ended: false,
         };
         for &region in self.regions {
@@ -167,6 +173,20 @@ impl Flow<'_> {
     }
 }
 
+/// A paragraph, or rows of a table that stay together.
+struct Unit {
+    /// The space above it, unless it is at the top of a page.
+    space_before: Pixels,
+    height: Pixels,
+    /// The height of the least of it that can be at the bottom of a page.
+    first_part: Pixels,
+    /// Whether it goes on a new page whatever is before it.
+    starts_page: bool,
+    keeps_with_next: bool,
+    /// The block after it.
+    next: usize,
+}
+
 struct Filling<'a> {
     flow: &'a Flow<'a>,
     filled: Filled,
@@ -174,6 +194,9 @@ struct Filling<'a> {
     region: Bounds<Pixels>,
     /// Where the next line goes, from the region's top.
     y: Pixels,
+    /// Whether what is above in the region is kept on one page with what
+    /// goes next, so that the page cannot break between them.
+    kept: bool,
     /// Whether a page break leaves the rest of the page empty.
     page_ended: bool,
 }
@@ -187,18 +210,16 @@ impl Filling<'_> {
     fn region(&mut self, region: Bounds<Pixels>, from: FlowPoint) {
         self.region = region;
         self.y = px(0.);
+        self.kept = false;
         let flow = self.flow;
         let first_line = self.filled.page.lines.len();
         let mut at = from;
         self.filled.next = loop {
             self.look_at(at.block);
-            let Some(block) = flow.blocks.get(at.block) else {
+            if at.block >= flow.blocks.len() {
                 break None;
-            };
-            let table = block
-                .cell
-                .and_then(|cell| Some((cell, flow.tables.get(&cell.table)?)));
-            let next = match table {
+            }
+            let next = match flow.table_at(at.block) {
                 Some((cell, table)) => {
                     let first = at.block - cell.offset;
                     let row = table.cells[cell.cell].row;
@@ -248,25 +269,14 @@ impl Filling<'_> {
             return self.end_page(at);
         }
         if starts && self.y > px(0.) {
+            if !self.kept && !self.has_room_to_keep(at.block) {
+                return Next::Break(at);
+            }
             self.y += paragraph.space_before;
-            if paragraph.keep_with_next {
-                self.look_at(at.block + 1);
-                if let Some(next) = self.flow.blocks.get(at.block + 1) {
-                    let needed = paragraph.lines_height()
-                        + paragraph.space_after
-                        + next.paragraph.space_before
-                        + next.paragraph.lines[0].height;
-                    if self.overflows(needed) && needed <= self.region.size.height {
-                        return Next::Break(at);
-                    }
-                }
-            }
         }
-        for (index, line) in paragraph.lines.iter().enumerate().skip(at.line) {
-            let here = FlowPoint { line: index, ..at };
-            if self.overflows(line.height) {
-                return Next::Break(here);
-            }
+        let unbroken = paragraph.unbroken(at.line);
+        let end = self.lines_here(paragraph, unbroken.clone());
+        for (index, line) in paragraph.lines[..end].iter().enumerate().skip(at.line) {
             if index == 0 {
                 let place = (at.block, self.filled.page.lines.len());
                 self.filled.first_lines.push(place);
@@ -279,19 +289,117 @@ impl Filling<'_> {
                 cell: None,
             });
             self.y += line.height;
-            // A line always follows a page break, if only an empty one.
-            if line.ends_with == LineEnd::PageBreak && index + 1 < paragraph.lines.len() {
-                return self.end_page(FlowPoint {
-                    line: index + 1,
-                    ..at
-                });
-            }
+        }
+        let next = FlowPoint { line: end, ..at };
+        if end < unbroken.end {
+            return Next::Break(next);
+        }
+        if end < paragraph.lines.len() {
+            return self.end_page(next);
         }
         self.y += paragraph.space_after;
+        self.kept = paragraph.keep_with_next;
         Next::Continue(FlowPoint {
             block: at.block + 1,
             line: 0,
         })
+    }
+
+    /// Up to which of a paragraph's lines go here: as many as fit, unless
+    /// the paragraph has rules against breaking there. A page that has no
+    /// place to break by the rules breaks where it is full.
+    fn lines_here(&self, paragraph: &ParagraphLayout, lines: Range<usize>) -> usize {
+        let mut y = self.y;
+        let fit = (paragraph.lines[lines.clone()].iter())
+            .take_while(|line| {
+                let fits = y == px(0.) || y + line.height <= self.region.size.height;
+                y += line.height;
+                fits
+            })
+            .count();
+        let fit = lines.start + fit;
+        if fit == lines.end {
+            return fit;
+        }
+        let mut end = fit;
+        if paragraph.keep_lines {
+            end = lines.start;
+        } else if paragraph.widow_control && fit > lines.start {
+            if end + 1 == lines.end {
+                end -= 1;
+            }
+            if end == 1 {
+                end = 0;
+            }
+        }
+        // At the top of a page there is no better place to go to.
+        if end <= lines.start && self.y == px(0.) {
+            fit
+        } else {
+            end.max(lines.start)
+        }
+    }
+
+    /// Whether what starts with `block`, and what it is kept on one page
+    /// with, fits on the rest of this one.
+    fn has_room_to_keep(&mut self, block: usize) -> bool {
+        let mut unit = self.unit(block);
+        let mut needed = px(0.);
+        while unit.keeps_with_next {
+            self.look_at(unit.next);
+            if unit.next == self.flow.blocks.len() {
+                break;
+            }
+            let next = self.unit(unit.next);
+            if next.starts_page {
+                break;
+            }
+            needed += unit.space_before + unit.height;
+            if self.overflows(needed) {
+                return false;
+            }
+            unit = next;
+        }
+        if needed == px(0.) {
+            return true;
+        }
+        self.look_at(unit.next - 1);
+        !self.overflows(needed + unit.space_before + unit.first_part)
+    }
+
+    /// The paragraph, or the rows of a table, that start with a block.
+    fn unit(&self, block: usize) -> Unit {
+        let flow = self.flow;
+        let paragraph = &flow.blocks[block].paragraph;
+        if let Some((cell, table)) = flow.table_at(block) {
+            let band = table.band(table.cells[cell.cell].row);
+            let height = table.height_of(band.clone());
+            return Unit {
+                space_before: px(0.),
+                height,
+                first_part: height,
+                starts_page: false,
+                keeps_with_next: paragraph.keep_with_next,
+                next: block - cell.offset + table.first_block(band.end),
+            };
+        }
+        let lines = paragraph.unbroken(0);
+        let height = paragraph.height_of(lines.clone());
+        let first_lines = match lines.len() {
+            count if paragraph.keep_lines => count,
+            // Two of three lines would leave the last one alone.
+            count @ ..=3 if paragraph.widow_control => count,
+            _ if paragraph.widow_control => 2,
+            _ => 1,
+        };
+        Unit {
+            space_before: paragraph.space_before,
+            height: height + paragraph.space_after,
+            first_part: paragraph.height_of(0..first_lines),
+            starts_page: paragraph.page_break_before,
+            keeps_with_next: paragraph.keep_with_next && lines.end == paragraph.lines.len(),
+            next: block + 1,
+        }
     }
 
     /// Places the rows of a table from `row` on. Its blocks start at
@@ -321,17 +429,14 @@ impl Filling<'_> {
         let mut ended = None;
         while row < table.rows.len() {
             let band = table.band(row);
-            let height = table.rows[band.clone()]
-                .iter()
-                .fold(px(0.), |sum, row| sum + row.height);
-            let last = table
-                .rows
-                .get(band.end)
-                .map_or(table.blocks, |next| next.first_block);
-            self.look_at(first + last.max(1) - 1);
-            if !starts_page && self.overflows(height) {
+            let height = table.height_of(band.clone());
+            let start = first + table.first_block(row);
+            self.look_at(first + table.first_block(band.end).max(1) - 1);
+            if !starts_page
+                && (self.overflows(height) || !self.kept && !self.has_room_to_keep(start))
+            {
                 ended = Some(FlowPoint {
-                    block: first + table.rows[row].first_block,
+                    block: start,
                     line: 0,
                 });
                 break;
@@ -349,7 +454,7 @@ impl Filling<'_> {
                 &mut page.cells,
             );
             // The band's lines are those of its blocks, in order.
-            let mut block = first + table.rows[row].first_block;
+            let mut block = start;
             for (index, line) in page.lines.iter().enumerate().skip(first_line) {
                 if line.line == 0 {
                     self.filled.first_lines.push((block, index));
@@ -357,6 +462,7 @@ impl Filling<'_> {
                 }
             }
             self.y += height;
+            self.kept = flow.blocks[start].paragraph.keep_with_next;
             row = band.end;
         }
         // The last row on the page draws its bottom edge itself.
@@ -377,6 +483,7 @@ impl Filling<'_> {
 mod tests {
     use super::super::{LineLayout, LineRef, State};
     use super::*;
+    use crate::breaking::LineEnd;
     use kernova_document::PageSetup;
 
     const LINE: f32 = 20.0;
@@ -462,5 +569,160 @@ mod tests {
         let filled = two_columns(&blocks, start());
         assert_eq!(filled.page.lines.len(), 1);
         assert_eq!(filled.next, Some(FlowPoint { block: 0, line: 1 }));
+    }
+
+    /// Which lines of which paragraphs each page holds, on pages that are
+    /// `height` lines tall.
+    fn pages(blocks: &[BlockLayout], height: f32) -> Vec<Vec<(u64, Range<usize>)>> {
+        let body = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(LINE * height)));
+        let flow = Flow {
+            blocks,
+            tables: &HashMap::new(),
+            geometry: PageGeometry::new(&PageSetup::a4()),
+            regions: &[body],
+        };
+        let mut pages = Vec::new();
+        let mut next = Some(start());
+        while let Some(from) = next {
+            assert!(pages.len() < 20, "pages that get nowhere: {pages:?}");
+            let filled = flow.page(from);
+            let mut page: Vec<(u64, Range<usize>)> = Vec::new();
+            for line in &filled.page.lines {
+                match page.last_mut() {
+                    Some((id, lines)) if *id == line.block.0 => lines.end = line.line + 1,
+                    _ => page.push((line.block.0, line.line..line.line + 1)),
+                }
+            }
+            pages.push(page);
+            next = filled.next;
+        }
+        pages
+    }
+
+    /// A paragraph with rules on where a page can break.
+    fn ruled(id: u64, lines: usize, rules: impl Fn(&mut ParagraphLayout)) -> BlockLayout {
+        let mut block = paragraph(id, lines, None);
+        rules(Rc::get_mut(&mut block.paragraph).unwrap());
+        block
+    }
+
+    fn widows(id: u64, lines: usize) -> BlockLayout {
+        ruled(id, lines, |p| p.widow_control = true)
+    }
+
+    fn kept(id: u64, lines: usize) -> BlockLayout {
+        ruled(id, lines, |p| p.keep_with_next = true)
+    }
+
+    #[test]
+    fn neither_the_first_nor_the_last_line_is_left_alone() {
+        let above = |lines| paragraph(1, lines, None);
+        assert_eq!(
+            pages(&[above(4), paragraph(2, 3, None)], 5.0),
+            [vec![(1, 0..4), (2, 0..1)], vec![(2, 1..3)]]
+        );
+        assert_eq!(
+            pages(&[above(4), widows(2, 3)], 5.0),
+            [vec![(1, 0..4)], vec![(2, 0..3)]]
+        );
+        // Neither one line nor two of three can stay.
+        assert_eq!(
+            pages(&[above(3), widows(2, 3)], 5.0),
+            [vec![(1, 0..3)], vec![(2, 0..3)]]
+        );
+        assert_eq!(
+            pages(&[above(1), widows(2, 5)], 5.0),
+            [vec![(1, 0..1), (2, 0..3)], vec![(2, 3..5)]]
+        );
+        assert_eq!(
+            pages(&[widows(1, 11)], 5.0),
+            [vec![(1, 0..5)], vec![(1, 5..9)], vec![(1, 9..11)]]
+        );
+        // Pages with room for one line only.
+        assert_eq!(
+            pages(&[widows(1, 2)], 1.0),
+            [vec![(1, 0..1)], vec![(1, 1..2)]]
+        );
+    }
+
+    #[test]
+    fn a_paragraphs_lines_keep_together() {
+        let whole = |lines| ruled(2, lines, |p| p.keep_lines = true);
+        assert_eq!(
+            pages(&[paragraph(1, 3, None), whole(4)], 5.0),
+            [vec![(1, 0..3)], vec![(2, 0..4)]]
+        );
+        assert_eq!(
+            pages(&[paragraph(1, 3, None), whole(6)], 5.0),
+            [vec![(1, 0..3)], vec![(2, 0..5)], vec![(2, 5..6)]]
+        );
+    }
+
+    #[test]
+    fn paragraphs_kept_with_the_next_go_with_it() {
+        let above = paragraph(1, 2, None);
+        assert_eq!(
+            pages(&[above.clone(), kept(2, 1), kept(3, 1), widows(4, 4)], 5.0),
+            [
+                vec![(1, 0..2)],
+                vec![(2, 0..1), (3, 0..1), (4, 0..2)],
+                vec![(4, 2..4)]
+            ]
+        );
+        // One line of an ordinary paragraph is enough.
+        assert_eq!(
+            pages(
+                &[above.clone(), kept(2, 1), kept(3, 1), paragraph(4, 4, None)],
+                5.0
+            ),
+            [
+                vec![(1, 0..2), (2, 0..1), (3, 0..1), (4, 0..1)],
+                vec![(4, 1..4)]
+            ]
+        );
+        // More than fits on a page starts one and breaks where it is full.
+        let many: Vec<_> = (2..9).map(|id| kept(id, 1)).collect();
+        let lines = |ids: Range<u64>| ids.map(|id| (id, 0..1)).collect::<Vec<_>>();
+        assert_eq!(pages(&many, 5.0), [lines(2..7), lines(7..9)]);
+        let many: Vec<_> = [above.clone()].into_iter().chain(many).collect();
+        assert_eq!(
+            pages(&many, 5.0),
+            [vec![(1, 0..2)], lines(2..7), lines(7..9)]
+        );
+        // Nothing is kept with what starts a page or is not there.
+        let new_page = ruled(3, 1, |p| p.page_break_before = true);
+        assert_eq!(
+            pages(&[above.clone(), kept(2, 4), new_page], 5.0),
+            [vec![(1, 0..2), (2, 0..3)], vec![(2, 3..4)], vec![(3, 0..1)]]
+        );
+        assert_eq!(
+            pages(&[above, kept(2, 4)], 5.0),
+            [vec![(1, 0..2), (2, 0..3)], vec![(2, 3..4)]]
+        );
+    }
+
+    #[test]
+    fn the_space_above_a_paragraph_goes_at_the_top_of_a_page() {
+        let spaced = |id, lines| {
+            ruled(id, lines, |p| {
+                p.space_before = px(LINE);
+                p.keep_with_next = true;
+            })
+        };
+        // Together they fill a page, with no space above the first.
+        assert_eq!(
+            pages(
+                &[paragraph(1, 1, None), spaced(2, 4), paragraph(3, 1, None)],
+                5.0
+            ),
+            [vec![(1, 0..1)], vec![(2, 0..4), (3, 0..1)]]
+        );
+        assert_eq!(
+            pages(
+                &[paragraph(1, 1, None), spaced(2, 2), paragraph(3, 1, None)],
+                5.0
+            ),
+            [vec![(1, 0..1), (2, 0..2), (3, 0..1)]]
+        );
     }
 }

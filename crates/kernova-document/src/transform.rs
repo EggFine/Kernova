@@ -778,7 +778,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             };
             let changes = |from: &Style, to: &Style| {
                 let changes = StyleAttribute::changes(from, to).into_iter();
-                let step = |change| Step::Set(Setting::Style(to.id.clone(), change));
+                let step = |change| Step::Set(Setting::Style(to.id.clone(), Box::new(change)));
                 changes.map(step).collect::<Vec<Step>>()
             };
             match priority.wins {
@@ -1130,12 +1130,18 @@ impl Setting {
                 same!(one, two, |change| Setting::Paragraph(*id, change))
             }
             (Setting::Page(one), Setting::Page(two)) => same!(one, two, Setting::Page),
+            (Setting::Theme(one), Setting::Theme(two)) => {
+                same!(one, two, |change| Setting::Theme(Box::new(change)))
+            }
             (Setting::Meta(one), Setting::Meta(two)) => same!(one, two, Setting::Meta),
             (Setting::HeaderFooter(one), Setting::HeaderFooter(two)) => {
-                same!(one, two, Setting::HeaderFooter)
+                same!(one, two, |change| Setting::HeaderFooter(Box::new(change)))
             }
             (Setting::Style(id, one), Setting::Style(other, two)) if id == other => {
-                same!(one, two, |change| Setting::Style(id.clone(), change))
+                same!(one, two, |change| Setting::Style(
+                    id.clone(),
+                    Box::new(change)
+                ))
             }
             (Setting::List(id, one), Setting::List(other, two)) if id == other => {
                 same!(one, two, |change| Setting::List(*id, change))

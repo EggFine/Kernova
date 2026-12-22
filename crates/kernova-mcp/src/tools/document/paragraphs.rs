@@ -120,6 +120,8 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
                 "min_line_spacing_pt": { "type": "number", "minimum": 1, "maximum": 1584, "description": "Each line at least this tall, in points (Word's 最小值)." },
                 "page_break_before": { "type": "boolean", "description": "Start the paragraph on a new page." },
                 "keep_with_next": { "type": "boolean", "description": "Keep the paragraph on the same page as the next one." },
+                "keep_lines": { "type": "boolean", "description": "Keep the paragraph's lines on one page." },
+                "widow_control": { "type": "boolean", "description": "Leave neither the paragraph's first line alone at the bottom of a page nor its last one alone at the top." },
             })
         },
         required: &["ids"],
@@ -353,7 +355,7 @@ fn set_paragraph_format(args: &Args, open: &OpenDocument) -> Result<PreparedEdit
         && spacing.is_empty()
     {
         return Err(ToolError::new(
-            "Nothing to change: give `style`, `alignment`, `list`, `list_level`, an indent, spacing, line spacing, `page_break_before` or `keep_with_next`.",
+            "Nothing to change: give `style`, `alignment`, `list`, `list_level`, an indent, spacing, line spacing, `page_break_before`, `keep_with_next`, `keep_lines` or `widow_control`.",
         ));
     }
     // A new list item continues a list of its kind just above.
@@ -428,6 +430,8 @@ struct ParagraphSpacing {
     line_spacing: Option<LineSpacing>,
     page_break_before: Option<bool>,
     keep_with_next: Option<bool>,
+    keep_lines: Option<bool>,
+    widow_control: Option<bool>,
 }
 
 impl ParagraphSpacing {
@@ -463,6 +467,8 @@ impl ParagraphSpacing {
             line_spacing,
             page_break_before: args.bool("page_break_before")?,
             keep_with_next: args.bool("keep_with_next")?,
+            keep_lines: args.bool("keep_lines")?,
+            widow_control: args.bool("widow_control")?,
         })
     }
 
@@ -495,6 +501,12 @@ impl ParagraphSpacing {
         }
         if let Some(keep) = self.keep_with_next {
             props.keep_with_next = Some(keep);
+        }
+        if let Some(keep) = self.keep_lines {
+            props.keep_lines = Some(keep);
+        }
+        if let Some(control) = self.widow_control {
+            props.widow_control = Some(control);
         }
     }
 }

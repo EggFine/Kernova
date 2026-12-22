@@ -331,6 +331,10 @@ impl Presentation {
         self.meta = meta;
     }
 
+    pub(crate) fn theme_mut(&mut self) -> &mut Theme {
+        &mut self.theme
+    }
+
     pub(crate) fn set_theme_raw(&mut self, theme: Theme) {
         self.theme = theme;
     }
@@ -525,6 +529,7 @@ impl PresentationBuilder {
             source: self.source,
         };
         presentation.recount();
+        presentation.resolve_colors();
         debug_assert_eq!(presentation.check(), Ok(()));
         presentation
     }
@@ -565,6 +570,7 @@ impl TryFrom<PresentationData> for Presentation {
         }
         presentation.check()?;
         presentation.recount();
+        presentation.resolve_colors();
         Ok(presentation)
     }
 }
