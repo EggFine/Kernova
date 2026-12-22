@@ -5,16 +5,19 @@
 //! As with the 段落 dialog, only what is changed in it is applied, so text
 //! selected together keeps what differs within it.
 
-use super::ribbon::{FontChoice, SizeChoice, TEXT_COLORS, font_choices, size_choices, size_label};
+use super::ribbon::{
+    TEXT_COLORS, font_options, size_choice, size_label, size_options, size_points,
+};
 use super::{EditFont, Workspace};
-use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{Color, RunProps, VerticalAlign};
+use kernova_editor::fonts::display_name;
 use kernova_editor::layout::to_hsla;
 use kernova_editor::{Editor, Formatting};
-use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Segmented};
+use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Segmented, Select, SelectOption, SelectSize};
+use std::rc::Rc;
 
 /// Word's 字形: the four combinations of bold and italic.
 const FONT_STYLES: [(&str, bool, bool); 4] = [
@@ -26,24 +29,6 @@ const FONT_STYLES: [(&str, bool, bool); 4] = [
 
 /// The colour list's value for the style's own colour, Word's 自动.
 const AUTOMATIC: &str = "auto";
-
-#[derive(Clone)]
-struct ColorChoice {
-    title: SharedString,
-    value: SharedString,
-}
-
-impl SelectItem for ColorChoice {
-    type Value = SharedString;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &SharedString {
-        &self.value
-    }
-}
 
 fn color_value(color: Option<Color>) -> SharedString {
     color.map_or_else(
@@ -163,111 +148,33 @@ impl Change {
 struct FontForm {
     before: Font,
     now: Font,
-    east_asian: Entity<SelectState<SearchableVec<FontChoice>>>,
-    latin: Entity<SelectState<SearchableVec<FontChoice>>>,
-    size: Entity<SelectState<Vec<SizeChoice>>>,
-    color: Entity<SelectState<Vec<ColorChoice>>>,
-    _subscriptions: Vec<Subscription>,
+    east_asian_options: Rc<[SelectOption<SharedString>]>,
+    latin_options: Rc<[SelectOption<SharedString>]>,
+    size_options: Rc<[SelectOption<usize>]>,
+    /// The size list's choice: 小四 and 12 are both 12 points.
+    size_chosen: Option<usize>,
+    /// Word's 自动, then its standard colours, each by [`color_value`].
+    color_options: Rc<[SelectOption<SharedString>]>,
 }
 
 impl FontForm {
-    fn new(
-        font: Font,
-        fonts: &kernova_editor::fonts::FontBook,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let east_asian = cx.new(|cx| {
-            let mut state = SelectState::new(
-                SearchableVec::new(font_choices(fonts, true)),
-                None,
-                window,
-                cx,
-            )
-            .searchable(true);
-            state.set_selected_value(&font.east_asian, window, cx);
-            state
-        });
-        let latin = cx.new(|cx| {
-            let mut state = SelectState::new(
-                SearchableVec::new(font_choices(fonts, false)),
-                None,
-                window,
-                cx,
-            )
-            .searchable(true);
-            state.set_selected_value(&font.latin, window, cx);
-            state
-        });
-        let size = cx.new(|cx| {
-            let mut state = SelectState::new(size_choices(), None, window, cx);
-            state.set_selected_value(&font.size, window, cx);
-            state
-        });
-        let colors: Vec<ColorChoice> = std::iter::once(ColorChoice {
-            title: "自动".into(),
-            value: AUTOMATIC.into(),
-        })
-        .chain(TEXT_COLORS.iter().map(|(name, color)| ColorChoice {
-            title: (*name).into(),
-            value: color_value(Some(*color)),
-        }))
-        .collect();
-        let color = cx.new(|cx| {
-            let mut state = SelectState::new(colors, None, window, cx);
-            state.set_selected_value(&color_value(font.color), window, cx);
-            state
-        });
-        let subscriptions = vec![
-            cx.subscribe_in(
-                &east_asian,
-                window,
-                |this, _, event: &SelectEvent<SearchableVec<FontChoice>>, _, cx| {
-                    if let SelectEvent::Confirm(Some(family)) = event {
-                        this.now.east_asian = family.clone();
-                        cx.notify();
-                    }
-                },
-            ),
-            cx.subscribe_in(
-                &latin,
-                window,
-                |this, _, event: &SelectEvent<SearchableVec<FontChoice>>, _, cx| {
-                    if let SelectEvent::Confirm(Some(family)) = event {
-                        this.now.latin = family.clone();
-                        cx.notify();
-                    }
-                },
-            ),
-            cx.subscribe_in(
-                &size,
-                window,
-                |this, _, event: &SelectEvent<Vec<SizeChoice>>, _, cx| {
-                    if let SelectEvent::Confirm(Some(points)) = event {
-                        this.now.size = *points;
-                        cx.notify();
-                    }
-                },
-            ),
-            cx.subscribe_in(
-                &color,
-                window,
-                |this, _, event: &SelectEvent<Vec<ColorChoice>>, _, cx| {
-                    if let SelectEvent::Confirm(Some(value)) = event {
-                        this.now.color = Color::from_hex(value);
-                        cx.notify();
-                    }
-                },
-            ),
-        ];
+    fn new(font: Font, fonts: &kernova_editor::fonts::FontBook) -> Self {
+        let color_options =
+            std::iter::once(SelectOption::new(SharedString::from(AUTOMATIC), "自动"))
+                .chain(
+                    TEXT_COLORS
+                        .iter()
+                        .map(|(name, color)| SelectOption::new(color_value(Some(*color)), *name)),
+                )
+                .collect();
         FontForm {
             before: font.clone(),
+            size_chosen: size_choice(font.size, None),
             now: font,
-            east_asian,
-            latin,
-            size,
-            color,
-            _subscriptions: subscriptions,
+            east_asian_options: font_options(fonts, true),
+            latin_options: font_options(fonts, false),
+            size_options: size_options(),
+            color_options,
         }
     }
 
@@ -347,18 +254,34 @@ impl Render for FontForm {
                     .child(
                         div().flex_1().child(column(
                             "中文字体",
-                            neo_ui::select_small(&self.east_asian, cx)
-                                .search_placeholder("搜索字体")
+                            Select::new("font-east-asian", self.east_asian_options.clone())
+                                .size(SelectSize::Small)
+                                .searchable(true)
+                                .selected(Some(self.now.east_asian.clone()))
+                                .shown_text(display_name(&self.now.east_asian).to_owned())
                                 .accessibility_label("中文字体")
+                                .on_change(cx.listener(|this, family: &SharedString, _, cx| {
+                                    this.now.east_asian = family.clone();
+                                    cx.notify();
+                                }))
                                 .into_any_element(),
                         )),
                     )
                     .child(
                         div().w(px(150.)).child(column(
                             "字号",
-                            neo_ui::select_small(&self.size, cx)
-                                .placeholder(size_label(self.now.size))
+                            Select::new("font-dialog-size", self.size_options.clone())
+                                .size(SelectSize::Small)
+                                .selected(self.size_chosen)
+                                .shown_text(size_label(self.now.size))
                                 .accessibility_label("字号")
+                                .on_change(cx.listener(|this, at: &usize, _, cx| {
+                                    if let Some(points) = size_points(*at) {
+                                        this.size_chosen = Some(*at);
+                                        this.now.size = points;
+                                        cx.notify();
+                                    }
+                                }))
                                 .into_any_element(),
                         )),
                     ),
@@ -369,17 +292,30 @@ impl Render for FontForm {
                     .child(
                         div().flex_1().child(column(
                             "西文字体",
-                            neo_ui::select_small(&self.latin, cx)
-                                .search_placeholder("搜索字体")
+                            Select::new("font-latin", self.latin_options.clone())
+                                .size(SelectSize::Small)
+                                .searchable(true)
+                                .selected(Some(self.now.latin.clone()))
+                                .shown_text(display_name(&self.now.latin).to_owned())
                                 .accessibility_label("西文字体")
+                                .on_change(cx.listener(|this, family: &SharedString, _, cx| {
+                                    this.now.latin = family.clone();
+                                    cx.notify();
+                                }))
                                 .into_any_element(),
                         )),
                     )
                     .child(
                         div().w(px(150.)).child(column(
                             "字体颜色",
-                            neo_ui::select_small(&self.color, cx)
+                            Select::new("font-color", self.color_options.clone())
+                                .size(SelectSize::Small)
+                                .selected(Some(color_value(self.now.color)))
                                 .accessibility_label("字体颜色")
+                                .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+                                    this.now.color = Color::from_hex(value);
+                                    cx.notify();
+                                }))
                                 .into_any_element(),
                         )),
                     ),
@@ -472,7 +408,7 @@ impl Workspace {
         let east_asian = fonts.east_asian(formatting.font_family_east_asia.as_deref());
         let latin = fonts.latin(formatting.font_family.as_deref());
         let font = Font::from_formatting(&formatting, east_asian, latin);
-        let form = cx.new(|cx| FontForm::new(font, &fonts, window, cx));
+        let form = cx.new(|_| FontForm::new(font, &fonts));
         let editor = self.editor.downgrade();
         Dialog::open(window, cx, move |dialog, _, _| {
             let ok = {

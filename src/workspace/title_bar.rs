@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::Origin;
 use neo_ui::Button;
-use neo_ui::neo_chrome::{NeoTitlebarCallbacks, NeoTitlebarProps, render_neo_titlebar};
+use neo_ui::chrome::Titlebar;
 
 /// The window options for a window that draws its own title bar.
 pub(super) fn titlebar_options() -> TitlebarOptions {
@@ -22,14 +22,10 @@ pub(super) fn titlebar_options() -> TitlebarOptions {
 }
 
 impl Workspace {
-    pub(super) fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn title_bar(&self, cx: &mut Context<Self>) -> Titlebar {
         let theme = cx.theme();
-        let (foreground, muted, primary, dark) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.primary,
-            theme.is_dark(),
-        );
+        let (foreground, muted, primary) =
+            (theme.foreground, theme.muted_foreground, theme.primary);
         let modified = self.editor.read(cx).is_modified();
         let name = h_flex_center()
             .id("document-title")
@@ -91,28 +87,27 @@ impl Workspace {
                     .update(cx, |editor, cx| editor.redo_action(window, cx));
                 this.focus_editor(window, cx);
             }));
-        let props = NeoTitlebarProps::new("Kernova", mark)
+        let titlebar = Titlebar::new("Kernova", mark)
             .navigation(false)
             .mode_toggle(false)
-            .is_dark(dark)
             .push_left(save)
             .push_left(undo)
             .push_left(redo)
             .center(name)
             .push_right(find);
-        render_neo_titlebar(props, window_buttons(cx), window, cx)
+        window_buttons(titlebar, cx)
     }
 }
 
 /// On Windows and macOS the system handles the window buttons; on Linux the
 /// app does, and closing asks about unsaved changes first, as a close from
 /// the system does.
-fn window_buttons(cx: &mut Context<Workspace>) -> NeoTitlebarCallbacks {
+fn window_buttons(titlebar: Titlebar, cx: &mut Context<Workspace>) -> Titlebar {
     if !cfg!(target_os = "linux") {
-        return NeoTitlebarCallbacks::new();
+        return titlebar;
     }
     let workspace = cx.entity().downgrade();
-    NeoTitlebarCallbacks::new()
+    titlebar
         .on_minimize(|window, _| window.minimize_window())
         .on_maximize(|window, _| window.zoom_window())
         .on_close(move |window, cx| {

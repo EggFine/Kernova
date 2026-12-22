@@ -13,7 +13,7 @@ mod view;
 pub(super) mod tests;
 
 pub(super) use home::{
-    FontChoice, FormatControls, SizeChoice, TEXT_COLORS, font_choices, size_choices, size_label,
+    FormatControls, TEXT_COLORS, font_options, size_choice, size_label, size_options, size_points,
 };
 
 use super::Workspace;
