@@ -550,7 +550,8 @@ impl WorkbookWindow {
                     .item(command("取消隐藏", |this, window, cx| {
                         this.hide_lines(Axis::Rows, false, window, cx)
                     })),
-                GridHit::Cell(_) | GridHit::Corner => {
+                // A cell, a button in one, or the corner.
+                _ => {
                     let filter_menu = {
                         let book = book.clone();
                         move |menu: neo_ui::Menu, _: &mut Window, _: &mut App| {
