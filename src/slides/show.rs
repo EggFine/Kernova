@@ -1,0 +1,615 @@
+//! 幻灯片放映: the presentation full screen on its window's display, as
+//! PowerPoint shows it. 从头开始 (F5) or 从当前幻灯片开始 (Shift+F5); a
+//! click, Space, Enter, the arrow keys, Page Down and Page Up or the wheel
+//! page through it, hidden slides left out; Home and End go to the first
+//! and the last; B and W black or white the screen out; a number and Enter
+//! go to that slide, hidden or not; a click on linked text opens the link.
+//! After the last slide comes 放映结束，单击鼠标退出。, and Esc ends the
+//! show at any time, the window then showing the slide the show was on.
+
+use super::PresentationWindow;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use kernova_editor::fonts::FontBook;
+use kernova_editor::slide_view::{SlidePictures, link_at, paint_slide, slide_points};
+use kernova_slides::Presentation;
+use neo_ui::ribbon::{RibbonButton, RibbonGroup};
+use std::cell::Cell;
+use std::rc::Rc;
+
+actions!(
+    kernova_show,
+    [
+        StartFromBeginning,
+        StartFromCurrent,
+        ShowNext,
+        ShowPrevious,
+        ShowFirst,
+        ShowLast,
+        ShowBlack,
+        ShowWhite,
+        EndShow
+    ]
+);
+
+pub(super) const SHOW_CONTEXT: &str = "SlideShow";
+
+/// The words on the screen after the last slide, as PowerPoint's.
+pub(super) const ENDED: &str = "放映结束，单击鼠标退出。";
+
+/// Where a show is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// The slide at this place of the presentation.
+    Slide(usize),
+    /// The black screen after the last slide.
+    End,
+}
+
+/// The way a show goes through the slides: in order, leaving out the hidden
+/// ones, unless one is asked for by its number or the show starts on it.
+#[derive(Clone, Debug)]
+pub(super) struct Run {
+    hidden: Vec<bool>,
+    pub(super) at: Place,
+    /// The slide shown last, which the window shows once the show ends.
+    pub(super) last_shown: usize,
+}
+
+impl Run {
+    /// A show of slides, `hidden` saying which are left out, starting on
+    /// the slide at `from`, or from the beginning.
+    pub(super) fn new(hidden: Vec<bool>, from: Option<usize>) -> Self {
+        let mut run = Run {
+            hidden,
+            at: Place::End,
+            last_shown: from.unwrap_or(0),
+        };
+        match from {
+            Some(index) if index < run.hidden.len() => run.go(Place::Slide(index)),
+            _ => run.first(),
+        }
+        run
+    }
+
+    fn shown(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        (0..self.hidden.len()).filter(|index| !self.hidden[*index])
+    }
+
+    fn go(&mut self, place: Place) {
+        if let Place::Slide(index) = place {
+            self.last_shown = index;
+        }
+        self.at = place;
+    }
+
+    /// On to the next slide shown, or the end; `false` once past the end,
+    /// when the show is over.
+    pub(super) fn next(&mut self) -> bool {
+        match self.at {
+            Place::Slide(index) => {
+                let next = self.shown().find(|each| *each > index);
+                self.go(next.map_or(Place::End, Place::Slide));
+                true
+            }
+            Place::End => false,
+        }
+    }
+
+    /// Back to the slide shown before, staying on the first.
+    pub(super) fn previous(&mut self) {
+        let before = match self.at {
+            Place::Slide(index) => self.shown().rev().find(|each| *each < index),
+            Place::End => self.shown().next_back().or(Some(self.last_shown)),
+        };
+        if let Some(index) = before {
+            self.go(Place::Slide(index));
+        }
+    }
+
+    pub(super) fn first(&mut self) {
+        let first = self.shown().next();
+        self.go(first.map_or(Place::End, Place::Slide));
+    }
+
+    pub(super) fn last(&mut self) {
+        let last = self.shown().next_back();
+        self.go(last.map_or(Place::End, Place::Slide));
+    }
+
+    /// To the slide numbered `number`, counted from one, hidden or not.
+    pub(super) fn go_to(&mut self, number: usize) {
+        if (1..=self.hidden.len()).contains(&number) {
+            self.go(Place::Slide(number - 1));
+        }
+    }
+}
+
+/// The screen blacked or whited out, with B or W.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Blank {
+    Black,
+    White,
+}
+
+/// The slide's bounds filling `bounds` as far as its shape lets it, in the
+/// middle: black bars above and below, or at the sides.
+pub(super) fn fitted(bounds: Bounds<Pixels>, (width, height): (f32, f32)) -> Bounds<Pixels> {
+    let (room_w, room_h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if width <= 0.0 || height <= 0.0 || room_w <= 0.0 || room_h <= 0.0 {
+        return bounds;
+    }
+    let scale = (room_w / width).min(room_h / height);
+    let (w, h) = (width * scale, height * scale);
+    Bounds::new(
+        point(
+            bounds.origin.x + px((room_w - w) / 2.0),
+            bounds.origin.y + px((room_h - h) / 2.0),
+        ),
+        size(px(w), px(h)),
+    )
+}
+
+/// The show's window.
+pub(super) struct SlideShow {
+    owner: WeakEntity<PresentationWindow>,
+    owner_window: AnyWindowHandle,
+    presentation: Rc<Presentation>,
+    fonts: Rc<FontBook>,
+    pictures: Rc<SlidePictures>,
+    pub(super) run: Run,
+    pub(super) blank: Option<Blank>,
+    /// The number typed so far, for Enter to go to.
+    typed: String,
+    /// How far the wheel has turned, in lines.
+    wheel: f32,
+    /// Whether the pointer is over linked text, which shows the hand.
+    over_link: bool,
+    /// Where the slide was drawn last.
+    pub(super) drawn: Rc<Cell<Bounds<Pixels>>>,
+    focus: FocusHandle,
+    ended: bool,
+}
+
+impl SlideShow {
+    /// Whether a key or click first brings the slide back from a black or
+    /// white screen, as in PowerPoint, rather than going on.
+    fn unblank(&mut self, cx: &mut Context<Self>) -> bool {
+        self.typed.clear();
+        if self.blank.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn next(&mut self, _: &ShowNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(number) = self.typed.parse::<usize>() {
+            self.typed.clear();
+            self.blank = None;
+            self.run.go_to(number);
+            cx.notify();
+            return;
+        }
+        self.forward(window, cx);
+    }
+
+    fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unblank(cx) {
+            return;
+        }
+        if self.run.next() {
+            cx.notify();
+        } else {
+            self.end(window, cx);
+        }
+    }
+
+    fn previous(&mut self, _: &ShowPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.unblank(cx) {
+            self.run.previous();
+            cx.notify();
+        }
+    }
+
+    fn first(&mut self, _: &ShowFirst, _: &mut Window, cx: &mut Context<Self>) {
+        self.unblank(cx);
+        self.run.first();
+        cx.notify();
+    }
+
+    fn last(&mut self, _: &ShowLast, _: &mut Window, cx: &mut Context<Self>) {
+        self.unblank(cx);
+        self.run.last();
+        cx.notify();
+    }
+
+    fn toggle(&mut self, blank: Blank, cx: &mut Context<Self>) {
+        self.typed.clear();
+        self.blank = if self.blank == Some(blank) {
+            None
+        } else {
+            Some(blank)
+        };
+        cx.notify();
+    }
+
+    fn black(&mut self, _: &ShowBlack, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle(Blank::Black, cx);
+    }
+
+    fn white(&mut self, _: &ShowWhite, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle(Blank::White, cx);
+    }
+
+    fn end_show(&mut self, _: &EndShow, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(window, cx);
+    }
+
+    /// Ends the show: the presentation's window shows the slide shown last
+    /// and comes to the front.
+    pub(super) fn end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        let last = self.run.last_shown;
+        let owner = self.owner.clone();
+        let _ = self.owner_window.update(cx, |_, window, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.show_slide(last, cx);
+                let focus = this.focus.clone();
+                window.focus(&focus, cx);
+            });
+            window.activate_window();
+        });
+        window.remove_window();
+    }
+
+    /// Digits typed make the number Enter goes to.
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let plain = !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform;
+        let digit = keystroke.key.len() == 1 && keystroke.key.as_bytes()[0].is_ascii_digit();
+        if plain && digit && self.typed.len() < 4 {
+            self.typed.push_str(&keystroke.key);
+        }
+    }
+
+    /// The link under a point of the window, on the slide shown.
+    fn link_under(&self, position: Point<Pixels>, window: &Window) -> Option<String> {
+        let (Place::Slide(index), None) = (self.run.at, self.blank) else {
+            return None;
+        };
+        let drawn = self.drawn.get();
+        let width = f32::from(drawn.size.width);
+        if width <= 0.0 || !drawn.contains(&position) {
+            return None;
+        }
+        let (points, _) = slide_points(&self.presentation);
+        let per_pixel = points / width;
+        let at = (
+            f32::from(position.x - drawn.origin.x) * per_pixel,
+            f32::from(position.y - drawn.origin.y) * per_pixel,
+        );
+        link_at(&self.presentation, index, at, &self.fonts, window)
+            .filter(|address| kernova_editor::links::opens(address))
+    }
+
+    fn click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(address) = self.link_under(event.position, window) {
+            cx.open_url(&address);
+            return;
+        }
+        self.forward(window, cx);
+    }
+
+    fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let over = self.link_under(event.position, window).is_some();
+        if over != self.over_link {
+            self.over_link = over;
+            cx.notify();
+        }
+    }
+
+    /// The wheel pages, a notch at a time, as in PowerPoint.
+    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Pixels(delta) => f32::from(delta.y) / 40.0,
+            ScrollDelta::Pages(delta) => delta.y * 3.0,
+        };
+        self.wheel += lines;
+        if self.wheel <= -1.0 {
+            self.wheel = 0.0;
+            self.forward(window, cx);
+        } else if self.wheel >= 1.0 {
+            self.wheel = 0.0;
+            self.previous(&ShowPrevious, window, cx);
+        }
+    }
+}
+
+impl Render for SlideShow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let screen: AnyElement = match (self.blank, self.run.at) {
+            (Some(Blank::Black), _) => div().into_any_element(),
+            (Some(Blank::White), _) => div().size_full().bg(gpui_kit::white()).into_any_element(),
+            (None, Place::End) => div()
+                .id("show-ended")
+                .w_full()
+                .pt_6()
+                .flex()
+                .justify_center()
+                .text_color(gpui_kit::white().opacity(0.85))
+                .child(ENDED)
+                .test_support()
+                .into_any_element(),
+            (None, Place::Slide(index)) => {
+                let (presentation, fonts, pictures, drawn) = (
+                    self.presentation.clone(),
+                    self.fonts.clone(),
+                    self.pictures.clone(),
+                    self.drawn.clone(),
+                );
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let slide = fitted(bounds, slide_points(&presentation));
+                        drawn.set(slide);
+                        paint_slide(&presentation, index, slide, &fonts, &pictures, window, cx);
+                    },
+                )
+                .size_full()
+                .into_any_element()
+            }
+        };
+        div()
+            .id("slide-show")
+            .key_context(SHOW_CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(gpui_kit::black())
+            .when(self.over_link, |show| {
+                show.cursor(CursorStyle::PointingHand)
+            })
+            .on_action(cx.listener(Self::next))
+            .on_action(cx.listener(Self::previous))
+            .on_action(cx.listener(Self::first))
+            .on_action(cx.listener(Self::last))
+            .on_action(cx.listener(Self::black))
+            .on_action(cx.listener(Self::white))
+            .on_action(cx.listener(Self::end_show))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::click))
+            .on_mouse_move(cx.listener(Self::moved))
+            .on_scroll(cx.listener(Self::scrolled))
+            .child(screen)
+    }
+}
+
+impl PresentationWindow {
+    pub(super) fn start_from_beginning(
+        &mut self,
+        _: &StartFromBeginning,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_show(None, window, cx);
+    }
+
+    pub(super) fn start_from_current(
+        &mut self,
+        _: &StartFromCurrent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_show(Some(self.current), window, cx);
+    }
+
+    /// Opens the show, full screen on the display this window is on, from
+    /// the slide at `from` or from the beginning.
+    pub(super) fn start_show(
+        &mut self,
+        from: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.slide_count() == 0 {
+            return;
+        }
+        let hidden = self
+            .presentation
+            .slides()
+            .iter()
+            .map(|slide| slide.hidden)
+            .collect();
+        let run = Run::new(hidden, from);
+        let display = window.display(cx);
+        let bounds = display
+            .as_ref()
+            .map_or_else(|| window.bounds(), |display| display.bounds());
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Fullscreen(bounds)),
+            display_id: display.map(|display| display.id()),
+            titlebar: None,
+            app_id: Some("kernova".into()),
+            ..Default::default()
+        };
+        let owner = cx.entity().downgrade();
+        let owner_window = window.window_handle();
+        let (presentation, fonts, pictures) = (
+            self.presentation.clone(),
+            self.fonts.clone(),
+            self.pictures.clone(),
+        );
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                SlideShow {
+                    owner,
+                    owner_window,
+                    presentation,
+                    fonts,
+                    pictures,
+                    run,
+                    blank: None,
+                    typed: String::new(),
+                    wheel: 0.0,
+                    over_link: false,
+                    drawn: Rc::new(Cell::new(Bounds::default())),
+                    focus,
+                    ended: false,
+                }
+            })
+        });
+        // Windows and macOS open it full screen; on Linux the window
+        // manager is asked to once it is there.
+        cx.spawn(async move |_, cx| {
+            let Ok((shown, _)) = opened.await else {
+                return;
+            };
+            let _ = shown.update(cx, |_, window, _| {
+                if !window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 幻灯片放映's groups: 开始放映幻灯片 and 设置.
+    pub(super) fn show_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
+        let any = self.slide_count() > 0;
+        let from_start = RibbonButton::new("show-from-beginning", IconName::Play, "从头开始")
+            .tooltip("从头开始 (F5)")
+            .disabled(!any)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.start_from_beginning(&StartFromBeginning, window, cx)
+            }));
+        let from_current =
+            RibbonButton::new(
+                "show-from-current",
+                IconName::MonitorPlay,
+                "从当前幻灯片开始",
+            )
+            .tooltip("从当前幻灯片开始 (Shift+F5)")
+            .disabled(!any)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.start_from_current(&StartFromCurrent, window, cx)
+            }));
+        let hide = RibbonButton::new("show-hide-slide", IconName::EyeOff, "隐藏幻灯片")
+            .tooltip("隐藏幻灯片：放映时跳过所选幻灯片")
+            .disabled(!any)
+            .selected(self.chosen_hidden(cx))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_hidden(window, cx)));
+        vec![
+            RibbonGroup::new("show-start", "开始放映幻灯片")
+                .icon(IconName::Play)
+                .fold_order(2)
+                .child(from_start)
+                .child(from_current),
+            RibbonGroup::new("show-setup", "设置")
+                .icon(IconName::EyeOff)
+                .fold_order(1)
+                .child(hide),
+        ]
+    }
+}
+
+pub(super) fn bind_keys(cx: &mut App) {
+    let context = Some(super::CONTEXT);
+    let show = Some(SHOW_CONTEXT);
+    if cfg!(target_os = "macos") {
+        // PowerPoint for Mac's own, beside F5.
+        cx.bind_keys([
+            KeyBinding::new("cmd-shift-enter", StartFromBeginning, context),
+            KeyBinding::new("cmd-enter", StartFromCurrent, context),
+        ]);
+    }
+    cx.bind_keys([
+        KeyBinding::new("f5", StartFromBeginning, context),
+        KeyBinding::new("shift-f5", StartFromCurrent, context),
+        KeyBinding::new("right", ShowNext, show),
+        KeyBinding::new("down", ShowNext, show),
+        KeyBinding::new("space", ShowNext, show),
+        KeyBinding::new("enter", ShowNext, show),
+        KeyBinding::new("pagedown", ShowNext, show),
+        KeyBinding::new("n", ShowNext, show),
+        KeyBinding::new("left", ShowPrevious, show),
+        KeyBinding::new("up", ShowPrevious, show),
+        KeyBinding::new("backspace", ShowPrevious, show),
+        KeyBinding::new("pageup", ShowPrevious, show),
+        KeyBinding::new("p", ShowPrevious, show),
+        KeyBinding::new("home", ShowFirst, show),
+        KeyBinding::new("end", ShowLast, show),
+        KeyBinding::new("b", ShowBlack, show),
+        KeyBinding::new(".", ShowBlack, show),
+        KeyBinding::new("w", ShowWhite, show),
+        KeyBinding::new(",", ShowWhite, show),
+        KeyBinding::new("escape", EndShow, show),
+        KeyBinding::new("-", EndShow, show),
+    ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Place, Run, fitted};
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn hidden_slides_are_left_out_unless_asked_for() {
+        // Five slides, the second and the last hidden.
+        let hidden = vec![false, true, false, false, true];
+        let mut run = Run::new(hidden.clone(), None);
+        assert_eq!(run.at, Place::Slide(0));
+        assert!(run.next());
+        assert_eq!(run.at, Place::Slide(2));
+        run.next();
+        assert_eq!(run.at, Place::Slide(3));
+        run.next();
+        assert_eq!(run.at, Place::End, "the hidden last slide is left out");
+        assert!(!run.next(), "past the end the show is over");
+        assert_eq!(run.last_shown, 3);
+        run.previous();
+        assert_eq!(run.at, Place::Slide(3));
+        run.first();
+        run.previous();
+        assert_eq!(run.at, Place::Slide(0), "the first stays");
+        // By its number, a hidden slide shows.
+        run.go_to(2);
+        assert_eq!(run.at, Place::Slide(1));
+        run.go_to(9);
+        assert_eq!(run.at, Place::Slide(1));
+        // Starting on a hidden slide shows it, then goes on.
+        let mut run = Run::new(hidden.clone(), Some(4));
+        assert_eq!(run.at, Place::Slide(4));
+        run.next();
+        assert_eq!(run.at, Place::End);
+        run.last();
+        assert_eq!(run.at, Place::Slide(3));
+        // Every slide hidden: straight to the end.
+        let run = Run::new(vec![true, true], None);
+        assert_eq!(run.at, Place::End);
+    }
+
+    #[test]
+    fn the_slide_fills_the_screen_as_far_as_its_shape_lets_it() {
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        // 16:9 on a 16:9 screen: no bars.
+        assert_eq!(fitted(screen, (960., 540.)), screen);
+        // 4:3: bars at the sides.
+        let four_three = fitted(screen, (720., 540.));
+        assert_eq!(four_three.size, size(px(1440.), px(1080.)));
+        assert_eq!(four_three.origin, point(px(240.), px(0.)));
+        // Portrait A4-ish on the same screen: the height fills.
+        let tall = fitted(screen, (540., 960.));
+        assert_eq!(tall.size.height, px(1080.));
+        assert_eq!(tall.origin.y, px(0.));
+    }
+}

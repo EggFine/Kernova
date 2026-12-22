@@ -42,6 +42,9 @@ gpui_kit::assets::icon_assets!(
         FileUp,
         Globe,
         RotateCcw,
+        // 幻灯片放映's 从头开始 and 从当前幻灯片开始.
+        Play,
+        MonitorPlay,
         // The title bar's quick commands.
         Save,
         // The ribbon: its tabs' commands, the icons its groups fold into,

@@ -3,7 +3,8 @@
 //! slides), 幻灯片 (新建幻灯片 with its layouts, 版式, 重设, 复制幻灯片 and
 //! 删除), 字体 and 段落 (for the text being edited, or all the text of the
 //! selected shapes) and 绘图's 排列 (the order, alignment and turning of the
-//! selected shapes). 插入 is in `insert`, 设计 in `design`.
+//! selected shapes). 插入 is in `insert`, 设计 in `design`, 幻灯片放映 in
+//! `show`.
 
 use super::insert::{
     HeaderFooter, InsertLink, InsertPicture, InsertTableDialog, InsertTextBox, Placing, SHAPES,
@@ -36,6 +37,7 @@ use std::rc::Rc;
 const HOME: &str = "home";
 const INSERT: &str = "insert";
 const DESIGN: &str = "design";
+const SHOW: &str = "slide-show";
 
 /// A small picture of a layout: its placeholders as boxes on a slide, as
 /// PowerPoint's menu of layouts shows them.
@@ -110,7 +112,7 @@ pub(super) struct TextTools {
     /// What the font colour button applies: the colour used last,
     /// PowerPoint's red to begin with; `None` is 自动.
     last_color: Option<Hex>,
-    /// The tab shown: 开始, 插入 or 设计.
+    /// The tab shown: 开始, 插入, 设计 or 幻灯片放映.
     pub(super) tab: &'static str,
     /// Whether 形状's gallery and 表格's grid are open, and how many rows
     /// and columns the pointer is over in the grid.
@@ -173,6 +175,8 @@ impl PresentationWindow {
             self.insert_groups(cx)
         } else if self.home.tab == DESIGN {
             self.design_groups(cx)
+        } else if self.home.tab == SHOW {
+            self.show_groups(cx)
         } else {
             vec![
                 self.clipboard_group(cx),
@@ -188,6 +192,7 @@ impl PresentationWindow {
             .tab(RibbonTab::new(HOME, "开始"))
             .tab(RibbonTab::new(INSERT, "插入"))
             .tab(RibbonTab::new(DESIGN, "设计"))
+            .tab(RibbonTab::new(SHOW, "幻灯片放映"))
             .selected(self.home.tab)
             // 文件 opens the backstage, at 打开.
             .on_app(move |_, window, cx| {
@@ -199,6 +204,7 @@ impl PresentationWindow {
                 this.home.tab = match id.as_ref() {
                     INSERT => INSERT,
                     DESIGN => DESIGN,
+                    SHOW => SHOW,
                     _ => HOME,
                 };
                 window.focus(&this.focus, cx);

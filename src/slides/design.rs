@@ -263,11 +263,18 @@ impl PresentationWindow {
             .w(px(420.))
             .ask(window, cx, move |answer, window, cx| {
                 let fit = match answer {
-                    0 => Fit::Ensure,
-                    1 => Fit::Maximize,
-                    _ => return,
+                    0 => Some(Fit::Ensure),
+                    1 => Some(Fit::Maximize),
+                    _ => None,
                 };
-                let _ = shown.update(cx, |this, cx| this.resize_slides(size, fit, window, cx));
+                let _ = shown.update(cx, |this, cx| {
+                    if let Some(fit) = fit {
+                        this.resize_slides(size, fit, window, cx);
+                    }
+                    // Back on the slide, so that its keys, F5 among them,
+                    // work at once.
+                    window.focus(&this.focus, cx);
+                });
             });
     }
 

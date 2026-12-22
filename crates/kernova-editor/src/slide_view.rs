@@ -274,6 +274,55 @@ pub fn shape_text(
     })
 }
 
+/// The address of the link under a point of the slide at `index`, in the
+/// slide's points: of the frontmost shape whose linked text lies under it,
+/// as a slide show opens it on a click. Text in tables is not looked at.
+pub fn link_at(
+    presentation: &Presentation,
+    index: usize,
+    (x, y): (f32, f32),
+    fonts: &FontBook,
+    window: &Window,
+) -> Option<String> {
+    let slide = presentation.slides().get(index)?;
+    slide.shapes.iter().rev().find_map(|shape| {
+        let body = shape.text()?;
+        let linked = body
+            .paragraphs
+            .iter()
+            .any(|paragraph| paragraph.runs.iter().any(|run| run.format.link.is_some()));
+        if !linked {
+            return None;
+        }
+        let text = shape_text(presentation, index, shape.id, fonts, PX_PER_PT, window)?;
+        body.paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(at, paragraph)| {
+                let mut start = 0;
+                paragraph.runs.iter().find_map(|run| {
+                    let end = start + run.text.len();
+                    let range = ((at, start), (at, end));
+                    start = end;
+                    let link = run.format.link.as_ref()?;
+                    text.highlight(range.0, range.1)
+                        .iter()
+                        .any(|quad| inside(quad, (x, y)))
+                        .then(|| link.clone())
+                })
+            })
+    })
+}
+
+/// Whether a point lies in a four-cornered shape whose corners go round it
+/// one way.
+fn inside(quad: &[(f32, f32); 4], (x, y): (f32, f32)) -> bool {
+    let side =
+        |(ax, ay): (f32, f32), (bx, by): (f32, f32)| (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+    let sides: Vec<f32> = (0..4).map(|i| side(quad[i], quad[(i + 1) % 4])).collect();
+    sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
+}
+
 /// How a run of the shape `shape`'s text shows, at a paragraph's `level`,
 /// once the master fills in what `format` leaves unset; and the alignment
 /// and anchor its paragraphs and text box get when they leave theirs unset.

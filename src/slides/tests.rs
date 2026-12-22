@@ -2156,6 +2156,11 @@ async fn a_new_slide_size_scales_the_content_as_asked_in_one_step(cx: &mut TestA
     pick_slide_size(window, "标准 (4:3), 25.4 × 19.05 厘米", cx);
     click_id(window, answer(0), cx);
     assert_eq!(slide_size(&shown, cx), standard);
+    // The slide has the focus back, for its keys.
+    cx.update_window(window, |_, window, cx| {
+        assert!(shown.read(cx).focus.is_focused(window))
+    })
+    .expect("window is open");
     let after = every_shape(&shown, cx);
     let dy = (standard.height as f64 - wide.height as f64 * 0.75) / 2.0;
     for text in ["文档", "三条产品线"] {
@@ -2314,5 +2319,172 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
     let mut first = vec![None; count];
     first[0] = blue;
     assert_eq!(backgrounds(&shown, cx), first);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ----- 第 7 步: 放映 ------------------------------------------------------------
+
+use super::show::{Blank, ENDED, Place, SlideShow};
+
+/// The show's window, while it is open.
+fn the_show(cx: &mut TestAppContext) -> Option<(AnyWindowHandle, Entity<SlideShow>)> {
+    for window in cx.windows() {
+        let Some(root) = window
+            .downcast::<gpui_kit::base::Root>()
+            .and_then(|root| root.root(cx).ok())
+        else {
+            continue;
+        };
+        let view = cx.update(|cx| root.read(cx).view().clone().downcast::<SlideShow>().ok());
+        if let Some(view) = view {
+            return Some((window, view));
+        }
+    }
+    None
+}
+
+fn settle_all(cx: &mut TestAppContext) {
+    for window in cx.windows() {
+        settle(window, cx);
+    }
+}
+
+/// Presses `keys` in the show, which may close it.
+fn press_in_show(show: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
+    cx.update_window(show, |_, window, cx| window.press(keys, cx))
+        .expect("the show is open");
+    settle_all(cx);
+}
+
+fn show_at(show: &Entity<SlideShow>, cx: &mut TestAppContext) -> (Place, Option<Blank>) {
+    cx.update(|cx| {
+        let show = show.read(cx);
+        (show.run.at, show.blank)
+    })
+}
+
+#[gpui_kit::test]
+async fn the_show_pages_through_the_slides_shown_and_ends_where_it_was(cx: &mut TestAppContext) {
+    // The sample's six slides, the last one hidden.
+    let (dir, window, shown) = sample_window("show", cx).await;
+    focus_slide(window, &shown, cx);
+    press(window, "f5", cx);
+    settle_all(cx);
+    let (show, view) = the_show(cx).expect("F5 opens the show");
+    assert_eq!(show_at(&view, cx), (Place::Slide(0), None));
+    for (keys, place) in [("space", 1), ("right", 2), ("enter", 3), ("pagedown", 4)] {
+        press(show, keys, cx);
+        assert_eq!(show_at(&view, cx).0, Place::Slide(place), "{keys}");
+    }
+    // The hidden sixth slide is left out: then comes the end.
+    press(show, "down", cx);
+    assert_eq!(show_at(&view, cx).0, Place::End);
+    cx.update_window(show, |_, window, _| {
+        assert!(window.try_find("show-ended").is_some(), "{ENDED}")
+    })
+    .expect("the show is open");
+    press(show, "pageup", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(4));
+    // B blacks the screen out, and a key brings the same slide back; W
+    // whites it out, and W again brings it back.
+    press(show, "b", cx);
+    assert_eq!(show_at(&view, cx), (Place::Slide(4), Some(Blank::Black)));
+    press(show, "space", cx);
+    assert_eq!(show_at(&view, cx), (Place::Slide(4), None));
+    press(show, "w", cx);
+    assert_eq!(show_at(&view, cx).1, Some(Blank::White));
+    press(show, "w", cx);
+    assert_eq!(show_at(&view, cx).1, None);
+    // A number and Enter go to that slide, the hidden one too.
+    press(show, "2", cx);
+    press(show, "enter", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(1));
+    press(show, "6", cx);
+    press(show, "enter", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(5));
+    press(show, "home", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(0));
+    press(show, "end", cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(4));
+    // Esc ends it; the window shows the slide the show was on.
+    press(show, "left", cx);
+    press_in_show(show, "escape", cx);
+    assert!(the_show(cx).is_none(), "Esc ends the show");
+    assert_eq!(place(&shown, cx), (4, 6));
+    assert_eq!(chosen(&shown, cx), Some(4));
+    // Shift+F5 starts on the slide shown; past the end, a key ends it,
+    // and the window is on the last slide shown.
+    press(window, "shift-f5", cx);
+    settle_all(cx);
+    let (show, view) = the_show(cx).expect("Shift+F5 opens the show");
+    assert_eq!(show_at(&view, cx).0, Place::Slide(3));
+    press(show, "n", cx);
+    press(show, "n", cx);
+    assert_eq!(show_at(&view, cx).0, Place::End);
+    press_in_show(show, "space", cx);
+    assert!(the_show(cx).is_none(), "past the end the show is over");
+    assert_eq!(place(&shown, cx), (5, 6));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_click_goes_on_but_opens_linked_text(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("show-link", cx).await;
+    // The title of the first slide links to Kernova's page.
+    let title = cx.update(|cx| shown.read(cx).presentation.slides()[0].shapes[0].id);
+    act(window, &shown, cx, |this, window, cx| {
+        this.try_edit(window, cx, |tx| {
+            tx.update_shape(title, |shape| {
+                if let Some(text) = shape.text_mut() {
+                    for run in &mut text.paragraphs[0].runs {
+                        run.format.link = Some("https://github.com/EggFine/Kernova".into());
+                    }
+                }
+            })
+        });
+    });
+    press(window, "f5", cx);
+    settle_all(cx);
+    let (show, view) = the_show(cx).expect("the show opens");
+    // Where the title's words are drawn on the screen.
+    let at = cx
+        .update_window(show, |_, window, cx| {
+            let this = shown.read(cx);
+            let text = kernova_editor::slide_view::shape_text(
+                &this.presentation,
+                0,
+                title,
+                &this.fonts,
+                kernova_editor::layout::PX_PER_PT,
+                window,
+            )
+            .expect("the title's text");
+            let quad = text.highlight((0, 0), (0, 4))[0];
+            let (x, y) = ((quad[0].0 + quad[2].0) / 2.0, (quad[0].1 + quad[2].1) / 2.0);
+            let drawn = view.read(cx).drawn.get();
+            let (width, _) = kernova_editor::slide_view::slide_points(&this.presentation);
+            let per_point = f32::from(drawn.size.width) / width;
+            gpui_kit::point(
+                drawn.origin.x + px(x * per_point),
+                drawn.origin.y + px(y * per_point),
+            )
+        })
+        .expect("the show is open");
+    click_at(show, at, cx);
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://github.com/EggFine/Kernova")
+    );
+    assert_eq!(
+        show_at(&view, cx).0,
+        Place::Slide(0),
+        "the link, not the next slide"
+    );
+    // Anywhere else a click goes on.
+    let corner = cx.update(|cx| view.read(cx).drawn.get().origin) + gpui_kit::point(px(4.), px(4.));
+    click_at(show, corner, cx);
+    assert_eq!(show_at(&view, cx).0, Place::Slide(1));
+    press_in_show(show, "-", cx);
+    assert!(the_show(cx).is_none(), "the hyphen ends it too");
     let _ = std::fs::remove_dir_all(dir);
 }

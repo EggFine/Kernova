@@ -13,6 +13,7 @@ mod notes;
 mod objects;
 mod operations;
 mod ribbon;
+mod show;
 #[cfg(test)]
 mod tests;
 mod text_edit;
@@ -118,6 +119,7 @@ pub fn bind_keys(cx: &mut App) {
     objects::bind_keys(cx, key);
     text_edit::bind_keys(cx, key);
     insert::bind_keys(cx, key);
+    show::bind_keys(cx);
 }
 
 /// Whether a file holds a presentation: by its extension, or by its
@@ -1313,6 +1315,18 @@ impl PresentationWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_notes(window, cx))),
             )
             .child(
+                Button::new("start-show")
+                    .ghost()
+                    .small()
+                    .icon(IconName::MonitorPlay)
+                    .accessibility_label("幻灯片放映")
+                    .tooltip("幻灯片放映：从当前幻灯片开始 (Shift+F5)")
+                    .disabled(self.slide_count() == 0)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_from_current(&show::StartFromCurrent, window, cx)
+                    })),
+            )
+            .child(
                 ZoomControl::new("zoom", self.shown_zoom().round())
                     .range(LEAST_ZOOM, MOST_ZOOM)
                     .centred_on(100.)
@@ -1365,6 +1379,8 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::close_presentation))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::start_from_beginning))
+            .on_action(cx.listener(Self::start_from_current))
             .on_action(cx.listener(Self::next_slide))
             .on_action(cx.listener(Self::previous_slide))
             .on_action(cx.listener(Self::first_slide))
