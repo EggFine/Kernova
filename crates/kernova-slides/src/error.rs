@@ -1,5 +1,6 @@
 use crate::{ShapeId, SlideId};
 use kernova_document::ImageId;
+use kernova_shapes::ShapeError;
 
 /// Why an edit could not be made. A failed
 /// [`Presentation::edit`](crate::Presentation::edit) leaves the
@@ -40,4 +41,14 @@ pub enum EditError {
     IdChanged,
     #[error("the change does not match the current presentation")]
     Mismatch,
+}
+
+impl From<ShapeError> for EditError {
+    fn from(error: ShapeError) -> Self {
+        match error {
+            ShapeError::UnknownGeometry(name) => EditError::UnknownGeometry(name),
+            ShapeError::InvalidFrame => EditError::InvalidFrame,
+            ShapeError::Invalid(why) => EditError::Invalid(why),
+        }
+    }
 }

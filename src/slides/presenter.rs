@@ -26,7 +26,20 @@ use std::time::{Duration, Instant};
 pub(super) const PRESENTER_CONTEXT: &str = "PresenterView";
 
 /// The notes' type sizes 放大文字 and 缩小文字 step through.
-const NOTE_SIZES: [f32; 7] = [12.0, 14.0, 16.0, 18.0, 22.0, 26.0, 32.0];
+const NOTE_SIZES: [f32; 9] = [12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 40.0];
+
+/// The notes' size until one is chosen: large enough to read standing.
+const NOTE_SIZE: f32 = 20.0;
+
+/// Where in [`NOTE_SIZES`] a size is, or the nearest to it.
+fn note_size_at(size: f32) -> usize {
+    (0..NOTE_SIZES.len())
+        .min_by(|a, b| {
+            let off = |at: &usize| (NOTE_SIZES[*at] - size).abs();
+            off(a).total_cmp(&off(b))
+        })
+        .unwrap_or(0)
+}
 
 /// The time a show has run, as the presenter's timer shows it: 0:01:23.
 pub(super) fn timer_text(elapsed: Duration) -> String {
@@ -126,7 +139,12 @@ impl PresenterView {
             fonts,
             pictures,
             timer: Timer::new(),
-            note_size: 2,
+            note_size: note_size_at(
+                crate::state::current(cx)
+                    .slides
+                    .presenter_notes
+                    .unwrap_or(NOTE_SIZE),
+            ),
             focus,
             _ticking: ticking,
             _watching: watching,
@@ -197,8 +215,21 @@ impl PresenterView {
         ))
     }
 
+    /// Makes the notes a step larger or smaller, and keeps the size
+    /// for the next show.
+    fn resize_notes(&mut self, larger: bool, cx: &mut Context<Self>) {
+        self.note_size = match larger {
+            true => (self.note_size + 1).min(NOTE_SIZES.len() - 1),
+            false => self.note_size.saturating_sub(1),
+        };
+        let size = NOTE_SIZES[self.note_size];
+        crate::state::update(cx, |state| state.slides.presenter_notes = Some(size));
+        cx.notify();
+    }
+
     /// A slide filling `bounds` as far as its shape lets it, framed by a
-    /// hairline so a white slide stands out from a light window.
+    /// hairline just outside it so a white slide stands out from a light
+    /// window.
     fn slide(&self, index: usize, frame: Hsla) -> AnyElement {
         let (presentation, fonts, pictures) = (
             self.presentation.clone(),
@@ -211,7 +242,7 @@ impl PresenterView {
                 let slide = fitted(bounds, slide_points(&presentation));
                 window.paint_quad(fill(slide, gpui_kit::white()));
                 paint_slide(&presentation, index, slide, &fonts, &pictures, window, cx);
-                window.paint_quad(outline(slide, frame, BorderStyle::Solid));
+                window.paint_quad(outline(slide.dilate(px(1.)), frame, BorderStyle::Solid));
             },
         )
         .size_full()
@@ -222,7 +253,7 @@ impl PresenterView {
 impl Render for PresenterView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.secondary);
+        let (muted, border) = (theme.muted_foreground, theme.border);
         let Some((at, blank, next, last_shown)) = self.places(cx) else {
             return div().id("presenter-view").into_any_element();
         };
@@ -320,7 +351,6 @@ impl Render for PresenterView {
             .child(
                 Button::new("presenter-end")
                     .outline()
-                    .compact()
                     .label("结束放映")
                     .on_click(
                         cx.listener(|this, _, window, cx| this.end_show(&EndShow, window, cx)),
@@ -392,10 +422,7 @@ impl Render for PresenterView {
                             .tooltip("放大文字")
                             .accessibility_label("放大文字")
                             .disabled(self.note_size + 1 >= NOTE_SIZES.len())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.note_size = (this.note_size + 1).min(NOTE_SIZES.len() - 1);
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.resize_notes(true, cx))),
                     )
                     .child(
                         Button::new("presenter-notes-smaller")
@@ -405,10 +432,7 @@ impl Render for PresenterView {
                             .tooltip("缩小文字")
                             .accessibility_label("缩小文字")
                             .disabled(self.note_size == 0)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.note_size = this.note_size.saturating_sub(1);
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.resize_notes(false, cx))),
                     ),
             )
             .child(
@@ -419,7 +443,8 @@ impl Render for PresenterView {
                     .overflow_y_scroll()
                     .p_3()
                     .rounded_md()
-                    .bg(panel)
+                    .border_1()
+                    .border_color(border)
                     .text_size(px(size))
                     .line_height(relative(1.5))
                     .child(if notes.trim().is_empty() {

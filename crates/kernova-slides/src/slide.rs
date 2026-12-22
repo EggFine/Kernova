@@ -1,9 +1,10 @@
 //! Slides and the layouts they start from.
 
-use crate::shape::{Frame, Geometry, Placeholder, PlaceholderKind, Shape, ShapeKind, check_fill};
-use crate::text::TextBody;
+use crate::shape::{Placeholder, PlaceholderKind, Shape, ShapeKind};
 use crate::{Advance, EditError, ShapeId, SlideId, SlideSize, Transition};
 use kernova_drawing::style::Fill;
+use kernova_shapes::text::TextBody;
+use kernova_shapes::{Frame, Geometry, check_fill};
 use serde::{Deserialize, Serialize};
 
 /// The layout a slide was made from, which says what placeholders it
