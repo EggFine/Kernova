@@ -31,10 +31,12 @@ fn main() {
     let fonts = SystemFonts;
     let phrases = Phrases::chinese();
     let palette = if dark {
-        let mut palette = Palette::default();
-        palette.0[1] = Rgba::rgb(0x26, 0x26, 0x26);
-        palette.0[0] = Rgba::rgb(0xF2, 0xF2, 0xF2);
-        palette
+        let night = ThemeColors {
+            dark1: Color::rgb(0x26, 0x26, 0x26),
+            light1: Color::rgb(0xF2, 0xF2, 0xF2),
+            ..ThemeColors::default()
+        };
+        night.palette(true)
     } else {
         Palette::default()
     };

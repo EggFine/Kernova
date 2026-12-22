@@ -14,12 +14,13 @@ use crate::slide_draw::{SlideCanvas, SlidePainter, emu};
 use crate::slides_print::{PrintSettings, print_pages};
 use crate::text_box::TextBox;
 use gpui_kit::WindowTextSystem;
-use kernova_drawing::{Affine, Canvas, Path, PictureCache, Rect};
+use kernova_drawing::{Affine, Bitmap, Canvas, Path, PictureCache, Rect};
 use kernova_slides::{ImageId, Presentation};
 use krilla::geom::{Size, Transform};
 use krilla::image::Image;
 use krilla::page::PageSettings;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Lays out `presentation`'s slides and writes them as a PDF, one page for
 /// each slide that is not hidden.
@@ -64,7 +65,7 @@ pub fn export_print_pdf(
     }
     let mut glyphs = GlyphWriter::new(text_system);
     let mut pictures = PdfPictures::default();
-    let mut images = HashMap::new();
+    let (mut images, mut dots) = (HashMap::new(), HashMap::new());
     let mut pdf = krilla::Document::new();
     for printed_page in &printed {
         let Some(page_settings) = PageSettings::from_wh(printed_page.size.0, printed_page.size.1)
@@ -78,6 +79,7 @@ pub fn export_print_pdf(
         let mut canvas = SlidePage {
             canvas: page_canvas,
             images: &mut images,
+            dots: &mut dots,
             presentation,
         };
         for placed in &printed_page.slides {
@@ -127,7 +129,17 @@ struct SlidePage<'a, 's, 'g> {
     canvas: PdfCanvas<'a, 's, 'g>,
     /// The pictures, each made once for the whole PDF.
     images: &'a mut HashMap<ImageId, Option<Image>>,
+    /// And the dots of those that fill shapes.
+    dots: &'a mut HashMap<ImageId, Option<Arc<Bitmap>>>,
     presentation: &'a Presentation,
+}
+
+impl SlidePage<'_, '_, '_> {
+    /// A picture's file as the PDF holds it.
+    fn image(&mut self, image: ImageId) -> Option<Image> {
+        let make = || self.presentation.image(image).and_then(pdf_image);
+        self.images.entry(image).or_insert_with(make).clone()
+    }
 }
 
 impl SlideCanvas for SlidePage<'_, '_, '_> {
@@ -136,14 +148,7 @@ impl SlideCanvas for SlidePage<'_, '_, '_> {
     }
 
     fn picture(&mut self, image: ImageId, shown: (f32, f32), whole: Rect, clipped: bool) {
-        let image = match self.images.get(&image) {
-            Some(made) => made.clone(),
-            None => {
-                let made = self.presentation.image(image).and_then(pdf_image);
-                self.images.insert(image, made.clone());
-                made
-            }
-        };
+        let image = self.image(image);
         let (Some(image), Some(size)) = (image, Size::from_wh(whole.width, whole.height)) else {
             return;
         };
@@ -158,6 +163,22 @@ impl SlideCanvas for SlidePage<'_, '_, '_> {
         if clipped {
             self.canvas.pop();
         }
+    }
+
+    fn dots(&mut self, image: ImageId) -> Option<Arc<Bitmap>> {
+        if let Some(read) = self.dots.get(&image) {
+            return read.clone();
+        }
+        let read = self.presentation.image(image).and_then(|data| {
+            let dots = image::load_from_memory(&data.bytes).ok()?.to_rgba8();
+            let (width, height) = dots.dimensions();
+            Bitmap::from_straight(width, height, dots.into_raw()).map(Arc::new)
+        });
+        if let (Some(bitmap), Some(file)) = (&read, self.image(image)) {
+            self.canvas.pictures.keep_file(bitmap, file);
+        }
+        self.dots.insert(image, read.clone());
+        read
     }
 
     fn text(&mut self, text: &TextBox, x: f32, y: f32) {

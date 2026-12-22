@@ -22,7 +22,7 @@ use super::files::Files;
 use super::registry::{self, File, Hints, Open, Reach, Run, Tool};
 use super::text::{excerpt, round2};
 use kernova_slides::{
-    Background, Color, EditError, Frame, Geometry, Origin, Presentation, Shape, ShapeId, ShapeKind,
+    Color, EditError, Fill, Frame, Geometry, Origin, Presentation, Shape, ShapeId, ShapeKind,
     Slide, SlideId, Tx,
 };
 use serde_json::{Value, json};

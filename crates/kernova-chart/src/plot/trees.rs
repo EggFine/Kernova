@@ -7,7 +7,7 @@ use crate::model::{Categories, Group, LabelLook, ParentLabels, Series, TextLook}
 use crate::picture::{Mark, Part};
 use crate::text::{Block, Flush, Hand};
 use kernova_drawing::style::{Fill, Outline, points};
-use kernova_drawing::{Color, Path, Rect, Rgba, ThemeSlot};
+use kernova_drawing::{Color, Path, Rect, ThemeSlot};
 
 /// A part of the whole.
 struct Node {
@@ -171,18 +171,8 @@ fn paint(layout: &Layout, series: &Series, node: &Node) -> (Fill, Option<Outline
     let line = own
         .and_then(|look| look.line.clone())
         .or_else(|| series.look.line.clone())
-        .unwrap_or_else(|| Outline::new(Color::theme(ThemeSlot::Light1), 3 * look::POINT / 4));
+        .unwrap_or_else(|| Outline::new(Color::theme(ThemeSlot::Background1), 3 * look::POINT / 4));
     (fill, look::visible(line))
-}
-
-/// Black or white on a node.
-fn ink_on(layout: &Layout, fill: &Fill) -> Color {
-    let palette = layout.env.palette;
-    let behind = match fill {
-        Fill::Solid(color) => color.resolve(palette),
-        _ => Rgba::WHITE,
-    };
-    crate::labels::readable(palette, behind)
 }
 
 /// What is written on a node.
@@ -213,7 +203,7 @@ fn hand_on(layout: &Layout, look: &LabelLook, fill: &Fill, grown: f32) -> Hand {
         ..look.text.over(&layout.chart.text)
     };
     let fonts = (layout.env.family, layout.env.east_asian);
-    Hand::new(&text, fonts, 10.0, ink_on(layout, fill))
+    Hand::new(&text, fonts, 10.0, crate::labels::ink_on(layout, fill))
 }
 
 pub(super) fn draw_treemap(

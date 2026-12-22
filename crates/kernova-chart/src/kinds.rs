@@ -5,7 +5,7 @@ use crate::layout::Phrases;
 use crate::look::POINT;
 use crate::model::*;
 use kernova_drawing::style::{Cap, Join, Outline};
-use kernova_drawing::{Color, ThemeSlot};
+use kernova_drawing::{Color, Share, ThemeSlot};
 
 macro_rules! kinds {
     ($($group:ident: $($kind:ident,)*;)*) => {
@@ -84,7 +84,7 @@ fn hairline() -> Outline {
 }
 
 fn paper() -> Color {
-    Color::theme(ThemeSlot::Light1)
+    Color::theme(ThemeSlot::Background1)
 }
 
 fn axis(id: u32, across: u32, kind: AxisKind, side: Side) -> Axis {
@@ -219,7 +219,7 @@ fn dressed(id: usize, name: Name, categories: Categories, values: Numbers, dress
             series.marker = marker();
         }
         Dress::Clear => {
-            series.look = Look::filled(color.alpha(0.75));
+            series.look = Look::filled(color.with_alpha(Share::of(0.75)));
         }
         Dress::Nothing => {
             series.look = Look::nothing();
@@ -318,7 +318,12 @@ impl Chart {
             let kind = Kind::Bar(Bars {
                 grouping,
                 sideways,
-                gap: 1.5,
+                gap: if sideways && grouping == Grouping::Standard {
+                    // Room for labels beside them.
+                    0.8
+                } else {
+                    1.5
+                },
                 overlap: if grouping == Grouping::Standard {
                     0.0
                 } else {
@@ -393,6 +398,11 @@ impl Chart {
             for group in &mut chart.groups {
                 group.axes.push(SERIES_AXIS);
             }
+        };
+        // Something to stand on, or bodies would seem to float.
+        let floor = Walls {
+            floor: Look::filled(soft_text(0.06)),
+            ..Walls::default()
         };
         let deep_view = View {
             elevation: 15.0,
@@ -559,7 +569,15 @@ impl Chart {
                     kind,
                     ChartKind::SurfaceWireframe | ChartKind::ContourWireframe
                 );
-                let mut group = group(Kind::Surface(Surface { contour, wireframe }), Dress::Body);
+                let mut group = group(
+                    Kind::Surface(Surface {
+                        contour,
+                        wireframe,
+                        graded: true,
+                        bands: Vec::new(),
+                    }),
+                    Dress::Body,
+                );
                 for series in &mut group.series {
                     series.look = Look::default();
                 }
@@ -670,6 +688,9 @@ impl Chart {
                 combine(&mut chart, kind, columns(Standard), lines(Standard, false));
             }
         }
+        if chart.view.is_some_and(|view| view.elevation < 89.0) && !chart.axes.is_empty() {
+            chart.walls = floor;
+        }
         chart
     }
 }
@@ -706,7 +727,7 @@ fn stock(chart: &mut Chart, kind: ChartKind, all: impl Fn(Dress) -> Vec<Series>)
     let mut axes = vec![CATEGORY_AXIS, VALUE_AXIS];
     if with_volume && !series.is_empty() {
         let mut volume = series.remove(0);
-        volume.look = Look::filled(Color::theme(ThemeSlot::Accent1).lum(0.4, 0.6));
+        volume.look = Look::filled(Color::theme(ThemeSlot::Accent1).lit(0.4, 0.6));
         groups.push(Group {
             kind: Kind::Bar(Bars::default()),
             series: vec![volume],
@@ -742,7 +763,7 @@ fn stock(chart: &mut Chart, kind: ChartKind, all: impl Fn(Dress) -> Vec<Series>)
                     ..Look::default()
                 },
                 down: Look {
-                    fill: Some(Color::theme(ThemeSlot::Dark1).lum(0.75, 0.25).into()),
+                    fill: Some(Color::theme(ThemeSlot::Text1).lit(0.75, 0.25).into()),
                     line: Some(grey.clone()),
                     ..Look::default()
                 },

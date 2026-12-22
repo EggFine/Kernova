@@ -1,13 +1,14 @@
 //! Pies, doughnuts, and pies with a second pie or bar.
 
 use super::Drawing;
-use crate::labels::{self, Anchor};
-use crate::layout::Layout;
+use crate::labels::{self, Anchor, Lying};
+use crate::layout::{Layout, push_shape};
 use crate::look;
 use crate::model::{Group, Pie, PieOfPie, Series, Split};
-use crate::picture::Part;
-use kernova_drawing::style::Fill;
-use kernova_drawing::{Path, Rect};
+use crate::picture::{Ink, Mark, Part};
+use crate::solid;
+use kernova_drawing::style::{Effects, Fill, Gradient, GradientShape, Stop};
+use kernova_drawing::{Affine, Color, Path, Rect};
 
 /// One slice, its angles in degrees clockwise from the top.
 struct Slice {
@@ -90,6 +91,7 @@ fn ring(
                 outer,
                 angle: middle.to_degrees(),
                 sweep: slice.sweep,
+                lying: Lying::FLAT,
             },
         );
     }
@@ -97,7 +99,22 @@ fn ring(
 
 pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, pie: &Pie, plot: Rect) {
     let group = drawing.group;
-    let hole = pie.hole.clamp(0.0, 0.9);
+    let view = layout.chart.view.filter(|_| pie.deep);
+    // Lying down, it starts where the view is turned to.
+    let start = pie.start + view.map_or(0.0, |view| view.rotation);
+    let hole = if pie.deep {
+        0.0
+    } else {
+        pie.hole.clamp(0.0, 0.9)
+    };
+    // How it lies for each step its edge is from its middle.
+    let lying = view.map_or(Lying::FLAT, |view| {
+        let (sin, cos) = view.elevation.clamp(10.0, 90.0).to_radians().sin_cos();
+        Lying {
+            squash: sin,
+            thick: 0.26 * view.height.unwrap_or(1.0).clamp(0.05, 5.0) * cos,
+        }
+    });
     // A pie shows its first series only; a doughnut has a ring for each,
     // the first innermost.
     let rings = if hole > 0.0 { group.series.len() } else { 1 };
@@ -113,7 +130,7 @@ pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, pie: &Pie, plot: Rect
         .take(rings)
         .map(|series| {
             let sizes: Vec<(usize, f64)> = sizes(series).into_iter().enumerate().collect();
-            slices(&sizes, pie.start)
+            slices(&sizes, start)
         })
         .collect();
     let ring_at = |radius: f32, s: usize| {
@@ -129,7 +146,8 @@ pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, pie: &Pie, plot: Rect
     // moved to where the labels are not. The smaller it is, the more labels
     // are outside.
     let pull = 1.0 + pulled;
-    let most = (plot.width.min(plot.height) / 2.0 / pull).max(1.0);
+    let tall = 2.0 * lying.squash * pull + lying.thick;
+    let most = (plot.width / 2.0 / pull).min(plot.height / tall).max(1.0);
     let mut radius = most;
     let mut middle = plot.center();
     for _ in 0..12 {
@@ -147,13 +165,21 @@ pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, pie: &Pie, plot: Rect
                     outer,
                     angle: slice.from + slice.sweep / 2.0 - 90.0,
                     sweep: slice.sweep,
+                    lying: Lying {
+                        thick: lying.thick * outer,
+                        ..lying
+                    },
                 };
                 (last, slice.point, anchor)
             })
             .collect();
         let reach = labels::reach_of_labels(layout, group, &anchors);
-        let [left, up, right, down] = reach.map(|reach| reach.max(outer) * pull);
-        let over = (left + right - plot.width).max(up + down - plot.height);
+        let high = outer * lying.squash;
+        let own = [outer, high, outer, high + lying.thick * outer / pull];
+        let [left, up, right, down] =
+            std::array::from_fn(|side| f32::max(reach[side], own[side]) * pull);
+        let over =
+            (left + right - plot.width).max((up + down - plot.height) / lying.squash.max(0.2));
         if over <= 0.5 || radius <= most * 0.35 {
             // In the middle, as far as the labels allow.
             let between = |start: f32, length: f32, before: f32, after: f32| {
@@ -169,6 +195,14 @@ pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, pie: &Pie, plot: Rect
         radius = (radius - over / 2.0 / pull).max(most * 0.35);
     }
     let (cx, cy) = middle;
+    if let (true, Some(slices)) = (pie.deep, made.first()) {
+        let lying = Lying {
+            thick: lying.thick * radius,
+            ..lying
+        };
+        lying_pie(layout, drawing, slices, middle, radius, lying);
+        return;
+    }
     for (s, slices) in made.iter().enumerate() {
         let (inner, outer) = ring_at(radius, s);
         ring(
@@ -182,6 +216,169 @@ pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, pie: &Pie, plot: Rect
             s + 1 == rings,
         );
     }
+}
+
+/// Draws a pie that lies down: the sides one sees first, from the back to
+/// the front, and its top over them.
+fn lying_pie(
+    layout: &Layout,
+    drawing: &mut Drawing,
+    slices: &[Slice],
+    (cx, cy): (f32, f32),
+    radius: f32,
+    lying: Lying,
+) {
+    let Lying { squash, thick } = lying;
+    let group = drawing.group;
+    let Some(series) = group.series.first() else {
+        return;
+    };
+    let whole = Rect::new(
+        cx - radius,
+        cy - radius * squash,
+        radius * 2.0,
+        radius * 2.0 * squash,
+    );
+    let ground = Rect::new(whole.x, whole.y, whole.width, whole.height + thick);
+    let apart = slices
+        .iter()
+        .any(|slice| explosion(series, slice.point) > 0.0);
+    let mut sides: Vec<(f32, Vec<Mark>)> = Vec::new();
+    let mut tops = Vec::new();
+    for slice in slices {
+        let away = explosion(series, slice.point) * radius;
+        let middle = (slice.from + slice.sweep / 2.0 - 90.0).to_radians();
+        let (sin, cos) = middle.sin_cos();
+        let (x, y) = (cx + cos * away, cy + sin * away * squash);
+        let at = |angle: f32, far: f32| {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            (x + cos * radius * far, y + sin * radius * squash * far)
+        };
+        let (from, to) = (slice.from - 90.0, slice.from - 90.0 + slice.sweep);
+        if slice.sweep > 0.0 {
+            let (fill, line, effects) =
+                look::body(layout.chart, group, series, Some(slice.point), false);
+            let part = Part::Point(drawing.at(0), slice.point);
+            let mut side = |path: Path, fill: Fill, shade: f32, near: f32| {
+                let mut marks = Vec::new();
+                push_shape(
+                    &mut marks,
+                    part,
+                    path,
+                    fill,
+                    line.clone(),
+                    Effects::default(),
+                );
+                for mark in &mut marks {
+                    if let Ink::Shape {
+                        whole, shade: own, ..
+                    } = &mut mark.ink
+                    {
+                        *whole = Some(ground);
+                        *own = shade;
+                    }
+                }
+                sides.push((near, marks));
+            };
+            // The cuts, where slices are pulled apart: one sees those that
+            // face the front.
+            if apart && slice.sweep < 359.9 {
+                for (angle, faces) in [(from, 1.0), (to, -1.0)] {
+                    let (sin, cos) = angle.to_radians().sin_cos();
+                    // The way the cut looks, down the page.
+                    if -cos * faces <= 0.0 {
+                        continue;
+                    }
+                    let (a, b) = (at(angle, 0.0), at(angle, 1.0));
+                    let path = Path::polygon(&[a, b, (b.0, b.1 + thick), (a.0, a.1 + thick)]);
+                    let shade = -0.2 - 0.14 * (sin * faces).max(0.0);
+                    side(path, fill.clone(), shade, (a.1 + b.1) / 2.0);
+                }
+            }
+            // The rim, as far as it is in front.
+            for turn in [-1.0, 0.0, 1.0] {
+                let start = from.max(turn * 360.0);
+                let end = to.min(turn * 360.0 + 180.0);
+                if end - start <= 0.01 {
+                    continue;
+                }
+                let mut path = Path::new();
+                let first = at(start, 1.0);
+                path.move_to(first.0, first.1);
+                path.arc(x, y, radius, radius * squash, start, end - start);
+                let last = at(end, 1.0);
+                path.line_to(last.0, last.1 + thick);
+                path.arc(x, y + thick, radius, radius * squash, end, start - end);
+                path.close();
+                let near = at((start + end) / 2.0, 1.0).1;
+                match &fill {
+                    // One light over all of it, from the left to the right.
+                    Fill::Solid(color) => {
+                        let stops = [(0.0, -0.3), (0.3, -0.16), (0.7, -0.26), (1.0, -0.42)];
+                        side(path, sheen(*color, &stops), 0.0, near);
+                    }
+                    fill => side(path, fill.clone(), -0.25, near),
+                }
+            }
+            tops.push((part, slice, fill, line, effects, (x, y)));
+        }
+        drawing.anchor(
+            0,
+            slice.point,
+            Anchor::Slice {
+                x,
+                y,
+                inner: 0.0,
+                outer: radius,
+                angle: middle.to_degrees(),
+                sweep: slice.sweep,
+                lying,
+            },
+        );
+    }
+    sides.sort_by(|a, b| a.0.total_cmp(&b.0));
+    drawing
+        .marks
+        .extend(sides.into_iter().flat_map(|(_, marks)| marks));
+    for (part, slice, fill, line, effects, (x, y)) in tops {
+        let round = Path::ring_slice(0.0, 0.0, 0.0, radius, slice.from - 90.0, slice.sweep);
+        let path = round.transformed(Affine::translate(x, y).then(Affine::scale(1.0, squash)));
+        drawing.boxed(part, path, Some(whole), fill, line, effects);
+    }
+}
+
+/// A colour shaded across what it fills: at these places so much lighter, or
+/// darker below zero.
+fn sheen(color: Color, shades: &[(f32, f32)]) -> Fill {
+    let stops = shades.iter().map(|(at, more)| Stop {
+        at: *at,
+        color: solid::lit(color, *more),
+    });
+    Fill::Gradient(Gradient {
+        stops: stops.collect(),
+        shape: GradientShape::Linear {
+            angle: 0.0,
+            scaled: false,
+        },
+        turns: false,
+    })
+}
+
+/// Where a line from a place touches a circle: above its middle for a
+/// `side` below zero, below it for one above.
+fn tangent(from: (f32, f32), middle: (f32, f32), radius: f32, side: f32) -> (f32, f32) {
+    let (dx, dy) = (from.0 - middle.0, from.1 - middle.1);
+    let far = dx.hypot(dy);
+    if far <= radius {
+        return (middle.0, middle.1 + side * radius);
+    }
+    // The angle at the middle between the place and where the line touches.
+    let open = (radius / far).acos();
+    let angle = dy.atan2(dx) - side * open;
+    (
+        middle.0 + radius * angle.cos(),
+        middle.1 + radius * angle.sin(),
+    )
 }
 
 /// Which points go into the second pie.
@@ -213,22 +410,10 @@ pub(super) fn draw_two(layout: &Layout, drawing: &mut Drawing, pie: &PieOfPie, p
     let apart = second(series, &pie.split);
     let small = pie.second_size.clamp(0.05, 2.0);
     let gap = pie.gap.clamp(0.0, 5.0);
-    // Its labels are mostly on the slices; a few beside them need a little
-    // room.
-    let outside = if labels::has_labels(group) { 0.1 } else { 0.0 };
-    let (outside_x, outside_y) = (plot.width * outside, plot.height * outside);
     // First pie, gap, second pie, in the first's radius.
     let second_wide = if pie.bar { small } else { small * 2.0 };
     let wide = 2.0 + gap * small + second_wide;
-    let across = (plot.width - outside_x * 2.0).max(plot.width * 0.3);
-    let up = (plot.height - outside_y * 2.0).max(plot.height * 0.3);
-    let radius = (across / wide).min(up / 2.0 / small.max(1.0)).max(0.5);
-    let left = plot.x + (plot.width - radius * wide) / 2.0;
-    let cy = plot.y + plot.height / 2.0;
-    let cx = left + radius;
-    // The slice that stands for the second pie faces it; it comes after
-    // the last point.
-    let stands_for = sizes.len();
+    let tall = 2.0 * small.max(1.0);
     let moved: f64 = apart.iter().map(|i| sizes[*i]).sum();
     let mut first: Vec<(usize, f64)> = sizes
         .iter()
@@ -236,18 +421,63 @@ pub(super) fn draw_two(layout: &Layout, drawing: &mut Drawing, pie: &PieOfPie, p
         .enumerate()
         .filter(|(i, _)| !apart.contains(i))
         .collect();
-    first.push((stands_for, moved));
+    // The slice that stands for the second pie faces it; it comes after
+    // the last point.
+    first.push((sizes.len(), moved));
     let whole: f64 = first.iter().map(|(_, size)| size).sum();
     if whole <= 0.0 {
         return;
     }
     let half = (moved / whole * 180.0) as f32;
     let first = slices(&first, 90.0 + half);
+    let own: Vec<(usize, f64)> = apart.iter().map(|i| (*i, sizes[*i])).collect();
+    let second = slices(&own, 0.0);
+    // The labels outside them need room: the more, the smaller they are.
+    let reach = |slices: &[Slice], outer: f32| {
+        let anchors: Vec<(usize, usize, Anchor)> = slices
+            .iter()
+            .map(|slice| {
+                let anchor = Anchor::Slice {
+                    x: 0.0,
+                    y: 0.0,
+                    inner: 0.0,
+                    outer,
+                    angle: slice.from + slice.sweep / 2.0 - 90.0,
+                    sweep: slice.sweep,
+                    lying: Lying::FLAT,
+                };
+                (0, slice.point, anchor)
+            })
+            .collect();
+        labels::reach_of_labels(layout, group, &anchors).map(|reach| (reach - outer).max(0.0))
+    };
+    let mut radius = (plot.width * 0.96 / wide).min(plot.height / tall).max(0.5);
+    let mut before = 0.0;
+    for _ in 0..3 {
+        let [left, up, _, down] = reach(&first, radius);
+        let past = if pie.bar {
+            if labels::has_labels(group) {
+                plot.width * 0.1
+            } else {
+                0.0
+            }
+        } else {
+            reach(&second, radius * small)[2]
+        };
+        before = left;
+        radius = ((plot.width - left - past) / wide)
+            .min((plot.height - up - down) / tall)
+            .max(0.5)
+            .min(radius);
+    }
+    let left = (plot.x + (plot.width - radius * wide) / 2.0).max(plot.x + before);
+    let cy = plot.y + plot.height / 2.0;
+    let cx = left + radius;
     ring(layout, drawing, 0, &first, (cx, cy), 0.0, radius, false);
 
     let own = radius * small;
     let x = cx + radius + own * gap;
-    let ends = if pie.bar {
+    let round = if pie.bar {
         let mut top = cy - own;
         for i in &apart {
             let high = (sizes[*i] / moved.max(f64::MIN_POSITIVE)) as f32 * own * 2.0;
@@ -261,23 +491,26 @@ pub(super) fn draw_two(layout: &Layout, drawing: &mut Drawing, pie: &PieOfPie, p
                 Anchor::Bar {
                     rect,
                     away: (1.0, 0.0),
+                    past: 0.0,
                 },
             );
             top += high;
         }
-        [(x, cy - own), (x, cy + own)]
+        None
     } else {
-        let sizes: Vec<(usize, f64)> = apart.iter().map(|i| (*i, sizes[*i])).collect();
-        let slices = slices(&sizes, 0.0);
-        ring(layout, drawing, 0, &slices, (x + own, cy), 0.0, own, false);
-        [(x + own, cy - own), (x + own, cy + own)]
+        ring(layout, drawing, 0, &second, (x + own, cy), 0.0, own, false);
+        Some((x + own, cy))
     };
     if let Some(lines) = &pie.series_lines {
         let mut path = Path::new();
-        for (side, end) in [(-1.0f32, ends[0]), (1.0, ends[1])] {
+        for side in [-1.0f32, 1.0] {
             let (sin, cos) = (side * half).to_radians().sin_cos();
-            path.move_to(cx + radius * cos, cy + radius * sin)
-                .line_to(end.0, end.1);
+            let from = (cx + radius * cos, cy + radius * sin);
+            let to = match round {
+                Some(middle) => tangent(from, middle, own, side),
+                None => (x, cy + side * own),
+            };
+            path.move_to(from.0, from.1).line_to(to.0, to.1);
         }
         let line = look::rule(lines, 0.35);
         let part = Part::SeriesLines(drawing.index);

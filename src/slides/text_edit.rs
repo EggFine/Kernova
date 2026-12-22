@@ -773,47 +773,16 @@ impl PresentationWindow {
     /// Types `typed` over the selection, in the formatting the caret has
     /// (or what is pending there).
     fn type_text(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let first = self.first_typing();
         self.change_text(true, window, cx, |paragraphs, edit| {
             let (from, to) = edit.selection();
-            let empty = paragraphs.iter().all(|paragraph| paragraph.runs.is_empty());
-            let format = edit.pending.take().unwrap_or_else(|| {
-                if empty {
-                    first
-                } else {
-                    text_ops::format_at(paragraphs, from)
-                }
-            });
+            let pending = edit.pending.take();
+            let format = pending.unwrap_or_else(|| text_ops::format_at(paragraphs, from));
             let at = text_ops::delete(paragraphs, from, to);
             let end = text_ops::insert(paragraphs, at, typed, &format);
             edit.caret = end;
             edit.anchor = end;
             edit.goal = None;
         });
-    }
-
-    /// How the first text typed in an empty shape looks: the theme's first
-    /// light colour on a dark fill, as PowerPoint's shapes write it, unless
-    /// it is a placeholder or a text box, whose text comes from the master.
-    fn first_typing(&self) -> RunFormat {
-        let Some(shape) = self.editing_shape().and_then(|id| self.shape_on_slide(id)) else {
-            return RunFormat::default();
-        };
-        let ShapeKind::Geometry(geometry) = &shape.kind else {
-            return RunFormat::default();
-        };
-        let dark = geometry.fill.is_some_and(|fill| {
-            0.299 * f32::from(fill.r) + 0.587 * f32::from(fill.g) + 0.114 * f32::from(fill.b)
-                < 150.0
-        });
-        if shape.placeholder.is_none() && !geometry.text_box && dark {
-            RunFormat {
-                color: Some(self.presentation.theme().colors.light1),
-                ..RunFormat::default()
-            }
-        } else {
-            RunFormat::default()
-        }
     }
 
     fn delete_selection_or(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1649,7 +1618,7 @@ impl PresentationWindow {
                 &self.presentation,
                 self.current,
                 id,
-                row,
+                (row, column),
                 format,
             )?;
             let anchor = table
@@ -1995,17 +1964,9 @@ impl EntityInputHandler for PresentationWindow {
         }
         let start = edit.selection().0;
         let pending = edit.pending.clone();
-        let first = self.first_typing();
         self.change_text(true, window, cx, |paragraphs, edit| {
             let (from, to) = edit.selection();
-            let empty = paragraphs.iter().all(|paragraph| paragraph.runs.is_empty());
-            let format = pending.unwrap_or_else(|| {
-                if empty {
-                    first
-                } else {
-                    text_ops::format_at(paragraphs, from)
-                }
-            });
+            let format = pending.unwrap_or_else(|| text_ops::format_at(paragraphs, from));
             let at = text_ops::delete(paragraphs, from, to);
             let end = text_ops::insert(paragraphs, at, new_text, &format);
             edit.marked = (!new_text.is_empty()).then_some((at, end));
