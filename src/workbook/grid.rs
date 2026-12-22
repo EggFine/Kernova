@@ -933,7 +933,10 @@ impl GridDelegate for SheetGrid {
                 let text = format!("={text}");
                 (self.array_formula(place).unwrap_or(text), CellKind::Text)
             }
-            _ if self.show_formulas => (value.display(), kind),
+            _ if self.show_formulas => match &value {
+                Value::Number(n) => (kernova_sheet::formula::ast::number_text(*n), kind),
+                other => (other.display(), kind),
+            },
             _ => (self.workbook.display(self.sheet, place), kind),
         };
         let looks = cell.and_then(|cell| self.looks.get(cell.style.0 as usize)?.as_ref());
@@ -956,11 +959,14 @@ impl GridDelegate for SheetGrid {
         if let Some(formula) = self.array_formula(at) {
             return formula.into();
         }
-        match self.current_sheet().cell(at).map(|cell| &cell.content) {
-            Some(CellContent::Formula { text, .. }) => format!("={text}").into(),
-            Some(CellContent::Value(value)) if !value.is_empty() => value.display().into(),
-            _ => self.spilled_formula(at).unwrap_or_default().into(),
+        let filled = self
+            .current_sheet()
+            .cell(at)
+            .is_some_and(|cell| cell.content != CellContent::Value(Value::Empty));
+        if filled {
+            return self.workbook.typed(self.sheet, at).into();
         }
+        self.spilled_formula(at).unwrap_or_default().into()
     }
 
     fn commit(
@@ -978,6 +984,16 @@ impl GridDelegate for SheetGrid {
             && self
                 .spilled_formula(to_ref(commit.cell))
                 .is_some_and(|formula| formula == *commit.text)
+        {
+            return Ok(());
+        }
+        // Nor does a value left as it is, which may have more to it than
+        // its text says: digits past the 15th, parts of a second.
+        let at = to_ref(commit.cell);
+        if !commit.to_selection
+            && let Some(cell) = self.current_sheet().cell(at)
+            && matches!(&cell.content, CellContent::Value(value) if !value.is_empty())
+            && self.workbook.typed(self.sheet, at) == *commit.text
         {
             return Ok(());
         }

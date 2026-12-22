@@ -111,8 +111,20 @@ fn searched_text(
         return workbook.display(sheet, at);
     }
     match &cell.content {
-        CellContent::Formula { text, .. } => format!("={text}"),
-        CellContent::Value(value) => value.display(),
+        CellContent::Value(Value::Text(text)) => text.clone(),
+        _ => workbook.typed(sheet, at),
+    }
+}
+
+/// What is typed into a cell for its text to become `new`: text that is no
+/// number for the `'` before it, such as `001`, stays text.
+fn retyped(workbook: &Workbook, sheet: SheetId, at: CellRef, cell: &Cell, new: String) -> String {
+    let marked = matches!(&cell.content, CellContent::Value(Value::Text(text))
+        if workbook.typed(sheet, at) != *text);
+    if marked && !new.is_empty() {
+        format!("'{new}")
+    } else {
+        new
     }
 }
 
@@ -275,25 +287,40 @@ pub(super) fn current_region(sheet: &Sheet, at: CellRef) -> CellRange {
     let Some(used) = sheet.used_range() else {
         return range;
     };
+    // The lines beside each edge, and how much of each was seen empty: of a
+    // long one only what it grew by is looked at again.
+    let mut seen: [Option<(u32, u32, u32)>; 4] = [None; 4];
     loop {
         let (top, left) = (
             range.start.row.saturating_sub(1),
             range.start.col.saturating_sub(1),
         );
         let (bottom, right) = (range.end.row + 1, range.end.col + 1);
-        let row_filled = |row: u32| (left..=right).any(|c| filled(sheet, CellRef::new(row, c)));
-        let col_filled = |col: u32| (top..=bottom).any(|r| filled(sheet, CellRef::new(r, col)));
+        let mut any = |edge: usize, line: u32, from: u32, to: u32| {
+            let at = |along: u32| match edge {
+                0 | 1 => CellRef::new(line, along),
+                _ => CellRef::new(along, line),
+            };
+            let empty = match seen[edge] {
+                Some((known, start, end)) if known == line => !(from..start)
+                    .chain(end + 1..=to)
+                    .any(|x| filled(sheet, at(x))),
+                _ => !(from..=to).any(|x| filled(sheet, at(x))),
+            };
+            seen[edge] = empty.then_some((line, from, to));
+            !empty
+        };
         let mut grown = range;
-        if range.start.row > 0 && row_filled(top) {
+        if range.start.row > 0 && any(0, top, left, right) {
             grown.start.row = top;
         }
-        if bottom <= used.end.row && row_filled(bottom) {
+        if bottom <= used.end.row && any(1, bottom, left, right) {
             grown.end.row = bottom;
         }
-        if range.start.col > 0 && col_filled(left) {
+        if range.start.col > 0 && any(2, left, top, bottom) {
             grown.start.col = left;
         }
-        if right <= used.end.col && col_filled(right) {
+        if right <= used.end.col && any(3, right, top, bottom) {
             grown.end.col = right;
         }
         if grown == range {
@@ -503,9 +530,12 @@ impl WorkbookWindow {
             .workbook
             .sheet(sheet)
             .and_then(|s| s.cell(active))
-            .map(|cell| searched_text(&book.workbook, sheet, active, cell, false));
-        if let Some(text) = typed.filter(|text| matches(text, &query)) {
-            let new = replaced(&text, &query, &with);
+            .and_then(|cell| {
+                let text = searched_text(&book.workbook, sheet, active, cell, false);
+                let new = matches(&text, &query).then(|| replaced(&text, &query, &with))?;
+                Some(retyped(&book.workbook, sheet, active, cell, new))
+            });
+        if let Some(new) = typed {
             let result = self.grid.update(cx, |grid, cx| {
                 let result = grid
                     .delegate_mut()
@@ -538,7 +568,9 @@ impl WorkbookWindow {
             .filter_map(|found| {
                 let cell = book.workbook.sheet(found.sheet)?.cell(found.at)?;
                 let text = searched_text(&book.workbook, found.sheet, found.at, cell, false);
-                Some((found.sheet, found.at, replaced(&text, &query, &with)))
+                let new = replaced(&text, &query, &with);
+                let new = retyped(&book.workbook, found.sheet, found.at, cell, new);
+                Some((found.sheet, found.at, new))
             })
             .collect();
         if changes.is_empty() {

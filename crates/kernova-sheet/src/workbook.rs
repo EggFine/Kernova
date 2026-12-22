@@ -7,7 +7,8 @@ use crate::formula::{FileArray, FileFormula, Names};
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::trail::Trail;
 use crate::{
-    Cell, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps, StyleId, Value,
+    Cell, CellContent, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps,
+    StyleId, Value,
 };
 use kernova_document::{Metadata, SourceFile};
 use kernova_theme::Theme;
@@ -261,6 +262,20 @@ impl Workbook {
             return String::new();
         }
         crate::format::format_value(&value, self.cell_style(sheet, at).format_code())
+    }
+
+    /// What editing a cell starts from: its formula with its `=`, or
+    /// [what gives its value](crate::typed_text) typed there again.
+    pub fn typed(&self, sheet: SheetId, at: CellRef) -> String {
+        match self.sheet(sheet).and_then(|sheet| sheet.cell(at)) {
+            Some(cell) => match &cell.content {
+                CellContent::Formula { text, .. } => format!("={text}"),
+                CellContent::Value(value) => {
+                    crate::typed_text(value, self.style(cell.style).format_code())
+                }
+            },
+            None => String::new(),
+        }
     }
 
     /// The range a formula has spilled its values over that a cell is part

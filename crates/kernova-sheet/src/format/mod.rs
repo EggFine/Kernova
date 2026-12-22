@@ -283,6 +283,25 @@ pub fn date_kind(code: &str) -> Option<DateKind> {
     })
 }
 
+/// The code of 文本: what is typed stays text.
+pub(crate) const TEXT: &str = "@";
+
+/// Whether a format shows numbers in percent.
+pub(crate) fn is_percent(code: &str) -> bool {
+    if !code.contains('%') {
+        return false;
+    }
+    match &*kept(code) {
+        Some(code) => match code.numbers.first().map(|section| &section.body) {
+            // A comma after the digits takes three off, a `%` puts two on.
+            Some(Body::Number(number)) => number.shift.rem_euclid(3) != 0,
+            Some(Body::Fraction(fraction)) => fraction.shift.rem_euclid(3) != 0,
+            _ => false,
+        },
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

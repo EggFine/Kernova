@@ -62,7 +62,7 @@ pub use cells::Cells;
 pub use changes::{Changes, SheetChanges};
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
-pub use input::{Input, parse_input, parse_number};
+pub use input::{Input, parse_input, parse_input_in, parse_number, typed_text};
 pub use rearrange::{Rearrange, Reworded};
 pub use series::{DateUnit, FillDirection, PasteOptions, PasteWhat, Series, SeriesType};
 pub use settings::SheetSetting;

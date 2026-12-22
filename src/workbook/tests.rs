@@ -15,6 +15,8 @@ use neo_look::{Look, Motion};
 use neo_ui::grid::{GridCell, GridDelegate as _};
 use std::path::{Path, PathBuf};
 
+mod editing;
+
 thread_local! {
     /// The workbook windows opened on this thread, newest last.
     pub(super) static OPENED: std::cell::RefCell<Vec<gpui_kit::WeakEntity<WorkbookWindow>>> =

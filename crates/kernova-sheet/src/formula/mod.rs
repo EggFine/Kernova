@@ -22,6 +22,7 @@ pub(crate) mod value;
 pub use ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};
 #[doc(hidden)]
 pub use clock::fix_clock;
+pub use clock::now;
 pub(crate) use dynamic::to_file;
 pub use dynamic::{FileArray, FileFormula, Names, from_file};
 pub use functions::{Category, FUNCTIONS, is_known};
@@ -29,6 +30,8 @@ pub use help::{ArgumentHelp, FunctionHelp, function_help, functions_in};
 pub use parse::{ParseError, parse};
 pub use scan::{FoundReference, call_at_end, references_in};
 pub use template::Template;
+
+use std::ops::Range;
 
 /// A formula's text as it would read copied `rows` down and `cols` right,
 /// relative references moved. References that would leave the sheet become
@@ -52,9 +55,115 @@ pub fn offset_text(text: &str, rows: i64, cols: i64) -> String {
     out
 }
 
+/// F4 in formula text being typed, as Excel has it: the references that
+/// `selected` (bytes; empty for a caret) touches go from `A1` to `$A$1`,
+/// `A$1`, `$A1` and back. Of a range, only the ends it touches do. Gives
+/// what part of the text changes and what it becomes; `None` where no
+/// reference is.
+pub fn next_absolute(text: &str, selected: Range<usize>) -> Option<(Range<usize>, String)> {
+    let touched = |place: &Range<usize>| place.start <= selected.end && selected.start <= place.end;
+    let next = |addr: Addr| {
+        let (row_abs, col_abs) = match (addr.row_abs, addr.col_abs) {
+            (false, false) => (true, true),
+            (true, true) => (true, false),
+            (true, false) => (false, true),
+            (false, true) => (false, false),
+        };
+        Addr {
+            row_abs,
+            col_abs,
+            ..addr
+        }
+    };
+    let line = |line: Line| Line {
+        abs: !line.abs,
+        ..line
+    };
+    let mut changed: Option<(Range<usize>, String)> = None;
+    for tokens::Found { span, area, .. } in tokens::references(text) {
+        if !touched(&span) {
+            continue;
+        }
+        let written = &text[span.clone()];
+        // Past the sheet's name.
+        let start = span.start + written.rfind('!').map_or(0, |at| at + 1);
+        let (first, second) = match text[start..span.end].find(':') {
+            Some(colon) => (start..start + colon, start + colon + 1..span.end),
+            None => (start..span.end, start..span.end),
+        };
+        // On the sheet's name, the whole of it.
+        let named = !touched(&(start..span.end));
+        let (first, second) = (named || touched(&first), named || touched(&second));
+        let area = match area {
+            Area::Cell(addr) => Area::Cell(next(addr)),
+            Area::Range(a, b) => Area::Range(
+                if first { next(a) } else { a },
+                if second { next(b) } else { b },
+            ),
+            Area::Rows(a, b) => Area::Rows(
+                if first { line(a) } else { a },
+                if second { line(b) } else { b },
+            ),
+            Area::Cols(a, b) => Area::Cols(
+                if first { line(a) } else { a },
+                if second { line(b) } else { b },
+            ),
+        };
+        let (place, out) = changed.get_or_insert_with(|| (start..start, String::new()));
+        out.push_str(&text[place.end..start]);
+        area.write(out);
+        place.end = span.end;
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `|` is where the caret is, or both ends of what is selected.
+    #[track_caller]
+    fn f4(marked: &str) -> String {
+        let places: Vec<usize> = marked.match_indices('|').map(|(at, _)| at).collect();
+        let text = marked.replace('|', "");
+        let from = places[0];
+        let to = places.get(1).map_or(from, |at| at - 1);
+        match next_absolute(&text, from..to) {
+            Some((span, new)) => format!("{}{new}{}", &text[..span.start], &text[span.end..]),
+            None => text,
+        }
+    }
+
+    #[test]
+    fn f4_goes_round_the_four_ways_to_write_a_reference() {
+        assert_eq!(f4("=A1|"), "=$A$1");
+        assert_eq!(f4("=$A$1|"), "=A$1");
+        assert_eq!(f4("=A$1|"), "=$A1");
+        assert_eq!(f4("=$A1|"), "=A1");
+        assert_eq!(f4("=|b2*C3"), "=$B$2*C3");
+        assert_eq!(f4("=B2*C|3"), "=B2*$C$3");
+        assert_eq!(f4("=SUM(|A:A)"), "=SUM($A:A)");
+        assert_eq!(f4("=SUM(|3:7|)"), "=SUM($3:$7)");
+        assert_eq!(f4("='一 月'!A1|+1"), "='一 月'!$A$1+1");
+        assert_eq!(f4("=一|月!A1:B2"), "=一月!$A$1:$B$2");
+    }
+
+    #[test]
+    fn f4_changes_the_ends_of_a_range_it_touches() {
+        assert_eq!(f4("=SUM(A1:A10|)"), "=SUM(A1:$A$10)");
+        assert_eq!(f4("=SUM(A|1:A10)"), "=SUM($A$1:A10)");
+        assert_eq!(f4("=SUM(A1|:|A10)"), "=SUM($A$1:$A$10)");
+        assert_eq!(f4("=SUM(|$A$1:$A$10|)"), "=SUM(A$1:A$10)");
+        assert_eq!(f4("|=A1+Data!B2*\"C3\"|"), "=$A$1+Data!$B$2*\"C3\"");
+    }
+
+    #[test]
+    fn f4_leaves_what_is_no_reference() {
+        assert_eq!(f4("=LOG10|(A1)"), "=LOG10(A1)");
+        assert_eq!(f4("=\"A1|\""), "=\"A1\"");
+        assert_eq!(f4("=1+|2"), "=1+2");
+        assert_eq!(f4("|"), "");
+    }
 
     /// Moved by finding the references in the text, and by reading the
     /// formula and writing it anew.

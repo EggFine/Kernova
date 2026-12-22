@@ -6,7 +6,7 @@ use crate::format::date_kind;
 use crate::formula::eval::evaluable;
 use crate::formula::refs::{Axis, transpose_formula};
 use crate::formula::{Expr, offset_text, parse};
-use crate::input::{Input, parse_input};
+use crate::input::{Input, parse_input_in};
 use crate::rearrange::{Follow, Rearrange, Reworded};
 use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, SeriesType};
 use crate::settings::SheetSetting;
@@ -281,14 +281,17 @@ impl Tx<'_> {
     /// Sets a cell from what a person typed, as Excel reads it: a formula
     /// after `=`, a number (setting a percent, thousands or date format
     /// when the cell has none), a logical value, an error, text after a
-    /// leading `'`, or text. Empty text clears the content.
+    /// leading `'`, or text. A cell formatted as text keeps what is typed
+    /// as it is, and one in percent takes `15` for 15%. Empty text clears
+    /// the content.
     pub fn set_input(&mut self, sheet: SheetId, at: CellRef, text: &str) -> Result<(), EditError> {
-        match parse_input(text) {
+        let style_id = self.style_of(sheet, at)?;
+        let style = self.wb.style(style_id);
+        match parse_input_in(text, style.format_code()) {
             Input::Formula(formula) => self.set_formula(sheet, at, &formula),
             Input::Value(value) => self.set_value(sheet, at, value),
             Input::Formatted(value, code) => {
-                let style_id = self.style_of(sheet, at)?;
-                let style = self.wb.style(style_id).clone();
+                let style = style.clone();
                 let style = if style.number_format.is_none() {
                     self.add_style(style.with_format(code))?
                 } else {
