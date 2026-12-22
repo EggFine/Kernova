@@ -631,13 +631,40 @@ async fn presentations_open_in_their_own_window_from_the_others(cx: &mut TestApp
 
 /// Writes the sample presentation where `KERNOVA_SAMPLE` says, for
 /// screenshots: `KERNOVA_SAMPLE=/tmp/规划.knp cargo test -p kernova
-/// write_the_sample_presentation -- --ignored`.
+/// write_the_sample_presentation -- --ignored`. With `KERNOVA_SAMPLE_NOTES`
+/// set, its slides have speaker notes too, the hidden one's included, for
+/// printing notes pages.
 #[test]
 #[ignore]
 fn write_the_sample_presentation() {
     let path = PathBuf::from(std::env::var_os("KERNOVA_SAMPLE").expect("KERNOVA_SAMPLE"));
     let format = PresentationFormat::from_path(&path).unwrap_or(PresentationFormat::Native);
-    kernova_format::presentation::save(&path, format, &sample()).expect("save");
+    let mut presentation = sample();
+    if std::env::var_os("KERNOVA_SAMPLE_NOTES").is_some() {
+        let notes = [
+            "开场：先说明今天要定的三件事，留五分钟提问。",
+            "文档部分讲页眉页脚和修订，表格部分只挑排序筛选演示。",
+            "三条产品线各用一句话介绍，不展开细节。",
+            "数字以财务确认的为准，口头说明增长的原因。",
+            "截图来自 0.2.0 版本，提醒大家界面还会调整。",
+            "备用页：时间不够时跳过，问到再讲。",
+        ];
+        presentation
+            .edit(Origin::User, |tx| {
+                let ids: Vec<kernova_slides::SlideId> = tx
+                    .presentation()
+                    .slides()
+                    .iter()
+                    .map(|slide| slide.id)
+                    .collect();
+                for (id, text) in ids.into_iter().zip(notes) {
+                    tx.set_notes(id, text)?;
+                }
+                Ok(())
+            })
+            .expect("notes");
+    }
+    kernova_format::presentation::save(&path, format, &presentation).expect("save");
 }
 
 // ----- 第 2 步: slides and notes --------------------------------------------
@@ -2372,6 +2399,23 @@ async fn the_show_pages_through_the_slides_shown_and_ends_where_it_was(cx: &mut 
     settle_all(cx);
     let (show, view) = the_show(cx).expect("F5 opens the show");
     assert_eq!(show_at(&view, cx), (Place::Slide(0), None));
+    // The pointer hides once still for a while, and shows when it moves.
+    cx.executor()
+        .advance_clock(super::show::HIDE_POINTER_AFTER + std::time::Duration::from_millis(50));
+    settle_all(cx);
+    assert!(
+        cx.update(|cx| view.read(cx).pointer_hidden),
+        "hidden after a while"
+    );
+    cx.update_window(show, |_, window, cx| {
+        window.pointer_move(gpui_kit::point(px(40.), px(40.)), None, cx)
+    })
+    .expect("the show is open");
+    settle(show, cx);
+    assert!(
+        !cx.update(|cx| view.read(cx).pointer_hidden),
+        "shown when it moves"
+    );
     for (keys, place) in [("space", 1), ("right", 2), ("enter", 3), ("pagedown", 4)] {
         press(show, keys, cx);
         assert_eq!(show_at(&view, cx).0, Place::Slide(place), "{keys}");
@@ -2486,5 +2530,93 @@ async fn a_click_goes_on_but_opens_linked_text(cx: &mut TestAppContext) {
     assert_eq!(show_at(&view, cx).0, Place::Slide(1));
     press_in_show(show, "-", cx);
     assert!(the_show(cx).is_none(), "the hyphen ends it too");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ----- 第 8 步: 打印 and 导出 ------------------------------------------------
+
+/// The page the preview shows, and how many the choices print.
+fn preview_place(shown: &Entity<PresentationWindow>, cx: &mut TestAppContext) -> String {
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let count = this.print_preview_pages(cx).map_or(0, |pages| pages.len());
+        format!("第 {} 页，共 {count} 页", this.print.preview + 1)
+    })
+}
+
+fn pdf_text(path: &Path) -> String {
+    let bytes = std::fs::read(path).expect("the PDF is written");
+    kernova_format::import_pdf(&bytes)
+        .expect("it reads back")
+        .document
+        .plain_text()
+}
+
+#[gpui_kit::test]
+async fn ctrl_p_prints_the_slides_chosen_as_slides_notes_or_handouts(cx: &mut TestAppContext) {
+    let (dir, window, shown) = sample_window("print", cx).await;
+    let second = cx.update(|cx| shown.read(cx).presentation.slides()[1].id);
+    act(window, &shown, cx, |this, window, cx| {
+        this.try_edit(window, cx, |tx| tx.set_notes(second, "先讲文档，再讲表格"));
+    });
+    press(window, "ctrl-p", cx);
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("backstage-print").selected(), Some(true));
+        assert!(window.try_find("print-now").is_some());
+    })
+    .expect("window is open");
+    // Full slides, one to a page, the hidden sixth left out until asked.
+    assert_eq!(preview_place(&shown, cx), "第 1 页，共 5 页");
+    click_id(window, "print-hidden", cx);
+    assert_eq!(preview_place(&shown, cx), "第 1 页，共 6 页");
+    click_id(window, "print-preview-next", cx);
+    assert_eq!(preview_place(&shown, cx), "第 2 页，共 6 页");
+    // Six to a handout: one page.
+    click_id(window, "print-layout", cx);
+    click_label(window, "讲义：每页 6 张幻灯片", cx);
+    assert_eq!(preview_place(&shown, cx), "第 1 页，共 1 页");
+    // A range of one's own, typed; a slide that isn't there says so.
+    click_label(window, "自定义范围", cx);
+    type_in(window, "9", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("print-error").is_some());
+        assert_eq!(window.find("print-now").disabled(), Some(true));
+    })
+    .expect("window is open");
+    act(window, &shown, cx, |this, window, cx| {
+        let custom = this.print.custom.clone();
+        custom.update(cx, |input, cx| input.set_value("2-3", window, cx));
+    });
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("print-error").is_none());
+    })
+    .expect("window is open");
+    // 备注页: the notes print under their slide.
+    click_id(window, "print-layout", cx);
+    click_label(window, "备注页", cx);
+    assert_eq!(preview_place(&shown, cx), "第 1 页，共 2 页");
+    let pdf = dir.join("规划（备注）.pdf");
+    let written = pdf.clone();
+    act(window, &shown, cx, move |this, window, cx| {
+        this.write_pdf(written, false, window, cx)
+    });
+    settle(window, cx);
+    let text = pdf_text(&pdf);
+    assert!(
+        text.contains("先讲文档，再讲表格") && text.contains("今年做了什么"),
+        "{text}"
+    );
+    assert!(!text.contains("年度规划"), "slide 1 is outside 2-3: {text}");
+    // Writing it goes back to the slides.
+    cx.update(|cx| assert!(shown.read(cx).backstage.is_none()));
+    // 导出 has the same settings, and an empty pick says why.
+    click_id(window, "ribbon-tab-file", cx);
+    click_id(window, "backstage-export", cx);
+    click_label(window, "当前幻灯片", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("export-pdf").is_some());
+        assert!(window.try_find("print-error").is_none());
+    })
+    .expect("window is open");
     let _ = std::fs::remove_dir_all(dir);
 }

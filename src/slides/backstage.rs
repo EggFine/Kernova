@@ -1,8 +1,8 @@
 //! 文件: PowerPoint's backstage view, over the ribbon and the slides. So
 //! far its 新建 (a blank presentation, document or workbook, each in a
-//! window of its own) and 打开 (the files used lately, and 浏览), with
-//! 保存, 另存为 and 关闭; 打印 and 导出 come with 第 8 步. As in PowerPoint,
-//! Ctrl+O opens it at 打开, and the back arrow and Escape go back to the
+//! window of its own), 打开 (the files used lately, and 浏览), 保存, 另存为,
+//! 打印 and 导出 (in `print`) and 关闭. As in PowerPoint, Ctrl+O opens it at
+//! 打开 and Ctrl+P at 打印, and the back arrow and Escape go back to the
 //! slides.
 
 use super::{
@@ -26,6 +26,8 @@ actions!(kernova_presentation, [BrowsePresentation]);
 pub(super) enum BackstagePage {
     New,
     Open,
+    Print,
+    Export,
 }
 
 impl BackstagePage {
@@ -33,11 +35,13 @@ impl BackstagePage {
         match self {
             Self::New => "new",
             Self::Open => "open",
+            Self::Print => "print",
+            Self::Export => "export",
         }
     }
 
     fn from_id(id: &str) -> Option<Self> {
-        [Self::New, Self::Open]
+        [Self::New, Self::Open, Self::Print, Self::Export]
             .into_iter()
             .find(|page| page.id() == id)
     }
@@ -167,6 +171,8 @@ impl PresentationWindow {
         let content = match page {
             BackstagePage::New => self.new_page(cx),
             BackstagePage::Open => self.open_page(cx),
+            BackstagePage::Print => self.print_page(cx),
+            BackstagePage::Export => self.export_page(cx),
         };
         Backstage::new("backstage")
             .focus(&self.backstage_focus)
@@ -201,6 +207,12 @@ impl PresentationWindow {
                 .tooltip("另存为 (F12)")
                 .disabled(busy),
             )
+            .item(
+                BackstageItem::page("print", "打印")
+                    .icon(IconName::Printer)
+                    .tooltip("打印 (Ctrl+P)"),
+            )
+            .item(BackstageItem::page("export", "导出").icon(IconName::FileOutput))
             .item(
                 BackstageItem::command(
                     "close",

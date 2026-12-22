@@ -6,6 +6,7 @@
 //! go to that slide, hidden or not; a click on linked text opens the link.
 //! After the last slide comes 放映结束，单击鼠标退出。, and Esc ends the
 //! show at any time, the window then showing the slide the show was on.
+//! The pointer hides after three seconds still, and shows when it moves.
 
 use super::PresentationWindow;
 use gpui_kit::assets::IconName;
@@ -18,6 +19,7 @@ use kernova_slides::Presentation;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 actions!(
     kernova_show,
@@ -38,6 +40,9 @@ pub(super) const SHOW_CONTEXT: &str = "SlideShow";
 
 /// The words on the screen after the last slide, as PowerPoint's.
 pub(super) const ENDED: &str = "放映结束，单击鼠标退出。";
+
+/// How long the pointer stays still before it is hidden, as in PowerPoint.
+pub(super) const HIDE_POINTER_AFTER: Duration = Duration::from_secs(3);
 
 /// Where a show is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +176,9 @@ pub(super) struct SlideShow {
     pub(super) drawn: Rc<Cell<Bounds<Pixels>>>,
     focus: FocusHandle,
     ended: bool,
+    /// Hides the pointer once it has been still for a while.
+    idle: Option<Task<()>>,
+    pub(super) pointer_hidden: bool,
 }
 
 impl SlideShow {
@@ -308,7 +316,36 @@ impl SlideShow {
         self.forward(window, cx);
     }
 
+    /// Hides the pointer once it has been still for [`HIDE_POINTER_AFTER`];
+    /// the system shows it again when it moves.
+    pub(super) fn wait_to_hide_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.idle = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(HIDE_POINTER_AFTER).await;
+            if this
+                .update(cx, |this, _| this.pointer_hidden = true)
+                .is_err()
+            {
+                return;
+            }
+            // GPUI hides the pointer until it moves only when a key is
+            // typed, so a key no part of Kernova takes is typed here: one
+            // that produces no character, which nothing reads.
+            let _ = cx.update(|window, cx| {
+                window.dispatch_keystroke(
+                    Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "f24".into(),
+                        key_char: Some(String::new()),
+                    },
+                    cx,
+                )
+            });
+        }));
+    }
+
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pointer_hidden = false;
+        self.wait_to_hide_pointer(window, cx);
         let over = self.link_under(event.position, window).is_some();
         if over != self.over_link {
             self.over_link = over;
@@ -465,19 +502,22 @@ impl PresentationWindow {
                     drawn: Rc::new(Cell::new(Bounds::default())),
                     focus,
                     ended: false,
+                    idle: None,
+                    pointer_hidden: false,
                 }
             })
         });
         // Windows and macOS open it full screen; on Linux the window
         // manager is asked to once it is there.
         cx.spawn(async move |_, cx| {
-            let Ok((shown, _)) = opened.await else {
+            let Ok((shown, show)) = opened.await else {
                 return;
             };
-            let _ = shown.update(cx, |_, window, _| {
+            let _ = shown.update(cx, |_, window, cx| {
                 if !window.is_fullscreen() {
                     window.toggle_fullscreen();
                 }
+                show.update(cx, |show, cx| show.wait_to_hide_pointer(window, cx));
             });
         })
         .detach();

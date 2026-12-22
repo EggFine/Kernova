@@ -401,3 +401,47 @@ fn text_boxes_wrap_chinese_anywhere_and_latin_at_spaces() {
     let last = laid.lines.last().unwrap();
     assert!((laid.height - (last.top + last.height)).abs() < 0.01);
 }
+
+#[test]
+fn notes_pages_and_handouts_print_the_slides_chosen_hidden_ones_too() {
+    use kernova_editor::slides_print::{A4, PrintLayout, PrintSettings};
+    let (text_system, fonts) = text_system();
+    let presentation = showcase();
+    let every: Vec<usize> = (0..presentation.slides().len()).collect();
+    let print = |layout: PrintLayout, landscape: bool| {
+        let settings = PrintSettings {
+            slides: every.clone(),
+            layout,
+            frame: true,
+            paper: A4,
+            landscape,
+        };
+        kernova_editor::slides_pdf::export_print_pdf(&presentation, &settings, &fonts, &text_system)
+            .unwrap()
+    };
+    // Notes pages: one a slide, the hidden one too, on A4 upright, each
+    // with its notes and its number.
+    let notes = print(PrintLayout::Notes, false);
+    assert_eq!(notes.pages, every.len());
+    let imported = kernova_pdf::import(&notes.bytes).unwrap();
+    let page = imported.document.page();
+    assert!((page.width - A4.0).abs() < 1.0, "{}", page.width);
+    assert!((page.height - A4.1).abs() < 1.0, "{}", page.height);
+    let text = pdf_text(&notes.bytes);
+    assert!(text.contains("Speakernotes"), "{text:?}");
+    assert!(text.contains("Hiddenslide"), "{text:?}");
+    // Handouts: all the slides on one page of six, across.
+    let handouts = print(PrintLayout::Handouts(6), true);
+    assert_eq!(handouts.pages, 1);
+    let page = *kernova_pdf::import(&handouts.bytes)
+        .unwrap()
+        .document
+        .page();
+    assert!(page.width > page.height);
+    let text = pdf_text(&handouts.bytes);
+    assert!(text.contains("季度报告：Kernova演示"), "{text:?}");
+    assert!(!text.contains("Speakernotes"));
+    if let Some(path) = std::env::var_os("KERNOVA_SLIDES_NOTES_PDF") {
+        std::fs::write(path, &notes.bytes).unwrap();
+    }
+}

@@ -24,6 +24,7 @@ mod slide_draw;
 mod slide_presets;
 pub mod slide_view;
 pub mod slides_pdf;
+pub mod slides_print;
 pub mod text_box;
 
 pub use editor::{

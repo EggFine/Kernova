@@ -12,6 +12,7 @@ mod insert;
 mod notes;
 mod objects;
 mod operations;
+mod print;
 mod ribbon;
 mod show;
 #[cfg(test)]
@@ -120,6 +121,7 @@ pub fn bind_keys(cx: &mut App) {
     text_edit::bind_keys(cx, key);
     insert::bind_keys(cx, key);
     show::bind_keys(cx);
+    print::bind_keys(cx, key);
 }
 
 /// Whether a file holds a presentation: by its extension, or by its
@@ -303,6 +305,8 @@ pub struct PresentationWindow {
     backstage: Option<backstage::BackstagePage>,
     backstage_focus: FocusHandle,
     recent: Vec<crate::start::RecentShown>,
+    /// What 打印 and 导出 take, and the page the preview shows.
+    print: print::PrintState,
     /// 字体's lists and its colour button.
     home: ribbon::TextTools,
     /// The shapes selected on the slide shown, and a drag on it.
@@ -375,6 +379,7 @@ impl PresentationWindow {
             backstage: None,
             backstage_focus: cx.focus_handle(),
             recent: Vec::new(),
+            print: print::PrintState::new(window, cx),
             home,
             objects: objects::Objects::default(),
             text: None,
@@ -1377,6 +1382,7 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::save_presentation))
             .on_action(cx.listener(Self::save_presentation_as))
             .on_action(cx.listener(Self::close_presentation))
+            .on_action(cx.listener(Self::print_presentation))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::start_from_beginning))

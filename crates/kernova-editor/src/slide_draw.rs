@@ -308,6 +308,12 @@ impl SlidePainter<'_> {
         if let Some(path) = rect_path(0.0, 0.0, width, height) {
             canvas.fill_path(&path, background);
         }
+        self.shapes(canvas, slide, number);
+    }
+
+    /// Draws `slide`'s shapes, from the back to the front, without its
+    /// background: as a printed page draws what it adds over its slides.
+    pub(crate) fn shapes(&self, canvas: &mut impl Canvas, slide: &Slide, number: usize) {
         for shape in &slide.shapes {
             let moved = self
                 .moved

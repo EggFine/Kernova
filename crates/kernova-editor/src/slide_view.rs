@@ -178,6 +178,66 @@ pub fn paint_slide_with(
     });
 }
 
+/// Draws a printed page, as [`crate::slides_print`] lays it out, filling
+/// `bounds`, which should have the page's shape: the paper, its slides,
+/// then its frames, notes, lines and number. For 打印's preview.
+pub fn paint_print_page(
+    presentation: &Presentation,
+    page: &crate::slides_print::PrintPage,
+    bounds: Bounds<Pixels>,
+    fonts: &FontBook,
+    pictures: &SlidePictures,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (width, _) = page.size;
+    if width <= 0.0 || f32::from(bounds.size.width) <= 0.0 {
+        return;
+    }
+    let scale = f32::from(bounds.size.width) / width;
+    window.paint_quad(fill(bounds, gpui_kit::white()));
+    for placed in &page.slides {
+        let (x, y, w, h) = placed.rect;
+        let slide = Bounds::new(
+            point(
+                bounds.origin.x + px(x * scale),
+                bounds.origin.y + px(y * scale),
+            ),
+            size(px(w * scale), px(h * scale)),
+        );
+        paint_slide(
+            presentation,
+            placed.index,
+            slide,
+            fonts,
+            pictures,
+            window,
+            cx,
+        );
+    }
+    let text_system = window.text_system().clone();
+    let painter = SlidePainter {
+        presentation,
+        fonts,
+        text_system: &text_system,
+        moved: None,
+        prompts: false,
+        editing: None,
+    };
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        let mut canvas = ScreenCanvas {
+            origin: bounds.origin,
+            scale,
+            stack: Vec::new(),
+            current: Affine::translate(0.0, 0.0),
+            pictures,
+            window,
+            cx,
+        };
+        painter.shapes(&mut canvas, &page.marks, 0);
+    });
+}
+
 /// Where a shape's text lies on its slide, for editing it: each line, and
 /// each place between its characters, in the slide's points. Places are
 /// counted as a paragraph and a byte offset in the paragraph's text (its

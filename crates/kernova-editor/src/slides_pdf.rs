@@ -1,10 +1,11 @@
-//! Writing a presentation as PDF: one page for each slide shown, at the
-//! slide's size.
+//! Writing a presentation as PDF: by default one page for each slide shown,
+//! at the slide's size; or as 打印 lays it out ([`crate::slides_print`]):
+//! the slides chosen, hidden ones too, as full slides, notes pages or
+//! handouts.
 //!
-//! Each page draws its slide as [`crate::slide_draw`] does, as the screen
-//! does too: the background, then the shapes from back to front, turned
-//! and mirrored as their frames say. Text stays real text. Hidden slides
-//! and speaker notes are left out.
+//! Each slide is drawn as [`crate::slide_draw`] does, as the screen does
+//! too: the background, then the shapes from back to front, turned and
+//! mirrored as their frames say. Text stays real text.
 
 use crate::fonts::FontBook;
 use crate::layout::to_hsla;
@@ -12,6 +13,7 @@ use crate::pdf::{GlyphWriter, PdfError, PdfFile, fill, pdf_image};
 use crate::slide_draw::{
     Affine, Canvas, Segment, ShapePath, SlidePainter, dash_pattern, emu, line_width,
 };
+use crate::slides_print::{PrintSettings, print_pages};
 use crate::text_box::{TextBox, draw_text_box};
 use gpui_kit::WindowTextSystem;
 use kernova_slides::{ImageId, Outline, Presentation};
@@ -29,8 +31,24 @@ pub fn export_presentation_pdf(
     fonts: &FontBook,
     text_system: &WindowTextSystem,
 ) -> Result<PdfFile, PdfError> {
+    export_print_pdf(
+        presentation,
+        &PrintSettings::slides_shown(presentation),
+        fonts,
+        text_system,
+    )
+}
+
+/// Writes the pages `settings` lay `presentation` out on as a PDF: full
+/// slides, notes pages or handouts, as 打印 and 导出 print them.
+pub fn export_print_pdf(
+    presentation: &Presentation,
+    settings: &PrintSettings,
+    fonts: &FontBook,
+    text_system: &WindowTextSystem,
+) -> Result<PdfFile, PdfError> {
     let size = presentation.slide_size().clamped();
-    let (width, height) = (emu(size.width), emu(size.height));
+    let slide_size = (emu(size.width), emu(size.height));
     let painter = SlidePainter {
         presentation,
         fonts,
@@ -39,18 +57,21 @@ pub fn export_presentation_pdf(
         prompts: false,
         editing: None,
     };
+    let printed = print_pages(presentation, settings);
+    if printed.is_empty() {
+        return Err(PdfError::Write(
+            "演示文稿中没有要显示的幻灯片：没有幻灯片，或者幻灯片都已隐藏。".into(),
+        ));
+    }
     let mut glyphs = GlyphWriter::new(text_system);
     let mut images = HashMap::new();
     let mut pdf = krilla::Document::new();
-    let mut pages = 0;
-    for (index, slide) in presentation.slides().iter().enumerate() {
-        if slide.hidden {
-            continue;
-        }
-        let Some(settings) = PageSettings::from_wh(width, height) else {
+    for printed_page in &printed {
+        let Some(page_settings) = PageSettings::from_wh(printed_page.size.0, printed_page.size.1)
+        else {
             return Err(PdfError::Write("幻灯片大小不对".into()));
         };
-        let mut page = pdf.start_page_with(settings);
+        let mut page = pdf.start_page_with(page_settings);
         let mut surface = page.surface();
         let mut canvas = PdfCanvas {
             surface: &mut surface,
@@ -58,15 +79,32 @@ pub fn export_presentation_pdf(
             images: &mut images,
             presentation,
         };
-        painter.slide(&mut canvas, slide, index + 1, (width, height));
+        for placed in &printed_page.slides {
+            let Some(slide) = presentation.slides().get(placed.index) else {
+                continue;
+            };
+            let (x, y, width, height) = placed.rect;
+            let scale = width / slide_size.0;
+            let clip = Rect::from_xywh(x, y, width.max(0.01), height.max(0.01)).and_then(|rect| {
+                let mut builder = PathBuilder::new();
+                builder.push_rect(rect);
+                builder.finish()
+            });
+            if let Some(clip) = &clip {
+                canvas.surface.push_clip_path(clip, &FillRule::NonZero);
+            }
+            canvas
+                .surface
+                .push_transform(&Transform::from_row(scale, 0.0, 0.0, scale, x, y));
+            painter.slide(&mut canvas, slide, placed.index + 1, slide_size);
+            canvas.surface.pop();
+            if clip.is_some() {
+                canvas.surface.pop();
+            }
+        }
+        painter.shapes(&mut canvas, &printed_page.marks, 0);
         surface.finish();
         page.finish();
-        pages += 1;
-    }
-    if pages == 0 {
-        return Err(PdfError::Write(
-            "演示文稿中没有要显示的幻灯片：没有幻灯片，或者幻灯片都已隐藏。".into(),
-        ));
     }
     let meta = presentation.meta();
     let mut metadata = krilla::metadata::Metadata::new()
@@ -85,7 +123,10 @@ pub fn export_presentation_pdf(
     let bytes = pdf
         .finish()
         .map_err(|error| PdfError::Write(format!("{error:?}")))?;
-    Ok(PdfFile { bytes, pages })
+    Ok(PdfFile {
+        bytes,
+        pages: printed.len(),
+    })
 }
 
 /// A PDF page to draw a slide on.
