@@ -8,13 +8,16 @@
 
 use super::{EditParagraph, Workspace};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{Alignment, LineSpacing, ParagraphProps};
 use kernova_editor::Editor;
-use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Input, Segmented, field, fields};
+use neo_ui::{
+    Button, Checkbox, Dialog, DialogFooter, Input, Segmented, Select, SelectOption, SelectSize,
+    field, fields,
+};
+use std::rc::Rc;
 
 /// The alignments in the order the form lists them.
 const ALIGNMENTS: [Alignment; 4] = [
@@ -66,17 +69,6 @@ impl Spacing {
         }
     }
 
-    fn name(self) -> &'static str {
-        match self {
-            Spacing::Single => "single",
-            Spacing::OneAndHalf => "one-and-a-half",
-            Spacing::Double => "double",
-            Spacing::AtLeast => "at-least",
-            Spacing::Exactly => "exactly",
-            Spacing::Multiple => "multiple",
-        }
-    }
-
     /// The kind of `spacing`, and the value the form shows for it.
     fn of(spacing: LineSpacing) -> (Spacing, f32) {
         match spacing {
@@ -118,24 +110,6 @@ impl Spacing {
             Spacing::Exactly => LineSpacing::Exact(value),
             Spacing::Multiple => LineSpacing::Multiple(value),
         }
-    }
-}
-
-#[derive(Clone)]
-struct SpacingChoice {
-    title: SharedString,
-    name: SharedString,
-}
-
-impl SelectItem for SpacingChoice {
-    type Value = SharedString;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &SharedString {
-        &self.name
     }
 }
 
@@ -273,11 +247,10 @@ struct ParagraphForm {
     after: Number,
     spacing: (Spacing, Spacing),
     spacing_by: Number,
-    spacing_list: Entity<SelectState<Vec<SpacingChoice>>>,
+    spacing_kinds: Rc<[SelectOption<Spacing>]>,
     page_break_before: (bool, bool),
     keep_with_next: (bool, bool),
     error: Option<SharedString>,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl ParagraphForm {
@@ -306,19 +279,10 @@ impl ParagraphForm {
         };
         let (spacing, spacing_by) =
             Spacing::of(props.line_spacing.unwrap_or(LineSpacing::Multiple(1.0)));
-        let choices: Vec<SpacingChoice> = Spacing::ALL
+        let spacing_kinds = Spacing::ALL
             .iter()
-            .map(|kind| SpacingChoice {
-                title: kind.title().into(),
-                name: kind.name().into(),
-            })
+            .map(|kind| SelectOption::new(*kind, kind.title()))
             .collect();
-        let selected = Spacing::ALL
-            .iter()
-            .position(|kind| *kind == spacing)
-            .map(|row| IndexPath::default().row(row));
-        let spacing_list = cx.new(|cx| SelectState::new(choices, selected, window, cx));
-        let subscriptions = vec![cx.subscribe_in(&spacing_list, window, Self::on_spacing_chosen)];
         let alignment = props.alignment.unwrap_or_default();
         let page_break_before = props.page_break_before.unwrap_or(false);
         let keep_with_next = props.keep_with_next.unwrap_or(false);
@@ -333,30 +297,14 @@ impl ParagraphForm {
             after: Number::new(props.space_after.unwrap_or(0.0), window, cx),
             spacing: (spacing, spacing),
             spacing_by: Number::new(spacing_by, window, cx),
-            spacing_list,
+            spacing_kinds,
             page_break_before: (page_break_before, page_break_before),
             keep_with_next: (keep_with_next, keep_with_next),
             error: None,
-            _subscriptions: subscriptions,
         }
     }
 
-    fn on_spacing_chosen(
-        &mut self,
-        _: &Entity<SelectState<Vec<SpacingChoice>>>,
-        event: &SelectEvent<Vec<SpacingChoice>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SelectEvent::Confirm(Some(name)) = event else {
-            return;
-        };
-        let Some(kind) = Spacing::ALL
-            .into_iter()
-            .find(|kind| kind.name() == name.as_ref())
-        else {
-            return;
-        };
+    fn choose_spacing(&mut self, kind: Spacing, window: &mut Window, cx: &mut Context<Self>) {
         if kind == self.spacing.1 {
             return;
         }
@@ -550,8 +498,13 @@ impl Render for ParagraphForm {
                         .gap_3()
                         .child(
                             div().w(px(156.)).child(
-                                neo_ui::select_small(&self.spacing_list, cx)
-                                    .accessibility_label("行距"),
+                                Select::new("line-spacing-kind", self.spacing_kinds.clone())
+                                    .size(SelectSize::Small)
+                                    .selected(Some(self.spacing.1))
+                                    .accessibility_label("行距")
+                                    .on_change(cx.listener(|this, kind: &Spacing, window, cx| {
+                                        this.choose_spacing(*kind, window, cx)
+                                    })),
                             ),
                         )
                         .when_some(spacing_unit, |row, unit| {
