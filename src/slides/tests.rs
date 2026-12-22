@@ -3833,7 +3833,7 @@ async fn shape_format_galleries_give_gradients_patterns_lines_and_effects(cx: &m
     // 形状轮廓: 由粗到细 and 斜接.
     press(window, "escape", cx);
     click_id(window, "shape-outline", cx);
-    click_label(window, "由粗到细", cx);
+    click_id(window, ("shape-outline-compound", 2usize), cx);
     click_label(window, "斜接", cx);
     let line = geometry(cx).outline.expect("a line");
     assert_eq!(line.compound, Compound::ThickThin);

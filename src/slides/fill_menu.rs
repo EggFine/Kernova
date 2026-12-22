@@ -451,12 +451,15 @@ impl PresentationWindow {
     fn gradient_body(&self, target: FillTarget, cx: &mut Context<Self>) -> AnyElement {
         let ids = target.ids();
         let gradient = self.gradient_seen(target);
+        // A ready-made one or a direction is ringed only when the fill is
+        // a gradient already.
+        let shown = matches!(self.fill_seen(target), Fill::Gradient(_)).then_some(&gradient);
         let theme = self.presentation.theme();
         let look = cx.theme();
         let (border, primary, muted) = (look.border, look.primary, look.muted_foreground);
         let tile =
             |id: ElementId, label: SharedString, preset: Gradient, cx: &mut Context<Self>| {
-                let chosen = preset == gradient;
+                let chosen = shown == Some(&preset);
                 let picture = self
                     .home
                     .previews
@@ -516,8 +519,8 @@ impl PresentationWindow {
         }
         let directions = DIRECTIONS.into_iter().map(|(angle, icon, label)| {
             let turned = gradient.clone().along(angle);
-            let chosen = gradient
-                .angle()
+            let chosen = shown
+                .and_then(Gradient::angle)
                 .is_some_and(|now| (now - angle).abs() < 0.5);
             Button::new(SharedString::from(format!("{}-{angle}", ids.direction)))
                 .ghost()
@@ -718,13 +721,15 @@ impl PresentationWindow {
             Fill::Pattern(pattern) => Some(pattern),
             _ => None,
         };
-        let (ink, paper) = now.map_or(
-            (
-                Color::theme(ThemeSlot::Accent1),
-                Color::theme(ThemeSlot::Background1),
-            ),
-            |pattern| (pattern.ink, pattern.paper),
-        );
+        // A shape's new pattern is in the colour it has, a background's in
+        // the first accent, on the theme's light.
+        let ink = match target {
+            FillTarget::Shapes => base_colour(&self.fill_seen(target)),
+            FillTarget::Background => Color::theme(ThemeSlot::Accent1),
+        };
+        let (ink, paper) = now.map_or((ink, Color::theme(ThemeSlot::Background1)), |pattern| {
+            (pattern.ink, pattern.paper)
+        });
         let look = cx.theme();
         let (border, primary) = (look.border, look.primary);
         let tiles: Vec<_> = patterns()

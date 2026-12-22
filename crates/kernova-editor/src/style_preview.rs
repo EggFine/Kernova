@@ -6,7 +6,7 @@
 use crate::drawing::page::render_image;
 use gpui_kit::RenderImage;
 use kernova_drawing::raster::RasterCanvas;
-use kernova_drawing::style::{Effects, Fill, ShapeStyle};
+use kernova_drawing::style::{Effects, Fill, Outline, ShapeStyle};
 use kernova_drawing::{Affine, Color, NoPictures, Palette, Rgba, Scene, draw_shape, presets};
 use std::sync::Arc;
 
@@ -68,6 +68,35 @@ pub fn look_image(
         };
         let place = Affine::translate(left, top);
         draw_shape(canvas, &drawn, (wide, high), place, style, &scene);
+        Some(())
+    })
+}
+
+/// A picture `size` points large, with `scale` dots to the point, of a
+/// line drawn across it as `outline` says, on `paper`: a tile of
+/// 复合类型 or of a line's look.
+pub fn line_image(
+    outline: &Outline,
+    palette: &Palette,
+    paper: Color,
+    (width, height): (f32, f32),
+    scale: f32,
+) -> Option<Arc<RenderImage>> {
+    picture((width, height), scale, Rgba::of(paper, palette), |canvas| {
+        let long = width * 0.8;
+        let drawn = presets::preset("line")?.draw(long, 0.0, std::iter::empty());
+        let style = ShapeStyle {
+            fill: Fill::None,
+            outline: Some(outline.clone()),
+            ..ShapeStyle::default()
+        };
+        let scene = Scene {
+            palette,
+            pictures: &NoPictures,
+            kept: None,
+        };
+        let place = Affine::translate(width * 0.1, height / 2.0);
+        draw_shape(canvas, &drawn, (long, 0.0), place, &style, &scene);
         Some(())
     })
 }

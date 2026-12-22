@@ -217,7 +217,7 @@ pub(super) const SOFT_EDGES: [f32; 7] = [0.0, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0];
 pub(super) const EFFECT_KINDS: [&str; 4] = ["阴影", "映像", "发光", "柔化边缘"];
 
 /// The size of a gallery's picture, in points.
-const TILE: (f32, f32) = (44.0, 34.0);
+const TILE: (f32, f32) = (52.0, 40.0);
 
 impl PresentationWindow {
     /// Opens 形状轮廓 on the tab that shows the line there is.
@@ -274,24 +274,14 @@ impl PresentationWindow {
         let compound = outline
             .as_ref()
             .map_or(Compound::Single, |line| line.compound);
-        let compounds = COMPOUNDS
-            .into_iter()
-            .fold(
-                Segmented::new("shape-outline-compound").small(),
-                |all, (_, name)| all.child(name),
-            )
-            .selected_index(
-                COMPOUNDS
-                    .iter()
-                    .position(|(each, _)| *each == compound)
-                    .unwrap_or(0),
-            )
-            .on_click(cx.listener(|this, chosen: &usize, window, cx| {
-                let compound = COMPOUNDS[*chosen].0;
-                this.outline_shapes(window, cx, move |outline| {
-                    Self::some_line(outline).compound = compound
-                });
-            }));
+        let compounds =
+            div()
+                .flex()
+                .flex_row()
+                .gap_1()
+                .children(COMPOUNDS.into_iter().enumerate().map(|(at, (each, name))| {
+                    self.compound_tile(at, each, name, each == compound, cx)
+                }));
         let cap = outline.as_ref().map_or(Cap::Flat, |line| line.cap);
         let caps = CAPS
             .into_iter()
@@ -322,22 +312,57 @@ impl PresentationWindow {
             }));
         div()
             .id("shape-outline-panel")
-            .w(px(324.))
+            .w(px(300.))
             .flex()
             .flex_col()
             .gap_2()
             .child(kinds)
             .child(body)
             .child(row("复合类型", compounds.into_any_element()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_3()
-                    .child(row("端点类型", caps.into_any_element()))
-                    .child(row("连接类型", joins.into_any_element())),
-            )
+            .child(row("端点类型", caps.into_any_element()))
+            .child(row("连接类型", joins.into_any_element()))
             .into_any_element()
+    }
+
+    /// One of 复合类型's pictures: a thick line made that way.
+    fn compound_tile(
+        &self,
+        at: usize,
+        compound: Compound,
+        name: &'static str,
+        chosen: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let theme = self.presentation.theme();
+        let palette = theme.palette();
+        let paper = theme.background_color();
+        let line = Outline {
+            compound,
+            ..Outline::new(theme.text_color(), 6 * PT)
+        };
+        let picture = self
+            .home
+            .previews
+            .get(&("compound", &line, &palette, paper), || {
+                style_preview::line_image(&line, &palette, paper, (44.0, 20.0), 2.0)
+            });
+        let look = cx.theme();
+        let (border, primary) = (look.border, look.primary);
+        Button::new(("shape-outline-compound", at))
+            .ghost()
+            .xsmall()
+            .p_0p5()
+            .tooltip(name)
+            .accessibility_label(name)
+            .selected(chosen)
+            .border_1()
+            .border_color(if chosen { primary } else { border })
+            .children(picture.map(|picture| img(picture).w(px(44.)).h(px(20.))))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.outline_shapes(window, cx, move |outline| {
+                    Self::some_line(outline).compound = compound
+                });
+            }))
     }
 
     /// 渐变线: the line's colour in 浅色变体 and 深色变体, and the colour
@@ -452,8 +477,16 @@ impl PresentationWindow {
     }
 
     /// A picture of the theme's first accent drawn with `effects`, on the
-    /// slide's own colour.
+    /// slide's own colour. Soft edges as wide as a slide's shapes take
+    /// would fade a picture this small away, so the picture shows them
+    /// narrower, each wider than the one before.
     fn effect_picture(&self, effects: &Effects) -> Option<Arc<RenderImage>> {
+        let mut effects = effects.clone();
+        if let Some(edge) = effects.soft_edge {
+            let points = edge as f32 / PT as f32;
+            effects.soft_edge = Some((points.sqrt() * 1.3 * PT as f32).round() as i64);
+        }
+        let effects = &effects;
         let theme = self.presentation.theme();
         let palette = theme.palette();
         let paper = theme.background_color();
@@ -500,6 +533,32 @@ impl PresentationWindow {
             }))
     }
 
+    /// A gallery's first row: no effect of its kind.
+    fn effect_none(
+        &self,
+        id: ElementId,
+        name: &'static str,
+        apply: impl Fn(&mut Effects) + Clone + 'static,
+        now: &Effects,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let mut picked = now.clone();
+        apply(&mut picked);
+        Button::new(id)
+            .ghost()
+            .compact()
+            .w_full()
+            .justify_start()
+            .icon(IconName::Ban)
+            .label(name)
+            .selected(picked == *now)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.home.shape.effects_open = false;
+                let apply = apply.clone();
+                this.change_effects(window, cx, move |effects| apply(effects));
+            }))
+    }
+
     /// 形状效果: 阴影, 映像, 发光 and 柔化边缘, each a gallery of
     /// PowerPoint's presets.
     pub(super) fn effects_button(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -516,30 +575,39 @@ impl PresentationWindow {
                 this.home.shape.effects_kind = *chosen;
                 cx.notify();
             }));
-        let presets = |list: &'static [Preset], id: &'static str, cx: &mut Context<Self>| {
+        let tiles = |list: &'static [Preset], id: &'static str, cx: &mut Context<Self>| {
             list.iter()
                 .enumerate()
+                .skip(1)
                 .map(|(at, preset)| {
                     let apply = preset.apply;
                     self.effect_tile((id, at).into(), preset.name.into(), apply, &now, cx)
                 })
                 .collect::<Vec<_>>()
         };
-        let (columns, tiles) = match kind {
-            1 => (5, presets(&REFLECTIONS, "shape-reflection", cx)),
+        let none = |list: &'static [Preset], id: &'static str, cx: &mut Context<Self>| {
+            let preset = &list[0];
+            self.effect_none((id, 0usize).into(), preset.name, preset.apply, &now, cx)
+        };
+        let (none, sections) = match kind {
+            1 => (
+                none(&REFLECTIONS, "shape-reflection", cx),
+                vec![("映像变体", 3, tiles(&REFLECTIONS, "shape-reflection", cx))],
+            ),
             2 => {
-                let mut tiles = vec![self.effect_tile(
+                let none = self.effect_none(
                     ("shape-glow", 0usize).into(),
-                    "无发光".into(),
+                    "无发光",
                     |effects: &mut Effects| effects.glow = None,
                     &now,
                     cx,
-                )];
+                );
+                let mut glows = Vec::new();
                 for (row, points) in GLOW_SIZES.into_iter().enumerate() {
                     for (column, accent) in GLOW_ACCENTS.into_iter().enumerate() {
                         let name = format!("发光：{points} 磅；着色 {}", column + 1);
                         let at = 1 + row * GLOW_ACCENTS.len() + column;
-                        tiles.push(self.effect_tile(
+                        glows.push(self.effect_tile(
                             ("shape-glow", at).into(),
                             name.into(),
                             move |effects: &mut Effects| effects.glow = Some(glow(accent, points)),
@@ -548,33 +616,37 @@ impl PresentationWindow {
                         ));
                     }
                 }
-                (6, tiles)
+                (none, vec![("发光变体", 6, glows)])
             }
             3 => {
-                let tiles = SOFT_EDGES
+                let soft = |at: usize, points: f32, cx: &mut Context<Self>| {
+                    let edge = (points * PT as f32).round() as i64;
+                    let apply =
+                        move |effects: &mut Effects| effects.soft_edge = (edge > 0).then_some(edge);
+                    let id = ("shape-soft-edge", at).into();
+                    if points == 0.0 {
+                        self.effect_none(id, "无柔化边缘", apply, &now, cx)
+                    } else {
+                        self.effect_tile(id, format!("{points} 磅").into(), apply, &now, cx)
+                    }
+                };
+                let none = soft(0, SOFT_EDGES[0], cx);
+                let edges = SOFT_EDGES
                     .into_iter()
                     .enumerate()
-                    .map(|(at, points)| {
-                        let name = if points == 0.0 {
-                            "无柔化边缘".to_string()
-                        } else {
-                            format!("{points} 磅")
-                        };
-                        let edge = (points * PT as f32).round() as i64;
-                        self.effect_tile(
-                            ("shape-soft-edge", at).into(),
-                            name.into(),
-                            move |effects: &mut Effects| {
-                                effects.soft_edge = (edge > 0).then_some(edge)
-                            },
-                            &now,
-                            cx,
-                        )
-                    })
+                    .skip(1)
+                    .map(|(at, points)| soft(at, points, cx))
                     .collect();
-                (4, tiles)
+                (none, vec![("柔化边缘变体", 3, edges)])
             }
-            _ => (5, presets(&SHADOWS, "shape-shadow", cx)),
+            _ => {
+                let mut outer = tiles(&SHADOWS, "shape-shadow", cx);
+                let inner = outer.split_off(9);
+                (
+                    none(&SHADOWS, "shape-shadow", cx),
+                    vec![("外部", 3, outer), ("内部", 3, inner)],
+                )
+            }
         };
         let muted = cx.theme().muted_foreground;
         let note = match kind {
@@ -605,7 +677,21 @@ impl PresentationWindow {
                     .flex_col()
                     .gap_2()
                     .child(kinds)
-                    .child(div().grid().grid_cols(columns).gap_1().children(tiles))
+                    .child(none)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_3()
+                            .children(sections.into_iter().map(|(heading, columns, tiles)| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().text_xs().text_color(muted).child(heading))
+                                    .child(div().grid().grid_cols(columns).gap_1().children(tiles))
+                            })),
+                    )
                     .child(div().text_xs().text_color(muted).child(note)),
             )
             .into_any_element()
