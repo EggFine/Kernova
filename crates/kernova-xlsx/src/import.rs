@@ -1,14 +1,16 @@
 //! Reading an XLSX package into a workbook.
 
 use crate::XlsxError;
-use crate::vocab::{DEFAULT_THEME, border_kind, builtin_format, indexed_color};
+use crate::vocab::{
+    DEFAULT_THEME, PORTABLE_FORMATS, border_kind, border_style_name, builtin_format, indexed_color,
+};
 use kernova_ooxml::xml::Element;
 use kernova_ooxml::{Package, is_legacy_office, package::rel_type};
 use kernova_sheet::formula::{offset_text, parse};
 use kernova_sheet::{
     AutoFilter, BorderLine, Borders, Cell, CellContent, CellError, CellRange, CellRef, CellStyle,
     Color, ColumnFilter, Condition, FilterOp, HAlign, Metadata, PageScale, Paper, SheetProps,
-    StyleId, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable, parse_column,
+    StyleId, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -61,7 +63,29 @@ impl Reader<'_> {
     }
 }
 
-pub(crate) fn import(bytes: &[u8]) -> Result<crate::ImportedWorkbook, XlsxError> {
+/// A workbook read from a file, and where in the file it came from.
+pub(crate) struct Read {
+    pub workbook: Workbook,
+    pub warnings: Vec<String>,
+    /// The main part.
+    pub main: String,
+    /// The worksheets, in the order of the workbook's sheets.
+    pub sheets: Vec<SheetPart>,
+    pub styles: Option<String>,
+    pub strings: Option<String>,
+    /// The workbook's style for each cell format of the file.
+    pub formats: Vec<StyleId>,
+    pub date1904: bool,
+}
+
+pub(crate) struct SheetPart {
+    pub part: String,
+    /// Its place among all the file's sheets, those Kernova does not read
+    /// included.
+    pub tab: usize,
+}
+
+pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
     if is_legacy_office(bytes) {
         return Err(XlsxError::Invalid(
             "这是旧版 Excel 97-2003 工作簿（.xls），或者是设有打开密码的 Excel 文件。Kernova 只能打开 .xlsx 格式的工作簿：请先在 Excel 或 WPS 中去掉密码，或者另存为 .xlsx。".into(),
@@ -102,18 +126,19 @@ pub(crate) fn import(bytes: &[u8]) -> Result<crate::ImportedWorkbook, XlsxError>
         None => DEFAULT_THEME,
     };
     let mut builder = Workbook::builder();
-    let style_map = match rels.part_of_type(rel_type::STYLES).map(str::to_owned) {
-        Some(part) => match reader.xml(&part)? {
+    let styles_part = rels.part_of_type(rel_type::STYLES).map(str::to_owned);
+    let formats = match &styles_part {
+        Some(part) => match reader.xml(part)? {
             Some(styles) => read_styles(&styles, &theme, &mut builder, &mut warnings),
-            None => Vec::new(),
+            None => Formats::default(),
         },
-        None => Vec::new(),
+        None => Formats::default(),
     };
-    let strings = match rels
+    let strings_part = rels
         .part_of_type(rel_type::SHARED_STRINGS)
-        .map(str::to_owned)
-    {
-        Some(part) => match reader.xml(&part)? {
+        .map(str::to_owned);
+    let strings = match &strings_part {
+        Some(part) => match reader.xml(part)? {
             Some(sst) => read_shared_strings(&sst, &mut warnings)?,
             None => Vec::new(),
         },
@@ -168,6 +193,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<crate::ImportedWorkbook, XlsxError>
         .unwrap_or(0);
     let mut total_cells = 0usize;
     let mut active = 0usize;
+    let mut parts = Vec::new();
     let sheets: Vec<Element> = workbook_xml
         .child("x:sheets")
         .map(|s| s.children_named("x:sheet").cloned().collect())
@@ -192,15 +218,8 @@ pub(crate) fn import(bytes: &[u8]) -> Result<crate::ImportedWorkbook, XlsxError>
         };
         let state = entry.attr("state").unwrap_or("visible");
         let hidden = state == "hidden" || state == "veryHidden";
-        let (mut props, cells) = read_sheet(
-            &xml,
-            &strings,
-            &style_map,
-            &theme,
-            &mut builder,
-            date1904,
-            &mut warnings,
-        )?;
+        let (mut props, cells) =
+            read_sheet(&xml, &strings, &formats, &theme, date1904, &mut warnings)?;
         if let Some(area) = print_area(&workbook_xml, tab) {
             props.page.print_area = Some(area);
         }
@@ -226,6 +245,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<crate::ImportedWorkbook, XlsxError>
         props.name = name;
         props.hidden = hidden;
         let index = builder.sheet(props, cells);
+        parts.push(SheetPart { part, tab });
         if tab == active_tab {
             active = index;
         }
@@ -242,10 +262,28 @@ pub(crate) fn import(bytes: &[u8]) -> Result<crate::ImportedWorkbook, XlsxError>
         );
     }
     builder.active(active);
-    Ok(crate::ImportedWorkbook {
+    Ok(Read {
         workbook: builder.build(),
         warnings: warnings.list,
+        main,
+        sheets: parts,
+        styles: styles_part,
+        strings: strings_part,
+        formats: formats.styles,
+        date1904,
     })
+}
+
+/// The cell formats of a file, by their place in it.
+#[derive(Default)]
+struct Formats {
+    styles: Vec<StyleId>,
+    /// Whether an empty cell with the format shows nothing.
+    blank: Vec<bool>,
+    /// Whether the format shows numbers as dates.
+    dates: Vec<bool>,
+    /// Whether the first looks like Kernova's first style.
+    usual: bool,
 }
 
 fn read_core(core: &Element) -> Metadata {
@@ -352,14 +390,93 @@ fn flag(element: Option<&Element>) -> bool {
     element.is_some_and(|e| !matches!(e.attr("val"), Some("0" | "false" | "none")))
 }
 
-/// Reads styles.xml's cell formats into workbook styles, giving the style
-/// of each `xf` by its place.
+/// Whether a font, a fill, a border and a cell format hold nothing but what
+/// a [`CellStyle`] does, written as Kernova writes it. Of a format that
+/// holds more, the style remembers which it was.
+struct Plain;
+
+impl Plain {
+    fn color(color: &Element) -> bool {
+        match color.attrs.as_slice() {
+            [(name, value)] => match name.as_str() {
+                "rgb" => value.len() == 8 && value.starts_with("FF"),
+                "theme" => value == "1",
+                "indexed" => value == "64",
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn font(font: &Element) -> bool {
+        font.elements().all(|e| match e.name.as_str() {
+            "x:b" | "x:i" | "x:strike" => e.attrs.is_empty(),
+            "x:u" => e.attrs.is_empty(),
+            "x:sz" | "x:name" => true,
+            "x:family" => e.attr("val") == Some("2"),
+            "x:color" => Plain::color(e) && e.attr("indexed").is_none(),
+            _ => false,
+        }) && font.child("x:name").is_some()
+            && font.child("x:sz").is_some()
+    }
+
+    fn fill(fill: &Element) -> bool {
+        fill.child("x:patternFill")
+            .is_some_and(|pattern| match pattern.attr("patternType") {
+                None | Some("none") => true,
+                Some("solid") => pattern
+                    .child("x:fgColor")
+                    .is_some_and(|c| c.attr("rgb").is_some() && Plain::color(c)),
+                _ => false,
+            })
+    }
+
+    fn border(border: &Element) -> bool {
+        border.attrs.is_empty()
+            && border.elements().all(|side| {
+                let empty = side.attrs.is_empty() && side.elements().next().is_none();
+                match side.name.as_str() {
+                    "x:left" | "x:right" | "x:top" | "x:bottom" => {
+                        empty
+                            || side.attr("style").is_some_and(|style| {
+                                border_kind(style).is_some_and(|k| border_style_name(k) == style)
+                            }) && side
+                                .child("x:color")
+                                .is_some_and(|c| Plain::color(c) && c.attr("theme").is_none())
+                    }
+                    "x:diagonal" => empty,
+                    _ => false,
+                }
+            })
+    }
+
+    fn format(xf: &Element) -> bool {
+        xf.attrs.iter().all(|(name, value)| match name.as_str() {
+            "numFmtId" => value
+                .parse()
+                .is_ok_and(|id: u32| id == 0 || id >= 164 || PORTABLE_FORMATS.contains(&id)),
+            "xfId" => value == "0",
+            "quotePrefix" | "pivotButton" => value == "0" || value == "false",
+            _ => true,
+        }) && xf.elements().all(|e| {
+            e.is("x:alignment")
+                && e.attrs.iter().all(|(name, value)| match name.as_str() {
+                    "horizontal" => value != "distributed",
+                    "vertical" => matches!(value.as_str(), "top" | "center" | "bottom"),
+                    "wrapText" => true,
+                    _ => false,
+                })
+        })
+    }
+}
+
+/// Reads styles.xml's cell formats into workbook styles.
 fn read_styles(
     styles: &Element,
     theme: &[Color; 12],
     builder: &mut WorkbookBuilder,
     warnings: &mut Warnings,
-) -> Vec<StyleId> {
+) -> Formats {
     let mut formats: HashMap<u32, String> = HashMap::new();
     if let Some(list) = styles.child("x:numFmts") {
         for fmt in list.children_named("x:numFmt") {
@@ -456,11 +573,20 @@ fn read_styles(
                 .collect()
         })
         .unwrap_or_default();
-    let Some(xfs) = styles.child("x:cellXfs") else {
-        return Vec::new();
+    let plain = |list: &str, item: &str, f: fn(&Element) -> bool| -> Vec<bool> {
+        styles
+            .child(list)
+            .map(|list| list.children_named(item).map(f).collect())
+            .unwrap_or_default()
     };
-    let mut map = Vec::new();
-    for xf in xfs.children_named("x:xf").take(MAX_STYLES) {
+    let plain_fonts = plain("x:fonts", "x:font", Plain::font);
+    let plain_fills = plain("x:fills", "x:fill", Plain::fill);
+    let plain_borders = plain("x:borders", "x:border", Plain::border);
+    let mut map = Formats::default();
+    let Some(xfs) = styles.child("x:cellXfs") else {
+        return map;
+    };
+    for (place, xf) in xfs.children_named("x:xf").take(MAX_STYLES).enumerate() {
         let index = |name: &str| {
             xf.attr(name)
                 .and_then(|v| v.parse::<usize>().ok())
@@ -517,7 +643,25 @@ fn read_styles(
                 warnings.add("rotation", "单元格中文字的旋转方向未导入。");
             }
         }
-        map.push(builder.style(style));
+        let is_plain = |list: &[bool], name: &str| list.get(index(name)).is_none_or(|p| *p);
+        let plain = Plain::format(xf)
+            && is_plain(&plain_fonts, "fontId")
+            && is_plain(&plain_fills, "fillId")
+            && is_plain(&plain_borders, "borderId");
+        map.blank.push(style.is_default());
+        map.dates.push(is_date_code(style.format_code()));
+        // The first format is what a cell without one has. Where it looks
+        // like Kernova's own first style, it is that style, and a style
+        // that remembers no format is taken to differ from it. In a file
+        // with another usual font, every style remembers its own.
+        let usual = map.usual || (place == 0 && style.is_default());
+        if place == 0 {
+            map.usual = usual;
+        }
+        if !(place == 0 && usual) && !(plain && usual) {
+            style.file_format = Some(place as u32);
+        }
+        map.styles.push(builder.style(style));
     }
     map
 }
@@ -578,7 +722,7 @@ fn iso_serial(text: &str) -> Option<f64> {
     Some(serial)
 }
 
-fn is_date_code(code: &str) -> bool {
+pub(crate) fn is_date_code(code: &str) -> bool {
     let mut quoted = false;
     for c in code.chars() {
         match c {
@@ -723,17 +867,14 @@ fn condition_of(operator: Option<&str>, val: &str) -> Condition {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_sheet(
     xml: &Element,
     strings: &[String],
-    style_map: &[StyleId],
+    formats: &Formats,
     theme: &[Color; 12],
-    builder: &mut WorkbookBuilder,
     date1904: bool,
     warnings: &mut Warnings,
 ) -> Result<(SheetProps, BTreeMap<CellRef, Cell>), XlsxError> {
-    let _ = builder;
     let mut props = SheetProps::default();
     if let Some(color) = xml
         .child("x:sheetPr")
@@ -809,7 +950,7 @@ fn read_sheet(
     }
     let mut cells: BTreeMap<CellRef, Cell> = BTreeMap::new();
     // Shared formulas by index: the master's place and text.
-    let mut shared: HashMap<String, (CellRef, Option<String>)> = HashMap::new();
+    let mut shared: HashMap<String, (CellRef, String)> = HashMap::new();
     let mut next_row = 0u32;
     if let Some(data) = xml.child("x:sheetData") {
         for row in data.children_named("x:row") {
@@ -850,10 +991,15 @@ fn read_sheet(
                 if !at.is_valid() {
                     continue;
                 }
-                let style = c
+                // A cell that names no format has the first.
+                let format = c
                     .attr("s")
                     .and_then(|s| s.parse::<usize>().ok())
-                    .and_then(|s| style_map.get(s).copied())
+                    .unwrap_or(0);
+                let style = formats
+                    .styles
+                    .get(format)
+                    .copied()
                     .unwrap_or(StyleId::DEFAULT);
                 let kind = c.attr("t").unwrap_or("n");
                 let v = c.child("x:v").map(|v| v.text());
@@ -884,8 +1030,7 @@ fn read_sheet(
                 };
                 let value = match value {
                     Value::Number(n) if date1904 && !c.child("x:f").is_some() => {
-                        let code = builder_style_code(style, style_map, builder);
-                        if code.as_deref().is_some_and(is_date_code) {
+                        if formats.dates.get(format).copied().unwrap_or(false) {
                             Value::Number(n + 1462.0)
                         } else {
                             Value::Number(n)
@@ -901,16 +1046,15 @@ fn read_sheet(
                         "shared" => {
                             let si = f.attr("si").unwrap_or("").to_owned();
                             if !text.trim().is_empty() {
-                                let canonical = parse(&text).ok().map(|e| e.to_text());
-                                shared.insert(si, (at, canonical.clone()));
-                                canonical.or(Some(text.clone()))
+                                shared.insert(si, (at, text.clone()));
+                                Some(text.clone())
                             } else {
                                 match shared.get(&si) {
-                                    Some((master, Some(master_text))) => offset_text(
+                                    Some((master, master_text)) => Some(offset_text(
                                         master_text,
                                         i64::from(at.row) - i64::from(master.row),
                                         i64::from(at.col) - i64::from(master.col),
-                                    ),
+                                    )),
                                     _ => {
                                         warnings.add("shared", "有些共享公式 Kernova 无法读取，这些单元格只保留了计算结果。");
                                         None
@@ -949,8 +1093,10 @@ fn read_sheet(
                         };
                     }
                 }
+                let blank = formats.blank.get(format).copied().unwrap_or(true)
+                    && content == CellContent::default();
                 let cell = Cell { content, style };
-                if !cell.is_blank() {
+                if !blank {
                     cells.insert(at, cell);
                     if cells.len() > MAX_CELLS_PER_SHEET {
                         return Err(XlsxError::TooLarge("worksheet".into()));
@@ -983,16 +1129,6 @@ fn read_sheet(
             warnings.add(kind, message);
         }
     }
-    let _ = parse_column;
     props.filter = filter;
     Ok((props, cells))
-}
-
-/// The number format of a style the builder holds.
-fn builder_style_code(
-    style: StyleId,
-    _map: &[StyleId],
-    builder: &WorkbookBuilder,
-) -> Option<String> {
-    builder.style_code(style)
 }

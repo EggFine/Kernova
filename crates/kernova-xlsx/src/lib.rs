@@ -12,10 +12,12 @@
 
 mod export;
 mod import;
+mod patch;
 mod vocab;
 
 use kernova_ooxml::OpcError;
-use kernova_sheet::Workbook;
+use kernova_sheet::{SheetId, SourceFile, StyleId, Workbook};
+use std::collections::HashMap;
 
 /// A workbook read from an XLSX file, with notes on what could not be
 /// carried over.
@@ -59,27 +61,78 @@ impl From<OpcError> for XlsxError {
     }
 }
 
-/// Reads an XLSX file (or an XLSM file, without its macros) into a
-/// workbook.
+/// The kinds of file this crate writes, which say of themselves what they
+/// are: Excel refuses to open one whose name says something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// `.xlsx`, which holds no macros.
+    Workbook,
+    /// `.xlsm`, which may hold macros.
+    MacroWorkbook,
+}
+
+/// A workbook written as a file, and what is needed to keep the file in
+/// one of Kernova's own.
+#[derive(Clone, Debug)]
+pub struct Exported {
+    pub bytes: Vec<u8>,
+    /// The ids of the file's worksheets in the workbook, in its order.
+    pub ids: Vec<SheetId>,
+    /// The file's cell format of each style that has one.
+    pub formats: HashMap<StyleId, u32>,
+    /// Whether a digital signature was taken off: it was for the file as
+    /// it was.
+    pub signature_removed: bool,
+}
+
+/// Reads an XLSX or XLSM file into a workbook, which keeps the file as its
+/// [source](Workbook::source).
 ///
 /// Content the model cannot hold, such as charts, pictures, comments,
-/// conditional formatting or pivot tables, is dropped; each kind of loss
-/// is reported once in [`ImportedWorkbook::warnings`]. Sheets are numbered
-/// afresh from `ws1`. Formulas Kernova cannot evaluate keep the values the
-/// file had.
+/// conditional formatting or pivot tables, does not show, and stays in the
+/// source for [`export`] to write back; each kind is reported once in
+/// [`ImportedWorkbook::warnings`]. Sheets are numbered afresh from `ws1`.
+/// Formulas Kernova cannot evaluate keep the values the file had.
 pub fn import(bytes: &[u8]) -> Result<ImportedWorkbook, XlsxError> {
-    import::import(bytes)
+    let read = import::import(bytes)?;
+    let mut workbook = read.workbook;
+    workbook.set_source(Some(SourceFile::new(bytes.to_vec())));
+    Ok(ImportedWorkbook {
+        workbook,
+        warnings: read.warnings,
+    })
 }
 
-/// Writes a workbook as an XLSX file.
+/// Writes a workbook as an XLSX file: into its [source](Workbook::source)
+/// if it has one, so that everything Kernova does not show stays, except
+/// for macros, which such a file cannot hold.
 pub fn export(workbook: &Workbook) -> Result<Vec<u8>, XlsxError> {
-    export::export(workbook, false)
+    Ok(export_as(workbook, FileKind::Workbook)?.bytes)
 }
 
-/// Writes a workbook as an XLSM file, the kind that may hold macros:
-/// Excel only opens a file named `.xlsm` if its content says so too.
+/// Writes a workbook as a file of a kind, as [`export`] does.
+pub fn export_as(workbook: &Workbook, kind: FileKind) -> Result<Exported, XlsxError> {
+    if let Some(source) = workbook.source() {
+        let patched = patch::patch(workbook, source, Some(kind))?;
+        return Ok(Exported {
+            bytes: patched.bytes,
+            ids: patched.ids,
+            formats: patched.formats,
+            signature_removed: patched.signature_removed,
+        });
+    }
+    Ok(Exported {
+        bytes: export::export(workbook, kind == FileKind::MacroWorkbook)?,
+        ids: workbook.sheets().iter().map(|sheet| sheet.id()).collect(),
+        formats: HashMap::new(),
+        signature_removed: false,
+    })
+}
+
+/// Writes a workbook as an XLSM file, the kind that may hold macros; the
+/// source's stay in it.
 pub fn export_macro_enabled(workbook: &Workbook) -> Result<Vec<u8>, XlsxError> {
-    export::export(workbook, true)
+    Ok(export_as(workbook, FileKind::MacroWorkbook)?.bytes)
 }
 
 #[cfg(test)]

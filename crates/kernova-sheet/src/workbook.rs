@@ -3,8 +3,10 @@
 use crate::error::InvalidWorkbook;
 use crate::formula::eval::recalculate;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
-use crate::{Cell, CellRange, CellRef, CellStyle, Sheet, SheetId, SheetProps, StyleId, Value};
-use kernova_document::Metadata;
+use crate::{
+    Cell, CellRange, CellRef, CellStyle, Change, Sheet, SheetId, SheetProps, StyleId, Value,
+};
+use kernova_document::{Metadata, SourceFile};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -27,6 +29,11 @@ pub struct Workbook {
     pub(crate) names: BTreeMap<String, DefinedName>,
     #[serde(skip)]
     pub(crate) next_sheet_id: u64,
+    /// The file the workbook came from, and how its cells have moved since.
+    #[serde(skip)]
+    pub(crate) source: Option<SourceFile>,
+    #[serde(skip)]
+    pub(crate) trail: Vec<Change>,
 }
 
 /// A name the workbook defines, as Excel's 定义名称: what it refers to is
@@ -114,6 +121,33 @@ impl Workbook {
 
     pub fn sheets(&self) -> &[Sheet] {
         &self.sheets
+    }
+
+    /// The Excel file the workbook came from, if any, for saving into it.
+    pub fn source(&self) -> Option<&SourceFile> {
+        self.source.as_ref()
+    }
+
+    /// Says which Excel file holds the workbook as it is now, or that none
+    /// does. Its cells are followed from here on.
+    pub fn set_source(&mut self, source: Option<SourceFile>) {
+        self.source = source;
+        self.trail.clear();
+    }
+
+    /// The edits that moved cells since the workbook was as its source has
+    /// it, first to last. An undo takes them back.
+    pub fn trail(&self) -> &[Change] {
+        &self.trail
+    }
+
+    /// Sets which cell format of its source each style started as, by the
+    /// style's id, once the source is another file than the one it was
+    /// read from.
+    pub fn set_file_formats(&mut self, formats: impl Fn(StyleId) -> Option<u32>) {
+        for (index, style) in self.styles.iter_mut().enumerate().skip(1) {
+            style.file_format = formats(StyleId(index as u32));
+        }
     }
 
     pub fn sheet(&self, id: SheetId) -> Option<&Sheet> {
@@ -264,7 +298,9 @@ impl WorkbookBuilder {
     /// Adds a style, or finds the same one already added.
     pub fn style(&mut self, style: CellStyle) -> StyleId {
         let style = style.repaired();
-        if let Some(index) = self.styles.iter().position(|s| *s == style) {
+        // One for each format of the file is on its own by definition.
+        let shared = style.file_format.is_none();
+        if shared && let Some(index) = self.styles.iter().position(|s| *s == style) {
             return StyleId(index as u32);
         }
         self.styles.push(style);
@@ -351,6 +387,8 @@ impl WorkbookBuilder {
             styles: self.styles,
             active,
             names: self.names,
+            source: None,
+            trail: Vec::new(),
         };
         workbook.recalculate();
         workbook
@@ -477,6 +515,8 @@ impl TryFrom<WorkbookData> for Workbook {
             active,
             names,
             next_sheet_id,
+            source: None,
+            trail: Vec::new(),
         };
         workbook.recalculate();
         Ok(workbook)

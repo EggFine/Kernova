@@ -85,6 +85,22 @@ const NAMESPACES: &[(&str, &str)] = &[
         "ap",
     ),
     (
+        "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes",
+        "vt",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes",
+        "vt",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2014/chartex",
+        "cx",
+    ),
+    (
+        "http://schemas.microsoft.com/office/drawing/2010/slicer",
+        "sle",
+    ),
+    (
         "http://purl.oclc.org/ooxml/officeDocument/extendedProperties",
         "ap",
     ),
@@ -252,7 +268,7 @@ impl Element {
 
 /// Decodes the bytes of a part: UTF-8 with or without a byte order mark, or
 /// UTF-16 with one. Invalid UTF-8 is replaced rather than rejected.
-pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
+pub fn decode(bytes: &[u8]) -> Cow<'_, str> {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return String::from_utf8_lossy(rest);
     }

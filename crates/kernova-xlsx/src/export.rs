@@ -6,6 +6,7 @@ use crate::vocab::{
     border_style_name,
 };
 use kernova_ooxml::PackageWriter;
+use kernova_ooxml::tree::{Elem, Item, Scope, fragment};
 use kernova_ooxml::xml::Writer;
 use kernova_sheet::formula::parse;
 use kernova_sheet::{
@@ -14,15 +15,17 @@ use kernova_sheet::{
     column_name,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
-const SHEET_CT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+pub(crate) const SHEET_CT: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
 
 /// The main part's content type in an `.xlsx` file.
-const WORKBOOK_CT: &str =
+pub(crate) const WORKBOOK_CT: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
 /// The same in an `.xlsm` file. Excel refuses to open a file whose
 /// extension and content type disagree, macros or not.
-const MACRO_WORKBOOK_CT: &str = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
+pub(crate) const MACRO_WORKBOOK_CT: &str = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
 
 pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>, XlsxError> {
     let mut package = PackageWriter::new();
@@ -44,7 +47,7 @@ pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>
     let active = workbook.sheet_index(workbook.active()).unwrap_or(0);
     let mut parts = Vec::new();
     for (index, sheet) in sheets.iter().enumerate() {
-        parts.push(worksheet(sheet, index == active, &mut strings));
+        parts.push(worksheet(sheet, index == active, Some(&mut strings)));
     }
     package.add("xl/sharedStrings.xml", &strings.write())?;
     for (index, part) in parts.iter().enumerate() {
@@ -199,7 +202,7 @@ fn app(workbook: &Workbook) -> String {
 
 /// A sheet's name as a reference writes it, quoted where it has to be.
 /// `销售!$A$1:$D$5`, as Excel's defined names refer to a range.
-fn absolute_range(sheet: &str, range: CellRange) -> String {
+pub(crate) fn absolute_range(sheet: &str, range: CellRange) -> String {
     let corner = |at: kernova_sheet::CellRef| format!("${}${}", column_name(at.col), at.row + 1);
     format!(
         "{}!{}:{}",
@@ -255,6 +258,19 @@ fn write_auto_filter(w: &mut Writer, filter: &AutoFilter) {
         w.close("filterColumn");
     }
     w.close("autoFilter");
+}
+
+/// The same as an element, for a sheet that has others around it.
+pub(crate) fn auto_filter(scope: &Arc<Scope>, filter: &AutoFilter) -> Elem {
+    let mut w = Writer::fragment();
+    write_auto_filter(&mut w, filter);
+    fragment(&w.finish(), "x", scope)
+        .into_iter()
+        .find_map(|item| match item {
+            Item::Elem(elem) => Some(elem),
+            _ => None,
+        })
+        .expect("it was just written")
 }
 
 /// A condition as a `customFilter`: its operator (none for 等于) and its
@@ -753,7 +769,9 @@ pub(crate) fn number(n: f64) -> String {
     }
 }
 
-fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String {
+/// A sheet's part. Without `strings`, its cells and rows are left out, for
+/// one that is put into a file with others.
+fn worksheet(sheet: &Sheet, active: bool, strings: Option<&mut SharedStrings>) -> String {
     let props = sheet.props();
     let mut w = Writer::new();
     w.open("worksheet", &[("xmlns", MAIN_NS), ("xmlns:r", REL_NS)]);
@@ -845,6 +863,74 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
         }
         w.close("cols");
     }
+    match strings {
+        Some(strings) => write_cells(&mut w, sheet, strings),
+        None => w.empty("sheetData", &[]),
+    }
+    if let Some(filter) = &props.filter {
+        write_auto_filter(&mut w, filter);
+    }
+    if !props.merges.is_empty() {
+        w.open("mergeCells", &[("count", &props.merges.len().to_string())]);
+        for merge in &props.merges {
+            w.empty(
+                "mergeCell",
+                &[("ref", &format!("{}:{}", merge.start, merge.end))],
+            );
+        }
+        w.close("mergeCells");
+    }
+    if props.page.gridlines {
+        w.empty("printOptions", &[("gridLines", "1")]);
+    }
+    w.empty(
+        "pageMargins",
+        &[
+            ("left", "0.7"),
+            ("right", "0.7"),
+            ("top", "0.75"),
+            ("bottom", "0.75"),
+            ("header", "0.3"),
+            ("footer", "0.3"),
+        ],
+    );
+    if !props.page.is_default() {
+        let paper = props.page.paper.xlsx_code().to_string();
+        let orientation = if props.page.landscape {
+            "landscape"
+        } else {
+            "portrait"
+        };
+        let mut attrs = vec![
+            ("paperSize", paper),
+            ("orientation", orientation.to_owned()),
+        ];
+        match props.page.scale {
+            PageScale::Percent(percent) => attrs.push(("scale", percent.to_string())),
+            PageScale::FitTo { wide, tall } => {
+                attrs.push(("fitToWidth", wide.to_string()));
+                attrs.push(("fitToHeight", tall.to_string()));
+            }
+        }
+        let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        w.empty("pageSetup", &attrs);
+    }
+    w.close("worksheet");
+    w.finish()
+}
+
+/// The part of a new sheet for a file that has others, with no cells yet.
+pub(crate) fn blank_sheet(sheet: &Sheet) -> String {
+    worksheet(sheet, false, None)
+}
+
+/// The part with the formats of a workbook that has none.
+pub(crate) fn blank_styles() -> String {
+    Styles::new(&[CellStyle::default()]).write()
+}
+
+fn write_cells(w: &mut Writer, sheet: &Sheet, strings: &mut SharedStrings) {
+    let props = sheet.props();
     w.open("sheetData", &[]);
     let mut rows: Vec<u32> = sheet.cells().map(|(at, _)| at.row).collect();
     rows.extend(props.rows.keys().copied());
@@ -932,59 +1018,9 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
         w.close("row");
     }
     w.close("sheetData");
-    if let Some(filter) = &props.filter {
-        write_auto_filter(&mut w, filter);
-    }
-    if !props.merges.is_empty() {
-        w.open("mergeCells", &[("count", &props.merges.len().to_string())]);
-        for merge in &props.merges {
-            w.empty(
-                "mergeCell",
-                &[("ref", &format!("{}:{}", merge.start, merge.end))],
-            );
-        }
-        w.close("mergeCells");
-    }
-    if props.page.gridlines {
-        w.empty("printOptions", &[("gridLines", "1")]);
-    }
-    w.empty(
-        "pageMargins",
-        &[
-            ("left", "0.7"),
-            ("right", "0.7"),
-            ("top", "0.75"),
-            ("bottom", "0.75"),
-            ("header", "0.3"),
-            ("footer", "0.3"),
-        ],
-    );
-    if !props.page.is_default() {
-        let paper = props.page.paper.xlsx_code().to_string();
-        let orientation = if props.page.landscape {
-            "landscape"
-        } else {
-            "portrait"
-        };
-        let mut attrs = vec![
-            ("paperSize", paper),
-            ("orientation", orientation.to_owned()),
-        ];
-        match props.page.scale {
-            PageScale::Percent(percent) => attrs.push(("scale", percent.to_string())),
-            PageScale::FitTo { wide, tall } => {
-                attrs.push(("fitToWidth", wide.to_string()));
-                attrs.push(("fitToHeight", tall.to_string()));
-            }
-        }
-        let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        w.empty("pageSetup", &attrs);
-    }
-    w.close("worksheet");
-    w.finish()
 }
 
-fn error_text(error: CellError) -> &'static str {
+pub(crate) fn error_text(error: CellError) -> &'static str {
     match error {
         CellError::Circular => "#VALUE!",
         other => other.as_str(),
