@@ -4,6 +4,7 @@ description = "Reading the text of PDF files into Kernova documents"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 # Checks how large compressed streams become before the parser decodes

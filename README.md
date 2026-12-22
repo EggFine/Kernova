@@ -209,6 +209,17 @@ macOS 上用 Cmd 代替 Ctrl。
 | 折叠 / 展开功能区 | Ctrl+F1，或双击选项卡 |
 | 放大 / 缩小 / 缩放到 100% | Ctrl+= / Ctrl+- / Ctrl+0，和本机 Word 一致；也可以用 Ctrl+滚轮、状态栏的缩放滑块（10%–500%） |
 
+## 许可
+
+Kernova 采用双重授权：开源许可证是 [GPL-3.0-only](LICENSE)，也可以向 EggFine 购买商业授权，详见[授权方式](COMMERCIAL.md)。
+
+- **GPL-3.0**：免费，商用也可以。发布 Kernova、改过的 Kernova，或用到 Kernova 代码的软件时，整个软件也要按 GPL-3.0 发布，并提供完整源码。
+- **商业授权**：给不想按 GPL-3.0 开源的软件用，可以闭源使用、修改和分发 Kernova 的代码。范围、期限和价格按双方签订的合同约定，请[开一个 issue](https://github.com/EggFine/Kernova/issues) 联系。
+- **只在内部用、不对外发布**：个人或公司内部使用、修改都可以，不用公开源码，也不用付费。
+- 用 Kernova 写的文档、表格和演示文稿归你自己，不受 GPL-3.0 约束。
+
+依赖的第三方库按各自的许可证授权；neo-ui 是 EggFine 的另一个项目，也是 GPL-3.0 或商业授权。贡献代码前请读[贡献指南](CONTRIBUTING.md)和[贡献者许可协议](CLA.md)。
+
 ## 项目结构
 
 | crate | 作用 |

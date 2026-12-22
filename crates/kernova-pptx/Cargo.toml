@@ -4,6 +4,7 @@ description = "PPTX (Office Open XML PresentationML) import and export for Kerno
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 kernova-ooxml.workspace = true

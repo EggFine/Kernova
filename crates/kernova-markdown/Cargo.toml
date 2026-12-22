@@ -4,6 +4,7 @@ description = "Markdown import and export for Kernova documents"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 kernova-document.workspace = true

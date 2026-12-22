@@ -4,6 +4,7 @@ description = "Kernova's paginated document editor view, built on GPUI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 # Finds the files of the fonts the layout used, to embed them in PDFs.

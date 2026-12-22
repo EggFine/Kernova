@@ -3,6 +3,7 @@ name = "kernova"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 anyhow = "1"
@@ -40,6 +41,9 @@ resolver = "3"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
+# Kernova is dual-licensed: GPL-3.0-only, or a commercial license from
+# EggFine; see LICENSE and COMMERCIAL.md.
+license = "GPL-3.0-only"
 
 [workspace.dependencies]
 async-channel = "2"
