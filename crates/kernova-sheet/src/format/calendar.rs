@@ -13,6 +13,14 @@ pub fn date_to_serial(year: i64, month: i64, day: i64) -> Option<f64> {
     (0..=2_958_465).contains(&serial).then_some(serial as f64)
 }
 
+/// The serial of the first day of a month, `month` from 1 to 12. It goes on
+/// below 0 for the months before Excel's calendar, from which days may be
+/// counted into it.
+pub(crate) fn month_start(year: i64, month: u32) -> f64 {
+    let days = days_from_civil(year, i64::from(month), 1) - days_from_civil(1899, 12, 31);
+    (if days >= 60 { days + 1 } else { days }) as f64
+}
+
 /// The date of a serial: `(year, month, day)`. Serial 0 is 1900-01-00 and
 /// 60 is 1900-02-29, as in Excel.
 pub fn serial_to_date(serial: f64) -> Option<(i64, u32, u32)> {

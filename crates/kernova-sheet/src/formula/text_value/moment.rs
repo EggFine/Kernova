@@ -24,16 +24,17 @@ pub(super) fn moment(chars: &[char]) -> Option<Reading> {
             return None;
         }
         let time = time(&mut scan)?;
-        if !scan.done() || time.days >= 1.0 {
+        if !scan.done() {
             return None;
         }
+        // 24:00 is the next day's midnight.
         return reading(day.serial + time.days, day.with_time);
     }
     let time = time(&mut scan)?;
     if scan.done() {
         return reading(time.days, time.format);
     }
-    if !scan.spaces() || time.days >= 1.0 {
+    if !scan.spaces() {
         return None;
     }
     let day = day(&mut scan)?;
