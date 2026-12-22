@@ -75,6 +75,7 @@ kernova-review = { path = "crates/kernova-review" }
 kernova-theme = { path = "crates/kernova-theme" }
 kernova-xlsx = { path = "crates/kernova-xlsx" }
 kernova-markdown = { path = "crates/kernova-markdown" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }

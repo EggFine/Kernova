@@ -1,9 +1,10 @@
 //! Writing slides: their shapes, text, pictures and tables.
 
 use super::template::{placeholder, root_namespaces, tree_start, xfrm};
+use crate::transition;
 use crate::vocab::URI_TABLE;
 use crate::xml::Writer;
-use kernova_ooxml::shapes;
+use kernova_ooxml::shapes::{self, Spelled, Spelling};
 use kernova_slides::{
     Alignment, Bullet, Color, Fill, Geometry, ImageId, PictureId, PlaceholderKind, Presentation,
     RunFormat, Shape, ShapeKind, Slide, Spacing, Table, TextBody, TextParagraph, TextRun,
@@ -22,12 +23,12 @@ pub(crate) struct SlideRels {
 }
 
 impl SlideRels {
-    /// `rId1` is the layout and `rId2` the notes slide.
-    pub fn new() -> Self {
+    /// Counts its ids up from `next`.
+    pub fn from(next: usize) -> Self {
         SlideRels {
             images: BTreeMap::new(),
             links: Vec::new(),
-            next: 3,
+            next,
         }
     }
 
@@ -47,7 +48,7 @@ impl SlideRels {
     }
 
     /// Finds pictures that fill something, by the presentation's images.
-    fn pictures<'a>(
+    pub fn pictures<'a>(
         &'a mut self,
         pres: &'a Presentation,
     ) -> impl FnMut(PictureId) -> Option<String> + 'a {
@@ -76,14 +77,8 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     }
     w.open("p:sld", &attrs);
     w.open("p:cSld", &[]);
-    // The theme's own background goes on each slide that has none, as the
-    // exported master has only the plain one.
-    if let Some(background) = slide
-        .background
-        .as_ref()
-        .or(pres.theme().background.as_ref())
-    {
-        background_fill(&mut w, pres, background, rels);
+    if let Some(background) = &slide.background {
+        background_fill(&mut w, pres, background, rels, &Spelled::of);
     }
     tree_start(&mut w);
     let mut fields = FieldIds::default();
@@ -110,8 +105,36 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     w.open("p:clrMapOvr", &[]);
     w.empty("a:masterClrMapping", &[]);
     w.close("p:clrMapOvr");
+    transition::write(&mut w, slide.transition.as_ref(), &slide.advance);
     w.close("p:sld");
     w.finish()
+}
+
+/// The element of one shape, for a slide that has others. `None` for a
+/// picture without its data.
+pub(crate) fn shape_part(
+    pres: &Presentation,
+    shape: &Shape,
+    id: u32,
+    rels: &mut SlideRels,
+) -> Option<String> {
+    let mut w = Writer::fragment();
+    let mut writer = ShapeWriter {
+        w: &mut w,
+        rels,
+        pres,
+        fields: &mut FieldIds::default(),
+    };
+    let id = id.to_string();
+    match &shape.kind {
+        ShapeKind::Geometry(geometry) => writer.geometry(&id, shape, geometry),
+        ShapeKind::Picture(picture) => {
+            pres.image(picture.image)?;
+            writer.picture(&id, shape, picture);
+        }
+        ShapeKind::Table(table) => writer.table(&id, shape, table),
+    }
+    Some(w.finish())
 }
 
 /// Gives each field its own id, a GUID as `a:fld` requires.
@@ -196,11 +219,21 @@ impl ShapeWriter<'_> {
             self.w.close("a:avLst");
         }
         self.w.close("a:prstGeom");
-        shapes::fill(self.w, &geometry.fill, &mut self.rels.pictures(self.pres));
+        shapes::fill(
+            self.w,
+            &geometry.fill,
+            &Spelled::of,
+            &mut self.rels.pictures(self.pres),
+        );
         if let Some(outline) = &geometry.outline {
-            shapes::outline(self.w, outline, &mut self.rels.pictures(self.pres));
+            shapes::outline(
+                self.w,
+                outline,
+                &Spelled::of,
+                &mut self.rels.pictures(self.pres),
+            );
         }
-        shapes::effects(self.w, &geometry.effects);
+        shapes::effects(self.w, &geometry.effects, &Spelled::of);
         self.w.close("p:spPr");
         if !connector {
             let indent = !matches!(
@@ -342,7 +375,12 @@ impl ShapeWriter<'_> {
                 match &cell.fill {
                     Some(fill) => {
                         self.w.open("a:tcPr", &cell_attrs);
-                        shapes::fill(self.w, fill, &mut self.rels.pictures(self.pres));
+                        shapes::fill(
+                            self.w,
+                            fill,
+                            &Spelled::of,
+                            &mut self.rels.pictures(self.pres),
+                        );
                         self.w.close("a:tcPr");
                     }
                     None => self.w.empty("a:tcPr", &cell_attrs),
@@ -480,7 +518,7 @@ impl ShapeWriter<'_> {
 
 /// Text with the colour that Kernova gives it over a fill where it has none
 /// of its own: Office would write it in the slide's text colour.
-fn colored(text: &TextBody, color: Option<Color>) -> Cow<'_, TextBody> {
+pub(crate) fn colored(text: &TextBody, color: Option<Color>) -> Cow<'_, TextBody> {
     let Some(color) = color else {
         return Cow::Borrowed(text);
     };
@@ -493,7 +531,7 @@ fn colored(text: &TextBody, color: Option<Color>) -> Cow<'_, TextBody> {
     Cow::Owned(text)
 }
 
-fn anchor_value(anchor: VerticalAnchor) -> &'static str {
+pub(crate) fn anchor_value(anchor: VerticalAnchor) -> &'static str {
     match anchor {
         VerticalAnchor::Top => "t",
         VerticalAnchor::Middle => "ctr",
@@ -589,21 +627,28 @@ fn paragraph_props(w: &mut Writer, paragraph: &TextParagraph, indent: bool) {
     w.close("a:pPr");
 }
 
-/// A slide's `p:bg`: a fill of any kind.
-fn background_fill(w: &mut Writer, pres: &Presentation, background: &Fill, rels: &mut SlideRels) {
+/// A slide's `p:bg`: a fill of any kind. `spell` says how colours are
+/// written.
+pub(crate) fn background_fill(
+    w: &mut Writer,
+    pres: &Presentation,
+    background: &Fill,
+    rels: &mut SlideRels,
+    spell: Spelling,
+) {
     if image_of(background).is_some_and(|image| pres.image(image).is_none()) {
         return;
     }
     w.open("p:bg", &[]);
     w.open("p:bgPr", &[]);
-    shapes::fill(w, background, &mut rels.pictures(pres));
+    shapes::fill(w, background, spell, &mut rels.pictures(pres));
     w.empty("a:effectLst", &[]);
     w.close("p:bgPr");
     w.close("p:bg");
 }
 
 pub(crate) fn solid_fill(w: &mut Writer, color: Color) {
-    shapes::fill(w, &color.into(), &mut |_| None);
+    shapes::fill(w, &color.into(), &Spelled::of, &mut |_| None);
 }
 
 /// A notes slide holding a slide's notes.

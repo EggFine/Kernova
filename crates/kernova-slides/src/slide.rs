@@ -1,7 +1,7 @@
 //! Slides and the layouts they start from.
 
 use crate::shape::{Placeholder, PlaceholderKind, Shape, ShapeKind};
-use crate::{Advance, EditError, ShapeId, SlideId, SlideSize, Transition};
+use crate::{Advance, EditError, FileOrigin, ShapeId, SlideId, SlideSize, Transition};
 use kernova_drawing::style::Fill;
 use kernova_shapes::text::TextBody;
 use kernova_shapes::{Frame, Geometry, check_fill};
@@ -155,6 +155,9 @@ pub struct Slide {
     /// When the show goes on from the slide.
     #[serde(default, skip_serializing_if = "Advance::is_default")]
     pub advance: Advance,
+    /// The slide of a PowerPoint file it was read from.
+    #[serde(skip)]
+    pub origin: FileOrigin,
 }
 
 /// The properties of a slide apart from its shapes, as they are changed
@@ -181,6 +184,7 @@ impl Slide {
             hidden: false,
             transition: None,
             advance: Advance::default(),
+            origin: FileOrigin::default(),
         }
     }
 

@@ -1015,16 +1015,16 @@ fn box_style(format: &RunFormat, defaults: &TextDefaults, level: u8) -> BoxStyle
         &defaults.fonts.body
     };
     let (latin, east_asian) = (fonts.latin.as_str(), fonts.east_asian.as_str());
+    // Text may name one of the theme's fonts.
+    let named = |font: &Option<String>, usual: &str| {
+        let font = font.as_deref().map(|font| defaults.fonts.resolve(font));
+        Some(font.unwrap_or(usual).to_owned())
+    };
     let link = format.link.is_some();
     BoxStyle {
         size: format.size.unwrap_or_else(|| defaults.size(level)),
-        font: Some(format.font.clone().unwrap_or_else(|| latin.to_owned())),
-        font_east_asian: Some(
-            format
-                .font_east_asian
-                .clone()
-                .unwrap_or_else(|| east_asian.to_owned()),
-        ),
+        font: named(&format.font, latin),
+        font_east_asian: named(&format.font_east_asian, east_asian),
         bold: format.bold.unwrap_or(defaults.bold),
         italic: format.italic.unwrap_or(false),
         underline: format.underline.unwrap_or(link),

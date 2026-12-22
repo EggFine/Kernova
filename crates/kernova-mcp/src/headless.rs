@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Why the tools for the other kinds of file do nothing here.
+const DOCUMENTS_ONLY: &str = "This tool works on a workbook or a presentation open in a Kernova window, and there is no such window. Ask the user to open the file in Kernova. Without a window only documents can be worked on.";
+
 /// A call of one of the file tools, with its arguments checked.
 enum FileCall<'a> {
     Open {
@@ -53,6 +56,9 @@ impl HeadlessDocument {
     /// session's document or file, so a session that did not choose between
     /// the window and headless work knows it now works headless.
     pub(crate) fn call(&mut self, tool: &str, arguments: &Value) -> (Result<Value, String>, bool) {
+        if tools::is_tool(tool) && !tools::Kind::Document.has(tool) {
+            return (Err(DOCUMENTS_ONLY.into()), false);
+        }
         if !matches!(tool, "open_document" | "new_document" | "save_document") {
             return self.document_tool(tool, arguments);
         }

@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     Block, BlockId, Changes, Document, EditError, History, ImageId, Origin, Paragraph, Position,
-    Range, RequestId, RunProps, Transaction, Tx,
+    Range, RequestId, Revision, RunProps, Transaction, Tx,
 };
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -164,6 +164,8 @@ pub struct Editor {
     /// The selection and time of the last [`Editor::format_selection`].
     last_formatting: Option<(Range, Instant)>,
     modified: bool,
+    /// The state that is in the file; `None` if none that undo reaches is.
+    saved: Option<Revision>,
     fonts: Option<FontBook>,
     /// The document as it was last laid out, and what changed since.
     layout: Option<Rc<DocumentLayout>>,
@@ -197,11 +199,13 @@ impl Focusable for Editor {
 impl Editor {
     pub fn new(doc: Document, cx: &mut Context<Self>) -> Self {
         let start = doc.start();
+        let history = History::default();
         let mut editor = Editor {
             focus_handle: cx.focus_handle(),
             words: PerBlock::new(&doc, words),
             doc,
-            history: History::default(),
+            saved: Some(history.revision()),
+            history,
             selection: Selection::collapsed(start),
             goal_x: None,
             pending: None,
@@ -249,6 +253,7 @@ impl Editor {
         self.goal_x = None;
         self.scroll = Point::default();
         self.modified = false;
+        self.saved = Some(self.history.revision());
         self.layout = None;
         self.not_laid_out = Changes::default();
         self.words = PerBlock::new(&self.doc, words);
@@ -268,14 +273,32 @@ impl Editor {
     /// recovered after a crash.
     pub fn mark_modified(&mut self, cx: &mut Context<Self>) {
         self.modified = true;
+        self.saved = None;
         cx.emit(EditorEvent::Edited);
         cx.notify();
     }
 
-    pub fn mark_saved(&mut self, cx: &mut Context<Self>) {
-        self.modified = false;
+    /// The state the document is in, to tell [`Editor::mark_saved`] what
+    /// was saved.
+    pub fn revision(&self) -> Revision {
+        self.history.revision()
+    }
+
+    /// Marks the document as saved the way it was at `saved`. What was
+    /// changed while the file was being written is not in it.
+    pub fn mark_saved(&mut self, saved: Revision, cx: &mut Context<Self>) {
+        self.saved = Some(saved);
+        self.modified = self.history.revision() != saved;
         cx.emit(EditorEvent::Edited);
         cx.notify();
+    }
+
+    /// Whether the user is in the middle of a word with an input method.
+    /// The word goes in as it is if the focus has gone elsewhere since.
+    pub fn is_composing(&self, window: &Window) -> bool {
+        self.composition.is_some()
+            && window.is_window_active()
+            && self.focus_handle.is_focused(window)
     }
 
     pub fn selection(&self) -> Selection {
@@ -478,6 +501,15 @@ impl Editor {
         cx.emit(EditorEvent::Edited);
     }
 
+    /// Follows a step the history took, which may lead back to what is in
+    /// the file.
+    fn stepped(&mut self, applied: &Transaction, window: &mut Window, cx: &mut Context<Self>) {
+        self.modified = Some(self.history.revision()) != self.saved;
+        self.follow(applied.changes(&self.doc));
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(EditorEvent::Edited);
+    }
+
     /// Follows a transaction that undo or redo applied, and selects what it
     /// says.
     fn follow_history(
@@ -496,7 +528,7 @@ impl Editor {
             upstream: false,
         };
         self.follow_comment_draft(applied);
-        self.changed(applied.changes(&self.doc), window, cx);
+        self.stepped(applied, window, cx);
         self.select(selection, window, cx);
     }
 

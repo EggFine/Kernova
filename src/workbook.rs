@@ -6,6 +6,7 @@
 //! and are saved in the format they came in, or as `.kns`, `.xlsx` or
 //! `.csv`.
 
+mod assistant;
 mod autosave;
 mod find;
 mod formulas;
@@ -21,6 +22,8 @@ mod sort;
 mod tests;
 mod view;
 
+use crate::assistant::{Sidebar, SidebarHost as _};
+use crate::file_window::undo_tooltip;
 use crate::workspace;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -31,7 +34,7 @@ use grid::SheetGrid;
 use kernova_format::{FileKind, FileStamp, WorkbookFormat};
 #[cfg(test)]
 use kernova_sheet::{CellRange, CellRef};
-use kernova_sheet::{SheetId, Workbook};
+use kernova_sheet::{Revision, SheetId, Workbook};
 use neo_ui::chrome::Titlebar;
 use neo_ui::grid::{DataGrid, EditMode, FormulaBar, GridEvent, GridSelection, GridViewState};
 use neo_ui::{Button, SheetTab, SheetTabs, Toast, ZoomControl};
@@ -88,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
     sort::bind_keys(cx);
     formulas::bind_keys(cx);
     names::bind_keys(cx);
+    crate::assistant::bind_keys(CONTEXT, cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -149,25 +153,6 @@ pub fn open_window(
     })
 }
 
-/// What to say when a file opens that holds more than shows here, or that
-/// shows otherwise than in Excel.
-fn told_on_opening(kept: &[String], otherwise: &[String]) -> Option<Toast> {
-    let mut lines = Vec::new();
-    if !kept.is_empty() {
-        lines.push(format!(
-            "这里还不显示：{}。保存时会原样留在文件里。",
-            kept.join("、")
-        ));
-    }
-    lines.extend_from_slice(otherwise);
-    let title = if kept.is_empty() {
-        "有些内容和原来的样子不同"
-    } else {
-        "有些内容这里还看不到"
-    };
-    (!lines.is_empty()).then(|| Toast::info(lines.join("\n")).title(title))
-}
-
 /// The file a workbook came from or was saved to.
 #[derive(Clone, Debug)]
 struct SheetFile {
@@ -208,8 +193,10 @@ pub struct WorkbookWindow {
     formula_bar_shown: bool,
     /// Where the sheet was last drawn, for 缩放到选定区域.
     sheet_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The AI assistant beside the sheet.
+    sidebar: Sidebar,
     /// The copy kept for after a crash.
-    autosave: Option<crate::recovery::Autosave>,
+    autosave: Option<crate::recovery::Autosave<Revision>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -276,11 +263,13 @@ impl WorkbookWindow {
             print: print::PrintState::new(cx),
             formula_bar_shown: true,
             sheet_bounds: Rc::default(),
+            sidebar: Sidebar::new(cx),
             autosave: None,
             _subscriptions: vec![heard, changed, typed, appearance],
         };
         this.update_title(window, cx);
         this.start_autosave(window, cx);
+        crate::agents::join(window, cx);
         this
     }
 
@@ -449,14 +438,22 @@ impl WorkbookWindow {
 
     // ----- Sheets ----------------------------------------------------------
 
-    /// Shows another sheet, with the selection and the scroll it had.
+    /// Shows another sheet, with the selection and the scroll it had, and
+    /// goes to it.
     fn select_sheet(&mut self, sheet: SheetId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_sheet(sheet, window, cx) {
+            self.focus_grid(window, cx);
+        }
+    }
+
+    /// Shows another sheet; whether it was another.
+    fn show_sheet(&mut self, sheet: SheetId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (now, state) = {
             let grid = self.grid.read(cx);
             (grid.delegate().sheet, grid.view_state())
         };
         if now == sheet || self.sheet_grid(cx).workbook.sheet(sheet).is_none() {
-            return;
+            return false;
         }
         self.views.insert(now, state);
         let restored = self.views.get(&sheet).cloned();
@@ -470,8 +467,8 @@ impl WorkbookWindow {
             }
             grid.refresh(cx);
         });
-        self.focus_grid(window, cx);
         cx.notify();
+        true
     }
 
     fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -583,7 +580,7 @@ impl WorkbookWindow {
                             dropped: Vec::new(),
                             stamp,
                         });
-                        let told = told_on_opening(&imported.kept, &imported.warnings);
+                        let told = workspace::told_on_opening(&imported.kept, &imported.warnings);
                         this.views.clear();
                         this.grid.update(cx, |grid, cx| {
                             *grid.delegate_mut() = SheetGrid::new(imported.workbook);
@@ -591,6 +588,8 @@ impl WorkbookWindow {
                             grid.set_selection(GridSelection::cell(Default::default()), cx);
                             grid.refresh(cx);
                         });
+                        crate::agents::file_replaced(cx);
+                        this.sidebar.file_replaced(cx);
                         this.update_title(window, cx);
                         this.focus_grid(window, cx);
                         if let Some(told) = told {
@@ -873,7 +872,9 @@ impl WorkbookWindow {
         cx: &mut Context<Self>,
     ) {
         file.dropped.clear();
-        let workbook = self.sheet_grid(cx).workbook_to_save();
+        let book = self.sheet_grid(cx);
+        // What is changed after the save is not in it.
+        let (workbook, revision) = (book.workbook_to_save(), book.revision());
         self.busy = true;
         cx.notify();
         let task = cx.background_spawn({
@@ -897,7 +898,7 @@ impl WorkbookWindow {
                         file.stamp = stamp;
                         this.file = Some(file);
                         this.grid
-                            .update(cx, |grid, _| grid.delegate_mut().mark_saved());
+                            .update(cx, |grid, _| grid.delegate_mut().mark_saved(revision));
                         this.update_title(window, cx);
                         if saved.signature_removed {
                             this.notify(
@@ -907,6 +908,12 @@ impl WorkbookWindow {
                                 window,
                                 cx,
                             );
+                        }
+                        if then_close && this.is_modified(cx) {
+                            // Changed meanwhile, as by the assistant.
+                            let file = this.file.clone().expect("just saved");
+                            let known = file.stamp.clone();
+                            return this.write_now(file, known, true, window, cx);
                         }
                         if then_close {
                             this.closing = true;
@@ -1004,6 +1011,7 @@ impl WorkbookWindow {
             (theme.foreground, theme.muted_foreground, theme.primary);
         let book = self.sheet_grid(cx);
         let (modified, can_undo, can_redo) = (book.is_modified(), book.can_undo(), book.can_redo());
+        let undo_tooltip = undo_tooltip(book.undo_origin());
         let name = div()
             .id("workbook-title")
             .flex()
@@ -1039,7 +1047,7 @@ impl WorkbookWindow {
             .ghost()
             .icon(IconName::Undo2)
             .accessibility_label("撤销")
-            .tooltip("撤销 (Ctrl+Z)")
+            .tooltip(undo_tooltip)
             .disabled(!can_undo)
             .on_click(cx.listener(|this, _, window, cx| this.undo(&UndoEdit, window, cx)));
         let redo = Button::new("redo")
@@ -1055,7 +1063,8 @@ impl WorkbookWindow {
             .push_left(save)
             .push_left(undo)
             .push_left(redo)
-            .center(name);
+            .center(name)
+            .push_right(self.sidebar.button(cx));
         if !cfg!(target_os = "linux") {
             return titlebar;
         }
@@ -1244,6 +1253,7 @@ impl WorkbookWindow {
                     })
                 },
             )
+            .children(crate::agents::status(cx))
             .child(
                 ZoomControl::new("zoom", percent)
                     .range(LEAST_ZOOM, MOST_ZOOM)
@@ -1307,6 +1317,7 @@ impl Render for WorkbookWindow {
             .on_action(cx.listener(Self::save_workbook))
             .on_action(cx.listener(Self::save_workbook_as))
             .on_action(cx.listener(Self::close_workbook))
+            .on_action(cx.listener(Self::toggle_assistant))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             // Escape puts the format painter down, as in Excel.
@@ -1323,10 +1334,20 @@ impl Render for WorkbookWindow {
                 Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
                 None => root
                     .child(ribbon)
-                    .when(self.formula_bar_shown, |root| root.child(formula_bar))
-                    .children(find_bar)
-                    .child(self.sheet_area(cx))
-                    .child(tabs)
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            self.sidebar.beside(
+                                v_flex()
+                                    .size_full()
+                                    .min_w_0()
+                                    .when(self.formula_bar_shown, |sheet| sheet.child(formula_bar))
+                                    .children(find_bar)
+                                    .child(self.sheet_area(cx))
+                                    .child(tabs)
+                                    .into_any_element(),
+                            ),
+                        ),
+                    )
                     .child(status),
             })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))

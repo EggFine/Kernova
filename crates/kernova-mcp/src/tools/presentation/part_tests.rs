@@ -204,3 +204,14 @@ fn shapes_brought_along_can_be_worked_on_and_added_to() {
     assert_eq!(titles(&deck), ["开场", "明年预算", "机密"]);
     assert_eq!(deck.slides()[1].shapes.len(), 3);
 }
+
+#[test]
+fn the_answer_to_an_edit_tells_of_the_part_only() {
+    let mut deck = deck();
+    let args = json!({ "action": "duplicate", "slides": ["s2"] });
+    let answer = run(&mut deck, &mut slides(&[2]), "edit_slides", args).unwrap();
+    let listed = answer["slides"].as_array().unwrap();
+    assert_eq!(listed.len(), 2, "{answer}");
+    assert!(listed.iter().all(|slide| slide["title"] == "预算"));
+    assert_eq!(titles(&deck), ["开场", "预算", "预算", "机密"]);
+}

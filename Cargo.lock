@@ -4387,6 +4387,7 @@ dependencies = [
 name = "kernova-pptx"
 version = "0.2.0"
 dependencies = [
+ "flate2",
  "kernova-ooxml",
  "kernova-slides",
  "thiserror 2.0.21",

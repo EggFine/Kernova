@@ -410,29 +410,22 @@ pub(super) fn update_extensions(root: &mut Elem, follow: &Follow<'_>) {
     }
 }
 
-/// The document's properties: only those that were changed.
-pub(super) fn update_core(root: &mut Elem, was: &Metadata, now: &Metadata) {
-    let scope = root.scope().clone();
-    for (name, was, now) in [
+/// The document's properties that were changed.
+pub(super) fn changed_properties<'n>(
+    was: &Metadata,
+    now: &'n Metadata,
+) -> Vec<(&'static str, Option<&'n str>)> {
+    [
         ("dc:title", &was.title, &now.title),
         ("dc:creator", &was.author, &now.author),
         ("dc:subject", &was.subject, &now.subject),
         ("cp:keywords", &was.keywords, &now.keywords),
         ("dc:description", &was.description, &now.description),
-    ] {
-        if was == now {
-            continue;
-        }
-        match now {
-            Some(text) => {
-                if root.child(name).is_none() {
-                    root.push(Elem::new(&scope, name));
-                }
-                root.child_mut(name).expect("just made").set_text(text);
-            }
-            None => root.remove(name),
-        }
-    }
+    ]
+    .into_iter()
+    .filter(|(_, was, now)| was != now)
+    .map(|(name, _, now)| (name, now.as_deref()))
+    .collect()
 }
 
 /// The list of sheets that Windows shows in a file's properties. Where it

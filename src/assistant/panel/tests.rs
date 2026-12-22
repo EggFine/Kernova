@@ -2,158 +2,38 @@
 //! server on this computer in the model's place: what goes to it, what it
 //! may touch, and what the user can take back.
 
-use super::{Assistant, End, Entry, Part};
+mod seat;
+mod slides;
+mod workbook;
+
+use super::{Doing, End, Entry};
+use crate::assistant::Keys;
 use crate::assistant::tests::{files_in, init};
-use crate::assistant::{Keys, prefs};
 use crate::workspace::Workspace;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ElementId, Entity, Focusable as _, TestAppContext,
-    Window,
-};
-use kernova_ai::{Address, ErrorKind, Service};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Entity, EntityInputHandler as _, Focusable as _, TestAppContext};
+use kernova_ai::ErrorKind;
 use kernova_document::{
     BlockId, Document, Origin, PageEdge, PageKind, Paragraph, Position, SectionId,
 };
 use kernova_editor::Editor;
+use seat::{Does, Model, Seat, choose, results, retry, take_back};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
-
-// ----- The model ------------------------------------------------------------
-
-/// What the server does with a question.
-enum Does {
-    Says(&'static str),
-    /// Calls tools, after saying something.
-    Calls(&'static str, Vec<(&'static str, Value)>),
-    /// Says something and then nothing more, until the connection closes.
-    Hangs(&'static str),
-    /// Says something and breaks off.
-    Breaks(&'static str),
-    Refuses(&'static str, Value),
-}
-
-/// The server's side of the conversation.
-struct Model {
-    address: String,
-    asked: mpsc::Receiver<Value>,
-    closed: mpsc::Receiver<()>,
-}
-
-impl Model {
-    fn new(script: Vec<Does>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
-        let address = format!("http://{}/v1", listener.local_addr().expect("address"));
-        let (tell, asked) = mpsc::channel();
-        let (closing, closed) = mpsc::channel();
-        std::thread::spawn(move || {
-            for does in script {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    return;
-                };
-                let _ = tell.send(question(&stream));
-                let _ = answer(&mut stream, does, &closing);
-            }
-        });
-        Model {
-            address,
-            asked,
-            closed,
-        }
-    }
-
-    /// The next question it was asked, as the service gets it.
-    fn asked(&self) -> Value {
-        self.asked
-            .recv_timeout(Duration::from_secs(10))
-            .expect("a question")
-    }
-}
-
-fn question(stream: &TcpStream) -> Value {
-    let mut reader = BufReader::new(stream);
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("a head");
-        if line.trim().is_empty() {
-            break;
-        }
-        if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
-            length = value.trim().parse().expect("a length");
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).expect("a body");
-    serde_json::from_slice(&body).expect("JSON")
-}
-
-fn answer(stream: &mut TcpStream, does: Does, closing: &mpsc::Sender<()>) -> std::io::Result<()> {
-    if let Does::Refuses(status, body) = &does {
-        let body = body.to_string();
-        return write!(
-            stream,
-            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-    }
-    write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n"
-    )?;
-    let mut send = |delta: Value, stop: Value| -> std::io::Result<()> {
-        let event = json!({ "choices": [{ "index": 0, "delta": delta, "finish_reason": stop }] });
-        write!(stream, "data: {event}\n\n")?;
-        stream.flush()
-    };
-    match does {
-        Does::Says(text) => {
-            for piece in text.split_inclusive('，') {
-                send(json!({ "content": piece }), Value::Null)?;
-            }
-            send(json!({}), json!("stop"))?;
-        }
-        Does::Calls(text, calls) => {
-            if !text.is_empty() {
-                send(json!({ "content": text }), Value::Null)?;
-            }
-            for (index, (name, arguments)) in calls.into_iter().enumerate() {
-                let function = json!({ "name": name, "arguments": arguments.to_string() });
-                let call = json!({
-                    "index": index, "id": format!("call_{index}"),
-                    "type": "function", "function": function,
-                });
-                send(json!({ "tool_calls": [call] }), Value::Null)?;
-            }
-            send(json!({}), json!("tool_calls"))?;
-        }
-        Does::Hangs(text) => {
-            send(json!({ "content": text }), Value::Null)?;
-            let _ = stream.read(&mut [0]);
-            let _ = closing.send(());
-            return Ok(());
-        }
-        Does::Breaks(text) => return send(json!({ "content": text }), Value::Null),
-        Does::Refuses(..) => {}
-    }
-    write!(stream, "data: [DONE]\n\n")
-}
+use std::ops::Deref;
 
 // ----- The window -----------------------------------------------------------
 
 struct Desk {
-    window: AnyWindowHandle,
+    seat: Seat,
+    workspace: Entity<Workspace>,
     editor: Entity<Editor>,
-    dir: PathBuf,
 }
 
-impl Drop for Desk {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+impl Deref for Desk {
+    type Target = Seat;
+
+    fn deref(&self) -> &Seat {
+        &self.seat
     }
 }
 
@@ -168,22 +48,8 @@ fn desk(model: &Model, cx: &mut TestAppContext) -> Desk {
     desk
 }
 
-/// Makes `model` the one asked.
-fn choose(model: &Model, cx: &mut TestAppContext) {
-    let address = Address::parse(&model.address).expect("an address");
-    cx.update(|cx| {
-        prefs::update(cx, |prefs| {
-            prefs.choose_service(Service::Custom);
-            prefs.set_address(&address);
-            prefs.choose_model(Service::Custom, "test-model");
-        });
-    });
-}
-
 /// The window without the sidebar, and no model chosen.
 fn closed_desk(cx: &mut TestAppContext) -> Desk {
-    // The answers come from a thread of their own.
-    cx.executor().allow_parking();
     let (store, _) = Keys::in_memory();
     let dir = init(store, cx);
     cx.update(|cx| {
@@ -196,7 +62,7 @@ fn closed_desk(cx: &mut TestAppContext) -> Desk {
         .foreground_executor()
         .block_test(opening)
         .expect("the window");
-    let (editor, _) = cx.update(|cx| workspace.read(cx).editor_and_assistant());
+    let editor = cx.update(|cx| workspace.read(cx).editor().clone());
     let mut builder = Document::builder();
     for text in TEXTS {
         builder.push(Paragraph::with_text(text));
@@ -209,107 +75,20 @@ fn closed_desk(cx: &mut TestAppContext) -> Desk {
         })
         .expect("a header");
     editor.update(cx, |editor, cx| editor.set_document(document, cx));
-    let desk = Desk {
-        window,
+    let seat = Seat::new::<Workspace>(window, workspace.clone(), dir, cx);
+    Desk {
+        seat,
+        workspace,
         editor,
-        dir,
-    };
-    desk.settle(cx);
-    desk
+    }
+}
+
+/// The document the last question went with.
+fn context(asked: &Value) -> Value {
+    seat::context("document", asked)
 }
 
 impl Desk {
-    fn settle(&self, cx: &mut TestAppContext) {
-        for _ in 0..4 {
-            self.update(cx, |window, cx| window.render_frame(cx));
-            cx.run_until_parked();
-        }
-    }
-
-    fn update<R>(
-        &self,
-        cx: &mut TestAppContext,
-        with: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> R {
-        cx.update_window(self.window, |_, window, cx| with(window, cx))
-            .expect("window is open")
-    }
-
-    fn press(&self, key: &str, mac: &str, cx: &mut TestAppContext) {
-        let key = if cfg!(target_os = "macos") { mac } else { key };
-        self.update(cx, |window, cx| window.press(key, cx));
-        self.settle(cx);
-    }
-
-    fn click(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) {
-        let id = id.into();
-        self.update(cx, |window, cx| window.click(id, cx));
-        self.settle(cx);
-    }
-
-    fn has(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
-        let id = id.into();
-        self.update(cx, |window, _| window.try_find(id).is_some())
-    }
-
-    fn workspace(&self, cx: &mut TestAppContext) -> Entity<Workspace> {
-        let root = self
-            .window
-            .downcast::<gpui_kit::base::Root>()
-            .and_then(|root| root.root(cx).ok())
-            .expect("the window's root");
-        cx.update(|cx| root.read(cx).view().clone())
-            .downcast()
-            .expect("a document window")
-    }
-
-    fn assistant(&self, cx: &mut TestAppContext) -> Entity<Assistant> {
-        let workspace = self.workspace(cx);
-        cx.update(|cx| workspace.read(cx).editor_and_assistant().1)
-            .expect("the sidebar is open")
-    }
-
-    /// Types `text` in the message box and presses Enter.
-    fn send(&self, text: &str, cx: &mut TestAppContext) {
-        let assistant = self.assistant(cx);
-        let text = text.to_owned();
-        self.update(cx, |window, cx| {
-            assistant.update(cx, |assistant, cx| assistant.enter(window, cx));
-            window.render_frame(cx);
-            window.input(&text, cx);
-            window.press("enter", cx);
-        });
-        cx.run_until_parked();
-    }
-
-    /// Waits until the answer is over; the server is a real one, and takes
-    /// real time.
-    fn done(&self, cx: &mut TestAppContext) {
-        self.until(cx, |assistant, _| assistant.running.is_none());
-        self.settle(cx);
-    }
-
-    fn until(&self, cx: &mut TestAppContext, met: impl Fn(&Assistant, &App) -> bool) {
-        let assistant = self.assistant(cx);
-        let start = Instant::now();
-        loop {
-            cx.run_until_parked();
-            if cx.update(|cx| met(assistant.read(cx), cx)) {
-                return;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "it took too long"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn ask(&self, text: &str, cx: &mut TestAppContext) {
-        self.send(text, cx);
-        self.done(cx);
-    }
-
     /// Selects paragraphs with the keys, whole.
     fn select(&self, first: usize, last: usize, cx: &mut TestAppContext) {
         self.press("ctrl-home", "cmd-up", cx);
@@ -346,72 +125,6 @@ impl Desk {
             document.paragraphs().map(|(_, it)| it.text()).collect()
         })
     }
-
-    /// How the last answer ended, its words, and what it did.
-    fn answer(&self, cx: &mut TestAppContext) -> (End, String, Vec<String>) {
-        let assistant = self.assistant(cx);
-        cx.update(|cx| {
-            let Some(Entry::Answer(answer)) = assistant.read(cx).entries.last() else {
-                panic!("no answer");
-            };
-            let steps = answer.parts.iter().filter_map(|part| match part {
-                Part::Steps { steps, .. } => Some(steps.iter().map(|step| step.said.to_string())),
-                Part::Text(_) => None,
-            });
-            (
-                answer.end.clone(),
-                answer.words(cx),
-                steps.flatten().collect(),
-            )
-        })
-    }
-}
-
-/// The answer at the end of the conversation.
-fn last_id(desk: &Desk, cx: &mut TestAppContext) -> u64 {
-    let assistant = desk.assistant(cx);
-    cx.update(|cx| match assistant.read(cx).entries.last() {
-        Some(Entry::Answer(answer)) => answer.id,
-        _ => panic!("no answer"),
-    })
-}
-
-/// The JSON that went before the user's words, in the last question.
-fn context(asked: &Value) -> Value {
-    let messages = asked["messages"].as_array().expect("messages");
-    let last = messages
-        .iter()
-        .rfind(|message| message["role"] == "user")
-        .expect("a question");
-    let text = last["content"].to_string();
-    let parts: Vec<String> = match &last["content"] {
-        Value::String(text) => vec![text.clone()],
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str().map(str::to_owned))
-            .collect(),
-        _ => Vec::new(),
-    };
-    parts
-        .iter()
-        .find_map(|part| {
-            let from = part.find("{\"document\"")?;
-            serde_json::Deserializer::from_str(&part[from..])
-                .into_iter::<Value>()
-                .next()?
-                .ok()
-        })
-        .unwrap_or_else(|| panic!("no context in {text}"))["document"]
-        .take()
-}
-
-fn results(asked: &Value) -> Vec<String> {
-    let messages = asked["messages"].as_array().expect("messages");
-    messages
-        .iter()
-        .filter(|message| message["role"] == "tool")
-        .map(|message| message["content"].as_str().unwrap_or_default().to_owned())
-        .collect()
 }
 
 // ----- What goes along --------------------------------------------------------
@@ -439,13 +152,7 @@ async fn only_the_selected_paragraphs_go_along(cx: &mut TestAppContext) {
     assert_eq!((end, words.as_str()), (End::Done, "好，改短了。"));
     assert!(steps.is_empty());
     // The user sees what went.
-    let assistant = desk.assistant(cx);
-    cx.update(|cx| {
-        let Some(Entry::Asked { brought, .. }) = assistant.read(cx).entries.first() else {
-            panic!("the question");
-        };
-        assert_eq!(brought.as_ref(), "选中的 2 段，共 6 个字");
-    });
+    assert_eq!(desk.brought(cx), "选中的 2 段，共 6 个字");
 }
 
 #[gpui_kit::test]
@@ -459,7 +166,9 @@ async fn without_the_document_nothing_of_it_goes_and_no_tool_reaches_it(cx: &mut
     ]);
     let desk = desk(&model, cx);
     let assistant = desk.assistant(cx);
-    assistant.update(cx, |assistant, _| assistant.bring = super::Bring::Nothing);
+    assistant.update(cx, |assistant, _| {
+        assistant.bring = Some(super::Bring::Nothing)
+    });
     desk.ask("你好", cx);
     let (first, second) = (model.asked().to_string(), model.asked());
     for asked in [&first, &second.to_string()] {
@@ -549,10 +258,10 @@ async fn what_it_changes_for_a_question_is_one_step_to_take_back(cx: &mut TestAp
     );
 
     // One Ctrl+Z, or the button, takes all of it back.
-    let id = last_id(&desk, cx);
-    desk.click(("assistant-take-back", id), cx);
+    let id = desk.last_id(cx);
+    desk.click(take_back(id), cx);
     assert_eq!(desk.texts(cx), TEXTS);
-    assert!(!desk.has(("assistant-take-back", id), cx));
+    assert!(!desk.has(take_back(id), cx));
     // The keys go to the message box, and the next question tells the model
     // how the document is now.
     for _ in 0..3 {
@@ -588,10 +297,10 @@ async fn what_was_typed_since_stays_when_a_change_is_taken_back(cx: &mut TestApp
     choose(&model, cx);
     desk.press("alt-i", "cmd-alt-i", cx);
     desk.ask("改第一段", cx);
-    let changed = last_id(&desk, cx);
+    let changed = desk.last_id(cx);
     desk.write_at((1, "甲".len()), "我写的", cx);
     desk.write_at((3, 0), "也是", cx);
-    desk.click(("assistant-take-back", changed), cx);
+    desk.click(take_back(changed), cx);
     let texts = desk.texts(cx);
     assert!(
         texts[1].contains("我写的") && texts[1].contains("第一段"),
@@ -602,10 +311,10 @@ async fn what_was_typed_since_stays_when_a_change_is_taken_back(cx: &mut TestApp
 
     // Words typed into a paragraph it added would go with it, so it stays.
     desk.ask("加一段", cx);
-    let added = last_id(&desk, cx);
-    assert!(desk.has(("assistant-take-back", added), cx));
+    let added = desk.last_id(cx);
+    assert!(desk.has(take_back(added), cx));
     desk.write_at((2, "丁".len()), "我写的", cx);
-    assert!(!desk.has(("assistant-take-back", added), cx));
+    assert!(!desk.has(take_back(added), cx));
     assert_eq!(desk.texts(cx)[2], "丁我写的戊己");
 }
 
@@ -687,10 +396,7 @@ async fn stopping_closes_the_connection_and_keeps_what_was_said(cx: &mut TestApp
         matches!(assistant.entries.last(), Some(Entry::Answer(answer)) if answer.words(cx) == "说到一")
     });
     desk.press("escape", "escape", cx);
-    model
-        .closed
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the connection is closed");
+    model.closed();
     let (end, words, _) = desk.answer(cx);
     assert_eq!((end, words.as_str()), (End::Stopped, "说到一"));
 
@@ -710,6 +416,149 @@ async fn stopping_closes_the_connection_and_keeps_what_was_said(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+async fn it_waits_for_a_word_being_composed(cx: &mut TestAppContext) {
+    let insert = |text: &str| ("insert_paragraphs", json!({ "markdown": text }));
+    let model = Model::new(vec![
+        Does::Calls("我来加。", vec![insert("一号"), insert("二号")]),
+        Does::Says("好。"),
+    ]);
+    let desk = desk(&model, cx);
+    // The user is in the middle of a word when the first is in.
+    let composing = |desk: &Desk, text: &str, cx: &mut TestAppContext| {
+        desk.update(cx, |window, cx| {
+            window.activate_window();
+            desk.editor.update(cx, |editor, cx| {
+                editor.focus_handle(cx).focus(window, cx);
+                editor.replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
+        });
+    };
+    desk.send("加两段", cx);
+    composing(&desk, "ni", cx);
+    desk.until(cx, |assistant, _| {
+        matches!(
+            assistant.entries.last(),
+            Some(Entry::Answer(answer)) if answer.end == End::Running(Doing::AfterYou)
+        )
+    });
+    assert!(!desk.texts(cx).contains(&"一号".to_owned()));
+    // It goes on once the word is there, and the word is whole.
+    desk.update(cx, |window, cx| {
+        desk.editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, "你", window, cx);
+        });
+    });
+    desk.until(cx, |assistant, _| assistant.running.is_none());
+    let texts = desk.texts(cx);
+    assert_eq!(texts[0], "你标题");
+    assert!(texts.contains(&"一号".to_owned()) && texts.contains(&"二号".to_owned()));
+    let _ = (model.asked(), model.asked());
+}
+
+#[gpui_kit::test]
+async fn calls_not_run_when_it_is_stopped_are_answered_as_such(cx: &mut TestAppContext) {
+    let model = Model::new(vec![
+        Does::Calls(
+            "我来加。",
+            vec![("insert_paragraphs", json!({ "markdown": "一号" }))],
+        ),
+        Does::Says("好。"),
+    ]);
+    let desk = desk(&model, cx);
+    desk.send("加一段", cx);
+    desk.update(cx, |window, cx| {
+        window.activate_window();
+        desk.editor.update(cx, |editor, cx| {
+            editor.focus_handle(cx).focus(window, cx);
+            editor.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        });
+    });
+    let assistant = desk.assistant(cx);
+    desk.until(cx, |assistant, _| {
+        matches!(
+            assistant.entries.last(),
+            Some(Entry::Answer(answer)) if answer.end == End::Running(Doing::AfterYou)
+        )
+    });
+    assistant.update(cx, |assistant, cx| assistant.stop(cx));
+    desk.settle(cx);
+    assert_eq!(desk.answer(cx).0, End::Stopped);
+    assert!(!desk.texts(cx).contains(&"一号".to_owned()));
+    model.asked();
+    desk.ask("算了", cx);
+    let messages = model.asked()["messages"].clone();
+    let roles: Vec<&str> = messages
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter_map(|message| message["role"].as_str())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "user"]);
+    assert!(messages[3]["content"].to_string().contains("stopped"));
+}
+
+#[gpui_kit::test]
+async fn a_question_stays_with_the_service_it_was_asked_of(cx: &mut TestAppContext) {
+    let (go, told) = std::sync::mpsc::channel();
+    let search = vec![("search", json!({ "query": "段" }))];
+    let model = Model::new(vec![
+        Does::Once(told, Box::new(Does::Calls("", search))),
+        Does::Says("三处。"),
+    ]);
+    let other = Model::new(vec![Does::Says("我是别人。")]);
+    let desk = desk(&model, cx);
+    desk.send("有几处", cx);
+    model.asked();
+    // Another is chosen, as in 设置, while it works.
+    choose(&other, cx);
+    go.send(()).expect("the model is there");
+    desk.done(cx);
+    assert_eq!(desk.answer(cx).1, "三处。");
+    assert!(model.asked().to_string().contains("第三段"));
+    // The next question goes to the new one.
+    desk.ask("你好", cx);
+    assert_eq!(desk.answer(cx).1, "我是别人。");
+}
+
+#[gpui_kit::test]
+async fn what_it_changes_while_the_document_is_saved_is_not_lost(cx: &mut TestAppContext) {
+    let desk = closed_desk(cx);
+    let path = desk.dir.join("稿子.knd");
+    let document = cx.update(|cx| desk.editor.read(cx).document().clone());
+    kernova_format::save(&path, kernova_format::Format::Native, &document).expect("saved");
+    let workspace = desk.workspace.clone();
+    desk.update(cx, |window, cx| {
+        workspace.update(cx, |this, cx| this.open_path(path.clone(), window, cx));
+    });
+    desk.settle(cx);
+    let end = |cx: &mut TestAppContext| cx.update(|cx| desk.editor.read(cx).is_modified());
+    desk.write_at((1, 0), "先", cx);
+    let save = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    desk.update(cx, |window, cx| {
+        desk.editor.focus_handle(cx).focus(window, cx);
+        window.render_frame(cx);
+        window.press(save, cx);
+        desk.editor.update(cx, |editor, cx| {
+            let at = Position::new(editor.document().blocks()[1].id, 0);
+            editor
+                .edit_document(Origin::Ai, window, cx, |tx| tx.insert_text(at, "后"))
+                .expect("the paragraph is there");
+        });
+    });
+    desk.settle(cx);
+    let written = || kernova_format::open(&path).expect("the file").1.document;
+    assert!(written().plain_text().contains("\n先第一段"));
+    assert!(end(cx), "what came after is still to be saved");
+    desk.press("ctrl-s", "cmd-s", cx);
+    assert!(!end(cx));
+    assert!(written().plain_text().contains("后先第一段"));
+}
+
+#[gpui_kit::test]
 async fn an_answer_that_broke_off_is_asked_for_again(cx: &mut TestAppContext) {
     let refusal = json!({ "error": { "message": "model is loading", "code": "nope" } });
     let model = Model::new(vec![
@@ -720,8 +569,8 @@ async fn an_answer_that_broke_off_is_asked_for_again(cx: &mut TestAppContext) {
     let desk = desk(&model, cx);
     desk.ask("说说看", cx);
     let retry = |desk: &Desk, cx: &mut TestAppContext| {
-        let id = last_id(desk, cx);
-        desk.click(("assistant-go-on", id), cx);
+        let id = desk.last_id(cx);
+        desk.click(retry(id), cx);
         desk.done(cx);
     };
     let kind = |end: End| match end {
@@ -797,10 +646,7 @@ async fn another_document_begins_another_conversation(cx: &mut TestAppContext) {
         matches!(assistant.entries.last(), Some(Entry::Answer(answer)) if answer.words(cx) == "正在")
     });
     desk.press("ctrl-n", "cmd-n", cx);
-    model
-        .closed
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the connection is closed");
+    model.closed();
     let assistant = desk.assistant(cx);
     cx.update(|cx| {
         let assistant = assistant.read(cx);

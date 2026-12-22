@@ -75,7 +75,7 @@ impl Scope {
     }
 
     /// Whether the file is written in Strict OOXML.
-    fn strict(&self) -> bool {
+    pub fn strict(&self) -> bool {
         let mut scope = Some(self);
         while let Some(here) = scope {
             if here
@@ -331,6 +331,19 @@ impl Elem {
             self.declare(short, uri);
         }
         name.to_owned()
+    }
+
+    /// The prefix a namespace has here, by the canonical one, such as `p14`,
+    /// for an attribute that names it, as `Requires` does. It is declared on
+    /// this element if it is not in scope.
+    pub fn prefix_of(&mut self, short: &str) -> String {
+        if let Some(prefix) = self.scope.prefix_for(short, true) {
+            return prefix.to_owned();
+        }
+        if let Some(uri) = namespace_uri(short, self.scope.strict()) {
+            self.declare(short, uri);
+        }
+        short.to_owned()
     }
 
     /// Declares a prefix on this element.

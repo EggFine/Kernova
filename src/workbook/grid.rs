@@ -2,11 +2,12 @@
 //! their looks, read from `kernova_sheet`, and every change the grid asks
 //! for made through `Workbook::edit`, so that it can be undone.
 
+use crate::file_window::By;
 use gpui_kit::*;
 use kernova_sheet::{
     BorderKind, BorderLine, CellContent, CellRange, CellRef, CellStyle, Color, EditError, HAlign,
-    History, Origin, PasteOptions, PasteWhat, Sheet, SheetId, Transaction, Tx, VAlign, Value,
-    Workbook,
+    History, Origin, PasteOptions, PasteWhat, RequestId, RequestState, Revision, Sheet, SheetId,
+    SheetSetting, Step, Transaction, Tx, VAlign, Value, Workbook,
 };
 use neo_ui::grid::{
     AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
@@ -31,14 +32,9 @@ pub(crate) struct SheetGrid {
     pub(super) sheet: SheetId,
     /// Each style's look, by `StyleId`; `None` for the default style.
     looks: Vec<Option<Arc<CellLook>>>,
-    /// Ids that mirror the history's undo and redo stacks, to tell whether
-    /// the workbook is as it was saved.
-    undo_ids: Vec<u64>,
-    redo_ids: Vec<u64>,
-    next_id: u64,
-    /// The id on top of the undo stack when the workbook was saved; `None`
-    /// when nothing was done since.
-    saved: Option<u64>,
+    /// The state of the workbook last saved, as the history names it;
+    /// `None` when none of its states was, as for a recovered copy.
+    saved: Option<Revision>,
     /// Each sheet's zoom in percent, where it was changed since the
     /// workbook opened. As in Excel, zooming is no edit: it is not undone,
     /// and goes into the file when it is saved.
@@ -62,15 +58,14 @@ pub(crate) struct SheetGrid {
 impl SheetGrid {
     pub(crate) fn new(workbook: Workbook) -> Self {
         let sheet = shown_sheet(&workbook, workbook.active());
+        let history = History::new(UNDO_LIMIT);
+        let saved = Some(history.revision());
         let mut grid = SheetGrid {
             workbook,
-            history: History::new(UNDO_LIMIT),
+            history,
             sheet,
             looks: Vec::new(),
-            undo_ids: Vec::new(),
-            redo_ids: Vec::new(),
-            next_id: 0,
-            saved: None,
+            saved,
             zooms: HashMap::new(),
             show_formulas: false,
             copied: None,
@@ -97,23 +92,78 @@ impl SheetGrid {
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
         let (value, transaction) = self.workbook.edit(Origin::User, f)?;
-        self.record(transaction);
+        if !transaction.is_empty() {
+            self.history.record(transaction);
+            self.after_change();
+        }
         Ok(value)
     }
 
-    fn record(&mut self, transaction: Transaction) {
-        if transaction.is_empty() {
-            return;
+    /// Makes an edit for the assistant or an AI tool, and gives the sheet it
+    /// asks to have shown, if it does.
+    pub(super) fn edit_by<T>(
+        &mut self,
+        by: By,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<(T, Option<SheetId>), EditError> {
+        // Going to another sheet is no edit, so the workbook may still name
+        // another as the one shown.
+        let shown = self.sheet;
+        let mut behind = false;
+        let (value, transaction) = self.workbook.edit(by.origin(), |tx| {
+            behind = tx.workbook().active() != shown;
+            if behind {
+                tx.set_active(shown)?;
+            }
+            f(tx)
+        })?;
+        if transaction.steps.len() <= usize::from(behind) {
+            // Nothing but that. Neither is worth a step to undo.
+            let _ = self.workbook.apply(&transaction.inverted());
+            return Ok((value, None));
         }
-        self.history.record(transaction);
-        self.next_id += 1;
-        self.undo_ids.push(self.next_id);
-        if self.undo_ids.len() > UNDO_LIMIT {
-            let excess = self.undo_ids.len() - UNDO_LIMIT;
-            self.undo_ids.drain(..excess);
+        self.let_go_of_zooms(&transaction);
+        match by {
+            By::Assistant(request) => self.history.record_for(request, transaction),
+            By::Agent => self.history.record(transaction),
         }
-        self.redo_ids.clear();
         self.after_change();
+        let active = self.workbook.active();
+        Ok((value, (active != self.sheet).then_some(active)))
+    }
+
+    /// A zoom an edit sets goes over the one the user left the sheet at.
+    fn let_go_of_zooms(&mut self, transaction: &Transaction) {
+        for step in &transaction.steps {
+            if let Step::Set {
+                sheet,
+                new: SheetSetting::Zoom(_),
+                ..
+            } = step
+            {
+                self.zooms.remove(sheet);
+            }
+        }
+    }
+
+    pub(super) fn request_state(&self, request: RequestId) -> RequestState {
+        self.history.request_state(request)
+    }
+
+    /// Takes back what was edited for a request, if it can; whether it did.
+    pub(super) fn take_back(&mut self, request: RequestId) -> bool {
+        match self.history.take_back(request, &mut self.workbook) {
+            Ok(Some(_)) => {
+                self.after_change();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Who made the edit that would be undone next.
+    pub(super) fn undo_origin(&self) -> Option<Origin> {
+        self.history.undo_origin()
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -128,9 +178,6 @@ impl SheetGrid {
     pub(super) fn undo(&mut self) -> bool {
         match self.history.undo(&mut self.workbook) {
             Ok(Some(_)) => {
-                if let Some(id) = self.undo_ids.pop() {
-                    self.redo_ids.push(id);
-                }
                 self.after_change();
                 true
             }
@@ -142,9 +189,6 @@ impl SheetGrid {
     pub(super) fn redo(&mut self) -> bool {
         match self.history.redo(&mut self.workbook) {
             Ok(Some(_)) => {
-                if let Some(id) = self.redo_ids.pop() {
-                    self.undo_ids.push(id);
-                }
                 self.after_change();
                 true
             }
@@ -153,23 +197,24 @@ impl SheetGrid {
     }
 
     pub(super) fn is_modified(&self) -> bool {
-        self.undo_ids.last().copied() != self.saved
+        self.saved != Some(self.revision())
     }
 
-    pub(super) fn mark_saved(&mut self) {
-        self.saved = self.undo_ids.last().copied();
+    /// Notes that the workbook was saved as it was at `revision`.
+    pub(super) fn mark_saved(&mut self, revision: Revision) {
+        self.saved = Some(revision);
     }
 
     /// Marks the workbook unsaved, as a recovered one is, until it is
-    /// saved: no edit reaches this mark.
+    /// saved.
     pub(super) fn mark_modified(&mut self) {
-        self.saved = Some(u64::MAX);
+        self.saved = None;
     }
 
-    /// Which state the workbook is in: the last edit not undone, or 0 for
-    /// none. Undoing back to a state gives its number again.
-    pub(super) fn version(&self) -> u64 {
-        self.undo_ids.last().copied().unwrap_or(0)
+    /// Which state the workbook is in. Undoing back to a state gives the
+    /// same again.
+    pub(super) fn revision(&self) -> Revision {
+        self.history.revision()
     }
 
     /// After any change: the looks again if the styles changed, and the

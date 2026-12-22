@@ -5,7 +5,7 @@
 use crate::vocab::{NS_A, NS_P, NS_R, placeholder_type};
 use crate::xml::Writer;
 use kernova_slides::{
-    DEFAULT_TABLE_STYLE, Frame, Layout, PlaceholderKind, PlaceholderTemplate, SlideSize,
+    DEFAULT_TABLE_STYLE, Frame, Layout, PlaceholderKind, PlaceholderTemplate, SlideSize, Theme,
 };
 
 /// The id of the slide master in `p:sldMasterIdLst`; layouts follow it.
@@ -294,7 +294,7 @@ fn layout_prompts(layout: Layout, size: SlideSize) -> Vec<Prompt<'static>> {
 }
 
 /// `p:sldLayout`'s `type` for each layout.
-fn layout_type(layout: Layout) -> &'static str {
+pub(crate) fn layout_type(layout: Layout) -> &'static str {
     match layout {
         Layout::Title => "title",
         Layout::TitleAndContent => "obj",
@@ -331,15 +331,20 @@ pub(crate) fn slide_layout(layout: Layout, size: SlideSize) -> String {
     w.finish()
 }
 
-/// The colour map Office masters use.
-fn color_map(w: &mut Writer, name: &str) {
+/// The colour map Office masters use, and the one that dark themes do.
+fn color_map(w: &mut Writer, name: &str, dark: bool) {
+    let [bg1, tx1, bg2, tx2] = if dark {
+        ["dk1", "lt1", "dk2", "lt2"]
+    } else {
+        ["lt1", "dk1", "lt2", "dk2"]
+    };
     w.empty(
         name,
         &[
-            ("bg1", "lt1"),
-            ("tx1", "dk1"),
-            ("bg2", "lt2"),
-            ("tx2", "dk2"),
+            ("bg1", bg1),
+            ("tx1", tx1),
+            ("bg2", bg2),
+            ("tx2", tx2),
             ("accent1", "accent1"),
             ("accent2", "accent2"),
             ("accent3", "accent3"),
@@ -456,22 +461,23 @@ fn other_levels(w: &mut Writer) {
     }
 }
 
-pub(crate) fn slide_master(size: SlideSize) -> String {
+/// The slide master. `background` is the theme's, as `p:bg`, where it has
+/// one.
+pub(crate) fn slide_master(size: SlideSize, theme: &Theme, background: Option<Writer>) -> String {
     let mut w = Writer::new();
     w.open("p:sldMaster", &root_namespaces());
     w.open("p:cSld", &[]);
-    w.open("p:bg", &[]);
-    w.open("p:bgRef", &[("idx", "1001")]);
-    w.empty("a:schemeClr", &[("val", "bg1")]);
-    w.close("p:bgRef");
-    w.close("p:bg");
+    match background {
+        Some(background) => w.raw(background),
+        None => plain_background(&mut w),
+    }
     tree_start(&mut w);
     for (n, prompt) in master_prompts(size).iter().enumerate() {
         prompt_shape(&mut w, n + 2, prompt);
     }
     w.close("p:spTree");
     w.close("p:cSld");
-    color_map(&mut w, "p:clrMap");
+    color_map(&mut w, "p:clrMap", theme.dark);
     w.open("p:sldLayoutIdLst", &[]);
     for n in 1..=Layout::ALL.len() {
         let id = (MASTER_ID + n as u64).to_string();
@@ -534,20 +540,34 @@ pub(crate) fn default_text_style(w: &mut Writer) {
     w.close("p:defaultTextStyle");
 }
 
-pub(crate) fn notes_master() -> String {
-    let mut w = Writer::new();
-    w.open("p:notesMaster", &root_namespaces());
-    w.open("p:cSld", &[]);
+/// The background in the theme's own colour.
+fn plain_background(w: &mut Writer) {
     w.open("p:bg", &[]);
     w.open("p:bgRef", &[("idx", "1001")]);
     w.empty("a:schemeClr", &[("val", "bg1")]);
     w.close("p:bgRef");
     w.close("p:bg");
+}
+
+/// The same as a part of its own, for reading.
+pub(crate) fn default_text_part() -> String {
+    let mut w = Writer::new();
+    w.open("p:defaultTextStyle", &root_namespaces());
+    other_levels(&mut w);
+    w.close("p:defaultTextStyle");
+    w.finish()
+}
+
+pub(crate) fn notes_master() -> String {
+    let mut w = Writer::new();
+    w.open("p:notesMaster", &root_namespaces());
+    w.open("p:cSld", &[]);
+    plain_background(&mut w);
     tree_start(&mut w);
     notes_placeholders(&mut w, true, None);
     w.close("p:spTree");
     w.close("p:cSld");
-    color_map(&mut w, "p:clrMap");
+    color_map(&mut w, "p:clrMap", false);
     w.open("p:notesStyle", &[]);
     for level in 0..9 {
         level_props(&mut w, plain_level(level, 1200));
@@ -640,48 +660,45 @@ pub(crate) fn notes_placeholders(w: &mut Writer, master: bool, notes: Option<&st
     w.close("p:sp");
 }
 
-/// Kernova's theme: the Office colours, Calibri for Latin text and 等线 for
-/// Chinese, and the three entries each style list must have.
-pub(crate) fn theme(name: &str) -> String {
+/// A theme part: the theme's colours and fonts, and the three entries each
+/// style list must have.
+pub(crate) fn theme(theme: &Theme, name: &str) -> String {
     let mut w = Writer::new();
     w.open("a:theme", &[("xmlns:a", NS_A), ("name", name)]);
     w.open("a:themeElements", &[]);
-    w.open("a:clrScheme", &[("name", "Office")]);
-    w.open("a:dk1", &[]);
-    w.empty("a:sysClr", &[("val", "windowText"), ("lastClr", "000000")]);
-    w.close("a:dk1");
-    w.open("a:lt1", &[]);
-    w.empty("a:sysClr", &[("val", "window"), ("lastClr", "FFFFFF")]);
-    w.close("a:lt1");
-    for (slot, hex) in [
-        ("dk2", "44546A"),
-        ("lt2", "E7E6E6"),
-        ("accent1", "4472C4"),
-        ("accent2", "ED7D31"),
-        ("accent3", "A5A5A5"),
-        ("accent4", "FFC000"),
-        ("accent5", "5B9BD5"),
-        ("accent6", "70AD47"),
-        ("hlink", "0563C1"),
-        ("folHlink", "954F72"),
-    ] {
-        let name = format!("a:{slot}");
-        w.open(&name, &[]);
-        w.empty("a:srgbClr", &[("val", hex)]);
-        w.close(&name);
+    w.open("a:clrScheme", &[("name", name)]);
+    for (slot, color) in theme.colors.slots() {
+        let element = format!("a:{slot}");
+        w.open(&element, &[]);
+        // Black and white are the system's, as in Office's own themes.
+        match (slot, color.to_hex().as_str()) {
+            ("dk1", "000000") => {
+                w.empty("a:sysClr", &[("val", "windowText"), ("lastClr", "000000")]);
+            }
+            ("lt1", "FFFFFF") => {
+                w.empty("a:sysClr", &[("val", "window"), ("lastClr", "FFFFFF")]);
+            }
+            (_, hex) => w.empty("a:srgbClr", &[("val", hex)]),
+        }
+        w.close(&element);
     }
     w.close("a:clrScheme");
-    w.open("a:fontScheme", &[("name", "Office")]);
-    for (name, latin, east_asian) in [
-        ("a:majorFont", "Calibri Light", "等线 Light"),
-        ("a:minorFont", "Calibri", "等线"),
+    w.open("a:fontScheme", &[("name", name)]);
+    for (element, fonts) in [
+        ("a:majorFont", &theme.fonts.heading),
+        ("a:minorFont", &theme.fonts.body),
     ] {
-        w.open(name, &[]);
-        w.empty("a:latin", &[("typeface", latin)]);
-        w.empty("a:ea", &[("typeface", east_asian)]);
+        w.open(element, &[]);
+        w.empty("a:latin", &[("typeface", &fonts.latin)]);
+        w.empty("a:ea", &[("typeface", &fonts.east_asian)]);
         w.empty("a:cs", &[("typeface", "")]);
-        w.empty("a:font", &[("script", "Hans"), ("typeface", east_asian)]);
-        w.close(name);
+        if !fonts.east_asian.is_empty() {
+            w.empty(
+                "a:font",
+                &[("script", "Hans"), ("typeface", &fonts.east_asian)],
+            );
+        }
+        w.close(element);
     }
     w.close("a:fontScheme");
     w.open("a:fmtScheme", &[("name", "Office")]);

@@ -13,7 +13,9 @@ use gpui_kit::*;
 use kernova_ai::{ErrorKind, Service};
 use kernova_document::RequestState;
 use neo_look::{CAPTION, TypeScale as _};
-use neo_ui::chat::{ChatList, ChatMessage, ChatRole, PromptInput};
+use neo_ui::chat::{
+    ChatAction, ChatList, ChatMessage, ChatRole, PromptInput, ToolCall, ToolCallStatus,
+};
 use neo_ui::{Button, Confirm, DropdownMenu as _, Markdown, MenuItem, Spinner};
 
 /// How many reads in a row, and how many changes, are shown one by one
@@ -344,9 +346,12 @@ impl Assistant {
         let id = answer.id;
         let running = matches!(answer.end, End::Running(_));
         let words = answer.words(cx);
+        let (take_back, became) = self.changes(answer, cx);
         let mut message = ChatMessage::new(("assistant-answer", id), ChatRole::Assistant)
             .streaming(running)
-            .latest(last);
+            // 撤销这次修改 stays in sight for as long as it can be done, and
+            // not only under the pointer.
+            .latest(last || take_back.is_some());
         for (index, part) in answer.parts.iter().enumerate() {
             let gap = index > 0;
             message = message.child(
@@ -381,6 +386,7 @@ impl Assistant {
                 "{} 现在忙，{seconds} 秒后再试。",
                 prefs::current(cx).service().label()
             )),
+            End::Running(Doing::AfterYou) => Some("等你把正在输入的写完，再接着改。".into()),
             End::Running(_) | End::Done if !answer.parts.is_empty() || running => None,
             End::Running(_) | End::Done => Some("没有收到内容，可以再问一次。".into()),
             End::Stopped => Some("已停止。".into()),
@@ -393,15 +399,17 @@ impl Assistant {
             End::Failed(..) => None,
         };
         let muted = cx.theme().muted_foreground;
-        message = message.children(said.map(|said| {
-            div()
-                .pt_2()
-                .text_size(CAPTION)
-                .line_height(relative(1.625))
-                .text_color(muted)
-                .child(said)
-        }));
-        message = message.children(self.changes(answer, cx));
+        let said = said.map(SharedString::from).into_iter().chain(became);
+        message = message
+            .children(said.map(|said| {
+                div()
+                    .pt_2()
+                    .text_size(CAPTION)
+                    .line_height(relative(1.625))
+                    .text_color(muted)
+                    .child(said)
+            }))
+            .actions(take_back);
         let shown = !failed || !answer.parts.is_empty();
         v_flex()
             .w_full()
@@ -422,59 +430,47 @@ impl Assistant {
         writing: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let line = |step: &Step| {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1p5()
-                .items_start()
-                .text_size(CAPTION)
-                .line_height(relative(1.625))
-                .text_color(muted)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .pt(rems(0.1875))
-                        .child(Icon::new(step.kind.icon()).size(CAPTION)),
-                )
-                .child(div().min_w_0().child(step.said.clone()))
-        };
-        let mut column = v_flex().w_full().min_w_0().gap_0p5();
+        let mut column = v_flex().w_full().min_w_0();
         for (kind, most, did) in [
             (StepKind::Read, MOST_READS, "读了"),
             (StepKind::Edit, MOST_EDITS, "改了"),
         ] {
             let of_kind: Vec<&Step> = steps.iter().filter(|step| step.kind == kind).collect();
-            let many = of_kind.len() > most;
-            if many {
-                let key = SharedString::from(format!("assistant-steps-{id}-{index}-{did}"));
-                column = column.child(
-                    // Its arrow under the first letter of the answer.
-                    h_flex().ml(rems(-0.75)).child(
-                        Button::new(key)
-                            .ghost()
-                            .xsmall()
-                            .icon(if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .label(format!("{did} {} 处", of_kind.len()))
-                            .accessibility_expanded(open)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.unfold(id, index);
-                                cx.notify();
-                            })),
-                    ),
-                );
+            let key = |which: usize| {
+                SharedString::from(format!("assistant-step-{id}-{index}-{did}-{which}"))
+            };
+            let line = |(which, step): (usize, &Step)| {
+                ToolCall::new(key(which), step.said.clone())
+                    .icon(kind.icon())
+                    .status(ToolCallStatus::Done)
+            };
+            if of_kind.len() <= most {
+                column = column.children(of_kind.into_iter().enumerate().map(line));
+                continue;
             }
-            if !many || open {
-                column = column.children(of_kind.into_iter().map(line));
-            } else if writing {
-                // The one just done, while there are more to come.
-                column = column.children(of_kind.last().map(|step| line(step)));
-            }
+            // The one just done, while there are more to come.
+            let newest = (writing && !open)
+                .then(|| of_kind.iter().copied().enumerate().next_back().map(line))
+                .flatten();
+            let all = of_kind
+                .iter()
+                .map(|step| div().w_full().min_w_0().child(step.said.clone()));
+            column = column
+                .child(
+                    ToolCall::new(
+                        SharedString::from(format!("assistant-steps-{id}-{index}-{did}")),
+                        format!("{did} {} 处", of_kind.len()),
+                    )
+                    .icon(kind.icon())
+                    .status(ToolCallStatus::Done)
+                    .expanded(open)
+                    .on_toggle(cx.listener(move |this, _, _, cx| {
+                        this.unfold(id, index);
+                        cx.notify();
+                    }))
+                    .children(all),
+                )
+                .children(newest);
         }
         column.into_any_element()
     }
@@ -491,57 +487,39 @@ impl Assistant {
         }
     }
 
-    /// How much it changed, and 撤销这次修改.
-    fn changes(&self, answer: &Answer, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let edits = answer.edits();
-        if edits == 0 || matches!(answer.end, End::Running(_)) {
-            return None;
+    /// 撤销这次修改, while it can be done; and else what became of the
+    /// changes.
+    fn changes(
+        &self,
+        answer: &Answer,
+        cx: &mut Context<Self>,
+    ) -> (Option<ChatAction>, Option<SharedString>) {
+        if answer.edits() == 0 || matches!(answer.end, End::Running(_)) {
+            return (None, None);
         }
         let request = answer.request;
-        let muted = cx.theme().muted_foreground;
-        let undo = if cfg!(target_os = "macos") {
-            "Cmd+Z"
-        } else {
-            "Ctrl+Z"
-        };
-        let state = self.surface.request_state(request, cx);
-        let said = match state {
-            RequestState::Ready => format!("改了 {edits} 处"),
-            RequestState::Covered => {
-                format!("改了 {edits} 处。后来又有别的修改，要撤销请按 {undo} 一步步退。")
+        match self.surface.request_state(request, cx) {
+            RequestState::Ready => {
+                let take_back = ChatAction::new("take-back", IconName::Undo2, "撤销这次修改")
+                    .show_label(true)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.take_back(request, window, cx);
+                    }));
+                (Some(take_back), None)
             }
-            _ => "这次修改已经撤销。".into(),
-        };
-        Some(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .mt_3()
-                .py_1()
-                .pl_2p5()
-                .pr_1()
-                .gap_2()
-                .rounded(neo_look::radius_md(cx))
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_size(CAPTION)
-                .line_height(relative(1.625))
-                .text_color(muted)
-                .child(div().flex_1().min_w_0().py_0p5().child(said))
-                .when(state == RequestState::Ready, |row| {
-                    row.child(
-                        Button::new(("assistant-take-back", answer.id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Undo2)
-                            .label("撤销这次修改")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.take_back(request, window, cx);
-                            })),
-                    )
-                })
-                .into_any_element(),
-        )
+            RequestState::Covered => {
+                let undo = if cfg!(target_os = "macos") {
+                    "Cmd+Z"
+                } else {
+                    "Ctrl+Z"
+                };
+                let said = format!(
+                    "这次改过的地方后来又动过，没法只撤这一次。要退回去，请按 {undo} 一步步撤销。"
+                );
+                (None, Some(said.into()))
+            }
+            _ => (None, Some("这次修改已经撤销。".into())),
+        }
     }
 
     fn failure(&self, answer: &Answer, last: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -566,37 +544,18 @@ impl Assistant {
                 .text_color(cx.theme().muted_foreground)
                 .child(format!("对方的原话：{detail}"))
         });
-        // Under the words and not beside them, which leaves them no room in
-        // a sidebar.
-        let buttons = h_flex()
-            .pt_2()
-            .gap_2()
-            .flex_wrap()
-            .when(last, |row| {
-                row.child(
-                    Button::new(("assistant-go-on", answer.id))
-                        .outline()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .label("重试")
-                        .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))),
-                )
-            })
-            .when(settings, |row| {
-                row.child(
-                    Button::new(("assistant-settings", answer.id))
-                        .outline()
-                        .small()
-                        .label("打开 AI 设置")
-                        .on_click(|_, _, cx| {
-                            open_settings(Some(SettingsPage::Assistant), cx);
-                        }),
-                )
-            });
+        let settings = settings.then(|| {
+            ChatAction::new("settings", IconName::Settings, "打开 AI 设置")
+                .show_label(true)
+                .on_click(|_, _, cx| open_settings(Some(SettingsPage::Assistant), cx))
+        });
         let message = ChatMessage::new(("assistant-failed", answer.id), ChatRole::Error)
             .text(error.said(*service))
             .children(detail)
-            .when(last || settings, |message| message.child(buttons));
+            .actions(settings)
+            .when(last, |message| {
+                message.on_retry(cx.listener(|this, _, window, cx| this.go_on(window, cx)))
+            });
         Some(message.into_any_element())
     }
 
@@ -606,7 +565,7 @@ impl Assistant {
         div().flex_shrink_0().w_full().min_w_0().p_3().pt_2().child(
             PromptInput::new(&self.prompt)
                 .accessibility_label("给 AI 助手的话")
-                .tool(self.bring_button(cx)),
+                .context(self.bring_button(cx)),
         )
     }
 
@@ -614,26 +573,19 @@ impl Assistant {
     /// change it.
     fn bring_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let noun = self.surface.noun();
-        let selected = self.surface.selected(cx);
-        // What it comes to now: with nothing selected, everything.
-        let now = match self.bring {
-            Bring::Selected if selected.is_none() => Bring::Everything,
-            bring => bring,
-        };
-        let (icon, what) = match now {
-            Bring::Selected => (
-                IconName::SquareDashedText,
-                format!("选中的 {}", selected.clone().unwrap_or_default()),
-            ),
-            Bring::Everything => (IconName::FileText, format!("整篇{noun}")),
-            Bring::Nothing => (IconName::EyeOff, format!("不带{noun}")),
-        };
+        let now = self.brings(cx);
+        let choices = self.surface.choices(cx);
+        let (icon, what) = choices
+            .iter()
+            .find(|choice| choice.bring == now)
+            .map(|choice| (choice.icon, choice.now.clone()))
+            .unwrap_or((IconName::FileText, noun.into()));
         let prefs = prefs::current(cx);
         let can_edit = prefs.service() != Service::Custom || prefs.custom_edits();
         let answers_only = self.answers_only || !can_edit;
         let label = match now {
             Bring::Nothing => what,
-            _ if answers_only => format!("{what}，只回答"),
+            _ if answers_only => format!("{what}，只回答").into(),
             _ => what,
         };
         let this = cx.entity().downgrade();
@@ -650,52 +602,39 @@ impl Assistant {
                     let this = this.clone();
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let _ = this.update(cx, |this, cx| {
-                            this.bring = bring;
+                            this.bring = Some(bring);
                             this.enter(window, cx);
                             cx.notify();
                         });
                     }
                 };
                 let toggle = this.clone();
-                menu.label("这次带上")
-                    .item(
-                        MenuItem::new("选中的内容")
-                            .description(match &selected {
-                                Some(count) => SharedString::from(format!("现在选中了 {count}")),
-                                None => format!("先在{noun}里选中一些内容").into(),
-                            })
-                            .checked(now == Bring::Selected)
-                            .disabled(selected.is_none())
-                            .on_click(choose(Bring::Selected)),
-                    )
-                    .item(
-                        MenuItem::new(format!("整篇{noun}"))
-                            .checked(now == Bring::Everything)
-                            .on_click(choose(Bring::Everything)),
-                    )
-                    .item(
-                        MenuItem::new(format!("不带{noun}"))
-                            .description("它看不到也改不了")
-                            .checked(now == Bring::Nothing)
-                            .on_click(choose(Bring::Nothing)),
-                    )
-                    .separator()
-                    .item(
-                        MenuItem::new(format!("可以改{noun}"))
-                            .checked(!answers_only)
-                            .disabled(!can_edit)
-                            .on_click(move |_, window, cx| {
-                                let _ = toggle.update(cx, |this, cx| {
-                                    this.answers_only = !this.answers_only;
-                                    this.enter(window, cx);
-                                    cx.notify();
-                                });
-                            }),
-                    )
+                let menu = choices.iter().fold(menu.label("这次带上"), |menu, choice| {
+                    let item = MenuItem::new(choice.name.clone())
+                        .checked(now == choice.bring)
+                        .disabled(choice.disabled)
+                        .on_click(choose(choice.bring));
+                    menu.item(match &choice.note {
+                        Some(note) => item.description(note.clone()),
+                        None => item,
+                    })
+                });
+                menu.separator().item(
+                    MenuItem::new(format!("可以改{noun}"))
+                        .checked(!answers_only)
+                        .disabled(!can_edit)
+                        .on_click(move |_, window, cx| {
+                            let _ = toggle.update(cx, |this, cx| {
+                                this.answers_only = !this.answers_only;
+                                this.enter(window, cx);
+                                cx.notify();
+                            });
+                        }),
+                )
             })
             // Over the box, at the bottom of the window as it is.
             .anchor(Anchor::BottomLeft);
-        // Its icon under the first word of the message, as far as the ring it
+        // Its icon over the first word of the message, as far as the ring it
         // has with the focus stays inside the box.
         div().ml(rems(-0.5)).child(button)
     }

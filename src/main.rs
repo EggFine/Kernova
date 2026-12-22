@@ -3,10 +3,12 @@
 // `kernova mcp`, still gets its output, since they hand it their handles.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod agents;
 mod assets;
 mod assistant;
 mod author;
 mod colours;
+mod file_window;
 mod frame_edit;
 mod recovery;
 mod settings;
@@ -60,6 +62,7 @@ fn main() {
             start::bind_keys(cx);
             settings::init(cx);
             assistant::init(assistant::Keys::of_system(), cx);
+            agents::init(cx);
             // Once a day, unless turned off in 设置 → 关于.
             settings::check_daily(cx);
             cx.on_window_closed(|cx, _| {
@@ -141,6 +144,9 @@ fn open_printable(path: &std::path::Path) -> Result<Printable, String> {
         Some(FileKind::Presentation) => {
             let (_, imported) =
                 kernova_format::presentation::open(path).map_err(|error| error.to_string())?;
+            if !imported.kept.is_empty() {
+                eprintln!("PDF 里还没有：{}。", imported.kept.join("、"));
+            }
             warn(&imported.warnings);
             Ok(Printable::Presentation(imported.presentation))
         }
@@ -214,8 +220,16 @@ fn convert(paths: Vec<PathBuf>) -> ! {
                 ))
             };
             kernova_format::presentation::open(input).and_then(|(_, imported)| {
-                warn(&imported.warnings);
-                kernova_format::presentation::save(output, format, &imported.presentation)
+                let presentation = &imported.presentation;
+                // Both kinds of file take everything along.
+                if kernova_format::presentation::loses_macros(output, format, presentation) {
+                    eprintln!("宏没有写进去：只有 .pptm 和 .ppsm 文件能带宏。");
+                }
+                let saved = kernova_format::presentation::save(output, format, presentation)?;
+                if saved.signature_removed {
+                    eprintln!("去掉了原文件的数字签名：内容改过，签名不再有效。");
+                }
+                Ok(())
             })
         }
         _ => {

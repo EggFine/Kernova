@@ -2,9 +2,10 @@
 //! along to a question to the assistant, and what it has added to them
 //! since.
 
-use super::super::scope::{Alone, Scope, others_kept};
+use super::super::scope::{Alone, Scope, Untold, others_kept};
 use kernova_slides::{Presentation, Shape, ShapeId, Slide, SlideId};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeSet, HashSet};
 
 /// How much of a presentation the assistant may work on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +93,29 @@ impl Scope<Presentation> for PresentationPart {
             }
         };
         if kept { Ok(()) } else { Err(OUTSIDE) }
+    }
+
+    fn untold(&self, before: &Presentation, _: &Presentation) -> Untold {
+        let slides = before.slides().iter();
+        let outside: HashSet<String> = match self {
+            PresentationPart::Whole => return Untold::NOTHING,
+            PresentationPart::Slides(own) => slides
+                .filter(|slide| !own.contains(&slide.id))
+                .map(|slide| slide.id.to_string())
+                .collect(),
+            PresentationPart::Shapes(on, own) => slides
+                .flat_map(|slide| {
+                    let shapes = slide.shapes.iter().map(|shape| shape.id);
+                    let shapes = shapes.filter(|id| !own.contains(id));
+                    let other = (slide.id != *on).then(|| slide.id.to_string());
+                    shapes.map(|id| id.to_string()).chain(other)
+                })
+                .collect(),
+        };
+        Untold::entries(move |entry| {
+            let id = entry.get("id").and_then(Value::as_str);
+            id.is_some_and(|id| outside.contains(id))
+        })
     }
 
     fn grow(&mut self, before: &Presentation, after: &Presentation) {

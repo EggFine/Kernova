@@ -13,6 +13,7 @@ mod update;
 
 pub(crate) use update::Version;
 
+use crate::agents::AgentSettings;
 use crate::assistant::ServiceForm;
 use crate::state;
 use gpui_kit::assets::IconName;
@@ -369,6 +370,7 @@ pub(crate) struct SettingsWindow {
     nav: SmoothScroll,
     /// AI 助手's form, made when the page is first shown.
     assistant: Option<Entity<ServiceForm>>,
+    agents: Option<Entity<AgentSettings>>,
     checking: Checking,
     _subscriptions: Vec<Subscription>,
 }
@@ -386,6 +388,7 @@ impl SettingsWindow {
             focus,
             nav: SmoothScroll::new(),
             assistant: None,
+            agents: None,
             checking: Checking::Not,
             _subscriptions: vec![appearance],
         }
@@ -741,11 +744,19 @@ impl Render for SettingsWindow {
         let width = column - rem * 3.;
         let content = match page {
             SettingsPage::Appearance => self.appearance_page(width, cx),
-            SettingsPage::Assistant => self
-                .assistant
-                .get_or_insert_with(|| cx.new(|cx| ServiceForm::new(window, cx)))
-                .clone()
-                .into_any_element(),
+            SettingsPage::Assistant => {
+                let form = self
+                    .assistant
+                    .get_or_insert_with(|| cx.new(|cx| ServiceForm::new(window, cx)));
+                let agents = self
+                    .agents
+                    .get_or_insert_with(|| cx.new(AgentSettings::new));
+                v_flex()
+                    .gap_6()
+                    .child(form.clone())
+                    .child(agents.clone())
+                    .into_any_element()
+            }
             SettingsPage::About => self.about_page(cx),
         };
         v_flex()
