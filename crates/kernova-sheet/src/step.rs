@@ -8,7 +8,7 @@
 use crate::changes::Changes;
 use crate::rearrange::{Follow, Rearrange};
 use crate::settings::SheetSetting;
-use crate::trail::{Change, unwind};
+use crate::trail::Change;
 use crate::{
     Cell, CellContent, CellRange, CellRef, CellStyle, Cells, DefinedName, EditError, MAX_COLS,
     MAX_ROWS, Sheet, SheetId, StyleId, Workbook,
@@ -331,10 +331,10 @@ impl Workbook {
             Step::Rearrange(change) => {
                 self.rearrange(change, changes)?;
                 if self.source.is_some() {
-                    let change = change.change.clone();
+                    let (change, id) = (change.change.clone(), change.id);
                     match making {
-                        Making::New => self.trail.push(change),
-                        Making::Again => unwind(&mut self.trail, change),
+                        Making::New => self.trail.push(change, id),
+                        Making::Again => self.trail.push_again(change, id),
                     }
                 }
             }

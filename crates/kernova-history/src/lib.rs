@@ -14,10 +14,24 @@
 //! - which state the content is in ([`Revision`]), so a window can tell
 //!   whether it is as it was saved, also after undoing back to there.
 
+//!
+//! For the transactions themselves it has what the kinds of file share:
+//! settings that are changed one by one ([`Attribute`]), what differs between
+//! two texts ([`text_changes`]), and what becomes of two edits made at once
+//! ([`Meets`]), such as of the order of a list ([`merged_order`]).
+
+mod attribute;
+mod diff;
 mod history;
+mod meet;
+mod order;
 mod origin;
 mod request;
 
+pub use attribute::{Attribute, Change, make};
+pub use diff::text_changes;
 pub use history::{History, Revision, Undoable};
+pub use meet::{Clash, Meets, Met, Priority, Side, carry, meet, meet_or_drop};
+pub use order::merged_order;
 pub use origin::Origin;
 pub use request::{RequestId, RequestState};

@@ -1,0 +1,319 @@
+//! Random presentations and edits, for tests that hold two ways of doing
+//! the same thing against each other.
+
+use crate::*;
+
+/// A small pseudo-random sequence, the same for a seed every time.
+pub(crate) struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    pub fn below(&mut self, n: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 16) % u64::from(n)) as u32
+    }
+
+    pub fn chance(&mut self, percent: u32) -> bool {
+        self.below(100) < percent
+    }
+
+    pub fn one<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+        &of[self.below(of.len() as u32) as usize]
+    }
+
+    fn frame(&mut self) -> Frame {
+        let mut side = |n| i64::from(self.below(n)) * 10_000;
+        Frame::new(side(9), side(9), side(9) + 10_000, side(9) + 10_000)
+    }
+
+    fn color(&mut self) -> Color {
+        match self.below(3) {
+            0 => Color::theme(*self.one(&[ThemeSlot::Accent1, ThemeSlot::Text1])),
+            _ => Color::rgb(200, 0, self.below(3) as u8),
+        }
+    }
+
+    pub fn text(&mut self) -> &'static str {
+        self.one(&["", "ab", "你好", "x y", "，", "one two", "a\nb", "é"])
+    }
+
+    fn format(&mut self) -> RunFormat {
+        RunFormat {
+            bold: self.one(&[None, Some(true), Some(false)]).to_owned(),
+            size: self.one(&[None, Some(12.0), Some(40.0)]).to_owned(),
+            color: self.chance(30).then(|| self.color()),
+            ..RunFormat::default()
+        }
+    }
+
+    pub fn paragraph(&mut self) -> TextParagraph {
+        let runs = (0..self.below(4)).map(|_| {
+            let field = self
+                .chance(15)
+                .then(|| (*self.one(&["slidenum", "datetime1"])).into());
+            TextRun {
+                text: match &field {
+                    Some(_) => self.one(&["1", "二"]).to_string(),
+                    None => self.text().to_owned(),
+                },
+                format: self.format(),
+                field,
+            }
+        });
+        let mut paragraph = TextParagraph {
+            runs: runs.collect(),
+            level: self.below(2) as u8,
+            alignment: *self.one(&[None, Some(Alignment::Center)]),
+            bullet: self
+                .one(&[None, Some(Bullet::dot()), Some(Bullet::None)])
+                .clone(),
+            ..TextParagraph::default()
+        };
+        paragraph.normalize();
+        paragraph
+    }
+
+    pub fn paragraphs(&mut self) -> Vec<TextParagraph> {
+        (0..=self.below(3)).map(|_| self.paragraph()).collect()
+    }
+}
+
+/// Changes a text a little, as typing, Enter, Backspace and a format button
+/// do, or gives it anew.
+pub(crate) fn change_text(paragraphs: &mut Vec<TextParagraph>, rng: &mut Rng) {
+    let at = rng.below(paragraphs.len() as u32) as usize;
+    let new = rng.paragraph();
+    let text = rng.text();
+    match rng.below(9) {
+        0 => *paragraphs = rng.paragraphs(),
+        1 => paragraphs.insert(at, new),
+        2 if paragraphs.len() > 1 => drop(paragraphs.remove(at)),
+        3 => {
+            // Enter in the middle of a paragraph.
+            let mut rest = paragraphs[at].clone();
+            let half = rest.runs.len() / 2;
+            paragraphs[at].runs.truncate(half);
+            rest.runs.drain(..half);
+            paragraphs.insert(at + 1, rest);
+        }
+        4 if at + 1 < paragraphs.len() => {
+            let next = paragraphs.remove(at + 1);
+            paragraphs[at].runs.extend(next.runs);
+        }
+        5 => paragraphs[at].level = rng.below(3) as u8,
+        6 => {
+            let format = rng.format();
+            for run in &mut paragraphs[at].runs {
+                run.format = format.clone();
+            }
+        }
+        7 => paragraphs[at].runs.extend(new.runs),
+        _ => {
+            let runs = &mut paragraphs[at].runs;
+            match runs.first_mut().filter(|run| run.field.is_none()) {
+                Some(run) if rng.chance(50) => run.text.insert_str(0, text),
+                Some(run) => drop(run.text.pop()),
+                None => runs.insert(0, TextRun::new(text)),
+            }
+        }
+    }
+    paragraphs.iter_mut().for_each(TextParagraph::normalize);
+}
+
+fn png(rng: &mut Rng) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&(1 + rng.below(4)).to_be_bytes());
+    png.extend_from_slice(&2u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png
+}
+
+fn fill(pres: &Presentation, rng: &mut Rng) -> Fill {
+    let images: Vec<ImageId> = pres.images().keys().copied().collect();
+    match rng.below(4) {
+        0 => Fill::None,
+        1 if !images.is_empty() => Fill::Picture(picture_fill(*rng.one(&images))),
+        _ => rng.color().into(),
+    }
+}
+
+/// One of the things a person does.
+fn random_change(tx: &mut Tx<'_>, rng: &mut Rng) -> Result<(), EditError> {
+    let pres = tx.presentation();
+    let slides: Vec<SlideId> = pres.slides().iter().map(|slide| slide.id).collect();
+    let shapes: Vec<ShapeId> = pres.shapes().map(|(_, shape)| shape.id).collect();
+    if slides.is_empty() || rng.chance(8) {
+        let layout = *rng.one(&Layout::ALL);
+        return tx
+            .add_slide(rng.below(slides.len() as u32 + 1) as usize, layout)
+            .map(drop);
+    }
+    let slide = *rng.one(&slides);
+    let fill = fill(pres, rng);
+    let to = rng.below(slides.len() as u32) as usize;
+    let frame = rng.frame();
+    match rng.below(26) {
+        0 => return tx.delete_slide(slide),
+        1 | 2 => return tx.move_slide(slide, to),
+        3 => return tx.duplicate_slide(slide).map(drop),
+        4 => {
+            let notes = format!("{}{}", rng.text(), rng.text());
+            return tx.set_notes(slide, &notes);
+        }
+        5 => return tx.set_background(slide, (!fill.is_none()).then_some(fill)),
+        6 => return tx.set_hidden(slide, rng.chance(50)),
+        7 => return tx.apply_layout(slide, *rng.one(&Layout::ALL)),
+        8 | 9 => return tx.add_text_box(slide, frame, rng.text()).map(drop),
+        10 => {
+            return tx
+                .add_geometry(slide, rng.one(&["rect", "line"]), frame)
+                .map(drop);
+        }
+        11 => return tx.add_table(slide, 3, 3, frame).map(drop),
+        12 => return tx.insert_picture(slide, png(rng), Some(frame)).map(drop),
+        13 if rng.chance(50) => {
+            let mut theme = tx.presentation().theme().clone();
+            theme.dark = rng.chance(50);
+            theme.colors.accents[0] = Color::rgb(1, 2, rng.below(3) as u8);
+            return tx.set_theme(theme);
+        }
+        13 => {
+            let meta = Metadata {
+                title: Some(rng.text().to_owned()),
+                author: rng.chance(50).then(|| "我".to_owned()),
+                ..Metadata::default()
+            };
+            return tx.set_meta(meta);
+        }
+        _ => {}
+    }
+    if shapes.is_empty() {
+        return Ok(());
+    }
+    let shape = *rng.one(&shapes);
+    let order = *rng.one(&[
+        ZOrder::Front,
+        ZOrder::Back,
+        ZOrder::Forward,
+        ZOrder::Backward,
+    ]);
+    match rng.below(12) {
+        0 => tx.remove_shape(shape),
+        1 | 2 => tx.reorder_shape(shape, order),
+        3 => tx.set_frame(shape, frame),
+        4 => tx.update_shape(shape, |shape| {
+            shape.name = rng.text().to_owned();
+            if !matches!(shape.kind, ShapeKind::Table(_)) {
+                shape.frame.rotation = f64::from(rng.below(3)) * 30.0;
+                shape.frame.flip_h = rng.chance(50);
+            }
+            shape.frame.x += 10_000;
+        }),
+        // It becomes something else, as a placeholder does.
+        5 if rng.chance(40) => {
+            let images: Vec<ImageId> = tx.presentation().images().keys().copied().collect();
+            tx.update_shape(shape, |shape| {
+                shape.kind = match rng.below(3) {
+                    0 if !images.is_empty() => ShapeKind::Picture(Picture {
+                        image: *rng.one(&images),
+                        crop: Crop::default(),
+                    }),
+                    1 => ShapeKind::Geometry(Geometry::default()),
+                    _ => ShapeKind::Table(Table::new(2 + rng.below(2) as usize, 3, 100, 100)),
+                };
+                if matches!(shape.kind, ShapeKind::Table(_)) {
+                    shape.frame.rotation = 0.0;
+                    (shape.frame.flip_h, shape.frame.flip_v) = (false, false);
+                }
+            })
+        }
+        _ => tx.update_shape(shape, |shape| change_shape(shape, fill, rng)),
+    }
+}
+
+fn change_shape(shape: &mut Shape, fill: Fill, rng: &mut Rng) {
+    match &mut shape.kind {
+        ShapeKind::Geometry(geometry) => match rng.below(7) {
+            0 => geometry.fill = fill,
+            1 => {
+                geometry.outline = rng.chance(70).then(|| Outline::new(rng.color(), 12_700));
+            }
+            2 => geometry.preset = (*rng.one(&["ellipse", "roundRect", "rect"])).into(),
+            3 => {
+                geometry.text.anchor = *rng.one(&[None, Some(VerticalAnchor::Middle)]);
+                geometry.text.wrap = rng.chance(50);
+            }
+            _ => change_text(&mut geometry.text.paragraphs, rng),
+        },
+        ShapeKind::Picture(picture) => picture.crop.left = f64::from(rng.below(3)) / 10.0,
+        ShapeKind::Table(table) => {
+            let (r, c) = (rng.below(3) as usize, rng.below(3) as usize);
+            match rng.below(6) {
+                0 => table.columns[c] = i64::from(rng.below(9)) * 10_000,
+                1 => table.first_row = rng.chance(50),
+                2 | 3 => {
+                    // Merges two by two cells, or takes the merged apart.
+                    let rows = table.rows.len();
+                    let is_merged = |cell: &TableCell| (cell.row_span, cell.column_span) != (1, 1);
+                    let mut cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
+                    if cells.any(|cell| is_merged(cell)) {
+                        for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                            (cell.row_span, cell.column_span) = (1, 1);
+                        }
+                    } else {
+                        let cell = &mut table.rows[r.min(rows - 2)].cells[c.min(1)];
+                        (cell.row_span, cell.column_span) = (2, 1 + rng.below(2));
+                    }
+                }
+                4 => {
+                    let rows = table.rows.len();
+                    table.rows[r.min(rows - 1)].cells[c].fill = (!fill.is_none()).then_some(fill);
+                }
+                _ => {
+                    let rows = table.rows.len();
+                    let cell = &mut table.rows[r.min(rows - 1)].cells[c];
+                    change_text(&mut cell.text.paragraphs, rng);
+                }
+            }
+        }
+    }
+}
+
+/// The seeds a random test runs with: `count` of them, or as many as
+/// `KERNOVA_SEEDS` says, from `KERNOVA_FIRST_SEED` on.
+pub(crate) fn seeds(count: u64) -> std::ops::Range<u64> {
+    let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
+    let first = number("KERNOVA_FIRST_SEED").unwrap_or(1);
+    first..first + number("KERNOVA_SEEDS").unwrap_or(count)
+}
+
+/// Makes a random edit of up to three changes, or none where the
+/// presentation refuses it. What it adds gets ids from `ids` on.
+pub(crate) fn random_edit(pres: &mut Presentation, rng: &mut Rng, ids: u64) -> Transaction {
+    pres.skip_ids(ids);
+    let before = pres.clone();
+    let changes = 1 + rng.below(3);
+    let made = pres.edit(Origin::User, |tx| {
+        (0..changes).try_for_each(|_| random_change(tx, rng))
+    });
+    match made {
+        Ok(((), transaction)) => transaction,
+        Err(_) => {
+            assert!(*pres == before, "a refused edit changes nothing");
+            Transaction::default()
+        }
+    }
+}
+
+pub(crate) fn random_presentation(rng: &mut Rng) -> Presentation {
+    let mut pres = Presentation::new();
+    for _ in 0..8 + rng.below(8) {
+        random_edit(&mut pres, rng, 0);
+    }
+    pres
+}

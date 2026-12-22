@@ -13,24 +13,32 @@
 //!
 //! Every change goes through [`Presentation::edit`], which records a
 //! [`Transaction`]; [`History`] undoes and redoes them exactly, and a
-//! failed edit leaves the presentation as it was. A presentation may have
-//! no slides at all, as PowerPoint allows.
+//! failed edit leaves the presentation as it was. What an edit did is
+//! recorded setting by setting and letter by letter, so an earlier one can
+//! be taken back under later ones, and two made at once both hold. A
+//! presentation may have no slides at all, as PowerPoint allows.
 //!
 //! [`Presentation::outline`] and [`Presentation::plain_text`] give the
 //! presentation's text, for search and for AI tools.
 
+mod attribute;
 mod error;
 mod excerpt;
 mod history;
 mod id;
+mod meet;
 mod presentation;
 mod shape;
 mod slide;
+mod step;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod themed;
 mod transaction;
 mod transition;
 
+pub use attribute::{MetaAttribute, ShapeAttribute, SlideAttribute, ThemeAttribute};
 use kernova_shapes::text;
 
 pub use error::EditError;
@@ -45,8 +53,9 @@ pub use shape::{
     TableCell, TableRow, is_guid,
 };
 pub use slide::{Layout, PlaceholderTemplate, Slide, SlideProps};
+pub use step::{Listed, Step, TextPlace};
 pub use theme::{BAND_TINT, LIGHT_BAND_TINT, LINE_SHADE, Recolor, Theme, shade, tint};
-pub use transaction::{Step, Transaction, Tx, ZOrder};
+pub use transaction::{Transaction, Tx, ZOrder};
 
 // The types the model shares with Kernova's documents.
 pub use kernova_document::{
@@ -59,14 +68,16 @@ pub use kernova_drawing::style::{
     InnerShadow, Insets, Join, LineEnd, LineEndKind, MAX_STOPS, Mirror, Outline, Pattern,
     PatternFill, PictureFill, PictureId, PictureMode, Reflection, Shadow, Stop,
 };
-pub use kernova_history::{RequestId, RequestState, Revision};
+pub use kernova_history::{Attribute, Change, Priority, RequestId, RequestState, Revision};
 pub use kernova_shapes::text::{
     Bullet, MAX_FONT_SIZE, MAX_LEVEL, MAX_NUMBER_START, MIN_FONT_SIZE, NUMBER_SCHEMES, RunFormat,
     Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,
 };
 pub use kernova_shapes::{
-    Adjustment, Crop, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH,
-    PRESET_GEOMETRIES, Picture, image_of, is_preset_geometry, picture_fill,
+    Adjustment, BodyAttribute, Crop, Form, Frame, FrameAttribute, Geometry, GeometryAttribute,
+    MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH, PRESET_GEOMETRIES, ParagraphAttribute,
+    Picture, PictureAttribute, Piece, RunAttribute, TextDelta, TextOp, image_of,
+    is_preset_geometry, picture_fill,
 };
 pub use kernova_theme::{
     DEFAULT_THEME_NAME, FontPair, Palette, Share, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,

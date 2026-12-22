@@ -4,6 +4,7 @@ use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
 use crate::formula::eval::recalculate;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
+use crate::trail::Trail;
 use crate::{
     Cell, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps, StyleId, Value,
 };
@@ -38,7 +39,7 @@ pub struct Workbook {
     #[serde(skip)]
     pub(crate) source: Option<SourceFile>,
     #[serde(skip)]
-    pub(crate) trail: Vec<Change>,
+    pub(crate) trail: Trail,
 }
 
 /// A name the workbook defines, as Excel's 定义名称: what it refers to is
@@ -138,7 +139,7 @@ impl Workbook {
     /// does. Its cells are followed from here on.
     pub fn set_source(&mut self, source: Option<SourceFile>) {
         self.source = source;
-        self.trail.clear();
+        self.trail = Trail::default();
     }
 
     /// Says which Excel file the workbook was before the edits in `trail`,
@@ -149,14 +150,14 @@ impl Workbook {
             return false;
         }
         self.source = Some(source);
-        self.trail = trail;
+        self.trail = trail.into();
         true
     }
 
     /// The edits that moved cells since the workbook was as its source has
     /// it, first to last. An undo takes them back.
     pub fn trail(&self) -> &[Change] {
-        &self.trail
+        self.trail.changes()
     }
 
     /// Sets which cell format of its source each style started as, by the
@@ -472,7 +473,7 @@ impl WorkbookBuilder {
             active,
             names: self.names,
             source: None,
-            trail: Vec::new(),
+            trail: Trail::default(),
         };
         workbook.resolve_colors();
         workbook.recalculate();
@@ -603,7 +604,7 @@ impl TryFrom<WorkbookData> for Workbook {
             names,
             next_sheet_id,
             source: None,
-            trail: Vec::new(),
+            trail: Trail::default(),
         };
         workbook.resolve_colors();
         workbook.recalculate();
