@@ -37,6 +37,127 @@ pub const MAX_COLUMN_WIDTH: f64 = 255.0;
 /// The tallest a row may be, in points, as in Excel.
 pub const MAX_ROW_HEIGHT: f64 = 409.0;
 
+/// A paper size of Excel's list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Paper {
+    #[default]
+    A4,
+    A3,
+    A5,
+    /// JIS B5, 18.2 cm by 25.7 cm, as Excel's B5 (JIS).
+    B5,
+    Letter,
+    Legal,
+}
+
+impl Paper {
+    pub const ALL: [Paper; 6] = [
+        Paper::A4,
+        Paper::A3,
+        Paper::A5,
+        Paper::B5,
+        Paper::Letter,
+        Paper::Legal,
+    ];
+
+    /// What Excel's list calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Paper::A4 => "A4（21 x 29.7 厘米）",
+            Paper::A3 => "A3（29.7 x 42 厘米）",
+            Paper::A5 => "A5（14.8 x 21 厘米）",
+            Paper::B5 => "B5 (JIS)（18.2 x 25.7 厘米）",
+            Paper::Letter => "Letter（21.59 x 27.94 厘米）",
+            Paper::Legal => "Legal（21.59 x 35.56 厘米）",
+        }
+    }
+
+    /// Width and height upright, in points.
+    pub fn points(self) -> (f32, f32) {
+        match self {
+            Paper::A4 => (595.28, 841.89),
+            Paper::A3 => (841.89, 1190.55),
+            Paper::A5 => (419.53, 595.28),
+            Paper::B5 => (515.91, 728.50),
+            Paper::Letter => (612.0, 792.0),
+            Paper::Legal => (612.0, 1008.0),
+        }
+    }
+
+    /// The `paperSize` code of a `.xlsx` file.
+    pub fn xlsx_code(self) -> u32 {
+        match self {
+            Paper::Letter => 1,
+            Paper::Legal => 5,
+            Paper::A3 => 8,
+            Paper::A4 => 9,
+            Paper::A5 => 11,
+            Paper::B5 => 13,
+        }
+    }
+
+    pub fn from_xlsx_code(code: u32) -> Option<Paper> {
+        Paper::ALL
+            .into_iter()
+            .find(|paper| paper.xlsx_code() == code)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Paper::default()
+    }
+}
+
+/// How big a sheet prints (调整为合适大小): at a percentage of its size, or
+/// shrunk to so many pages wide and tall, 0 leaving that way free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PageScale {
+    Percent(u16),
+    FitTo { wide: u32, tall: u32 },
+}
+
+impl Default for PageScale {
+    fn default() -> Self {
+        PageScale::Percent(100)
+    }
+}
+
+impl PageScale {
+    fn is_default(&self) -> bool {
+        *self == PageScale::default()
+    }
+}
+
+/// How a sheet prints, as Excel's 页面设置 keeps it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PageSetup {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub landscape: bool,
+    #[serde(skip_serializing_if = "Paper::is_default")]
+    pub paper: Paper,
+    #[serde(skip_serializing_if = "PageScale::is_default")]
+    pub scale: PageScale,
+    /// What prints in place of everything the sheet uses (打印区域).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print_area: Option<CellRange>,
+    /// Whether the gridlines print.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gridlines: bool,
+}
+
+impl PageSetup {
+    pub fn is_default(&self) -> bool {
+        *self == PageSetup::default()
+    }
+
+    /// The paper's width and height as it lies, in points.
+    pub fn page_points(&self) -> (f32, f32) {
+        let (w, h) = self.paper.points();
+        if self.landscape { (h, w) } else { (w, h) }
+    }
+}
+
 /// A sheet's name and layout: everything but its cells.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -61,6 +182,9 @@ pub struct SheetProps {
     pub hidden: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab_color: Option<Color>,
+    /// How the sheet prints.
+    #[serde(skip_serializing_if = "PageSetup::is_default")]
+    pub page: PageSetup,
 }
 
 /// A worksheet: its id, name and layout, and its cells, kept sparsely.

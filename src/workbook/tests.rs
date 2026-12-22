@@ -1522,3 +1522,97 @@ async fn go_to_and_go_to_special_select_cells(cx: &mut TestAppContext) {
     assert_eq!(ranges, [range("E2:E5"), range("B6:E6"), range("B8:B9")]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ----- 第 6 步: page setup, printing and PDF -------------------------------
+
+fn page(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> kernova_sheet::PageSetup {
+    cx.update(|cx| book.read(cx).page_setup(cx))
+}
+
+#[gpui_kit::test]
+async fn page_layout_turns_the_page_and_sets_the_print_area(cx: &mut TestAppContext) {
+    let dir = folder("page-layout", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    click_label(window, "页面布局", cx);
+    click_id(window, gpui_kit::ElementId::from("orientation"), cx);
+    click_label(window, "横向", cx);
+    assert!(page(&book, cx).landscape);
+    go_to(window, &book, "A1:C5", cx);
+    click_id(window, gpui_kit::ElementId::from("print-area"), cx);
+    click_label(window, "设置打印区域", cx);
+    assert_eq!(page(&book, cx).print_area, Some(range("A1:C5")));
+    click_id(window, gpui_kit::ElementId::from("print-gridlines"), cx);
+    assert!(page(&book, cx).gridlines);
+    // Each is a step of its own to undo.
+    press(window, "ctrl-z", cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(page(&book, cx).print_area, None);
+    assert!(page(&book, cx).landscape);
+    // A row inserted above moves the print area down.
+    press(window, "ctrl-y", cx);
+    select_lines(window, &book, Some((0, 0)), None, cx);
+    press(window, "ctrl-shift-=", cx);
+    assert_eq!(page(&book, cx).print_area, Some(range("A2:C6")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn ctrl_p_shows_the_print_settings_and_export_writes_the_pdf(cx: &mut TestAppContext) {
+    use super::print::BackstagePage;
+    let dir = folder("print", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    press(window, "ctrl-p", cx);
+    assert_eq!(
+        cx.update(|cx| book.read(cx).print.backstage),
+        Some(BackstagePage::Print)
+    );
+    // 将工作表调整为一页 and 横向 go into the sheet's page setup.
+    click_label(window, "将工作表调整为一页", cx);
+    click_label(window, "横向", cx);
+    let setup = page(&book, cx);
+    assert_eq!(
+        setup.scale,
+        kernova_sheet::PageScale::FitTo { wide: 1, tall: 1 }
+    );
+    assert!(setup.landscape);
+    click_label(window, "打印整个工作簿", cx);
+    let pdf = dir.join("报表.pdf");
+    let written = pdf.clone();
+    command(window, &book, cx, move |this, window, cx| {
+        this.write_pdf(written, false, window, cx)
+    });
+    settle(window, cx);
+    let bytes = std::fs::read(&pdf).expect("the PDF is written");
+    let imported = kernova_format::import_pdf(&bytes).expect("it reads back");
+    let text = imported.document.plain_text();
+    assert!(
+        text.contains("苹果") && text.contains("全年销售额"),
+        "{text}"
+    );
+    // 打印活动工作表: the sales sheet alone.
+    click_label(window, "打印活动工作表", cx);
+    let written = pdf.clone();
+    command(window, &book, cx, move |this, window, cx| {
+        this.write_pdf(written, false, window, cx)
+    });
+    settle(window, cx);
+    let bytes = std::fs::read(&pdf).expect("the PDF is written");
+    let text = kernova_format::import_pdf(&bytes)
+        .unwrap()
+        .document
+        .plain_text();
+    assert!(
+        text.contains("苹果") && !text.contains("全年销售额"),
+        "{text}"
+    );
+    // The back arrow goes back to the sheet.
+    command(window, &book, cx, |this, window, cx| {
+        this.close_backstage(window, cx)
+    });
+    assert_eq!(cx.update(|cx| book.read(cx).print.backstage), None);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -9,8 +9,8 @@ use kernova_ooxml::PackageWriter;
 use kernova_ooxml::xml::Writer;
 use kernova_sheet::formula::parse;
 use kernova_sheet::{
-    BorderLine, Borders, CellContent, CellError, CellRange, CellStyle, Color, HAlign, Sheet,
-    VAlign, Value, Workbook, column_name,
+    BorderLine, Borders, CellContent, CellError, CellRange, CellStyle, Color, HAlign, PageScale,
+    Sheet, VAlign, Value, Workbook, column_name,
 };
 use std::collections::HashMap;
 
@@ -190,6 +190,19 @@ fn app(workbook: &Workbook) -> String {
     w.finish()
 }
 
+/// A sheet's name as a reference writes it, quoted where it has to be.
+fn sheet_reference_name(name: &str) -> String {
+    let plain = name
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        && !name.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if plain {
+        name.to_owned()
+    } else {
+        format!("'{}'", name.replace('\'', "''"))
+    }
+}
+
 fn workbook_part(workbook: &Workbook) -> String {
     let mut w = Writer::new();
     w.open("workbook", &[("xmlns", MAIN_NS), ("xmlns:r", REL_NS)]);
@@ -222,6 +235,38 @@ fn workbook_part(workbook: &Workbook) -> String {
         w.empty("sheet", &attrs);
     }
     w.close("sheets");
+    let areas: Vec<(usize, String)> = workbook
+        .sheets()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, sheet)| {
+            let area = sheet.props().page.print_area?;
+            let corner = |at: kernova_sheet::CellRef| {
+                format!("${}${}", kernova_sheet::column_name(at.col), at.row + 1)
+            };
+            Some((
+                index,
+                format!(
+                    "{}!{}:{}",
+                    sheet_reference_name(sheet.name()),
+                    corner(area.start),
+                    corner(area.end)
+                ),
+            ))
+        })
+        .collect();
+    if !areas.is_empty() {
+        w.open("definedNames", &[]);
+        for (index, area) in &areas {
+            let index = index.to_string();
+            w.text_element(
+                "definedName",
+                &[("name", "_xlnm.Print_Area"), ("localSheetId", &index)],
+                area,
+            );
+        }
+        w.close("definedNames");
+    }
     w.empty("calcPr", &[("calcId", "191029"), ("fullCalcOnLoad", "1")]);
     w.close("workbook");
     w.finish()
@@ -594,9 +639,15 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
     let props = sheet.props();
     let mut w = Writer::new();
     w.open("worksheet", &[("xmlns", MAIN_NS), ("xmlns:r", REL_NS)]);
-    if let Some(color) = props.tab_color {
+    let fit = matches!(props.page.scale, PageScale::FitTo { .. });
+    if props.tab_color.is_some() || fit {
         w.open("sheetPr", &[]);
-        w.empty("tabColor", &[("rgb", &argb(color))]);
+        if let Some(color) = props.tab_color {
+            w.empty("tabColor", &[("rgb", &argb(color))]);
+        }
+        if fit {
+            w.empty("pageSetUpPr", &[("fitToPage", "1")]);
+        }
         w.close("sheetPr");
     }
     let dimension = sheet.used_range().map_or_else(
@@ -756,6 +807,9 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
         }
         w.close("mergeCells");
     }
+    if props.page.gridlines {
+        w.empty("printOptions", &[("gridLines", "1")]);
+    }
     w.empty(
         "pageMargins",
         &[
@@ -767,6 +821,27 @@ fn worksheet(sheet: &Sheet, active: bool, strings: &mut SharedStrings) -> String
             ("footer", "0.3"),
         ],
     );
+    if !props.page.is_default() {
+        let paper = props.page.paper.xlsx_code().to_string();
+        let orientation = if props.page.landscape {
+            "landscape"
+        } else {
+            "portrait"
+        };
+        let mut attrs = vec![
+            ("paperSize", paper),
+            ("orientation", orientation.to_owned()),
+        ];
+        match props.page.scale {
+            PageScale::Percent(percent) => attrs.push(("scale", percent.to_string())),
+            PageScale::FitTo { wide, tall } => {
+                attrs.push(("fitToWidth", wide.to_string()));
+                attrs.push(("fitToHeight", tall.to_string()));
+            }
+        }
+        let attrs: Vec<(&str, &str)> = attrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        w.empty("pageSetup", &attrs);
+    }
     w.close("worksheet");
     w.finish()
 }

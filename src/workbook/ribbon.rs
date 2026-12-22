@@ -126,6 +126,8 @@ pub(super) struct Painter {
 /// The ribbon's own state: whether it is folded, the lists it offers, its
 /// colour menus and the colours and border its buttons apply.
 pub(super) struct HomeTab {
+    /// The ribbon's tab shown: 开始 or 页面布局.
+    pub(super) tab: &'static str,
     pub(super) collapsed: bool,
     font_options: Rc<[SelectOption<SharedString>]>,
     size_options: Rc<[SelectOption<usize>]>,
@@ -154,6 +156,7 @@ impl HomeTab {
                 .enumerate()
                 .map(|(at, points)| SelectOption::new(at, size_text(*points)))
                 .collect(),
+            tab: HOME,
             number_options: NUMBER_FORMATS
                 .iter()
                 .enumerate()
@@ -714,21 +717,39 @@ impl WorkbookWindow {
     }
 
     pub(super) fn ribbon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let style = self.active_style(cx);
-        let groups = vec![
-            self.clipboard_group(cx),
-            self.font_group(&style, window, cx),
-            self.alignment_group(&style, cx),
-            self.number_group(&style, cx),
-            self.editing_group(cx),
-        ];
+        let groups = if self.home.tab == PAGE_LAYOUT {
+            self.page_layout_groups(cx)
+        } else {
+            let style = self.active_style(cx);
+            vec![
+                self.clipboard_group(cx),
+                self.font_group(&style, window, cx),
+                self.alignment_group(&style, cx),
+                self.number_group(&style, cx),
+                self.editing_group(cx),
+            ]
+        };
+        let book = cx.entity().downgrade();
         Ribbon::new("workbook-ribbon")
-            .tab(RibbonTab::new("home", "开始"))
-            .selected("home")
+            .tab(RibbonTab::app("file", "文件"))
+            .tab(RibbonTab::new(HOME, "开始"))
+            .tab(RibbonTab::new(PAGE_LAYOUT, "页面布局"))
+            .selected(self.home.tab)
             .collapsed(self.home.collapsed)
             .collapse_shortcut("Ctrl+F1")
             .content_focus(&self.grid.focus_handle(cx))
-            .on_select(cx.listener(|this, _: &SharedString, window, cx| {
+            // 文件 opens the backstage, at 打开.
+            .on_app(move |_, window, cx| {
+                let _ = book.update(cx, |this, cx| {
+                    this.open_backstage(super::print::BackstagePage::Open, window, cx)
+                });
+            })
+            .on_select(cx.listener(|this, id: &SharedString, window, cx| {
+                this.home.tab = if id.as_ref() == PAGE_LAYOUT {
+                    PAGE_LAYOUT
+                } else {
+                    HOME
+                };
                 if !this.home.collapsed {
                     this.focus_grid(window, cx);
                 }
@@ -1401,6 +1422,10 @@ impl WorkbookWindow {
             .on_action(cx.listener(Self::toggle_ribbon))
     }
 }
+
+/// The ribbon's tabs.
+const HOME: &str = "home";
+const PAGE_LAYOUT: &str = "page-layout";
 
 /// A small button: its id, icon, the name it is read by, and its tooltip.
 struct Tool {

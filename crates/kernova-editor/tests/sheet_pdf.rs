@@ -150,3 +150,80 @@ fn prints_a_file_libreoffice_wrote() {
         assert!(text.contains(expected), "{expected} in {text}");
     }
 }
+
+#[test]
+fn page_setup_turns_shrinks_and_limits_the_print() {
+    use kernova_editor::sheet_pdf::{PrintOptions, PrintWhat, export_workbook_pdf_with};
+    use kernova_sheet::{PageScale, PageSetup, Paper};
+    let (text_system, fonts) = text_system();
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    // The same 120 rows by 12 columns: six A4 pages upright.
+    wb.edit(Origin::User, |tx| {
+        for row in 0..120u32 {
+            for col in [0u32, 11] {
+                tx.set_input(
+                    sheet,
+                    CellRef::new(row, col),
+                    &format!("r{}c{}", row + 1, col + 1),
+                )?;
+            }
+        }
+        tx.set_page_setup(
+            sheet,
+            PageSetup {
+                landscape: true,
+                paper: Paper::A3,
+                ..PageSetup::default()
+            },
+        )
+    })
+    .unwrap();
+    // A3 on its side: 12 columns fit across, 120 rows take three pages.
+    let pdf = export_workbook_pdf(&wb, &fonts, &text_system).unwrap();
+    let page = *kernova_pdf::import(&pdf.bytes).unwrap().document.page();
+    assert_eq!((page.width.round(), page.height.round()), (1191.0, 842.0));
+    assert_eq!(pdf.pages, 3);
+    // 调整为一页: everything on one page.
+    wb.edit(Origin::User, |tx| {
+        tx.set_page_setup(
+            sheet,
+            PageSetup {
+                scale: PageScale::FitTo { wide: 1, tall: 1 },
+                ..PageSetup::default()
+            },
+        )
+    })
+    .unwrap();
+    let pdf = export_workbook_pdf(&wb, &fonts, &text_system).unwrap();
+    assert_eq!(pdf.pages, 1);
+    assert!(pdf_text(&pdf.bytes).contains("r120c12"));
+    // A print area prints only itself; the selection, only the selection.
+    wb.edit(Origin::User, |tx| {
+        tx.set_page_setup(
+            sheet,
+            PageSetup {
+                print_area: Some("A1:A3".parse().unwrap()),
+                ..PageSetup::default()
+            },
+        )
+    })
+    .unwrap();
+    let pdf = export_workbook_pdf(&wb, &fonts, &text_system).unwrap();
+    let text = pdf_text(&pdf.bytes);
+    assert!(text.contains("r3c1") && !text.contains("r4c1"), "{text}");
+    let ignored = PrintOptions {
+        what: PrintWhat::Sheet(sheet),
+        ignore_print_area: true,
+    };
+    let pdf = export_workbook_pdf_with(&wb, &ignored, &fonts, &text_system).unwrap();
+    assert_eq!(pdf.pages, 6);
+    let selection = PrintOptions {
+        what: PrintWhat::Selection(sheet, vec!["L100:L101".parse().unwrap()]),
+        ignore_print_area: false,
+    };
+    let pdf = export_workbook_pdf_with(&wb, &selection, &fonts, &text_system).unwrap();
+    let text = pdf_text(&pdf.bytes);
+    assert_eq!(pdf.pages, 1);
+    assert!(text.contains("r101c12") && !text.contains("r1c1"), "{text}");
+}

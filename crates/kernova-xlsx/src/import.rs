@@ -7,8 +7,8 @@ use kernova_ooxml::{Package, is_legacy_office, package::rel_type};
 use kernova_sheet::formula::{offset_text, parse};
 use kernova_sheet::{
     BorderLine, Borders, Cell, CellContent, CellError, CellRange, CellRef, CellStyle, Color,
-    HAlign, Metadata, SheetProps, StyleId, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable,
-    parse_column,
+    HAlign, Metadata, PageScale, Paper, SheetProps, StyleId, VAlign, Value, Workbook,
+    WorkbookBuilder, is_evaluable, parse_column,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -185,6 +185,9 @@ pub(crate) fn import(bytes: &[u8]) -> Result<crate::ImportedWorkbook, XlsxError>
             date1904,
             &mut warnings,
         )?;
+        if let Some(area) = print_area(&workbook_xml, tab) {
+            props.page.print_area = Some(area);
+        }
         total_cells += cells.len();
         if total_cells > MAX_CELLS {
             return Err(XlsxError::TooLarge(part));
@@ -571,6 +574,59 @@ fn is_date_code(code: &str) -> bool {
     false
 }
 
+/// A sheet's 页面设置: its paper, orientation, scale and gridlines.
+fn read_page_setup(xml: &Element, props: &mut SheetProps) {
+    let yes = |v: &str| v == "1" || v == "true";
+    if let Some(setup) = xml.child("x:pageSetup") {
+        props.page.landscape = setup.attr("orientation") == Some("landscape");
+        if let Some(paper) = setup
+            .attr("paperSize")
+            .and_then(|v| v.parse().ok())
+            .and_then(Paper::from_xlsx_code)
+        {
+            props.page.paper = paper;
+        }
+        let fit = xml
+            .child("x:sheetPr")
+            .and_then(|p| p.child("x:pageSetUpPr"))
+            .and_then(|p| p.attr("fitToPage"))
+            .is_some_and(yes);
+        let number = |name: &str| setup.attr(name).and_then(|v| v.parse::<u32>().ok());
+        if fit {
+            props.page.scale = PageScale::FitTo {
+                wide: number("fitToWidth").unwrap_or(1),
+                tall: number("fitToHeight").unwrap_or(1),
+            };
+        } else if let Some(scale) = number("scale") {
+            props.page.scale = PageScale::Percent(scale.clamp(10, 400) as u16);
+        }
+    }
+    props.page.gridlines = xml
+        .child("x:printOptions")
+        .and_then(|p| p.attr("gridLines"))
+        .is_some_and(yes);
+}
+
+/// The print area the workbook names for its sheet at `tab`, such as
+/// `销售!$A$1:$E$9`; the first, when it names several.
+fn print_area(workbook: &Element, tab: usize) -> Option<CellRange> {
+    let name = workbook
+        .child("x:definedNames")?
+        .elements()
+        .find(|n| {
+            n.attr("name") == Some("_xlnm.Print_Area")
+                && n.attr("localSheetId").and_then(|v| v.parse::<usize>().ok()) == Some(tab)
+        })?
+        .text();
+    let first = name.split(',').next()?;
+    let place = first.rsplit_once('!').map_or(first, |(_, place)| place);
+    let place = place.replace('$', "");
+    place
+        .parse::<CellRange>()
+        .ok()
+        .or_else(|| place.parse::<CellRef>().ok().map(CellRange::cell))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_sheet(
     xml: &Element,
@@ -590,6 +646,7 @@ fn read_sheet(
     {
         props.tab_color = Some(color);
     }
+    read_page_setup(xml, &mut props);
     if let Some(pane) = xml
         .child("x:sheetViews")
         .and_then(|v| v.child("x:sheetView"))

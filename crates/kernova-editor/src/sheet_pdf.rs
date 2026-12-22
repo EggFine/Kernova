@@ -1,6 +1,8 @@
-//! Writing a workbook as PDF, as Excel prints it: each visible sheet's used
-//! range on A4 portrait pages with 1.8 cm margins, split across columns
-//! and rows and numbered down, then over.
+//! Writing a workbook as PDF, as Excel prints it: each visible sheet's
+//! print area, or the range it uses, on pages of its paper (A4 upright
+//! unless its page setup says otherwise) with 1.8 cm margins, shrunk as
+//! its scale says, split across columns and rows and numbered down, then
+//! over. Only the active sheet or the cells selected can print instead.
 //!
 //! Columns and rows keep their sizes (Excel's character widths become
 //! points as at 100%), rows without a set height grow to fit wrapped or
@@ -18,22 +20,51 @@ use crate::text_box::{BoxParagraph, BoxRun, BoxStyle, TextBox, draw_text_box, la
 use gpui_kit::WindowTextSystem;
 use kernova_document::{Alignment, Color};
 use kernova_sheet::{
-    BorderKind, BorderLine, CellRange, CellRef, CellStyle, DEFAULT_FONT_SIZE, HAlign, Sheet,
-    VAlign, Value, Workbook,
+    BorderKind, BorderLine, CellRange, CellRef, CellStyle, DEFAULT_FONT_SIZE, HAlign, PageScale,
+    PageSetup, Sheet, SheetId, VAlign, Value, Workbook,
 };
-use krilla::geom::{Path, PathBuilder, Rect};
+use krilla::geom::{Path, PathBuilder, Rect, Transform};
 use krilla::page::PageSettings;
 use krilla::paint::{FillRule, LineCap, LineJoin, Stroke, StrokeDash};
 use krilla::surface::Surface;
 use std::collections::HashMap;
 
-/// A4 portrait, in points.
-const PAGE_WIDTH: f32 = 595.28;
-const PAGE_HEIGHT: f32 = 841.89;
 /// 1.8 cm on every side.
 const MARGIN: f32 = 51.02;
 /// The space between a cell's edge and its text, in points.
 const PAD: f32 = 2.0;
+/// Printed gridlines: hairlines in Excel's light grey.
+const GRIDLINE: Color = Color::rgb(0xBF, 0xBF, 0xBF);
+
+/// What to print, as Excel's 打印 page offers it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PrintWhat {
+    /// 打印整个工作簿: every visible sheet.
+    Workbook,
+    /// 打印活动工作表.
+    Sheet(SheetId),
+    /// 打印选定区域: the ranges selected on a sheet, each on pages of its
+    /// own.
+    Selection(SheetId, Vec<CellRange>),
+}
+
+/// How to print: what, and whether the sheets' print areas count.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrintOptions {
+    pub what: PrintWhat,
+    /// 忽略打印区域: print what the sheet uses even where it names a
+    /// print area.
+    pub ignore_print_area: bool,
+}
+
+impl Default for PrintOptions {
+    fn default() -> Self {
+        PrintOptions {
+            what: PrintWhat::Workbook,
+            ignore_print_area: false,
+        }
+    }
+}
 
 /// A column width in Excel's characters, in points: Calibri 11's digits
 /// are 7 pixels wide, with 5 pixels of padding, at 96 pixels to the inch.
@@ -50,29 +81,93 @@ pub fn export_workbook_pdf(
     fonts: &FontBook,
     text_system: &WindowTextSystem,
 ) -> Result<PdfFile, PdfError> {
+    export_workbook_pdf_with(workbook, &PrintOptions::default(), fonts, text_system)
+}
+
+/// The ranges of each sheet that print, as `options` asks: the ranges
+/// selected, the sheet's print area, or what it uses.
+fn printed<'a>(workbook: &'a Workbook, options: &PrintOptions) -> Vec<(&'a Sheet, CellRange)> {
+    let area = |sheet: &Sheet| -> Option<CellRange> {
+        match sheet.props().page.print_area {
+            Some(area) if !options.ignore_print_area => Some(area),
+            _ => sheet.used_range(),
+        }
+    };
+    match &options.what {
+        PrintWhat::Workbook => workbook
+            .sheets()
+            .iter()
+            .filter(|sheet| !sheet.hidden())
+            .filter_map(|sheet| Some((sheet, area(sheet)?)))
+            .collect(),
+        PrintWhat::Sheet(id) => workbook
+            .sheet(*id)
+            .and_then(|sheet| Some((sheet, area(sheet)?)))
+            .into_iter()
+            .collect(),
+        PrintWhat::Selection(id, ranges) => workbook
+            .sheet(*id)
+            .map(|sheet| ranges.iter().map(|range| (sheet, *range)).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// How much smaller a sheet prints, as its 调整为合适大小 says: a
+/// percentage, or shrunk (never grown) to fit so many pages, rounded down
+/// to a whole percent as Excel rounds it.
+fn scale_of(page: &PageSetup, width: f32, height: f32, room: (f32, f32)) -> f32 {
+    match page.scale {
+        PageScale::Percent(percent) => f32::from(percent) / 100.0,
+        PageScale::FitTo { wide, tall } => {
+            let across = if wide > 0 && width > 0.0 {
+                room.0 * wide as f32 / width
+            } else {
+                f32::INFINITY
+            };
+            let down = if tall > 0 && height > 0.0 {
+                room.1 * tall as f32 / height
+            } else {
+                f32::INFINITY
+            };
+            let scale = across.min(down).min(1.0);
+            ((scale * 100.0).floor() / 100.0).max(0.1)
+        }
+    }
+}
+
+/// Lays out what `options` prints and writes it as a PDF: each range on
+/// pages of its sheet's paper, the way up its page setup says, shrunk as
+/// it says, split down and then over.
+pub fn export_workbook_pdf_with(
+    workbook: &Workbook,
+    options: &PrintOptions,
+    fonts: &FontBook,
+    text_system: &WindowTextSystem,
+) -> Result<PdfFile, PdfError> {
     let mut glyphs = GlyphWriter::new(text_system);
     let mut pdf = krilla::Document::new();
     let mut pages = 0;
-    for sheet in workbook.sheets() {
-        if sheet.hidden() {
-            continue;
-        }
-        let Some(used) = sheet.used_range() else {
-            continue;
-        };
-        let layout = SheetLayout::new(workbook, sheet, used, fonts, text_system);
-        let width = PAGE_WIDTH - 2.0 * MARGIN;
-        let height = PAGE_HEIGHT - 2.0 * MARGIN;
-        let strips = split(&layout.cols, width);
-        let bands = split(&layout.rows, height);
+    for (sheet, area) in printed(workbook, options) {
+        let setup = &sheet.props().page;
+        let (page_width, page_height) = setup.page_points();
+        let layout = SheetLayout::new(workbook, sheet, area, fonts, text_system);
+        let room = (page_width - 2.0 * MARGIN, page_height - 2.0 * MARGIN);
+        let total_width: f32 = layout.cols.iter().map(|(_, w)| w).sum();
+        let total_height: f32 = layout.rows.iter().map(|(_, h)| h).sum();
+        let scale = scale_of(setup, total_width, total_height, room);
+        let strips = split(&layout.cols, room.0 / scale);
+        let bands = split(&layout.rows, room.1 / scale);
         for strip in &strips {
             for band in &bands {
-                let Some(settings) = PageSettings::from_wh(PAGE_WIDTH, PAGE_HEIGHT) else {
+                let Some(settings) = PageSettings::from_wh(page_width, page_height) else {
                     return Err(PdfError::Write("页面大小不对".into()));
                 };
                 let mut page = pdf.start_page_with(settings);
                 let mut surface = page.surface();
-                layout.page(&mut surface, &mut glyphs, strip, band);
+                surface
+                    .push_transform(&Transform::from_row(scale, 0.0, 0.0, scale, MARGIN, MARGIN));
+                layout.page(&mut surface, &mut glyphs, strip, band, setup.gridlines);
+                surface.pop();
                 surface.finish();
                 page.finish();
                 pages += 1;
@@ -81,7 +176,7 @@ pub fn export_workbook_pdf(
     }
     if pages == 0 {
         return Err(PdfError::Write(
-            "工作簿中没有可打印的内容：工作表都是空的，或者都已隐藏。".into(),
+            "没有可打印的内容：要打印的工作表是空的，或者都已隐藏。".into(),
         ));
     }
     let meta = workbook.meta();
@@ -290,21 +385,24 @@ impl<'a> SheetLayout<'a> {
         }
     }
 
+    /// Draws one page's columns and rows, from the top left of the
+    /// surface; the caller places and scales it.
     fn page(
         &self,
         surface: &mut Surface<'_>,
         glyphs: &mut GlyphWriter<'_>,
         strip: &[(u32, f32)],
         band: &[(u32, f32)],
+        gridlines: bool,
     ) {
         let mut xs = HashMap::new();
-        let mut x = MARGIN;
+        let mut x = 0.0;
         for &(c, w) in strip {
             xs.insert(c, x);
             x += w;
         }
         let mut ys = HashMap::new();
-        let mut y = MARGIN;
+        let mut y = 0.0;
         for &(r, h) in band {
             ys.insert(r, y);
             y += h;
@@ -312,7 +410,7 @@ impl<'a> SheetLayout<'a> {
         let (right, bottom) = (x, y);
         let (c0, c1) = (strip[0].0, strip[strip.len() - 1].0);
         let (r0, r1) = (band[0].0, band[band.len() - 1].0);
-        let Some(page_clip) = rect_path(MARGIN, MARGIN, right - MARGIN, bottom - MARGIN) else {
+        let Some(page_clip) = rect_path(0.0, 0.0, right, bottom) else {
             return;
         };
         surface.push_clip_path(&page_clip, &FillRule::NonZero);
@@ -344,6 +442,26 @@ impl<'a> SheetLayout<'a> {
             }
         }
         surface.set_fill(None);
+        if gridlines {
+            let mut builder = PathBuilder::new();
+            for x in xs.values().copied().chain([right]) {
+                builder.move_to(x, 0.0);
+                builder.line_to(x, bottom);
+            }
+            for y in ys.values().copied().chain([bottom]) {
+                builder.move_to(0.0, y);
+                builder.line_to(right, y);
+            }
+            if let Some(path) = builder.finish() {
+                surface.set_stroke(Some(Stroke {
+                    paint: fill(to_hsla(GRIDLINE)).paint,
+                    width: 0.25,
+                    ..Stroke::default()
+                }));
+                surface.draw_path(&path);
+                surface.set_stroke(None);
+            }
+        }
         for (at, cell) in &cells {
             let style = self.workbook.style(cell.style);
             if style.borders.is_none() {

@@ -13,7 +13,7 @@ use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, 
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{
     Cell, CellContent, CellError, CellRange, CellRef, CellStyle, EditError, MAX_COLS, MAX_ROWS,
-    Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
+    PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
 };
 use kernova_document::{Color, Metadata, Origin};
 use std::collections::BTreeMap;
@@ -684,6 +684,25 @@ impl Tx<'_> {
                         (range.len() > 1).then_some(range)
                     })
                     .collect();
+                new.props.page.print_area = new.props.page.print_area.and_then(|area| {
+                    let (lo, hi) = if axis == Axis::Rows {
+                        (area.start.row, area.end.row)
+                    } else {
+                        (area.start.col, area.end.col)
+                    };
+                    let (lo, hi) = shift.pair(lo, hi)?;
+                    Some(if axis == Axis::Rows {
+                        CellRange::new(
+                            CellRef::new(lo, area.start.col),
+                            CellRef::new(hi, area.end.col),
+                        )
+                    } else {
+                        CellRange::new(
+                            CellRef::new(area.start.row, lo),
+                            CellRef::new(area.end.row, hi),
+                        )
+                    })
+                });
             }
             let own = new.props.name.clone();
             for cell in new.cells.values_mut() {
@@ -891,6 +910,23 @@ impl Tx<'_> {
             self.set_active(next)?;
         }
         Ok(())
+    }
+
+    /// Sets how a sheet prints: its paper, orientation, scale, print area
+    /// and gridlines.
+    pub fn set_page_setup(&mut self, sheet: SheetId, page: PageSetup) -> Result<(), EditError> {
+        if let Some(area) = page.print_area {
+            Tx::check_range(area)?;
+        }
+        if let PageScale::Percent(percent) = page.scale
+            && !(10..=400).contains(&percent)
+        {
+            return Err(EditError::Invalid("缩放比例要在 10% 到 400% 之间。"));
+        }
+        self.update_props(sheet, |props| {
+            props.page = page;
+            Ok(())
+        })
     }
 
     pub fn set_tab_color(&mut self, sheet: SheetId, color: Option<Color>) -> Result<(), EditError> {

@@ -10,6 +10,7 @@ mod find;
 mod grid;
 mod lines;
 mod paste;
+mod print;
 mod ribbon;
 #[cfg(test)]
 mod tests;
@@ -60,7 +61,6 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         // Ctrl+N makes another blank workbook, as in Excel.
         KeyBinding::new(key("cmd-n", "ctrl-n"), NewWorkbook, Some(CONTEXT)),
-        KeyBinding::new(key("cmd-o", "ctrl-o"), OpenFile, Some(CONTEXT)),
         KeyBinding::new(key("cmd-o", "ctrl-f12"), OpenFile, Some(CONTEXT)),
         KeyBinding::new(key("cmd-s", "ctrl-s"), SaveWorkbook, Some(CONTEXT)),
         // Excel's, as Word's: F12 saves as, Shift+F12 saves.
@@ -76,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
     lines::bind_keys(cx);
     paste::bind_keys(cx);
     find::bind_keys(cx);
+    print::bind_keys(cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -166,6 +167,7 @@ pub struct WorkbookWindow {
     /// The right-click menu, while it is open.
     context_menu: Option<neo_ui::PointMenu>,
     find: find::FindBar,
+    print: print::PrintState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -231,6 +233,7 @@ impl WorkbookWindow {
             home: ribbon::HomeTab::new(window),
             context_menu: None,
             find: find::FindBar::new(window, cx),
+            print: print::PrintState::new(cx),
             _subscriptions: vec![heard, changed, typed, appearance],
         };
         this.update_title(window, cx);
@@ -1114,9 +1117,16 @@ impl Render for WorkbookWindow {
         let tabs = self.sheet_tabs(cx);
         let status = self.status_bar(window, cx);
         let find_bar = self.find_bar(cx);
-        let root = Self::find_actions(
-            Self::paste_actions(
-                Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+        let backstage = self
+            .print
+            .backstage
+            .map(|page| self.backstage_view(page, cx));
+        let root = Self::print_actions(
+            Self::find_actions(
+                Self::paste_actions(
+                    Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                    cx,
+                ),
                 cx,
             ),
             cx,
@@ -1140,27 +1150,40 @@ impl Render for WorkbookWindow {
                 }
             }))
             .child(title_bar)
-            .child(ribbon)
-            .child(formula_bar)
-            .children(find_bar)
-            .child(
-                div()
-                    .id("sheet-area")
-                    .flex_1()
-                    .min_h_0()
-                    // With the format painter on, the selection made with
-                    // the mouse takes the formats once the button is let
-                    // go.
-                    .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                        if this.home.painter.is_some() {
-                            cx.defer_in(window, |this, window, cx| this.paint_formats(window, cx));
-                        }
-                    }))
-                    .child(self.grid.clone())
-                    .test_support(),
-            )
-            .child(tabs)
-            .child(status)
+            .map(|root| match backstage {
+                // 文件's backstage covers the ribbon, the sheet and the
+                // status bar, as Excel's does.
+                Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
+                None => root
+                    .child(ribbon)
+                    .child(formula_bar)
+                    .children(find_bar)
+                    .child(self.sheet_area(cx))
+                    .child(tabs)
+                    .child(status),
+            })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))
+    }
+}
+
+impl WorkbookWindow {
+    /// The grid, where the format painter takes its formats once the mouse
+    /// is let go.
+    fn sheet_area(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("sheet-area")
+            .flex_1()
+            .min_h_0()
+            // With the format painter on, the selection made with
+            // the mouse takes the formats once the button is let
+            // go.
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                if this.home.painter.is_some() {
+                    cx.defer_in(window, |this, window, cx| this.paint_formats(window, cx));
+                }
+            }))
+            .child(self.grid.clone())
+            .test_support()
+            .into_any_element()
     }
 }

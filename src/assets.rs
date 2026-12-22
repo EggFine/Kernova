@@ -111,6 +111,8 @@ gpui_kit::assets::icon_assets!(
         Eraser,
         // 填充.
         ArrowDownToLine,
+        // 页面布局's 纸张方向.
+        RectangleVertical,
     ]
 );
 

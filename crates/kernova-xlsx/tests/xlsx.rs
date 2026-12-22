@@ -362,3 +362,40 @@ fn dates_in_1904_and_theme_and_indexed_colours() {
     assert!(text.contains("1904"), "{text}");
     assert!(text.contains("数字格式"), "{text}");
 }
+
+#[test]
+fn page_setup_and_print_areas_go_both_ways() {
+    use kernova_sheet::{PageScale, PageSetup, Paper};
+    let mut wb = sample();
+    let first = wb.sheets()[0].id();
+    let (second, _) = wb
+        .edit(Origin::User, |tx| {
+            let second = tx.add_sheet(Some("销售 明细"), None)?;
+            tx.set_input(second, at("A1"), "x")?;
+            tx.set_page_setup(
+                first,
+                PageSetup {
+                    landscape: true,
+                    paper: Paper::A3,
+                    scale: PageScale::FitTo { wide: 1, tall: 0 },
+                    print_area: Some("A1:C5".parse().unwrap()),
+                    gridlines: true,
+                },
+            )?;
+            tx.set_page_setup(
+                second,
+                PageSetup {
+                    scale: PageScale::Percent(75),
+                    print_area: Some("B2".parse().unwrap()),
+                    ..PageSetup::default()
+                },
+            )?;
+            Ok(second)
+        })
+        .unwrap();
+    let bytes = kernova_xlsx::export(&wb).unwrap();
+    let imported = kernova_xlsx::import(&bytes).unwrap().workbook;
+    let page = |sheet| imported.sheet(sheet).unwrap().props().page.clone();
+    assert_eq!(page(first), wb.sheet(first).unwrap().props().page);
+    assert_eq!(page(second), wb.sheet(second).unwrap().props().page);
+}
