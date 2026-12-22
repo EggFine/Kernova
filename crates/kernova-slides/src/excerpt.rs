@@ -29,6 +29,7 @@ impl Presentation {
             notes: String::new(),
             background: slide.background.clone(),
             hidden: slide.hidden,
+            origin: slide.origin.clone(),
         }]))
     }
 
