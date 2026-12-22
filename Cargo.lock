@@ -4178,6 +4178,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-chart"
+version = "0.2.0"
+dependencies = [
+ "kernova-drawing",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kernova-document"
 version = "0.2.0"
 dependencies = [

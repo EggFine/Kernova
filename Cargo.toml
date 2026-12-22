@@ -55,6 +55,7 @@ hayro-interpret = "0.10"
 interprocess = "2.4"
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
+kernova-drawing = { path = "crates/kernova-drawing" }
 kernova-editor = { path = "crates/kernova-editor" }
 kernova-format = { path = "crates/kernova-format" }
 kernova-history = { path = "crates/kernova-history" }
