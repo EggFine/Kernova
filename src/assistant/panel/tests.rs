@@ -15,7 +15,7 @@ use gpui_kit::{Entity, EntityInputHandler as _, Focusable as _, TestAppContext};
 use kernova_ai::ErrorKind;
 use kernova_document::{Alignment, BlockId, Document, Origin, PageText, Paragraph, Position};
 use kernova_editor::Editor;
-use seat::{Does, Model, Seat, choose, results};
+use seat::{Does, Model, Seat, choose, results, retry, take_back};
 use serde_json::{Value, json};
 use std::ops::Deref;
 
@@ -258,9 +258,9 @@ async fn what_it_changes_for_a_question_is_one_step_to_take_back(cx: &mut TestAp
 
     // One Ctrl+Z, or the button, takes all of it back.
     let id = desk.last_id(cx);
-    desk.click(("assistant-take-back", id), cx);
+    desk.click(take_back(id), cx);
     assert_eq!(desk.texts(cx), TEXTS);
-    assert!(!desk.has(("assistant-take-back", id), cx));
+    assert!(!desk.has(take_back(id), cx));
     // The keys go to the message box, and the next question tells the model
     // how the document is now.
     for _ in 0..3 {
@@ -299,7 +299,7 @@ async fn what_was_typed_since_stays_when_a_change_is_taken_back(cx: &mut TestApp
     let changed = desk.last_id(cx);
     desk.write_at((1, "甲".len()), "我写的", cx);
     desk.write_at((3, 0), "也是", cx);
-    desk.click(("assistant-take-back", changed), cx);
+    desk.click(take_back(changed), cx);
     let texts = desk.texts(cx);
     assert!(
         texts[1].contains("我写的") && texts[1].contains("第一段"),
@@ -311,9 +311,9 @@ async fn what_was_typed_since_stays_when_a_change_is_taken_back(cx: &mut TestApp
     // Words typed into a paragraph it added would go with it, so it stays.
     desk.ask("加一段", cx);
     let added = desk.last_id(cx);
-    assert!(desk.has(("assistant-take-back", added), cx));
+    assert!(desk.has(take_back(added), cx));
     desk.write_at((2, "丁".len()), "我写的", cx);
-    assert!(!desk.has(("assistant-take-back", added), cx));
+    assert!(!desk.has(take_back(added), cx));
     assert_eq!(desk.texts(cx)[2], "丁我写的戊己");
 }
 
@@ -569,7 +569,7 @@ async fn an_answer_that_broke_off_is_asked_for_again(cx: &mut TestAppContext) {
     desk.ask("说说看", cx);
     let retry = |desk: &Desk, cx: &mut TestAppContext| {
         let id = desk.last_id(cx);
-        desk.click(("assistant-go-on", id), cx);
+        desk.click(retry(id), cx);
         desk.done(cx);
     };
     let kind = |end: End| match end {

@@ -87,8 +87,6 @@ pub(crate) struct ServiceForm {
     address: Entity<InputState>,
     /// Another key is being typed in, over the one kept.
     replacing: bool,
-    /// The key being typed is shown.
-    shown: bool,
     checking: bool,
     /// Counts the checks, to tell an answer to one given up.
     checks: usize,
@@ -119,7 +117,6 @@ impl ServiceForm {
             key_for: prefs::current(cx).service(),
             address,
             replacing: false,
-            shown: false,
             checking: false,
             checks: 0,
             said: None,
@@ -146,7 +143,6 @@ impl ServiceForm {
                 .placeholder("粘贴密钥")
         });
         self.key_for = prefs::current(cx).service();
-        self.shown = false;
         self.replacing = false;
         let on_key = cx.subscribe_in(&self.key, window, Self::typed);
         self._subscriptions.truncate(1);
@@ -533,27 +529,6 @@ impl ServiceForm {
 
     /// The field a key is pasted into, and what to do with it.
     fn key_field(&self, service: Service, cx: &mut Context<Self>) -> Div {
-        let shown = self.shown;
-        let reveal = Button::new("ai-key-reveal")
-            .ghost()
-            .xsmall()
-            .icon(if shown {
-                IconName::EyeOff
-            } else {
-                IconName::Eye
-            })
-            .tooltip(if shown {
-                "隐藏密钥"
-            } else {
-                "显示密钥"
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.shown = !this.shown;
-                let masked = !this.shown;
-                this.key
-                    .update(cx, |input, cx| input.set_masked(masked, window, cx));
-                cx.notify();
-            }));
         let replacing = self.replacing;
         v_flex()
             .w_full()
@@ -561,7 +536,7 @@ impl ServiceForm {
             .child(
                 Input::new(&self.key)
                     .accessibility_label(format!("{} 的密钥", service.label()))
-                    .suffix(reveal),
+                    .mask_toggle(true),
             )
             .children(self.said_under(Field::Key, cx))
             .child(

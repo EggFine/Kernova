@@ -1,6 +1,6 @@
 //! The same in the presentation window.
 
-use super::seat::{self, Does, Model, Seat, choose, results};
+use super::seat::{self, Does, Model, Seat, choose, results, take_back};
 use crate::assistant::Keys;
 use crate::assistant::panel::Bring;
 use crate::assistant::tests::init;
@@ -232,10 +232,10 @@ async fn what_it_changes_for_a_question_is_one_step_to_take_back(cx: &mut TestAp
     // The user still looks at the slide they looked at.
     assert_eq!(desk.shown(cx).as_deref(), Some("中段"));
     let id = desk.last_id(cx);
-    desk.click(("assistant-take-back", id), cx);
+    desk.click(take_back(id), cx);
     assert_eq!(desk.titles(cx), TITLES);
     assert_eq!(desk.shown(cx).as_deref(), Some("中间"));
-    assert!(!desk.has(("assistant-take-back", id), cx));
+    assert!(!desk.has(take_back(id), cx));
 }
 
 #[gpui_kit::test]

@@ -15,6 +15,20 @@ use std::time::{Duration, Instant};
 
 // ----- The model ------------------------------------------------------------
 
+/// 撤销这次修改 under the answer `id`.
+pub(super) fn take_back(id: u64) -> ElementId {
+    action("assistant-answer", id, "take-back")
+}
+
+/// 重试 in what is said of the answer `id`, which failed.
+pub(super) fn retry(id: u64) -> ElementId {
+    action("assistant-failed", id, "retry")
+}
+
+fn action(message: &'static str, id: u64, name: &'static str) -> ElementId {
+    ElementId::from((ElementId::from((message, id)), name))
+}
+
 /// What the server does with a question.
 pub enum Does {
     Says(&'static str),

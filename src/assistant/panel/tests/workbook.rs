@@ -1,6 +1,6 @@
 //! The same in the workbook window.
 
-use super::seat::{self, Does, Model, Seat, choose, results};
+use super::seat::{self, Does, Model, Seat, choose, results, take_back};
 use crate::assistant::panel::{Bring, Doing, End, Entry};
 use crate::assistant::tests::init;
 use crate::assistant::{Keys, SidebarHost as _};
@@ -231,7 +231,7 @@ async fn what_it_changes_for_a_question_is_one_step_to_take_back(cx: &mut TestAp
         ]
     );
     let id = desk.last_id(cx);
-    desk.click(("assistant-take-back", id), cx);
+    desk.click(take_back(id), cx);
     assert_eq!(desk.cell("B4", cx), "");
     assert_eq!(desk.sheets(cx), ["销售", "工资"]);
 
@@ -239,7 +239,7 @@ async fn what_it_changes_for_a_question_is_one_step_to_take_back(cx: &mut TestAp
     desk.ask("加一列", cx);
     assert_eq!(desk.cell("D1", cx), "三月");
     let id = desk.last_id(cx);
-    assert!(desk.has(("assistant-take-back", id), cx));
+    assert!(desk.has(take_back(id), cx));
     desk.press("alt-i", "cmd-alt-i", cx);
     desk.press("ctrl-z", "cmd-z", cx);
     assert_eq!(desk.cell("D1", cx), "");
@@ -260,7 +260,7 @@ async fn taking_back_keeps_what_was_typed_and_left_open(cx: &mut TestAppContext)
     desk.press("alt-i", "cmd-alt-i", cx);
     desk.type_in("我的", cx);
     desk.open(cx);
-    desk.click(("assistant-take-back", id), cx);
+    desk.click(take_back(id), cx);
     // It is in its cell, and the sheet as it was typed into.
     let typed: Vec<String> = ["A1", "A2", "A3"]
         .iter()
@@ -268,7 +268,7 @@ async fn taking_back_keeps_what_was_typed_and_left_open(cx: &mut TestAppContext)
         .collect();
     assert_eq!(typed.iter().filter(|text| *text == "我的").count(), 1);
     assert!(typed.contains(&"华东".to_owned()), "{typed:?}");
-    assert!(!desk.has(("assistant-take-back", id), cx));
+    assert!(!desk.has(take_back(id), cx));
 }
 
 #[gpui_kit::test]
