@@ -135,12 +135,27 @@ impl Palette {
     /// that is filled. It is not what the page's text has: a pale shape on a
     /// dark page takes dark text.
     pub fn readable_on(&self, behind: Color) -> Color {
+        self.text_on(behind, 1.0)
+    }
+
+    /// The colour of a shape's text that has none of its own, by what the
+    /// shape is filled with. As in Office's own styles, that is the light
+    /// one on all but pale colours: it reads more easily on a middling blue
+    /// or green than the ratio of the luminances says.
+    pub fn shape_text_on(&self, behind: Color) -> Color {
+        // The two meet at a lightness (CIELAB's) of about 70.
+        self.text_on(behind, 4.0)
+    }
+
+    /// The dark or the light text colour, whichever stands out more, the
+    /// light one counting `favour` times.
+    fn text_on(&self, behind: Color, favour: f64) -> Color {
         let ground = luminance(behind);
         let contrast = |slot| {
             let text = luminance(self.get(slot));
             (text.max(ground) + 0.05) / (text.min(ground) + 0.05)
         };
-        let dark = contrast(ThemeSlot::Dark1) > contrast(ThemeSlot::Light1);
+        let dark = contrast(ThemeSlot::Dark1) > favour * contrast(ThemeSlot::Light1);
         let slot = if dark {
             ThemeSlot::Dark1
         } else {
@@ -382,6 +397,19 @@ mod tests {
         let office = Palette::default();
         let blue = office.get(ThemeSlot::Accent1);
         assert_eq!(office.readable_on(blue).to_hex(), "FFFFFF");
+    }
+
+    #[test]
+    fn text_on_shapes_is_light_but_on_pale_ones() {
+        let office = Theme::default().palette();
+        let light = |slot: ThemeSlot| {
+            let color = office.shape_text_on(Color::theme(slot).resolved(&office));
+            color == Color::theme(ThemeSlot::Light1)
+        };
+        // All of Office's accents but the gold one.
+        let accents = ThemeSlot::ACCENTS.map(light);
+        assert_eq!(accents, [true, true, true, false, true, true]);
+        assert!(light(ThemeSlot::Dark2) && !light(ThemeSlot::Light2));
     }
 
     #[test]

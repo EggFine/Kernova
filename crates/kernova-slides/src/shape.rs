@@ -412,7 +412,9 @@ impl Shape {
     pub fn text_color(&self, theme: &Theme) -> Option<Color> {
         match &self.kind {
             ShapeKind::Geometry(geometry) if self.placeholder.is_none() => {
-                theme.text_color_on(&geometry.fill)
+                let palette = theme.palette();
+                let behind = geometry.fill.ground(theme.background_color(), &palette)?;
+                Some(palette.shape_text_on(behind))
             }
             _ => None,
         }
