@@ -63,7 +63,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["1B2A3A", "1F4E79"],
                     ["FFFFFF", "E3EEF7"],
-                    ["1F77B4", "0C8D9A", "089079", "F4A259", "5B8E7D", "BC4B51"],
+                    ["1F77B4", "F4A259", "BC4B51", "0C8D9A", "089079", "5B8E7D"],
                     ["1F77B4", "7F5A83"],
                 ),
                 fonts(("Arial", "微软雅黑"), ("Arial", "微软雅黑")),
@@ -78,7 +78,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["1E2B1E", "2E4A2E"],
                     ["FFFFFF", "EEF3E6"],
-                    ["4E7D3A", "74873C", "D9A441", "7A5C3E", "3E7C7A", "C26D3A"],
+                    ["4E7D3A", "D9A441", "46778E", "74873C", "7A5C3E", "C26D3A"],
                     ["3E7C7A", "7A5C3E"],
                 ),
                 fonts(("Georgia", "宋体"), ("Calibri", "等线")),
@@ -93,7 +93,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["3B1F1F", "5A2A27"],
                     ["FFFFFF", "FDF0E6"],
-                    ["DD5027", "F3A712", "6C884B", "669BBC", "8E6C88", "D95D39"],
+                    ["DD5027", "F3A712", "8E6C88", "669BBC", "6C884B", "D95D39"],
                     ["669BBC", "8E6C88"],
                 ),
                 fonts(("Cambria", "宋体"), ("Calibri", "等线")),
@@ -108,7 +108,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["2D2440", "4B3F72"],
                     ["FFFFFF", "F1EDF8"],
-                    ["7B61FF", "9A6FB5", "C36085", "5DA9E9", "6CC5A0", "F2C14E"],
+                    ["7B61FF", "C36085", "F2C14E", "5DA9E9", "6CC5A0", "9A6FB5"],
                     ["5DA9E9", "B084CC"],
                 ),
                 fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
@@ -123,7 +123,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["3E3428", "6B5B45"],
                     ["FFFFFF", "F3ECE0"],
-                    ["B47A47", "8C6E54", "DDA15E", "606C38", "BC6C25", "7F5539"],
+                    ["B47A47", "DDA15E", "7F5539", "8C6E54", "BC6C25", "606C38"],
                     ["BC6C25", "7F5539"],
                 ),
                 fonts(("Georgia", "楷体"), ("Calibri", "等线")),
@@ -138,7 +138,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["20232A", "3A3F4B"],
                     ["F2F2F2", "D9DCE1"],
-                    ["0282AF", "FFB74D", "438848", "D06061", "A756B4", "FFD54F"],
+                    ["0282AF", "FFB74D", "438848", "D06061", "FFD54F", "A756B4"],
                     ["80D8FF", "CE93D8"],
                 ),
                 fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
@@ -153,7 +153,7 @@ pub(super) fn gallery() -> Vec<(&'static str, Theme)> {
                 colors(
                     ["0B1026", "1B2450"],
                     ["EEF2FF", "C7D2FE"],
-                    ["007BA8", "7E60CB", "C14389", "FBBF24", "01BF87", "E35E5F"],
+                    ["007BA8", "FBBF24", "C9494A", "01BF87", "C14389", "7E60CB"],
                     ["7DD3FC", "C4B5FD"],
                 ),
                 fonts(("Segoe UI", "微软雅黑"), ("Segoe UI", "微软雅黑")),
@@ -446,7 +446,15 @@ mod tests {
     #[test]
     fn light_text_reads_best_on_the_first_three_accents() {
         // The pale yellows and oranges, which take dark text.
-        let pale = [("森林", 2), ("日落", 1), ("暖沙", 2), ("石墨", 1)];
+        let pale = [
+            ("海洋", 1),
+            ("森林", 1),
+            ("日落", 1),
+            ("薰衣草", 2),
+            ("暖沙", 1),
+            ("石墨", 1),
+            ("夜空", 1),
+        ];
         for (name, theme) in gallery().into_iter().skip(1) {
             let colors = &theme.colors;
             for (at, accent) in colors.accents.iter().take(3).enumerate() {
@@ -456,6 +464,63 @@ mod tests {
                     assert!(dark > light, "{name} {at}");
                 } else {
                     assert!(light > dark && light >= 3.0, "{name} {at}: {light:.2}");
+                }
+            }
+        }
+    }
+
+    /// A colour in Oklab, as someone with `vision` sees it: normal, or with
+    /// no red or no green cones (Machado, Oliveira and Fernandes, 2009).
+    fn seen(color: Color, vision: usize) -> [f64; 3] {
+        const VISIONS: [[[f64; 3]; 3]; 3] = [
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [
+                [0.152286, 1.052583, -0.204868],
+                [0.114503, 0.786281, 0.099216],
+                [-0.003882, -0.048116, 1.051998],
+            ],
+            [
+                [0.367322, 0.860646, -0.227968],
+                [0.280085, 0.672501, 0.047413],
+                [-0.011820, 0.042940, 0.968881],
+            ],
+        ];
+        let linear = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let rgb = [linear(color.r), linear(color.g), linear(color.b)];
+        let m = VISIONS[vision];
+        let [r, g, b] =
+            m.map(|row| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).clamp(0.0, 1.0));
+        let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+        let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+        let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+        [
+            0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+        ]
+    }
+
+    #[test]
+    fn the_first_three_accents_stay_apart_for_colour_blind_eyes_too() {
+        // Office's own theme is the measure: its blue, orange and grey are
+        // 0.13 apart at the closest.
+        for (name, theme) in gallery() {
+            let accents = &theme.colors.accents[..3];
+            for vision in 0..3 {
+                for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                    let (x, y) = (seen(accents[a], vision), seen(accents[b], vision));
+                    let apart = (0..3).map(|i| (x[i] - y[i]).powi(2)).sum::<f64>().sqrt();
+                    assert!(
+                        apart >= 0.12,
+                        "{name}: {a} and {b} for vision {vision}: {apart:.3}"
+                    );
                 }
             }
         }
