@@ -19,6 +19,7 @@ mod paragraph;
 mod ribbon;
 mod title_bar;
 
+pub(crate) use ribbon::font_options;
 pub(crate) use title_bar::titlebar_options;
 
 use find_bar::FindBar;

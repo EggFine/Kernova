@@ -104,10 +104,7 @@ const STYLES_SHOWN: usize = 3;
 /// The fonts the font lists offer, all of them or only the Chinese ones:
 /// each its family, shown by its name (宋体 for SimSun). A search finds a
 /// font by its family's name too, as Word's list does: "SimSun" finds 宋体.
-pub(in crate::workspace) fn font_options(
-    fonts: &FontBook,
-    chinese: bool,
-) -> Rc<[SelectOption<SharedString>]> {
+pub(crate) fn font_options(fonts: &FontBook, chinese: bool) -> Rc<[SelectOption<SharedString>]> {
     fonts
         .families()
         .into_iter()

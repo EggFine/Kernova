@@ -12,8 +12,9 @@ mod view;
 #[cfg(test)]
 pub(super) mod tests;
 
+pub(crate) use home::font_options;
 pub(super) use home::{
-    FormatControls, TEXT_COLORS, font_options, size_choice, size_label, size_options, size_points,
+    FormatControls, TEXT_COLORS, size_choice, size_label, size_options, size_points,
 };
 
 use super::Workspace;

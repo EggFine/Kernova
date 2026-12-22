@@ -7,6 +7,7 @@
 //! `.csv`.
 
 mod grid;
+mod ribbon;
 #[cfg(test)]
 mod tests;
 
@@ -68,6 +69,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-shift-z", "ctrl-y"), RedoEdit, Some(CONTEXT)),
         KeyBinding::new(key("cmd-y", "ctrl-shift-z"), RedoEdit, Some(CONTEXT)),
     ]);
+    ribbon::bind_keys(cx);
 }
 
 /// Whether a file holds a workbook: by its extension, or by its content
@@ -153,6 +155,8 @@ pub struct WorkbookWindow {
     bar_expanded: bool,
     /// A CSV file the user agreed to keep only one sheet's values in.
     csv_agreed: Option<PathBuf>,
+    /// The ribbon's 开始 tab: its lists, colours and format painter.
+    home: ribbon::HomeTab,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -202,6 +206,7 @@ impl WorkbookWindow {
             renaming: None,
             bar_expanded: false,
             csv_agreed: None,
+            home: ribbon::HomeTab::new(window),
             _subscriptions: vec![heard, changed, typed, appearance],
         };
         this.update_title(window, cx);
@@ -1074,11 +1079,12 @@ impl WorkbookWindow {
 impl Render for WorkbookWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = self.title_bar(cx);
+        let ribbon = self.ribbon(window, cx);
         let formula_bar = self.formula_bar(cx);
         let tabs = self.sheet_tabs(cx);
         let status = self.status_bar(window, cx);
-        v_flex()
-            .key_context(CONTEXT)
+        let root = Self::format_actions(v_flex(), cx);
+        root.key_context(CONTEXT)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -1089,13 +1095,29 @@ impl Render for WorkbookWindow {
             .on_action(cx.listener(Self::close_workbook))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            // Escape puts the format painter down, as in Excel.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.home.painter.is_some() {
+                    this.home.painter = None;
+                    cx.notify();
+                }
+            }))
             .child(title_bar)
+            .child(ribbon)
             .child(formula_bar)
             .child(
                 div()
                     .id("sheet-area")
                     .flex_1()
                     .min_h_0()
+                    // With the format painter on, the selection made with
+                    // the mouse takes the formats once the button is let
+                    // go.
+                    .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                        if this.home.painter.is_some() {
+                            cx.defer_in(window, |this, window, cx| this.paint_formats(window, cx));
+                        }
+                    }))
                     .child(self.grid.clone())
                     .test_support(),
             )

@@ -636,3 +636,348 @@ fn write_the_sample() {
     let format = WorkbookFormat::from_path(&path).unwrap_or(WorkbookFormat::Native);
     kernova_format::workbook::save(&path, format, &sample()).expect("save");
 }
+
+// ----- 开始: the formats ---------------------------------------------------
+
+/// The style of a cell of the sheet shown.
+fn style_at(book: &Entity<WorkbookWindow>, a1: &str, cx: &mut TestAppContext) -> CellStyle {
+    let at: CellRef = a1.parse().expect("address");
+    cx.update(|cx| {
+        let grid = book.read(cx).sheet_grid(cx);
+        grid.current_sheet()
+            .cell(at)
+            .map(|cell| grid.workbook.style(cell.style).clone())
+            .unwrap_or_default()
+    })
+}
+
+/// Runs one of the window's own commands, as a click on its button does.
+fn command(
+    window: AnyWindowHandle,
+    book: &Entity<WorkbookWindow>,
+    cx: &mut TestAppContext,
+    f: impl FnOnce(&mut WorkbookWindow, &mut Window, &mut gpui_kit::Context<WorkbookWindow>),
+) {
+    cx.update_window(window, |_, window, cx| {
+        book.update(cx, |this, cx| f(this, window, cx))
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+/// What the options of the open list read.
+fn listed(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update_window(window, |_, window, _| {
+        window
+            .find_all_by_role(gpui_kit::Role::ListBoxOption)
+            .into_iter()
+            .map(|option| option.label().unwrap_or_default().to_string())
+            .collect()
+    })
+    .expect("window is open")
+}
+
+#[gpui_kit::test]
+async fn the_home_tab_bolds_aligns_and_wraps_the_selection_and_undo_takes_it_back(
+    cx: &mut TestAppContext,
+) {
+    let (window, book) = open_book(cx).await;
+    type_cell(window, "产品", cx);
+    go_to(window, &book, "A1:B2", cx);
+    click_label(window, "加粗", cx);
+    for a1 in ["A1", "B1", "A2", "B2"] {
+        assert!(style_at(&book, a1, cx).bold, "{a1} is bold");
+    }
+    assert!(!style_at(&book, "C1", cx).bold);
+    click_label(window, "居中", cx);
+    assert_eq!(
+        style_at(&book, "B2", cx).h_align,
+        kernova_sheet::HAlign::Center
+    );
+    // Centred already, a click goes back to 常规, as in Excel.
+    click_label(window, "居中", cx);
+    assert_eq!(
+        style_at(&book, "B2", cx).h_align,
+        kernova_sheet::HAlign::General
+    );
+    click_label(window, "顶端对齐", cx);
+    assert_eq!(
+        style_at(&book, "A1", cx).v_align,
+        kernova_sheet::VAlign::Top
+    );
+    click_label(window, "自动换行", cx);
+    assert!(style_at(&book, "A1", cx).wrap);
+    // Each was one edit: four undos leave the cells bold only, a fifth
+    // takes the bold off.
+    for _ in 0..4 {
+        press(window, "ctrl-z", cx);
+    }
+    let a1 = style_at(&book, "A1", cx);
+    assert!(a1.bold && !a1.wrap && a1.v_align == kernova_sheet::VAlign::Bottom);
+    press(window, "ctrl-z", cx);
+    assert!(!style_at(&book, "A1", cx).bold);
+    assert_eq!(shown(&book, "A1", cx), "产品");
+    // Excel's keys: Ctrl+B, Ctrl+I, Ctrl+U and Ctrl+5.
+    press(window, "ctrl-b", cx);
+    press(window, "ctrl-i", cx);
+    press(window, "ctrl-u", cx);
+    press(window, "ctrl-5", cx);
+    let a1 = style_at(&book, "A1", cx);
+    assert!(a1.bold && a1.italic && a1.underline && a1.strike);
+    press(window, "ctrl-b", cx);
+    assert!(!style_at(&book, "A1", cx).bold);
+}
+
+#[gpui_kit::test]
+async fn number_formats_and_decimals_show_the_value_as_excel_does(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    type_cell(window, "1.5", cx);
+    go_to(window, &book, "A1", cx);
+    click_label(window, "百分比样式", cx);
+    assert_eq!(shown(&book, "A1", cx), "150%");
+    click_label(window, "增加小数位数", cx);
+    assert_eq!(shown(&book, "A1", cx), "150.0%");
+    click_label(window, "减少小数位数", cx);
+    click_label(window, "减少小数位数", cx);
+    assert_eq!(shown(&book, "A1", cx), "150%");
+    click_label(window, "货币格式", cx);
+    assert_eq!(shown(&book, "A1", cx), "¥1.50");
+    click_label(window, "千位分隔样式", cx);
+    assert_eq!(shown(&book, "A1", cx), "1.50");
+    // The list names the format, and picks another.
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("number-format").value(), Some("自定义"));
+    })
+    .expect("window is open");
+    let face: gpui_kit::ElementId =
+        (gpui_kit::ElementId::from("number-format"), "select-face").into();
+    click_id(window, face, cx);
+    let row: gpui_kit::ElementId = (
+        (gpui_kit::ElementId::from("number-format"), "select-list").into(),
+        gpui_kit::SharedString::from("option-0"),
+    )
+        .into();
+    click_id(window, row, cx);
+    assert_eq!(shown(&book, "A1", cx), "1.5");
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("number-format").value(), Some("常规"));
+    })
+    .expect("window is open");
+    // From 常规, a decimal more starts from what the cell shows.
+    click_label(window, "增加小数位数", cx);
+    assert_eq!(shown(&book, "A1", cx), "1.50");
+}
+
+#[gpui_kit::test]
+async fn borders_go_around_or_through_the_selection(cx: &mut TestAppContext) {
+    use super::ribbon::BorderPreset;
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "B2:C3", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.apply_border(BorderPreset::Outside, window, cx)
+    });
+    let b2 = style_at(&book, "B2", cx).borders;
+    assert!(b2.top.is_some() && b2.left.is_some());
+    assert!(
+        b2.bottom.is_none() && b2.right.is_none(),
+        "inside lines stay off"
+    );
+    let c3 = style_at(&book, "C3", cx).borders;
+    assert!(c3.bottom.is_some() && c3.right.is_some());
+    assert!(c3.top.is_none() && c3.left.is_none());
+    command(window, &book, cx, |this, window, cx| {
+        this.apply_border(BorderPreset::All, window, cx)
+    });
+    assert!(style_at(&book, "B2", cx).borders.bottom.is_some());
+    // The button draws the border used last.
+    command(window, &book, cx, |this, window, cx| {
+        this.apply_border(BorderPreset::None, window, cx)
+    });
+    assert!(style_at(&book, "C3", cx).borders.is_none());
+    go_to(window, &book, "E5", cx);
+    click_label(window, "边框", cx);
+    assert!(style_at(&book, "E5", cx).borders.is_none(), "无框线 again");
+    command(window, &book, cx, |this, window, cx| {
+        this.apply_border(BorderPreset::ThickBottom, window, cx)
+    });
+    let e5 = style_at(&book, "E5", cx).borders;
+    assert_eq!(
+        e5.bottom.map(|line| line.kind),
+        Some(kernova_sheet::BorderKind::Medium)
+    );
+}
+
+#[gpui_kit::test]
+async fn merge_and_center_asks_before_dropping_values_and_undoes(cx: &mut TestAppContext) {
+    use super::ribbon::MergeKind;
+    let (window, book) = open_book(cx).await;
+    type_cell(window, "标题", cx);
+    go_to(window, &book, "B1", cx);
+    type_cell(window, "副标题", cx);
+    go_to(window, &book, "A1:C1", cx);
+    click_label(window, "合并后居中", cx);
+    // Two cells hold something: Excel's question, and 取消 keeps them.
+    click_id(window, answer(1), cx);
+    assert_eq!(shown(&book, "B1", cx), "副标题");
+    click_label(window, "合并后居中", cx);
+    click_id(window, answer(0), cx);
+    let merges = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .merges
+            .clone()
+    });
+    assert_eq!(merges, [range("A1:C1")]);
+    assert_eq!(shown(&book, "A1", cx), "标题");
+    assert_eq!(shown(&book, "B1", cx), "");
+    assert_eq!(
+        style_at(&book, "A1", cx).h_align,
+        kernova_sheet::HAlign::Center
+    );
+    // On a merged cell, the button undoes the merge.
+    go_to(window, &book, "A1", cx);
+    click_label(window, "合并后居中", cx);
+    let merged = cx.update(|cx| {
+        !book
+            .read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .merges
+            .is_empty()
+    });
+    assert!(!merged);
+    // 跨越合并 merges each row of the selection on its own.
+    go_to(window, &book, "A3:B4", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.merge_cells(MergeKind::Across, window, cx)
+    });
+    let merges = cx.update(|cx| {
+        book.read(cx)
+            .sheet_grid(cx)
+            .current_sheet()
+            .props()
+            .merges
+            .clone()
+    });
+    assert_eq!(merges, [range("A3:B3"), range("A4:B4")]);
+    press(window, "ctrl-z", cx);
+    press(window, "ctrl-z", cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "B1", cx), "副标题", "the merge undone");
+}
+
+#[gpui_kit::test]
+async fn the_format_painter_copies_formats_once_or_until_escape(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    click_label(window, "加粗", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.restyle(window, cx, |style| {
+            style.fill = Some(Color::rgb(0xFF, 0xFF, 0x00));
+        })
+    });
+    go_to(window, &book, "C3", cx);
+    type_cell(window, "值", cx);
+    go_to(window, &book, "A1", cx);
+    click_label(window, "格式刷", cx);
+    // A click on C3 takes A1's formats, keeps C3's value, and puts the
+    // painter down.
+    let at = cx.update(|cx| {
+        book.read(cx)
+            .grid
+            .read(cx)
+            .cell_bounds(GridCell::new(2, 2))
+            .expect("C3 shows")
+            .center()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    })
+    .expect("window is open");
+    settle(window, cx);
+    let c3 = style_at(&book, "C3", cx);
+    assert!(c3.bold);
+    assert_eq!(c3.fill, Some(Color::rgb(0xFF, 0xFF, 0x00)));
+    assert_eq!(shown(&book, "C3", cx), "值");
+    assert!(cx.update(|cx| book.read(cx).home.painter.is_none()));
+    // Picked up over a range, it repeats across a bigger one.
+    go_to(window, &book, "A1:A2", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.restyle(window, cx, |_| {});
+    });
+    go_to(window, &book, "A1:A2", cx);
+    click_label(window, "格式刷", cx);
+    go_to(window, &book, "E1:E4", cx);
+    command(window, &book, cx, |this, window, cx| {
+        this.paint_formats(window, cx)
+    });
+    assert!(style_at(&book, "E1", cx).bold);
+    assert!(!style_at(&book, "E2", cx).bold);
+    assert!(style_at(&book, "E3", cx).bold);
+    assert!(!style_at(&book, "E4", cx).bold);
+    // Escape puts the painter down.
+    click_label(window, "格式刷", cx);
+    assert!(cx.update(|cx| book.read(cx).home.painter.is_some()));
+    press(window, "escape", cx);
+    assert!(cx.update(|cx| book.read(cx).home.painter.is_none()));
+}
+
+#[gpui_kit::test]
+async fn fonts_sizes_colours_and_clearing_apply_to_the_selection(cx: &mut TestAppContext) {
+    use super::ribbon::Clear;
+    let (window, book) = open_book(cx).await;
+    type_cell(window, "文字", cx);
+    go_to(window, &book, "A1", cx);
+    // The font list finds a Chinese font by its English name, as the
+    // document's does.
+    let names = ["Arial", "SimSun", "SimHei"].map(String::from);
+    book.update(cx, |this, cx| {
+        this.home
+            .use_fonts(kernova_editor::fonts::FontBook::new(names));
+        cx.notify();
+    });
+    settle(window, cx);
+    let face: gpui_kit::ElementId = (gpui_kit::ElementId::from("cell-font"), "select-face").into();
+    click_id(window, face, cx);
+    cx.update_window(window, |_, window, cx| window.input("simsun", cx))
+        .expect("window is open");
+    settle(window, cx);
+    assert_eq!(listed(window, cx), ["宋体"]);
+    press(window, "enter", cx);
+    assert_eq!(style_at(&book, "A1", cx).font.as_deref(), Some("SimSun"));
+    cx.update_window(window, |_, window, _| {
+        assert_eq!(window.find("cell-font").value(), Some("宋体"));
+    })
+    .expect("window is open");
+    // 增大字号 steps through Excel's sizes from 11.
+    click_label(window, "增大字号", cx);
+    assert_eq!(style_at(&book, "A1", cx).font_size, Some(12.));
+    click_label(window, "减小字号", cx);
+    click_label(window, "减小字号", cx);
+    assert_eq!(style_at(&book, "A1", cx).font_size, Some(10.5));
+    // The fill and font colour buttons apply Excel's yellow and red.
+    click_label(window, "填充颜色", cx);
+    click_label(window, "字体颜色", cx);
+    let a1 = style_at(&book, "A1", cx);
+    assert_eq!(a1.fill, Some(Color::rgb(0xFF, 0xFF, 0x00)));
+    assert_eq!(a1.color, Some(Color::rgb(0xFF, 0x00, 0x00)));
+    // 清除格式 keeps the text; 全部清除 takes it too.
+    command(window, &book, cx, |this, window, cx| {
+        this.clear_cells(Clear::Formats, window, cx)
+    });
+    assert!(style_at(&book, "A1", cx).is_default());
+    assert_eq!(shown(&book, "A1", cx), "文字");
+    command(window, &book, cx, |this, window, cx| {
+        this.clear_cells(Clear::All, window, cx)
+    });
+    assert_eq!(shown(&book, "A1", cx), "");
+    press(window, "ctrl-z", cx);
+    press(window, "ctrl-z", cx);
+    assert_eq!(
+        style_at(&book, "A1", cx).fill,
+        Some(Color::rgb(0xFF, 0xFF, 0x00))
+    );
+}
