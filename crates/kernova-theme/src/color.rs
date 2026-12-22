@@ -394,6 +394,12 @@ pub(crate) fn lightness(color: Color) -> f64 {
     to_hsl(fractions(color)).2
 }
 
+/// How much light a colour gives, from 0 to 1, as the eye weighs its parts.
+pub(crate) fn luminance(color: Color) -> f64 {
+    let [r, g, b] = fractions(color).map(to_linear);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 fn to_linear(value: f64) -> f64 {
     if value <= 0.04045 {
         value / 12.92

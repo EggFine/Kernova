@@ -1,6 +1,6 @@
 //! A theme's colours and fonts.
 
-use crate::color::lightness;
+use crate::color::{lightness, luminance};
 use crate::{Color, ThemeColor, ThemeSlot};
 use serde::{Deserialize, Serialize};
 
@@ -128,6 +128,25 @@ impl Palette {
         } else {
             ThemeColor::darker(slot, -steps[row])
         }
+    }
+
+    /// The theme's dark or light text colour, whichever is easier to read on
+    /// `behind`: for text without a colour of its own in a shape or cell
+    /// that is filled. It is not what the page's text has: a pale shape on a
+    /// dark page takes dark text.
+    pub fn readable_on(&self, behind: Color) -> Color {
+        let ground = luminance(behind);
+        let contrast = |slot| {
+            let text = luminance(self.get(slot));
+            (text.max(ground) + 0.05) / (text.min(ground) + 0.05)
+        };
+        let dark = contrast(ThemeSlot::Dark1) > contrast(ThemeSlot::Light1);
+        let slot = if dark {
+            ThemeSlot::Dark1
+        } else {
+            ThemeSlot::Light1
+        };
+        Color::theme(slot).resolved(self)
     }
 
     /// The theme's colour that a menu showing [`Palette::rows`] means when
@@ -342,6 +361,27 @@ mod tests {
         assert_eq!(dark[0][0], Color::theme(ThemeSlot::Background1));
         assert_eq!(dark[0][0].to_hex(), "000000");
         assert_eq!(dark[1][0].to_hex(), "808080");
+    }
+
+    #[test]
+    fn text_on_a_filled_shape_can_be_read_on_any_page() {
+        let colors = ThemeColors {
+            dark1: Color::rgb(0x0B, 0x10, 0x26),
+            light1: Color::rgb(0xEE, 0xF2, 0xFF),
+            ..ThemeColors::default()
+        };
+        for on_dark in [false, true] {
+            let palette = colors.palette(on_dark);
+            let on = |hex| palette.readable_on(Color::from_hex(hex).unwrap());
+            assert_eq!(on("FFF2CC"), Color::theme(ThemeSlot::Dark1));
+            assert_eq!(on("FFF2CC").to_hex(), "0B1026");
+            assert_eq!(on("203864"), Color::theme(ThemeSlot::Light1));
+            assert_eq!(on("203864").to_hex(), "EEF2FF");
+        }
+        // White on the Office theme's blue, as PowerPoint writes there.
+        let office = Palette::default();
+        let blue = office.get(ThemeSlot::Accent1);
+        assert_eq!(office.readable_on(blue).to_hex(), "FFFFFF");
     }
 
     #[test]
