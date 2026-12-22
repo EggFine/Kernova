@@ -49,7 +49,10 @@ pub use style::{
 pub use table::{
     Area, AreaGrid, CellMerge, CellRef, MAX_TABLE_SIZE, TableColumn, TableDef, TableId, TableRow,
 };
-pub use transaction::{Origin, Step, Transaction, Tx};
+pub use transaction::{Step, Transaction, Tx};
+
+// What the three kinds of file share for undo.
+pub use kernova_history::{Origin, RequestId, RequestState, Revision};
 
 /// The line-break character in run text.
 pub const LINE_BREAK: char = '\n';
