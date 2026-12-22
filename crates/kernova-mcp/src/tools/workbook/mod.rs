@@ -377,7 +377,7 @@ fn check_formula(at: impl std::fmt::Display, written: &str) -> Result<(), ToolEr
     match kernova_sheet::formula::parse(written) {
         Ok(_) => Ok(()),
         Err(kernova_sheet::formula::ParseError::Unsupported(what)) => Err(ToolError::new(format!(
-            "The formula for {at} uses what Kernova cannot read yet ({what}): {shown}. Write it without array constants, table references and references to other files."
+            "The formula for {at} uses what Kernova cannot read yet ({what}): {shown}. Write it without table references and references to other files."
         ))),
         Err(error) => Err(ToolError::new(format!(
             "The formula for {at} is not valid ({error}): {shown}. Check its parentheses, quotes and separators; arguments are separated by commas. To put it in as text, start it with an apostrophe."

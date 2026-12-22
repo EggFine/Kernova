@@ -1,10 +1,11 @@
 //! The workbook: its sheets, shared styles and active sheet.
 
+use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
 use crate::formula::eval::recalculate;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{
-    Cell, CellRange, CellRef, CellStyle, Change, Sheet, SheetId, SheetProps, StyleId, Value,
+    Cell, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps, StyleId, Value,
 };
 use kernova_document::{Metadata, SourceFile};
 use kernova_theme::Theme;
@@ -170,18 +171,20 @@ impl Workbook {
     /// The same for one cell, whose format in the source is not the one
     /// that its style started as.
     pub fn set_cell_format(&mut self, sheet: SheetId, at: CellRef, format: u32) {
-        let Some(cell) = self
+        let Some(owner) = self
             .sheets
             .iter_mut()
             .find(|known| known.id == sheet)
-            .and_then(|sheet| sheet.cells.get_mut(&at))
+            .filter(|sheet| sheet.cell(at).is_some())
         else {
             return;
         };
-        let mut style = self.styles[cell.style.0 as usize].clone();
+        let id = owner.cell(at).map_or(StyleId::DEFAULT, |cell| cell.style);
+        let mut style = self.styles[id.0 as usize].clone();
         style.file_format = Some(format);
         let known = self.styles.iter().position(|known| *known == style);
-        cell.style = StyleId(known.unwrap_or(self.styles.len()) as u32);
+        let id = StyleId(known.unwrap_or(self.styles.len()) as u32);
+        owner.cells.update(&at, |cell| cell.style = id);
         if known.is_none() {
             self.styles.push(style);
         }
@@ -243,7 +246,31 @@ impl Workbook {
 
     /// Recalculates every formula. Edits do this themselves.
     pub(crate) fn recalculate(&mut self) {
-        recalculate(&mut self.sheets, &self.names);
+        recalculate(&mut self.sheets, &self.names, &self.styles);
+    }
+
+    /// What a formula gives as if it stood in a cell, without putting it
+    /// there: its values row by row, or `None` if Kernova cannot read or
+    /// evaluate it. Formulas in cells keep the values they have.
+    pub fn evaluate(&self, sheet: SheetId, at: CellRef, formula: &str) -> Option<Vec<Vec<Value>>> {
+        let index = self.sheet_index(sheet)?;
+        crate::formula::eval::evaluate(
+            &self.sheets,
+            &self.names,
+            &self.styles,
+            (index, at),
+            formula,
+        )
+    }
+
+    /// Recalculates what an edit can have changed: for now every formula,
+    /// if any can give something else at all.
+    pub(crate) fn recalculate_after(&mut self, changes: Changes) {
+        if !changes.is_empty() {
+            self.recalculate();
+        }
+        #[cfg(test)]
+        crate::changes::LAST.set(changes);
     }
 
     /// The names the workbook defines, by name.
@@ -298,7 +325,7 @@ pub struct WorkbookBuilder {
     meta: Metadata,
     theme: Theme,
     styles: Vec<CellStyle>,
-    sheets: Vec<(SheetProps, BTreeMap<CellRef, Cell>)>,
+    sheets: Vec<(SheetProps, Cells)>,
     active: usize,
     names: BTreeMap<String, DefinedName>,
 }
@@ -359,8 +386,12 @@ impl WorkbookBuilder {
     }
 
     /// Adds a sheet and returns its place.
-    pub fn sheet(&mut self, props: SheetProps, cells: BTreeMap<CellRef, Cell>) -> usize {
-        self.sheets.push((props, cells));
+    pub fn sheet(
+        &mut self,
+        props: SheetProps,
+        cells: impl IntoIterator<Item = (CellRef, Cell)>,
+    ) -> usize {
+        self.sheets.push((props, cells.into_iter().collect()));
         self.sheets.len() - 1
     }
 
@@ -388,7 +419,7 @@ impl WorkbookBuilder {
         let mut sheets: Vec<Sheet> = Vec::new();
         let mut parts = self.sheets;
         if parts.is_empty() {
-            parts.push((SheetProps::default(), BTreeMap::new()));
+            parts.push((SheetProps::default(), Cells::default()));
         }
         for (index, (mut props, cells)) in parts.into_iter().enumerate() {
             let mut name = sanitize_name(&props.name);
@@ -406,9 +437,10 @@ impl WorkbookBuilder {
             props.name = name;
             repair_props(&mut props);
             let cells = cells
-                .into_iter()
+                .iter()
                 .filter(|(at, _)| at.is_valid())
-                .map(|(at, mut cell)| {
+                .map(|(at, cell)| {
+                    let mut cell = cell.clone();
                     if cell.style.0 >= style_count {
                         cell.style = StyleId::DEFAULT;
                     }
@@ -483,6 +515,8 @@ fn repair_props(props: &mut SheetProps) {
             merges.push(merge);
         }
     }
+    // Always in this order, which is how edits keep them.
+    merges.sort_unstable();
     props.merges = merges;
     if props
         .frozen

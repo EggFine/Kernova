@@ -4,8 +4,7 @@
 //! the exports go by. Whatever puts such a colour into the workbook, or
 //! changes the theme, makes it look right here, so that it always does.
 
-use crate::transaction::Step;
-use crate::{CellStyle, DEFAULT_FONT, Sheet, Workbook};
+use crate::{CellStyle, DEFAULT_FONT, Sheet, SheetSetting, Step, Workbook};
 use kernova_theme::{Color, Theme, ThemeFonts};
 
 impl CellStyle {
@@ -68,18 +67,19 @@ impl Workbook {
     pub(crate) fn resolve_colors_of(&mut self, step: &Step) {
         let changed = match step {
             Step::SetTheme { .. } => return self.resolve_colors(),
-            Step::AddStyle { .. } => {
+            Step::AddStyle { id, .. } => {
                 let palette = self.theme.palette();
-                if let Some(style) = self.styles.last_mut() {
+                if let Some(style) = self.styles.get_mut(id.0 as usize) {
                     style.each_color(&mut |color| *color = color.resolved(&palette));
                 }
                 return;
             }
-            Step::ReplaceSheet { new, .. } => std::slice::from_ref(&**new),
-            Step::ReplaceSheets { inserted, .. } => inserted,
-            Step::SetSheetProps { sheet, new, .. } if new.tab_color.is_some() => {
-                return self.resolve_colors_of_sheet(*sheet);
-            }
+            Step::Sheets(list) => &list.added,
+            Step::Set {
+                sheet,
+                new: SheetSetting::TabColor(Some(_)),
+                ..
+            } => return self.resolve_colors_of_sheet(*sheet),
             _ => return,
         };
         for sheet in changed {

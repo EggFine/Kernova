@@ -1,6 +1,6 @@
 //! Reading what a person types into a cell, as Excel does.
 
-use crate::format::date_to_serial;
+use crate::formula::text_value;
 use crate::{CellError, Value};
 
 /// What typed text becomes.
@@ -15,10 +15,9 @@ pub enum Input {
 }
 
 /// Reads typed text: `=…` is a formula, a leading `'` keeps the rest as
-/// text, `TRUE` and `FALSE` are logical values, numbers (with thousands
-/// separators, percent signs, and dates such as `2024-01-15` or
-/// `2024/1/15`) are numbers, error literals are errors, and anything else
-/// is text. Empty text clears the cell.
+/// text, `TRUE` and `FALSE` are logical values, what [`parse_number`] reads
+/// is a number, error literals are errors, and anything else is text.
+/// Empty text clears the cell.
 pub fn parse_input(text: &str) -> Input {
     if let Some(rest) = text.strip_prefix('\'') {
         return Input::Value(Value::Text(rest.to_owned()));
@@ -39,140 +38,19 @@ pub fn parse_input(text: &str) -> Input {
     if let Some(error) = CellError::parse(trimmed).filter(|e| *e != CellError::Circular) {
         return Input::Value(Value::Error(error));
     }
-    match parse_number(trimmed) {
+    match parse_number(text) {
         Some((n, Some(format))) => Input::Formatted(Value::Number(n), format),
         Some((n, None)) => Input::Value(Value::Number(n)),
         None => Input::Value(Value::Text(text.to_owned())),
     }
 }
 
-/// Reads a number the way Excel reads typed text and text in arithmetic:
-/// `1234.5`, `-1,234.5`, `1e3`, `50%`, `2024-01-15`, `2024/1/15`, `12:30`.
-/// Gives the number format typing it would set, if any.
+/// Reads a number, a date or a time the way Excel for China reads typed
+/// text and text in arithmetic: `1234.5`, `-1,234.5`, `1e3`, `50%`, `¥5`,
+/// `2024-01-15`, `1月15日`, `8:30 PM`. Gives the number format typing it
+/// would set, if any.
 pub fn parse_number(text: &str) -> Option<(f64, Option<&'static str>)> {
-    let t = text.trim();
-    if t.is_empty() {
-        return None;
-    }
-    if let Some(date) = parse_date(t) {
-        return Some(date);
-    }
-    let (body, percent) = match t.strip_suffix('%') {
-        Some(body) => (body.trim_end(), true),
-        None => (t, false),
-    };
-    let (negative, body) = match body.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, body.strip_prefix('+').unwrap_or(body)),
-    };
-    let mut grouped = false;
-    let plain: String = if body.contains(',') {
-        // Thousands separators must group three digits each.
-        let (int, frac) = body.split_once('.').unwrap_or((body, ""));
-        let groups: Vec<&str> = int.split(',').collect();
-        if groups[0].is_empty()
-            || groups[0].len() > 3
-            || groups[1..].iter().any(|g| g.len() != 3)
-            || frac.contains(',')
-        {
-            return None;
-        }
-        grouped = true;
-        if frac.is_empty() && body.contains('.') {
-            format!("{}.", groups.concat())
-        } else if body.contains('.') {
-            format!("{}.{frac}", groups.concat())
-        } else {
-            groups.concat()
-        }
-    } else {
-        body.to_owned()
-    };
-    if plain.is_empty()
-        || !plain
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
-        || !plain
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit() || c == '.')
-    {
-        return None;
-    }
-    let mut n: f64 = plain.parse().ok()?;
-    if !n.is_finite() {
-        return None;
-    }
-    if negative {
-        n = -n;
-    }
-    if percent {
-        let decimals = plain.split_once('.').is_some_and(|(_, f)| !f.is_empty());
-        return Some((n / 100.0, Some(if decimals { "0.00%" } else { "0%" })));
-    }
-    if grouped {
-        let decimals = plain.split_once('.').is_some_and(|(_, f)| !f.is_empty());
-        return Some((n, Some(if decimals { "#,##0.00" } else { "#,##0" })));
-    }
-    Some((n, None))
-}
-
-fn parse_date(t: &str) -> Option<(f64, Option<&'static str>)> {
-    // Times: h:mm or h:mm:ss.
-    if t.contains(':') && !t.contains('-') && !t.contains('/') {
-        let parts: Vec<&str> = t.split(':').collect();
-        if !(2..=3).contains(&parts.len())
-            || parts
-                .iter()
-                .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.len() > 2)
-        {
-            return None;
-        }
-        let h: u32 = parts[0].parse().ok()?;
-        let m: u32 = parts[1].parse().ok()?;
-        let s: u32 = parts.get(2).map_or(Some(0), |p| p.parse().ok())?;
-        if h > 23 || m > 59 || s > 59 {
-            return None;
-        }
-        let format = if parts.len() == 3 { "h:mm:ss" } else { "h:mm" };
-        return Some((f64::from(h * 3600 + m * 60 + s) / 86_400.0, Some(format)));
-    }
-    let separator = if t.contains('-') {
-        '-'
-    } else if t.contains('/') {
-        '/'
-    } else {
-        return None;
-    };
-    let parts: Vec<&str> = t.split(separator).collect();
-    if parts.len() != 3
-        || parts[0].len() != 4
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || p.len() > 4 || !p.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    let y: i64 = parts[0].parse().ok()?;
-    let m: i64 = parts[1].parse().ok()?;
-    let d: i64 = parts[2].parse().ok()?;
-    if !(1900..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let serial = date_to_serial(y, m, d)?;
-    // A day past the month's end, such as 2023-02-30, is not a date.
-    let (yy, mm, dd) = crate::format::serial_to_date(serial)?;
-    if (yy, i64::from(mm), i64::from(dd)) != (y, m, d) {
-        return None;
-    }
-    Some((
-        serial,
-        Some(if separator == '-' {
-            "yyyy-mm-dd"
-        } else {
-            "yyyy/m/d"
-        }),
-    ))
+    text_value::read(text).map(|reading| (reading.value, reading.format))
 }
 
 #[cfg(test)]
@@ -237,5 +115,35 @@ mod tests {
             parse_input("中文"),
             Input::Value(Value::Text("中文".into()))
         );
+    }
+
+    #[test]
+    fn typed_text_sets_the_format() {
+        crate::formula::fix_clock(Some(46378.645833333336));
+        for (text, value, format) in [
+            ("¥1234", 1234.0, "\"¥\"#,##0;[Red]\"¥\"\\-#,##0"),
+            ("￥1,234.5", 1234.5, "\"¥\"#,##0.00;[Red]\"¥\"\\-#,##0.00"),
+            ("$5", 5.0, "[$$-409]#,##0;[Red]\\-[$$-409]#,##0"),
+            ("1 1/2", 1.5, "# ?/?"),
+            ("2 3/16", 2.1875, "# ??/??"),
+            ("2024年1月15日", 45306.0, "yyyy\"年\"m\"月\"d\"日\""),
+            ("2024年1月", 45292.0, "yyyy\"年\"m\"月\""),
+            ("1/15", 46037.0, "m\"月\"d\"日\""),
+            ("2024/1", 45292.0, "mmm-yy"),
+            ("15-Jan-2024", 45306.0, "d-mmm-yy"),
+            ("2024/1/15 8:30", 45306.354166666664, "yyyy/m/d h:mm"),
+            ("8:30:15", 30615.0 / 86400.0, "h:mm:ss"),
+            ("8:30 PM", 73800.0 / 86400.0, "h:mm AM/PM"),
+            ("下午8:30", 73800.0 / 86400.0, "上午/下午h:mm"),
+            ("8时30分", 30600.0 / 86400.0, "h\"时\"mm\"分\""),
+            ("30:00", 1.25, "[h]:mm:ss"),
+        ] {
+            assert_eq!(
+                parse_input(text),
+                Input::Formatted(Value::Number(value), format),
+                "{text}"
+            );
+        }
+        assert_eq!(parse_input("(12)"), Input::Value(Value::Number(-12.0)));
     }
 }

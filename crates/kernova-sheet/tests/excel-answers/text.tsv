@@ -1,0 +1,651 @@
+# 文本函数。TEXT 的数字格式另见 format.tsv。
+# 出处写 excel 的，是 ClosedXML 的作者在真 Excel 里量出来、记在他们代码里的。
+
+# ARRAYTOTEXT
+A2:B4:{TRUE,#VALUE!;1234.01234,"Seattle";"Hello",1123}	ARRAYTOTEXT(A2:B4,0)	"TRUE, #VALUE!, 1234.01234, Seattle, Hello, 1123"	docs
+A2:B4:{TRUE,#VALUE!;1234.01234,"Seattle";"Hello",1123}	ARRAYTOTEXT(A2:B4,1)	"{TRUE,#VALUE!;1234.01234,""Seattle"";""Hello"",1123}"	docs
+-	ARRAYTOTEXT({1,2;3,4})	"1, 2, 3, 4"	rule
+-	ARRAYTOTEXT("a""b",1)	"{""a""""b""}"	rule
+-	ARRAYTOTEXT(5,1)	"{5}"	rule
+-	ARRAYTOTEXT(1/0)	"#DIV/0!"	rule
+-	ARRAYTOTEXT({1,2},2)	#VALUE!	docs
+-	ARRAYTOTEXT(A:A)	#VALUE!	rule
+A1:1 | A2:2 | B1:hello | B2:world	ARRAYTOTEXT(A1:B2)	"1, hello, 2, world"	ironcalc
+A1:1 | B1:hello	ARRAYTOTEXT(A1:B1, 1)	"{1,""hello""}"	ironcalc
+
+# ASC
+-	ASC("ＥＸＣＥＬ")	"EXCEL"	docs
+-	ASC("Ａｂｃ　１２３，！")	"Abc 123,!"	rule
+-	ASC("中文ＡＢ")	"中文AB"	rule
+-	ASC("エクセル")	"ｴｸｾﾙ"	docs
+-	ASC("ガパ")	"ｶﾞﾊﾟ"	rule
+-	ASC(123)	"123"	rule
+? -	ASC("你好。")	"你好｡"	rule OpenDocument、LibreOffice 和 Windows 的转换表都把句号、顿号和直角引号换成半角的，没有在中文 Excel 里核对过
+-	ASC("hello")	"hello"	ironcalc
+
+# BAHTTEXT
+A2:1234	BAHTTEXT(A2)	"หนึ่งพันสองร้อยสามสิบสี่บาทถ้วน"	docs
+-	BAHTTEXT(0)	"ศูนย์บาทถ้วน"	lo
+-	BAHTTEXT(11)	"สิบเอ็ดบาทถ้วน"	lo
+-	BAHTTEXT(21.25)	"ยี่สิบเอ็ดบาทยี่สิบห้าสตางค์"	lo
+-	BAHTTEXT(-0.5)	"ลบห้าสิบสตางค์"	lo
+-	BAHTTEXT(1000000)	"หนึ่งล้านบาทถ้วน"	lo
+-	BAHTTEXT(12345678)	"สิบสองล้านสามแสนสี่หมื่นห้าพันหกร้อยเจ็ดสิบแปดบาทถ้วน"	lo
+-	BAHTTEXT(1E+12)	"หนึ่งล้านล้านบาทถ้วน"	lo
+-	BAHTTEXT("x")	#VALUE!	rule
+? -	BAHTTEXT(101)	"หนึ่งร้อยหนึ่งบาทถ้วน"	lo 另一种读法是 หนึ่งร้อยเอ็ด，没有核对过真 Excel 用哪种
+
+# CHAR
+-	CHAR(65)	"A"	docs
+-	CHAR(33)	"!"	docs
+-	CHAR(54992)	"中"	rule
+-	CHAR(41378)	"、"	rule
+-	CHAR(65.9)	"A"	rule
+-	CHAR(0)	#VALUE!	rule
+-	CHAR(-1)	#VALUE!	rule
+-	CHAR(256)	#VALUE!	rule
+-	CHAR(65536)	#VALUE!	rule
+-	CHAR(33024)	#VALUE!	rule
+-	CHAR({65;66})	{"A";"B"}	rule
+? -	CHAR(128)	"€"	rule 代码页 936 里 128 是欧元，没有核对过
+? -	CHAR(176)	"°"	rule 中文系统里 129 到 254 只是半个汉字，这里按西文系统写的文件给出原来的字符
+-	CHAR(97)	"a"	ironcalc
+-	CHAR(32)	" "	ironcalc
+-	CHAR(300)	#VALUE!	ironcalc
+
+# CLEAN
+-	CLEAN(CHAR(9)&"Monthly report"&CHAR(10))	"Monthly report"	docs
+-	LEN(CLEAN(UNICHAR(127)&"a"))	2	excel
+-	CLEAN("a"&UNICHAR(133)&"b")	"ab"	excel
+-	LEN(CLEAN(UNICHAR(160)&UNICHAR(8203)))	2	excel
+-	CLEAN(12)	"12"	rule
+-	CLEAN("no control chars")	"no control chars"	ironcalc
+
+# CODE
+-	CODE("A")	65	docs
+-	CODE("!")	33	docs
+-	CODE("中")	54992	rule
+-	CODE("啊")	45217	rule
+-	CODE("，")	41900	rule
+-	CODE("😀")	63	rule
+-	CODE("")	#VALUE!	rule
+-	CODE(12)	49	rule
+-	CHAR(CODE("国"))	"国"	rule
+-	CODE("ABC")	65	ironcalc
+-	CODE(" ")	32	ironcalc
+
+# CONCAT
+-	CONCAT("The"," ","sun"," ","will"," ","come"," ","up"," ","tomorrow.")	"The sun will come up tomorrow."	docs
+A2:B4:{"a1","b1";"a2","b2";"a4","b4"}	CONCAT(A2:B4)	"a1b1a2b2a4b4"	docs
+-	CONCAT({1,TRUE;"x",2.5})	"1TRUEx2.5"	rule
+A1:1 | A3:3	CONCAT(A:A)	"13"	rule
+-	CONCAT(1,#N/A)	#N/A	rule
+-	CONCAT(0.1+0.2)	"0.3"	rule
+? -	CONCAT(REPT("a",32767),"b")	#VALUE!	docs 新版 Excel 量出来是 #CALC!
+B1:Hello | B2:  | B3:world!	CONCAT(B1:B3)	"Hello world!"	ironcalc
+A1:1 | A2:2 | A3:3	CONCAT(A1:A3)	"123"	ironcalc
+
+# CONCATENATE
+A2:brook trout | A3:species | A4:32	CONCATENATE("Stream population for ",A2," ",A3," is ",A4,"/mile.")	"Stream population for brook trout species is 32/mile."	docs
+B2:Andreas | C2:Hauser	CONCATENATE(B2," ",C2)	"Andreas Hauser"	docs
+A1:A2:{"a";"b"}	CONCATENATE(A1:A2,"x")	{"ax";"bx"}	rule
+-	CONCATENATE(TRUE,1)	"TRUE1"	rule
+-	CONCATENATE("a",1/0)	#DIV/0!	rule
+
+# DBCS
+-	DBCS("EXCEL")	"ＥＸＣＥＬ"	docs
+-	DBCS("a b")	"ａ　ｂ"	rule
+-	DBCS("ｶﾞ")	"ガ"	rule
+
+# DOLLAR
+-	DOLLAR(1234.567,2)	"¥1,234.57"	rule
+-	DOLLAR(99.888)	"¥99.89"	rule
+? -	DOLLAR(-1234.567,-2)	"¥-1,200"	rule 中文版的负数写法按内置货币格式推出，没有核对过
+
+# EXACT
+-	EXACT("word","word")	TRUE	docs
+-	EXACT("Word","word")	FALSE	docs
+-	EXACT("w ord","word")	FALSE	docs
+-	EXACT(1,"1")	TRUE	rule
+-	EXACT("a",{"a","A"})	{TRUE,FALSE}	rule
+-	EXACT(2.3, 2.3)	TRUE	ironcalc
+A1:Hello | A2:hello	EXACT(A1, A2)	FALSE	ironcalc
+A1:Hello | A3:Hello	EXACT(A1, A3)	TRUE	ironcalc
+-	EXACT(A4, "")	TRUE	ironcalc
+-	EXACT(TRUE, "TRUE")	TRUE	ironcalc
+-	EXACT(1/0, "a")	#DIV/0!	ironcalc
+
+# FIND
+A2:Miriam McGovern	FIND("M",A2)	1	docs
+A2:Miriam McGovern	FIND("m",A2)	6	docs
+A2:Miriam McGovern	FIND("M",A2,3)	8	docs
+A2:Ceramic Insulators #124-TD45-87	MID(A2,1,FIND(" #",A2,1)-1)	"Ceramic Insulators"	docs
+-	FIND("国","中国")	2	rule
+-	FIND("","abc")	1	rule
+-	FIND("","")	1	excel
+-	FIND("","a",2)	2	excel
+-	FIND("","a",3)	#VALUE!	excel
+-	FIND("x","abc")	#VALUE!	docs
+-	FIND("a","abc",0)	#VALUE!	docs
+-	FIND("a","abc",5)	#VALUE!	docs
+-	FIND("?","a?b")	2	docs
+-	FIND("b","😀b")	3	excel
+-	FIND({"a","c"},"abc")	{1,3}	rule
+
+# FINDB
+-	FINDB("国","中国")	3	rule
+-	FINDB("b","中国ab",2)	6	lo
+-	FINDB("国","中国",4)	#VALUE!	lo
+-	FINDB("国","中国",2)	3	lo
+-	FINDB("a","abc")	1	rule
+
+# FIXED
+A2:1234.567	FIXED(A2,1)	"1,234.6"	docs
+A2:1234.567	FIXED(A2,-1)	"1,230"	docs
+A3:-1234.567	FIXED(A3,-1,TRUE)	"-1230"	docs
+A4:44.332	FIXED(A4)	"44.33"	docs
+-	FIXED(0.555555,10)	"0.5555550000"	excel
+-	FIXED(1234567.891,2,"TRUE")	"1234567.89"	excel
+-	FIXED(1234567.891,2,"0")	#VALUE!	excel
+-	FIXED(1,128)	#VALUE!	docs
+-	LEN(FIXED(1,127))	129	docs
+-	FIXED(2.675,2)	"2.68"	rule
+-	FIXED(-0.001)	"0.00"	rule
+-	FIXED(5,-1)	"10"	rule
+-	FIXED(4,-1)	"0"	rule
+-	FIXED(1E+20,0)	"100,000,000,000,000,000,000"	rule
+-	FIXED(1234.5,0.9)	"1,235"	rule
+-	FIXED({1;2},0)	{"1";"2"}	rule
+-	FIXED(1234.567, 2)	"1,234.57"	ironcalc
+-	FIXED(1234.567, 0)	"1,235"	ironcalc
+-	FIXED(1234.567, 2, TRUE)	"1234.57"	ironcalc
+-	FIXED(-1234.5, 2)	"-1,234.50"	ironcalc
+
+# JIS
+-	JIS("EXCEL")	"ＥＸＣＥＬ"	docs
+
+# LEFT
+A2:Sale Price	LEFT(A2,4)	"Sale"	docs
+A3:Sweden	LEFT(A3)	"S"	docs
+-	LEFT("中国人",2)	"中国"	rule
+-	LEFT("abc",0)	""	rule
+-	LEFT("abc",10)	"abc"	docs
+-	LEFT("abc",-1)	#VALUE!	docs
+-	LEFT("abc",1.9)	"a"	rule
+-	LEFT("abc",)	""	rule
+-	LEFT("😀b",1)	"😀"	excel
+-	LEFT(1234,2)	"12"	rule
+-	LEFT(TRUE,2)	"TR"	rule
+-	LEFT("abc",{1,2})	{"a","ab"}	rule
+-	LEFT("hello", 3)	"hel"	ironcalc
+-	LEFT("hello")	"h"	ironcalc
+
+# LEFTB
+-	LEFTB("中国abc",4)	"中国"	rule
+-	LEFTB("中国abc",5)	"中国a"	rule
+-	LEFTB("中国",3)	"中 "	lo
+-	LEFTB("中国",1)	" "	lo
+-	LEFTB("Sale Price",4)	"Sale"	docs
+
+# LEN
+A2:Phoenix, AZ	LEN(A2)	11	docs
+-	LEN("")	0	docs
+-	LEN("中国")	2	rule
+-	LEN("😀")	2	excel
+-	LEN(0.1+0.2)	3	rule
+-	LEN(1E+20)	5	rule
+A1:2024/1/15	LEN(A1)	5	rule
+-	LEN(#N/A)	#N/A	rule
+-	LEN({"a","bb"})	{1,2}	rule
+
+# LENB
+-	LENB("中国abc")	7	rule
+-	LENB("é")	2	rule
+-	LENB("中国abc")-LEN("中国abc")	2	rule
+? -	LENB("😀")	2	rule 国标码里没有的字符按两个问号算，没有核对过
+
+# LOWER
+-	LOWER("E. E. Cummings")	"e. e. cummings"	docs
+-	LOWER("Apt. 2B")	"apt. 2b"	docs
+-	LOWER("ÀÉΣ")	"àéς"	excel
+-	LOWER("中A")	"中a"	rule
+
+# MID
+A2:Fluid Flow	MID(A2,1,5)	"Fluid"	docs
+A2:Fluid Flow	MID(A2,7,20)	"Flow"	docs
+A2:Fluid Flow	MID(A2,20,5)	""	docs
+-	MID("abc",0,1)	#VALUE!	docs
+-	MID("abc",1,-1)	#VALUE!	docs
+-	MID("abc",3,1)	"c"	rule
+-	MID("中国人民",2,2)	"国人"	rule
+-	LEN(MID("😊😊",1,3))	3	excel
+-	MID("abc",{1,2,3},1)	{"a","b","c"}	rule
+-	MID("abc",1.9,1.9)	"a"	rule
+-	MID("abc",3000000000,1)	#VALUE!	excel
+-	MID("hello", 2, 3)	"ell"	ironcalc
+-	MID(12345, 2, 3)	"234"	ironcalc
+
+# MIDB
+-	MIDB("中国abc",3,2)	"国"	rule
+-	MIDB("中国abc",5,2)	"ab"	rule
+-	MIDB("中国",2,2)	"  "	lo
+-	MIDB("中国",2,3)	" 国"	lo
+-	MIDB("张三13800",SEARCHB("?","张三13800"),2*LEN("张三13800")-LENB("张三13800"))	"13800"	rule
+
+# NUMBERSTRING
+-	NUMBERSTRING(1234567890,1)	"一十二亿三千四百五十六万七千八百九十"	rule
+-	NUMBERSTRING(1234567890,2)	"壹拾贰亿叁仟肆佰伍拾陆万柒仟捌佰玖拾"	rule
+-	NUMBERSTRING(1234567890,3)	"一二三四五六七八九〇"	rule
+-	NUMBERSTRING(0,1)	"〇"	rule
+-	NUMBERSTRING(1001,1)	"一千〇一"	rule
+? -	NUMBERSTRING(1234.5,1)	"一千二百三十五"	rule 小数是舍入还是舍去，没有核对过
+? -	NUMBERSTRING(-1,1)	#NUM!	rule 负数和别的写法的错误种类没有核对过
+? -	NUMBERSTRING(1,4)	#NUM!	rule 同上
+
+# NUMBERVALUE
+-	NUMBERVALUE("2.500,27",",",".")	2500.27	docs
+-	NUMBERVALUE("3.5%")	0.035	docs
+-	NUMBERVALUE("9%%")	0.0009	docs
+-	NUMBERVALUE(" 3 000 ")	3000	docs
+-	NUMBERVALUE("")	0	docs
+-	NUMBERVALUE("1,234.5")	1234.5	rule
+-	NUMBERVALUE("1.2.3")	#VALUE!	docs
+-	NUMBERVALUE("1.2,3")	#VALUE!	docs
+-	NUMBERVALUE("(56.4)")	-56.4	excel
+-	NUMBERVALUE("1E+3")	1000	rule
+-	NUMBERVALUE("1E+308")	#VALUE!	excel
+-	NUMBERVALUE("5","..",",,")	5	docs
+-	NUMBERVALUE("5",",",",")	#VALUE!	excel
+-	NUMBERVALUE("5","")	#VALUE!	excel
+-	NUMBERVALUE("2024/1/15")	#VALUE!	rule
+-	NUMBERVALUE("abc")	#VALUE!	docs
+-	NUMBERVALUE("-1 2")	-12	docs
+-	NUMBERVALUE("1234.56")	1234.56	ironcalc
+-	NUMBERVALUE("1.234,56", ",", ".")	1234.56	ironcalc
+
+# PHONETIC
+A1:東京都	PHONETIC(A1)	"東京都"	rule
+? A1:甲 | A2:5 | A3:乙	PHONETIC(A1:A3)	"甲乙"	rule 中文用户常用它连接文本，说法是会跳过数字、逻辑值和公式的结果
+? A1:甲 | A2:="x"	PHONETIC(A1:A2)	"甲"	rule 同上
+
+# PROPER
+-	PROPER("this is a TITLE")	"This Is A Title"	docs
+-	PROPER("2-way street")	"2-Way Street"	docs
+-	PROPER("76BudGet")	"76Budget"	docs
+-	PROPER("it's o'neil")	"It'S O'Neil"	rule
+-	PROPER("中abc ßa")	"中abc ßa"	excel
+-	PROPER("éCOLE")	"École"	rule
+-	PROPER("hello world")	"Hello World"	ironcalc
+-	PROPER("HELLO WORLD")	"Hello World"	ironcalc
+-	PROPER("it's a test")	"It'S A Test"	ironcalc
+
+# REGEXEXTRACT
+A2:DylanWilliams	REGEXEXTRACT(A2,"[A-Z][a-z]+")	"Dylan"	docs
+A2:DylanWilliams	REGEXEXTRACT(A2,"[A-Z][a-z]+",1)	{"Dylan","Williams"}	docs
+A2:Sonia Rees (378) 555-4195	REGEXEXTRACT(A2,"[0-9()]+ [0-9-]+",1)	"(378) 555-4195"	docs
+-	REGEXEXTRACT("a1b22c333","\d+",1)	{"1","22","333"}	rule
+-	REGEXEXTRACT("2024-01-15","(\d{4})-(\d{2})-(\d{2})")	"2024-01-15"	docs
+-	REGEXEXTRACT("2024-01-15","(\d{4})-(\d{2})-(\d{2})",2)	{"2024","01","15"}	docs
+-	REGEXEXTRACT("ab","(a)(x)?(b)",2)	{"a","","b"}	rule
+-	REGEXEXTRACT("abc","x")	#N/A	rule
+-	REGEXEXTRACT("abc","(")	#VALUE!	rule
+-	REGEXEXTRACT("abc","B",0,1)	"b"	docs
+-	REGEXEXTRACT("abc","b",3)	#VALUE!	rule
+-	REGEXEXTRACT("价格¥128元","(?<=¥)\d+(?=元)")	"128"	rule
+-	REGEXEXTRACT("say 'hi' now","(['""]).*?\1")	"'hi'"	rule
+-	REGEXEXTRACT("我有3个苹果","[一-龟]+",1)	{"我有","个苹果"}	rule
+-	REGEXEXTRACT({"a1";"b2"},"\d")	{"1";"2"}	rule
+-	REGEXEXTRACT("foo(a(b)c)","\((?:[^()]|(?R))*\)")	"(a(b)c)"	rule
+-	REGEXEXTRACT("aaa","a{2}")	"aa"	rule
+-	REGEXEXTRACT("a[1]","[[]\d]")	"[1]"	rule
+? -	REGEXEXTRACT("abc","b",2)	#VALUE!	rule 没有括号时返回什么，没有核对过
+? -	REGEXEXTRACT("中文abc","\w+")	"中文abc"	rule 网上说 Excel 的 \w 匹配汉字，而 WPS 的不匹配
+? -	REGEXTEST("中","[\u4e00-\u9fa5]")	#VALUE!	rule PCRE2 不认 \u，要写成 \x{4e00} 或直接写汉字
+-	REGEXEXTRACT("foo 42 bar", "[0-9]+")	"42"	ironcalc
+-	REGEXEXTRACT("hello", "[0-9]+")	#N/A	ironcalc
+-	REGEXEXTRACT("text", "[")	#VALUE!	ironcalc
+-	REGEXEXTRACT("nouppercase", "[A-Z][a-z]+", 1)	#N/A	ironcalc
+
+# REGEXREPLACE
+A2:Sonia Rees (378) 555-4195	REGEXREPLACE(A2,"[0-9]+-","***-")	"Sonia Rees (378) ***-4195"	docs
+A2:SoniaBrown	REGEXREPLACE(A2,"([A-Z][a-z]+)([A-Z][a-z]+)","$2, $1")	"Brown, Sonia"	docs
+-	REGEXREPLACE("My phone number is 123-456-7890","\d{3}-\d{3}","XXX-XXX")	"My phone number is XXX-XXX-7890"	rule
+-	REGEXREPLACE("excel小爽xiaoshuang","(.*[一-龟])(\w+)","$1-$2")	"excel小爽-xiaoshuang"	rule
+-	REGEXREPLACE("a1b2c3","\d","#",2)	"a1b#c3"	docs
+-	REGEXREPLACE("a1b2c3","\d","#",-1)	"a1b2c#"	docs
+-	REGEXREPLACE("a1b2c3","\d","#",4)	"a1b2c3"	rule
+-	REGEXREPLACE("aBc","b","x")	"aBc"	docs
+-	REGEXREPLACE("aBc","b","x",0,1)	"axc"	docs
+-	REGEXREPLACE("ab","(?<x>a)(?<y>b)","${y}${x}")	"ba"	rule
+-	REGEXREPLACE("5","\d","$$$0")	"$5"	rule
+-	REGEXREPLACE("baac","a*","-")	"-b--c-"	rule
+-	REGEXREPLACE("abc","(","x")	#VALUE!	rule
+-	REGEXREPLACE("abc","b","$1")	#VALUE!	rule
+? -	REGEXREPLACE("hello world","\b(\w)","\U$1")	"Hello World"	rule 要看 Excel 有没有打开 PCRE2 的扩展替换写法
+-	REGEXREPLACE("hello world", "world", "Rust")	"hello Rust"	ironcalc
+-	REGEXREPLACE("aabbcc", "[a-c]", "x")	"xxxxxx"	ironcalc
+-	REGEXREPLACE("hello", "[0-9]+", "NUM")	"hello"	ironcalc
+-	REGEXREPLACE("abc 123 def 456", "[0-9]+", "N")	"abc N def N"	ironcalc
+-	REGEXREPLACE("text", "[", "x")	#VALUE!	ironcalc
+
+# REGEXTEST
+A2:alfalfa	REGEXTEST(A2,"a")	TRUE	docs
+A2:alfalfa	REGEXTEST(A2,"[A-Z]")	FALSE	docs
+A2:alfalfa	REGEXTEST(A2,"[aeiou]")	TRUE	docs
+A2:alfalfa	REGEXTEST(A2,"[0-9]")	FALSE	docs
+A2:(378) 555-4195	REGEXTEST(A2,"^\([0-9]{3}\) [0-9]{3}-[0-9]{4}$")	TRUE	docs
+A2:+1 (878) 555-8622	REGEXTEST(A2,"^\([0-9]{3}\) [0-9]{3}-[0-9]{4}$")	FALSE	docs
+-	REGEXTEST("ABC","b")	FALSE	docs
+-	REGEXTEST("ABC","b",1)	TRUE	docs
+-	REGEXTEST("ABC","b",2)	#VALUE!	rule
+-	REGEXTEST("the cat,es","cat.{1}\b",1)	TRUE	rule
+-	REGEXTEST("c d e f abcd z","a.{0,2}\b",1)	FALSE	rule
+-	REGEXTEST("a,bc","a.{0,2}$",1)	FALSE	rule
+-	REGEXTEST({"a1","b"},"\d")	{TRUE,FALSE}	rule
+-	REGEXTEST("",".")	FALSE	rule
+-	REGEXTEST("abc","")	TRUE	rule
+-	REGEXTEST("hello world", "world")	TRUE	ironcalc
+-	REGEXTEST("hello world", "xyz")	FALSE	ironcalc
+-	REGEXTEST("abc123", "^[a-z]+$")	FALSE	ironcalc
+-	REGEXTEST("abc123", "^[a-z0-9]+$")	TRUE	ironcalc
+-	REGEXTEST("text", "[")	#VALUE!	ironcalc
+-	REGEXTEST("Hello", "hello")	FALSE	ironcalc
+-	REGEXTEST("Hello", "Hello")	TRUE	ironcalc
+
+# REPLACE
+A2:abcdefghijk	REPLACE(A2,6,5,"*")	"abcde*k"	docs
+A3:2009	REPLACE(A3,3,2,"10")	"2010"	docs
+A4:123456	REPLACE(A4,1,3,"@")	"@456"	docs
+-	REPLACE("abc",2,0,"x")	"axbc"	rule
+-	REPLACE("abc",10,1,"x")	"abcx"	rule
+-	REPLACE("abc",0,1,"x")	#VALUE!	rule
+-	REPLACE("abc",1,-1,"x")	#VALUE!	rule
+-	REPLACE("abc",32768,1,"x")	#VALUE!	excel
+-	REPLACE("中国人",2,1,"华")	"中华人"	rule
+-	REPLACE("abcdef", 2, 3, "XY")	"aXYef"	ironcalc
+-	REPLACE("hello", 1, 0, "start-")	"start-hello"	ironcalc
+-	REPLACE("hello", 6, 0, "-end")	"hello-end"	ironcalc
+
+# REPLACEB
+-	REPLACEB("中国人",3,2,"华")	"中华人"	rule
+-	REPLACEB("中国",2,2,"ab")	" ab "	lo
+-	REPLACEB("中国人",3,1,"")	"中 人"	lo
+-	REPLACEB("abc",2,1,"x")	"axc"	rule
+
+# REPT
+-	REPT("*-",3)	"*-*-*-"	docs
+-	REPT("-",10)	"----------"	docs
+-	REPT("a",0)	""	docs
+-	REPT("a",2.9)	"aa"	docs
+-	LEN(REPT("a",32767))	32767	docs
+-	REPT("a",32768)	#VALUE!	docs
+-	REPT("a",-1)	#VALUE!	rule
+-	REPT("",1E+9)	""	rule
+-	REPT("",3E+9)	#VALUE!	excel
+-	REPT("★",{1,2,3})	{"★","★★","★★★"}	rule
+A1:Well	REPT(A1, 3)	"WellWellWell"	ironcalc
+
+# RIGHT
+A2:Sale Price	RIGHT(A2,5)	"Price"	docs
+A3:Stock Number	RIGHT(A3)	"r"	docs
+-	RIGHT("abc",0)	""	docs
+-	RIGHT("abc",9)	"abc"	docs
+-	RIGHT("abc",-1)	#VALUE!	docs
+-	RIGHT("a😀",1)	"😀"	excel
+-	RIGHT(12.5,2)	".5"	rule
+-	RIGHT("hello", 3)	"llo"	ironcalc
+-	RIGHT("hello")	"o"	ironcalc
+
+# RIGHTB
+-	RIGHTB("中国abc",3)	"abc"	rule
+-	RIGHTB("中国abc",5)	"国abc"	rule
+-	RIGHTB("中国",3)	" 国"	lo
+
+# RMB
+-	RMB(1234.567,2)	"¥1,234.57"	rule
+-	RMB(1234.567,-2)	"¥1,200"	rule
+-	RMB(99.888)	"¥99.89"	rule
+-	RMB(0)	"¥0.00"	rule
+-	RMB("x")	#VALUE!	rule
+? -	RMB(-0.123,4)	"¥-0.1230"	rule 中文版的负数写法按内置货币格式推出，没有核对过
+
+# SEARCH
+A2:Statements | A3:Profit Margin | A4:margin	SEARCH("e",A2,6)	7	docs
+A2:Statements | A3:Profit Margin | A4:margin	SEARCH(A4,A3)	8	docs
+A2:Statements | A3:Profit Margin | A4:margin	REPLACE(A3,SEARCH(A4,A3),6,"Amount")	"Profit Amount"	docs
+-	SEARCH("""","The ""boss"" is here.")	5	docs
+-	SEARCH("N","printer")	4	docs
+-	SEARCH("b*d","aabcde")	3	rule
+-	SEARCH("?c","aabc")	3	rule
+-	SEARCH("~?","a?b")	2	docs
+-	SEARCH("~a","ba")	2	excel
+-	SEARCH("a~","ba")	2	excel
+-	SEARCH("*","abc")	1	rule
+-	SEARCH("","abc")	1	rule
+-	SEARCH("","")	#VALUE!	excel
+-	SEARCH("","a",2)	#VALUE!	excel
+-	SEARCH("x","abc")	#VALUE!	docs
+-	SEARCH("a","abc",0)	#VALUE!	docs
+-	SEARCH("人","中国人")	3	rule
+-	SEARCH({"a","c"},"ABC")	{1,3}	rule
+
+# SEARCHB
+-	SEARCHB("国","中国")	3	rule
+-	SEARCHB("?","张三123")	5	rule
+-	SEARCHB("A","中国a")	5	rule
+-	SEARCHB("国*","中国")	3	lo
+-	SEARCHB("x","中国")	#VALUE!	rule
+
+# SUBSTITUTE
+A2:Sales Data	SUBSTITUTE(A2,"Sales","Cost")	"Cost Data"	docs
+A3:Quarter 1, 2008	SUBSTITUTE(A3,"1","2",1)	"Quarter 2, 2008"	docs
+A4:Quarter 1, 2011	SUBSTITUTE(A4,"1","2",3)	"Quarter 1, 2012"	docs
+-	SUBSTITUTE("AAAAAAAA","AA","ZZ",3)	"AAZZAAAA"	excel
+-	SUBSTITUTE("AAA","AA","Z")	"ZA"	rule
+-	SUBSTITUTE("aAa","a","")	"A"	rule
+-	SUBSTITUTE("abc","","x")	"abc"	rule
+-	SUBSTITUTE("abc","b","x",0)	#VALUE!	rule
+-	SUBSTITUTE("abc","b","x",2)	"abc"	rule
+-	SUBSTITUTE("abc","b","x",1.9)	"axc"	rule
+-	LEN(SUBSTITUTE("苹果,梨,桃",",",""))	4	rule
+-	SUBSTITUTE("a-b",{"a","b"},"x")	{"x-b","a-x"}	rule
+
+# T
+A2:Rainfall	T(A2)	"Rainfall"	docs
+A3:19	T(A3)	""	docs
+A4:TRUE	T(A4)	""	docs
+-	T(#N/A)	#N/A	rule
+A1:A2:{"a";"b"}	T(A1:A2)	"a"	excel
+-	T({"a",1})	{"a",""}	excel
+-	T(A9)	""	rule
+
+# TEXT
+-	TEXT(1234.5,"0.00")&"元"	"1234.50元"	rule
+A1:46378.645833333336	TEXT(A1,"yyyy-mm-dd hh:mm")	"2026-12-22 15:30"	rule
+-	TEXT(#N/A,"0")	#N/A	rule
+-	TEXT(5,#N/A)	#N/A	rule
+-	TEXT(5,"")	""	rule
+-	TEXT("abc","")	"abc"	rule
+-	TEXT("12","000")	"012"	rule
+-	TEXT(A9,"0")	"0"	rule
+-	TEXT(1.5,{"0","0.0"})	{"2","1.5"}	rule
+
+# TEXTAFTER
+-	TEXTAFTER("Red riding hood's, red hood","hood")	"'s, red hood"	docs
+-	TEXTAFTER("Red riding hood's, red hood","")	"Red riding hood's, red hood"	docs
+-	TEXTAFTER("Red riding hood's, red hood","",-1)	""	docs
+A2:Little Red Riding Hood's red hood	TEXTAFTER(A2,"Red")	" Riding Hood's red hood"	docs
+A2:Little Red Riding Hood's red hood	TEXTAFTER(A2,"basket")	#N/A	docs
+A3:Little red Riding Hood's red hood	TEXTAFTER(A3,"red",2)	" hood"	docs
+A3:Little red Riding Hood's red hood	TEXTAFTER(A3,"red",-2)	" Riding Hood's red hood"	docs
+A3:Little red Riding Hood's red hood	TEXTAFTER(A3,"Red",,FALSE)	#N/A	docs
+A3:Little red Riding Hood's red hood	TEXTAFTER(A3,"Red",,TRUE)	" Riding Hood's red hood"	rule
+A2:Little Red Riding Hood's red hood	TEXTAFTER(A2,"red",3)	#N/A	docs
+-	TEXTAFTER("Marcus Aurelius"," ",,,1)	"Aurelius"	docs
+-	TEXTAFTER("Socrates"," ",,,0)	#N/A	docs
+-	TEXTAFTER("Socrates"," ",,,1)	""	docs
+-	TEXTAFTER("a,b;c",{",",";"},2)	"c"	rule
+-	TEXTAFTER("a-b","-",0)	#VALUE!	docs
+-	TEXTAFTER("a-b","-",4)	#VALUE!	docs
+-	TEXTAFTER("a-b","x",,,,"无")	"无"	rule
+-	TEXTAFTER("a.b.c",".",-1)	"c"	rule
+-	TEXTAFTER({"a-1";"b-2"},"-")	{"1";"2"}	rule
+A1:Brian Wiles	TEXTAFTER(A1, " ")	"Wiles"	ironcalc
+A2:Jeden,dwa,trzy,cztery	TEXTAFTER(A2, ",")	"dwa,trzy,cztery"	ironcalc
+A2:Jeden,dwa,trzy,cztery	TEXTAFTER(A2, ",", 2)	"trzy,cztery"	ironcalc
+
+# TEXTBEFORE
+-	TEXTBEFORE("Red riding hood's, red hood","hood")	"Red riding "	docs
+-	TEXTBEFORE("Red riding hood's, red hood","")	""	docs
+-	TEXTBEFORE("Red riding hood's, red hood","",-1)	"Red riding hood's, red hood"	docs
+A2:Little Red Riding Hood's red hood	TEXTBEFORE(A2,"Red")	"Little "	docs
+A3:Little red Riding Hood's red hood	TEXTBEFORE(A3,"Red")	#N/A	docs
+A3:Little red Riding Hood's red hood	TEXTBEFORE(A3,"red",2)	"Little red Riding Hood's "	docs
+A3:Little red Riding Hood's red hood	TEXTBEFORE(A3,"red",-2)	"Little "	docs
+A3:Little red Riding Hood's red hood	TEXTBEFORE(A3,"Red",,FALSE)	#N/A	docs
+A3:Little red Riding Hood's red hood	TEXTBEFORE(A3,"red",3)	#N/A	docs
+-	TEXTBEFORE("Marcus Aurelius"," ",,,1)	"Marcus"	docs
+-	TEXTBEFORE("Socrates"," ",,,0)	#N/A	docs
+-	TEXTBEFORE("Socrates"," ",,,1)	"Socrates"	docs
+-	TEXTBEFORE("Socrates"," ",-1,,1)	""	rule
+-	TEXTBEFORE("a-b","-",0)	#VALUE!	docs
+-	TEXTBEFORE("a-b","-",4)	#VALUE!	docs
+-	TEXTBEFORE("a-b","x",,,,0)	0	rule
+-	TEXTBEFORE("aXb","x",,1)	"a"	rule
+-	TEXTBEFORE("aXb","x",,2)	#VALUE!	rule
+? -	TEXTBEFORE("","-")	#N/A	lo 按说明“第几个大于文本长度时为 #VALUE!”，空文本也可能是 #VALUE!
+A1:Brian Wiles	TEXTBEFORE(A1, " ")	"Brian"	ironcalc
+A2:Jeden,dwa,trzy,cztery	TEXTBEFORE(A2, ",")	"Jeden"	ironcalc
+
+# TEXTJOIN
+A2:A8:{"US Dollar";"Australian Dollar";"Chinese Yuan";"Hong Kong Dollar";"Israeli Shekel";"South Korean Won";"Russian Ruble"}	TEXTJOIN(", ",TRUE,A2:A8)	"US Dollar, Australian Dollar, Chinese Yuan, Hong Kong Dollar, Israeli Shekel, South Korean Won, Russian Ruble"	docs
+A2:a1 | B2:b1 | A3:a2 | A5:a4 | B5:b4	TEXTJOIN(", ",FALSE,A2:B5)	"a1, b1, a2, , , , a4, b4"	docs
+A2:a1 | B2:b1 | A3:a2 | A5:a4 | B5:b4	TEXTJOIN(", ",TRUE,A2:B5)	"a1, b1, a2, a4, b4"	docs
+A2:C3:{"Tulsa","OK","74133";"Seattle","WA","98109"} | A4:B4:{",",";"}	TEXTJOIN(A4:B4,TRUE,A2:C3)	"Tulsa,OK;74133,Seattle;WA,98109"	docs
+-	TEXTJOIN("",TRUE,"a","","b")	"ab"	rule
+-	TEXTJOIN(",",,"a","","b")	"a,b"	rule
+-	TEXTJOIN(",",FALSE,"a","","b")	"a,,b"	rule
+-	TEXTJOIN(",",TRUE,{1,2;3,4})	"1,2,3,4"	rule
+-	TEXTJOIN(",",TRUE,1,#N/A)	#N/A	rule
+A1:x | A3:y	TEXTJOIN("-",TRUE,A:A)	"x-y"	rule
+A1:x | A3:y	TEXTJOIN("",FALSE,A:A)	"xy"	rule
+A1:x	TEXTJOIN("-",FALSE,A:A)	#VALUE!	docs
+A1:Monday | A2:Tuesday | A3:Wednesday	TEXTJOIN(", ", TRUE, A1:A3)	"Monday, Tuesday, Wednesday"	ironcalc
+A1:Monday | A2:Tuesday | A3:Wednesday	TEXTJOIN(" and ", TRUE, A1:A3)	"Monday and Tuesday and Wednesday"	ironcalc
+
+# TEXTSPLIT
+A2:Dakota Lennon Sanchez	TEXTSPLIT(A2," ")	{"Dakota","Lennon","Sanchez"}	docs
+A2:To be or not to be	TEXTSPLIT(A2," ")	{"To","be","or","not","to","be"}	docs
+-	TEXTSPLIT("1,2,3;4,5,6",",",";")	{"1","2","3";"4","5","6"}	docs
+A2:Do. Or do not. There is no try. -Anonymous	TEXTSPLIT(A2,".")	{"Do"," Or do not"," There is no try"," -Anonymous"}	docs
+A2:Do. Or do not. There is no try. -Anonymous	TEXTSPLIT(A2,{".","-"})	{"Do"," Or do not"," There is no try"," ","Anonymous"}	docs
+A2:Do. Or do not. There is no try. -Anonymous	TEXTSPLIT(A2,{".","-"},,FALSE)	{"Do"," Or do not"," There is no try"," ","Anonymous"}	docs
+A2:Do. Or do not. There is no try. -Anonymous	TEXTSPLIT(A2,,{".","-"},TRUE)	{"Do";" Or do not";" There is no try";" ";"Anonymous"}	docs
+A2:Do. Or do not. There is no try. -Anonymous	TEXTSPLIT(A2,,".")	{"Do";" Or do not";" There is no try";" -Anonymous"}	docs
+A2:Do. Or do not. There is no try. -Anonymous	TEXTSPLIT(A2," ",".",TRUE)	{"Do",#N/A,#N/A,#N/A;"Or","do","not",#N/A;"There","is","no","try";"-Anonymous",#N/A,#N/A,#N/A}	docs
+-	TEXTSPLIT("a=1;b;c=3","=",";",,,"")	{"a","1";"b","";"c","3"}	rule
+-	TEXTSPLIT("a,,b",",")	{"a","","b"}	rule
+-	TEXTSPLIT("a,b,",",")	{"a","b",""}	rule
+-	TEXTSPLIT(",a",",",,TRUE)	"a"	rule
+-	TEXTSPLIT(",,",",",,TRUE)	#CALC!	rule
+-	TEXTSPLIT("aXbxc","x",,,1)	{"a","b","c"}	rule
+-	TEXTSPLIT("abc","")	#VALUE!	rule
+-	TEXTSPLIT("abc",)	#VALUE!	rule
+-	TEXTSPLIT("1-2","-")+0	{1,2}	rule
+? -	TEXTSPLIT("",",")	#VALUE!	rule 有的教程说是 #CALC!，LibreOffice 和另一篇是 #VALUE!
+
+# TRIM
+-	TRIM(" First Quarter Earnings ")	"First Quarter Earnings"	docs
+-	TRIM("  a   b  ")	"a b"	docs
+-	LEN(TRIM(UNICHAR(160)&"a"))	2	docs
+-	TRIM("　a　")	"　a　"	excel
+-	TRIM(12)	"12"	rule
+-	TRIM("  hello   world  ")	"hello world"	ironcalc
+-	TRIM("a    b")	"a b"	ironcalc
+-	TRIM("no  extra")	"no extra"	ironcalc
+-	TRIM("single")	"single"	ironcalc
+-	TRIM("   ")	""	ironcalc
+
+# UNICHAR
+-	UNICHAR(66)	"B"	docs
+-	UNICHAR(32)	" "	docs
+-	UNICHAR(0)	#VALUE!	docs
+-	UNICHAR(20013)	"中"	rule
+-	UNICHAR(128512)	"😀"	rule
+-	UNICHAR(55296)	#N/A	docs
+-	UNICHAR(1114112)	#VALUE!	rule
+-	UNICHAR(-1)	#VALUE!	docs
+? -	UNICHAR(65535)	#N/A	rule 不是字符的编码的错误种类没有核对过
+-	UNICHAR(65)	"A"	ironcalc
+-	UNICHAR(9786)	"☺"	ironcalc
+
+# UNICODE
+-	UNICODE(" ")	32	docs
+-	UNICODE("B")	66	docs
+-	UNICODE("中")	20013	rule
+-	UNICODE("😀")	128512	rule
+-	UNICODE("")	#VALUE!	rule
+-	UNICODE("1,00")	49	ironcalc
+-	UNICODE("1")	49	ironcalc
+-	UNICODE(1)	49	ironcalc
+-	UNICODE("T")	84	ironcalc
+-	UNICODE("TRUE")	84	ironcalc
+-	UNICODE(TRUE)	84	ironcalc
+-	UNICODE(FALSE)	70	ironcalc
+-	UNICODE("の")	12398	ironcalc
+-	UNICODE(#CALC!)	#CALC!	ironcalc
+-	UNICODE(#NAME?)	#NAME?	ironcalc
+-	UNICODE(#VALUE!)	#VALUE!	ironcalc
+-	UNICODE(#REF!)	#REF!	ironcalc
+-	UNICODE(#DIV/0!)	#DIV/0!	ironcalc
+
+# UPPER
+-	UPPER("total")	"TOTAL"	docs
+-	UPPER("Yield")	"YIELD"	docs
+-	UPPER("straße é")	"STRAßE É"	excel
+-	UPPER("中a")	"中A"	rule
+
+# USDOLLAR
+-	USDOLLAR(1234.567,2)	"$1,234.57"	docs
+-	USDOLLAR(1234.567,-2)	"$1,200"	docs
+-	USDOLLAR(-1234.567,-2)	"($1,200)"	docs
+-	USDOLLAR(-0.123,4)	"($0.1230)"	docs
+-	USDOLLAR(99.888)	"$99.89"	docs
+
+# VALUE
+-	VALUE("$1,000")	1000	docs
+-	VALUE("16:48:00")-VALUE("12:00:00")	0.2	docs
+-	VALUE("¥1,234.50")	1234.5	rule
+-	VALUE("￥5")	5	rule
+-	VALUE("(12)")	-12	rule
+-	VALUE("12%")	0.12	rule
+-	VALUE("1 1/2")	1.5	rule
+-	VALUE("1e3")	1000	rule
+-	VALUE("１２３")	123	rule
+-	VALUE("2024年1月15日")	45306	rule
+-	VALUE("1234567890123456")	1234567890123450	rule
+-	VALUE("abc")	#VALUE!	docs
+-	VALUE("")	#VALUE!	rule
+-	VALUE(TRUE)	#VALUE!	excel
+-	VALUE(A9)	0	rule
+-	VALUE(UNICHAR(160)&"5")	#VALUE!	rule
+-	VALUE({"1";"x"})	{1;#VALUE!}	rule
+-	"12"+1	13	rule
+-	"2024/1/15"+1	45307	rule
+-	"MARCH1"+0	46082	rule
+-	"2024/13/1"+0	#VALUE!	rule
+
+# VALUETOTEXT
+-	VALUETOTEXT(TRUE,0)	"TRUE"	docs
+-	VALUETOTEXT(1234.01234,1)	"1234.01234"	docs
+-	VALUETOTEXT("Hello",0)	"Hello"	docs
+-	VALUETOTEXT("Hello",1)	"""Hello"""	docs
+-	VALUETOTEXT(#VALUE!,1)	"#VALUE!"	docs
+-	VALUETOTEXT("a",2)	#VALUE!	docs
+-	VALUETOTEXT({1,"a"},1)	{"1","""a"""}	rule
+
+# WIDECHAR
+-	WIDECHAR("EXCEL")	"ＥＸＣＥＬ"	docs
+-	WIDECHAR("Abc 123!")	"Ａｂｃ　１２３！"	rule
+-	WIDECHAR("ｴｸｾﾙ")	"エクセル"	docs
+-	WIDECHAR(ASC("ガｂ"))	"ガｂ"	rule

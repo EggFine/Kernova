@@ -453,8 +453,16 @@ fn a_changed_cell_leaves_the_rest_of_its_sheet_as_written() {
             r#"<f t="shared" ref="D2:D5" si="0">B2+C2</f><v>31</v>"#,
         )
         .replace(
+            r#"SUM(B2:B5*C2:C5)</f><v>339</v>"#,
+            r#"SUM(B2:B5*C2:C5)</f><v>359</v>"#,
+        )
+        .replace(
             r#"<row r="2" spans="1:10" x14ac:dyDescent="0.2">"#,
             r#"<row r="2" x14ac:dyDescent="0.2">"#,
+        )
+        .replace(
+            r#"<row r="6" spans="1:10" x14ac:dyDescent="0.2">"#,
+            r#"<row r="6" x14ac:dyDescent="0.2">"#,
         )
         // Line ends between rows mean nothing.
         .replace("</row>\n<row", "</row><row");

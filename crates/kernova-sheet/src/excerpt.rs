@@ -23,11 +23,11 @@ impl Workbook {
             filter: None,
             ..sheet.props.clone()
         };
-        let cells = sheet.cells.iter().filter(|(at, _)| kept(**at));
+        let cells = sheet.cells.iter().filter(|(at, _)| kept(*at));
         Some(self.with_only(Sheet {
             id,
             props,
-            cells: cells.map(|(at, cell)| (*at, cell.clone())).collect(),
+            cells: cells.map(|(at, cell)| (at, cell.clone())).collect(),
         }))
     }
 
