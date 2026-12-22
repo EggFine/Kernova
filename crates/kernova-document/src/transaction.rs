@@ -1,26 +1,10 @@
 use crate::{
     Block, BlockContent, BlockId, CellRef, Document, EditError, HeaderFooter, IMAGE_CHAR,
     ImageData, ImageId, InlineImage, LineSpacing, ListDef, ListId, ListRef, MAX_TABLE_SIZE,
-    Metadata, PageSetup, Paragraph, ParagraphProps, Position, Range, RunProps, Style, StyleId,
-    StyleKind, TableDef, TableId,
+    Metadata, Origin, PageSetup, Paragraph, ParagraphProps, Position, Range, RunProps, Style,
+    StyleId, StyleKind, TableDef, TableId,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
-
-/// Who made a change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Origin {
-    /// The person editing the document.
-    #[default]
-    User,
-    /// Kernova's built-in AI assistant.
-    Ai,
-    /// An external agent connected over MCP.
-    Mcp,
-    /// Kernova itself, such as a migration or an automatic fix.
-    System,
-}
 
 /// One reversible change. Each step records the state it replaces, so
 /// [`Step::inverted`] undoes it exactly.

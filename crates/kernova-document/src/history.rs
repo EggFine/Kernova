@@ -1,106 +1,34 @@
 use crate::{Document, EditError, Origin, Transaction};
+use kernova_history::Undoable;
 
-/// Undo and redo stacks of transactions.
-#[derive(Clone, Debug)]
-pub struct History {
-    undo: Vec<Transaction>,
-    redo: Vec<Transaction>,
-    limit: usize,
-}
+/// Undo and redo stacks of a document's transactions.
+pub type History = kernova_history::History<Transaction>;
 
-impl Default for History {
-    fn default() -> Self {
-        History::new(1000)
-    }
-}
+impl Undoable for Transaction {
+    type Content = Document;
+    type Error = EditError;
 
-impl History {
-    /// A history that keeps at most `limit` undoable transactions.
-    pub fn new(limit: usize) -> Self {
-        History {
-            undo: Vec::new(),
-            redo: Vec::new(),
-            limit: limit.max(1),
-        }
+    fn is_empty(&self) -> bool {
+        self.steps.is_empty()
     }
 
-    /// Records a transaction that was just made. Empty transactions are
-    /// ignored; any other clears the redo stack.
-    pub fn record(&mut self, transaction: Transaction) {
-        if transaction.is_empty() {
-            return;
-        }
-        self.redo.clear();
-        self.undo.push(transaction);
-        if self.undo.len() > self.limit {
-            let excess = self.undo.len() - self.limit;
-            self.undo.drain(..excess);
-        }
+    fn origin(&self) -> Origin {
+        self.origin
     }
 
-    /// Records a transaction as part of the previous one if both have the
-    /// same origin, so that a burst of typing is undone in one step. The
-    /// caller decides what counts as a burst. The merged transaction keeps
-    /// the first one's `selection_before` and this one's `selection_after`.
-    pub fn record_merged(&mut self, transaction: Transaction) {
-        if transaction.is_empty() {
-            return;
-        }
-        match self.undo.last_mut() {
-            Some(last) if last.origin == transaction.origin => {
-                self.redo.clear();
-                last.steps.extend(transaction.steps);
-                last.selection_after = transaction.selection_after;
-            }
-            _ => self.record(transaction),
-        }
+    fn inverted(&self) -> Self {
+        Transaction::inverted(self)
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+    fn apply_to(&self, doc: &mut Document) -> Result<(), EditError> {
+        doc.apply(self)
     }
 
-    /// Who made the change [`History::undo`] would undo next.
-    pub fn undo_origin(&self) -> Option<Origin> {
-        self.undo.last().map(|transaction| transaction.origin)
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
-    /// Undoes the last transaction and returns the transaction that was
-    /// applied to do it, or `None` if there is nothing to undo.
-    pub fn undo(&mut self, doc: &mut Document) -> Result<Option<Transaction>, EditError> {
-        let Some(transaction) = self.undo.pop() else {
-            return Ok(None);
-        };
-        let inverse = transaction.inverted();
-        if let Err(error) = doc.apply(&inverse) {
-            self.undo.push(transaction);
-            return Err(error);
-        }
-        self.redo.push(transaction);
-        Ok(Some(inverse))
-    }
-
-    /// Redoes the last undone transaction and returns it, or `None` if there
-    /// is nothing to redo.
-    pub fn redo(&mut self, doc: &mut Document) -> Result<Option<Transaction>, EditError> {
-        let Some(transaction) = self.redo.pop() else {
-            return Ok(None);
-        };
-        if let Err(error) = doc.apply(&transaction) {
-            self.redo.push(transaction);
-            return Err(error);
-        }
-        self.undo.push(transaction.clone());
-        Ok(Some(transaction))
-    }
-
-    pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
+    /// Keeps the selection from before this transaction, and takes the one
+    /// after `next`.
+    fn absorb(&mut self, next: Self) {
+        self.steps.extend(next.steps);
+        self.selection_after = next.selection_after;
     }
 }
 

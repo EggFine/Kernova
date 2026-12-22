@@ -8,6 +8,10 @@ gpui_kit::assets::icon_assets!(
     EditingIcons,
     [
         Bold,
+        Ellipsis,
+        LineStyle,
+        MoveRight,
+        PenLine,
         Italic,
         Underline,
         Strikethrough,

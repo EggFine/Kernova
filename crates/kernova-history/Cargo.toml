@@ -1,0 +1,10 @@
+[package]
+name = "kernova-history"
+description = "Kernova's undo history, shared by documents, workbooks and presentations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true

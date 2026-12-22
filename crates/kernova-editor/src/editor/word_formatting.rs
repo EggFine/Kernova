@@ -3,7 +3,9 @@
 //! shrinking the font, changing case, the format painter and pasting text
 //! only. The rules came from driving Word itself.
 
-use super::{EditKind, Editor, EditorEvent, Selection, props_at, word_at};
+use super::input::props_at;
+use super::navigation::word_at;
+use super::{EditKind, Editor, EditorEvent, Selection};
 use crate::actions::*;
 use crate::layout::DEFAULT_FONT_SIZE_PT;
 use gpui_kit::{Context, Window};
