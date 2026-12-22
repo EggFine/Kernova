@@ -272,7 +272,9 @@ fn showcase() -> Presentation {
 
     builder.push(Slide {
         notes: "Speaker notes that are not printed".into(),
-        background: Some(Color::rgb(0xF4, 0xF4, 0xF4)),
+        background: Some(kernova_slides::Background::Solid(Color::rgb(
+            0xF4, 0xF4, 0xF4,
+        ))),
         shapes: vec![
             title, body, ellipse, rounded, arrow, triangle, picture, table, text_box,
         ],
