@@ -4249,6 +4249,7 @@ name = "kernova-chart"
 version = "0.2.0"
 dependencies = [
  "kernova-drawing",
+ "kernova-history",
  "serde",
  "serde_json",
 ]
