@@ -215,7 +215,9 @@ pub fn full_presentation() -> Presentation {
 
     // 3. Shapes, a picture and a table, on a coloured, hidden slide.
     let mut slide = Slide::new(SlideId(0), Layout::Blank);
-    slide.background = Some(Color::rgb(0x20, 0x40, 0x60));
+    slide.background = Some(kernova_slides::Background::Solid(Color::rgb(
+        0x20, 0x40, 0x60,
+    )));
     slide.hidden = true;
     slide.shapes.push(geometry(
         "Rounded 1",

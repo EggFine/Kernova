@@ -299,7 +299,8 @@ fn read_slide(
     let colors = layout.colors();
     slide.background = master::background(&root, &colors, warnings)
         .or_else(|| background_reference(&root, &colors))
-        .or_else(|| layout.background());
+        .or_else(|| layout.background())
+        .map(kernova_slides::Background::Solid);
 
     // A transition without an effect, as LibreOffice writes for every
     // slide, changes nothing.

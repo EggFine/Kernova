@@ -1,9 +1,8 @@
-//! PowerPoint's 设计 tab, as far as Kernova's slides go: 自定义's
-//! 幻灯片大小 (标准 4:3, 宽屏 16:9 or a size of one's own, with the
-//! content scaled to the new size; when it would have to shrink, 确保适合
-//! or 最大化 is asked first) and 设置背景格式 (a solid colour for the
-//! chosen slides, 全部应用 and 重置背景). Themes, variants and gradient or
-//! picture backgrounds wait until the slides can hold them.
+//! PowerPoint's 设计 tab, as far as Kernova's slides go: 主题 and 变体 (in
+//! `themes`), and 自定义's 幻灯片大小 (标准 4:3, 宽屏 16:9 or a size of
+//! one's own, with the content scaled to the new size; when it would have
+//! to shrink, 确保适合 or 最大化 is asked first) and 设置背景格式 (a colour,
+//! a gradient or a picture for the chosen slides, 全部应用 and 重置背景).
 
 use super::PresentationWindow;
 use super::ribbon::{to_color, to_hex};
@@ -13,8 +12,9 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_slides::{
-    Color, Frame, MAX_FONT_SIZE, MAX_SLIDE_SIDE, MIN_FONT_SIZE, MIN_SLIDE_SIDE, RunFormat, Shape,
-    ShapeId, ShapeKind, SlideId, SlideSize, Spacing, TextBody,
+    Background, BackgroundPicture, Color, Frame, Gradient, MAX_FONT_SIZE, MAX_SLIDE_SIDE,
+    MIN_FONT_SIZE, MIN_SLIDE_SIDE, RunFormat, Shape, ShapeId, ShapeKind, SlideId, SlideSize,
+    Spacing, TextBody, tint,
 };
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
@@ -174,9 +174,10 @@ impl Rescale {
 }
 
 impl PresentationWindow {
-    /// 设计's groups: 自定义, the only one so far.
+    /// 设计's groups: 主题, 变体 and 自定义.
     pub(super) fn design_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
-        vec![
+        let mut groups = self.theme_groups(cx);
+        groups.push(
             RibbonGroup::new("design-customize", "自定义")
                 .icon(IconName::Proportions)
                 .fold_order(1)
@@ -187,7 +188,8 @@ impl PresentationWindow {
                         .child(ribbon_row().child(self.apply_all_button(cx)))
                         .child(ribbon_row().child(self.reset_background_button(cx))),
                 ),
-        ]
+        );
+        groups
     }
 
     /// 幻灯片大小: 标准 and 宽屏, with the one in use checked, and
@@ -372,47 +374,332 @@ impl PresentationWindow {
 
     // ----- 设置背景格式 ------------------------------------------------------------
 
-    /// The background of the slide shown; `None` is the master's white.
-    fn background_shown(&self) -> Option<Color> {
+    /// The slide shown's own background; `None` shows the theme's.
+    fn background_shown(&self) -> Option<Background> {
         self.presentation
             .slides()
             .get(self.current)
-            .and_then(|slide| slide.background)
+            .and_then(|slide| slide.background.clone())
     }
 
-    /// 设置背景格式: a solid colour for the chosen slides.
+    /// What the slide shown shows: its own background or the theme's.
+    fn background_seen(&self) -> Background {
+        self.presentation
+            .slides()
+            .get(self.current)
+            .map(|slide| self.presentation.background_of(slide))
+            .unwrap_or_else(|| self.presentation.theme().slide_background())
+    }
+
+    /// The gradient 渐变填充 starts from: the slide's, or one from its
+    /// background to the theme's first accent, lightened.
+    fn gradient_seen(&self) -> Gradient {
+        let theme = self.presentation.theme();
+        match self.background_seen() {
+            Background::Gradient(gradient) => gradient,
+            other => Gradient::two(
+                other.main_color().unwrap_or(theme.background_color()),
+                tint(theme.accent1(), 0.4),
+                90.0,
+            ),
+        }
+    }
+
+    /// The gradients offered ready-made: each of the first four accents
+    /// from light to full, the theme's light colours, and its dark ones.
+    fn gradient_presets(&self) -> Vec<Gradient> {
+        let theme = self.presentation.theme();
+        let mut presets: Vec<Gradient> = theme.colors.accents[..4]
+            .iter()
+            .map(|accent| Gradient::two(tint(*accent, 0.2), *accent, 90.0))
+            .collect();
+        presets.push(Gradient::two(
+            theme.colors.light1,
+            theme.colors.light2,
+            90.0,
+        ));
+        presets.push(Gradient::two(theme.colors.dark2, theme.colors.dark1, 90.0));
+        presets
+    }
+
+    /// 设置背景格式: 纯色填充, 渐变填充 or 图片填充 for the chosen slides.
     fn background_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.home.background_open;
-        let shown = cx.entity().downgrade();
-        let menu = ColourMenu::new("background-colour-menu")
-            .theme(theme_shades(&neo_look::theme_colours()))
-            .standard(neo_look::standard_colours())
-            .recent(self.home.background_recent.clone())
-            .more("其他颜色…")
-            .selected(Some(to_hex(
-                self.background_shown()
-                    .unwrap_or(Color::rgb(0xFF, 0xFF, 0xFF)),
-            )))
-            .accessibility_label("背景颜色")
-            .on_pick(move |colour, _, window, cx| {
-                let _ = shown.update(cx, |this, cx| this.pick_background(colour, window, cx));
-            });
+        let kind = self.home.background_kind;
         let on_open_change = cx.listener(|this, open: &bool, _, cx| {
             this.home.background_open = *open;
+            if *open {
+                this.home.background_kind = match this.background_seen() {
+                    Background::Solid(_) => 0,
+                    Background::Gradient(_) => 1,
+                    Background::Picture(_) => 2,
+                };
+            }
             cx.notify();
         });
+        let kinds = Segmented::new("background-kind")
+            .small()
+            .child("纯色")
+            .child("渐变")
+            .child("图片")
+            .selected_index(kind)
+            .on_click(cx.listener(|this, chosen: &usize, _, cx| {
+                this.home.background_kind = *chosen;
+                cx.notify();
+            }));
+        let body = match kind {
+            1 => self.gradient_panel(cx).into_any_element(),
+            2 => self.picture_panel(cx).into_any_element(),
+            _ => self.solid_panel(cx).into_any_element(),
+        };
         Popover::new("background-popover")
             .open(open)
             .on_open_change(on_open_change)
             .trigger(
                 RibbonButton::new("format-background", IconName::PaintBucket, "设置背景格式")
                     .caret()
-                    .tooltip("设置背景格式：给所选幻灯片换一种纯色背景")
+                    .tooltip("设置背景格式：给所选幻灯片换纯色、渐变或图片背景")
                     .disabled(self.slide_count() == 0)
                     .selected(open),
             )
             .p_2()
+            .child(
+                div()
+                    .id("background-panel")
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(kinds)
+                    .child(body),
+            )
+    }
+
+    /// 纯色填充: a colour menu.
+    fn solid_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = cx.entity().downgrade();
+        let now = match self.background_seen() {
+            Background::Solid(color) => Some(color),
+            _ => None,
+        };
+        ColourMenu::new("background-colour-menu")
+            .theme(theme_shades(&super::ribbon::theme_palette(
+                self.presentation.theme(),
+            )))
+            .standard(neo_look::standard_colours())
+            .recent(self.home.background_recent.clone())
+            .more("其他颜色…")
+            .selected(now.map(to_hex))
+            .accessibility_label("背景颜色")
+            .on_pick(move |colour, _, window, cx| {
+                let _ = shown.update(cx, |this, cx| this.pick_background(colour, window, cx));
+            })
+    }
+
+    /// 渐变填充: ready-made gradients, the direction, and the colour of each
+    /// end.
+    fn gradient_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let gradient = self.gradient_seen();
+        let theme = cx.theme();
+        let (border, primary, muted) = (theme.border, theme.primary, theme.muted_foreground);
+        let presets = self
+            .gradient_presets()
+            .into_iter()
+            .enumerate()
+            .map(|(at, preset)| {
+                let chosen = preset == gradient;
+                let picked = preset.clone();
+                let label = SharedString::from(format!("预设渐变 {}", at + 1));
+                Button::new(("background-gradient-preset", at))
+                    .ghost()
+                    .xsmall()
+                    .p_0p5()
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .selected(chosen)
+                    .border_1()
+                    .border_color(if chosen { primary } else { border })
+                    .child(gradient_swatch(&preset, px(32.), px(22.)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_gradient(picked.clone(), window, cx)
+                    }))
+            });
+        let directions = DIRECTIONS.into_iter().map(|(angle, icon, label)| {
+            let mut turned = gradient.clone();
+            turned.angle = angle;
+            let chosen = (gradient.angle - angle).abs() < 0.5;
+            Button::new(SharedString::from(format!("background-direction-{angle}")))
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .tooltip(label)
+                .accessibility_label(label)
+                .selected(chosen)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_gradient(turned.clone(), window, cx)
+                }))
+        });
+        let end = self.home.gradient_end;
+        let ends = Segmented::new("background-gradient-end")
+            .small()
+            .child("起始颜色")
+            .child("结束颜色")
+            .selected_index(usize::from(end))
+            .on_click(cx.listener(|this, chosen: &usize, _, cx| {
+                this.home.gradient_end = *chosen == 1;
+                cx.notify();
+            }));
+        let stop = if end {
+            gradient.stops.last()
+        } else {
+            gradient.stops.first()
+        }
+        .map(|stop| stop.color);
+        let shown = cx.entity().downgrade();
+        let menu = ColourMenu::new("background-gradient-colour")
+            .theme(theme_shades(&super::ribbon::theme_palette(
+                self.presentation.theme(),
+            )))
+            .standard(neo_look::standard_colours())
+            .recent(self.home.background_recent.clone())
+            .more("其他颜色…")
+            .selected(stop.map(to_hex))
+            .accessibility_label(if end { "结束颜色" } else { "起始颜色" })
+            .on_pick(move |colour, _, window, cx| {
+                let Some(colour) = colour else {
+                    return;
+                };
+                let _ = shown.update(cx, |this, cx| {
+                    ColourMenu::remember(&mut this.home.background_recent, colour);
+                    let mut gradient = this.gradient_seen();
+                    let at = if this.home.gradient_end {
+                        gradient.stops.len().saturating_sub(1)
+                    } else {
+                        0
+                    };
+                    if let Some(stop) = gradient.stops.get_mut(at) {
+                        stop.color = to_color(colour);
+                    }
+                    this.pick_gradient(gradient, window, cx)
+                });
+            });
+        let heading = |text: &'static str| div().text_xs().text_color(muted).child(text);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading("预设渐变"))
+            .child(div().flex().flex_row().gap_1().children(presets))
+            .child(heading("方向"))
+            .child(div().flex().flex_row().gap_0p5().children(directions))
+            .child(ends)
             .child(menu)
+    }
+
+    /// 图片填充: a picture from a file, stretched over the slide or tiled.
+    fn picture_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tiled = match self.background_seen() {
+            Background::Picture(picture) => Some(picture.tile),
+            _ => None,
+        };
+        let choose = Button::new("background-picture-choose")
+            .outline()
+            .icon(IconName::ImagePlus)
+            .label("选择图片…")
+            .on_click(
+                cx.listener(|this, _, window, cx| this.choose_background_picture(window, cx)),
+            );
+        let fit = Segmented::new("background-picture-fit")
+            .small()
+            .child("拉伸")
+            .child("平铺")
+            .selected_index(usize::from(tiled.unwrap_or(false)))
+            .disabled(tiled.is_none())
+            .on_click(cx.listener(|this, chosen: &usize, window, cx| {
+                if let Background::Picture(mut picture) = this.background_seen() {
+                    picture.tile = *chosen == 1;
+                    let chosen = this.chosen_slides(cx);
+                    this.set_backgrounds(chosen, Some(Background::Picture(picture)), window, cx);
+                }
+            }));
+        let muted = cx.theme().muted_foreground;
+        div()
+            .w(px(240.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(choose)
+            .child(fit)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("拉伸铺满整张幻灯片；平铺按图片原来的大小从左上角排开。"),
+            )
+    }
+
+    fn pick_gradient(&mut self, gradient: Gradient, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.chosen_slides(cx);
+        self.set_backgrounds(chosen, Some(Background::Gradient(gradient)), window, cx);
+    }
+
+    /// 选择图片…: a picture file for the chosen slides' background.
+    fn choose_background_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.background_open = false;
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let read = cx
+                .background_spawn(async move { std::fs::read(&path) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match read {
+                Ok(bytes) => this.set_background_picture(bytes, window, cx),
+                Err(error) => this.notify(
+                    neo_ui::Toast::error(error.to_string()).title("无法打开图片"),
+                    window,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// Makes a picture the chosen slides' background, stretched over them.
+    pub(super) fn set_background_picture(
+        &mut self,
+        bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(data) = kernova_slides::ImageData::from_bytes(bytes) else {
+            self.notify(
+                neo_ui::Toast::error(
+                    "这个文件不是能识别的图片（PNG、JPEG、GIF、BMP、TIFF 或 WebP）。",
+                )
+                .title("无法设置背景"),
+                window,
+                cx,
+            );
+            return;
+        };
+        let chosen = self.chosen_slides(cx);
+        self.try_edit(window, cx, move |tx| {
+            let image = tx.add_image(data)?;
+            let background = Background::Picture(BackgroundPicture { image, tile: false });
+            for slide in chosen {
+                tx.set_background(slide, Some(background.clone()))?;
+            }
+            Ok(())
+        });
     }
 
     /// 全部应用: every slide gets the background of the slide shown.
@@ -426,13 +713,13 @@ impl PresentationWindow {
             .tooltip("全部应用：所有幻灯片都用这张幻灯片的背景")
             .disabled(!any)
             .on_click(cx.listener(|this, _, window, cx| {
-                let colour = this.background_shown();
+                let background = this.background_shown();
                 let all: Vec<SlideId> = this.presentation.slides().iter().map(|s| s.id).collect();
-                this.set_backgrounds(all, colour, window, cx);
+                this.set_backgrounds(all, background, window, cx);
             }))
     }
 
-    /// 重置背景: the chosen slides go back to the master's white.
+    /// 重置背景: the chosen slides go back to the theme's background.
     fn reset_background_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let chosen = self.chosen_slides(cx);
         let coloured = self
@@ -445,7 +732,7 @@ impl PresentationWindow {
             .compact()
             .icon(IconName::RotateCcw)
             .label("重置背景")
-            .tooltip("重置背景：所选幻灯片回到白色背景")
+            .tooltip("重置背景：所选幻灯片回到主题的背景")
             .disabled(!coloured)
             .on_click(cx.listener(|this, _, window, cx| {
                 let chosen = this.chosen_slides(cx);
@@ -463,24 +750,61 @@ impl PresentationWindow {
             ColourMenu::remember(&mut self.home.background_recent, colour);
         }
         let chosen = self.chosen_slides(cx);
-        self.set_backgrounds(chosen, colour.map(to_color), window, cx);
+        let background = colour.map(|colour| Background::Solid(to_color(colour)));
+        self.set_backgrounds(chosen, background, window, cx);
     }
 
-    /// Gives `slides` the background `colour`, in one step to undo.
+    /// Gives `slides` the background `background`, in one step to undo;
+    /// `None` gives them the theme's.
     pub(super) fn set_backgrounds(
         &mut self,
         slides: Vec<SlideId>,
-        colour: Option<Color>,
+        background: Option<Background>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.try_edit(window, cx, move |tx| {
             for slide in slides {
-                tx.set_background(slide, colour)?;
+                tx.set_background(slide, background.clone())?;
             }
             Ok(())
         });
     }
+}
+
+/// The directions 渐变填充 offers: the angle, as DrawingML's runs from
+/// left to right clockwise, its arrow and its name.
+const DIRECTIONS: [(f32, IconName, &str); 8] = [
+    (0.0, IconName::ArrowRight, "从左到右"),
+    (45.0, IconName::ArrowDownRight, "从左上到右下"),
+    (90.0, IconName::ArrowDown, "从上到下"),
+    (135.0, IconName::ArrowDownLeft, "从右上到左下"),
+    (180.0, IconName::ArrowLeft, "从右到左"),
+    (225.0, IconName::ArrowUpLeft, "从右下到左上"),
+    (270.0, IconName::ArrowUp, "从下到上"),
+    (315.0, IconName::ArrowUpRight, "从左下到右上"),
+];
+
+/// A gradient drawn as a small box, from its first colour to its last.
+fn gradient_swatch(gradient: &Gradient, width: Pixels, height: Pixels) -> Div {
+    let hsla = |color: Color| -> Hsla {
+        Rgba {
+            r: f32::from(color.r) / 255.0,
+            g: f32::from(color.g) / 255.0,
+            b: f32::from(color.b) / 255.0,
+            a: 1.0,
+        }
+        .into()
+    };
+    let (first, last) = (
+        gradient.stops.first().map_or(Color::BLACK, |s| s.color),
+        gradient.stops.last().map_or(Color::BLACK, |s| s.color),
+    );
+    div().w(width).h(height).rounded_sm().bg(linear_gradient(
+        (gradient.angle + 90.0).rem_euclid(360.0),
+        linear_color_stop(hsla(first), 0.0),
+        linear_color_stop(hsla(last), 1.0),
+    ))
 }
 
 /// The 幻灯片大小 dialog's form.
