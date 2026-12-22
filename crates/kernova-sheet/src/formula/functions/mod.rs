@@ -120,6 +120,20 @@ pub(crate) enum Call {
     Lazy(fn(&mut Calc, &[Node]) -> Val),
 }
 
+/// How a function takes its argument at `i`: `v` for one value, `r` for
+/// whatever is given. The part of the pattern after `|` repeats.
+pub(crate) fn pattern_at(pattern: &str, i: usize) -> u8 {
+    let (fixed, repeated) = pattern.split_once('|').unwrap_or((pattern, ""));
+    let (fixed, repeated) = (fixed.as_bytes(), repeated.as_bytes());
+    if i < fixed.len() {
+        fixed[i]
+    } else if repeated.is_empty() {
+        fixed.last().copied().unwrap_or(b'r')
+    } else {
+        repeated[(i - fixed.len()) % repeated.len()]
+    }
+}
+
 /// Calculated again at every recalculation, whatever it refers to.
 pub(crate) const VOLATILE: u16 = 1;
 /// Newer than Excel 2007: files write it with `_xlfn.` in front.

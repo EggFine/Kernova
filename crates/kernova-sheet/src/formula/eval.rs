@@ -8,7 +8,7 @@
 //! the stack, and what is read is always final.
 
 use super::ast::{BinaryOp, UnaryOp};
-use super::functions::{Args, Call, Func, Indexes, PLACES};
+use super::functions::{Args, Call, Func, Indexes, PLACES, pattern_at};
 use super::node::{Names, Node, SheetRef, compile};
 use super::parse::parse;
 use super::value::{
@@ -1292,20 +1292,6 @@ pub(crate) enum Item<'v> {
     Held(&'v Value),
     /// Given directly as an argument.
     Given(&'v Value),
-}
-
-/// How a function takes its argument at `i`: `v` for one value, `r` for
-/// whatever is given. The part of the pattern after `|` repeats.
-fn pattern_at(pattern: &str, i: usize) -> u8 {
-    let (fixed, repeated) = pattern.split_once('|').unwrap_or((pattern, ""));
-    let (fixed, repeated) = (fixed.as_bytes(), repeated.as_bytes());
-    if i < fixed.len() {
-        fixed[i]
-    } else if repeated.is_empty() {
-        fixed.last().copied().unwrap_or(b'r')
-    } else {
-        repeated[(i - fixed.len()) % repeated.len()]
-    }
 }
 
 /// An error as an array of that one error, so that it goes with the places

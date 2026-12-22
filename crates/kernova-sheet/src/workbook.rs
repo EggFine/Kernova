@@ -2,6 +2,7 @@
 
 use crate::calc::{Changes, Engine, Parts};
 use crate::error::InvalidWorkbook;
+use crate::formula::FileFormula;
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{
     Cell, CellRange, CellRef, CellStyle, Change, Sheet, SheetId, SheetProps, StyleId, Value,
@@ -309,6 +310,16 @@ impl Workbook {
             (index, at),
             formula,
         )
+    }
+
+    /// The formula of a cell as an Excel file has to hold it, and the range
+    /// its values take up, which such a file writes with one that spills.
+    pub fn file_formula(&self, sheet: SheetId, at: CellRef) -> Option<(FileFormula, CellRange)> {
+        let index = self.sheet_index(sheet)?;
+        let text = self.sheets[index].cell(at)?.formula_text()?;
+        let spill = self.engine.spills().get(index, at);
+        let range = spill.map_or(CellRange::cell(at), |spill| spill.range);
+        Some((crate::formula::to_file(text, &self.names), range))
     }
 
     /// The names the workbook defines, by name.

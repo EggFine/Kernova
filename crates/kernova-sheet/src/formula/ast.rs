@@ -201,7 +201,7 @@ impl Expr {
         }
     }
 
-    fn parts_mut(&mut self) -> Vec<&mut Expr> {
+    pub(crate) fn parts_mut(&mut self) -> Vec<&mut Expr> {
         match self {
             Expr::Unary(_, e) | Expr::Percent(e) | Expr::Paren(e) | Expr::Spilled(e) => vec![e],
             Expr::Binary(_, a, b) => vec![a, b],

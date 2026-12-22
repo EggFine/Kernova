@@ -83,6 +83,22 @@ impl Engine {
         &self.spills
     }
 
+    /// For a workbook with one sheet of this one: what is spilled there
+    /// over the ranges `kept` picks.
+    pub fn only(&self, sheet: SheetId, kept: impl Fn(CellRange) -> bool) -> Engine {
+        let mut spills = Spills::default();
+        spills.order = vec![sheet];
+        if let Some(i) = self.spills.order.iter().position(|id| *id == sheet) {
+            for (_, spill) in self.spills.on(i).filter(|(_, spill)| kept(spill.range)) {
+                spills.put(0, spill.clone());
+            }
+        }
+        Engine {
+            spills: Arc::new(spills),
+            ..Engine::default()
+        }
+    }
+
     pub fn shared_spills(&self) -> &Arc<Spills> {
         &self.spills
     }
