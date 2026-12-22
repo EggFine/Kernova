@@ -1,0 +1,43 @@
+# 网络函数
+# ENCODEURL
+A2:http://contoso.sharepoint.com/Finance/Profit and Loss Statement.xlsx	ENCODEURL(A2)	"http%3A%2F%2Fcontoso.sharepoint.com%2FFinance%2FProfit%20and%20Loss%20Statement.xlsx"	docs
+-	ENCODEURL("a-b_c.d")	"a-b_c.d"	docs
+? -	ENCODEURL("~")	"~"	rule 按 RFC 3986 不用转；LibreOffice 会转成 %7E
+-	ENCODEURL("中文")	"%E4%B8%AD%E6%96%87"	math
+-	ENCODEURL("!*'()")	"%21%2A%27%28%29"	lo
+-	ENCODEURL("1+1=2&x")	"1%2B1%3D2%26x"	math
+-	ENCODEURL("")	""	rule
+-	ENCODEURL(1.5)	"1.5"	rule
+-	ENCODEURL(#N/A)	#N/A	rule
+# FILTERXML
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//t")	{"甲";"乙"}	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//n")	{5;7.5}	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//item[2]/t")	"乙"	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//item[last()]/n")	7.5	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//item[n>6]/t")	"乙"	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//item[@id='1']/t")	"甲"	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//item/@id")	{1;2}	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"/rss/item[t='乙']/n")	7.5	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//t|//n")	{"甲";5;"乙";7.5}	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	SUM(FILTERXML(A1,"//n"))	12.5	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//none")	#VALUE!	rule
+A1:'<rss><item id="1"><t>甲</t><n>5</n></item><item id="2"><t>乙</t><n>7.5</n></item></rss>	FILTERXML(A1,"//t[")	#VALUE!	rule
+-	FILTERXML("<a><b></a>","//b")	#VALUE!	rule
+-	FILTERXML("不是","//b")	#VALUE!	rule
+-	FILTERXML("<t><s>"&"a"&"</s><s>"&"b"&"</s></t>","//s[2]")	"b"	rule
+-	FILTERXML("<a>&lt;1 &amp; 2&#65;</a>","/a")	"<1 & 2A"	rule
+-	FILTERXML("<x:a xmlns:x='http://e.com'><x:b>3</x:b></x:a>","//x:b")	3	rule
+-	FILTERXML("<!DOCTYPE a [<!ENTITY z 'zz'>]><a>&z;</a>","//a")	#VALUE!	rule
+-	FILTERXML("<a><b>1</b><b>2</b></a>","//b[position()>1]")	2	rule
+-	FILTERXML("<a><b>1</b><b>x</b></a>","//b[not(.=1)]")	"x"	rule
+-	FILTERXML("<a><b>1</b><b>x</b></a>","//b[contains(.,'x')]/preceding-sibling::b")	1	rule
+? -	FILTERXML("<a><b>2026-12-22</b></a>","//b")	46378	rule 像日期的文本变成日期，只见于使用者的说法
+? -	FILTERXML("<a><b>007</b></a>","//b")	7	rule 前面的 0 去掉，只见于使用者的说法
+# WEBSERVICE：不为公式上网
+-	WEBSERVICE("https://example.com/api")	#BLOCKED!	rule
+-	WEBSERVICE("http://example.com/api?q=1")	#BLOCKED!	rule
+-	WEBSERVICE("ftp://example.com")	#VALUE!	rule
+-	WEBSERVICE("file:///etc/passwd")	#VALUE!	rule
+-	WEBSERVICE("不是网址")	#VALUE!	rule
+-	WEBSERVICE("https://example.com/"&REPT("a",2050))	#VALUE!	rule
+-	WEBSERVICE(#N/A)	#N/A	rule

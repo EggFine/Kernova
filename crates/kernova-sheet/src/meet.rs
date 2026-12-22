@@ -292,7 +292,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Result {
             Ok(setting_follows(*sheet, old, new, step))
         }
         (
-            Step::SetName { key, old, new },
+            Step::SetName { key, new, .. },
             Step::SetName {
                 key: other_key,
                 new: other_new,
@@ -304,7 +304,6 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Result {
                 old: old.clone(),
                 new: new.clone(),
             };
-            let _ = old;
             wins(set(other_new, new), set(new, other_new), new == other_new)
         }
         (

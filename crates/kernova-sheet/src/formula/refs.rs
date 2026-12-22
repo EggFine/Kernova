@@ -133,7 +133,7 @@ pub(crate) fn rewrite_tokens(
                     Named::One(name) => Some(name.clone()),
                     _ => None,
                 };
-                let old = Reference { sheet, area };
+                let old = Reference::new(sheet, area);
                 let new = f(&old);
                 match &new {
                     Some(new) => new.write(&mut written),
@@ -146,10 +146,10 @@ pub(crate) fn rewrite_tokens(
                 // sheet itself changes.
                 let line = |index| Line { index, abs: true };
                 let mut end = |name: &str| {
-                    f(&Reference {
-                        sheet: Some(name.to_owned()),
-                        area: Area::Cols(line(0), line(MAX_COLS - 1)),
-                    })
+                    f(&Reference::new(
+                        Some(name.to_owned()),
+                        Area::Cols(line(0), line(MAX_COLS - 1)),
+                    ))
                     .and_then(|new| new.sheet)
                 };
                 let ends = (end(first), end(last));
@@ -230,8 +230,8 @@ pub(crate) fn offset_area(area: Area, rows: i64, cols: i64) -> Option<Area> {
 pub(crate) fn offset_formula(expr: &mut Expr, rows: i64, cols: i64) -> bool {
     expr.map_refs(&mut |reference| {
         Some(Reference {
-            sheet: reference.sheet.clone(),
             area: offset_area(reference.area, rows, cols)?,
+            ..reference.clone()
         })
     })
 }
@@ -268,8 +268,8 @@ pub(crate) fn transpose_formula(expr: &mut Expr, at: (u32, u32), target: (u32, u
             other => other,
         };
         Some(Reference {
-            sheet: reference.sheet.clone(),
             area,
+            ..reference.clone()
         })
     })
 }

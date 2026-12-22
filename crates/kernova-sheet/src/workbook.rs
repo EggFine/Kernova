@@ -246,7 +246,21 @@ impl Workbook {
 
     /// Recalculates every formula. Edits do this themselves.
     pub(crate) fn recalculate(&mut self) {
-        recalculate(&mut self.sheets, &self.names);
+        recalculate(&mut self.sheets, &self.names, &self.styles);
+    }
+
+    /// What a formula gives as if it stood in a cell, without putting it
+    /// there: its values row by row, or `None` if Kernova cannot read or
+    /// evaluate it. Formulas in cells keep the values they have.
+    pub fn evaluate(&self, sheet: SheetId, at: CellRef, formula: &str) -> Option<Vec<Vec<Value>>> {
+        let index = self.sheet_index(sheet)?;
+        crate::formula::eval::evaluate(
+            &self.sheets,
+            &self.names,
+            &self.styles,
+            (index, at),
+            formula,
+        )
     }
 
     /// Recalculates what an edit can have changed: for now every formula,

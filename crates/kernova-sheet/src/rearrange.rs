@@ -399,7 +399,7 @@ mod tests {
         let traced = name.trace("Data!A1+'data'!B2+A1+Data:Other!C1", None, None);
         assert_eq!(
             traced.after.as_deref(),
-            Some("'二月'!A1+'二月'!B2+A1+'二月:Other'!C1")
+            Some("二月!A1+二月!B2+A1+二月:Other!C1")
         );
         assert_eq!(
             traced.before.as_deref(),

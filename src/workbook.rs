@@ -9,6 +9,7 @@
 mod autosave;
 mod find;
 mod formulas;
+mod functions;
 mod grid;
 mod lines;
 mod names;

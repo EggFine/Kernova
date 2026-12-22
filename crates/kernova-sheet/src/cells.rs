@@ -405,6 +405,14 @@ impl Cells {
         }
     }
 
+    /// The last row and the last column that hold a cell, if any do.
+    pub fn last(&self) -> Option<(u32, u32)> {
+        let row = self.blocks.last()?.last();
+        let lines = self.blocks.iter().flat_map(|block| &block.held.rows);
+        let ends = lines.filter_map(|line| line.cells.last());
+        Some((row, ends.map(|(col, _)| *col).max()?))
+    }
+
     /// Whether any cell is on one of `count` rows from `at`.
     pub(crate) fn any_in_rows(&self, at: u32, count: u32) -> bool {
         let end = at.saturating_add(count - 1).min(MAX_ROWS - 1);
@@ -663,6 +671,9 @@ mod tests {
                 }
             }
             assert_eq!(cells.len(), map.len());
+            let ends = map.keys().map(|at| (at.row, at.col));
+            let last = ends.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
+            assert_eq!(cells.last(), last);
             let json = serde_json::to_string(&cells).unwrap();
             assert_eq!(json, serde_json::to_string(&map).unwrap());
             assert!(serde_json::from_str::<Cells>(&json).unwrap() == cells);
