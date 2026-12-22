@@ -209,6 +209,58 @@ impl WorkbookWindow {
         self.focus_grid(window, cx);
     }
 
+    /// The fill handle let go of: `to` filled from `from` as Excel's handle
+    /// fills it, a series carried on or the cells repeated; dragged back
+    /// inside, the cells it no longer covers are emptied, as in Excel.
+    pub(super) fn fill_by_handle(
+        &mut self,
+        from: neo_ui::grid::GridRange,
+        to: neo_ui::grid::GridRange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (from, to) = (to_cell_range(from), to_cell_range(to));
+        let shrunk = from.contains(to.start) && from.contains(to.end);
+        let result = self.grid.update(cx, |grid, cx| {
+            let book = grid.delegate_mut();
+            let sheet = book.sheet;
+            let result = book.edit(|tx| {
+                if to.len() > super::grid::MOST_CELLS {
+                    return Err(EditError::Invalid("要填充的区域太大。"));
+                }
+                if shrunk {
+                    // What the handle let go of: the rows below `to`, or the
+                    // columns right of it.
+                    let cut = if to.end.row < from.end.row {
+                        CellRange::new(CellRef::new(to.end.row + 1, from.start.col), from.end)
+                    } else {
+                        CellRange::new(CellRef::new(from.start.row, to.end.col + 1), from.end)
+                    };
+                    tx.clear_contents(sheet, cut)
+                } else {
+                    tx.auto_fill(sheet, from, to)
+                }
+            });
+            cx.notify();
+            result
+        });
+        if let Err(error) = result {
+            // Back to what was selected, with nothing filled.
+            self.grid.update(cx, |grid, cx| {
+                grid.set_selection(
+                    GridSelection::range(to_range(from).start, to_range(from).end),
+                    cx,
+                )
+            });
+            self.notify(
+                Toast::error(error.to_string()).title("无法填充"),
+                window,
+                cx,
+            );
+        }
+        self.focus_grid(window, cx);
+    }
+
     /// 序列: fills the selection from the first cell of each row or column,
     /// as Excel's dialog does.
     pub(super) fn ask_series(&mut self, window: &mut Window, cx: &mut Context<Self>) {

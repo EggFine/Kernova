@@ -2115,3 +2115,54 @@ async fn names_name_cells_from_the_name_box_and_the_dialogs(cx: &mut TestAppCont
     press(window, "escape", cx);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The fill handle let go of, as the grid tells the window: `from` dragged
+/// to `to`.
+fn drag_fill_handle(
+    window: AnyWindowHandle,
+    book: &Entity<WorkbookWindow>,
+    from: &str,
+    to: &str,
+    cx: &mut TestAppContext,
+) {
+    let (from, to) = (range(from), range(to));
+    cx.update(|cx| {
+        let grid = book.read(cx).grid.clone();
+        grid.update(cx, |_, cx| {
+            cx.emit(neo_ui::grid::GridEvent::FillRequested {
+                from: super::grid::to_range(from),
+                to: super::grid::to_range(to),
+            })
+        });
+    });
+    settle(window, cx);
+}
+
+#[gpui_kit::test]
+async fn the_fill_handle_carries_series_on_and_cuts_back(cx: &mut TestAppContext) {
+    let dir = folder("fill-handle", cx);
+    let path = write_sample(&dir, "报表.kns", WorkbookFormat::Native);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path, cx);
+    // 一月 to 三月 dragged right carries the months on.
+    drag_fill_handle(window, &book, "B1:D1", "B1:G1", cx);
+    assert_eq!(shown(&book, "E1", cx), "四月");
+    assert_eq!(shown(&book, "G1", cx), "六月");
+    // A formula dragged down moves with each copy.
+    drag_fill_handle(window, &book, "E2", "E2:E3", cx);
+    assert_eq!(formula_at(&book, "E3", cx), "SUM(B3:D3)");
+    // Numbers in a column carry on by their step.
+    go_to(window, &book, "H2", cx);
+    type_cell(window, "10", cx);
+    type_cell(window, "20", cx);
+    drag_fill_handle(window, &book, "H2:H3", "H2:H5", cx);
+    assert_eq!(shown(&book, "H5", cx), "40");
+    // Dragged back inside, what it no longer covers is emptied.
+    drag_fill_handle(window, &book, "H2:H5", "H2:H3", cx);
+    assert_eq!(shown(&book, "H4", cx), "");
+    assert_eq!(shown(&book, "H3", cx), "20");
+    // Each is one step back.
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "H5", cx), "40");
+    let _ = std::fs::remove_dir_all(dir);
+}

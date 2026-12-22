@@ -4817,7 +4817,7 @@ dependencies = [
 [[package]]
 name = "neo-i18n"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=3dab303466ac387418b90215e7d453f59c08bf62#3dab303466ac387418b90215e7d453f59c08bf62"
+source = "git+https://github.com/EggFine/neo-ui?rev=ec39ac019345a92246cf63d8eef484e26a02b911#ec39ac019345a92246cf63d8eef484e26a02b911"
 dependencies = [
  "gpui-kit",
  "rust-i18n",
@@ -4826,7 +4826,7 @@ dependencies = [
 [[package]]
 name = "neo-look"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=3dab303466ac387418b90215e7d453f59c08bf62#3dab303466ac387418b90215e7d453f59c08bf62"
+source = "git+https://github.com/EggFine/neo-ui?rev=ec39ac019345a92246cf63d8eef484e26a02b911#ec39ac019345a92246cf63d8eef484e26a02b911"
 dependencies = [
  "gpui-kit",
  "image",
@@ -4837,7 +4837,7 @@ dependencies = [
 [[package]]
 name = "neo-ui"
 version = "0.2.0"
-source = "git+https://github.com/EggFine/neo-ui?rev=3dab303466ac387418b90215e7d453f59c08bf62#3dab303466ac387418b90215e7d453f59c08bf62"
+source = "git+https://github.com/EggFine/neo-ui?rev=ec39ac019345a92246cf63d8eef484e26a02b911#ec39ac019345a92246cf63d8eef484e26a02b911"
 dependencies = [
  "gpui-kit",
  "neo-i18n",
@@ -7353,7 +7353,7 @@ version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
 dependencies = [
- "skrifa 0.44.0",
+ "skrifa 0.42.1",
  "yazi",
  "zeno",
 ]
