@@ -16,7 +16,8 @@
 use super::faces::face_of;
 use crate::fonts::FontBook;
 use crate::layout::PX_PER_PT;
-use crate::slide_draw::{SlideCanvas, SlidePainter};
+use crate::shape_draw::ShapeCanvas;
+use crate::slide_draw::SlidePainter;
 use crate::slide_view::{SlidePictures, slide_points};
 use crate::text_box::TextBox;
 use gpui_kit::{
@@ -192,7 +193,7 @@ struct SlideRecorder<'a> {
     svg: SvgRenderer,
 }
 
-impl SlideCanvas for SlideRecorder<'_> {
+impl ShapeCanvas for SlideRecorder<'_> {
     fn canvas(&mut self) -> &mut dyn Canvas {
         &mut self.recording
     }

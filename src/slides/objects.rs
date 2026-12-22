@@ -303,16 +303,7 @@ fn slide_frame(frame: &FrameBox) -> Frame {
 /// Whether PowerPoint handles a shape by its two ends: its lines and
 /// connectors.
 fn is_line(shape: &Shape) -> bool {
-    match &shape.kind {
-        ShapeKind::Geometry(geometry) => {
-            let preset = geometry.preset.as_str();
-            preset == "line"
-                || preset.starts_with("straightConnector")
-                || preset.starts_with("bentConnector")
-                || preset.starts_with("curvedConnector")
-        }
-        _ => false,
-    }
+    matches!(&shape.kind, ShapeKind::Geometry(geometry) if geometry.is_line())
 }
 
 fn item(shape: &Shape) -> Item {
