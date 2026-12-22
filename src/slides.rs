@@ -37,7 +37,7 @@ use kernova_editor::slide_view::{
     SlideOptions, SlidePictures, paint_slide, paint_slide_with, slide_points,
 };
 use kernova_format::{FileKind, PresentationFormat};
-use kernova_slides::{EditError, History, Layout, Origin, Presentation, SlideId, Tx};
+use kernova_slides::{EditError, History, Layout, Origin, Presentation, Revision, SlideId, Tx};
 use neo_ui::chrome::Titlebar;
 use neo_ui::{Button, ThumbnailDelegate, ThumbnailEvent, ThumbnailList, Toast, ZoomControl};
 use std::cell::Cell;
@@ -279,13 +279,9 @@ enum EditKind {
 pub struct PresentationWindow {
     presentation: Rc<Presentation>,
     history: History,
-    /// Which state of the presentation is shown, and which was saved: each
-    /// edit makes a new one; undo and redo go back to earlier ones.
-    revision: u64,
-    saved_revision: u64,
-    next_revision: u64,
-    undo_revisions: Vec<u64>,
-    redo_revisions: Vec<u64>,
+    /// The state of the presentation last saved, as the history names it;
+    /// `None` when none of its states was, as for a recovered copy.
+    saved_revision: Option<Revision>,
     last_edit: Option<EditKind>,
     file: Option<SlidesFile>,
     busy: bool,
@@ -331,7 +327,7 @@ pub struct PresentationWindow {
     placing: Option<insert::Placing>,
     drawing: Option<(crate::frame_edit::Pt, crate::frame_edit::Pt)>,
     /// The copy kept for after a crash.
-    autosave: Option<crate::recovery::Autosave>,
+    autosave: Option<crate::recovery::Autosave<Revision>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -366,14 +362,12 @@ impl PresentationWindow {
         let notes = notes::NotesPane::new(window, cx);
         let typed = cx.subscribe_in(&notes.input, window, Self::notes_event);
         let home = ribbon::TextTools::new(&fonts);
+        let history = History::new(100);
+        let saved_revision = Some(history.revision());
         let mut this = PresentationWindow {
             presentation,
-            history: History::new(100),
-            revision: 0,
-            saved_revision: 0,
-            next_revision: 1,
-            undo_revisions: Vec::new(),
-            redo_revisions: Vec::new(),
+            history,
+            saved_revision,
             last_edit: None,
             file: None,
             busy: false,
@@ -414,7 +408,7 @@ impl PresentationWindow {
     }
 
     fn is_modified(&self) -> bool {
-        self.revision != self.saved_revision
+        Some(self.history.revision()) != self.saved_revision
     }
 
     pub(crate) fn display_name(&self) -> String {
@@ -439,11 +433,7 @@ impl PresentationWindow {
     fn replace(&mut self, presentation: Presentation, cx: &mut Context<Self>) {
         self.presentation = Rc::new(presentation);
         self.history.clear();
-        self.revision = 0;
-        self.saved_revision = 0;
-        self.next_revision = 1;
-        self.undo_revisions.clear();
-        self.redo_revisions.clear();
+        self.saved_revision = Some(self.history.revision());
         self.last_edit = None;
         self.refresh_slides(cx);
         self.current = usize::MAX;
@@ -469,11 +459,7 @@ impl PresentationWindow {
             self.history.record_merged(transaction);
         } else {
             self.history.record(transaction);
-            self.undo_revisions.push(self.revision);
-            self.redo_revisions.clear();
         }
-        self.revision = self.next_revision;
-        self.next_revision += 1;
         self.last_edit = Some(kind);
         self.refresh_slides(cx);
         self.update_title(window, cx);
@@ -700,8 +686,6 @@ impl PresentationWindow {
     fn undo(&mut self, _: &UndoEdit, window: &mut Window, cx: &mut Context<Self>) {
         let presentation = Rc::make_mut(&mut self.presentation);
         if let Ok(Some(transaction)) = self.history.undo(presentation) {
-            self.redo_revisions.push(self.revision);
-            self.revision = self.undo_revisions.pop().unwrap_or(0);
             self.after_history(&transaction, window, cx);
         }
     }
@@ -709,8 +693,6 @@ impl PresentationWindow {
     fn redo(&mut self, _: &RedoEdit, window: &mut Window, cx: &mut Context<Self>) {
         let presentation = Rc::make_mut(&mut self.presentation);
         if let Ok(Some(transaction)) = self.history.redo(presentation) {
-            self.undo_revisions.push(self.revision);
-            self.revision = self.redo_revisions.pop().unwrap_or(self.next_revision);
             self.after_history(&transaction, window, cx);
         }
     }
@@ -914,7 +896,7 @@ impl PresentationWindow {
     ) {
         file.dropped.clear();
         let presentation = self.presentation.clone();
-        let revision = self.revision;
+        let revision = self.history.revision();
         // What is typed after the save is an edit of its own.
         self.last_edit = None;
         self.busy = true;
@@ -933,7 +915,7 @@ impl PresentationWindow {
                         crate::state::update(cx, |state| state.recent.add(&file.path));
                         let format = file.format;
                         this.file = Some(file);
-                        this.saved_revision = revision;
+                        this.saved_revision = Some(revision);
                         this.update_title(window, cx);
                         if format == PresentationFormat::Pptx {
                             this.notify(

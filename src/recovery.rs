@@ -292,14 +292,16 @@ fn remove_files(dir: &RecoveryDir, id: &str) {
 
 /// A workbook's or a presentation's window's copies: its session, and the
 /// version of its file last copied, to copy again only after a change.
-pub struct Autosave {
+/// `V` is whatever names a version: a number, or a history's revision.
+pub struct Autosave<V = u64> {
     dir: RecoveryDir,
     session: Arc<RecoverySession>,
-    /// The version last copied, and whether it was unsaved then.
-    copied: (u64, bool),
+    /// The version last copied, and whether it was unsaved then; nothing
+    /// before the first copy.
+    copied: Option<(V, bool)>,
 }
 
-impl Autosave {
+impl<V: Copy + PartialEq> Autosave<V> {
     /// A session in `dir`, if there is one and it can be started.
     pub fn start(dir: Option<RecoveryDir>) -> Option<Self> {
         let dir = dir?;
@@ -307,15 +309,20 @@ impl Autosave {
         Some(Autosave {
             dir,
             session: Arc::new(session),
-            copied: (0, false),
+            copied: None,
         })
     }
 
     /// Whether the file changed since the last copy, or was saved since:
     /// its version, and whether it has unsaved changes. It counts as
     /// copied now.
-    pub fn changed(&mut self, version: u64, modified: bool) -> bool {
-        std::mem::replace(&mut self.copied, (version, modified)) != (version, modified)
+    pub fn changed(&mut self, version: V, modified: bool) -> bool {
+        let now = (version, modified);
+        match self.copied.replace(now) {
+            Some(before) => before != now,
+            // Nothing copied yet: only unsaved changes need a copy.
+            None => modified,
+        }
     }
 
     pub fn session(&self) -> Arc<RecoverySession> {
@@ -329,8 +336,8 @@ impl Autosave {
 
     /// Takes over a recovered copy, which then stays safe until the next
     /// one: the version shown now counts as copied.
-    pub fn adopt(&mut self, orphan: Orphan, version: u64) {
-        self.copied = (version, true);
+    pub fn adopt(&mut self, orphan: Orphan, version: V) {
+        self.copied = Some((version, true));
         if let Err(error) = self.session.adopt(orphan) {
             log::warn!("could not keep the recovered copy: {error}");
         }
