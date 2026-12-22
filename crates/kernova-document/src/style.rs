@@ -1,4 +1,4 @@
-use crate::StyleId;
+use crate::{CommentMarks, StyleId};
 use kernova_theme::{Color, Palette, ThemeFonts};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -81,6 +81,10 @@ pub struct RunProps {
     /// [`IMAGE_CHAR`](crate::IMAGE_CHAR)s only, one per field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<crate::Field>,
+    /// The comments on this text. They are no formatting: what resets that
+    /// leaves them, and a style has none.
+    #[serde(skip_serializing_if = "CommentMarks::is_empty")]
+    pub comments: CommentMarks,
 }
 
 impl RunProps {

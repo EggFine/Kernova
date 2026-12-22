@@ -234,8 +234,11 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// Removes a story with its text.
+    /// Removes a story with its text, and a comment from what it is on.
     pub fn remove_story(&mut self, id: StoryId) -> Result<(), EditError> {
+        if self.doc().comment(id).is_some() {
+            return self.remove_comment(id);
+        }
         let place = self.doc().place_of(id.0);
         match (place, self.doc().story(id)) {
             (Some(head), Some(blocks)) if id != StoryId::BODY => {
@@ -262,7 +265,7 @@ mod tests {
         let mut builder = DocumentBuilder::default();
         let note = vec![Paragraph::with_text("脚注"), Paragraph::with_text("第二段")];
         let note = builder.add_story(StoryKind::Footnote, note);
-        let comment = builder.add_story(StoryKind::Comment, Vec::new());
+        let comment = builder.add_story(StoryKind::Endnote, Vec::new());
         builder.push(Paragraph::with_text("正文"));
         builder.push(Paragraph::with_text("结尾"));
         (builder.build(), note, comment)
@@ -275,7 +278,7 @@ mod tests {
         let stories: Vec<_> = doc.stories().collect();
         assert_eq!(
             stories,
-            [(note, StoryKind::Footnote), (comment, StoryKind::Comment)]
+            [(note, StoryKind::Footnote), (comment, StoryKind::Endnote)]
         );
         assert_eq!(text(doc.story(note).unwrap()), ["脚注", "第二段"]);
         assert_eq!(text(doc.story(comment).unwrap()), [""]);

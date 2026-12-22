@@ -2,12 +2,12 @@
 
 mod common;
 
-use common::{Docx, R, W};
+use common::{Docx, R, W, with_parts};
 use kernova_document::{
     CellRef, Document, FieldNames, ImageData, InlineImage, LineSpacing, PageEdge, PageKind,
     PageStories, PageText, Paragraph, Run, RunProps, SectionId, StyleId, TableDef,
 };
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read};
 
 /// A PNG header of 64 by 32 pixels, padded to `padding` more bytes.
 fn png(padding: usize) -> Vec<u8> {
@@ -27,26 +27,6 @@ fn part(bytes: &[u8], name: &str) -> Option<String> {
         .read_to_string(&mut text)
         .unwrap();
     Some(text)
-}
-
-/// `docx` with more parts added.
-fn with_parts(docx: &[u8], parts: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default();
-    for index in 0..archive.len() {
-        let mut file = archive.by_index(index).unwrap();
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).unwrap();
-        zip.start_file(file.name().unwrap().into_owned(), options)
-            .unwrap();
-        zip.write_all(&bytes).unwrap();
-    }
-    for (name, bytes) in parts {
-        zip.start_file(*name, options).unwrap();
-        zip.write_all(bytes).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
 }
 
 fn image_rel(id: &str, target: &str) -> String {

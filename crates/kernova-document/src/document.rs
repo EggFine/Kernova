@@ -4,7 +4,7 @@ use crate::id::IdCounter;
 use crate::step::Part;
 use crate::story::{END, SavedStory};
 use crate::{
-    AreaGrid, BlockId, CellRef, EditError, ImageData, ImageId, LineId, ListDef, ListId,
+    AreaGrid, BlockId, CellRef, Comment, EditError, ImageData, ImageId, LineId, ListDef, ListId,
     MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, Section, SectionId,
     Settings, StoryId, StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId, Theme,
 };
@@ -128,6 +128,10 @@ pub struct Document {
     /// The other sections, which paragraphs name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sections: BTreeMap<SectionId, Section>,
+    /// Who wrote each comment, and the like. The text of one is the story of
+    /// its id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    comments: BTreeMap<StoryId, Comment>,
     #[serde(skip_serializing_if = "Theme::is_default")]
     theme: Theme,
     styles: Styles,
@@ -185,6 +189,16 @@ impl Document {
     /// them in order.
     pub fn sections(&self) -> &BTreeMap<SectionId, Section> {
         &self.sections
+    }
+
+    /// Who wrote each comment, and the like. Those not
+    /// [on any text](Document::comment_threads) are gone from sight.
+    pub fn comments(&self) -> &BTreeMap<StoryId, Comment> {
+        &self.comments
+    }
+
+    pub fn comment(&self, id: StoryId) -> Option<&Comment> {
+        self.comments.get(&id)
     }
 
     /// The colors and fonts the document's own may follow.
@@ -668,6 +682,10 @@ impl Document {
         }
     }
 
+    pub(crate) fn comments_mut(&mut self) -> &mut BTreeMap<StoryId, Comment> {
+        &mut self.comments
+    }
+
     pub(crate) fn theme_mut(&mut self) -> &mut Theme {
         &mut self.theme
     }
@@ -687,6 +705,16 @@ impl Document {
     /// Every block, to change its content. The ids must stay.
     pub(crate) fn all_blocks_mut(&mut self) -> &mut [Block] {
         self.blocks.all_mut()
+    }
+
+    /// Takes out a text beside the body that nothing names.
+    pub(crate) fn take_story(&mut self, id: StoryId) {
+        if let Some(texts) = self.story(id)
+            && let Some(head) = self.blocks.index_of(id.0)
+        {
+            let end = head + 1 + texts.len();
+            self.blocks.remove(head..end);
+        }
     }
 
     pub(crate) fn lists_mut(&mut self) -> &mut BTreeMap<ListId, ListDef> {
@@ -719,6 +747,9 @@ impl Document {
                 self.ids.sections.note(id.0);
                 self.sections.insert(id, section);
             }
+            Part::Comment(id, comment) => {
+                self.comments.insert(id, comment);
+            }
         }
     }
 
@@ -730,6 +761,7 @@ impl Document {
             Part::Image(id, _) => drop(self.images.remove(id)),
             Part::Table(id, _) => drop(self.tables.remove(id)),
             Part::Section(id, _) => drop(self.sections.remove(id)),
+            Part::Comment(id, _) => drop(self.comments.remove(id)),
         }
     }
 }
@@ -742,6 +774,7 @@ impl PartialEq for Document {
             && self.last_section == other.last_section
             && self.settings == other.settings
             && self.sections == other.sections
+            && self.comments == other.comments
             && self.theme == other.theme
             && self.styles == other.styles
             && self.lists == other.lists
@@ -782,6 +815,9 @@ pub struct DocumentBuilder {
     pub paragraphs: Vec<Paragraph>,
     /// The texts beside the body; see [`DocumentBuilder::add_story`].
     pub stories: Vec<(StoryKind, Vec<Paragraph>)>,
+    /// Who wrote the comments among them, and the like; see
+    /// [`DocumentBuilder::add_comment`].
+    pub comments: BTreeMap<StoryId, Comment>,
 }
 
 impl DocumentBuilder {
@@ -820,6 +856,14 @@ impl DocumentBuilder {
     pub fn add_story(&mut self, kind: StoryKind, paragraphs: Vec<Paragraph>) -> StoryId {
         self.stories.push((kind, paragraphs));
         StoryId(BlockId(self.stories.len() as u64))
+    }
+
+    /// Adds a comment and returns its id, for the text it is on to name, or
+    /// for its replies.
+    pub fn add_comment(&mut self, comment: Comment, paragraphs: Vec<Paragraph>) -> StoryId {
+        let id = self.add_story(StoryKind::Comment, paragraphs);
+        self.comments.insert(id, comment);
+        id
     }
 
     pub fn push(&mut self, paragraph: Paragraph) -> &mut Self {
@@ -910,6 +954,7 @@ impl DocumentBuilder {
             last_section,
             settings: self.settings,
             sections,
+            comments: self.comments,
             theme: self.theme,
             styles,
             lists,
@@ -919,6 +964,7 @@ impl DocumentBuilder {
             ids: Ids::default(),
         };
         document.count_ids();
+        document.repair_comments();
         document.resolve_colors();
         document
     }
@@ -1022,6 +1068,8 @@ struct DocumentData {
     settings: Settings,
     #[serde(default)]
     sections: BTreeMap<SectionId, Section>,
+    #[serde(default)]
+    comments: BTreeMap<StoryId, Comment>,
     /// What Kernova 0.2 kept in place of the sections' headers and footers.
     #[serde(default)]
     header_footer: OldHeaderFooter,
@@ -1078,6 +1126,7 @@ impl TryFrom<DocumentData> for Document {
             last_section: data.last_section,
             settings: data.settings,
             sections: data.sections,
+            comments: data.comments,
             theme: data.theme,
             styles,
             lists: data.lists,
@@ -1087,6 +1136,7 @@ impl TryFrom<DocumentData> for Document {
             ids: Ids::default(),
         };
         document.count_ids();
+        document.repair_comments();
         data.header_footer.put_into(&mut document);
         document.resolve_colors();
         for (_, paragraph) in document.all_paragraphs() {

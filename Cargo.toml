@@ -70,6 +70,7 @@ kernova-pdf = { path = "crates/kernova-pdf" }
 kernova-pptx = { path = "crates/kernova-pptx" }
 kernova-sheet = { path = "crates/kernova-sheet" }
 kernova-slides = { path = "crates/kernova-slides" }
+kernova-review = { path = "crates/kernova-review" }
 kernova-theme = { path = "crates/kernova-theme" }
 kernova-xlsx = { path = "crates/kernova-xlsx" }
 kernova-markdown = { path = "crates/kernova-markdown" }
