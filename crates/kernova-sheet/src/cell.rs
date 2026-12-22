@@ -162,6 +162,20 @@ impl CellRange {
             && other.start.col <= self.end.col
     }
 
+    /// The cells it shares with another range.
+    pub fn shared(&self, other: CellRange) -> Option<CellRange> {
+        self.intersects(&other).then(|| CellRange {
+            start: CellRef::new(
+                self.start.row.max(other.start.row),
+                self.start.col.max(other.start.col),
+            ),
+            end: CellRef::new(
+                self.end.row.min(other.end.row),
+                self.end.col.min(other.end.col),
+            ),
+        })
+    }
+
     pub fn is_valid(&self) -> bool {
         self.start.is_valid()
             && self.end.is_valid()

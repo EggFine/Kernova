@@ -1,7 +1,7 @@
 //! The workbook: its sheets, shared styles and active sheet.
 
 use crate::error::InvalidWorkbook;
-use crate::formula::eval::recalculate;
+use crate::calc::{Changes, Engine, Parts};
 use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
 use crate::{
     Cell, CellRange, CellRef, CellStyle, Change, Sheet, SheetId, SheetProps, StyleId, Value,
@@ -38,6 +38,9 @@ pub struct Workbook {
     pub(crate) source: Option<SourceFile>,
     #[serde(skip)]
     pub(crate) trail: Vec<Change>,
+    /// What the formulas are calculated with, and what they spill.
+    #[serde(skip)]
+    pub(crate) engine: Engine,
 }
 
 /// A name the workbook defines, as Excel's 定义名称: what it refers to is
@@ -226,24 +229,71 @@ impl Workbook {
         self.style(id)
     }
 
-    /// A cell's value, its formula's value for a formula.
+    /// What a cell shows: its value, its formula's value for a formula, or
+    /// what a formula has spilled over it.
     pub fn value(&self, sheet: SheetId, at: CellRef) -> Value {
-        self.sheet(sheet)
-            .and_then(|s| s.cell(at))
-            .map_or(Value::Empty, |cell| cell.computed().clone())
+        let Some(index) = self.sheet_index(sheet) else {
+            return Value::Empty;
+        };
+        match self.sheets[index].cell(at).map(Cell::computed) {
+            None | Some(Value::Empty) => self
+                .engine
+                .spills()
+                .over(index, at)
+                .map_or(Value::Empty, |spill| spill.value(at)),
+            Some(value) => value.clone(),
+        }
     }
 
     /// A cell's value as its number format shows it.
     pub fn display(&self, sheet: SheetId, at: CellRef) -> String {
-        let Some(cell) = self.sheet(sheet).and_then(|s| s.cell(at)) else {
+        let value = self.value(sheet, at);
+        if value.is_empty() {
             return String::new();
-        };
-        crate::format::format_value(cell.computed(), self.style(cell.style).format_code())
+        }
+        crate::format::format_value(&value, self.cell_style(sheet, at).format_code())
     }
 
-    /// Recalculates every formula. Edits do this themselves.
-    pub(crate) fn recalculate(&mut self) {
-        recalculate(&mut self.sheets, &self.names, &self.styles);
+    /// The range a formula has spilled its values over that a cell is part
+    /// of, if it is; the formula is in the range's first cell.
+    pub fn spill_at(&self, sheet: SheetId, at: CellRef) -> Option<CellRange> {
+        let index = self.sheet_index(sheet)?;
+        Some(self.engine.spills().over(index, at)?.range)
+    }
+
+    /// The ranges the formulas of a sheet have spilled over.
+    pub fn spills(&self, sheet: SheetId) -> impl Iterator<Item = CellRange> + '_ {
+        self.sheet_index(sheet)
+            .into_iter()
+            .flat_map(|index| self.engine.spills().on(index))
+            .map(|(_, spill)| spill.range)
+    }
+
+    /// Recalculates every formula, as Ctrl+Alt+F9 does in Excel. Edits
+    /// recalculate what depends on them by themselves.
+    pub fn recalculate(&mut self) {
+        let mut engine = std::mem::take(&mut self.engine);
+        engine.recalculate(&mut self.parts());
+        self.engine = engine;
+    }
+
+    /// Recalculates what depends on what some steps changed.
+    pub(crate) fn recalculate_after(&mut self, steps: &[crate::Step]) {
+        let changes = Changes::of(steps);
+        if changes.is_empty() {
+            return;
+        }
+        let mut engine = std::mem::take(&mut self.engine);
+        engine.update(&mut self.parts(), &changes);
+        self.engine = engine;
+    }
+
+    fn parts(&mut self) -> Parts<'_> {
+        Parts {
+            sheets: &mut self.sheets,
+            names: &self.names,
+            styles: &self.styles,
+        }
     }
 
     /// What a formula gives as if it stood in a cell, without putting it
@@ -255,6 +305,7 @@ impl Workbook {
             &self.sheets,
             &self.names,
             &self.styles,
+            self.engine.shared_spills(),
             (index, at),
             formula,
         )
@@ -455,6 +506,7 @@ impl WorkbookBuilder {
             names: self.names,
             source: None,
             trail: Vec::new(),
+            engine: Engine::default(),
         };
         workbook.resolve_colors();
         workbook.recalculate();
@@ -584,6 +636,7 @@ impl TryFrom<WorkbookData> for Workbook {
             next_sheet_id,
             source: None,
             trail: Vec::new(),
+            engine: Engine::default(),
         };
         workbook.resolve_colors();
         workbook.recalculate();

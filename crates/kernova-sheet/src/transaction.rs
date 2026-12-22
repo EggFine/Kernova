@@ -211,9 +211,7 @@ impl Workbook {
         match f(&mut tx) {
             Ok(value) => {
                 let steps = tx.steps;
-                if !steps.is_empty() {
-                    self.recalculate();
-                }
+                self.recalculate_after(&steps);
                 Ok((value, Transaction { origin, steps }))
             }
             Err(error) => {
@@ -233,9 +231,7 @@ impl Workbook {
                 return Err(error);
             }
         }
-        if !transaction.steps.is_empty() {
-            self.recalculate();
-        }
+        self.recalculate_after(&transaction.steps);
         Ok(())
     }
 

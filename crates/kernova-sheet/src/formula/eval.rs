@@ -15,6 +15,8 @@ use super::value::{
     Array, Lambda, MAX_ARRAY, Param, Res, Scope, Stack, Val, compare, number, to_number, to_text,
     zip_arrays,
 };
+use crate::calc::hash::{QuickMap, QuickSet, key};
+use crate::calc::spill::{Spill, Spills};
 use crate::format::round15;
 use crate::{
     Cell, CellContent, CellError, CellRange, CellRef, CellStyle, DefinedName, Sheet, Value,
@@ -32,10 +34,8 @@ pub(crate) fn evaluable(text: &str) -> Option<super::Expr> {
 }
 
 /// What the formulas of a workbook are looked up in.
-pub(crate) struct Book<'a> {
-    /// The workbook's styles, by the ids cells have, for what CELL says of
-    /// a cell's look.
-    pub styles: &'a [CellStyle],
+#[derive(Debug)]
+pub(crate) struct Book {
     /// The places of the sheets, by name in lower case.
     pub sheets: HashMap<String, usize>,
     /// The workbook's defined names, by the name in upper case; `None` for
@@ -46,22 +46,28 @@ pub(crate) struct Book<'a> {
     pub now: f64,
 }
 
-impl<'a> Book<'a> {
-    pub fn new(
-        sheets: &[Sheet],
-        defined: &BTreeMap<String, DefinedName>,
-        styles: &'a [CellStyle],
-    ) -> Book<'a> {
-        let sheets: HashMap<String, usize> = sheets
-            .iter()
-            .enumerate()
-            .map(|(i, sheet)| (sheet.name().to_lowercase(), i))
-            .collect();
+impl Book {
+    pub fn new(sheets: &[Sheet], defined: &BTreeMap<String, DefinedName>) -> Book {
+        let mut book = Book {
+            sheets: sheets
+                .iter()
+                .enumerate()
+                .map(|(i, sheet)| (sheet.name().to_lowercase(), i))
+                .collect(),
+            defined: HashMap::new(),
+            now: super::clock::now(),
+        };
+        book.define(defined);
+        book
+    }
+
+    /// Takes the names the workbook defines.
+    pub fn define(&mut self, defined: &BTreeMap<String, DefinedName>) {
         let names = Names {
-            sheets: &sheets,
+            sheets: &self.sheets,
             defined: &|name| defined.contains_key(name),
         };
-        let defined = defined
+        self.defined = defined
             .iter()
             .map(|(key, name)| {
                 let node = parse(&name.refers_to)
@@ -71,12 +77,6 @@ impl<'a> Book<'a> {
                 (Arc::from(key.as_str()), node)
             })
             .collect();
-        Book {
-            styles,
-            sheets,
-            defined,
-            now: super::clock::now(),
-        }
     }
 
     pub fn compile(&self, text: &str, own: CellRef) -> Option<Node> {
@@ -105,7 +105,30 @@ enum State {
     Done,
 }
 
-/// A formula to calculate.
+/// A formula to be calculated, and where it is.
+pub(crate) struct Work {
+    pub sheet: usize,
+    pub at: CellRef,
+    pub node: Arc<Node>,
+}
+
+/// What came of a recalculation.
+pub(crate) struct Outcome {
+    /// What the formulas give, each in its own cell.
+    pub values: Vec<(usize, CellRef, Value)>,
+    /// What they spill over other cells.
+    pub spills: Arc<Spills>,
+    /// Ranges formulas have spilled over that they had not, or no longer
+    /// do, with the formula's cell. What was read there may have been read
+    /// too early.
+    pub reshaped: Vec<(usize, CellRef, CellRange)>,
+    /// Formulas that read what only their values tell.
+    pub restless: Vec<u64>,
+    /// By sheet, the last row and column in use.
+    pub used: Vec<Option<(u32, u32)>>,
+}
+
+/// A formula being calculated.
 struct Job {
     sheet: usize,
     at: CellRef,
@@ -117,15 +140,22 @@ struct Job {
 /// One recalculation of a workbook.
 pub(crate) struct Calc<'a> {
     pub(crate) sheets: &'a [Sheet],
-    pub(crate) book: &'a Book<'a>,
+    pub(crate) book: &'a Book,
+    /// The workbook's styles, by the ids cells have, for what CELL says of
+    /// a cell's look.
+    pub(crate) styles: &'a [CellStyle],
     /// The sheet and cell of the formula being calculated.
     pub(crate) sheet: usize,
     pub(crate) own: CellRef,
     /// The names LET and LAMBDA give where the calculation is.
     pub(crate) scope: Scope,
+    /// Set by a function that reads cells its arguments do not name.
+    pub(crate) reads_elsewhere: bool,
     jobs: Vec<Job>,
-    /// The jobs, by sheet and cell.
-    work: HashMap<(usize, CellRef), u32>,
+    /// The jobs, by cell.
+    work: QuickMap<u64, u32>,
+    /// By sheet, a range that has all of its jobs.
+    touched: Vec<Option<CellRange>>,
     /// Formulas to calculate before the one at hand; the calculation comes
     /// to nothing once there are any.
     missing: Vec<u32>,
@@ -134,6 +164,12 @@ pub(crate) struct Calc<'a> {
     /// Formulas started and not yet done, in the order they were started.
     open: Vec<u32>,
     started: u32,
+    /// What formulas have spilled over other cells.
+    spills: Arc<Spills>,
+    /// Formulas known to go round in circles.
+    circular: Option<&'a QuickSet<u64>>,
+    reshaped: Vec<(usize, CellRef, CellRange)>,
+    restless: Vec<u64>,
     /// Per sheet, the last row and column that hold a cell.
     used: Vec<Option<(u32, u32)>>,
     /// Defined names being evaluated, to catch one that refers to itself.
@@ -152,32 +188,35 @@ const WORTH_KEEPING: usize = 64;
 /// How many values of ranges are kept as arrays at most.
 const MAX_KEPT: usize = 4_000_000;
 
+/// The last row and column of a sheet that hold a cell.
+fn last_used(sheet: &Sheet) -> Option<(u32, u32)> {
+    let row = sheet.cells.keys().next_back()?.row;
+    let col = sheet.cells.keys().map(|at| at.col).max()?;
+    Some((row, col))
+}
+
 impl<'a> Calc<'a> {
-    pub(crate) fn new(sheets: &'a [Sheet], book: &'a Book<'a>) -> Self {
-        let used = sheets
-            .iter()
-            .map(|sheet| {
-                let mut bounds: Option<(u32, u32)> = None;
-                for at in sheet.cells.keys() {
-                    let (r, c) = bounds.unwrap_or((0, 0));
-                    bounds = Some((r.max(at.row), c.max(at.col)));
-                }
-                bounds
-            })
-            .collect();
+    pub(crate) fn new(sheets: &'a [Sheet], book: &'a Book, styles: &'a [CellStyle]) -> Self {
         Calc {
             sheets,
             book,
+            styles,
             sheet: 0,
             own: CellRef::new(0, 0),
             scope: Scope::default(),
+            reads_elsewhere: false,
             jobs: Vec::new(),
-            work: HashMap::new(),
+            work: QuickMap::default(),
+            touched: vec![None; sheets.len()],
             missing: Vec::new(),
             low: u32::MAX,
             open: Vec::new(),
             started: 0,
-            used,
+            spills: Arc::default(),
+            circular: None,
+            reshaped: Vec::new(),
+            restless: Vec::new(),
+            used: Vec::new(),
             naming: Vec::new(),
             calls: 0,
             random: super::clock::seed(),
@@ -187,32 +226,60 @@ impl<'a> Calc<'a> {
         }
     }
 
-    /// Calculates every formula Kernova can evaluate and returns the new
-    /// cached values.
-    pub(crate) fn run(mut self) -> Vec<(usize, CellRef, Value)> {
-        for (s, sheet) in self.sheets.iter().enumerate() {
-            for (at, cell) in &sheet.cells {
-                if let CellContent::Formula { text, .. } = &cell.content
-                    && let Some(node) = self.book.compile(text, *at)
-                {
-                    self.work.insert((s, *at), self.jobs.len() as u32);
-                    self.jobs.push(Job {
-                        sheet: s,
-                        at: *at,
-                        node: Arc::new(node),
-                        state: State::Todo,
-                        value: Value::Empty,
-                    });
-                }
-            }
+    /// With what formulas have spilled before, and those known to go round
+    /// in circles because of it.
+    pub(crate) fn with_spills(mut self, spills: Arc<Spills>, circular: &'a QuickSet<u64>) -> Self {
+        self.spills = spills;
+        self.circular = Some(circular).filter(|circular| !circular.is_empty());
+        self
+    }
+
+    /// With the last row and column each sheet uses.
+    pub(crate) fn within(mut self, used: Vec<Option<(u32, u32)>>) -> Self {
+        self.used = used;
+        self
+    }
+
+    /// Calculates some formulas. The others have the values their cells
+    /// hold.
+    pub(crate) fn run(mut self, work: Vec<Work>) -> Outcome {
+        self.jobs.reserve(work.len());
+        self.work.reserve(work.len());
+        for Work { sheet, at, node } in work {
+            self.work.insert(key(sheet, at), self.jobs.len() as u32);
+            let touched = &mut self.touched[sheet];
+            *touched = Some(match *touched {
+                None => CellRange::cell(at),
+                Some(range) => CellRange {
+                    start: CellRef::new(
+                        range.start.row.min(at.row),
+                        range.start.col.min(at.col),
+                    ),
+                    end: CellRef::new(range.end.row.max(at.row), range.end.col.max(at.col)),
+                },
+            });
+            self.jobs.push(Job {
+                sheet,
+                at,
+                node,
+                state: State::Todo,
+                value: Value::Empty,
+            });
         }
         for job in 0..self.jobs.len() as u32 {
             self.settle(job);
         }
-        self.jobs
-            .into_iter()
-            .map(|job| (job.sheet, job.at, job.value))
-            .collect()
+        Outcome {
+            values: self
+                .jobs
+                .into_iter()
+                .map(|job| (job.sheet, job.at, job.value))
+                .collect(),
+            spills: self.spills,
+            reshaped: self.reshaped,
+            restless: self.restless,
+            used: self.used,
+        }
     }
 
     /// Calculates a formula, and before it every formula it reads.
@@ -239,7 +306,7 @@ impl<'a> Calc<'a> {
                 }
             };
             self.low = u32::MAX;
-            let value = self.calculate(i);
+            let (value, spread) = self.calculate(i);
             if self.stopped() {
                 todo.append(&mut self.missing);
                 continue;
@@ -255,12 +322,17 @@ impl<'a> Calc<'a> {
             // Everything started since goes back to this one and no
             // further: a circle, or this one alone.
             let alone = self.open.last() == Some(&job) && !read_itself;
+            if alone {
+                self.open.pop();
+                self.jobs[i].state = State::Done;
+                self.place(i, spread);
+                continue;
+            }
             while let Some(member) = self.open.pop() {
                 let part = &mut self.jobs[member as usize];
                 part.state = State::Done;
-                if !alone {
-                    part.value = Value::Error(CellError::Circular);
-                }
+                part.value = Value::Error(CellError::Circular);
+                self.place(member as usize, None);
                 if member == job {
                     break;
                 }
@@ -286,15 +358,96 @@ impl<'a> Calc<'a> {
         }
     }
 
-    fn calculate(&mut self, job: usize) -> Value {
+    /// What a formula gives: the value of its own cell, and all of them if
+    /// there are more.
+    fn calculate(&mut self, job: usize) -> (Value, Option<Arc<Array>>) {
         let node = self.jobs[job].node.clone();
         self.sheet = self.jobs[job].sheet;
         self.own = self.jobs[job].at;
+        let own = key(self.sheet, self.own);
+        if self.circular.is_some_and(|circular| circular.contains(&own)) {
+            return (Value::Error(CellError::Circular), None);
+        }
         self.scope = Scope::default();
         self.calls = 0;
         self.naming.clear();
+        self.reads_elsewhere = false;
         let result = self.eval(&node);
-        finish(self.single(result))
+        let result = self.settled(result);
+        if self.reads_elsewhere {
+            self.restless.push(own);
+        }
+        match result {
+            Val::Array(array) => (finish(array.get(0, 0).clone()), Some(array)),
+            other => (finish(self.single(other)), None),
+        }
+    }
+
+    /// Puts the values of a formula that gives more than one in the cells
+    /// around it, if they are free, and takes away those it put there
+    /// before.
+    fn place(&mut self, job: usize, spread: Option<Arc<Array>>) {
+        let (sheet, at) = (self.jobs[job].sheet, self.jobs[job].at);
+        let before = self.spills.get(sheet, at).map(|spill| spill.range);
+        let Some(values) = spread else {
+            if before.is_some() || self.spills.is_blocked(sheet, at) {
+                Arc::make_mut(&mut self.spills).take(sheet, at);
+            }
+            if let Some(range) = before {
+                self.reshaped.push((sheet, at, range));
+            }
+            return;
+        };
+        let wanted = at
+            .offset(values.rows() as i64 - 1, values.cols() as i64 - 1)
+            .map(|end| CellRange { start: at, end });
+        let free = wanted.filter(|range| self.is_free(sheet, *range));
+        let spills = Arc::make_mut(&mut self.spills);
+        if let Some(range) = free {
+            spills.put(sheet, Spill { range, values });
+            if before == Some(range) {
+                return;
+            }
+            self.reshaped.extend(before.map(|range| (sheet, at, range)));
+            self.reshaped.push((sheet, at, range));
+            if let Some(used) = self.used.get_mut(sheet) {
+                let (row, col) = used.unwrap_or_default();
+                *used = Some((row.max(range.end.row), col.max(range.end.col)));
+            }
+            return;
+        }
+        self.jobs[job].value = Value::Error(CellError::Spill);
+        spills.take(sheet, at);
+        if let Some(wanted) = wanted {
+            spills.block(sheet, wanted);
+        }
+        if let Some(range) = before {
+            self.reshaped.push((sheet, at, range));
+        }
+    }
+
+    /// Whether a formula in the first cell of a range may spill over the
+    /// rest of it.
+    fn is_free(&self, sheet: usize, range: CellRange) -> bool {
+        let data = &self.sheets[sheet];
+        if data.props.merges.iter().any(|merge| merge.intersects(&range)) {
+            return false;
+        }
+        if self
+            .spills
+            .meeting(sheet, range)
+            .iter()
+            .any(|from| *from != range.start)
+        {
+            return false;
+        }
+        let mut free = true;
+        walk(data, range, &mut |at, cell| {
+            let blank = matches!(&cell.content, CellContent::Value(Value::Empty));
+            free = blank || at == range.start;
+            free
+        });
+        free
     }
 
     /// Whether the calculation has come to nothing, because a formula it
@@ -317,15 +470,74 @@ impl<'a> Calc<'a> {
         range: CellRange,
         f: &mut dyn FnMut(CellRef, &Value),
     ) {
+        let spilled = if self.spills.is_empty(sheet) {
+            Vec::new()
+        } else {
+            self.spills.meeting(sheet, range)
+        };
+        if spilled.is_empty() {
+            self.read_cells(sheet, range, f);
+            return;
+        }
+        let mut found: Vec<(CellRef, Value)> = Vec::new();
+        self.read_cells(sheet, range, &mut |at, value| found.push((at, value.clone())));
+        for from in spilled {
+            let stands = match self.work.get(&key(sheet, from)) {
+                None => true,
+                Some(&job) => match self.jobs[job as usize].state {
+                    State::Done => true,
+                    State::Todo => {
+                        self.missing.push(job);
+                        continue;
+                    }
+                    State::Open { index: low } | State::Held { low } => {
+                        self.low = self.low.min(low);
+                        false
+                    }
+                },
+            };
+            let Some(spill) = self.spills.get(sheet, from) else {
+                continue;
+            };
+            let Some(part) = spill.range.shared(range) else {
+                continue;
+            };
+            found.extend(part.iter().filter(|at| *at != from).map(|at| {
+                let value = if stands {
+                    spill.value(at)
+                } else {
+                    Value::Error(CellError::Circular)
+                };
+                (at, value)
+            }));
+        }
+        if self.missing.is_empty() {
+            found.sort_unstable_by_key(|(at, _)| *at);
+            for (at, value) in &found {
+                f(*at, value);
+            }
+        }
+    }
+
+    /// The same, but for what formulas have spilled there.
+    fn read_cells(
+        &mut self,
+        sheet: usize,
+        range: CellRange,
+        f: &mut dyn FnMut(CellRef, &Value),
+    ) {
         let Some(data) = self.sheets.get(sheet) else {
             return;
         };
         let circular = Value::Error(CellError::Circular);
+        // Whether any formula of the range is being calculated.
+        let touched = self.touched[sheet].is_some_and(|touched| touched.intersects(&range));
         let mut visit = |at: CellRef, cell: &Cell| {
             let value = match &cell.content {
                 CellContent::Value(Value::Empty) => return,
                 CellContent::Value(value) => value,
-                CellContent::Formula { cached, .. } => match self.work.get(&(sheet, at)) {
+                CellContent::Formula { cached, .. } if !touched => cached,
+                CellContent::Formula { cached, .. } => match self.work.get(&key(sheet, at)) {
                     None => cached,
                     Some(&job) => {
                         let done = &self.jobs[job as usize];
@@ -335,11 +547,7 @@ impl<'a> Calc<'a> {
                                 self.missing.push(job);
                                 return;
                             }
-                            State::Open { index } => {
-                                self.low = self.low.min(index);
-                                &circular
-                            }
-                            State::Held { low } => {
+                            State::Open { index: low } | State::Held { low } => {
                                 self.low = self.low.min(low);
                                 &circular
                             }
@@ -360,34 +568,18 @@ impl<'a> Calc<'a> {
         let Some((last_row, last_col)) = self.used[sheet] else {
             return;
         };
-        let (left, right) = (range.start.col, range.end.col.min(last_col));
-        let last = CellRef::new(range.end.row.min(last_row), right);
-        if range.start.row > last.row || left > right {
+        if range.start.row > last_row || range.start.col > last_col {
             return;
         }
-        // Cells are kept row by row, so those of a narrow range lie among
-        // others: a few are passed over, more are jumped.
-        let mut from = range.start;
-        'jump: loop {
-            let mut passed = 0;
-            for (at, cell) in data.cells.range(from..=last) {
-                if at.col < left || at.col > right {
-                    passed += 1;
-                    if passed < 12 {
-                        continue;
-                    }
-                    let row = at.row + u32::from(at.col > right);
-                    if row > last.row {
-                        return;
-                    }
-                    from = CellRef::new(row, left);
-                    continue 'jump;
-                }
-                passed = 0;
-                visit(*at, cell);
-            }
-            return;
-        }
+        let end = CellRef::new(range.end.row.min(last_row), range.end.col.min(last_col));
+        let range = CellRange {
+            start: range.start,
+            end,
+        };
+        walk(data, range, &mut |at, cell| {
+            visit(at, cell);
+            true
+        });
     }
 
     /// The last row and column a sheet uses, if it uses any.
@@ -552,8 +744,8 @@ impl<'a> Calc<'a> {
                 })
             }
             Node::Spilled(e) => {
-                let _ = self.eval(e);
-                Val::err(CellError::Ref)
+                let val = self.eval(e);
+                self.all_of(&val)
             }
             Node::Binary(op, a, b) => {
                 let left = self.eval(a);
@@ -597,6 +789,26 @@ impl<'a> Calc<'a> {
                 scope: self.scope.clone(),
             })),
         }
+    }
+
+    /// `A1#`: everything the formula in a cell gives.
+    fn all_of(&mut self, val: &Val) -> Val {
+        let Val::Area(sheet, range) = *val else {
+            return Val::err(CellError::Ref);
+        };
+        let at = range.start;
+        let formula = self
+            .sheets
+            .get(sheet)
+            .and_then(|sheet| sheet.cell(at))
+            .is_some_and(|cell| cell.formula_text().is_some());
+        if range.end != at || !formula {
+            return Val::err(CellError::Ref);
+        }
+        // Its size is known once it is calculated.
+        let _ = self.cell(sheet, at);
+        let whole = self.spills.get(sheet, at).map_or(range, |spill| spill.range);
+        Val::Area(sheet, whole)
     }
 
     fn defined(&mut self, name: &Arc<str>) -> Val {
@@ -1134,7 +1346,7 @@ fn join_references(op: BinaryOp, left: Val, right: Val) -> Val {
 
 /// A formula's final value: an empty result shows as 0, and numbers that
 /// are not finite are `#NUM!`.
-fn finish(value: Value) -> Value {
+pub(crate) fn finish(value: Value) -> Value {
     match value {
         Value::Empty => Value::Number(0.0),
         other => finite(other),
@@ -1221,34 +1433,50 @@ fn is_odd_root(y: f64) -> bool {
     whole % 2.0 != 0.0 && (root - whole).abs() <= whole.abs() * 4e-15
 }
 
+/// Calls `f` on the cells of a range, row by row, until it gives `false`.
+fn walk(sheet: &Sheet, range: CellRange, f: &mut dyn FnMut(CellRef, &Cell) -> bool) {
+    let (left, right) = (range.start.col, range.end.col);
+    // Cells are kept row by row, so those of a narrow range lie among
+    // others: a few are passed over, more are jumped.
+    let mut from = range.start;
+    'jump: loop {
+        let mut passed = 0;
+        for (at, cell) in sheet.cells.range(from..=range.end) {
+            if at.col < left || at.col > right {
+                passed += 1;
+                if passed < 12 {
+                    continue;
+                }
+                let row = at.row + u32::from(at.col > right);
+                if row > range.end.row {
+                    return;
+                }
+                from = CellRef::new(row, left);
+                continue 'jump;
+            }
+            passed = 0;
+            if !f(*at, cell) {
+                return;
+            }
+        }
+        return;
+    }
+}
+
 /// What a formula gives in a cell of a sheet, by the values the cells have.
 pub(crate) fn evaluate(
     sheets: &[Sheet],
     defined: &BTreeMap<String, DefinedName>,
     styles: &[CellStyle],
+    spills: &Arc<Spills>,
     (sheet, own): (usize, CellRef),
     formula: &str,
 ) -> Option<Vec<Vec<Value>>> {
-    let book = Book::new(sheets, defined, styles);
+    let book = Book::new(sheets, defined);
     let node = book.compile(formula, own)?;
-    Some(Calc::new(sheets, &book).whole(&node, sheet, own))
-}
-
-/// Recalculates a workbook's sheets in place.
-pub(crate) fn recalculate(
-    sheets: &mut [Sheet],
-    defined: &BTreeMap<String, DefinedName>,
-    styles: &[CellStyle],
-) {
-    let book = Book::new(sheets, defined, styles);
-    let results = Calc::new(sheets, &book).run();
-    for (s, at, value) in results {
-        if let Some(Cell {
-            content: CellContent::Formula { cached, .. },
-            ..
-        }) = sheets[s].cells.get_mut(&at)
-        {
-            *cached = value;
-        }
-    }
+    let circular = QuickSet::default();
+    let calc = Calc::new(sheets, &book, styles)
+        .with_spills(spills.clone(), &circular)
+        .within(sheets.iter().map(last_used).collect());
+    Some(calc.whole(&node, sheet, own))
 }

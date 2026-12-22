@@ -8,11 +8,13 @@
 //!
 //! Formulas are read by [`formula::parse`] into a tree that prints back as
 //! text, and evaluated with Excel's rules for the functions in
-//! [`formula::FUNCTIONS`]. The workbook recalculates every formula after
-//! each edit; a formula that refers to itself, directly or through other
-//! cells, gives [`CellError::Circular`]. Formulas Kernova cannot evaluate
-//! (unknown functions, array constants, table references) keep the value
-//! they had, as read from a file.
+//! [`formula::FUNCTIONS`]. After each edit the workbook recalculates the
+//! formulas that depend on what changed; a formula that refers to itself,
+//! directly or through other cells, gives [`CellError::Circular`]. One that
+//! gives an array spills it over the empty cells around it
+//! ([`Workbook::spill_at`]). Formulas Kernova cannot evaluate (unknown
+//! functions, table references) keep the value they had, as read from a
+//! file.
 //!
 //! Every change goes through [`Workbook::edit`], which records a
 //! [`Transaction`]; [`History`] undoes and redoes them exactly, and a
@@ -23,6 +25,7 @@
 //! [`format`] shows values in Excel's General format and in common number
 //! formats; [`csv`] reads and writes CSV.
 
+mod calc;
 mod cell;
 pub mod csv;
 mod error;

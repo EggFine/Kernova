@@ -53,10 +53,10 @@ pub(crate) enum SheetRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct AreaRef {
     pub sheet: SheetRef,
-    top: Coord,
-    left: Coord,
-    bottom: Coord,
-    right: Coord,
+    pub top: Coord,
+    pub left: Coord,
+    pub bottom: Coord,
+    pub right: Coord,
 }
 
 impl AreaRef {
@@ -72,6 +72,27 @@ impl AreaRef {
                 self.right.from(own.col, MAX_COLS),
             ),
         )
+    }
+
+    /// The cells from its start that are as many as `other` has, if that is
+    /// the same number for every formula.
+    pub fn sized_as(&self, other: &AreaRef) -> Option<AreaRef> {
+        let end = |start: Coord, first: Coord, last: Coord| {
+            let more = match (first, last) {
+                (Coord::At(a), Coord::At(b)) => b as i32 - a as i32,
+                (Coord::By(a), Coord::By(b)) => b - a,
+                _ => return None,
+            };
+            Some(match start {
+                Coord::At(at) => Coord::At(u32::try_from(at as i32 + more).ok()?),
+                Coord::By(by) => Coord::By(by + more),
+            })
+        };
+        Some(AreaRef {
+            bottom: end(self.top, other.top, other.bottom)?,
+            right: end(self.left, other.left, other.right)?,
+            ..*self
+        })
     }
 
     /// The sheets and cells it covers, for a formula in `own`.

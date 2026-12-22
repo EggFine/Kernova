@@ -2,18 +2,19 @@
 //! back, evaluation and reference adjustment.
 
 pub mod ast;
-mod clock;
+pub(crate) mod clock;
 pub(crate) mod eval;
 pub mod functions;
 mod help;
-mod node;
+pub(crate) mod node;
 mod parse;
+pub(crate) mod reads;
 pub(crate) mod refs;
 mod scan;
 mod template;
 pub(crate) mod text_value;
 pub(crate) mod tokens;
-mod value;
+pub(crate) mod value;
 
 pub use ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};
 #[doc(hidden)]
