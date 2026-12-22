@@ -52,8 +52,8 @@ use per_block::{PerBlock, words};
 use search::Search;
 use tables::ColumnBorder;
 
-pub(crate) use comments::CommentTint;
 pub use comments::{CardColumn, CommentAnchor, CommentPlaces, author_color, comment_text};
+pub(crate) use comments::{CommentTint, authors_in, text_beside};
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
 pub(crate) use page_text::EdgeMark;
@@ -559,10 +559,11 @@ impl Editor {
     /// The document as PDF, laid out as the editor shows it at 100%.
     pub fn export_pdf(
         &mut self,
+        options: crate::pdf::PdfOptions,
         window: &mut Window,
     ) -> Result<crate::pdf::PdfFile, crate::pdf::PdfError> {
         let fonts = self.font_book(window);
-        crate::pdf::export_pdf(&self.doc, &fonts, window.text_system())
+        crate::pdf::export_pdf(&self.doc, options, &fonts, window.text_system())
     }
 
     fn font_book(&mut self, window: &Window) -> FontBook {

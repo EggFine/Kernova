@@ -1004,7 +1004,7 @@ fn pdf_targets_are_checked_before_anything_is_written() {
     let _ = std::fs::remove_file(&here);
     let open = Open::new(&doc, Range::collapsed(doc.start()));
     let prepared = prepare("export_pdf", &json!({ "path": here.to_str() }), &open);
-    assert!(matches!(prepared, Ok(Prepared::ExportPdf { path }) if path == here));
+    assert!(matches!(prepared, Ok(Prepared::ExportPdf { path, comments: None }) if path == here));
     assert!(refusal(&doc, "export_pdf", json!({ "path": "报告.docx" })).contains(".pdf"));
     assert!(refusal(&doc, "export_pdf", json!({ "path": "相对.pdf" })).contains("absolute"));
     std::fs::write(&here, b"%PDF").unwrap();

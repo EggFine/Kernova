@@ -13,6 +13,7 @@
 
 pub mod actions;
 pub mod breaking;
+pub mod card_stack;
 pub mod drawing;
 mod editor;
 mod element;
