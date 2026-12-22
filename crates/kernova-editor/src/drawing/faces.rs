@@ -1,12 +1,13 @@
 //! Which font file the letters of shaped text are in.
 
-use gpui_kit::{Font, FontStyle, ShapedLine, WindowTextSystem};
+use gpui_kit::{Font, FontStyle, LineLayout, WindowTextSystem};
 use kernova_drawing::letters::{Chosen, FontFiles};
 
-/// The face the piece at `piece` of a shaped line was written with;
+/// The face the piece at `piece` of a shaped `text` was written with;
 /// `wanted` is the font asked for there.
 pub(crate) fn face_of(
-    shaped: &ShapedLine,
+    text: &str,
+    shaped: &LineLayout,
     piece: usize,
     wanted: &Font,
     text_system: &WindowTextSystem,
@@ -24,7 +25,6 @@ pub(crate) fn face_of(
     }
     // A font it fell back to, such as an emoji's, has no name here, but its
     // glyphs tell: those that are of one letter alone.
-    let text: &str = &shaped.text;
     let mut starts: Vec<usize> = shaped
         .runs
         .iter()

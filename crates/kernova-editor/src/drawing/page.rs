@@ -307,7 +307,8 @@ fn write_shaped(
             if !inside.any(|index| (start..end).contains(&index)) {
                 continue;
             }
-            let Some(mut face) = face_of(shaped, index, &run.font, text_system) else {
+            let Some(mut face) = face_of(&shaped.text, shaped, index, &run.font, text_system)
+            else {
                 continue;
             };
             // Only Windows makes up a bold its fonts do not have.

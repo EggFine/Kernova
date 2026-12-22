@@ -34,3 +34,8 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 kernova-pdf.workspace = true
 kernova-pptx.workspace = true
 kernova-xlsx.workspace = true
+
+# Prints how fast a long document opens and takes keys.
+[[bench]]
+name = "long_document"
+harness = false

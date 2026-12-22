@@ -9,9 +9,11 @@
 use crate::drawing::faces::face_of;
 use crate::fonts::FontBook;
 use crate::layout::{
-    self, CellBox, DocumentLayout, Fragment, LayoutCache, PX_PER_PT, PageTextLine, Scale,
+    self, CellBox, DocumentLayout, Fragment, PX_PER_PT, Page, PlacedLine, TextPiece,
 };
-use gpui_kit::{Hsla, Pixels, ShapedLine, TextRun, WindowTextSystem, px};
+use gpui_kit::{
+    Hsla, LineLayout as GlyphLayout, Pixels, ShapedLine, TextRun, WindowTextSystem, px,
+};
 use kernova_document::{Document, ImageData, ImageFormat, ImageId};
 use kernova_drawing::letters::{Chosen, EMBOLDEN, FontFiles, SLANT};
 use krilla::color::rgb;
@@ -43,22 +45,23 @@ pub fn export_pdf(
     fonts: &FontBook,
     text_system: &WindowTextSystem,
 ) -> Result<PdfFile, PdfError> {
-    let scale = Scale(1.0);
-    let layout =
-        layout::layout_document(doc, fonts, text_system, scale, &mut LayoutCache::default());
+    let layout = DocumentLayout::new(doc, fonts, text_system);
     let mut writer = Writer::new(doc, text_system);
     let mut pdf = krilla::Document::new();
-    let geometry = layout.geometry;
-    let (width, height) = (pt(geometry.width), pt(geometry.height));
-    for page in 0..layout.page_count {
+    let pages = layout.page_count();
+    for (index, page) in layout.pages.iter().enumerate() {
+        let geometry = &page.geometry;
+        let (width, height) = (pt(geometry.width), pt(geometry.height));
         let Some(settings) = PageSettings::from_wh(width, height) else {
             return Err(PdfError::Write("页面大小不对".into()));
         };
         let mut pdf_page = pdf.start_page_with(settings);
         let mut surface = pdf_page.surface();
-        writer.page(&mut surface, &layout, page);
-        for line in layout::page_texts(doc, fonts, text_system, scale, page, layout.page_count) {
-            writer.page_text(&mut surface, &line);
+        writer.page(&mut surface, page);
+        for line in layout::page_texts(doc, fonts, text_system, geometry, index, pages) {
+            writer
+                .glyphs
+                .piece(&mut surface, &line.piece, &line.text, px(0.), line.baseline);
         }
         surface.finish();
         pdf_page.finish();
@@ -80,10 +83,7 @@ pub fn export_pdf(
     let bytes = pdf
         .finish()
         .map_err(|error| PdfError::Write(format!("{error:?}")))?;
-    Ok(PdfFile {
-        bytes,
-        pages: layout.page_count,
-    })
+    Ok(PdfFile { bytes, pages })
 }
 
 /// A length in the layout's pixels, at 100%, in points.
@@ -131,40 +131,30 @@ impl<'a> Writer<'a> {
 
     /// The body of a page: table lines, then each line's text, pictures,
     /// list marker and rule, then a table's heading rows drawn again.
-    fn page(&mut self, surface: &mut Surface<'_>, layout: &DocumentLayout, page: usize) {
-        let geometry = layout.geometry;
-        let origin = (geometry.margin_left, geometry.margin_top);
-        for cell in layout.cells.iter().filter(|cell| cell.page == page) {
-            self.cell_edges(surface, cell, origin, px(0.));
-        }
-        for index in layout.lines_on_page(page) {
-            self.line(surface, layout, index, px(0.));
-        }
-        for repeat in layout.repeats.iter().filter(|repeat| repeat.page == page) {
-            for cell in &layout.cells[repeat.cells.clone()] {
-                self.cell_edges(surface, cell, origin, repeat.dy);
-                for index in cell.lines.clone() {
-                    self.line(surface, layout, index, repeat.dy);
-                }
-            }
+    fn page(&mut self, surface: &mut Surface<'_>, page: &Page) {
+        self.lines(surface, &page.cells, &page.lines);
+        for repeated in &page.repeated {
+            self.lines(surface, &repeated.cells, &repeated.lines);
         }
     }
 
-    fn line(
-        &mut self,
-        surface: &mut Surface<'_>,
-        layout: &DocumentLayout,
-        index: usize,
-        dy: Pixels,
-    ) {
-        let geometry = layout.geometry;
-        let (placed, line) = layout.line(index);
-        let paragraph = &layout.paragraphs[placed.paragraph].1;
-        let top = geometry.margin_top + placed.y + dy;
-        let left = geometry.margin_left + line.left;
-        let baseline = top + line.baseline;
-        for fragment in &line.fragments {
-            self.fragment(surface, fragment, left, baseline);
+    fn lines(&mut self, surface: &mut Surface<'_>, cells: &[CellBox], lines: &[PlacedLine]) {
+        for cell in cells {
+            self.cell_edges(surface, cell);
+        }
+        for line in lines {
+            self.line(surface, line);
+        }
+    }
+
+    fn line(&mut self, surface: &mut Surface<'_>, placed: &PlacedLine) {
+        let paragraph = &placed.paragraph;
+        let line = placed.layout();
+        let left = placed.at.x + line.left;
+        let baseline = placed.at.y + line.baseline;
+        for piece in &line.pieces {
+            let text = &paragraph.text[piece.range.clone()];
+            self.glyphs.piece(surface, piece, text, left, baseline);
         }
         for image in &line.images {
             let Some(picture) = self.image(image.image) else {
@@ -183,15 +173,16 @@ impl<'a> Writer<'a> {
         }
         if placed.line == 0 {
             if let Some(marker) = &paragraph.marker {
-                self.fragment(surface, marker, geometry.margin_left, baseline);
+                let text = &marker.text;
+                self.glyphs
+                    .piece(surface, &marker.piece, text, placed.at.x, baseline);
             }
-            if paragraph.rule {
-                let y = top + line.height / 2.;
+            if let Some(rule) = &paragraph.rule {
                 rect(
                     surface,
-                    pt(geometry.margin_left),
-                    pt(y),
-                    pt(geometry.content_width),
+                    pt(placed.at.x + rule.start),
+                    pt(placed.at.y + line.height / 2.),
+                    pt(rule.end - rule.start),
                     0.75,
                     fill(gpui_kit::rgb(0x999999).into()),
                 );
@@ -199,37 +190,16 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn page_text(&mut self, surface: &mut Surface<'_>, line: &PageTextLine) {
-        self.glyphs
-            .shaped(surface, &line.shaped, &line.runs, line.x, line.baseline);
-    }
-
-    fn fragment(
-        &mut self,
-        surface: &mut Surface<'_>,
-        fragment: &Fragment,
-        left: Pixels,
-        baseline: Pixels,
-    ) {
-        self.glyphs.fragment(surface, fragment, left, baseline);
-    }
-
     /// A table cell's top and left edges, and its right and bottom ones
     /// where no neighbour draws them. Tables without borders print none.
-    fn cell_edges(
-        &mut self,
-        surface: &mut Surface<'_>,
-        cell: &CellBox,
-        (left, top): (Pixels, Pixels),
-        dy: Pixels,
-    ) {
+    fn cell_edges(&mut self, surface: &mut Surface<'_>, cell: &CellBox) {
         if !cell.borders {
             return;
         }
         let line = 0.5;
         let black = fill(gpui_kit::black());
-        let x = pt(left + cell.bounds.left());
-        let y = pt(top + cell.bounds.top() + dy);
+        let x = pt(cell.bounds.left());
+        let y = pt(cell.bounds.top());
         let (w, h) = (pt(cell.bounds.size.width), pt(cell.bounds.size.height));
         let across = w + if cell.right_edge { line } else { 0.0 };
         rect(surface, x, y, across, line, black.clone());
@@ -305,13 +275,40 @@ impl<'a> GlyphWriter<'a> {
         );
     }
 
+    /// Draws a piece of a line whose start is at `left` and baseline at
+    /// `baseline`, in the layout's pixels at 100%. `text` is what it shows.
+    pub fn piece(
+        &mut self,
+        surface: &mut Surface<'_>,
+        piece: &TextPiece,
+        text: &str,
+        left: Pixels,
+        baseline: Pixels,
+    ) {
+        let (x, baseline) = (left + piece.x, baseline - piece.baseline_shift);
+        self.glyphs(surface, &piece.glyphs, text, &piece.runs, x, baseline);
+    }
+
     /// Draws shaped text whose start is at `x` and baseline at `baseline`,
-    /// in the layout's pixels at 100%: highlights first, then glyphs, then
-    /// underlines and strikethroughs.
+    /// in the layout's pixels at 100%.
     pub fn shaped(
         &mut self,
         surface: &mut Surface<'_>,
         shaped: &ShapedLine,
+        runs: &[TextRun],
+        x: Pixels,
+        baseline: Pixels,
+    ) {
+        self.glyphs(surface, shaped, &shaped.text, runs, x, baseline);
+    }
+
+    /// Draws the glyphs of `text`: highlights first, then glyphs, then
+    /// underlines and strikethroughs.
+    fn glyphs(
+        &mut self,
+        surface: &mut Surface<'_>,
+        shaped: &GlyphLayout,
+        text: &str,
         runs: &[TextRun],
         x: Pixels,
         baseline: Pixels,
@@ -361,7 +358,6 @@ impl<'a> GlyphWriter<'a> {
             });
             found.unwrap_or(runs.len().saturating_sub(1))
         };
-        let text: &str = &shaped.text;
         let mut start = 0;
         while start < glyphs.len() {
             let (piece, first) = glyphs[start];
@@ -373,7 +369,7 @@ impl<'a> GlyphWriter<'a> {
             let end = (start..glyphs.len())
                 .find(|&i| glyphs[i].0 != piece || run_at(glyphs[i].1.index) != within)
                 .unwrap_or(glyphs.len());
-            let face = face_of(shaped, piece, &run.font, self.text_system);
+            let face = face_of(text, shaped, piece, &run.font, self.text_system);
             if let Some(font) = face.and_then(|face| self.font(face)) {
                 let mut pdf_glyphs = Vec::with_capacity(end - start);
                 for i in start..end {

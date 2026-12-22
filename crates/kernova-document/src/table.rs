@@ -8,6 +8,9 @@
 //! has at least one paragraph. [`Document::edit`](crate::Document::edit)
 //! refuses an edit that would break this.
 
+use crate::EditError;
+use crate::attributes::{Change, make};
+use crate::step::{Lines, Setting};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -18,7 +21,7 @@ use std::str::FromStr;
 /// Displayed and parsed as `t<number>`, for example `t2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct TableId(pub u32);
+pub struct TableId(pub u64);
 
 impl fmt::Display for TableId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -34,13 +37,17 @@ impl FromStr for TableId {
     }
 }
 
+/// Names a row or a column of a table; unique among the table's rows, or its
+/// columns.
+pub type LineId = u64;
+
 /// The cell a paragraph is in: its table, and the ids of the cell's row and
 /// column in the table's [`TableDef`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CellRef {
     pub table: TableId,
-    pub row: u32,
-    pub column: u32,
+    pub row: LineId,
+    pub column: LineId,
 }
 
 /// A column of a table.
@@ -48,7 +55,7 @@ pub struct CellRef {
 pub struct TableColumn {
     /// Named by the [`CellRef`]s of the column's cells; unique among the
     /// table's columns.
-    pub id: u32,
+    pub id: LineId,
     /// Width in points.
     pub width: f32,
 }
@@ -58,7 +65,7 @@ pub struct TableColumn {
 pub struct TableRow {
     /// Named by the [`CellRef`]s of the row's cells; unique among the
     /// table's rows.
-    pub id: u32,
+    pub id: LineId,
     /// A heading row, which Word repeats at the top of each page the table
     /// runs onto, and Markdown writes as the table's header.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -70,8 +77,8 @@ pub struct TableRow {
 /// covered: they have no paragraphs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellMerge {
-    pub row: u32,
-    pub column: u32,
+    pub row: LineId,
+    pub column: LineId,
     pub rows: u32,
     pub columns: u32,
 }
@@ -111,13 +118,13 @@ impl TableDef {
         TableDef {
             columns: (0..columns)
                 .map(|id| TableColumn {
-                    id: id as u32,
+                    id: id as LineId,
                     width: column_width,
                 })
                 .collect(),
             rows: (0..rows.max(1))
                 .map(|id| TableRow {
-                    id: id as u32,
+                    id: id as LineId,
                     header: false,
                 })
                 .collect(),
@@ -131,11 +138,11 @@ impl TableDef {
         self.columns.iter().map(|column| column.width).sum()
     }
 
-    pub fn row_index(&self, id: u32) -> Option<usize> {
+    pub fn row_index(&self, id: LineId) -> Option<usize> {
         self.rows.iter().position(|row| row.id == id)
     }
 
-    pub fn column_index(&self, id: u32) -> Option<usize> {
+    pub fn column_index(&self, id: LineId) -> Option<usize> {
         self.columns.iter().position(|column| column.id == id)
     }
 
@@ -192,15 +199,19 @@ impl TableDef {
     }
 
     /// Sets the merged cells from areas of the grid, leaving out those of
-    /// one cell or reaching past it.
+    /// one cell or reaching past it. They are kept in reading order.
     pub fn set_areas(&mut self, areas: impl IntoIterator<Item = Area>) {
-        let merges = areas
+        let mut areas: Vec<Area> = areas
             .into_iter()
             .filter(|(rows, columns)| {
                 rows.len() * columns.len() > 1
                     && rows.end <= self.rows.len()
                     && columns.end <= self.columns.len()
             })
+            .collect();
+        areas.sort_by_key(|(rows, columns)| (rows.start, columns.start));
+        let merges = areas
+            .into_iter()
             .map(|(rows, columns)| CellMerge {
                 row: self.rows[rows.start].id,
                 column: self.columns[columns.start].id,
@@ -212,7 +223,7 @@ impl TableDef {
     }
 
     /// The index of each row id and of each column id.
-    fn index_maps(&self) -> (HashMap<u32, usize>, HashMap<u32, usize>) {
+    fn index_maps(&self) -> (HashMap<LineId, usize>, HashMap<LineId, usize>) {
         let rows = self.rows.iter().enumerate().map(|(i, row)| (row.id, i));
         let columns = self.columns.iter().enumerate();
         (
@@ -261,7 +272,7 @@ impl TableDef {
 
     /// The grid with `ids` new rows before the row at `index`. A merged cell
     /// they go through grows.
-    pub fn with_rows_inserted(&self, index: usize, ids: &[u32]) -> TableDef {
+    pub fn with_rows_inserted(&self, index: usize, ids: &[LineId]) -> TableDef {
         let mut grid = self.clone();
         let areas = self.areas();
         let rows = ids.iter().map(|&id| TableRow { id, header: false });
@@ -277,7 +288,7 @@ impl TableDef {
 
     /// The grid with `ids` new columns of `width` points before the column
     /// at `index`. A merged cell they go through grows.
-    pub fn with_columns_inserted(&self, index: usize, ids: &[u32], width: f32) -> TableDef {
+    pub fn with_columns_inserted(&self, index: usize, ids: &[LineId], width: f32) -> TableDef {
         let mut grid = self.clone();
         let areas = self.areas();
         let columns = ids.iter().map(|&id| TableColumn { id, width });
@@ -293,7 +304,7 @@ impl TableDef {
 
     /// The grid without the rows `ids`. A merged cell shrinks, or goes with
     /// its last row.
-    pub fn with_rows_removed(&self, ids: &[u32]) -> TableDef {
+    pub fn with_rows_removed(&self, ids: &[LineId]) -> TableDef {
         let mut grid = self.clone();
         let areas = self.areas();
         let keep: Vec<bool> = self.rows.iter().map(|row| !ids.contains(&row.id)).collect();
@@ -308,7 +319,7 @@ impl TableDef {
 
     /// The grid without the columns `ids`. A merged cell shrinks, or goes
     /// with its last column.
-    pub fn with_columns_removed(&self, ids: &[u32]) -> TableDef {
+    pub fn with_columns_removed(&self, ids: &[LineId]) -> TableDef {
         let mut grid = self.clone();
         let areas = self.areas();
         let keep: Vec<bool> = self
@@ -385,24 +396,10 @@ impl TableDef {
         grid
     }
 
-    /// An id for a new row.
-    pub fn next_row_id(&self) -> u32 {
-        self.rows.iter().map(|row| row.id + 1).max().unwrap_or(0)
-    }
-
-    /// An id for a new column.
-    pub fn next_column_id(&self) -> u32 {
-        self.columns
-            .iter()
-            .map(|column| column.id + 1)
-            .max()
-            .unwrap_or(0)
-    }
-
     /// Whether the grid is usable: some rows and columns, not too many, ids
     /// unique and widths positive.
     pub fn is_valid(&self) -> bool {
-        let unique = |ids: Vec<u32>| {
+        let unique = |ids: Vec<LineId>| {
             let mut sorted = ids.clone();
             sorted.sort_unstable();
             sorted.dedup();
@@ -437,6 +434,167 @@ impl TableDef {
     }
 }
 
+/// Changing a grid step by step; see [`Step`](crate::Step). Merged cells are
+/// told by the rows and columns they start and end at, so that rows or
+/// columns put inside one make it larger.
+impl TableDef {
+    /// Puts the merged cells in reading order, as two grids with the same
+    /// ones are equal.
+    pub(crate) fn sort_merges(&mut self) {
+        if self.merges.len() < 2 {
+            return;
+        }
+        let (rows, columns) = self.index_maps();
+        self.merges.sort_by_key(|merge| {
+            let row = rows.get(&merge.row).copied();
+            (row, columns.get(&merge.column).copied())
+        });
+    }
+
+    pub(crate) fn insert_lines(
+        &mut self,
+        after: Option<LineId>,
+        lines: &Lines,
+    ) -> Result<(), EditError> {
+        let index = self.line_index_after(after, lines)?;
+        let ids = lines.ids();
+        if ids.iter().any(|id| self.line_index(lines, *id).is_some()) {
+            return Err(EditError::Mismatch);
+        }
+        let areas = self.areas();
+        let rows_go_in = match lines {
+            Lines::Rows(rows) => {
+                self.rows.splice(index..index, rows.iter().copied());
+                true
+            }
+            Lines::Columns(columns) => {
+                self.columns.splice(index..index, columns.iter().copied());
+                false
+            }
+        };
+        self.set_areas(areas.into_iter().map(|(rows, columns)| match rows_go_in {
+            true => (insert_into(rows, index, ids.len()), columns),
+            false => (rows, insert_into(columns, index, ids.len())),
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn delete_lines(
+        &mut self,
+        after: Option<LineId>,
+        lines: &Lines,
+    ) -> Result<(), EditError> {
+        let start = self.line_index_after(after, lines)?;
+        let end = start + lines.ids().len();
+        let stand = match lines {
+            Lines::Rows(rows) => self.rows.get(start..end) == Some(rows),
+            Lines::Columns(columns) => self.columns.get(start..end) == Some(columns),
+        };
+        let areas = self.areas();
+        let along = |area: &Area| match lines {
+            Lines::Rows(_) => area.0.clone(),
+            Lines::Columns(_) => area.1.clone(),
+        };
+        let gone = start..end;
+        let cut = areas
+            .iter()
+            .map(along)
+            .any(|range| gone.contains(&range.start) || (gone.contains(&(range.end - 1))));
+        if !stand || cut {
+            return Err(EditError::Mismatch);
+        }
+        // What is left of an area that has some of the lines inside it.
+        let shrink = |range: Range<usize>| {
+            let before = |index: usize| index - (index.min(end) - index.min(start));
+            before(range.start)..before(range.end)
+        };
+        match lines {
+            Lines::Rows(_) => drop(self.rows.drain(gone)),
+            Lines::Columns(_) => drop(self.columns.drain(gone)),
+        }
+        self.set_areas(areas.into_iter().map(|(rows, columns)| match lines {
+            Lines::Rows(_) => (shrink(rows), columns),
+            Lines::Columns(_) => (rows, shrink(columns)),
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn apply_setting(&mut self, setting: &Setting) -> bool {
+        match setting {
+            Setting::Table(_, change) => make(change, self),
+            Setting::Row(_, id, change) => {
+                let row = self.rows.iter_mut().find(|row| row.id == *id);
+                row.is_some_and(|row| make(change, row))
+            }
+            Setting::Column(_, id, change) => {
+                let column = self.columns.iter_mut().find(|column| column.id == *id);
+                column.is_some_and(|column| make(change, column))
+            }
+            Setting::Merge(_, cell, change) => self.set_reach(*cell, change).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The row and column each merged cell ends at, by the row and column it
+    /// starts at, in reading order.
+    pub(crate) fn reaches(&self) -> Vec<((LineId, LineId), (LineId, LineId))> {
+        let areas = self.areas().into_iter();
+        areas
+            .filter_map(|(rows, columns)| {
+                let cell = |row: usize, column: usize| {
+                    Some((self.rows.get(row)?.id, self.columns.get(column)?.id))
+                };
+                let first = cell(rows.start, columns.start)?;
+                Some((first, cell(rows.end - 1, columns.end - 1)?))
+            })
+            .collect()
+    }
+
+    /// Changes how far the merged cell at a row and column reaches, if it
+    /// reaches as far as the change says it did.
+    fn set_reach(
+        &mut self,
+        (row, column): (LineId, LineId),
+        change: &Change<Option<(LineId, LineId)>>,
+    ) -> Option<()> {
+        let start = (self.row_index(row)?, self.column_index(column)?);
+        let is_it = |merge: &CellMerge| (merge.row, merge.column) == (row, column);
+        let area = |(last_row, last_column): (LineId, LineId)| {
+            let end = (self.row_index(last_row)?, self.column_index(last_column)?);
+            let fits = end.0 >= start.0 && end.1 >= start.1 && end != start;
+            fits.then(|| CellMerge {
+                row,
+                column,
+                rows: (end.0 - start.0 + 1) as u32,
+                columns: (end.1 - start.1 + 1) as u32,
+            })
+        };
+        let old = change.old.map(|end| area(end).ok_or(())).transpose().ok()?;
+        let new = change.new.map(|end| area(end).ok_or(())).transpose().ok()?;
+        if self.merges.iter().find(|merge| is_it(merge)).copied() != old {
+            return None;
+        }
+        self.merges.retain(|merge| !is_it(merge));
+        self.merges.extend(new);
+        self.sort_merges();
+        Some(())
+    }
+
+    fn line_index(&self, lines: &Lines, id: LineId) -> Option<usize> {
+        match lines {
+            Lines::Rows(_) => self.row_index(id),
+            Lines::Columns(_) => self.column_index(id),
+        }
+    }
+
+    fn line_index_after(&self, after: Option<LineId>, lines: &Lines) -> Result<usize, EditError> {
+        match after {
+            None => Ok(0),
+            Some(id) => Ok(self.line_index(lines, id).ok_or(EditError::Mismatch)? + 1),
+        }
+    }
+}
+
 /// Where a table's merged cells are, from [`TableDef::area_grid`]: for each
 /// cell of the grid, the merged cell that covers it, so that looking up
 /// every cell of a table takes time in proportion to its size.
@@ -447,8 +605,8 @@ pub struct AreaGrid {
     /// For each cell, row by row, the index in `areas` of the merged cell
     /// covering it, or `u32::MAX` for none.
     cells: Vec<u32>,
-    rows_by_id: HashMap<u32, usize>,
-    columns_by_id: HashMap<u32, usize>,
+    rows_by_id: HashMap<LineId, usize>,
+    columns_by_id: HashMap<LineId, usize>,
     /// Whether some merged cells overlap; the first one listed then wins,
     /// as in [`TableDef::area_at`].
     overlapping: bool,
@@ -566,13 +724,11 @@ mod tests {
         let table = TableDef::new(2, 3, 300.0);
         assert!(table.is_valid());
         assert_eq!(table.width(), 300.0);
-        let cells: Vec<(u32, u32)> = table
+        let cells: Vec<(LineId, LineId)> = table
             .cells(TableId(1))
             .map(|cell| (cell.row, cell.column))
             .collect();
         assert_eq!(cells, [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]);
-        assert_eq!(table.next_row_id(), 2);
-        assert_eq!(table.next_column_id(), 3);
         let json = serde_json::to_string(&table).unwrap();
         assert!(!json.contains("borders"), "{json}");
         assert_eq!(serde_json::from_str::<TableDef>(&json).unwrap(), table);
@@ -582,7 +738,7 @@ mod tests {
     fn merged_cells_cover_others_and_follow_rows_and_columns() {
         let table = TableDef::new(3, 3, 300.0).with_merged(0..2, 0..2);
         assert!(table.is_valid());
-        let cells: Vec<(u32, u32)> = table
+        let cells: Vec<(LineId, LineId)> = table
             .cells(TableId(1))
             .map(|cell| (cell.row, cell.column))
             .collect();

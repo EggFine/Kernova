@@ -1,6 +1,6 @@
 //! Tables: inserting and changing them, their cells and their column edges.
 
-use super::{EditKind, Editor, PAGE_GAP, Selection, input::delete_selection};
+use super::{EditKind, Editor, Selection, input::delete_selection};
 use crate::layout;
 use gpui_kit::{Context, Pixels, Point, Window, px};
 use kernova_document::{CellRef, Paragraph, Position, TableDef, TableId, Tx};
@@ -53,7 +53,7 @@ pub(super) struct ColumnBorder {
     pub(super) column: usize,
     pub(super) page: usize,
     /// The edge's place from its page's left edge, and the top and bottom of
-    /// the table on the page, in pixels.
+    /// the table on the page, at 100%.
     pub(super) x: Pixels,
     pub(super) top: Pixels,
     pub(super) bottom: Pixels,
@@ -67,46 +67,34 @@ impl Editor {
     /// edge of a cell within three pixels of it.
     pub(super) fn column_border_at(&self, at: Point<Pixels>) -> Option<ColumnBorder> {
         let layout = self.layout.as_ref()?;
-        let geometry = layout.geometry;
-        let content = at - self.viewport.origin + self.scroll;
-        let stride = geometry.height + PAGE_GAP;
-        let page = ((content.y - PAGE_GAP) / stride).floor();
-        if page < 0.0 {
-            return None;
-        }
-        let page = page as usize;
-        let x = content.x - self.page_left(layout) - geometry.margin_left;
-        let y = content.y - self.page_top(layout, page) - geometry.margin_top;
-        let cell = layout.cells.iter().find(|cell| {
-            cell.page == page
-                && y >= cell.bounds.top()
-                && y <= cell.bounds.bottom()
-                && (x - cell.bounds.right()).abs() <= px(3.)
+        let (page, at) = self.on_page(layout, self.to_content(at));
+        let near = px(3.) / self.zoom;
+        let cells = &layout.pages[page].cells;
+        let cell = cells.iter().find(|cell| {
+            at.y >= cell.bounds.top()
+                && at.y <= cell.bounds.bottom()
+                && (at.x - cell.bounds.right()).abs() <= near
         })?;
-        let (top, bottom) = layout
-            .cells
-            .iter()
-            .filter(|other| other.table == cell.table && other.page == page)
-            .fold(
-                (cell.bounds.top(), cell.bounds.bottom()),
-                |(top, bottom), other| {
-                    (
-                        top.min(other.bounds.top()),
-                        bottom.max(other.bounds.bottom()),
-                    )
-                },
-            );
+        let (top, bottom) = cells.iter().filter(|other| other.table == cell.table).fold(
+            (cell.bounds.top(), cell.bounds.bottom()),
+            |(top, bottom), other| {
+                (
+                    top.min(other.bounds.top()),
+                    bottom.max(other.bounds.bottom()),
+                )
+            },
+        );
         Some(ColumnBorder {
             table: cell.table,
             column: cell.column + cell.column_span - 1,
             page,
-            x: geometry.margin_left + cell.bounds.right(),
-            top: geometry.margin_top + top,
-            bottom: geometry.margin_top + bottom,
+            x: cell.bounds.right(),
+            top,
+            bottom,
         })
     }
 
-    /// Moves a column edge by `delta` pixels: the column and the one after
+    /// Moves a column edge by `delta`, at 100%: the column and the one after
     /// it share the change, or the last column takes it alone.
     pub(super) fn resize_column(
         &mut self,
@@ -121,7 +109,7 @@ impl Editor {
         // Tables wider than the text between the margins are drawn smaller.
         let content = self.doc.page().content_width();
         let fit = (content / table.width()).min(1.0);
-        let points = f32::from(delta) / (layout::PX_PER_PT * self.zoom * fit);
+        let points = f32::from(delta) / (layout::PX_PER_PT * fit);
         let mut widths: Vec<f32> = table.columns.iter().map(|column| column.width).collect();
         let column = border.column;
         if column >= widths.len() || points.abs() < 0.1 {
@@ -286,8 +274,8 @@ impl Editor {
         let rows = first_rows.start.min(last_rows.start)..first_rows.end.max(last_rows.end);
         let columns =
             first_columns.start.min(last_columns.start)..first_columns.end.max(last_columns.end);
-        let row_ids: Vec<u32> = table.rows[rows.clone()].iter().map(|r| r.id).collect();
-        let column_ids: Vec<u32> = table.columns[columns.clone()]
+        let row_ids: Vec<u64> = table.rows[rows.clone()].iter().map(|r| r.id).collect();
+        let column_ids: Vec<u64> = table.columns[columns.clone()]
             .iter()
             .map(|c| c.id)
             .collect();

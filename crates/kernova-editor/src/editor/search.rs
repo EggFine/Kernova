@@ -29,9 +29,17 @@ impl Editor {
         self.search = (!query.is_empty()).then(|| Search {
             query: query.to_owned(),
             case_sensitive,
-            matches: Rc::new(self.doc.find(query, case_sensitive)),
+            matches: Rc::default(),
         });
+        self.find_matches();
         cx.notify();
+    }
+
+    /// Looks for the search's text again.
+    pub(super) fn find_matches(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.matches = Rc::new(self.doc.find(&search.query, search.case_sensitive));
+        }
     }
 
     /// Where the selection is among the search's matches, or `None` without
