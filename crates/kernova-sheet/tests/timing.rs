@@ -119,6 +119,17 @@ fn other_shapes() {
             "B7",
         ),
         (
+            "20 whole columns against a row of three",
+            &[
+                ("A1", "5"),
+                ("B1", "7"),
+                ("C1", "=SUMPRODUCT((A:A={5,6,7})*B:B)"),
+                ("D1", "=COUNT(HLOOKUP(A:A,A$1:B$3,{1,2,3},FALSE))"),
+            ],
+            20,
+            "A7",
+        ),
+        (
             "10 000 COUNTIFs over 10 000 rows",
             &[("A1", "5"), ("B1", "=COUNTIF(A$1:A$10000,A1)")],
             10_000,

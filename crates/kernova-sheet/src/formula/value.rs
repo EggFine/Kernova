@@ -399,17 +399,57 @@ pub(crate) fn zip_arrays(arrays: &[&Array], mut f: impl FnMut(&[&Value]) -> Valu
     if mixed {
         (held_rows, held_cols) = (rows, cols);
     }
-    if held_rows as u64 * held_cols as u64 > MAX_ARRAY {
-        return Err(CellError::Num);
-    }
     let place = |a: &Array, r: usize, c: usize| -> Option<(usize, usize)> {
         let r = if a.rows == 1 { 0 } else { r };
         let c = if a.cols == 1 { 0 } else { c };
         (r < a.rows && c < a.cols).then_some((r, c))
     };
+    // Below what the arrays of many rows hold, one row is like the next
+    // even where a row goes with them, as in `A:A={"x","y"}`. Mostly it is
+    // the same all along too, and then that is the rest; so with columns.
+    let used = |side: fn(&Array) -> (usize, usize)| {
+        let sides = arrays.iter().map(|a| side(a));
+        let held = sides.filter(|(len, _)| *len > 1).map(|(_, held)| held);
+        held.max().unwrap_or(0)
+    };
+    let (below, right) = (
+        used(|a| (a.rows, a.held_rows)),
+        used(|a| (a.cols, a.held_cols)),
+    );
+    let mut at = |r: usize, c: usize| {
+        let args: Vec<&Value> = arrays
+            .iter()
+            .filter_map(|a| place(a, r, c).map(|(r, c)| a.get(r, c)))
+            .collect();
+        f(&args)
+    };
+    let mut row_below: Vec<Value> = Vec::new();
+    if !mixed && below < held_rows {
+        row_below = (0..held_cols).map(|c| at(below, c)).collect();
+        let corner = (held_cols < cols).then(|| at(below, cols - 1));
+        let mut others = row_below.iter().skip(1).chain(&corner);
+        if others.all(|value| *value == row_below[0]) {
+            held_rows = below.max(1);
+        }
+    }
+    if !mixed && right < held_cols {
+        let column: Vec<Value> = (0..held_rows).map(|r| at(r, right)).collect();
+        let corner = (held_rows < rows).then(|| at(rows - 1, right));
+        let mut others = column.iter().skip(1).chain(&corner);
+        if others.all(|value| *value == column[0]) {
+            held_cols = right.max(1);
+        }
+    }
+    if held_rows as u64 * held_cols as u64 > MAX_ARRAY {
+        return Err(CellError::Num);
+    }
     let mut args: Vec<&Value> = Vec::with_capacity(arrays.len());
     let mut data = Vec::with_capacity(held_rows * held_cols);
     for r in 0..held_rows {
+        if r >= below && !row_below.is_empty() {
+            data.extend_from_slice(&row_below[..held_cols]);
+            continue;
+        }
         for c in 0..held_cols {
             args.clear();
             for a in arrays {
@@ -760,6 +800,66 @@ mod tests {
         let grid = zip_arrays(&[&whole, &row], |v| v[1].clone()).unwrap();
         assert_eq!((grid.rows(), grid.cols()), (1000, 2));
         assert_eq!(*grid.get(999, 1), n(2.));
+        assert_eq!(grid.held().0, 1000);
+        // Unless what comes of it is the same.
+        let is = |v: &[&Value]| Value::Bool(v[0] == v[1]);
+        let grid = zip_arrays(&[&whole, &row], is).unwrap();
+        assert_eq!((grid.rows(), grid.cols(), grid.held()), (1000, 2, (2, 2)));
+        assert_eq!(*grid.get(1, 1), Value::Bool(true));
+        assert_eq!(*grid.get(999, 1), Value::Bool(false));
+        let turned = zip_arrays(&[&row.transposed(), &whole.transposed()], is).unwrap();
+        assert_eq!(turned, grid.transposed());
+        // An empty column, and one held to its end.
+        let empty = Array::with_rest((1000, 1), (0, 0), Vec::new(), Value::Empty);
+        let grid = zip_arrays(&[&empty, &row], is).unwrap();
+        assert_eq!((grid.held(), grid.rest()), ((1, 2), &Value::Bool(false)));
+        assert_eq!(grid.rest_count(), 1998);
+    }
+
+    /// Whatever is held, each place is what it would be alone.
+    #[test]
+    fn arrays_go_together_place_by_place() {
+        let mut state = 7u32;
+        let mut random = |below: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % below
+        };
+        for _ in 0..3000 {
+            let sides = [[1, 1], [6, 1], [1, 5], [6, 5], [3, 5], [6, 2]];
+            let mut array = || {
+                let most = if random(4) > 0 { 4 } else { 6 };
+                let [rows, cols] = sides[random(most)];
+                let held = match random(4) {
+                    0 => (rows, cols),
+                    _ => (random(rows + 1), random(cols + 1)),
+                };
+                let held = if held.0 * held.1 == 0 { (0, 0) } else { held };
+                let data = (0..held.0 * held.1).map(|_| n(random(2) as f64)).collect();
+                Array::with_rest((rows, cols), held, data, n(random(2) as f64))
+            };
+            let (a, b, c) = (array(), array(), array());
+            let sum = |v: &[&Value]| {
+                let numbers = v.iter().map(|v| match v {
+                    Value::Number(n) => *n,
+                    _ => 100.,
+                });
+                n((numbers.sum::<f64>() / 2.).floor())
+            };
+            let all = zip_arrays(&[&a, &b, &c], sum).unwrap();
+            for (r, c_) in (0..all.rows()).flat_map(|r| (0..all.cols()).map(move |c| (r, c))) {
+                let one = |array: &Array| {
+                    let r = if array.rows() == 1 { 0 } else { r };
+                    let c = if array.cols() == 1 { 0 } else { c_ };
+                    (r < array.rows() && c < array.cols()).then(|| array.get(r, c).clone())
+                };
+                let values: Option<Vec<Value>> = [&a, &b, &c].into_iter().map(one).collect();
+                let wanted = match &values {
+                    Some(values) => sum(&values.iter().collect::<Vec<_>>()),
+                    None => Value::Error(CellError::Na),
+                };
+                assert_eq!(*all.get(r, c_), wanted, "{a:?} {b:?} {c:?} at {r}, {c_}");
+            }
+        }
     }
 
     #[test]
