@@ -90,6 +90,16 @@ impl Stories {
     }
 }
 
+impl Source<'_> {
+    fn on_its_own(self, blocks: &[Block], width: Pixels) -> DocumentLayout {
+        let page = PageGeometry {
+            content_width: width,
+            ..PageGeometry::new(self.doc.page())
+        };
+        self.story(blocks, &page, FieldValues::SAMPLE)
+    }
+}
+
 impl DocumentLayout {
     /// A text beside the body on its own, in lines `width` wide at most.
     pub fn of_story(
@@ -104,11 +114,23 @@ impl DocumentLayout {
             fonts,
             text_system,
         };
-        let page = PageGeometry {
-            content_width: width,
-            ..PageGeometry::new(doc.page())
+        Some(source.on_its_own(doc.story(story)?, width))
+    }
+
+    /// The body on its own, in lines `width` wide at most, whatever its
+    /// pages are.
+    pub fn of_body(
+        doc: &Document,
+        width: Pixels,
+        fonts: &FontBook,
+        text_system: &WindowTextSystem,
+    ) -> DocumentLayout {
+        let source = Source {
+            doc,
+            fonts,
+            text_system,
         };
-        Some(source.story(doc.story(story)?, &page, FieldValues::SAMPLE))
+        source.on_its_own(doc.blocks(), width)
     }
 
     /// The header and the footer of a page. `doc` is the document this is

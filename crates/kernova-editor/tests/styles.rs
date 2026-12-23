@@ -249,6 +249,7 @@ fn new_styles_have_ids_of_their_own_and_none_goes_round() {
     assert_eq!(new_style_id(&doc, "Term 1").as_str(), "Term1");
     assert_eq!(new_style_id(&doc, "Title").as_str(), "Title1");
     assert_eq!(new_style_id(&doc, "章名").as_str(), "Style1");
+    assert_eq!(new_style_id(&doc, "样式 1").as_str(), "Style1");
     assert_eq!(new_style_id(&doc, "").as_str(), "Style1");
     let (normal, heading) = (StyleId::NORMAL, StyleId::heading(1));
     assert!(goes_round(&doc, &normal, &heading));
