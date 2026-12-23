@@ -3,6 +3,7 @@
 use super::Drawing;
 use crate::axes::Plane;
 use crate::data;
+use crate::dense::MOST_SMOOTH;
 use crate::labels::Anchor;
 use crate::layout::Layout;
 use crate::look;
@@ -97,7 +98,8 @@ fn series_line(
         let mut ink: Option<Outline> = None;
         let on_page: Vec<(f32, f32)> = piece.iter().map(|(_, place)| *place).collect();
         let mut whole = Path::new();
-        follow(&mut whole, &on_page, series.smooth, true);
+        let smooth = series.smooth && on_page.len() <= MOST_SMOOTH;
+        follow(&mut whole, &on_page, smooth, true);
         for (i, segment) in whole.segments.iter().enumerate().skip(1) {
             let line = look::line(chart, group, series, Some(piece[i].0));
             if line != ink || run.is_empty() {

@@ -11,6 +11,8 @@ pub enum EditError {
     SlideNotFound(SlideId),
     #[error("shape {0} does not exist")]
     ShapeNotFound(ShapeId),
+    #[error("the comment does not exist")]
+    CommentNotFound,
     #[error("image {0} does not exist")]
     UnknownImage(ImageId),
     #[error("the data is not a picture in a format Kernova knows")]

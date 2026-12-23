@@ -204,7 +204,7 @@ impl WorkbookWindow {
 
     /// Puts new objects on the sheet shown, in front, and selects them.
     /// `images` are the pictures they show, for a workbook without them.
-    fn add_objects(
+    pub(in crate::workbook) fn add_objects(
         &mut self,
         objects: Vec<(Object, Frame)>,
         images: HashMap<ImageId, ImageData>,

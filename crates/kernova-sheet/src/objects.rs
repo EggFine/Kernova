@@ -245,6 +245,8 @@ impl Workbook {
         let mut taken = BTreeSet::new();
         for index in 0..self.sheets.len() {
             let on = self.sheets[index].id;
+            let notes = &mut self.sheets[index].props.notes;
+            notes.values_mut().for_each(crate::Note::repair);
             let objects = std::mem::take(&mut self.sheets[index].objects.0);
             let mut sound = BTreeMap::new();
             for mut object in objects.into_values() {
@@ -540,7 +542,7 @@ impl Tx<'_> {
 }
 
 /// An anchor moved as the cell `from` is to `to`.
-fn moved_by(anchor: &Anchor, from: CellRef, to: CellRef) -> Anchor {
+pub(crate) fn moved_by(anchor: &Anchor, from: CellRef, to: CellRef) -> Anchor {
     let rows = i64::from(to.row) - i64::from(from.row);
     let cols = i64::from(to.col) - i64::from(from.col);
     let moved = |corner: &Corner| Corner {

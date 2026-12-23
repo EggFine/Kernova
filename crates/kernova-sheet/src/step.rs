@@ -635,7 +635,7 @@ impl Workbook {
         Ok(())
     }
 
-    /// Takes the merged ranges of a cut along.
+    /// Takes the merged ranges, comments and notes of a cut along.
     fn move_merges(&mut self, change: &Change, fi: usize, ti: usize) {
         let from = self.sheets[fi].id;
         let merges = std::mem::take(&mut self.sheets[fi].props.merges);
@@ -644,6 +644,10 @@ impl Workbook {
             let (sheet, range) = gone.unwrap_or((from, range));
             let index = if sheet == from { fi } else { ti };
             SheetSetting::Merged(range, true).put(&mut self.sheets[index].props);
+        }
+        // Those of the other sheet that the cut lands on are off already.
+        for (_, setting) in self.sheets[fi].props.take_comments(from, change) {
+            setting.put(&mut self.sheets[ti].props);
         }
     }
 
@@ -719,6 +723,7 @@ impl Sheet {
             false => self.cells.shift_columns(at, count),
         }
         self.props.follow(self.id, &step.change);
+        self.props.take_comments(self.id, &step.change);
         self.objects.follow(self.id, &step.change);
         Ok(())
     }
@@ -741,6 +746,7 @@ impl Sheet {
                 }
             });
         }
+        self.props.take_comments(self.id, &step.change);
         let moved = self.cells.take(*range);
         self.cells
             .extend(moved.into_iter().filter_map(|(at, cell)| {
