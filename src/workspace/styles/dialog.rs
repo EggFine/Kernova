@@ -391,6 +391,7 @@ impl Render for StyleForm {
                     .justify_between()
                     .children(is_paragraph.then(|| {
                         Segmented::new("style-page")
+                            .trough()
                             .small()
                             .child("字体")
                             .child("段落")

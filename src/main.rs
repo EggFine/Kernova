@@ -10,6 +10,7 @@ mod author;
 mod colours;
 mod file_window;
 mod frame_edit;
+mod looks;
 mod recovery;
 mod settings;
 mod slides;

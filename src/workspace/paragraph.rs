@@ -476,6 +476,7 @@ impl Render for ParagraphForm {
             (
                 "对齐方式",
                 Segmented::new("paragraph-alignment")
+                    .joined()
                     .small()
                     .child("左对齐")
                     .child("居中")
@@ -508,6 +509,7 @@ impl Render for ParagraphForm {
                             .gap_3()
                             .child(
                                 Segmented::new("paragraph-special")
+                                    .joined()
                                     .small()
                                     .child("无")
                                     .child("首行缩进")
