@@ -403,6 +403,10 @@ pub(super) fn update_calculation(
     now: Calculation,
     values_changed: bool,
 ) {
+    if was.from_1904 != now.from_1904 {
+        let properties = root.child_or_insert("x:workbookPr", WORKBOOK);
+        properties.put_attr("date1904", now.from_1904.then_some("1"));
+    }
     let changes = calculation(&was).into_iter().zip(calculation(&now));
     let changes = changes.filter(|((name, was), (_, now))| {
         // Only what is another now, for the file may say more of it than

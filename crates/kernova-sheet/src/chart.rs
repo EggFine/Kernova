@@ -75,6 +75,7 @@ impl Workbook {
         let (sheet, object) = self.object(id)?;
         let mut chart = object.chart()?.clone();
         self.fill_chart(&mut chart, sheet.id);
+        chart.date1904 = self.calculation().from_1904;
         // Text may name one of the theme's fonts.
         let fonts = &self.theme().fonts;
         chart.each_text(&mut |text| {
@@ -131,6 +132,7 @@ impl Workbook {
     /// What a source gives, or `None` if it is not of this workbook.
     /// Hidden rows and columns are left out unless `hidden`.
     fn read(&self, formula: &str, on: SheetId, hidden: bool) -> Option<Read> {
+        let _dates = self.dates();
         let sheet = |name: &str| {
             let mut sheets = self.sheets.iter();
             Some(sheets.find(|s| same_sheet_name(s.name(), name))?.id)

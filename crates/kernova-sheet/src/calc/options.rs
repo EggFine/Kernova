@@ -19,6 +19,11 @@ pub struct Calculation {
     pub iterations: u32,
     /// They stop once no value changes by as much as this.
     pub least_change: f64,
+    /// 使用 1904 日期系统: days are counted from 1904 and not from 1900, as
+    /// Excel on the Mac did for new workbooks until 2011. Excel files say so
+    /// in `workbookPr`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub from_1904: bool,
 }
 
 impl Calculation {
@@ -50,6 +55,7 @@ impl Default for Calculation {
             iterate: false,
             iterations: 100,
             least_change: 0.001,
+            from_1904: false,
         }
     }
 }

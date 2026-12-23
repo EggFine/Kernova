@@ -499,6 +499,7 @@ fn how_a_workbook_is_calculated_is_kept() {
         iterate: true,
         iterations: 7,
         least_change: 0.5,
+        ..Calculation::default()
     };
     assert_eq!(book.0.calculation(), options);
     book.put("A1", "4");

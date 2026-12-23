@@ -209,6 +209,9 @@ pub(crate) struct Calc<'a> {
     used: Vec<Option<(u32, u32)>>,
     /// Defined names being evaluated, to catch one that refers to itself.
     naming: Vec<Arc<str>>,
+    /// The formula being calculated has gone through one that Kernova cannot
+    /// read, such as the column of a table.
+    unread: bool,
     /// How many names the formula being calculated has gone through, and
     /// what they came to, once they are more than any sensible formula has.
     named: usize,
@@ -266,6 +269,7 @@ impl<'a> Calc<'a> {
             fixed: None,
             used: Vec::new(),
             naming: Vec::new(),
+            unread: false,
             named: 0,
             named_before: HashMap::new(),
             calls: 0,
@@ -539,6 +543,7 @@ impl<'a> Calc<'a> {
         self.calls = 0;
         self.steps = 0;
         self.naming.clear();
+        self.unread = false;
         self.named = 0;
         self.named_before.clear();
         self.reads_elsewhere = false;
@@ -546,6 +551,13 @@ impl<'a> Calc<'a> {
         let result = self.settled(result);
         if self.reads_elsewhere {
             self.restless.push(own);
+        }
+        // It keeps what the file says, as one does that Kernova cannot read
+        // itself.
+        if self.unread {
+            let cell = self.sheets[self.sheet].cell(self.own);
+            let before = cell.map_or(Value::Empty, |cell| cell.computed().clone());
+            return (before, None);
         }
         // Even then it has been calculated, for others go round in a circle
         // through it.
@@ -1101,6 +1113,10 @@ impl<'a> Calc<'a> {
     fn defined(&mut self, name: &Arc<str>) -> Val {
         let node = match self.book.defined.get(name) {
             Some(Some(node)) if !self.naming.contains(name) => node.clone(),
+            Some(None) => {
+                self.unread = true;
+                return Val::err(CellError::Name);
+            }
             _ => return Val::err(CellError::Name),
         };
         // Names that each use two others would take twice as long with every

@@ -598,7 +598,6 @@ impl Patch<'_, '_> {
                 strings: &mut strings,
                 same_styles: &same_styles,
                 headings,
-                date1904: self.base.date1904,
                 tables: &tables,
                 dropped,
                 formulas_changed: false,

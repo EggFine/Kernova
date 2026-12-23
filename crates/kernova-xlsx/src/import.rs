@@ -9,6 +9,7 @@ use crate::xstring::decode;
 use kernova_ooxml::package::{Relationship, rel_type};
 use kernova_ooxml::xml::{Element, parse_with};
 use kernova_ooxml::{Package, is_legacy_office};
+use kernova_sheet::format::Dates;
 use kernova_sheet::formula::{Names, offset_text, parse};
 use kernova_sheet::{
     AutoFilter, BorderLine, Borders, Calculation, Cell, CellContent, CellError, CellRange, CellRef,
@@ -190,7 +191,6 @@ pub(crate) struct Read {
     pub marks: Marks,
     /// The workbook's style for each cell format of the file.
     pub formats: Vec<StyleId>,
-    pub date1904: bool,
 }
 
 pub(crate) struct SheetPart {
@@ -262,10 +262,6 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
     if let Some(core) = reader.xml("docProps/core.xml")? {
         builder.meta(read_core(&core));
     }
-    let date1904 = workbook_xml
-        .child("x:workbookPr")
-        .and_then(|p| p.attr("date1904"))
-        .is_some_and(|v| v == "1" || v == "true");
     // 定义的名称 of the whole workbook; Excel's own (_xlnm.), hidden ones
     // and those of one sheet are not Kernova's.
     if let Some(names) = workbook_xml.child("x:definedNames") {
@@ -336,7 +332,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         strings: &strings,
         formats: &formats,
         theme: &theme,
-        date1904,
+        from_1904: calculation.from_1904,
         text_left: &text_left,
         names: &names,
         marks: &marks,
@@ -412,12 +408,6 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             "这个 Excel 工作簿中没有 Kernova 能打开的工作表。".into(),
         ));
     }
-    if date1904 {
-        warnings.add(
-            "1904",
-            "工作簿使用 1904 日期系统，Kernova 按 1900 日期系统显示；用公式算出的日期可能和 Excel 不同。",
-        );
-    }
     builder.active(active);
     Ok(Read {
         workbook: builder.build(),
@@ -430,7 +420,6 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         metadata: metadata_part,
         marks,
         formats: formats.styles,
-        date1904,
     })
 }
 
@@ -440,15 +429,20 @@ struct Formats {
     styles: Vec<StyleId>,
     /// Whether an empty cell with the format shows nothing.
     blank: Vec<bool>,
-    /// Whether the format shows numbers as dates.
-    dates: Vec<bool>,
 }
 
 /// When the file wants its formulas calculated, and what is to become of
 /// those that go round in a circle. Also whether they show what the file has
 /// for them until someone calculates it by hand.
 fn read_calculation(workbook: &Element) -> (Calculation, bool) {
-    let usual = Calculation::default();
+    let from_1904 = workbook
+        .child("x:workbookPr")
+        .and_then(|properties| properties.attr("date1904"))
+        .is_some_and(|value| value == "1" || value == "true");
+    let usual = Calculation {
+        from_1904,
+        ..Calculation::default()
+    };
     let Some(calc) = workbook.child("x:calcPr") else {
         return (usual, false);
     };
@@ -469,6 +463,7 @@ fn read_calculation(workbook: &Element) -> (Calculation, bool) {
             .attr("iterateDelta")
             .and_then(|change| change.parse().ok())
             .unwrap_or(usual.least_change),
+        ..usual
     };
     (calculation, manual && !is("fullCalcOnLoad", false))
 }
@@ -839,7 +834,6 @@ fn read_styles(
         // One like that of a cell with no format shows nothing by itself.
         let usual = usual.get_or_insert_with(|| style.clone());
         map.blank.push(style.looks_like(usual));
-        map.dates.push(is_date_code(style.format_code()));
         if place == 0 {
             // What a cell without a format has.
             builder.usual_style(style);
@@ -908,18 +902,6 @@ fn iso_serial(text: &str) -> Option<f64> {
         serial += (h * 3600.0 + mi * 60.0 + s) / 86_400.0;
     }
     Some(serial)
-}
-
-pub(crate) fn is_date_code(code: &str) -> bool {
-    let mut quoted = false;
-    for c in code.chars() {
-        match c {
-            '"' => quoted = !quoted,
-            'y' | 'Y' | 'd' | 'D' if !quoted => return true,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// A sheet's 页面设置: its paper, orientation, scale and gridlines.
@@ -1130,7 +1112,8 @@ struct Shared<'a> {
     strings: &'a [String],
     formats: &'a Formats,
     theme: &'a [Color; 12],
-    date1904: bool,
+    /// Whether days are counted from 1904.
+    from_1904: bool,
     /// The bytes that texts and formulas may still come to.
     text_left: &'a AtomicI64,
     names: &'a Names,
@@ -1216,30 +1199,15 @@ impl Rows<'_> {
                 "e" => v.map_or(Value::Empty, |v| {
                     Value::Error(CellError::parse(&v).unwrap_or(CellError::Value))
                 }),
-                "d" => v
-                    .and_then(|v| iso_serial(v.trim()))
-                    .map_or(Value::Empty, Value::Number),
+                "d" => {
+                    let _dates = Dates::from_1904(self.file.from_1904);
+                    v.and_then(|v| iso_serial(v.trim()))
+                        .map_or(Value::Empty, Value::Number)
+                }
                 _ => v
                     .and_then(|v| v.trim().parse::<f64>().ok())
                     .filter(|n| n.is_finite())
                     .map_or(Value::Empty, Value::Number),
-            };
-            let value = match value {
-                Value::Number(n) if self.file.date1904 => {
-                    if self
-                        .file
-                        .formats
-                        .dates
-                        .get(format)
-                        .copied()
-                        .unwrap_or(false)
-                    {
-                        Value::Number(n + 1462.0)
-                    } else {
-                        Value::Number(n)
-                    }
-                }
-                other => other,
             };
             let content = match c.child("x:f") {
                 Some(f) => self.formula(at, c, f, value),

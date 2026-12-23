@@ -4,7 +4,7 @@ mod spans;
 mod weeks;
 
 use super::{Args, Call, Category::*, Func, HIDDEN, NEW, NO_RANGES, VOLATILE, func};
-use crate::format::{LAST_DAY, clock, days_in_month, month_start, serial_to_date};
+use crate::format::{clock, days_in_month, last_day, month_start, serial_to_date};
 use crate::formula::text_value::date_in;
 use crate::formula::value::Res;
 use crate::{CellError, Value};
@@ -250,7 +250,7 @@ fn plain_day(value: &Value) -> Res<f64> {
 
 /// A serial number as a result, if the calendar has it.
 fn in_calendar(serial: f64) -> Res<Value> {
-    if (0.0..=LAST_DAY).contains(&serial) {
+    if (0.0..=last_day()).contains(&serial) {
         Ok(serial.into())
     } else {
         Err(CellError::Num)

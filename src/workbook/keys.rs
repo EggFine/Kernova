@@ -268,6 +268,7 @@ impl WorkbookWindow {
         let value = |book: &SheetGrid, at: CellRef| {
             let value = book.workbook.value(book.sheet, at);
             let style = book.workbook.cell_style(book.sheet, at);
+            let _dates = book.workbook.dates();
             match value {
                 Value::Empty => String::new(),
                 value => kernova_sheet::typed_text(&value, style.format_code()),

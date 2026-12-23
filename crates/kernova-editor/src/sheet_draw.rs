@@ -21,10 +21,11 @@ use std::rc::Rc;
 const TEXT_SIZE: f32 = 11.0;
 
 /// A workbook's number formats, for the charts in it.
-struct SheetNumerals;
+struct SheetNumerals<'a>(&'a Workbook);
 
-impl Numerals for SheetNumerals {
+impl Numerals for SheetNumerals<'_> {
     fn format(&self, value: f64, code: &str) -> String {
+        let _dates = self.0.dates();
         kernova_sheet::format::format_number(value, code)
     }
 }
@@ -169,7 +170,7 @@ impl ObjectPainter<'_> {
                 fonts: self.shapes.fonts,
                 text_system: self.shapes.text_system,
             },
-            numerals: &SheetNumerals,
+            numerals: &SheetNumerals(self.workbook),
             family: &family.0,
             east_asian: &family.1,
             phrases: &Phrases::chinese(),

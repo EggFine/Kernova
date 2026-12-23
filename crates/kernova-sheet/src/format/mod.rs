@@ -20,7 +20,8 @@ use std::rc::Rc;
 use kernova_document::Color;
 
 use crate::Value;
-pub(crate) use calendar::{LAST_DAY, clock, month_start};
+pub use calendar::Dates;
+pub(crate) use calendar::{clock, from_monday, last_day, month_start};
 pub use calendar::{date_to_serial, days_in_month, serial_to_date, serial_to_time, weekday};
 use code::{Body, Code, Field, Part, Section};
 use decimal::Decimal;

@@ -6,7 +6,6 @@ use super::strings::{Strings, escape};
 use super::styles::{SameStyles, Styles};
 use crate::arrays::{Marks, meant};
 use crate::export::{array_range, file_value, number, spilled};
-use crate::import::is_date_code;
 use kernova_sheet::formula::{FileArray, offset_text, parse};
 use kernova_sheet::{
     Cell, CellContent, CellRange, CellRef, Extent, MAX_ROWS, Sheet, SheetId, StyleId, Value,
@@ -459,8 +458,6 @@ pub(super) struct Writer<'w, 'a> {
     pub same_styles: &'w SameStyles,
     /// Texts a table needs in its headings, whatever the cell holds.
     pub headings: &'w HashMap<(SheetId, CellRef), String>,
-    /// Whether the file counts its days from 1904.
-    pub date1904: bool,
     /// Changes the text of a formula about tables' columns; `None` for one
     /// it has nothing to do with.
     pub tables: &'w dyn Fn(&str) -> Option<String>,
@@ -840,12 +837,10 @@ impl<'w, 'a> Writer<'w, 'a> {
         };
         let source_format = from.and_then(|from| from.cell.format);
         let format = self.format(from, cell, line);
-        // Days since 1900, as Kernova counts them.
-        let days = self.days(cell.style);
         let format_text = (format != 0).then(|| format.to_string());
 
         let Some(from) = from else {
-            let content = self.content(prefix, sheet, at, &cell.content, heading, days);
+            let content = self.content(prefix, sheet, at, &cell.content, heading);
             return Written::New(compose(prefix, &place, format_text.as_deref(), &content));
         };
         let same_place = from.cell.at == at && from.sheet == sheet;
@@ -953,7 +948,7 @@ impl<'w, 'a> Writer<'w, 'a> {
             let (kind, value) = if same_value {
                 (None, old.value.unwrap_or_default().to_owned())
             } else {
-                let (kind, value) = computed(&cell.content, days);
+                let (kind, value) = computed(&cell.content);
                 self.note_dropped(from.cell);
                 (Some(kind), value_markup(prefix, value))
             };
@@ -973,7 +968,7 @@ impl<'w, 'a> Writer<'w, 'a> {
         }
         // Something else is in the cell now.
         self.note_dropped(from.cell);
-        let content = self.content(prefix, sheet, at, &cell.content, heading, days);
+        let content = self.content(prefix, sheet, at, &cell.content, heading);
         let changes = [
             ("r", Some(place.as_str())),
             ("s", format_text.as_deref()),
@@ -1007,9 +1002,8 @@ impl<'w, 'a> Writer<'w, 'a> {
     ) -> Written<'g> {
         let format = self.format(from, cell, line);
         let format_text = (format != 0).then(|| format.to_string());
-        let days = self.days(cell.style);
         let (kind, value) = match shown {
-            Some(value) => dated(value, false, days),
+            Some(value) => file_value(value, false),
             None => (None, None),
         };
         if value.is_none() && format == 0 && line == 0 {
@@ -1059,16 +1053,6 @@ impl<'w, 'a> Writer<'w, 'a> {
                 .styles
                 .format_over(source_format.unwrap_or(0), cell.style),
             _ => self.styles.format(cell.style),
-        }
-    }
-
-    /// How many days less the file counts for a date.
-    fn days(&self, style: StyleId) -> f64 {
-        let code = self.follow.now.style(style);
-        if self.date1904 && is_date_code(code.format_code()) {
-            1462.0
-        } else {
-            0.0
         }
     }
 
@@ -1149,7 +1133,6 @@ impl<'w, 'a> Writer<'w, 'a> {
         at: CellRef,
         content: &CellContent,
         heading: Option<String>,
-        days: f64,
     ) -> Content {
         if let Some(text) = heading {
             let index = self.strings.add(&text);
@@ -1171,7 +1154,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                 markup: format!("<{prefix}v>{}</{prefix}v>", self.strings.add(text)),
             },
             CellContent::Value(_) => {
-                let (kind, value) = computed(content, days);
+                let (kind, value) = computed(content);
                 Content {
                     kind,
                     mark: None,
@@ -1186,7 +1169,7 @@ impl<'w, 'a> Writer<'w, 'a> {
                     Some(formula) if parse(text).is_ok() => formula.text,
                     _ => (self.tables)(text).unwrap_or_else(|| text.clone()),
                 };
-                let (kind, value) = computed(content, days);
+                let (kind, value) = computed(content);
                 let open = match array {
                     Some(array) => {
                         let range = array_range(array.range);
@@ -1231,19 +1214,11 @@ struct Content {
     markup: String,
 }
 
-/// The type and the value a cell shows, as the file writes them, dates less
-/// `days`.
-fn computed(content: &CellContent, days: f64) -> (Option<&'static str>, Option<String>) {
+/// The type and the value a cell shows, as the file writes them.
+fn computed(content: &CellContent) -> (Option<&'static str>, Option<String>) {
     match content {
-        CellContent::Value(value) => dated(value, false, days),
-        CellContent::Formula { cached, .. } => dated(cached, true, days),
-    }
-}
-
-fn dated(value: &Value, formula: bool, days: f64) -> (Option<&'static str>, Option<String>) {
-    match value {
-        Value::Number(n) => file_value(&Value::Number(n - days), formula),
-        other => file_value(other, formula),
+        CellContent::Value(value) => file_value(value, false),
+        CellContent::Formula { cached, .. } => file_value(cached, true),
     }
 }
 

@@ -4,7 +4,8 @@ use crate::calc::spill::Spills;
 use crate::calc::{Calculation, Engine, Kept, KeptSpill, Parts};
 use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
-use crate::formula::{FileArray, FileFormula, Names};
+use crate::format::Dates;
+use crate::formula::{Expr, FileArray, FileFormula, Names};
 use crate::objects::Objects;
 use crate::sheet::{
     MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, MOST_SHEET_NAME, is_valid_sheet_name, same_sheet_name,
@@ -275,12 +276,14 @@ impl Workbook {
         if value.is_empty() {
             return String::new();
         }
+        let _dates = self.dates();
         crate::format::format_value(&value, self.cell_style(sheet, at).format_code())
     }
 
     /// What editing a cell starts from: its formula with its `=`, or
     /// [what gives its value](crate::typed_text) typed there again.
     pub fn typed(&self, sheet: SheetId, at: CellRef) -> String {
+        let _dates = self.dates();
         match self.sheet(sheet).and_then(|sheet| sheet.cell(at)) {
             Some(cell) => match &cell.content {
                 CellContent::Formula { text, .. } => format!("={text}"),
@@ -382,6 +385,7 @@ impl Workbook {
     }
 
     fn with_engine<T>(&mut self, f: impl FnOnce(&mut Engine, &mut Parts) -> T) -> T {
+        let _dates = self.dates();
         let mut engine = std::mem::take(&mut self.engine);
         let result = f(&mut engine, &mut self.parts());
         self.engine = engine;
@@ -394,6 +398,13 @@ impl Workbook {
         self.calculation
     }
 
+    /// Until what it gives is dropped, dates on this thread are those of
+    /// this workbook, which may count its days from 1904. The workbook sees
+    /// to it itself: this is for what formats or reads values without it.
+    pub fn dates(&self) -> Dates {
+        Dates::from_1904(self.calculation.from_1904)
+    }
+
     /// Changes 计算选项. As in Excel this is no edit and is not undone.
     pub fn set_calculation(&mut self, options: Calculation) {
         let (before, now) = (self.calculation, options.sound());
@@ -401,7 +412,9 @@ impl Workbook {
         self.engine.by_hand = now.manual;
         let circles = (before.iterate, before.iterations, before.least_change)
             != (now.iterate, now.iterations, now.least_change);
-        if !now.manual && (self.engine.stale || circles) {
+        // Every date is another day now.
+        let dates = before.from_1904 != now.from_1904;
+        if dates || !now.manual && (self.engine.stale || circles) {
             self.recalculate();
         }
     }
@@ -490,11 +503,39 @@ impl Workbook {
         self.with_engine(|engine, parts| engine.adopt(parts, kept));
     }
 
+    /// Whether Kernova can read everything in a formula: every function, and
+    /// what the names in it refer to. One that uses the column of a table,
+    /// by itself or through a name, keeps the value the file has for it.
+    pub(crate) fn works_out(&self, formula: &Expr) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut waiting = vec![formula.clone()];
+        while let Some(formula) = waiting.pop() {
+            if !formula.is_supported() {
+                return false;
+            }
+            let mut names = Vec::new();
+            formula.visit_names(&mut |name| names.push(name.to_uppercase()));
+            for name in names {
+                let Some(defined) = self.names.get(&name) else {
+                    continue;
+                };
+                if seen.insert(name) {
+                    match crate::formula::parse(&defined.refers_to) {
+                        Ok(formula) => waiting.push(formula),
+                        Err(_) => return false,
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// What a formula gives as if it stood in a cell, without putting it
     /// there: its values row by row, or `None` if Kernova cannot read or
     /// evaluate it. Formulas in cells keep the values they have.
     pub fn evaluate(&self, sheet: SheetId, at: CellRef, formula: &str) -> Option<Vec<Vec<Value>>> {
         let index = self.sheet_index(sheet)?;
+        let _dates = self.dates();
         crate::formula::eval::evaluate(
             &self.sheets,
             &self.names,

@@ -6,8 +6,8 @@
 
 use kernova_ooxml::xml::{Element, parse};
 use kernova_sheet::{
-    CellRange, CellRef, CellStyle, Color, History, Origin, SheetId, SortKey, SortOptions, Tx,
-    Workbook,
+    Calculation, CellRange, CellRef, CellStyle, Color, History, Origin, SheetId, SortKey,
+    SortOptions, Tx, Workbook,
 };
 use kernova_xlsx::{Exported, FileKind, XlsxError, export, export_as, import};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1134,6 +1134,37 @@ fn a_file_that_counts_from_1904_stays_one() {
     // As old as the date in B8, which is written as it was.
     assert!(cells.contains(r#"<c r="B8" s="8"><v>46378</v></c>"#));
     assert!(cells.contains("<v>44916</v>"), "{cells}");
+    let workbook = text(&parts, "xl/workbook.xml");
+    assert!(workbook.contains(r#"date1904="1""#), "{workbook}");
+    // A number is the same day whatever it looks like, and days before the
+    // first have a minus.
+    book.edit(|tx| {
+        tx.set_input(
+            sheet,
+            at("B10"),
+            "=TEXT(B9*1,\"yyyy-mm-dd\")&TEXT(-0.5,\"h:mm\")",
+        )
+    });
+    assert_eq!(book.wb.display(sheet, at("B10")), "2026-12-22-12:00");
+    // As a new file, and with the days counted from 1900.
+    let options = book.wb.calculation();
+    let mut new = book.wb.clone();
+    new.set_source(None);
+    let read = import(&export(&new).unwrap()).unwrap().workbook;
+    assert_eq!(read.calculation(), options);
+    let first = read.sheets()[0].id();
+    assert_eq!(
+        read.display(first, at("B9")),
+        book.wb.display(sheet, at("B9"))
+    );
+    book.wb.set_calculation(Calculation {
+        from_1904: false,
+        ..options
+    });
+    assert_eq!(book.wb.display(sheet, at("B10")), "#VALUE!");
+    assert!(book.wb.display(sheet, at("B9")).contains("2022"));
+    let workbook = text(&book.save(), "xl/workbook.xml").to_owned();
+    assert!(!workbook.contains("date1904"), "{workbook}");
 }
 
 // ----- Files that are not what they should be ---------------------------------------------------------

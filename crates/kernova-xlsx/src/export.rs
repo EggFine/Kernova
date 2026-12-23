@@ -339,7 +339,10 @@ fn sheet_reference_name(name: &str) -> String {
 fn workbook_part(workbook: &Workbook) -> String {
     let mut w = Writer::new();
     w.open("workbook", &[("xmlns", MAIN_NS), ("xmlns:r", REL_NS)]);
-    w.empty("workbookPr", &[]);
+    match workbook.calculation().from_1904 {
+        true => w.empty("workbookPr", &[("date1904", "1")]),
+        false => w.empty("workbookPr", &[]),
+    }
     let active = workbook
         .sheet_index(workbook.active())
         .unwrap_or(0)

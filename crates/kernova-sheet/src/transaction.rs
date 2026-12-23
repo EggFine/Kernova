@@ -61,6 +61,7 @@ impl Workbook {
         origin: Origin,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<(T, Transaction), EditError> {
+        let _dates = self.dates();
         let mut tx = Tx {
             wb: self,
             steps: Vec::new(),
@@ -355,7 +356,7 @@ impl Tx<'_> {
         text: &str,
     ) -> Result<(), EditError> {
         let expr = parse(text).map_err(|error| EditError::InvalidFormula(error.to_string()))?;
-        let cached = if expr.is_supported() {
+        let cached = if self.wb.works_out(&expr) {
             Value::Empty
         } else {
             Value::Error(CellError::Name)

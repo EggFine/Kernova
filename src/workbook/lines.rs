@@ -469,6 +469,7 @@ impl WorkbookWindow {
                 }
                 let mut style = book.workbook.style(cell.style).clone();
                 f(&mut style);
+                let _dates = book.workbook.dates();
                 let text =
                     kernova_sheet::format::format_value(cell.computed(), style.format_code());
                 let about = book.letters.about(&book.workbook, &text, &style, cx);

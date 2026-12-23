@@ -60,7 +60,7 @@ impl Tx<'_> {
         }
         let style = there.cell(range.start).map(|cell| cell.style);
         self.clear_contents(sheet, range)?;
-        let cached = if expr.is_supported() {
+        let cached = if self.workbook().works_out(&expr) {
             Value::Empty
         } else {
             Value::Error(CellError::Name)

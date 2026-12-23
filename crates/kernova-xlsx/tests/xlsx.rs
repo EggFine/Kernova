@@ -339,8 +339,8 @@ fn dates_in_1904_and_theme_and_indexed_colours() {
     let imported = kernova_xlsx::import(&bytes).unwrap();
     let wb = &imported.workbook;
     let s = wb.sheets()[0].id();
-    // 1904-01-01 is day 0 in the 1904 system and day 1462 in 1900's.
-    assert_eq!(wb.value(s, at("A1")), Value::Number(1462.0));
+    assert!(wb.calculation().from_1904);
+    assert_eq!(wb.value(s, at("A1")), Value::Number(0.0));
     assert_eq!(wb.display(s, at("A1")), "1904/1/1");
     let date = wb.cell_style(s, at("A1"));
     assert_eq!(date.fill, Some(Color::rgb(0x44, 0x72, 0xC4)));
@@ -362,7 +362,6 @@ fn dates_in_1904_and_theme_and_indexed_colours() {
     assert!(tinted.wrap);
     assert_eq!(tinted.number_format, None);
     let text = imported.warnings.join("\n");
-    assert!(text.contains("1904"), "{text}");
     assert!(text.contains("数字格式"), "{text}");
 }
 
