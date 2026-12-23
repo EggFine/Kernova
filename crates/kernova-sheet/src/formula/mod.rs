@@ -28,7 +28,7 @@ pub use dynamic::{FileArray, FileFormula, Names, from_file};
 pub use functions::{Category, FUNCTIONS, is_known};
 pub use help::{ArgumentHelp, FunctionHelp, function_help, functions_in};
 pub use parse::{ParseError, parse};
-pub use scan::{FoundReference, call_at_end, references_in};
+pub use scan::{CallAt, FoundReference, call_around, call_at_end, first_call, references_in};
 pub use template::Template;
 
 use std::ops::Range;

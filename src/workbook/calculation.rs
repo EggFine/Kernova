@@ -285,7 +285,9 @@ impl WorkbookWindow {
 
     pub(super) fn calculation_actions(root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(|this, _: &CalculateNow, window, cx| {
-            this.calculate(None, window, cx);
+            if !this.work_out(window, cx) {
+                this.calculate(None, window, cx);
+            }
         }))
         .on_action(cx.listener(|this, _: &CalculateSheet, window, cx| {
             let sheet = this.sheet_grid(cx).sheet;

@@ -15,6 +15,7 @@ use neo_look::{Look, Motion};
 use neo_ui::grid::{GridCell, GridDelegate as _};
 use std::path::{Path, PathBuf};
 
+mod arguments;
 mod editing;
 mod keys;
 mod sheets;
@@ -2101,17 +2102,22 @@ async fn insert_function_finds_a_function_by_what_it_does(cx: &mut TestAppContex
     click_label(window, "搜索函数", cx);
     type_text(window, "四舍五入", cx);
     click_id(window, gpui_kit::ElementId::from("apply-function"), cx);
-    assert_eq!(typed(&book, cx).as_deref(), Some("=ROUND("));
-    type_text(window, "B8,2)", cx);
+    // Its arguments are asked for, one in each box.
+    type_text(window, "B8", cx);
+    press(window, "tab", cx);
+    type_text(window, "2", cx);
     press(window, "enter", cx);
+    assert_eq!(formula_at(&book, "B10", cx), "ROUND(B8,2)");
     assert_eq!(shown(&book, "B10", cx), "0.13");
     // The 公式 tab's menus start a function too.
     go_to(window, &book, "C10", cx);
     click_label(window, "公式", cx);
     click_id(window, gpui_kit::ElementId::from("functions-text"), cx);
     click_menu_item(window, "CLEAN", cx);
-    assert_eq!(typed(&book, cx).as_deref(), Some("=CLEAN("));
+    assert!(has_label(window, "函数参数", cx));
     press(window, "escape", cx);
+    assert!(!has_label(window, "函数参数", cx));
+    assert_eq!(shown(&book, "C10", cx), "");
     let _ = std::fs::remove_dir_all(dir);
 }
 

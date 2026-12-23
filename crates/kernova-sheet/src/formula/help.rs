@@ -60,14 +60,37 @@ impl FunctionHelp {
         if !goes_on || named == 0 {
             return None;
         }
-        // Pairs, as SUMIFS takes them, go on as pairs.
-        let repeated = self.args[..named]
+        let repeated = self.repeated();
+        Some(named - repeated + (index - named) % repeated)
+    }
+
+    /// What the argument at `index` is called, those that go on counted on:
+    /// `number3` of SUM. In brackets if it may be left out.
+    pub fn arg_name(&self, index: usize) -> Option<String> {
+        let at = self.arg_at(index)?;
+        let name = self.args[at].name;
+        if at == index {
+            return Some(name.to_owned());
+        }
+        let bare = name.trim_matches(['[', ']']);
+        let word = bare.trim_end_matches(|c: char| c.is_ascii_digit());
+        let first: usize = bare[word.len()..].parse().unwrap_or(1);
+        Some(format!(
+            "[{word}{}]",
+            first + (index - at) / self.repeated()
+        ))
+    }
+
+    /// How many arguments go on together: pairs, as SUMIFS takes them, go
+    /// on as pairs.
+    pub fn repeated(&self) -> usize {
+        self.args
             .iter()
             .rev()
+            .skip(1)
             .take_while(|arg| arg.name.starts_with('['))
             .count()
-            .max(1);
-        Some(named - repeated + (index - named) % repeated)
+            .max(1)
     }
 }
 
@@ -113,6 +136,11 @@ mod tests {
             "[criteria_range2]"
         );
         assert_eq!(sumifs.args[sumifs.arg_at(8).unwrap()].name, "[criteria2]");
+        assert_eq!(sum.arg_name(0).unwrap(), "number1");
+        assert_eq!(sum.arg_name(1).unwrap(), "[number2]");
+        assert_eq!(sum.arg_name(4).unwrap(), "[number5]");
+        assert_eq!(sumifs.arg_name(5).unwrap(), "[criteria_range3]");
+        assert_eq!(sumifs.arg_name(8).unwrap(), "[criteria4]");
     }
 
     #[test]

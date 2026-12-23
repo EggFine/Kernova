@@ -153,7 +153,9 @@ impl WorkbookWindow {
         if !text.starts_with('=') {
             return None;
         }
-        let (name, arg) = call_at_end(&text)?;
+        // Of the function the caret is in, which need not be the last.
+        let caret = edit.caret(cx).map_or(text.len(), |caret| caret.offset);
+        let (name, arg) = call_at_end(text.get(..caret)?)?;
         let help = function_help(&name)?;
         let current = help.arg_at(arg);
         let mut parts = vec![div().child(format!("{}(", help.name)).into_any_element()];
@@ -251,7 +253,7 @@ impl WorkbookWindow {
             .icon(IconName::SquareFunction)
             .label("插入函数")
             .tooltip("插入函数 (Shift+F3)：按说明或类别找函数")
-            .on_click(cx.listener(|this, _, window, cx| this.ask_insert_function(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.function_or_arguments(window, cx)));
         let functions = RibbonGroup::new("function-library", "函数库")
             .icon(IconName::SquareFunction)
             .fold_order(1)
@@ -373,7 +375,7 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ask_insert_function(window, cx);
+        self.function_or_arguments(window, cx);
     }
 
     fn auto_sum_action(&mut self, _: &AutoSum, window: &mut Window, cx: &mut Context<Self>) {

@@ -90,6 +90,29 @@ async fn keys_type_the_date_the_time_and_the_cell_above(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+async fn f9_works_out_what_is_selected_of_a_formula(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    for (a1, text) in [("A1", "2"), ("A2", "苹果"), ("A3", "4")] {
+        go_to(window, &book, a1, cx);
+        type_cell(window, text, cx);
+    }
+    go_to(window, &book, "C1", cx);
+    type_text(window, "=A1*3+A3", cx);
+    // The last reference, then all of it.
+    press(window, "shift-left shift-left", cx);
+    press(window, "f9", cx);
+    assert_eq!(typing(&book, cx).as_deref(), Some("=A1*3+4"));
+    press(window, "f9", cx);
+    assert_eq!(typing(&book, cx).as_deref(), Some("10"));
+    press(window, "escape", cx);
+    type_text(window, "=A1:A3", cx);
+    press(window, "f9", cx);
+    assert_eq!(typing(&book, cx).as_deref(), Some("={2;\"苹果\";4}"));
+    press(window, "enter", cx);
+    assert_eq!(shown(&book, "C2", cx), "苹果");
+}
+
+#[gpui_kit::test]
 async fn keys_go_through_the_sheets_and_add_one(cx: &mut TestAppContext) {
     let dir = folder("sheet-keys", cx);
     let path = write_sample(&dir, "报表.xlsx", WorkbookFormat::Xlsx);

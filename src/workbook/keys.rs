@@ -3,6 +3,7 @@
 //! another sheet, the number formats and the current region.
 
 use super::WorkbookWindow;
+use super::arguments::written;
 use super::find::current_region;
 use super::grid::{SheetGrid, to_range, to_ref};
 use super::ribbon::{BorderPreset, PERCENT, THOUSANDS};
@@ -60,6 +61,9 @@ pub(super) struct Repeating {
     /// it, for the next F4 to go on with all of it.
     range: Option<(String, Range<usize>)>,
 }
+
+/// The longest formula Excel takes.
+const MOST_FORMULA: usize = 8192;
 
 /// The byte in `text` that is `units` of UTF-16 in.
 fn byte_at(text: &str, units: usize) -> usize {
@@ -150,6 +154,52 @@ impl WorkbookWindow {
             let whole = selected.start <= span.start && !selected.is_empty();
             whole.then(|| (after, span.start..span.start + new.len()))
         });
+    }
+
+    /// F9 in a formula being typed: what is selected of it becomes what it
+    /// gives, and with nothing selected the whole formula does. Whether a
+    /// formula is being typed.
+    pub(super) fn work_out(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.grid.update(cx, |grid, cx| {
+            let edit = grid.edit();
+            let edit = edit.read(cx);
+            let text = edit.text(cx).to_string();
+            if !edit.is_editing() || !text.starts_with('=') {
+                return false;
+            }
+            let at = to_ref(edit.target());
+            let selected = grid
+                .selected_text_range(true, window, cx)
+                .map_or(0..0, |selection| selection.range);
+            let part = byte_at(&text, selected.start)..byte_at(&text, selected.end);
+            let whole = part.is_empty();
+            let part = if whole { 0..text.len() } else { part };
+            let formula = text[part.clone()].trim_start_matches('=');
+            let book = grid.delegate();
+            let Some(rows) = book.workbook.evaluate(book.sheet, at, formula) else {
+                return true;
+            };
+            let given = match &rows[..] {
+                [row] if row.len() == 1 => match (&row[0], whole) {
+                    // On its own it is typed as a value, and no formula.
+                    (value @ Value::Text(_), true) => kernova_sheet::typed_text(value, "General"),
+                    (value, _) => written(value),
+                },
+                rows => {
+                    let rows: Vec<String> = rows
+                        .iter()
+                        .map(|row| row.iter().map(written).collect::<Vec<_>>().join(","))
+                        .collect();
+                    format!("{}{{{}}}", if whole { "=" } else { "" }, rows.join(";"))
+                }
+            };
+            if text.len() - part.len() + given.len() > MOST_FORMULA {
+                return true;
+            }
+            let place = units(&text[..part.start])..units(&text[..part.end]);
+            grid.replace_text_in_range(Some(place), &given, window, cx);
+            true
+        })
     }
 
     /// Types `text` at the caret, or into the active cell.

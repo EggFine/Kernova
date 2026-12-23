@@ -147,8 +147,8 @@ fn answers(
 }
 
 impl WorkbookWindow {
-    /// Starts typing `=NAME(` in the active cell, or adds `NAME(` to what
-    /// is being typed.
+    /// Puts a function chosen from a list in the formula, and asks for its
+    /// arguments.
     pub(super) fn insert_function(
         &mut self,
         name: &'static str,
@@ -159,17 +159,7 @@ impl WorkbookWindow {
         used.retain(|known| *known != name);
         used.insert(0, name);
         used.truncate(USUAL.len());
-        self.grid.update(cx, |grid, cx| {
-            let edit = grid.edit();
-            let typed = edit.read(cx).is_editing().then(|| edit.read(cx).text(cx));
-            let text = match typed {
-                Some(typed) if typed.starts_with('=') => format!("{typed}{name}("),
-                _ => format!("={name}("),
-            };
-            grid.cancel_edit(window, cx);
-            grid.begin_edit(Some(text.into()), window, cx);
-        });
-        cx.notify();
+        self.put_function(name, window, cx);
     }
 
     /// 插入函数: Excel's dialog, to look for a function by what it does or

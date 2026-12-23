@@ -63,7 +63,7 @@
 | 动态数组：结果铺开、`#SPILL!`、`A1#`、`@` | 已对齐 | `A:.A` 这种去掉空行的写法还不认，用 TRIMRANGE |
 | LET、LAMBDA、MAP、REDUCE、BYROW 一族，名称里存 LAMBDA | 已对齐 | |
 | Ctrl+Shift+Enter 数组公式：`{=…}`，只能整个一起改 | 已对齐 | |
-| 插入函数（Shift+F3）：按说明搜、按类别找 | 部分 | 没有第二步“函数参数”对话框 |
+| 插入函数（Shift+F3）：按说明搜、按类别找；函数参数：每个参数一个框，边填边看结果，在表格里点选，可以嵌套，也能打开已有的公式再改 | 已对齐 | “函数参数”放在表格右边，见“故意不同” |
 | 打字时：函数自动补全、参数提示、引用上色、用方向键和鼠标选引用、F4 换绝对引用 | 已对齐 | |
 | 定义的名称：新建、管理器、工作表范围 | 部分 | 没有“根据所选内容创建”、“用于公式” |
 | 公式审核：显示公式（Ctrl+`） | 部分 | 没有追踪引用和从属单元格、错误检查、公式求值、监视窗口 |
@@ -97,13 +97,11 @@
 
 - **移动和选择**：方向键、Ctrl+方向键、Shift 扩选、Home、Ctrl+Home、Ctrl+End、PageUp、PageDown、Alt+PageUp、Alt+PageDown、Tab、Enter、Ctrl+空格、Shift+空格、Ctrl+Shift+空格、Ctrl+A（先选当前区域，再按选整张表）、Ctrl+Shift+*、Ctrl+G、F5
 - **输入和编辑**：F2、Delete、Backspace、Alt+Enter、Ctrl+Enter、Ctrl+Shift+Enter、Ctrl+D、Ctrl+R、Ctrl+;、Ctrl+Shift+:、Ctrl+'、Ctrl+Shift+"、Ctrl+C、Ctrl+X、Ctrl+V、Ctrl+Alt+V、Ctrl+Z、Ctrl+Y、F4（重复上一步）
-- **公式**：F4（换绝对引用）、Shift+F3、Alt+=、Ctrl+Shift+A、Ctrl+`、F9、Shift+F9、Ctrl+Alt+F9、Ctrl+Alt+Shift+F9、Ctrl+F3、Ctrl+Shift+U（展开编辑栏）
+- **公式**：F4（换绝对引用）、编辑时按 F9（算出选中的一段）、Shift+F3、Alt+=、Ctrl+Shift+A、Ctrl+`、F9、Shift+F9、Ctrl+Alt+F9、Ctrl+Alt+Shift+F9、Ctrl+F3、Ctrl+Shift+U（展开编辑栏）
 - **格式**：Ctrl+B、Ctrl+I、Ctrl+U、Ctrl+2、Ctrl+3、Ctrl+4、Ctrl+5、Ctrl+Shift+~、!、@、#、$、%、^、&、_
 - **行列、工作表和窗口**：Ctrl+加号、Ctrl+减号、Ctrl+9、Ctrl+0、Ctrl+Shift+(、Ctrl+Shift+)、Ctrl+PageUp、Ctrl+PageDown、Shift+F11、Alt+Shift+F1、Alt+↓、Ctrl+Shift+L、Ctrl+F、Ctrl+H、Shift+F4、Ctrl+F1、Shift+F10、Ctrl+Alt+=、Ctrl+Alt+-
 
 还没有的：Ctrl+1（设置单元格格式）、Ctrl+T（创建表）、Ctrl+E（快速填充）、Ctrl+K（链接）、Ctrl+Q（快速分析）、Shift+F2（批注）、F3（粘贴名称）、F8 和 Shift+F8（扩展选区）、End 模式、Ctrl+F2（在编辑栏里编辑）、F7（拼写检查）、F11（图表）、Ctrl+Shift+PageUp 和 PageDown（一次选几张工作表）、按 Alt 出现的字母提示。
-
-编辑公式时按 F9 算出选中的一段，也还没有。
 
 ## 插入的对象
 
@@ -132,6 +130,7 @@
 - **CSV 里没写年份的日期不变。** `1-2`、`1/2`、`MARCH1` 保持原来的文字，Excel 会改成今年的日期，基因名、尺码、比分就这样丢了。写全年月日的照样认。自己在单元格里打字和 Excel 一样。
 - **CSV 里的编号不变成数字。** 前面有 0 的（`007`、邮编）、超过 15 位的（身份证号、银行卡号）和 `2310009E13` 这样的编号保持原文字。Excel 会去掉前面的 0，把第 16 位起改成 0。
 - **编辑“看着像数字的文字”时，前面显示 `'`。** 从文件里读来的文字 `001`，双击再回车还是 `001`；Excel 会把它变成 1。想变成数字，删掉前面的 `'`。
+- **“函数参数”在表格右边，不是盖在上面的对话框。** Excel 的 Mac 版也是这样放的，要点选的单元格不会被挡住。
 - **删除工作表不先问。** 按 Ctrl+Z 能恢复，Excel 删了就回不来。
 - **WEBSERVICE、IMAGE 不上网。** 打开别人的文件不会往外发请求。
 - **宏不运行，留在文件里。** 文件里的宏能动整台电脑，微软自己也默认拦下网上来的。

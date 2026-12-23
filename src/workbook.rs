@@ -6,6 +6,7 @@
 //! and are saved in the format they came in, or as `.kns`, `.xlsx` or
 //! `.csv`.
 
+mod arguments;
 mod arrays;
 mod assistant;
 mod autosave;
@@ -198,6 +199,8 @@ pub struct WorkbookWindow {
     context_menu: Option<neo_ui::PointMenu>,
     find: find::FindBar,
     repeating: keys::Repeating,
+    /// 函数参数, while a function's are filled in.
+    arguments: Option<arguments::Arguments>,
     print: print::PrintState,
     /// 视图 → 编辑栏.
     formula_bar_shown: bool,
@@ -244,7 +247,13 @@ impl WorkbookWindow {
             cx.notify();
         });
         let edit = grid.read(cx).edit();
-        let typed = cx.observe(&edit, |_, _, cx| cx.notify());
+        let typed = cx.observe(&edit, |this, edit, cx| {
+            // Typing into a cell leaves the pane for it.
+            if edit.read(cx).is_editing() {
+                this.arguments = None;
+            }
+            cx.notify();
+        });
         // The look follows the system from light to dark and back, unless
         // light or dark was picked in 设置.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
@@ -273,6 +282,7 @@ impl WorkbookWindow {
             context_menu: None,
             find: find::FindBar::new(window, cx),
             repeating: Default::default(),
+            arguments: None,
             print: print::PrintState::new(cx),
             formula_bar_shown: true,
             sheet_bounds: Rc::default(),
@@ -441,6 +451,10 @@ impl WorkbookWindow {
                 // Excel's Ctrl+wheel moves by 15% a notch.
                 let percent = ((now + notches * 15.) / 5.).round() * 5.;
                 self.set_zoom(percent, cx);
+            }
+            GridEvent::SelectionChanged => {
+                cx.defer_in(window, |this, window, cx| this.cells_picked(window, cx));
+                cx.notify();
             }
             _ => cx.notify(),
         }
@@ -1156,7 +1170,8 @@ impl WorkbookWindow {
                             .unwrap_or(Ok(()))
                     })
                     .on_insert_function(move |window, cx| {
-                        let _ = insert.update(cx, |this, cx| this.ask_insert_function(window, cx));
+                        let _ =
+                            insert.update(cx, |this, cx| this.function_or_arguments(window, cx));
                     })
                     .expanded(self.bar_expanded)
                     .on_expand_change(move |expanded, _, cx| {
@@ -1405,7 +1420,14 @@ impl Render for WorkbookWindow {
                                     .min_w_0()
                                     .when(self.formula_bar_shown, |sheet| sheet.child(formula_bar))
                                     .children(find_bar)
-                                    .child(self.sheet_area(cx))
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .items_stretch()
+                                            .child(self.sheet_area(cx))
+                                            .children(self.arguments_pane(window, cx)),
+                                    )
                                     .child(tabs)
                                     .into_any_element(),
                             ),
@@ -1425,11 +1447,18 @@ impl WorkbookWindow {
         div()
             .id("sheet-area")
             .flex_1()
-            .min_h_0()
+            .min_w_0()
+            .h_full()
             // With the format painter on, the selection made with
             // the mouse takes the formats once the button is let
             // go.
-            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, window, cx| {
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                if this.arguments.is_some() {
+                    let at = event.position;
+                    cx.defer_in(window, move |this, window, cx| {
+                        this.picking_ended(at, window, cx)
+                    });
+                }
                 if this.home.painter.is_some() {
                     cx.defer_in(window, |this, window, cx| this.paint_formats(window, cx));
                 }
