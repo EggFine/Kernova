@@ -4,7 +4,9 @@ use crate::calc::{Calculation, Engine, Parts};
 use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
 use crate::formula::{FileArray, FileFormula, Names};
-use crate::sheet::{MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, is_valid_sheet_name, same_sheet_name};
+use crate::sheet::{
+    MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, MOST_SHEET_NAME, is_valid_sheet_name, same_sheet_name,
+};
 use crate::trail::Trail;
 use crate::{
     Cell, CellContent, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps,
@@ -524,6 +526,24 @@ impl Workbook {
     pub(crate) fn free_name(&self) -> String {
         (1..)
             .map(|n| format!("Sheet{n}"))
+            .find(|name| self.sheet_by_name(name).is_none())
+            .expect("some name is free")
+    }
+
+    /// What a copy of the sheet `name` is called: `销售 (2)`, and a copy of
+    /// that `销售 (3)`.
+    pub(crate) fn copy_name(&self, name: &str) -> String {
+        let of = name
+            .strip_suffix(')')
+            .and_then(|name| name.rsplit_once(" ("))
+            .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(name, |(of, _)| of);
+        (2..)
+            .map(|n| {
+                let end = format!(" ({n})");
+                let room = MOST_SHEET_NAME - end.len();
+                of.chars().take(room).collect::<String>() + &end
+            })
             .find(|name| self.sheet_by_name(name).is_none())
             .expect("some name is free")
     }

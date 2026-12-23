@@ -47,7 +47,9 @@ impl WorkbookWindow {
         let text = text.trim();
         let workbook = &self.sheet_grid(cx).workbook;
         if let Some((sheet, range)) = workbook.name_range(text) {
-            self.select_sheet(sheet, window, cx);
+            if !self.select_sheet(sheet, window, cx) {
+                return Ok(());
+            }
             let (start, end) = (to_cell(range.start), to_cell(range.end));
             self.grid.update(cx, |grid, cx| {
                 grid.set_selection(GridSelection::range(start, end), cx);

@@ -561,6 +561,35 @@ impl Tx<'_> {
         Ok(id)
     }
 
+    /// Puts a copy of a sheet at `index` or at the end, as Excel's 建立副本
+    /// does, and returns its id. It is named after the sheet: `销售 (2)`.
+    /// Its formulas read what the sheet's do; those that name no sheet read
+    /// the copy.
+    pub fn copy_sheet(
+        &mut self,
+        sheet: SheetId,
+        index: Option<usize>,
+    ) -> Result<SheetId, EditError> {
+        let index = index.unwrap_or(self.wb.sheets.len());
+        if index > self.wb.sheets.len() {
+            return Err(EditError::InvalidIndex(index));
+        }
+        let from = self.sheet(sheet)?;
+        let name = self.wb.copy_name(from.name());
+        let id = SheetId(self.wb.next_sheet_id);
+        let copy = Sheet {
+            id,
+            props: SheetProps {
+                name,
+                hidden: false,
+                ..from.props.clone()
+            },
+            cells: from.cells.clone(),
+        };
+        self.set_sheets(Vec::new(), Some(copy), |order| order.insert(index, id))?;
+        Ok(id)
+    }
+
     /// Changes which sheets there are, and their order.
     fn set_sheets(
         &mut self,

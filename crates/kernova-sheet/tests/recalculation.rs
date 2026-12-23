@@ -332,6 +332,10 @@ fn one_edit(random: &mut Random, wb: &mut Workbook, history: &mut History) -> St
             what = format!("unmerge {from}");
             tx.unmerge(sheet, from)
         }
+        19 if sheets.len() < 4 && random.below(2) == 0 => {
+            what = format!("copy {sheet:?}");
+            tx.copy_sheet(sheet, None).map(|_| ())
+        }
         19 if sheets.len() < 4 => {
             what = "add a sheet".into();
             let name = format!("新{}", random.below(1000));

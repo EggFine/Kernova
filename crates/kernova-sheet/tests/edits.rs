@@ -153,6 +153,40 @@ fn renaming_a_sheet_rewrites_references() {
 }
 
 #[test]
+fn copying_a_sheet() {
+    let (mut wb, first, second) = sample();
+    let name = wb.sheet(first).unwrap().name().to_owned();
+    edit_and_check(&mut wb, |tx| {
+        tx.set_input(first, at("D8"), "=D9*2")?;
+        tx.set_input(first, at("D9"), "4")?;
+        tx.set_input(first, at("F8"), "=SEQUENCE(2)")?;
+        tx.set_column_width(first, 3, Some(20.0))?;
+        tx.set_sheet_hidden(first, true)
+    });
+    edit_and_check(&mut wb, |tx| tx.copy_sheet(first, Some(1)).map(|_| ()));
+    let copy = wb.sheets()[1].id();
+    assert!(copy != first && copy != second);
+    let sheet = wb.sheet(copy).unwrap();
+    assert_eq!(sheet.name(), format!("{name} (2)"));
+    assert!(!sheet.hidden());
+    assert_eq!(sheet.props().columns.get(&3), Some(&20.0));
+    // It reads its own cells, and spills.
+    edit_and_check(&mut wb, |tx| tx.set_input(copy, at("D9"), "5"));
+    assert_eq!(wb.value(copy, at("D8")), Value::Number(10.0));
+    assert_eq!(wb.value(first, at("D8")), Value::Number(8.0));
+    assert_eq!(wb.value(copy, at("F9")), Value::Number(2.0));
+    // A copy of the copy counts on.
+    edit_and_check(&mut wb, |tx| tx.copy_sheet(copy, None).map(|_| ()));
+    assert_eq!(wb.sheets().last().unwrap().name(), format!("{name} (3)"));
+    // A long name is cut for the number to fit.
+    let long = "表".repeat(31);
+    edit_and_check(&mut wb, |tx| tx.rename_sheet(second, &long));
+    edit_and_check(&mut wb, |tx| tx.copy_sheet(second, None).map(|_| ()));
+    let cut = "表".repeat(27) + " (2)";
+    assert_eq!(wb.sheets().last().unwrap().name(), cut);
+}
+
+#[test]
 fn deleting_and_moving_sheets() {
     let (mut wb, first, second) = sample();
     edit_and_check(&mut wb, |tx| tx.move_sheet(second, 0));

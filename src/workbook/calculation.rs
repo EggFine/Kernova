@@ -236,8 +236,8 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sheet_grid(cx).sheet != sheet {
-            self.select_sheet(sheet, window, cx);
+        if !self.select_sheet(sheet, window, cx) {
+            return;
         }
         self.grid.update(cx, |grid, cx| {
             grid.set_selection(GridSelection::cell(to_cell(at)), cx);

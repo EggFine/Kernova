@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 mod editing;
 mod keys;
+mod sheets;
 
 thread_local! {
     /// The workbook windows opened on this thread, newest last.

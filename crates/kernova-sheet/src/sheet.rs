@@ -296,11 +296,14 @@ impl Sheet {
     }
 }
 
+/// The most characters a sheet's name has.
+pub(crate) const MOST_SHEET_NAME: usize = 31;
+
 /// Whether a sheet name is one Excel accepts: 1 to 31 characters, none of
 /// `: \ / ? * [ ]`, not starting or ending with an apostrophe.
 pub fn is_valid_sheet_name(name: &str) -> bool {
     let count = name.chars().count();
-    (1..=31).contains(&count)
+    (1..=MOST_SHEET_NAME).contains(&count)
         && !name.contains([':', '\\', '/', '?', '*', '[', ']'])
         && !name.starts_with('\'')
         && !name.ends_with('\'')

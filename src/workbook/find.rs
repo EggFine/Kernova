@@ -501,7 +501,9 @@ impl WorkbookWindow {
     /// Shows a cell found, on its sheet, the focus staying in the bar as
     /// it stays in Excel's dialog.
     pub(super) fn show_found(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_sheet(found.sheet, window, cx);
+        if !self.select_sheet(found.sheet, window, cx) {
+            return;
+        }
         let at = to_cell(found.at);
         self.grid.update(cx, |grid, cx| {
             grid.set_selection(GridSelection::cell(at), cx)
@@ -752,8 +754,10 @@ impl WorkbookWindow {
             .ok()
             .or_else(|| place.parse::<CellRef>().ok().map(CellRange::cell))
             .ok_or_else(wrong)?;
-        if let Some(sheet) = sheet {
-            self.select_sheet(sheet, window, cx);
+        if let Some(sheet) = sheet
+            && !self.select_sheet(sheet, window, cx)
+        {
+            return Ok(());
         }
         let (start, end) = (to_cell(range.start), to_cell(range.end));
         self.grid.update(cx, |grid, cx| {

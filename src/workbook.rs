@@ -20,6 +20,7 @@ mod names;
 mod paste;
 mod print;
 mod ribbon;
+mod sheets;
 mod sort;
 #[cfg(test)]
 mod tests;
@@ -458,15 +459,21 @@ impl WorkbookWindow {
 
     /// Shows another sheet, with the selection and the scroll it had, and
     /// goes to it. What was being typed is kept; a formula that is not
-    /// finished keeps its own sheet shown.
-    fn select_sheet(&mut self, sheet: SheetId, window: &mut Window, cx: &mut Context<Self>) {
+    /// finished keeps its own sheet shown. Whether `sheet` is shown now.
+    fn select_sheet(
+        &mut self,
+        sheet: SheetId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.commit_typing(window, cx);
         if self.grid.read(cx).edit().read(cx).is_editing() {
-            return;
+            return self.sheet_grid(cx).sheet == sheet;
         }
         if self.show_sheet(sheet, window, cx) {
             self.focus_grid(window, cx);
         }
+        self.sheet_grid(cx).sheet == sheet
     }
 
     /// Shows another sheet; whether it was another.
@@ -504,7 +511,9 @@ impl WorkbookWindow {
             grid.delegate_mut().edit(|tx| tx.add_sheet(None, index))
         });
         match added {
-            Ok(sheet) => self.select_sheet(sheet, window, cx),
+            Ok(sheet) => {
+                self.select_sheet(sheet, window, cx);
+            }
             Err(error) => self.notify(Toast::error(error.to_string()), window, cx),
         }
     }
@@ -1182,8 +1191,14 @@ impl WorkbookWindow {
             .collect();
         let active = book.sheet.0;
         let view = cx.entity().downgrade();
-        let (select, renaming, rename, reorder, add) =
-            (view.clone(), view.clone(), view.clone(), view.clone(), view);
+        let (select, renaming, rename, reorder, add) = (
+            view.clone(),
+            view.clone(),
+            view.clone(),
+            view.clone(),
+            view.clone(),
+        );
+        let (delete, menu) = (view.clone(), view);
         div()
             .id("sheet-tab-row")
             .flex_shrink_0()
@@ -1216,6 +1231,13 @@ impl WorkbookWindow {
                     })
                     .on_add(move |window, cx| {
                         let _ = add.update(cx, |this, cx| this.add_sheet(window, cx));
+                    })
+                    .on_delete(move |key, window, cx| {
+                        let _ = delete
+                            .update(cx, |this, cx| this.delete_sheet(SheetId(key), window, cx));
+                    })
+                    .context_menu(move |key, tab, _, cx| {
+                        WorkbookWindow::sheet_menu(&menu, SheetId(key), tab, cx)
                     }),
             )
             .into_any_element()
