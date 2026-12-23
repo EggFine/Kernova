@@ -17,7 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{A11ySubtreeBuilder, Bounds, Context, Div, Pixels, Point, Stateful, Window};
 use kernova_document::{
     BlockId, Document, IMAGE_CHAR, LINE_BREAK, PAGE_BREAK, PageEdge, Paragraph, Position, TableId,
-    TableRow, TrackedKind,
+    TableRow, TrackedEdit, TrackedKind,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -292,18 +292,34 @@ impl AccessibleText {
             let change = tracked.find(|(range, _)| range.contains(&offset))?;
             Some(change.1)
         };
+        // That a change goes no further than its line needs no words. What
+        // was done to only the mark that ends the paragraph does.
+        let change_of = |character: &Character<'_>| {
+            let before = characters.len().checked_sub(2);
+            match character.spoken {
+                "\n" => {
+                    change_at(character.offset).or_else(|| change_at(characters[before?].offset))
+                }
+                _ => change_at(character.offset),
+            }
+        };
         let mut change = None;
         let (mut part, mut said) = (0, 0);
         let mut left = characters.as_slice();
         // An empty line has a run too, for the cursor to be in.
         while part == 0 || !left.is_empty() {
-            let kind = left.first().and_then(|first| change_at(first.offset));
+            let kind = left.first().and_then(change_of);
             if kind != change {
                 change = kind;
+                let only_the_mark = left.len() == 1 && left[0].spoken == "\n";
                 let (offset, left) = (left[0].offset, left[0].left);
                 let marker = Character {
                     offset,
                     spoken: match kind {
+                        Some(TrackedKind::Deleted | TrackedKind::MovedAway) if only_the_mark => {
+                            "已删除段落标记"
+                        }
+                        Some(_) if only_the_mark => "已插入段落标记",
                         Some(TrackedKind::Deleted) => "已删除：",
                         Some(TrackedKind::MovedAway) => "已移走：",
                         Some(TrackedKind::MovedHere) => "已移到这里：",
@@ -318,7 +334,7 @@ impl AccessibleText {
                 self.add_run(key, &runs, &[marker], offset);
                 said += 1;
             }
-            let same = left.iter().take_while(|it| change_at(it.offset) == kind);
+            let same = left.iter().take_while(|it| change_of(it) == kind);
             let (characters, rest) = left.split_at(same.count().min(RUN_CHARACTERS));
             left = rest;
             let end = left.first().map_or(line.range.end, |next| next.offset);
@@ -496,27 +512,34 @@ struct Character<'a> {
     right: Pixels,
 }
 
-/// What of a paragraph's text was put in or taken out, in order. Of text
-/// that was both it is said that it is gone.
+/// What of a paragraph's text and of the mark that ends it was put in or
+/// taken out, in order. Of text that was both it is said that it is gone.
 fn tracked_text(
     paragraph: &Paragraph,
     row: Option<TrackedKind>,
     look: &Look,
 ) -> Vec<(Range<usize>, TrackedKind)> {
-    let mut at = 0;
-    let runs = paragraph.runs.iter().filter_map(|run| {
-        let range = at..at + run.text.len();
-        at = range.end;
-        let kind = match (run.props.deleted(), run.props.inserted()) {
+    let kind = |deleted: Option<&TrackedEdit>, inserted: Option<&TrackedEdit>| {
+        Some(match (deleted, inserted) {
             (Some(edit), _) if look.is_moved(edit) => TrackedKind::MovedAway,
             (Some(_), _) => TrackedKind::Deleted,
             (None, Some(edit)) if look.is_moved(edit) => TrackedKind::MovedHere,
             (None, Some(_)) => TrackedKind::Inserted,
-            (None, None) => row?,
-        };
+            (None, None) => return None,
+        })
+    };
+    let mut at = 0;
+    let runs = paragraph.runs.iter().filter_map(|run| {
+        let range = at..at + run.text.len();
+        at = range.end;
+        let kind = kind(run.props.deleted(), run.props.inserted()).or(row)?;
         Some((range, kind))
     });
-    runs.collect()
+    let mut tracked: Vec<_> = runs.collect();
+    let mark = kind(paragraph.mark_deleted(), paragraph.mark_inserted());
+    let end = paragraph.len();
+    tracked.extend(mark.map(|mark| (end..end + 1, mark)));
+    tracked
 }
 
 /// What was done to the row of a table that a cell's paragraph is in.
@@ -880,7 +903,10 @@ mod tests {
             (root.document_range().text(), next.text())
         };
         let (all, next) = read(Markup::All);
-        assert_eq!(all, "一已删除：二已插入：五（改动结束）三四\n六\n");
+        assert_eq!(
+            all,
+            "一已删除：二已插入：五（改动结束）三四已删除段落标记\n六\n"
+        );
         assert_eq!(
             next, "三",
             "the cursor is at a character, not at what is said"

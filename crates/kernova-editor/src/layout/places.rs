@@ -51,8 +51,8 @@ impl DocumentLayout {
         (self.shown.as_ref()).map_or(pos, |shown| shown.to_shown(pos))
     }
 
-    fn from_shown(&self, pos: Position) -> Position {
-        (self.shown.as_ref()).map_or(pos, |shown| shown.from_shown(pos))
+    fn in_text(&self, pos: Position) -> Position {
+        (self.shown.as_ref()).map_or(pos, |shown| shown.in_text(pos))
     }
 
     /// The paragraph a line's block is laid out from, if that is not the
@@ -71,7 +71,7 @@ impl DocumentLayout {
     /// The position in the document of a character of a line's block, right
     /// after the one before it.
     pub fn position_of(&self, block: BlockId, offset: usize) -> Position {
-        self.from_shown(Position::new(block, offset))
+        self.in_text(Position::new(block, offset))
     }
 }
 
@@ -172,7 +172,7 @@ impl DocumentLayout {
     /// Where the first line on a page starts, if the page has one.
     pub fn page_start(&self, page: usize) -> Option<Position> {
         let start = self.pages.get(page)?.lines.first()?.start();
-        Some(self.from_shown(start))
+        Some(self.in_text(start))
     }
 
     /// The place of one of a block's lines, which can go on over pages.
@@ -393,7 +393,7 @@ impl DocumentLayout {
         }
         let upstream = !is_last && line.ends_with == LineEnd::Wrap && best.0 == line.range.end;
         let pos = Position::new(placed.block, best.0);
-        (self.from_shown(pos), upstream)
+        (self.in_text(pos), upstream)
     }
 
     /// The first and last cursor positions on a line. The end is upstream
@@ -418,7 +418,7 @@ impl DocumentLayout {
                 .map_or(line.range.start, |p| p.0);
             (Position::new(placed.block, before_break), false)
         };
-        let [start, end] = [start, end].map(|(pos, upstream)| (self.from_shown(pos), upstream));
+        let [start, end] = [start, end].map(|(pos, upstream)| (self.in_text(pos), upstream));
         (start, end)
     }
 

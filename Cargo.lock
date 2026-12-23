@@ -4221,6 +4221,7 @@ dependencies = [
  "kernova-ai",
  "kernova-chart",
  "kernova-document",
+ "kernova-drawing",
  "kernova-editor",
  "kernova-format",
  "kernova-mcp",
@@ -4364,12 +4365,14 @@ dependencies = [
  "jiff 1.1.1",
  "kernova-document",
  "kernova-format",
+ "kernova-history",
  "kernova-markdown",
  "kernova-ooxml",
  "kernova-sheet",
  "kernova-slides",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@
 
 mod assistant;
 mod autosave;
+mod charts;
 mod find;
 mod formulas;
 mod functions;
@@ -93,6 +94,7 @@ pub fn bind_keys(cx: &mut App) {
     formulas::bind_keys(cx);
     names::bind_keys(cx);
     objects::bind_keys(cx);
+    charts::bind_keys(cx);
     crate::assistant::bind_keys(CONTEXT, cx);
 }
 
@@ -192,6 +194,8 @@ pub struct WorkbookWindow {
     find: find::FindBar,
     /// The charts, shapes and pictures over the sheet shown.
     objects: objects::Objects,
+    /// The galleries of 插入 → 图表.
+    chart_menus: crate::charts::ChartMenus,
     print: print::PrintState,
     /// 视图 → 编辑栏.
     formula_bar_shown: bool,
@@ -269,6 +273,7 @@ impl WorkbookWindow {
             context_menu: None,
             find: find::FindBar::new(window, cx),
             objects: objects::Objects::new(window, cx),
+            chart_menus: Default::default(),
             print: print::PrintState::new(cx),
             formula_bar_shown: true,
             sheet_bounds: Rc::default(),
@@ -757,7 +762,7 @@ impl WorkbookWindow {
         }
         let csv_loses = file.format == WorkbookFormat::Csv
             && self.csv_agreed.as_ref() != Some(&file.path)
-            && loses_in_csv(&self.sheet_grid(cx).workbook);
+            && kernova_format::workbook::loses_in_csv(&self.sheet_grid(cx).workbook);
         if csv_loses {
             let sheet = self.sheet_grid(cx).current_sheet().name().to_owned();
             self.ask(
@@ -999,17 +1004,6 @@ enum Answer {
     Primary,
     Danger,
     Normal,
-}
-
-/// Whether saving the workbook as CSV loses anything but the shown sheet's
-/// plain values: other sheets, formulas, or formatting.
-fn loses_in_csv(workbook: &Workbook) -> bool {
-    workbook.sheets().len() > 1
-        || workbook.sheets().iter().any(|sheet| {
-            sheet
-                .cells()
-                .any(|(_, cell)| cell.formula_text().is_some() || !cell.style.is_default())
-        })
 }
 
 /// A number as Excel's status bar shows it.
@@ -1309,7 +1303,10 @@ impl Render for WorkbookWindow {
                     Self::print_actions(
                         Self::find_actions(
                             Self::paste_actions(
-                                Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                                Self::chart_actions(
+                                    Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                                    cx,
+                                ),
                                 cx,
                             ),
                             cx,

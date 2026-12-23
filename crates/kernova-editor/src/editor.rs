@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     Block, BlockId, Changes, Document, EditError, History, ImageId, Origin, Paragraph, Position,
-    Range, RequestId, Revision, RunProps, Stamp, StoryId, StyleId, Transaction, Tx,
+    Range, RequestId, Revision, RunProps, StoryId, StyleId, Transaction, Tx,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -64,6 +64,7 @@ pub(crate) use mouse::thumb;
 pub(crate) use page_text::EdgeMark;
 pub use page_text::PageTextPlace;
 pub use per_block::count_words;
+pub use requests::EditBy;
 pub use search::SearchStatus;
 pub use sections::{PageScope, PageSettings};
 pub use styles::{StyleLook, goes_round, new_style_id, style_to_look};
@@ -491,8 +492,7 @@ impl Editor {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        let by = Some(self.agent(cx));
-        self.make_edit(origin, by, None, window, cx, f)
+        self.make_edit(origin, None, None, window, cx, f)
     }
 
     /// Makes an edit for [`Editor::edit_document`], or for a request to the
@@ -501,8 +501,8 @@ impl Editor {
     fn make_edit<T>(
         &mut self,
         origin: Origin,
-        by: Option<Stamp>,
         request: Option<RequestId>,
+        by: Option<EditBy>,
         window: &mut Window,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
@@ -510,8 +510,9 @@ impl Editor {
         self.commit_composition();
         let before = self.selection;
         let (value, mut transaction) = match by {
-            Some(by) => self.doc.edit_by(origin, by, f)?,
             None => self.doc.edit(origin, f)?,
+            Some(EditBy { stamp, always }) if always => self.doc.edit_tracked(origin, stamp, f)?,
+            Some(EditBy { stamp, .. }) => self.doc.edit_by(origin, stamp, f)?,
         };
         if transaction.is_empty() {
             return Ok(value);

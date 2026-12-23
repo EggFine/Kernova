@@ -4,6 +4,7 @@
 //! show the formatting of the active cell, as Excel's do.
 
 use super::WorkbookWindow;
+use super::charts::{CHART_DESIGN, INSERT};
 use super::find::FindMode;
 use super::grid::{MOST_CELLS, to_cell_range, to_ref};
 use super::paste::Fill;
@@ -707,7 +708,16 @@ impl WorkbookWindow {
     }
 
     pub(super) fn ribbon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let groups = if self.home.tab == PAGE_LAYOUT {
+        let on_chart = self.chosen_chart(cx).is_some();
+        // 图表设计 goes away with the chart selected.
+        if self.home.tab == CHART_DESIGN && !on_chart {
+            self.home.tab = HOME;
+        }
+        let groups = if self.home.tab == INSERT {
+            self.insert_groups(window, cx)
+        } else if self.home.tab == CHART_DESIGN {
+            self.chart_design_groups(cx)
+        } else if self.home.tab == PAGE_LAYOUT {
             self.page_layout_groups(cx)
         } else if self.home.tab == VIEW {
             self.view_groups(cx)
@@ -729,10 +739,16 @@ impl WorkbookWindow {
         Ribbon::new("workbook-ribbon")
             .tab(RibbonTab::app("file", "文件"))
             .tab(RibbonTab::new(HOME, "开始"))
+            .tab(RibbonTab::new(INSERT, "插入"))
             .tab(RibbonTab::new(PAGE_LAYOUT, "页面布局"))
             .tab(RibbonTab::new(FORMULAS, "公式"))
             .tab(RibbonTab::new(DATA, "数据"))
             .tab(RibbonTab::new(VIEW, "视图"))
+            .tab(
+                RibbonTab::new(CHART_DESIGN, "图表设计")
+                    .contextual()
+                    .hidden(!on_chart),
+            )
             .selected(self.home.tab)
             .collapsed(self.home.collapsed)
             .collapse_shortcut("Ctrl+F1")
@@ -744,12 +760,12 @@ impl WorkbookWindow {
                 });
             })
             .on_select(cx.listener(|this, id: &SharedString, window, cx| {
-                this.home.tab = [PAGE_LAYOUT, FORMULAS, DATA, VIEW]
+                this.home.tab = [INSERT, PAGE_LAYOUT, FORMULAS, DATA, VIEW, CHART_DESIGN]
                     .into_iter()
                     .find(|tab| *tab == id.as_ref())
                     .unwrap_or(HOME);
                 if !this.home.collapsed {
-                    this.focus_grid(window, cx);
+                    this.focus_sheet(window, cx);
                 }
                 cx.notify();
             }))

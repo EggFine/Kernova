@@ -86,6 +86,7 @@ pub fn prepare_within<F: File>(
         file_name: None,
         modified: open.modified,
         headless: open.headless,
+        agent: open.agent.clone(),
     });
     let prepared = prepare(tool, arguments, inside.as_ref().unwrap_or(open))?;
     let Prepared::Edit(edit) = prepared else {

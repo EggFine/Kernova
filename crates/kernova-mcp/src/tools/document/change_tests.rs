@@ -105,10 +105,8 @@ fn an_agent_reads_the_text_as_it_is_with_the_changes() {
     let overview = read(&doc, "get_document", json!({}));
     assert_eq!(overview["characters"], 10);
     let told = &overview["tracked_changes"];
-    assert_eq!(
-        (&told["tracking"], &told["count"]),
-        (&json!(true), &json!(4))
-    );
+    assert_eq!(told["count"], 4);
+    assert_eq!(overview["track_changes"], true);
     assert_eq!(told["authors"], json!(["张三", "李四"]));
 }
 

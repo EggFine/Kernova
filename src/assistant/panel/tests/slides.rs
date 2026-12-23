@@ -123,7 +123,9 @@ impl Desk {
         self.update(cx, |window, cx| {
             self.deck.update(cx, |deck, cx| {
                 let made = match prepare("set_slide_text", &args, &deck.open_file(cx)) {
-                    Ok(Prepared::Edit(edit)) => deck.make_edit(By::Agent, edit, window, cx),
+                    Ok(Prepared::Edit(edit)) => {
+                        deck.make_edit(By::Agent("AI".into()), edit, window, cx)
+                    }
                     _ => panic!("an edit"),
                 };
                 made.expect("the text is set");

@@ -6,7 +6,8 @@ use crate::assistant::{Assistant, DocumentSurface, Sidebar, SidebarHost, Surface
 use crate::file_window::{By, FileWindow};
 use gpui_kit::{App, Context, Subscription, WeakEntity, Window};
 use kernova_document::{Document, EditError, Origin, RequestId, RequestState};
-use kernova_editor::pdf::PdfFile;
+use kernova_editor::{EditBy, pdf::PdfFile};
+use kernova_mcp::agent;
 use kernova_mcp::tools::{Open, PdfMarks, PreparedEdit};
 use serde_json::Value;
 
@@ -31,11 +32,19 @@ impl FileWindow for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Value, EditError> {
+        let origin = by.origin();
+        let signed = |name: &str| EditBy {
+            stamp: agent::stamp(name),
+            always: false,
+        };
         self.editor.update(cx, |editor, cx| match by {
             By::Assistant(request) => {
-                editor.edit_document_for(request, window, cx, |tx| edit.apply(tx))
+                let by = signed(agent::ASSISTANT);
+                editor.edit_document_for(request, by, window, cx, |tx| edit.apply(tx))
             }
-            By::Agent => editor.edit_document(by.origin(), window, cx, |tx| edit.apply(tx)),
+            By::Agent(name) => {
+                editor.edit_document_by(origin, signed(&name), window, cx, |tx| edit.apply(tx))
+            }
         })
     }
 

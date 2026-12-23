@@ -1,23 +1,20 @@
 //! Tracked changes: reading them, accepting and rejecting them, and turning
 //! them on.
 //!
-//! The other tools see the document as its tracked changes leave it: what
-//! was taken out is not there to be read or named. What is done while
-//! changes are tracked is tracked too, under the name [`AGENT`].
+//! The other tools see the document [as it is](super::tracked) once they
+//! are accepted: what was taken out is not there to be read or named.
 
 use super::read::paragraph_info;
 use super::styles::text_info;
 use super::text::char_offset;
+use super::tracked::seen_at;
 use super::*;
 use kernova_document::{
-    IMAGE_CHAR, ListRef, Moment, ParagraphFormat, Position, RunProps, Shown, Stamp, TableRow,
-    TrackedChange, TrackedKind, View,
+    IMAGE_CHAR, ListRef, ParagraphFormat, Position, RunProps, TableRow, TrackedChange, TrackedKind,
 };
 use serde_json::Map;
 use std::cmp::Ordering;
-
-/// Whose name what an agent writes and changes has.
-const AGENT: &str = "AI 助手";
+use std::collections::HashSet;
 
 /// The most of a change's text that is told.
 const MOST: usize = 200;
@@ -68,139 +65,6 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     },
 ];
 
-/// Signs what an agent does, with the time by the clock here.
-pub(crate) fn agent_now() -> Stamp {
-    let now = jiff::ZonedDateTime::now();
-    let offset = now.offset().seconds() / 60;
-    let now = Moment::new(now.timestamp().as_second(), offset as i16);
-    Stamp::new(AGENT, now)
-}
-
-/// The same without a time, for an edit that is only tried out: made twice,
-/// it does the same.
-pub(super) fn agent() -> Stamp {
-    Stamp {
-        author: AGENT.into(),
-        at: None,
-    }
-}
-
-// ----- Places in the text as it is with the changes ----------------------------
-
-/// A paragraph as its tracked changes leave it: the parts it is made of,
-/// which are several where the marks between them were taken out.
-struct Parts(Vec<(BlockId, usize, Shown)>);
-
-impl Parts {
-    fn of(doc: &Document, id: BlockId) -> Self {
-        let story = doc.story_of(id).and_then(|story| doc.story(story));
-        let blocks = story.unwrap_or_default();
-        let at = blocks.iter().position(|block| block.id == id);
-        let mut first = at.unwrap_or(0);
-        while first > 0 && doc.runs_on(blocks[first - 1].id, View::Final) {
-            first -= 1;
-        }
-        let mut parts = Vec::new();
-        let mut start = 0;
-        for block in &blocks[first..] {
-            let Some(paragraph) = block.as_paragraph() else {
-                break;
-            };
-            let shown = paragraph.shown(View::Final);
-            let len = shown.paragraph.len();
-            parts.push((block.id, start, shown));
-            start += len;
-            if !doc.runs_on(block.id, View::Final) {
-                break;
-            }
-        }
-        Parts(parts)
-    }
-
-    /// Where text of it is in the document, without what was taken out in
-    /// between.
-    fn pieces(&self, range: Bytes<usize>) -> Vec<Range> {
-        let mut pieces = Vec::new();
-        for (block, start, shown) in &self.0 {
-            let len = shown.paragraph.len();
-            let (from, to) = (range.start.max(*start), range.end.min(start + len));
-            if from < to {
-                let own = shown.pieces_of(from - start..to - start);
-                let at = |offset| Position::new(*block, offset);
-                pieces.extend(
-                    own.into_iter()
-                        .map(|own| Range::new(at(own.start), at(own.end))),
-                );
-            }
-        }
-        pieces
-    }
-
-    /// The place right after a character of it, or at its start.
-    fn after(&self, offset: usize) -> Option<Position> {
-        let is_in = |(_, start, _): &&(BlockId, usize, Shown)| *start < offset;
-        let (block, start, shown) = self.0.iter().rfind(is_in).or(self.0.first())?;
-        Some(Position::new(*block, shown.offset_of(offset - start)))
-    }
-
-    /// How far into it a place in the document is.
-    fn offset_of(&self, at: Position) -> Option<usize> {
-        let (_, start, shown) = self.0.iter().find(|(block, ..)| *block == at.block)?;
-        Some(start + shown.shown_offset(at.offset))
-    }
-}
-
-/// Where the text `range` of a paragraph is in the document that `tx` is
-/// changing, in pieces if some was taken out in between.
-pub(super) fn pieces(doc: &Document, id: BlockId, range: Bytes<usize>) -> Vec<Range> {
-    let at = |offset| Position::new(id, offset);
-    match doc.paragraph(id).is_some_and(Paragraph::has_tracked) {
-        true => Parts::of(doc, id).pieces(range),
-        false => vec![Range::new(at(range.start), at(range.end))],
-    }
-}
-
-/// The same from the start of the first of them to the end of the last.
-pub(super) fn whole(doc: &Document, id: BlockId, range: Bytes<usize>) -> Range {
-    let pieces = pieces(doc, id, range.clone());
-    match (pieces.first(), pieces.last()) {
-        (Some(first), Some(last)) => Range::new(first.start, last.end),
-        _ => Range::collapsed(after(doc, id, range.start)),
-    }
-}
-
-/// The place in the document right after a character of a paragraph.
-pub(super) fn after(doc: &Document, id: BlockId, offset: usize) -> Position {
-    let tracked = doc.paragraph(id).is_some_and(Paragraph::has_tracked);
-    let place = tracked.then(|| Parts::of(doc, id).after(offset));
-    place.flatten().unwrap_or(Position::new(id, offset))
-}
-
-/// The document as its tracked changes leave it, if it has any, with the
-/// selection in that.
-pub(super) fn settled(doc: &Document, selection: &Range) -> Option<(Document, Range)> {
-    if !doc.has_tracked_changes() {
-        return None;
-    }
-    let shown = doc.shown(View::Final);
-    let place = |at: Position| {
-        let parts = Parts::of(doc, at.block);
-        let block = parts.0.iter().map(|(block, ..)| *block);
-        let block = block
-            .into_iter()
-            .find(|block| shown.block(*block).is_some())?;
-        Some(Position::new(block, parts.offset_of(at)?))
-    };
-    // Where nothing is left of a paragraph, the start of the document will
-    // do.
-    let selection = match (place(selection.start), place(selection.end)) {
-        (Some(start), Some(end)) => Range::new(start, end),
-        (Some(at), None) | (None, Some(at)) => Range::collapsed(at),
-        (None, None) => Range::collapsed(shown.start()),
-    };
-    Some((shown, selection))
-}
-
 // ----- The tools ---------------------------------------------------------------
 
 fn kind_name(kind: TrackedKind) -> &'static str {
@@ -237,7 +101,7 @@ fn get_changes(args: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
         .filter(|change| author.is_none_or(|author| change.by.author.name() == author))
         .collect();
     let listed = changes.iter().skip(from).take(MOST_LISTED);
-    let listed: Vec<Value> = listed.map(|change| describe(doc, &all, change)).collect();
+    let listed: Vec<Value> = listed.map(|change| describe(open, &all, change)).collect();
     let mut answer = json!({
         "tracking": doc.settings().track_changes,
         "total": changes.len(),
@@ -273,7 +137,8 @@ pub fn rows_of_change(doc: &Document, change: &TrackedChange) -> Option<(usize, 
     Some((count, count == table.rows.len()))
 }
 
-fn describe(doc: &Document, all: &[TrackedChange], change: &TrackedChange) -> Value {
+fn describe(open: &OpenDocument, all: &[TrackedChange], change: &TrackedChange) -> Value {
+    let (doc, seen) = (open.whole, open.content);
     let start = change.range.start;
     let mut told = Map::new();
     told.insert("id".into(), json!(change_id(change)));
@@ -283,13 +148,10 @@ fn describe(doc: &Document, all: &[TrackedChange], change: &TrackedChange) -> Va
         told.insert("time".into(), json!(at.to_string()));
     }
     // As the other tools name it.
-    let parts = Parts::of(doc, start.block);
-    let paragraph = parts.0.first().map_or(start.block, |(block, ..)| *block);
-    told.insert("paragraph".into(), json!(paragraph.to_string()));
-    let shown: String = parts.0.iter().map(|part| part.2.paragraph.text()).collect();
-    let offset = parts
-        .offset_of(start)
-        .map(|offset| char_offset(&shown, offset));
+    let at = seen_at(doc, seen, start);
+    told.insert("paragraph".into(), json!(at.block.to_string()));
+    let text = seen.paragraph(at.block).map(Paragraph::text);
+    let offset = text.map_or(0, |text| char_offset(&text, at.offset));
     told.insert("offset".into(), json!(offset));
     let texts = doc.copy_fragment(change.range).unwrap_or_default();
     let texts: Vec<String> = texts.iter().map(Paragraph::text).collect();
@@ -447,7 +309,12 @@ fn resolve_changes(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, Too
                 false => tx.reject_all()?,
             }
         } else {
+            // One end of what was moved goes with the other.
+            let mut moved = HashSet::new();
             for change in changes {
+                if change.moved.is_some_and(|id| !moved.insert(id)) {
+                    continue;
+                }
                 let Some(change) = left_of(tx.doc(), change) else {
                     continue;
                 };

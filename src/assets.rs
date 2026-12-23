@@ -15,6 +15,17 @@ gpui_kit::assets::icon_assets!(
         ArrowUp,
         ArrowUpLeft,
         ArrowUpRight,
+        // 图表.
+        ChartGantt,
+        ChartCandlestick,
+        ChartColumn,
+        ChartColumnBig,
+        ChartColumnIncreasing,
+        ChartLine,
+        ChartNoAxesCombined,
+        ChartPie,
+        ChartScatter,
+        LayoutDashboard,
         Ellipsis,
         LineStyle,
         // 切换's effects and 计时.

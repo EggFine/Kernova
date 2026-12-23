@@ -1738,7 +1738,8 @@ fn tool(
         let Ok(kernova_mcp::tools::Prepared::Edit(edit)) = prepared else {
             panic!("{name} is refused");
         };
-        this.make_edit(By::Agent, edit, window, cx).expect("made");
+        this.make_edit(By::Agent("AI".into()), edit, window, cx)
+            .expect("made");
     });
 }
 

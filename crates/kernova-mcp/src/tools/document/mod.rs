@@ -15,6 +15,7 @@ mod pictures;
 mod read;
 mod styles;
 mod tables;
+mod tracked;
 
 use super::Kind;
 use super::args::{Args, ToolError};
@@ -50,17 +51,15 @@ impl File for Document {
         Files::<Self>::HEADLESS,
     ];
 
-    fn settled(&self, selection: &Range) -> Option<(Self, Range)> {
-        changes::settled(self, selection)
+    fn as_read(&self, selection: &Range) -> Option<(Self, Range)> {
+        tracked::as_read(self, *selection)
     }
 
     fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {
-        let by = changes::agent();
-        Ok(self.edit_by(Origin::Ai, by, |tx| edit.apply(tx))?.0)
+        Ok(self.edit(Origin::Ai, |tx| edit.apply(tx))?.0)
     }
 }
 
-pub(crate) use changes::agent_now;
 pub use changes::rows_of_change;
 
 type OpenDocument<'a> = Open<'a, Document>;
@@ -279,3 +278,5 @@ mod change_tests;
 mod part_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tracked_tests;

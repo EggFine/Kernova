@@ -1,5 +1,6 @@
-//! The tools every kind of file has: undoing and writing a PDF. Documents
-//! have opening and saving too, which only `kernova mcp --headless` does.
+//! The tools every kind of file has: undoing and writing a PDF, and those
+//! that open, start and save a file, which only `kernova mcp --headless`
+//! does.
 
 use super::Kind;
 use super::args::{Args, ToolError};
@@ -48,17 +49,32 @@ impl<F: File> Files<F> {
         },
     ];
 
-    /// Opening and saving without a window, which `kernova mcp --headless`
-    /// does for documents only so far.
+    /// Opening, starting and saving a file without a window, which
+    /// `kernova mcp --headless` does. Each kind has its own, so that a
+    /// document and a workbook can be worked on side by side.
     pub(super) const HEADLESS: &'static [Tool<F>] = &[
         Tool {
-            name: "open_document",
-            title: "Open a file",
-            description: "Headless only: opens a .knd, .docx or .md file as the document these tools work on. A .pdf is read as text into a new, unsaved document, to save under a new name. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files.",
+            name: FileJob::Open.tool(F::KIND),
+            title: match F::KIND {
+                Kind::Document => "Open a document",
+                Kind::Workbook => "Open a workbook",
+                Kind::Presentation => "Open a presentation",
+            },
+            description: match F::KIND {
+                Kind::Document => {
+                    "Headless only: opens a .knd, .docx or .md file as the document these tools work on. A .pdf is read as text into a new, unsaved document, to save under a new name. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."
+                }
+                Kind::Workbook => {
+                    "Headless only: opens a .kns, .xlsx, .xlsm or .csv file as the workbook these tools work on. `not_shown` in the answer lists what the file holds that these tools do not show, which stays in it when it is saved. Fails if the current workbook has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."
+                }
+                Kind::Presentation => {
+                    "Headless only: opens a .knp, .pptx, .pptm, .ppsx or .ppsm file as the presentation these tools work on. `not_shown` in the answer lists what the file holds that these tools do not show, which stays in it when it is saved. Fails if the current presentation has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."
+                }
+            },
             properties: || {
                 json!({
                     "path": { "type": "string", "description": "The file to open. A relative path is taken from the directory kernova mcp runs in." },
-                    "discard_changes": { "type": "boolean", "description": "Drop unsaved changes to the current document. Defaults to false." },
+                    "discard_changes": discard_changes(F::KIND),
                 })
             },
             required: &["path"],
@@ -67,27 +83,52 @@ impl<F: File> Files<F> {
             run: Run::Any(|_| Err(ToolError::new(IN_WINDOW))),
         },
         Tool {
-            name: "new_document",
-            title: "New document",
-            description: "Headless only: starts a new, empty document. Fails if the current one has unsaved changes, unless discard_changes is true.",
-            properties: || {
-                json!({
-                    "discard_changes": { "type": "boolean", "description": "Drop unsaved changes to the current document. Defaults to false." },
-                })
+            name: FileJob::New.tool(F::KIND),
+            title: match F::KIND {
+                Kind::Document => "New document",
+                Kind::Workbook => "New workbook",
+                Kind::Presentation => "New presentation",
             },
+            description: match F::KIND {
+                Kind::Document => {
+                    "Headless only: starts a new, empty document. Fails if the current one has unsaved changes, unless discard_changes is true."
+                }
+                Kind::Workbook => {
+                    "Headless only: starts a new workbook with one empty sheet. Fails if the current one has unsaved changes, unless discard_changes is true."
+                }
+                Kind::Presentation => {
+                    "Headless only: starts a new presentation with one empty title slide. Fails if the current one has unsaved changes, unless discard_changes is true."
+                }
+            },
+            properties: || json!({ "discard_changes": discard_changes(F::KIND) }),
             required: &[],
             hints: Hints::EDIT,
             reach: Reach::Headless,
             run: Run::Any(|_| Err(ToolError::new(IN_WINDOW))),
         },
         Tool {
-            name: "save_document",
-            title: "Save the document",
-            description: "Headless only: saves the document, to its file or to `path`. The format follows the extension: .knd keeps everything; .docx, .docm, .dotx and .dotm keep what the Word file it came from holds, also what Kernova does not show, and only .docm and .dotm hold macros; .md drops much of the formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import or another program has changed it since. In the Kernova window the user saves.",
+            name: FileJob::Save.tool(F::KIND),
+            title: match F::KIND {
+                Kind::Document => "Save the document",
+                Kind::Workbook => "Save the workbook",
+                Kind::Presentation => "Save the presentation",
+            },
+            description: match F::KIND {
+                Kind::Document => {
+                    "Headless only: saves the document, to its file or to `path`. The format follows the extension: .knd keeps everything; .docx, .docm, .dotx and .dotm keep what the Word file it came from holds, also what Kernova does not show, and only .docm and .dotm hold macros; .md drops much of the formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import or another program has changed it since. In the Kernova window the user saves."
+                }
+                Kind::Workbook => {
+                    "Headless only: saves the workbook, to its file or to `path`. The format follows the extension: .kns, .xlsx, .xlsm, which alone keeps the macros of an .xlsm, or .csv, which holds only the values on one sheet. Unless overwrite is true, refuses to replace another existing file, or the workbook's own file when another program has changed it since. In the Kernova window the user saves."
+                }
+                Kind::Presentation => {
+                    "Headless only: saves the presentation, to its file or to `path`. The format follows the extension: .knp, .pptx, .ppsx, or .pptm and .ppsm, which alone keep macros. Unless overwrite is true, refuses to replace another existing file, or the presentation's own file when another program has changed it since. In the Kernova window the user saves."
+                }
+            },
             properties: || {
+                let noun = F::KIND.noun();
                 json!({
-                    "path": { "type": "string", "description": "Where to save. Omit to save to the file the document came from." },
-                    "overwrite": { "type": "boolean", "description": "Replace an existing file other than the document's own, or its own despite what is said above. Defaults to false." },
+                    "path": { "type": "string", "description": format!("Where to save. Omit to save to the file the {noun} came from.") },
+                    "overwrite": { "type": "boolean", "description": format!("Replace an existing file other than the {noun}'s own, or its own despite what is said above. Defaults to false.") },
                 })
             },
             required: &[],
@@ -96,6 +137,45 @@ impl<F: File> Files<F> {
             run: Run::Any(|_| Err(ToolError::new(IN_WINDOW))),
         },
     ];
+}
+
+fn discard_changes(kind: Kind) -> Value {
+    json!({
+        "type": "boolean",
+        "description": format!("Drop unsaved changes to the current {}. Defaults to false.", kind.noun()),
+    })
+}
+
+/// What one of the tools in [`Files::HEADLESS`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileJob {
+    Open,
+    New,
+    Save,
+}
+
+impl FileJob {
+    /// The tool that does this for a kind of file.
+    pub(crate) const fn tool(self, kind: Kind) -> &'static str {
+        match (self, kind) {
+            (FileJob::Open, Kind::Document) => "open_document",
+            (FileJob::Open, Kind::Workbook) => "open_workbook",
+            (FileJob::Open, Kind::Presentation) => "open_presentation",
+            (FileJob::New, Kind::Document) => "new_document",
+            (FileJob::New, Kind::Workbook) => "new_workbook",
+            (FileJob::New, Kind::Presentation) => "new_presentation",
+            (FileJob::Save, Kind::Document) => "save_document",
+            (FileJob::Save, Kind::Workbook) => "save_workbook",
+            (FileJob::Save, Kind::Presentation) => "save_presentation",
+        }
+    }
+
+    /// What the tool called `name` does to files of a kind, if it is one of
+    /// these.
+    pub(crate) fn of(name: &str, kind: Kind) -> Option<FileJob> {
+        let jobs = [FileJob::Open, FileJob::New, FileJob::Save];
+        jobs.into_iter().find(|job| job.tool(kind) == name)
+    }
 }
 
 fn export_pdf<F: File>(args: &Args<'_>) -> Result<Prepared<F>, ToolError> {

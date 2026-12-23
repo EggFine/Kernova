@@ -6,7 +6,7 @@ use kernova_document::{
     Comment, Document, ListDef, ListRef, Moment, Origin, PageEdge, Paragraph, Position, Stamp,
     TrackedKind,
 };
-use kernova_editor::{Editor, EditorEvent, Markup, Resolved};
+use kernova_editor::{EditBy, Editor, EditorEvent, Markup, Resolved};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -362,8 +362,12 @@ fn an_assistants_changes_are_its_own(cx: &mut TestAppContext) {
     let writes = |cx: &mut VisualTestContext, text: &str| {
         with(&editor, cx, |editor, window, cx| {
             let end = editor.document().end();
+            let by = EditBy {
+                stamp: Stamp::new("AI 助手", Moment::new(0, 0)),
+                always: false,
+            };
             let edited =
-                editor.edit_document(Origin::Ai, window, cx, |tx| tx.insert_text(end, text));
+                editor.edit_document_by(Origin::Ai, by, window, cx, |tx| tx.insert_text(end, text));
             edited.unwrap();
         });
     };

@@ -504,7 +504,7 @@ impl One {
         });
         let Made { mut parts, changed } = Made::of(gone);
         parts.extend(made.parts);
-        let mut all_changed = vec![0..0];
+        let mut all_changed: Vec<Range<usize>> = std::iter::once(0..0).collect();
         all_changed.extend(changed);
         all_changed.extend(made.changed);
         One {
@@ -712,7 +712,7 @@ impl ShownText {
 
     /// Where a position in what is shown is in the text: right after the
     /// character before it.
-    pub fn from_shown(&self, pos: Position) -> Position {
+    pub fn in_text(&self, pos: Position) -> Position {
         let Some(made) = self.made.get(&pos.block) else {
             return pos;
         };

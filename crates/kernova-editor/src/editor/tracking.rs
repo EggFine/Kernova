@@ -41,9 +41,6 @@ impl Default for Tracking {
     }
 }
 
-/// Who the changes of an AI are by.
-const AGENT: &str = "AI 助手";
-
 /// What is accepted or rejected at once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resolved {
@@ -98,14 +95,6 @@ impl Editor {
 
     pub(super) fn writer(&self, cx: &App) -> Stamp {
         (self.tracking.writer)(cx)
-    }
-
-    /// Whose name the changes of an AI get.
-    pub(super) fn agent(&self, cx: &App) -> Stamp {
-        Stamp {
-            author: Author::from(AGENT),
-            ..self.writer(cx)
-        }
     }
 
     /// Whether what is changed is marked as a tracked change.

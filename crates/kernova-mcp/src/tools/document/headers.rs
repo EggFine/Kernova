@@ -4,7 +4,7 @@ use super::page::{section_index, section_input, sections_info};
 use super::*;
 use kernova_document::{
     Block, Field, FieldKind, FieldNames, PageEdge, PageKind, PageText, Paragraph, RunProps,
-    SectionSpan, StoryId,
+    SectionSpan, StoryId, View,
 };
 use serde_json::Map;
 
@@ -318,9 +318,10 @@ fn insert_field(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolEr
         Some(after) => find_exact(doc, Some(id), after, false)?[0].1[0].end,
     };
     Ok(PreparedEdit::new(move |tx| {
-        let at = changes::after(tx.doc(), id, offset);
+        let at = tracked::whole_position(tx.doc(), id, offset);
         tx.insert_field(at, Field::from(kind))?;
         let paragraph = tx.doc().paragraph(id).cloned().unwrap_or_default();
+        let paragraph = paragraph.shown(View::Final).paragraph;
         let text = PageText::of_paragraph(tx.doc(), &paragraph);
         Ok(json!({
             "id": id.to_string(),

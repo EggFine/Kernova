@@ -8,6 +8,7 @@ use crate::picture::{Mark, Part};
 use crate::text::{Block, Flush, shortened};
 use kernova_drawing::style::{Effects, Fill};
 use kernova_drawing::{Path, Rect};
+use std::borrow::Cow;
 
 /// Draws the table with its columns under the plot's categories, from `top`
 /// down. `centers` are the columns' middles, `names` what is over them.
@@ -17,7 +18,7 @@ pub(crate) fn draw(
     wanted: &DataTable,
     plot: Rect,
     top: f32,
-    names: &[String],
+    names: &[Cow<'_, str>],
     centers: &[f32],
     marks: &mut Vec<Mark>,
 ) -> Rect {

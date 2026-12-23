@@ -192,11 +192,11 @@ fn format_text(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
         {
             tx.set_style(add.clone())?;
         }
-        let pieces = ranges.into_iter();
-        let pieces: Vec<Range> = pieces
-            .flat_map(|range| changes::pieces(tx.doc(), id, range))
+        let ranges = ranges.into_iter();
+        let ranges: Vec<Range> = ranges
+            .flat_map(|range| tracked::whole(tx.doc(), id, range))
             .collect();
-        for range in pieces {
+        for range in ranges {
             tx.format_text(range, |props| {
                 if let Some(style) = &style {
                     props.style = style.as_ref().map(|(id, _)| id.clone());

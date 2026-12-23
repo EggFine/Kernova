@@ -3,6 +3,7 @@
 
 use super::text::char_offset;
 use super::*;
+use crate::agent;
 use kernova_document::{Comment, CommentThread, Paragraph, StoryId};
 use serde_json::Map;
 
@@ -143,9 +144,9 @@ fn get_comments(args: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     Ok(json!({ "comments": listed }))
 }
 
-/// A comment by an agent, written now.
-fn new_comment() -> Comment {
-    Comment::new(agent_now())
+/// A comment by whoever works on the document, written now.
+fn new_comment(open: &OpenDocument) -> Comment {
+    Comment::new(agent::stamp(&open.agent))
 }
 
 /// What a comment is to say.
@@ -180,8 +181,9 @@ fn add_comment(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
         let to = comment_id(doc, written)?;
         // An answer to a reply joins its thread.
         let to = doc.comment(to).and_then(|to| to.reply_to).unwrap_or(to);
+        let comment = new_comment(open);
         return Ok(PreparedEdit::new(move |tx| {
-            let id = tx.reply_to_comment(to, new_comment(), paragraphs(&said))?;
+            let id = tx.reply_to_comment(to, comment, paragraphs(&said))?;
             Ok(json!({ "id": id.to_string(), "reply_to": to.to_string() }))
         }));
     }
@@ -201,9 +203,10 @@ fn add_comment(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
         }
         None => 0..doc.paragraph(block).map_or(0, Paragraph::len),
     };
+    let comment = new_comment(open);
     Ok(PreparedEdit::new(move |tx| {
-        let on = changes::whole(tx.doc(), block, range);
-        let id = tx.add_comment(on, new_comment(), paragraphs(&said))?;
+        let on = tracked::whole_range(tx.doc(), block, range);
+        let id = tx.add_comment(on, comment, paragraphs(&said))?;
         Ok(json!({ "id": id.to_string(), "paragraph": block.to_string() }))
     }))
 }
