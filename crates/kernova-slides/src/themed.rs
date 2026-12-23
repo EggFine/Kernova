@@ -108,6 +108,7 @@ impl Presentation {
             }
             Step::SetTheme(_) => self.resolve_colors(),
             Step::Text { .. }
+            | Step::Comment { .. }
             | Step::SetSlideSize(_)
             | Step::SetMeta(_)
             | Step::SetImage { .. } => {}
@@ -116,8 +117,8 @@ impl Presentation {
 
     /// The oldest version of Kernova's file format that can hold the
     /// presentation whole: 1, or 2 for a theme, fills, lines and backgrounds
-    /// of more than one colour, effects, colours that follow the theme, and
-    /// how slides come on in the show.
+    /// of more than one colour, effects, colours that follow the theme, how
+    /// slides come on in the show, and comments.
     pub fn format_version(&self) -> u32 {
         let backgrounds = self
             .slides()
@@ -126,10 +127,11 @@ impl Presentation {
         let mut backgrounds = backgrounds.chain(&self.theme().background);
         let mut is_new = !self.theme().is_default()
             || backgrounds.any(|background| background.color().is_none())
-            || self
-                .slides()
-                .iter()
-                .any(|slide| slide.transition.is_some() || slide.advance != Advance::default())
+            || self.slides().iter().any(|slide| {
+                slide.transition.is_some()
+                    || slide.advance != Advance::default()
+                    || !slide.comments.is_empty()
+            })
             || !self.shapes().all(|(_, shape)| shape.is_plain());
         let mut copy = self.clone();
         copy.each_color(&mut |color| is_new |= !color.is_plain());

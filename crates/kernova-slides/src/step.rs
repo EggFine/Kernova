@@ -8,8 +8,8 @@
 
 use crate::attribute::{MetaAttribute, ShapeAttribute, SlideAttribute, ThemeAttribute};
 use crate::{
-    EditError, ImageData, ImageId, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId,
-    SlideSize, TextBody, TextParagraph, TextRun,
+    CommentChange, CommentPlace, EditError, ImageData, ImageId, Presentation, Shape, ShapeId,
+    ShapeKind, Slide, SlideId, SlideSize, TextBody, TextParagraph, TextRun,
 };
 use kernova_history::{Attribute, Change, make};
 use kernova_shapes::TextDelta;
@@ -83,6 +83,11 @@ pub enum Step {
         slide: SlideId,
         place: TextPlace,
         delta: TextDelta,
+    },
+    /// Puts a comment on a slide, changes it or takes it off.
+    Comment {
+        slide: SlideId,
+        change: CommentChange<CommentPlace>,
     },
     SetSlideSize(Change<SlideSize>),
     SetMeta(Box<Change<MetaAttribute>>),
@@ -209,6 +214,10 @@ impl Step {
                 place: *place,
                 delta: delta.inverted(),
             },
+            Step::Comment { slide, change } => Step::Comment {
+                slide: *slide,
+                change: change.inverted(),
+            },
             Step::SetSlideSize(change) => Step::SetSlideSize(change.clone().inverted()),
             Step::SetMeta(change) => Step::SetMeta(back(change)),
             Step::SetTheme(change) => Step::SetTheme(back(change)),
@@ -310,6 +319,7 @@ impl Slide {
         match step {
             Step::Shapes { slide, list } => *slide == self.id && list.make(&mut self.shapes),
             Step::SetSlide { slide, change } => *slide == self.id && make(change, self),
+            Step::Comment { slide, change } => *slide == self.id && self.make_comment(change),
             Step::SetShape { shape, change, .. } => {
                 let shape = self.shapes.iter_mut().find(|one| one.id == *shape);
                 shape.is_some_and(|shape| shape.make(change))
@@ -453,6 +463,7 @@ impl Presentation {
             }
             Step::SetSlide { slide, .. }
             | Step::SetShape { slide, .. }
+            | Step::Comment { slide, .. }
             | Step::Text { slide, .. } => {
                 let slide = self.slide_mut(*slide).ok_or(EditError::Mismatch)?;
                 fits(slide.make(step))?;

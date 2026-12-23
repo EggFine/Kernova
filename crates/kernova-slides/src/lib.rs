@@ -22,6 +22,7 @@
 //! presentation's text, for search and for AI tools.
 
 mod attribute;
+mod comments;
 mod error;
 mod excerpt;
 mod history;
@@ -42,6 +43,7 @@ mod transition;
 pub use attribute::{MetaAttribute, ShapeAttribute, SlideAttribute, ThemeAttribute};
 use kernova_shapes::text;
 
+pub use comments::CommentPlace;
 pub use error::EditError;
 pub use history::History;
 pub use id::{ShapeId, SlideId};
@@ -72,6 +74,7 @@ pub use kernova_drawing::style::{
     PatternFill, PictureFill, PictureId, PictureMode, Reflection, Shadow, Stop,
 };
 pub use kernova_history::{Attribute, Change, Priority, RequestId, RequestState, Revision};
+pub use kernova_review::{Author, Comment, CommentChange, CommentId, Moment, Stamp, Thread};
 pub use kernova_shapes::text::{
     Bullet, MAX_FONT_SIZE, MAX_LEVEL, MAX_NUMBER_START, MIN_FONT_SIZE, NUMBER_SCHEMES, RunFormat,
     Spacing, TextBody, TextParagraph, TextRun, VerticalAnchor,

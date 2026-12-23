@@ -237,6 +237,14 @@ impl<P: Clone + PartialEq> CommentChange<P> {
         }
     }
 
+    pub fn inverted(&self) -> Self {
+        CommentChange {
+            id: self.id,
+            old: self.new.clone(),
+            new: self.old.clone(),
+        }
+    }
+
     /// Whether it puts in or changes a reply to a comment.
     fn replies_to(&self, id: CommentId) -> bool {
         let new = self.new.as_ref();

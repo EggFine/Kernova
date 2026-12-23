@@ -13,6 +13,7 @@ attributes! {
     /// themselves.
     SlideAttribute of Slide, all Slide {
         id: _, origin: _, layout, shapes: _, notes: _, background, hidden, transition, advance,
+        comments: _,
     } =>
     Layout(Layout) = layout;
     Background(Option<Fill>) = background;

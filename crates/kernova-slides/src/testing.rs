@@ -143,6 +143,64 @@ fn fill(pres: &Presentation, rng: &mut Rng) -> Fill {
     }
 }
 
+/// Puts in, changes or takes out a comment on a slide.
+fn random_comment(tx: &mut Tx<'_>, slide: SlideId, rng: &mut Rng) -> Result<(), EditError> {
+    let on = tx.presentation().slide(slide);
+    let on = on.ok_or(EditError::SlideNotFound(slide))?;
+    let shapes: Vec<ShapeId> = on.shapes.iter().map(|shape| shape.id).collect();
+    let comments: Vec<CommentId> = on.comments.keys().copied().collect();
+    let place = match rng.below(4) {
+        0 => CommentPlace::Slide,
+        1 => CommentPlace::Point {
+            x: i64::from(rng.below(3)),
+            y: 5,
+        },
+        _ if shapes.is_empty() => CommentPlace::Slide,
+        _ => CommentPlace::Shape(*rng.one(&shapes)),
+    };
+    let by = |rng: &mut Rng| {
+        let minute = i64::from(rng.below(30));
+        Stamp::new(*rng.one(&["Ada", "Ben"]), Moment::new(minute * 60, 480))
+    };
+    // The ids are the same for a seed each time.
+    let id = CommentId((0..4).fold(0, |id, _| id << 30 | u128::from(rng.below(1 << 30))));
+    if comments.is_empty() || rng.chance(30) {
+        let comment = Comment::new(place, by(rng), rng.text());
+        return tx.put_comment(slide, id, comment);
+    }
+    let one = *rng.one(&comments);
+    match rng.below(7) {
+        0 | 1 => {
+            let reply = Comment::new(CommentPlace::Slide, by(rng), rng.text());
+            tx.put_reply(one, id, reply)
+        }
+        2 => tx.set_comment_text(one, rng.text()),
+        3 => tx.resolve_comment(one, rng.chance(60)),
+        4 => tx.move_comment(one, place),
+        5 => tx.remove_comment(one),
+        _ => {
+            // What it is on goes.
+            let gone = on.comments.values().find_map(|comment| match comment.on {
+                CommentPlace::Shape(shape) => Some(shape),
+                _ => None,
+            });
+            gone.map_or(Ok(()), |shape| tx.remove_shape(shape))
+        }
+    }
+}
+
+/// The same edits, mostly of comments and the shapes they are on.
+pub(crate) fn random_comment_edit(pres: &mut Presentation, rng: &mut Rng, ids: u64) -> Transaction {
+    random_edit_of(pres, rng, ids, |tx, rng| {
+        let slides: Vec<SlideId> = tx.presentation().slides().iter().map(|s| s.id).collect();
+        if slides.is_empty() || rng.chance(25) {
+            return random_change(tx, rng);
+        }
+        let slide = *rng.one(&slides);
+        random_comment(tx, slide, rng)
+    })
+}
+
 /// One of the things a person does.
 fn random_change(tx: &mut Tx<'_>, rng: &mut Rng) -> Result<(), EditError> {
     let pres = tx.presentation();
@@ -158,7 +216,7 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng) -> Result<(), EditError> {
     let fill = fill(pres, rng);
     let to = rng.below(slides.len() as u32) as usize;
     let frame = rng.frame();
-    match rng.below(26) {
+    match rng.below(30) {
         0 => return tx.delete_slide(slide),
         1 | 2 => return tx.move_slide(slide, to),
         3 => return tx.duplicate_slide(slide).map(drop),
@@ -191,6 +249,7 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng) -> Result<(), EditError> {
             };
             return tx.set_meta(meta);
         }
+        14..=17 => return random_comment(tx, slide, rng),
         _ => {}
     }
     if shapes.is_empty() {
@@ -320,11 +379,20 @@ pub(crate) fn seeds(count: u64) -> std::ops::Range<u64> {
 /// Makes a random edit of up to three changes, or none where the
 /// presentation refuses it. What it adds gets ids from `ids` on.
 pub(crate) fn random_edit(pres: &mut Presentation, rng: &mut Rng, ids: u64) -> Transaction {
+    random_edit_of(pres, rng, ids, random_change)
+}
+
+fn random_edit_of(
+    pres: &mut Presentation,
+    rng: &mut Rng,
+    ids: u64,
+    change: impl Fn(&mut Tx<'_>, &mut Rng) -> Result<(), EditError>,
+) -> Transaction {
     pres.skip_ids(ids);
     let before = pres.clone();
     let changes = 1 + rng.below(3);
     let made = pres.edit(Origin::User, |tx| {
-        (0..changes).try_for_each(|_| random_change(tx, rng))
+        (0..changes).try_for_each(|_| change(tx, rng))
     });
     match made {
         Ok(((), transaction)) => transaction,

@@ -4453,6 +4453,7 @@ dependencies = [
  "kernova-document",
  "kernova-drawing",
  "kernova-history",
+ "kernova-review",
  "kernova-shapes",
  "kernova-theme",
  "serde",
