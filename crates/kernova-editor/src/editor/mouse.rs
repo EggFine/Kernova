@@ -11,9 +11,24 @@ use gpui_kit::{
 };
 use kernova_document::Position;
 
+/// How far selected text is dragged at least, so that a click that is not
+/// quite still moves nothing.
+const DRAGS_FROM: f64 = 4.;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Drag {
     Text,
+    /// Selected text, pressed at a point in the window and not dragged yet.
+    Held {
+        at: Point<Pixels>,
+    },
+    /// Selected text, on its way to a position.
+    Selected {
+        to: Position,
+        upstream: bool,
+        /// Whether it stays where it is as well.
+        copies: bool,
+    },
     VerticalScrollbar {
         grab: Pixels,
     },
@@ -64,7 +79,7 @@ impl Editor {
             let grab_inside = match drag {
                 Drag::VerticalScrollbar { grab } => grab >= px(0.) && grab <= vertical,
                 Drag::HorizontalScrollbar { grab } => grab >= px(0.) && grab <= horizontal,
-                Drag::Text | Drag::Column { .. } => true,
+                _ => true,
             };
             let drag = if grab_inside {
                 drag
@@ -132,6 +147,11 @@ impl Editor {
             _ if editing != self.page_text.is_some() => {
                 self.move_head(pos, upstream, false, window, cx)
             }
+            0 | 1 if !event.modifiers.shift && self.is_on_selected(event.position) => {
+                let at = event.position;
+                self.drag = Some(Drag::Held { at });
+                return;
+            }
             0 | 1 => self.move_head(pos, upstream, event.modifiers.shift, window, cx),
             2 => {
                 let (anchor, head) = self.word_around(pos);
@@ -179,6 +199,11 @@ impl Editor {
                 cx.notify();
             }
             self.hover_change(Some(event.position), cx);
+            let on_selected = self.is_on_selected(event.position);
+            if on_selected != self.selected_hover {
+                self.selected_hover = on_selected;
+                cx.notify();
+            }
             let on_bar = self.is_on_change_bar(event.position);
             if on_bar != self.bar_hover {
                 self.bar_hover = on_bar;
@@ -211,6 +236,23 @@ impl Editor {
             return;
         }
         match drag {
+            Drag::Held { at } if (event.position - at).magnitude() < DRAGS_FROM => {}
+            Drag::Held { .. } | Drag::Selected { .. } => {
+                let Some((to, upstream)) = self.window_hit(event.position) else {
+                    return;
+                };
+                self.drag = Some(Drag::Selected {
+                    to,
+                    upstream,
+                    copies: event.modifiers.secondary(cx),
+                });
+                if !self.viewport.contains(&event.position)
+                    && let Some(layout) = self.layout.clone()
+                {
+                    self.reveal(&layout, to, upstream);
+                }
+                cx.notify();
+            }
             Drag::Column { border, .. } => {
                 let Some(layout) = self.layout.as_ref() else {
                     return;
@@ -238,11 +280,26 @@ impl Editor {
 
     pub(crate) fn mouse_up(
         &mut self,
-        _: &MouseUpEvent,
+        event: &MouseUpEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.drag.take() {
+        let mut drag = self.drag.take();
+        // Selected text that was only clicked on is no longer selected.
+        if let Some(Drag::Held { at }) = drag {
+            if let Some((pos, upstream)) = self.window_hit(at) {
+                self.move_head(pos, upstream, false, window, cx);
+                self.autoscroll = false;
+            }
+            drag = Some(Drag::Text);
+        }
+        match drag {
+            Some(Drag::Selected { to, .. }) => {
+                let copies = event.modifiers.secondary(cx);
+                self.drop_selected(to, copies, window, cx);
+                self.autoscroll = false;
+                cx.notify();
+            }
             Some(Drag::Column { border, x }) => {
                 self.resize_column(border, x - border.x, window, cx);
                 cx.notify();
@@ -259,6 +316,17 @@ impl Editor {
             }
             other => self.drag = other,
         }
+    }
+
+    /// Leaves selected text that is being dragged where it is. Returns
+    /// whether there is any.
+    pub(super) fn stop_dragging_text(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_text = matches!(self.drag, Some(Drag::Held { .. } | Drag::Selected { .. }));
+        if is_text {
+            self.drag = None;
+            cx.notify();
+        }
+        is_text
     }
 
     pub(crate) fn scroll_wheel(
@@ -319,7 +387,7 @@ impl Editor {
                 let ratio = f32::from(left) / f32::from((track - length).max(px(1.)));
                 self.scroll.x = (content.width - track).max(px(0.)) * ratio;
             }
-            Drag::Text | Drag::Column { .. } => {}
+            _ => {}
         }
         self.clamp_scroll(&layout);
         cx.notify();

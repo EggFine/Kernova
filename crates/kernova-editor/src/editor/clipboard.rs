@@ -156,7 +156,7 @@ impl Editor {
 /// Copied paragraphs without tracked changes, as a view shows them. If it
 /// shows nothing of them, as when only text that was taken out is copied,
 /// they are all of what was.
-fn as_shown(fragment: Vec<Paragraph>, view: View) -> Vec<Paragraph> {
+pub(super) fn as_shown(fragment: Vec<Paragraph>, view: View) -> Vec<Paragraph> {
     if !fragment.iter().any(Paragraph::has_tracked) {
         return fragment;
     }

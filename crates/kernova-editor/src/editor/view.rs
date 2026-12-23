@@ -53,6 +53,11 @@ pub(crate) struct Frame {
     pub column_cursor: bool,
     /// Whether the pointer is on a link with Ctrl held, which a click opens.
     pub link_cursor: bool,
+    /// Whether the pointer is on selected text or drags it, and if so whether
+    /// that is to be copied.
+    pub selected_cursor: Option<bool>,
+    /// Where selected text goes that is being dragged.
+    pub drops: Option<(Position, bool)>,
     /// Where a dragged column edge is: its page, its x from the page's left
     /// edge, and the table's top and bottom on the page.
     pub column_guide: Option<(usize, Pixels, Pixels, Pixels)>,
@@ -397,6 +402,16 @@ impl Editor {
             edge_marks,
             column_cursor: self.column_hover.is_some()
                 || matches!(self.drag, Some(Drag::Column { .. })),
+            selected_cursor: match self.drag {
+                Some(Drag::Selected { copies, .. }) => Some(copies),
+                Some(Drag::Held { .. }) => Some(false),
+                Some(_) => None,
+                None => self.selected_hover.then_some(false),
+            },
+            drops: match self.drag {
+                Some(Drag::Selected { to, upstream, .. }) => Some((to, upstream)),
+                _ => None,
+            },
             link_cursor: self.bar_hover
                 || self.hovered_link.as_ref().is_some_and(|link| link.ready),
             column_guide: match self.drag {

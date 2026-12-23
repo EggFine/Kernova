@@ -163,6 +163,11 @@ impl Element for DocumentElement {
             CursorStyle::ResizeLeftRight
         } else if state.frame.link_cursor {
             CursorStyle::PointingHand
+        } else if let Some(copies) = state.frame.selected_cursor {
+            match copies {
+                true => CursorStyle::DragCopy,
+                false => CursorStyle::Arrow,
+            }
         } else {
             CursorStyle::IBeam
         };
@@ -332,6 +337,10 @@ fn paint_pages(
             }
             caret
         });
+    let drops = frame
+        .drops
+        .and_then(|(to, upstream)| text.caret(to, upstream));
+    let caret = drops.or(caret);
 
     for (shown, index) in frame.pages.clone().enumerate() {
         let page = &frame.layout.pages[index];

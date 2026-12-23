@@ -678,7 +678,8 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.painter.is_some() {
+        if self.stop_dragging_text(cx) {
+        } else if self.painter.is_some() {
             self.stop_format_painter(cx);
         } else {
             cx.propagate();

@@ -29,6 +29,7 @@ mod hyperlinks;
 mod input;
 mod lists;
 mod mouse;
+mod moving;
 mod navigation;
 mod page_text;
 mod paragraphs;
@@ -169,6 +170,8 @@ pub struct Editor {
     drag: Option<Drag>,
     /// The column edge under the pointer, which a press would drag.
     column_hover: Option<ColumnBorder>,
+    /// Whether the pointer is on selected text, which a press would drag.
+    selected_hover: bool,
     /// Whether the pointer is on a line beside what changed.
     bar_hover: bool,
     /// The link under the pointer, whose address shows beside it.
@@ -236,6 +239,7 @@ impl Editor {
             autoscroll: true,
             drag: None,
             column_hover: None,
+            selected_hover: false,
             bar_hover: false,
             hovered_link: None,
             page_text: None,
@@ -734,6 +738,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy_format))
             .on_action(cx.listener(Self::paste_format))
             .on_action(cx.listener(Self::cancel_format_painter))
+            .on_action(cx.listener(Self::move_paragraphs_up))
+            .on_action(cx.listener(Self::move_paragraphs_down))
             .on_action(cx.listener(Self::end_page_text_action))
             .on_action(cx.listener(Self::paste_text_only))
             .on_action(cx.listener(Self::toggle_formatting_marks))
