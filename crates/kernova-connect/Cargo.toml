@@ -1,0 +1,28 @@
+[package]
+name = "kernova-connect"
+description = "Connects Kernova's assistant to MCP servers the user added: services on the web and programs on this computer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+# An MCP server for the tests, which start it as a program of the user's.
+name = "kernova-connect-stand-in"
+path = "stand_in/main.rs"
+test = false
+doc = false
+
+[dependencies]
+async-channel.workspace = true
+# Keys, addresses and the connection over HTTPS.
+kernova-ai.workspace = true
+# The mark a tool the user looked at is known by, as SHA-256. It is what
+# rustls runs on here.
+ring = "0.17"
+serde_json.workspace = true
+ureq = { version = "3.6", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Job objects: a program ends together with the ones it started.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

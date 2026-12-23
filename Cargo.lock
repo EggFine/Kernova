@@ -4256,6 +4256,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernova-connect"
+version = "0.2.0"
+dependencies = [
+ "async-channel",
+ "kernova-ai",
+ "ring",
+ "serde_json",
+ "ureq",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "kernova-document"
 version = "0.2.0"
 dependencies = [

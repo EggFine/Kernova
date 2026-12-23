@@ -174,6 +174,28 @@ impl Address {
     /// copied from a service's pages, such as `/chat/completions`, is left
     /// out.
     pub fn parse(text: &str) -> Result<Self, AddressProblem> {
+        if text.contains('?') {
+            return Err(AddressProblem::TooMuch);
+        }
+        let mut address = Self::parse_whole(text)?;
+        address.end_before_slashes();
+        for end in ["/chat/completions", "/models"] {
+            if let Some(shorter) = address.0.strip_suffix(end) {
+                address.0.truncate(shorter.len());
+                address.end_before_slashes();
+                break;
+            }
+        }
+        Ok(address)
+    }
+
+    fn end_before_slashes(&mut self) {
+        self.0.truncate(self.0.trim_end_matches('/').len());
+    }
+
+    /// The same with all that comes after the server, as one place there is
+    /// meant and no API below it. It may have a `?`.
+    pub fn parse_whole(text: &str) -> Result<Self, AddressProblem> {
         let text = text.trim();
         if text.is_empty() {
             return Err(AddressProblem::Empty);
@@ -184,26 +206,19 @@ impl Address {
             "http" => false,
             _ => return Err(AddressProblem::NotAnAddress),
         };
-        if rest.contains(['@', '?', '#']) {
+        if rest.contains(['@', '#']) {
             return Err(AddressProblem::TooMuch);
         }
         if !rest.bytes().all(|byte| byte.is_ascii_graphic()) || rest.contains('\\') {
             return Err(AddressProblem::NotAnAddress);
         }
-        let (server, path) = match rest.find('/') {
+        let (server, path) = match rest.find(['/', '?']) {
             Some(slash) => rest.split_at(slash),
             None => (rest, ""),
         };
         let host = host_of(server).ok_or(AddressProblem::NotAnAddress)?;
         if !encrypted && !is_near(&host) {
             return Err(AddressProblem::NotEncrypted);
-        }
-        let mut path = path.trim_end_matches('/');
-        for end in ["/chat/completions", "/models"] {
-            if let Some(shorter) = path.strip_suffix(end) {
-                path = shorter.trim_end_matches('/');
-                break;
-            }
         }
         let scheme = if encrypted { "https" } else { "http" };
         Ok(Address(format!(
@@ -225,10 +240,10 @@ impl Address {
 
     /// Whether it is on this computer or the local network, which a proxy
     /// does not reach.
-    pub(crate) fn is_near(&self) -> bool {
+    pub fn is_near(&self) -> bool {
         self.0
             .split_once("://")
-            .map(|(_, rest)| rest.split('/').next().unwrap_or(rest))
+            .map(|(_, rest)| rest.split(['/', '?']).next().unwrap_or(rest))
             .and_then(host_of)
             .is_some_and(|host| is_near(&host))
     }

@@ -6,26 +6,21 @@
 
 use crate::conversation::{Conversation, Reply};
 use crate::error::{AiError, ErrorKind};
+use crate::http::{self, Events};
 use crate::service::{Address, Endpoint, Service};
-use crate::sse::Events;
 use crate::wire::{self, Ask, Piece};
 use serde_json::Value;
 use std::io::{self, Read};
-use std::sync::Arc;
 use std::time::Duration;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::{Agent, Body, http};
+use ureq::http::Response;
+use ureq::{Agent, Body};
 
-/// How long to wait for a connection.
-const CONNECT: Duration = Duration::from_secs(20);
 /// How long to wait for the next byte of an answer. The services send a
 /// sign of life well within it, even while a model thinks.
 const QUIET: Duration = Duration::from_secs(150);
 /// The same for a server of one's own, which may be loading a large model
 /// and says nothing while it does.
 const QUIET_CUSTOM: Duration = Duration::from_secs(900);
-/// How long the service may take in nothing of what is sent.
-const STUCK: Duration = Duration::from_secs(60);
 /// How long a list of models may take.
 const LIST: Duration = Duration::from_secs(30);
 
@@ -193,7 +188,7 @@ fn ask_once(
     loop {
         // A server that hangs up without closing the connection in good
         // order has still said all it had to, if its answer is whole.
-        let event = match events.next() {
+        let event = match events.next_event() {
             Ok(Some(event)) => event,
             Ok(None) | Err(_) if decoder.is_done() => break,
             Ok(None) if !*begun => return Err(ErrorKind::Garbled.into()),
@@ -293,37 +288,13 @@ fn answers_in_text(id: &str) -> bool {
     talks && !OTHERS.iter().any(|other| id.contains(other))
 }
 
-/// The HTTP client for one endpoint. It checks certificates as the system
-/// does, goes through the system's proxy except to a server nearby, and
-/// follows no redirect, as the key would go along.
-///
-/// The certificates and the connection are ring's, as it is what Kernova has
-/// already. rustls calls it out of date for having no post-quantum key
-/// exchange; every service here agrees on the usual one.
-#[allow(deprecated)]
+/// The HTTP client for one endpoint.
 fn agent(endpoint: &Endpoint) -> Agent {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
     let quiet = match endpoint.service() {
         Service::Custom => QUIET_CUSTOM,
         _ => QUIET,
     };
-    let mut config = Agent::config_builder()
-        .tls_config(tls)
-        .user_agent(concat!("Kernova/", env!("CARGO_PKG_VERSION")))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .max_redirects_will_error(false)
-        .timeout_connect(Some(CONNECT))
-        .timeout_per_write(Some(STUCK))
-        .timeout_per_read(Some(quiet));
-    if endpoint.address().is_near() {
-        config = config.proxy(None);
-    }
-    config.build().new_agent()
+    http::agent(endpoint.address(), quiet)
 }
 
 fn with_headers<T>(
@@ -342,10 +313,7 @@ fn with_headers<T>(
 }
 
 /// The response, if it is an answer and not an error.
-fn check(
-    response: http::Response<Body>,
-    endpoint: &Endpoint,
-) -> Result<http::Response<Body>, AiError> {
+fn check(response: Response<Body>, endpoint: &Endpoint) -> Result<Response<Body>, AiError> {
     let status = response.status().as_u16();
     if status == 200 {
         return Ok(response);
@@ -366,6 +334,14 @@ fn check(
     ))
 }
 
+fn no_answer(error: ureq::Error) -> AiError {
+    http::no_answer(error).into()
+}
+
+fn cut_off(error: io::Error) -> AiError {
+    http::cut_off(error).into()
+}
+
 fn read_body(body: Body) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     body.into_with_config()
@@ -373,55 +349,6 @@ fn read_body(body: Body) -> io::Result<Vec<u8>> {
         .reader()
         .read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-/// Why there was no answer at all.
-fn no_answer(error: ureq::Error) -> AiError {
-    use ureq::Error;
-    let kind = match error {
-        Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) => ErrorKind::Offline,
-        Error::Timeout(_) => ErrorKind::Timeout,
-        Error::Rustls(rustls::Error::InvalidCertificate(_)) | Error::Tls(_) => {
-            ErrorKind::Certificate
-        }
-        Error::Protocol(_) | Error::LargeResponseHeader(..) => ErrorKind::Garbled,
-        Error::Http(_) | Error::BadUri(_) => ErrorKind::NotFound,
-        Error::Io(error) => return no_connection(&error),
-        _ => ErrorKind::Offline,
-    };
-    kind.into()
-}
-
-/// The same for an error of the connection, which carries those of the
-/// certificate inside it.
-fn no_connection(error: &io::Error) -> AiError {
-    let certificate = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-        .is_some_and(|inner| matches!(inner, rustls::Error::InvalidCertificate(_)));
-    if certificate {
-        ErrorKind::Certificate.into()
-    } else if error.kind() == io::ErrorKind::TimedOut {
-        ErrorKind::Timeout.into()
-    } else {
-        ErrorKind::Offline.into()
-    }
-}
-
-/// Why an answer ended before its end.
-fn cut_off(error: io::Error) -> AiError {
-    let timed_out = error.kind() == io::ErrorKind::TimedOut
-        || error
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<ureq::Error>())
-            .is_some_and(|inner| matches!(inner, ureq::Error::Timeout(_)));
-    if timed_out {
-        ErrorKind::Timeout.into()
-    } else if error.kind() == io::ErrorKind::InvalidData {
-        ErrorKind::Garbled.into()
-    } else {
-        ErrorKind::Cut.into()
-    }
 }
 
 #[cfg(test)]
