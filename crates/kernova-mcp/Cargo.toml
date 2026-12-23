@@ -13,6 +13,7 @@ interprocess.workspace = true
 jiff = "1"
 kernova-document.workspace = true
 kernova-format.workspace = true
+kernova-history.workspace = true
 kernova-markdown.workspace = true
 kernova-sheet.workspace = true
 kernova-slides.workspace = true
@@ -21,3 +22,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 kernova-ooxml.workspace = true
+zip.workspace = true

@@ -104,6 +104,9 @@ struct Answer {
     /// The model was asked again: what it writes next begins a part.
     asked_again: bool,
     end: End,
+    /// How much of what it took out was accepted before it was taken back,
+    /// and stayed gone.
+    kept: usize,
 }
 
 /// A piece of an answer: its words and what it did, in the order they came.
@@ -352,6 +355,7 @@ impl Assistant {
             parts: Vec::new(),
             asked_again: false,
             end: End::Running(Doing::Thinking),
+            kept: 0,
         };
         self.push(Entry::Answer(answer), cx);
         self.list.update(cx, |list, cx| list.scroll_to_end(cx));
@@ -644,7 +648,11 @@ impl Assistant {
         let Some(request) = self.last().map(|answer| answer.request) else {
             return;
         };
-        self.surface.take_back(request, window, cx);
+        let accepted = self.surface.accepted_of(request, cx);
+        let kept = match self.surface.take_back(request, window, cx) {
+            true => accepted,
+            false => 0,
+        };
         self.surface.forget();
         let question = self.conversation.as_mut().and_then(Conversation::take_back);
         let Some((text, _)) = question else {
@@ -658,18 +666,36 @@ impl Assistant {
         let gone = self.entries.drain(from..).count();
         self.list
             .update(cx, |list, cx| list.splice(from..from + gone, 0, cx));
+        if let Some(kept) = kept_said(kept) {
+            let id = self.id();
+            let text = format!("上一次的修改已经撤销，{kept}").into();
+            self.push(Entry::Note { id, text }, cx);
+        }
         self.send(text.into(), window, cx);
     }
 
     /// 撤销这次修改.
     fn take_back(&mut self, request: RequestId, window: &mut Window, cx: &mut Context<Self>) {
+        let accepted = self.surface.accepted_of(request, cx);
         if self.surface.take_back(request, window, cx) {
             self.surface.forget();
+            let answer = self.entries.iter_mut().find_map(|entry| match entry {
+                Entry::Answer(answer) if answer.request == request => Some(answer),
+                _ => None,
+            });
+            if let Some(answer) = answer {
+                answer.kept = accepted;
+            }
         }
         // The button is gone, and the focus with it.
         self.enter(window, cx);
         cx.notify();
     }
+}
+
+/// Says that some of what was taken out stays gone.
+fn kept_said(kept: usize) -> Option<String> {
+    (kept > 0).then(|| format!("其中 {kept} 处删除你已经接受，没有恢复。"))
 }
 
 impl Answer {

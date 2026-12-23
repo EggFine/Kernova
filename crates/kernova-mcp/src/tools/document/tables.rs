@@ -1,7 +1,7 @@
 //! Tables: reading one as a grid, and changing its rows, columns and cells.
 
 use super::*;
-use kernova_document::MAX_TABLE_SIZE;
+use kernova_document::{LineId, MAX_TABLE_SIZE, View};
 
 /// The tools of this file.
 pub(super) const TOOLS: &[Tool<Document>] = &[
@@ -162,6 +162,13 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
     let id = table_id(doc, args.required_str("table")?)?;
     let table = doc.table(id).expect("table_id checks it").clone();
     let (rows, columns) = (table.rows.len(), table.columns.len());
+    // Rows that were taken out while changes were tracked are still in the
+    // document's own table.
+    let shown: Vec<LineId> = table.rows.iter().map(|row| row.id).collect();
+    let whole_row = move |tx: &Tx, row| match tx.doc().table(id) {
+        Some(whole) => tracked::whole_row(whole, &shown, row),
+        None => row,
+    };
     let action = args.required_str("action")?;
     let edit = match action {
         "insert_rows" | "insert_columns" => {
@@ -176,12 +183,13 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
             }
             PreparedEdit::new(move |tx| {
                 let new = if is_rows {
-                    tx.insert_rows(id, at, count)?
+                    tx.insert_rows(id, whole_row(tx, at), count)?
                 } else {
                     tx.insert_columns(id, at, count)?
                 };
                 // The paragraph of each new cell, row by row.
-                let grid = tx.doc().table(id).cloned().unwrap_or(table);
+                let doc = tracked::seen(tx.doc());
+                let grid = doc.table(id).cloned().unwrap_or(table);
                 let cells: Vec<Vec<String>> = grid
                     .rows
                     .iter()
@@ -196,12 +204,12 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
                                     row: row.id,
                                     column: column.id,
                                 };
-                                tx.doc().cell_blocks(cell).first().map(BlockId::to_string)
+                                doc.cell_blocks(cell).first().map(BlockId::to_string)
                             })
                             .collect()
                     })
                     .collect();
-                let mut answer = table_size(tx.doc(), id);
+                let mut answer = table_size(&doc, id);
                 answer["new_cells"] = json!(cells);
                 Ok(answer)
             })
@@ -240,7 +248,7 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
                 } else {
                     tx.remove_columns(id, &ids)?;
                 }
-                Ok(table_size(tx.doc(), id))
+                Ok(size_now(tx, id))
             })
         }
         "set_header_rows" => {
@@ -252,12 +260,13 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
                     )
                 })? as usize;
             PreparedEdit::new(move |tx| {
+                let count = whole_row(tx, count);
                 tx.update_table(id, |grid| {
                     for (index, row) in grid.rows.iter_mut().enumerate() {
                         row.header = index < count;
                     }
                 })?;
-                Ok(table_size(tx.doc(), id))
+                Ok(size_now(tx, id))
             })
         }
         "set_borders" => {
@@ -266,7 +275,7 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
                 .ok_or_else(|| ToolError::new("`borders` is required: true or false."))?;
             PreparedEdit::new(move |tx| {
                 tx.update_table(id, |grid| grid.borders = borders)?;
-                Ok(table_size(tx.doc(), id))
+                Ok(size_now(tx, id))
             })
         }
         "set_column_widths" => {
@@ -289,7 +298,7 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
                         column.width = *width as f32 * POINTS_PER_CM;
                     }
                 })?;
-                Ok(table_size(tx.doc(), id))
+                Ok(size_now(tx, id))
             })
         }
         "merge_cells" => {
@@ -309,8 +318,21 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
                 return Err(ToolError::new("Give at least two cells to merge."));
             }
             PreparedEdit::new(move |tx| {
+                let (first, last) = (merge_rows.start, merge_rows.end - 1);
+                let merge_rows = whole_row(tx, first)..whole_row(tx, last) + 1;
+                // What is in rows taken out in between is not to come back
+                // with the merged cell.
+                let blocks = tx.doc().table_blocks(id).unwrap_or_default();
+                let blocks = tx.doc().blocks()[blocks].iter();
+                let gone = blocks.filter(|block| !tx.doc().shows(block.id, View::Final));
+                let gone: Vec<BlockId> = gone.map(|block| block.id).collect();
                 let cell = tx.merge_cells(id, merge_rows, merge_columns)?;
-                let mut answer = table_size(tx.doc(), id);
+                for block in tx.doc().cell_blocks(cell) {
+                    if gone.contains(&block) {
+                        tx.remove_block(block)?;
+                    }
+                }
+                let mut answer = size_now(tx, id);
                 answer["merged_cell"] = json!(id_strings(&tx.doc().cell_blocks(cell)));
                 Ok(answer)
             })
@@ -328,8 +350,9 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
                 return Err(ToolError::new("That cell is not a merged cell."));
             }
             PreparedEdit::new(move |tx| {
-                tx.split_cell(id, row as usize, column as usize)?;
-                Ok(table_size(tx.doc(), id))
+                let row = whole_row(tx, row as usize);
+                tx.split_cell(id, row, column as usize)?;
+                Ok(size_now(tx, id))
             })
         }
         "delete" => PreparedEdit::new(move |tx| {
@@ -343,6 +366,11 @@ fn edit_table(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErro
         }
     };
     Ok(edit)
+}
+
+/// The same as an edit has left it.
+fn size_now(tx: &Tx, id: TableId) -> Value {
+    table_size(&tracked::seen(tx.doc()), id)
 }
 
 /// A table's id, size, heading rows and column widths.

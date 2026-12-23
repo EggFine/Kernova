@@ -2,9 +2,10 @@
 //! run with no window, keep nothing of the window's: no list of recent
 //! documents, no window position, no recovery copies.
 
+use serde_json::{Value, json};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// A scratch folder that stands for the user's application data.
 fn app_data(tag: &str) -> PathBuf {
@@ -21,6 +22,84 @@ fn kernova(app_data: &PathBuf) -> Command {
         .env("XDG_STATE_HOME", app_data)
         .env("HOME", app_data);
     command
+}
+
+/// Runs `kernova mcp --headless` over messages, one to a line.
+fn session(app_data: &PathBuf, messages: &[String]) -> Output {
+    let mut child = kernova(app_data)
+        .args(["mcp", "--headless"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start kernova mcp --headless");
+    {
+        let mut stdin = child.stdin.take().expect("its input");
+        for message in messages {
+            writeln!(stdin, "{message}").expect("send");
+        }
+    }
+    child.wait_with_output().expect("it ends")
+}
+
+/// Workbooks and presentations too are made, saved and written as PDF with
+/// no window.
+#[test]
+fn every_kind_of_file_is_worked_on_without_a_window() {
+    let data = app_data("kinds");
+    let in_folder = |name: &str| data.join(name).display().to_string();
+    let calls = [
+        (
+            "set_cells",
+            json!({ "cell": "A1", "rows": [["数量", 3], ["单价", 4], ["合计", "=B1*B2"]] }),
+        ),
+        ("save_workbook", json!({ "path": in_folder("预算.xlsx") })),
+        ("export_pdf", json!({ "path": in_folder("预算.pdf") })),
+        (
+            "add_slides",
+            json!({ "slides": [{ "title": "预算", "paragraphs": ["合计 12"] }] }),
+        ),
+        (
+            "save_presentation",
+            json!({ "path": in_folder("预算.pptx") }),
+        ),
+        ("export_pdf", json!({ "path": in_folder("演示.pdf") })),
+        ("open_workbook", json!({ "path": in_folder("预算.xlsx") })),
+        ("read_cells", json!({ "range": "A1:B3" })),
+    ];
+    let messages: Vec<String> = calls
+        .iter()
+        .enumerate()
+        .map(|(id, (name, arguments))| {
+            let params = json!({ "name": name, "arguments": arguments });
+            json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
+                .to_string()
+        })
+        .collect();
+    let output = session(&data, &messages);
+    let answers: Vec<Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an answer"))
+        .collect();
+    assert_eq!(answers.len(), calls.len());
+    let text = |index: usize| {
+        let result = &answers[index]["result"];
+        assert_eq!(result["isError"], false, "{}: {result}", calls[index].0);
+        let text = result["content"][0]["text"].as_str().expect("text");
+        serde_json::from_str::<Value>(text).expect("JSON")
+    };
+    let [book, deck] = [2, 5].map(text);
+    assert_eq!(
+        (&book["of"], &book["pages"]),
+        (&json!("workbook"), &json!(1))
+    );
+    // The blank title slide and the new one.
+    assert_eq!(
+        (&deck["of"], &deck["pages"]),
+        (&json!("presentation"), &json!(2))
+    );
+    assert!(text(7).to_string().contains("=B1*B2"));
+    let _ = std::fs::remove_dir_all(data);
 }
 
 #[test]
@@ -43,20 +122,7 @@ fn headless_work_keeps_no_state_of_the_window() {
             path(&pdf)
         ),
     ];
-    let mut child = kernova(&data)
-        .args(["mcp", "--headless"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start kernova mcp --headless");
-    {
-        let mut stdin = child.stdin.take().expect("its input");
-        for message in &messages {
-            writeln!(stdin, "{message}").expect("send");
-        }
-    }
-    let output = child.wait_with_output().expect("it ends");
+    let output = session(&data, &messages);
     let answers = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{answers}");
     assert_eq!(answers.lines().count(), 5, "{answers}");
