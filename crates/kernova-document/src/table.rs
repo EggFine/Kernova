@@ -8,8 +8,8 @@
 //! has at least one paragraph. [`Document::edit`](crate::Document::edit)
 //! refuses an edit that would break this.
 
-use crate::EditError;
 use crate::step::{Lines, Setting};
+use crate::{EditError, Rare, TrackedRow};
 use kernova_history::{Change, make};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -61,7 +61,7 @@ pub struct TableColumn {
 }
 
 /// A row of a table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableRow {
     /// Named by the [`CellRef`]s of the row's cells; unique among the
     /// table's rows.
@@ -70,6 +70,19 @@ pub struct TableRow {
     /// runs onto, and Markdown writes as the table's header.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub header: bool,
+    /// Who put the row in or took it out while changes were tracked.
+    #[serde(default, skip_serializing_if = "Rare::is_empty")]
+    pub tracked: Rare<TrackedRow>,
+}
+
+impl TableRow {
+    /// A plain row.
+    pub fn new(id: LineId) -> Self {
+        TableRow {
+            id,
+            ..TableRow::default()
+        }
+    }
 }
 
 /// Cells merged into one: the cell at `row` and `column` (ids) takes the
@@ -123,10 +136,7 @@ impl TableDef {
                 })
                 .collect(),
             rows: (0..rows.max(1))
-                .map(|id| TableRow {
-                    id: id as LineId,
-                    header: false,
-                })
+                .map(|id| TableRow::new(id as LineId))
                 .collect(),
             borders: true,
             merges: Vec::new(),
@@ -275,7 +285,7 @@ impl TableDef {
     pub fn with_rows_inserted(&self, index: usize, ids: &[LineId]) -> TableDef {
         let mut grid = self.clone();
         let areas = self.areas();
-        let rows = ids.iter().map(|&id| TableRow { id, header: false });
+        let rows = ids.iter().map(|&id| TableRow::new(id));
         grid.rows.splice(index..index, rows);
         let n = ids.len();
         grid.set_areas(
@@ -469,7 +479,7 @@ impl TableDef {
         let areas = self.areas();
         let rows_go_in = match lines {
             Lines::Rows(rows) => {
-                self.rows.splice(index..index, rows.iter().copied());
+                self.rows.splice(index..index, rows.iter().cloned());
                 true
             }
             Lines::Columns(columns) => {

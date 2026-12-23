@@ -3,7 +3,7 @@
 //! or sent along. Paragraphs keep their ids in it. An edit is made to the
 //! document with all that is in it, where this finds the places again.
 
-use kernova_document::{Block, BlockId, Document, Position, Range, Shown, View};
+use kernova_document::{Block, BlockId, Document, LineId, Position, Range, Shown, TableDef, View};
 use std::borrow::Cow;
 use std::ops::Range as Bytes;
 
@@ -38,7 +38,11 @@ fn seen_at(doc: &Document, seen: &Document, at: Position) -> Position {
     // A paragraph that others run on in has their text too.
     let shown = blocks[place].as_paragraph().map(|p| p.shown(View::Final));
     let mut offset = shown.map_or(0, |shown| shown.shown_offset(at.offset));
-    let mut whole = blocks[..=place].iter().rev().peekable();
+    // Rows taken out may be between them.
+    let is_shown = |block: &&Block| doc.shows(block.id, View::Final);
+    let is_there = is_shown(&&blocks[place]);
+    let own = blocks[..=place].iter().rev().filter(|_| is_there);
+    let mut whole = own.filter(is_shown).peekable();
     while let Some(block) = whole.next() {
         if is_seen(&block) {
             return Position::new(block.id, offset);
@@ -69,7 +73,8 @@ fn parts(doc: &Document, id: BlockId) -> Vec<(BlockId, Shown)> {
         return Vec::new();
     };
     let mut parts = Vec::new();
-    for block in &doc.story(story).unwrap_or_default()[place..] {
+    let blocks = doc.story(story).unwrap_or_default()[place..].iter();
+    for block in blocks.filter(|block| doc.shows(block.id, View::Final)) {
         let Some(paragraph) = block.as_paragraph() else {
             break;
         };
@@ -119,4 +124,16 @@ pub(super) fn whole_range(doc: &Document, id: BlockId, seen: Bytes<usize>) -> Ra
         (Some(first), Some(last)) => Range::new(first.start, last.end),
         _ => Range::collapsed(whole_position(doc, id, seen.start)),
     }
+}
+
+/// Which row of a table the tools mean by a number, among all of them:
+/// `shown` are those they see. One more than the last is right after it.
+pub(super) fn whole_row(whole: &TableDef, shown: &[LineId], row: usize) -> usize {
+    let place = |id: &LineId| whole.rows.iter().position(|row| row.id == *id);
+    let after_last = || Some(place(shown.last()?)? + 1);
+    let place = match shown.get(row) {
+        Some(id) => place(id),
+        None => after_last(),
+    };
+    place.unwrap_or(whole.rows.len())
 }

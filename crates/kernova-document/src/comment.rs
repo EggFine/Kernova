@@ -924,6 +924,25 @@ mod tests {
         assert_eq!(doc, before);
     }
 
+    /// A comment on a paragraph without text comes to nothing when the
+    /// paragraph is put into another: it is not to hide in a file.
+    #[test]
+    fn a_comment_on_nothing_is_not_saved() {
+        let mut doc = letter(&["one", ""]);
+        let whole = comment(&mut doc, (1, 0), (1, 0));
+        let on = at(&doc, 1, 0);
+        let copied = doc.copy_fragment(Range::new(on, on)).unwrap();
+        let threads = doc.copy_comments(&copied);
+        edit(&mut doc, |tx| {
+            let to = Position::new(tx.doc().blocks()[0].id, 1);
+            tx.insert_fragment_with_comments(to, copied, threads)
+                .map(|_| ())
+        });
+        let saved = doc.without_unused();
+        assert_eq!(saved.comments().keys().collect::<Vec<_>>(), [&whole]);
+        assert_eq!(saved.stories().count(), 1);
+    }
+
     #[test]
     fn threads_are_in_the_order_of_the_text() {
         let mut doc = letter(&["one two three", "", "four"]);

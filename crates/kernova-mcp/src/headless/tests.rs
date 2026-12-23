@@ -42,7 +42,7 @@ fn a_session_opens_edits_and_saves_files() {
     let target = dir.join("报告.docx");
     let saved = ok(session.call("save_document", &json!({ "path": target.to_str() })));
     assert_eq!(saved["format"], "docx");
-    assert!(saved["note"].is_string());
+    assert!(saved.get("note").is_none(), "{saved}");
     // Saving again goes to the same file, which is now the document's own.
     ok(session.call("save_document", &json!({})));
     ok(session.call("save_document", &json!({ "path": target.to_str() })));
@@ -116,7 +116,7 @@ fn edits_undo_and_new_documents_start_empty() {
     assert!(refused(session.call("save_document", &json!({}))).contains("no file yet"));
     assert!(
         refused(session.call("save_document", &json!({ "path": "报告.txt" })))
-            .contains(".knd, .docx or .md")
+            .contains(".knd, .docx, .docm, .dotx, .dotm or .md")
     );
     ok(session.call("new_document", &json!({ "discard_changes": true })));
     let overview = ok(session.call("get_document", &json!({})));

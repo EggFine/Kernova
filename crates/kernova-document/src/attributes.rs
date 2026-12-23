@@ -6,7 +6,7 @@ use crate::{
     ListKind, ListRef, Margins, Metadata, NumberFormat, PageSetup, PageStories, Paragraph,
     ParagraphProps, RareAttribute, RunProps, Section, SectionId, SectionStart, Settings, Stamp,
     StoryId, Style, StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow,
-    TrackedParagraphAttribute, TrackedTextAttribute, VerticalAlign,
+    TrackedParagraphAttribute, TrackedRowAttribute, TrackedTextAttribute, VerticalAlign,
 };
 use kernova_history::attributes;
 use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
@@ -179,8 +179,9 @@ attributes! {
 
 attributes! {
     /// A setting of a table's row.
-    RowAttribute of TableRow, all TableRow { id: _, header } =>
+    RowAttribute of TableRow, all TableRow { id: _, header, tracked } =>
     Header(bool) = header;
+    @in Tracked(RareAttribute<TrackedRowAttribute>) = tracked;
 }
 
 attributes! {

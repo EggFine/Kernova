@@ -197,6 +197,82 @@ fn edits_do_what_they_would_with_everything_accepted() {
     }
 }
 
+/// A table with a row in the middle taken out, and another put in.
+fn with_rows_gone() -> (Document, TableId) {
+    let markdown =
+        "| 名字 | 数 |\n| --- | --- |\n| 甲 | 1 |\n| 不要的 | 2 |\n| 丙 | 3 |\n| 丁 | 4 |\n\n后面";
+    let mut doc = kernova_markdown::import(markdown).document;
+    let (&id, table) = doc.tables().iter().next().unwrap();
+    let gone = table.rows[2].id;
+    doc.edit_tracked(Origin::User, person(), |tx| {
+        tx.remove_rows(id, &[gone])?;
+        tx.insert_rows(id, 1, 1)
+    })
+    .unwrap();
+    assert_eq!(doc.table(id).unwrap().rows.len(), 6);
+    (doc, id)
+}
+
+#[test]
+fn rows_are_counted_as_they_show() {
+    let (doc, id) = with_rows_gone();
+    let table = id.to_string();
+    let grid = |doc: &Document| {
+        let mut read = read(&open(doc), "read_table", json!({ "table": table }));
+        for cell in read["cells"].as_array_mut().unwrap() {
+            for cell in cell["cells"].as_array_mut().unwrap() {
+                cell.as_object_mut().unwrap().remove("paragraphs");
+            }
+        }
+        read
+    };
+    let before = grid(&doc);
+    assert_eq!(before["rows"], 5);
+    assert!(!before.to_string().contains("不要的"));
+    assert_eq!(before["cells"][3]["cells"][0]["text"], "丙");
+
+    let calls = [
+        json!({ "action": "insert_rows", "at": 3 }),
+        json!({ "action": "insert_rows", "count": 2 }),
+        json!({ "action": "insert_columns", "at": 1 }),
+        json!({ "action": "delete_rows", "indices": [3] }),
+        json!({ "action": "set_header_rows", "header_rows": 4 }),
+        json!({ "action": "merge_cells", "rows": [2, 3], "columns": [0, 0] }),
+        json!({ "action": "merge_cells", "rows": [3, 4], "columns": [0, 1] }),
+    ];
+    for mut args in calls {
+        args["table"] = json!(table);
+        let mut accepted = doc.shown(View::Final);
+        let wanted = make(&mut accepted, "edit_table", &args, None);
+        for by in [None, Some(agent::stamp("Claude Code"))] {
+            let mut worked = doc.clone();
+            let got = make(&mut worked, "edit_table", &args, by);
+            assert_eq!(grid(&worked), grid(&accepted), "{args}");
+            assert_eq!(got["rows"], wanted["rows"], "{args}");
+            let cells = |answer: &Value| answer["new_cells"].as_array().map(Vec::len);
+            assert_eq!(cells(&got), cells(&wanted), "{args}");
+        }
+    }
+
+    // Splitting what was merged over the row that is gone.
+    let mut merged = doc.clone();
+    let merge =
+        json!({ "table": table, "action": "merge_cells", "rows": [2, 3], "columns": [0, 0] });
+    make(&mut merged, "edit_table", &merge, None);
+    let split = json!({ "table": table, "action": "split_cell", "row": 3, "column": 0 });
+    make(&mut merged, "edit_table", &split, None);
+    assert!(!grid(&merged).to_string().contains("row_span"));
+
+    // What the user selects over it is as many paragraphs as show.
+    let part = |from, to| {
+        let at = |text| Position::new(id_of(&doc, text), 0);
+        let end = Position::new(at(to).block, 1);
+        DocumentPart::selected(&doc, Range::new(at(from), end)).count(&doc)
+    };
+    assert_eq!(part("甲", "丙"), 3);
+    assert_eq!(part("不要的", "不要的"), 0);
+}
+
 #[test]
 fn comments_are_on_the_text_that_shows_and_signed_by_the_agent() {
     let mut doc = worked_over();

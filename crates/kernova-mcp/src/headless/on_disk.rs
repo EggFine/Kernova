@@ -73,7 +73,7 @@ impl OnDisk for Document {
     type Transaction = kernova_document::Transaction;
 
     const NATIVE: Format = Format::Native;
-    const EXTENSIONS: &'static str = ".knd, .docx or .md";
+    const EXTENSIONS: &'static str = ".knd, .docx, .docm, .dotx, .dotm or .md";
     const EXAMPLE: &'static str = "report.docx";
 
     fn blank() -> Self {
@@ -113,25 +113,53 @@ impl OnDisk for Document {
             let (format, imported) = kernova_format::open(path)?;
             (Some(format), imported)
         };
+        let dropped = match format {
+            Some(format) => format.lost_on_saving(&imported.warnings),
+            None => imported.warnings.clone(),
+        };
+        let note = match format {
+            None => Some(
+                "The PDF's text was read into a new, unsaved document. Save it with save_document and a .knd, .docx or .md path.",
+            ),
+            Some(_) if !imported.kept.is_empty() => Some(
+                "What is listed in `not_shown` is in the file but not in this document. Saving as .docx or .knd keeps it.",
+            ),
+            Some(_) => None,
+        };
         Ok(Read {
             content: imported.document,
             format,
-            dropped: imported.warnings.clone(),
+            dropped,
             warnings: imported.warnings,
-            not_shown: Vec::new(),
-            note: format.is_none().then_some(
-                "The PDF's text was read into a new, unsaved document. Save it with save_document and a .knd, .docx or .md path.",
-            ),
+            not_shown: imported.kept,
+            note,
         })
     }
 
     fn write(&self, path: &Path, format: Format) -> Result<Vec<String>, FormatError> {
-        kernova_format::save(path, format, self)?;
-        let lossy = (!format.is_lossless()).then(|| {
-            "This format cannot hold all of Kernova's formatting; save as .knd to keep everything."
-                .to_owned()
-        });
-        Ok(lossy.into_iter().collect())
+        let loses_macros = kernova_format::loses_macros(path, format, self);
+        let saved = kernova_format::save(path, format, self)?;
+        let mut notes = Vec::new();
+        if !format.is_lossless() {
+            notes.push(
+                "This format cannot hold all of Kernova's formatting; save as .knd to keep everything."
+                    .to_owned(),
+            );
+        }
+        if loses_macros {
+            notes.push("The macros are left out: only .docm and .dotm files can hold them.".into());
+        }
+        if saved.signature_removed {
+            notes.push(
+                "The digital signature is left out: it was for the file before its changes.".into(),
+            );
+        }
+        if let Some(what) = saved.look_lost {
+            notes.push(format!(
+                "All of the content is in the file, but some formatting will look different when it is opened again ({what}); save as .knd to keep everything."
+            ));
+        }
+        Ok(notes)
     }
 }
 
