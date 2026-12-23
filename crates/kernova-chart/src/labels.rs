@@ -97,7 +97,7 @@ fn is_pie(kind: &Kind) -> bool {
     matches!(kind, Kind::Pie(_) | Kind::PieOfPie(_))
 }
 
-fn own_side(kind: &Kind) -> LabelSide {
+pub(crate) fn own_side(kind: &Kind) -> LabelSide {
     match kind {
         Kind::Bar(bars) if bars.grouping == Grouping::Standard => LabelSide::OutsideEnd,
         Kind::Bar(_) | Kind::Area(_) => LabelSide::Center,

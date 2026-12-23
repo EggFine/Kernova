@@ -7,6 +7,7 @@ pub mod combo;
 mod data;
 pub mod dates;
 mod dense;
+pub mod elements;
 pub mod kinds;
 mod labels;
 pub mod layout;
