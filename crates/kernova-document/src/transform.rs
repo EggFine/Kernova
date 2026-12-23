@@ -25,86 +25,16 @@
 //! Tables may be left with holes, as where a new row meets a new column:
 //! [`Document::settle`](crate::Document::settle) fills them.
 
-use crate::attributes::{
-    Attribute, Change, ParagraphAttribute, RunAttribute, StyleAttribute, make,
-};
+use crate::attributes::{ParagraphAttribute, RunAttribute, StyleAttribute};
+use crate::comment::loses_comments;
 use crate::diff::{push_stretch, trimmed_format};
 use crate::join::are_apart;
 use crate::step::{Lines, Part, Setting, Step, Stretch, runs_len};
 use crate::transaction::map_range;
 use crate::{Block, BlockId, LineId, Paragraph, Position, Run, Style, StyleId, Transaction};
-
-/// One of two edits that meet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    A,
-    B,
-}
-
-/// What decides where two edits want the same thing.
-///
-/// People who edit together must all decide alike, whichever change reaches
-/// them first, such as by whose session has the lower number.
-#[derive(Clone, Copy, Debug)]
-pub struct Priority {
-    /// Whose text or blocks go first when both put some at one place.
-    pub left: Side,
-    /// Whose value stays when both set the same thing.
-    pub wins: Side,
-}
-
-impl Side {
-    fn other(self) -> Side {
-        match self {
-            Side::A => Side::B,
-            Side::B => Side::A,
-        }
-    }
-}
-
-impl Priority {
-    fn swapped(self) -> Priority {
-        Priority {
-            left: self.left.other(),
-            wins: self.wins.other(),
-        }
-    }
-}
-
-/// Two edits that met: each as it is after the other.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Met {
-    pub a: Vec<Step>,
-    pub b: Vec<Step>,
-    /// Something one of them did does not hold after the other: text or
-    /// blocks it put in went with what they were in, or a change was
-    /// dropped to keep what the other did.
-    pub lost: bool,
-}
-
-impl Met {
-    /// Both as they were, or changed only in place.
-    fn both(a: impl Into<Vec<Step>>, b: impl Into<Vec<Step>>) -> Met {
-        Met {
-            a: a.into(),
-            b: b.into(),
-            lost: false,
-        }
-    }
-
-    fn losing(mut self) -> Met {
-        self.lost = true;
-        self
-    }
-
-    fn swapped(self) -> Met {
-        Met {
-            a: self.b,
-            b: self.a,
-            lost: self.lost,
-        }
-    }
-}
+use kernova_history::{
+    Attribute, Change, Clash, Meets, Priority, Side, changes_after, make, meet, meet_or_drop,
+};
 
 impl Transaction {
     /// This transaction and another, both made to the same document without
@@ -112,9 +42,9 @@ impl Transaction {
     /// one and then what this gives for the other leads to the same document,
     /// once it is [settled](crate::Document::settle).
     pub fn meet(&self, other: &Transaction, priority: Priority) -> (Transaction, Transaction) {
-        let met = meet(&self.steps, &other.steps, priority);
-        let a = self.after(met.a, &other.steps, &met.b);
-        let b = other.after(met.b, &self.steps, &a.steps);
+        let (a, b) = meet_or_drop(&self.steps, &other.steps, priority);
+        let a = self.after(a, &other.steps, &b);
+        let b = other.after(b, &self.steps, &a.steps);
         (a, b)
     }
 
@@ -130,9 +60,12 @@ impl Transaction {
             left: Side::A,
             wins: Side::B,
         };
-        let met = meet(&self.steps, &next.steps, priority);
+        let Ok(met) = meet(&self.steps, &next.steps, priority) else {
+            return false;
+        };
+        let is_lost = met.lost != (false, false) || loses_comments(&next.steps, &met.b, &met.a);
         *self = self.after(met.a, &next.steps, &met.b);
-        !met.lost
+        !is_lost
     }
 
     /// This transaction with the steps it has after another. The selections
@@ -147,75 +80,61 @@ impl Transaction {
     }
 }
 
-/// Works out two edits that both start from the same document, each as it is
-/// after the other.
-pub(crate) fn meet(a: &[Step], b: &[Step], priority: Priority) -> Met {
-    if a.is_empty() || b.is_empty() {
-        return Met::both(a, b);
-    }
-    if let ([a], [b]) = (a, b) {
-        return meet_steps(a, b, priority);
-    }
-    let mut met = Met::both([], b);
-    for step in a {
-        // This step past all of `b`, which it leaves as the next one of `a`
-        // meets it.
-        let mut step = vec![step.clone()];
-        let mut others = Vec::with_capacity(met.b.len());
-        for other in met.b {
-            if step.iter().all(|step| are_apart(step, &other)) {
-                others.push(other);
-                continue;
-            }
-            let near = meet(&step, std::slice::from_ref(&other), priority);
-            step = near.a;
-            others.extend(near.b);
-            met.lost |= near.lost;
-        }
-        met.a.extend(step);
-        met.b = others;
-    }
-    met
-}
-
 #[cfg(test)]
 mod tests;
+
+/// Two steps that met. What one did that does not hold after the other is
+/// lost for both: text or blocks it put in went with what they were in, or a
+/// change was dropped to keep what the other did.
+type Met = kernova_history::Met<Step>;
 
 /// The one of two that meet that does not hold is dropped, and what the
 /// other does is done after undoing it. Always right, and always loses
 /// something, so only for what cannot be kept both.
 fn drop_loser(a: &Step, b: &Step, loser: Side) -> Met {
     match loser {
-        Side::A => Met::both([], [a.inverted(), b.clone()]).losing(),
-        Side::B => Met::both([b.inverted(), a.clone()], []).losing(),
+        Side::A => Met::new([], [a.inverted(), b.clone()]).losing(),
+        Side::B => Met::new([b.inverted(), a.clone()], []).losing(),
     }
 }
 
-/// The order [`meet_steps`] takes kinds of steps in, so that each pair is
-/// written out once.
-fn rank(step: &Step) -> u8 {
-    match step {
-        Step::InsertText { .. } => 0,
-        Step::DeleteText { .. } => 1,
-        Step::FormatText { .. } => 2,
-        Step::Set(_) => 3,
-        Step::Split { .. } => 4,
-        Step::Join { .. } => 5,
-        Step::InsertBlocks { .. } => 6,
-        Step::DeleteBlocks { .. } => 7,
-        Step::MoveBlocks { .. } => 8,
-        Step::Add(_) => 9,
-        Step::InsertLines { .. } => 10,
-        Step::DeleteLines { .. } => 11,
-        Step::Remove(_) => 12,
+impl Meets for Step {
+    fn rank(&self) -> u8 {
+        match self {
+            Step::InsertText { .. } => 0,
+            Step::DeleteText { .. } => 1,
+            Step::FormatText { .. } => 2,
+            Step::Set(_) => 3,
+            Step::Split { .. } => 4,
+            Step::Join { .. } => 5,
+            Step::InsertBlocks { .. } => 6,
+            Step::DeleteBlocks { .. } => 7,
+            Step::MoveBlocks { .. } => 8,
+            Step::Add(_) => 9,
+            Step::InsertLines { .. } => 10,
+            Step::DeleteLines { .. } => 11,
+            Step::Remove(_) => 12,
+        }
+    }
+
+    fn inverted(&self) -> Step {
+        Step::inverted(self)
+    }
+
+    fn are_apart(&self, other: &Step) -> bool {
+        are_apart(self, other)
+    }
+
+    /// There is always something to do that keeps the rest of both.
+    fn meet(&self, other: &Step, priority: Priority) -> Result<Met, Clash> {
+        Ok(meet_steps(self, other, priority))
     }
 }
 
+/// Takes two steps past each other, the first of which is not of a higher
+/// rank.
 fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
-    if rank(a) > rank(b) {
-        return meet_steps(b, a, priority.swapped()).swapped();
-    }
-    let as_they_were = || Met::both([a.clone()], [b.clone()]);
+    let as_they_were = || Met::new([a.clone()], [b.clone()]);
     match (a, b) {
         // Text and text.
         (
@@ -228,8 +147,8 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             let a_first =
                 at.offset < other.offset || at.offset == other.offset && priority.left == Side::A;
             match a_first {
-                true => Met::both([a.clone()], [moved(b, runs_len(runs) as isize)]),
-                false => Met::both([moved(a, runs_len(others) as isize)], [b.clone()]),
+                true => Met::new([a.clone()], [moved(b, runs_len(runs) as isize)]),
+                false => Met::new([moved(a, runs_len(others) as isize)], [b.clone()]),
             }
         }
         (
@@ -241,14 +160,14 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
         ) if at.block == start.block => {
             let (len, gone_len) = (runs_len(runs), runs_len(gone));
             if at.offset <= start.offset {
-                Met::both([a.clone()], [moved(b, len as isize)])
+                Met::new([a.clone()], [moved(b, len as isize)])
             } else if at.offset >= start.offset + gone_len {
-                Met::both([moved(a, -(gone_len as isize))], [b.clone()])
+                Met::new([moved(a, -(gone_len as isize))], [b.clone()])
             } else {
                 // What is put in stays, between the parts that go.
                 let (before, after) = cut_runs(gone, at.offset - start.offset);
                 let step = |at: Position, runs: Vec<Run>| Step::DeleteText { at, runs };
-                Met::both(
+                Met::new(
                     [Step::InsertText {
                         at: *start,
                         runs: runs.clone(),
@@ -269,7 +188,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
         ) if at.block == start.block => {
             let len = runs_len(runs);
             if at.offset <= start.offset {
-                return Met::both([a.clone()], [moved(b, len as isize)]);
+                return Met::new([a.clone()], [moved(b, len as isize)]);
             }
             let mut around = Vec::new();
             let mut reached = start.offset;
@@ -289,7 +208,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 reached = end;
             }
             let format = trimmed_format(*start, around);
-            Met::both([a.clone()], Vec::from_iter(format))
+            Met::new([a.clone()], Vec::from_iter(format))
         }
         (
             Step::DeleteText { at, runs },
@@ -300,7 +219,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
         ) if at.block == other.block => {
             let a_range = at.offset..at.offset + runs_len(runs);
             let b_range = other.offset..other.offset + runs_len(others);
-            Met::both(
+            Met::new(
                 Vec::from_iter(delete_after(at, runs, &a_range, &b_range)),
                 Vec::from_iter(delete_after(other, others, &b_range, &a_range)),
             )
@@ -339,7 +258,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             }
             deleted.normalize();
             let at_left = Position::new(start.block, offset_after(start.offset, &gone));
-            Met::both(
+            Met::new(
                 [Step::DeleteText {
                     at: *at,
                     runs: deleted.runs,
@@ -355,7 +274,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             },
         ) if at.block == other.block => {
             let a_wins = priority.wins == Side::A;
-            Met::both(
+            Met::new(
                 Vec::from_iter(format_after(*at, stretches, *other, others, a_wins)),
                 Vec::from_iter(format_after(*other, others, *at, stretches, !a_wins)),
             )
@@ -372,10 +291,10 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             // the cut, but nothing stays before a cut at the start.
             let is_before = end < cut.offset || end == cut.offset && cut.offset > 0;
             if is_before {
-                Met::both([a.clone()], [moved(b, len)])
+                Met::new([a.clone()], [moved(b, len)])
             } else if start >= cut.offset {
                 let to = Position::new(*tail, start - cut.offset);
-                Met::both([placed(a, to)], [b.clone()])
+                Met::new([placed(a, to)], [b.clone()])
             } else {
                 let (before, after) = cut_text_step(a, cut.offset - start);
                 let after = placed(&after, Position::new(*tail, 0));
@@ -383,7 +302,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                     Step::DeleteText { .. } => start as isize - cut.offset as isize,
                     _ => 0,
                 };
-                Met::both([before, after], [moved(b, back)])
+                Met::new([before, after], [moved(b, back)])
             }
         }
         (
@@ -392,9 +311,9 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
         ) if at.block == end.block || at.block == *tail => {
             if at.block == *tail {
                 let to = Position::new(end.block, end.offset + at.offset);
-                Met::both([placed(a, to)], [b.clone()])
+                Met::new([placed(a, to)], [b.clone()])
             } else {
-                Met::both([a.clone()], [moved(b, text_len(a))])
+                Met::new([a.clone()], [moved(b, text_len(a))])
             }
         }
 
@@ -403,7 +322,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             Step::InsertText { at, .. } | Step::DeleteText { at, .. } | Step::FormatText { at, .. },
             Step::DeleteBlocks { after, blocks },
         ) if holds(blocks, at.block) => {
-            let met = Met::both(
+            let met = Met::new(
                 [],
                 [Step::DeleteBlocks {
                     after: *after,
@@ -418,7 +337,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
         (Step::Set(Setting::Paragraph(id, _)), Step::DeleteBlocks { after, blocks })
             if holds(blocks, *id) =>
         {
-            Met::both(
+            Met::new(
                 [],
                 [Step::DeleteBlocks {
                     after: *after,
@@ -432,7 +351,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             None => as_they_were(),
             Some(first) => {
                 let second = other.after(one, priority.wins == Side::B).flatten();
-                Met::both(
+                Met::new(
                     Vec::from_iter(first.map(Step::Set)),
                     Vec::from_iter(second.map(Step::Set)),
                 )
@@ -452,7 +371,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 format,
             };
             let taken = Step::Set(Setting::Paragraph(*id, change.clone().inverted()));
-            Met::both(
+            Met::new(
                 [Step::Set(Setting::Paragraph(*tail, change.clone()))],
                 [taken, split],
             )
@@ -468,7 +387,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             }
             let mut format = format.clone();
             change.new.put(&mut format);
-            Met::both(
+            Met::new(
                 [
                     a.clone(),
                     Step::Set(Setting::Paragraph(*tail, change.clone())),
@@ -485,7 +404,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
         {
             let mut format = format.clone();
             change.new.put(&mut format);
-            Met::both(
+            Met::new(
                 [],
                 [Step::Join {
                     at: *at,
@@ -512,11 +431,11 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                         unreachable!("matched above")
                     };
                     let to = Position::new(*tail, other.offset - at.offset);
-                    Met::both([a.clone()], [placed(b, to)])
+                    Met::new([a.clone()], [placed(b, to)])
                 }
                 false => {
                     let to = Position::new(*other_tail, at.offset - other.offset);
-                    Met::both([placed(a, to)], [b.clone()])
+                    Met::new([placed(a, to)], [b.clone()])
                 }
             }
         }
@@ -530,10 +449,10 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
         ) => {
             if at.block == end.block {
                 let to = Position::new(*tail, end.offset - at.offset);
-                Met::both([a.clone()], [placed(b, to)])
+                Met::new([a.clone()], [placed(b, to)])
             } else if at.block == *joined {
                 let to = Position::new(end.block, end.offset + at.offset);
-                Met::both([placed(a, to)], [b.clone()])
+                Met::new([placed(a, to)], [b.clone()])
             } else {
                 as_they_were()
             }
@@ -563,7 +482,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                             }
                         }
                     });
-                    Met::both(
+                    Met::new(
                         [],
                         [Step::DeleteBlocks {
                             after: *after,
@@ -571,14 +490,14 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                         }],
                     )
                 }
-                Step::DeleteBlocks { after, blocks } => Met::both(
+                Step::DeleteBlocks { after, blocks } => Met::new(
                     [a.clone()],
                     [Step::DeleteBlocks {
                         after: follow(*after),
                         blocks: blocks.clone(),
                     }],
                 ),
-                Step::InsertBlocks { after, blocks } => Met::both(
+                Step::InsertBlocks { after, blocks } => Met::new(
                     [a.clone()],
                     [Step::InsertBlocks {
                         after: follow(*after),
@@ -590,7 +509,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                         true => vec![*id, *tail],
                         false => vec![*id],
                     });
-                    Met::both(
+                    Met::new(
                         [a.clone()],
                         [Step::MoveBlocks {
                             blocks: moved.collect(),
@@ -611,13 +530,13 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             },
         ) => {
             if tail == other_tail {
-                Met::both([], [])
+                Met::new([], [])
             } else if *tail == other.block {
                 let to = Position::new(at.block, at.offset + other.offset);
-                Met::both([a.clone()], [placed(b, to)])
+                Met::new([a.clone()], [placed(b, to)])
             } else if *other_tail == at.block {
                 let to = Position::new(other.block, other.offset + at.offset);
-                Met::both([placed(a, to)], [b.clone()])
+                Met::new([placed(a, to)], [b.clone()])
             } else {
                 as_they_were()
             }
@@ -626,7 +545,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             if *after == Some(at.block) {
                 drop_loser(a, b, Side::A)
             } else {
-                Met::both(
+                Met::new(
                     [a.clone()],
                     [Step::InsertBlocks {
                         after: joined(*after, at, tail),
@@ -647,7 +566,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 return drop_loser(a, b, Side::A);
             }
             let moved = blocks.iter().copied().filter(|id| id != tail);
-            Met::both(
+            Met::new(
                 [a.clone()],
                 [Step::MoveBlocks {
                     blocks: moved.collect(),
@@ -670,7 +589,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             let at = at.map_or(0, |index| index + 1);
             gone.splice(at..at, blocks.iter().cloned());
             let (after, blocks) = (*start, gone);
-            Met::both([], [Step::DeleteBlocks { after, blocks }]).losing()
+            Met::new([], [Step::DeleteBlocks { after, blocks }]).losing()
         }
         (Step::InsertBlocks { .. }, Step::InsertBlocks { .. })
         | (Step::InsertBlocks { .. }, Step::DeleteBlocks { .. })
@@ -704,7 +623,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                             },
                         }
                     };
-                    Met::both(
+                    Met::new(
                         Vec::from_iter(first.into_iter().map(step(a_inserts))),
                         Vec::from_iter(second.into_iter().map(step(b_inserts))),
                     )
@@ -726,7 +645,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 let mut all = moved.clone();
                 let ids = blocks.iter().map(|block| block.id);
                 all.splice(index + 1..index + 1, ids);
-                Met::both(
+                Met::new(
                     [a.clone()],
                     [Step::MoveBlocks {
                         blocks: all,
@@ -736,7 +655,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 )
             } else if after == to {
                 // What moves there stands first.
-                Met::both(
+                Met::new(
                     [Step::InsertBlocks {
                         after: moved.last().copied(),
                         blocks: blocks.clone(),
@@ -744,7 +663,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                     [b.clone()],
                 )
             } else if after == from {
-                Met::both(
+                Met::new(
                     [a.clone()],
                     [Step::MoveBlocks {
                         blocks: moved.clone(),
@@ -773,7 +692,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             },
         ) => {
             if a == b {
-                return Met::both([], []);
+                return Met::new([], []);
             }
             let near = |blocks: &[BlockId], from: Option<BlockId>, to: Option<BlockId>| {
                 let mut near: Vec<Option<BlockId>> = blocks.iter().copied().map(Some).collect();
@@ -793,7 +712,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             // Two styles of one name become one. Other parts have ids that
             // no two people give out.
             let (Part::Style(one), Part::Style(other)) = (&**one, &**other) else {
-                return Met::both([], []);
+                return Met::new([], []);
             };
             let changes = |from: &Style, to: &Style| {
                 let changes = StyleAttribute::changes(from, to).into_iter();
@@ -801,11 +720,11 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 changes.map(step).collect::<Vec<Step>>()
             };
             match priority.wins {
-                Side::A => Met::both(changes(other, one), []),
-                Side::B => Met::both([], changes(one, other)),
+                Side::A => Met::new(changes(other, one), []),
+                Side::B => Met::new([], changes(one, other)),
             }
         }
-        (Step::Remove(one), Step::Remove(other)) if one.is_same_part(other) => Met::both([], []),
+        (Step::Remove(one), Step::Remove(other)) if one.is_same_part(other) => Met::new([], []),
         (_, Step::Remove(part)) => remove_meets(a, b, part),
         (
             Step::Set(setting),
@@ -830,7 +749,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                         }
                     }
                     let (table, after) = (*table, *after);
-                    Met::both(
+                    Met::new(
                         [],
                         [Step::DeleteLines {
                             table,
@@ -847,7 +766,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                         }
                     }
                     let (table, after) = (*table, *after);
-                    Met::both(
+                    Met::new(
                         [],
                         [Step::DeleteLines {
                             table,
@@ -865,7 +784,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                     };
                     let mut steps = Vec::from_iter(split(change.new));
                     steps.push(b.clone());
-                    Met::both(Vec::from_iter(split(change.old)), steps).losing()
+                    Met::new(Vec::from_iter(split(change.old)), steps).losing()
                 }
                 _ => as_they_were(),
             }
@@ -916,7 +835,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                         meet_placed((a_inserts, &one), (b_inserts, &other), priority.left);
                     let first = first.into_iter();
                     let second = second.into_iter();
-                    Met::both(
+                    Met::new(
                         Vec::from_iter(
                             first.map(|run| step(a_inserts, run.after, $kind(run.items))),
                         ),
@@ -1086,16 +1005,9 @@ fn format_after(
                 changes: stretch.changes.clone(),
             };
             push_stretch(&mut after, before);
-            let changes = stretch.changes.iter().filter_map(|change| {
-                let same = |other: &&Change<RunAttribute>| other.new.is_same_setting(&change.new);
-                match other.changes.iter().find(same) {
-                    None => Some(change.clone()),
-                    Some(other) => change_after(change, other, wins),
-                }
-            });
             let shared = Stretch {
                 len: to - from,
-                changes: changes.collect(),
+                changes: changes_after(&stretch.changes, &other.changes, wins),
             };
             push_stretch(&mut after, shared);
             reached = to;
@@ -1109,16 +1021,6 @@ fn format_after(
         start = end;
     }
     trimmed_format(at, after)
-}
-
-/// A change of a setting after another change of it, or `None` if there is
-/// nothing left to change.
-fn change_after<A: Clone + PartialEq>(
-    change: &Change<A>,
-    other: &Change<A>,
-    wins: bool,
-) -> Option<Change<A>> {
-    (wins && change.new != other.new).then(|| Change::new(other.new.clone(), change.new.clone()))
 }
 
 // ----- Settings and parts --------------------------------------------------
@@ -1141,10 +1043,9 @@ impl Setting {
     fn after(&self, other: &Setting, wins: bool) -> Option<Option<Setting>> {
         macro_rules! same {
             ($change:ident, $other:ident, $make:expr) => {
-                $other
-                    .new
-                    .is_same_setting(&$change.new)
-                    .then(|| change_after($change, $other, wins).map($make))
+                $change
+                    .is_of_same_setting($other)
+                    .then(|| $change.after($other, wins).map($make))
             };
         }
         match (self, other) {
@@ -1189,7 +1090,7 @@ impl Setting {
             (Setting::Merge(id, cell, one), Setting::Merge(other, other_cell, two))
                 if (id, cell) == (other, other_cell) =>
             {
-                let change = change_after(one, two, wins);
+                let change = one.after(two, wins);
                 Some(change.map(|change| Setting::Merge(*id, *cell, change)))
             }
             _ => None,
@@ -1324,8 +1225,8 @@ fn remove_meets(a: &Step, b: &Step, part: &Part) -> Met {
     }
     let mut part = part.clone();
     match part.amend(a) {
-        true => Met::both([], [Step::Remove(Box::new(part))]),
-        false => Met::both([a.clone()], [b.clone()]),
+        true => Met::new([], [Step::Remove(Box::new(part))]),
+        false => Met::new([a.clone()], [b.clone()]),
     }
 }
 
@@ -1400,7 +1301,7 @@ fn join_meets_delete(
     let head_at = blocks.iter().position(|block| block.id == at.block);
     let tail_at = blocks.iter().position(|block| block.id == tail);
     match (head_at, tail_at) {
-        (None, None) => Met::both(
+        (None, None) => Met::new(
             [a.clone()],
             [delete(joined(after, at, &tail), blocks.to_vec())],
         ),
@@ -1413,7 +1314,7 @@ fn join_meets_delete(
             {
                 first.append(second.runs.iter().cloned());
             }
-            Met::both([], [delete(after, blocks)])
+            Met::new([], [delete(after, blocks)])
         }
         // The second goes: its text, now in the first, does.
         (None, Some(tail)) => {
@@ -1428,10 +1329,10 @@ fn join_meets_delete(
             if !rest.is_empty() {
                 steps.push(delete(Some(at.block), rest));
             }
-            Met::both([], steps)
+            Met::new([], steps)
         }
         // The first goes, and the second, whose text is in it, stays.
-        (Some(_), None) => Met::both(
+        (Some(_), None) => Met::new(
             [],
             [
                 Step::Split {
@@ -1508,7 +1409,7 @@ fn delete_meets_move(
     }
     delete(last_left.or(to), second);
     delete(before_rest, first);
-    Met::both(steps, Vec::from_iter(movement))
+    Met::new(steps, Vec::from_iter(movement))
 }
 
 /// Something in a row of others that is named by an id.

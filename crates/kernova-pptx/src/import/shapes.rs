@@ -446,6 +446,7 @@ impl<'s> ShapeReader<'s> {
         let geometry = Geometry {
             preset,
             adjustments,
+            custom: None,
             fill,
             outline,
             effects,

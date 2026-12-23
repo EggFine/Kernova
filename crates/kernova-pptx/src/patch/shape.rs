@@ -6,6 +6,7 @@ use super::table;
 use super::text::TextPatch;
 use super::{Out, Pictures};
 use crate::PptxError;
+use crate::export::slide::form;
 use crate::import::looks::font_color;
 use crate::import::master::LayoutInfo;
 use crate::import::shapes::ShapeSource;
@@ -13,8 +14,11 @@ use crate::import::styles::{Levels, inherited};
 use crate::import::text::TextContext;
 use crate::package::Relationships;
 use crate::vocab::placeholder_type;
+use crate::xml::Writer;
 use kernova_ooxml::tree::{Elem, Item};
-use kernova_slides::{Crop, Geometry, Picture, Placeholder, PlaceholderKind, Shape, ShapeKind};
+use kernova_slides::{
+    Crop, CustomGeometry, Geometry, Picture, Placeholder, PlaceholderKind, Shape, ShapeKind,
+};
 
 const SHAPE_ORDER: &[&str] = &["p:nvSpPr", "p:spPr", "p:style", "p:txBody", "p:extLst"];
 
@@ -290,16 +294,13 @@ fn change_geometry(
     {
         nv.put_attr("txBox", now.text_box.then_some("1"));
     }
-    if was.preset != now.preset
-        || was.adjustments != now.adjustments
-        || was.fill != now.fill
-        || was.outline != now.outline
-        || was.effects != now.effects
-    {
+    let formed =
+        was.preset != now.preset || was.adjustments != now.adjustments || was.custom != now.custom;
+    if formed || was.fill != now.fill || was.outline != now.outline || was.effects != now.effects {
         let colors = &around.context().colors;
         let props = elem.child_or_insert("p:spPr", SHAPE_ORDER);
-        if was.preset != now.preset || was.adjustments != now.adjustments {
-            set_preset(props, now, was.preset == now.preset);
+        if formed {
+            change_form(props, was, now);
         }
         if was.fill != now.fill {
             let (was, now) = (Look::Fill(Some(&was.fill)), Look::Fill(Some(&now.fill)));
@@ -370,26 +371,37 @@ fn connector_to_shape(elem: &mut Elem) {
     *elem = shape;
 }
 
-fn set_preset(props: &mut Elem, now: &Geometry, only_adjusted: bool) {
-    let scope = props.scope().clone();
-    let mut list = Elem::new(&scope, "a:avLst");
-    for adjustment in &now.adjustments {
-        list.push(
-            Elem::new(&scope, "a:gd")
-                .with("name", &adjustment.name)
-                .with("fmla", format!("val {}", adjustment.value)),
-        );
-    }
-    if only_adjusted && let Some(preset) = props.child_mut("a:prstGeom") {
-        preset.put(list, &["a:avLst"]);
+/// Writes what a shape is drawn as. Where only its adjustments changed, the
+/// rest stays as the file has it.
+fn change_form(props: &mut Elem, was: &Geometry, now: &Geometry) {
+    let mut w = Writer::fragment();
+    form(&mut w, now);
+    let written = props.fragment(&w.finish(), "");
+    let Some(Item::Elem(written)) = written.into_iter().next() else {
+        return;
+    };
+    let adjusted = match (&was.custom, &now.custom) {
+        (None, None) => was.preset == now.preset,
+        (Some(was), Some(now)) => {
+            let (was, now) = (was.custom(), now.custom());
+            let adjustments = now.adjustments.clone();
+            *now == CustomGeometry {
+                adjustments,
+                ..was.clone()
+            }
+        }
+        _ => false,
+    };
+    if adjusted
+        && let Some(list) = written.child("a:avLst")
+        && let Some(known) = props.child_mut(written.name())
+    {
+        known.put(list.clone(), &["a:avLst"]);
         return;
     }
     props.remove("a:custGeom");
     props.remove("a:prstGeom");
-    let preset = Elem::new(&scope, "a:prstGeom")
-        .with("prst", &now.preset)
-        .holding(list);
-    props.insert_ordered(preset, PROPS_ORDER);
+    props.insert_ordered(written, PROPS_ORDER);
 }
 
 fn change_picture(

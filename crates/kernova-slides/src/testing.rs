@@ -2,6 +2,7 @@
 //! the same thing against each other.
 
 use crate::*;
+use kernova_drawing::custom::{CustomPath, Step, Value};
 
 /// A small pseudo-random sequence, the same for a seed every time.
 pub(crate) struct Rng(u64);
@@ -236,6 +237,27 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng) -> Result<(), EditError> {
     }
 }
 
+/// A triangle whose top is `at` halves across.
+fn freeform(at: i64) -> Freeform {
+    let place = |x, y| [Value::Number(x), Value::Number(y)];
+    let path = CustomPath {
+        width: 2,
+        height: 1,
+        steps: vec![
+            Step::MoveTo(place(at, 0)),
+            Step::LineTo(place(2, 1)),
+            Step::LineTo(place(0, 1)),
+            Step::Close,
+        ],
+        ..CustomPath::default()
+    };
+    let custom = CustomGeometry {
+        paths: vec![path],
+        ..CustomGeometry::default()
+    };
+    Freeform::new(custom).expect("numbers can be read")
+}
+
 fn change_shape(shape: &mut Shape, fill: Fill, rng: &mut Rng) {
     match &mut shape.kind {
         ShapeKind::Geometry(geometry) => match rng.below(7) {
@@ -243,7 +265,10 @@ fn change_shape(shape: &mut Shape, fill: Fill, rng: &mut Rng) {
             1 => {
                 geometry.outline = rng.chance(70).then(|| Outline::new(rng.color(), 12_700));
             }
-            2 => geometry.preset = (*rng.one(&["ellipse", "roundRect", "rect"])).into(),
+            2 => match *rng.one(&["ellipse", "roundRect", "rect", ""]) {
+                "" => geometry.set_custom(freeform(rng.below(3) as i64)),
+                preset => geometry.set_preset(preset),
+            },
             3 => {
                 geometry.text.anchor = *rng.one(&[None, Some(VerticalAnchor::Middle)]);
                 geometry.text.wrap = rng.chance(50);

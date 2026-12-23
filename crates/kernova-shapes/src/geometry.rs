@@ -4,8 +4,9 @@
 use crate::ShapeError;
 use crate::text::TextBody;
 use kernova_document::{Color, ImageId};
+use kernova_drawing::custom::{CustomGeometry, Freeform};
 use kernova_drawing::style::{Effects, Fill, Outline, PictureFill, PictureId};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The largest coordinate or length, in EMU, that Office Open XML can hold.
 pub const MAX_COORDINATE: i64 = 27_273_042_316_900;
@@ -299,17 +300,24 @@ pub struct Adjustment {
     pub value: i32,
 }
 
-/// A shape drawn from a preset geometry, which may hold text: a text box, a
-/// rectangle, an ellipse, a line, a placeholder.
+/// A shape drawn from a preset geometry or as a freeform, which may hold
+/// text: a text box, a rectangle, an ellipse, a line, a placeholder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Geometry {
     /// One of the [`PRESET_GEOMETRIES`], such as `rect`, `roundRect`,
-    /// `ellipse` or `line`.
+    /// `ellipse` or `line`. `rect` for a freeform.
     pub preset: String,
-    /// Values that change the preset's shape; none keeps its defaults.
+    /// Values that change the preset's shape; none keeps its defaults. A
+    /// freeform keeps its own, and has none here.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adjustments: Vec<Adjustment>,
+    /// What a freeform is drawn as, in place of the preset.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "freeform_if_sound"
+    )]
+    pub custom: Option<Freeform>,
     #[serde(skip_serializing_if = "Fill::is_none")]
     pub fill: Fill,
     /// `None` is no line.
@@ -328,6 +336,7 @@ impl Default for Geometry {
         Geometry {
             preset: "rect".into(),
             adjustments: Vec::new(),
+            custom: None,
             fill: Fill::None,
             outline: None,
             effects: Effects::default(),
@@ -337,7 +346,31 @@ impl Default for Geometry {
     }
 }
 
+/// A freeform whose formulas cannot be read is left out: the shape is then
+/// its rectangle.
+fn freeform_if_sound<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Freeform>, D::Error> {
+    let custom = Option::<CustomGeometry>::deserialize(from)?;
+    Ok(custom.and_then(|custom| Freeform::new(custom).ok()))
+}
+
 impl Geometry {
+    /// Makes it a preset, with the preset's own proportions.
+    pub fn set_preset(&mut self, preset: &str) {
+        // One preset's adjustments mean nothing to another.
+        if self.preset != preset {
+            self.adjustments.clear();
+        }
+        self.preset = preset.to_owned();
+        self.custom = None;
+    }
+
+    /// Makes it a freeform.
+    pub fn set_custom(&mut self, custom: Freeform) {
+        self.set_preset("rect");
+        self.adjustments.clear();
+        self.custom = Some(custom);
+    }
+
     /// What the shape and its line are filled with.
     pub fn fills(&self) -> impl Iterator<Item = &Fill> {
         std::iter::once(&self.fill).chain(self.outline.as_ref().map(|outline| &outline.ink))
@@ -363,10 +396,11 @@ impl Geometry {
         self.text.each_color(f);
     }
 
-    /// Whether its surfaces are all as shapes first were: filled with a
-    /// colour or nothing, lined with a colour, and without effects.
+    /// Whether it is as shapes first were: a preset, filled with a colour
+    /// or nothing, lined with a colour, and without effects.
     pub fn is_plain(&self) -> bool {
-        (self.fill.is_none() || self.fill.color().is_some())
+        self.custom.is_none()
+            && (self.fill.is_none() || self.fill.color().is_some())
             && self.outline.iter().all(Outline::is_plain)
             && self.effects.is_none()
     }
@@ -381,6 +415,11 @@ impl Geometry {
         {
             return Err(ShapeError::Invalid(
                 "a shape may have 16 adjustments, named with 1 to 16 letters or digits",
+            ));
+        }
+        if self.custom.is_some() && (self.preset != "rect" || !self.adjustments.is_empty()) {
+            return Err(ShapeError::Invalid(
+                "a freeform keeps its adjustments to itself and has no preset but rect",
             ));
         }
         check_fill(&self.fill)?;
@@ -409,6 +448,10 @@ impl Geometry {
     /// what it would refuse.
     pub fn repair(&mut self) {
         if !is_preset_geometry(&self.preset) {
+            self.preset = "rect".into();
+            self.adjustments.clear();
+        }
+        if self.custom.is_some() {
             self.preset = "rect".into();
             self.adjustments.clear();
         }
@@ -530,6 +573,45 @@ mod tests {
         assert!(frame.check().is_err());
         frame.repair();
         assert_eq!(frame.check(), Ok(()));
+    }
+
+    /// A triangle, as a file has it.
+    fn triangle() -> Freeform {
+        let custom = r#"{"paths": [{"width": 2, "height": 1, "fill": "normal", "outlined": true,
+            "steps": [{"moveTo": [1, 0]}, {"lineTo": [2, 1]}, {"lineTo": [0, 1]}, "close"]}]}"#;
+        serde_json::from_str(custom).unwrap()
+    }
+
+    #[test]
+    fn a_freeform_takes_the_place_of_the_preset() {
+        let mut shape = Geometry::default();
+        shape.set_preset("roundRect");
+        shape.adjustments.push(Adjustment {
+            name: "adj".into(),
+            value: 0,
+        });
+        shape.set_custom(triangle());
+        assert_eq!(
+            (shape.preset.as_str(), shape.adjustments.len()),
+            ("rect", 0)
+        );
+        assert_eq!(shape.check(), Ok(()));
+        assert!(!shape.is_plain() && !shape.is_line());
+
+        let json = serde_json::to_string(&shape).unwrap();
+        assert_eq!(serde_json::from_str::<Geometry>(&json).unwrap(), shape);
+        // One that cannot be read is its rectangle; the rest of it stays.
+        let broken = json.replace(r#"{"lineTo":[2,1]}"#, r#"{"lineTo":["nobody",1]}"#);
+        assert_ne!(broken, json);
+        let read: Geometry = serde_json::from_str(&broken).unwrap();
+        assert_eq!(read, Geometry::default());
+
+        shape.preset = "ellipse".into();
+        assert!(shape.check().is_err());
+        shape.repair();
+        assert_eq!(shape.check(), Ok(()));
+        shape.set_preset("rect");
+        assert_eq!(shape, Geometry::default());
     }
 
     #[test]

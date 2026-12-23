@@ -691,12 +691,7 @@ fn format_shapes(args: &Args, open: &OpenPresentation) -> Result<PreparedEdit, T
                         ShapeKind::Geometry(geometry) => {
                             look.apply(geometry);
                             if let Some(preset) = preset {
-                                // One preset's handles mean nothing to
-                                // another.
-                                if geometry.preset != preset {
-                                    geometry.adjustments.clear();
-                                }
-                                geometry.preset = preset.to_owned();
+                                geometry.set_preset(preset);
                             }
                             if let Some(adjustments) = &adjustments {
                                 geometry.adjustments.clone_from(adjustments);
