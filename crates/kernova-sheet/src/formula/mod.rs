@@ -33,6 +33,16 @@ pub use template::Template;
 
 use std::ops::Range;
 
+/// Does something that may go deep, on more stack if less than `LEFT` is
+/// left, which is more than anything takes before it asks again. The main
+/// thread has a megabyte on Windows, and threads of a pool may have half
+/// that.
+fn with_stack<T>(work: impl FnOnce() -> T) -> T {
+    const LEFT: usize = 192 * 1024;
+    const MORE: usize = 4 * 1024 * 1024;
+    stacker::maybe_grow(LEFT, MORE, work)
+}
+
 /// A formula as files write it, with the names of newer functions marked.
 pub(crate) fn file_text(text: &str) -> String {
     parse(text).map_or_else(|_| text.to_owned(), |expr| expr.to_file_text())

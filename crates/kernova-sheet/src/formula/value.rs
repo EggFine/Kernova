@@ -563,15 +563,33 @@ impl Scope {
 }
 
 impl Drop for Scope {
-    /// Long chains, as REDUCE could make, are taken apart one by one
-    /// rather than by dropping each inside the last.
+    /// Long chains, as REDUCE could make of names or of functions that hold
+    /// functions, are taken apart one by one rather than by dropping each
+    /// inside the last.
     fn drop(&mut self) {
         let mut next = self.0.take();
-        while let Some(given) = next {
-            next = match Arc::try_unwrap(given) {
-                Ok(mut given) => given.outer.0.take(),
-                Err(_) => None,
-            };
+        let mut held: Vec<Val> = Vec::new();
+        loop {
+            while let Some(given) = next.take().and_then(Arc::into_inner) {
+                let Given { val, mut outer, .. } = given;
+                if matches!(val, Val::Lambda(_) | Val::Stack(_)) {
+                    held.push(val);
+                }
+                next = outer.0.take();
+            }
+            match held.pop() {
+                Some(Val::Lambda(lambda)) => {
+                    if let Some(Lambda::Made { mut scope, .. }) = Arc::into_inner(lambda) {
+                        next = scope.0.take();
+                    }
+                }
+                Some(Val::Stack(stack)) => {
+                    let vals = Arc::into_inner(stack).map(|stack| stack.vals);
+                    held.extend(vals.into_iter().flatten());
+                }
+                Some(_) => {}
+                None => return,
+            }
         }
     }
 }

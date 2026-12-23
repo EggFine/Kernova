@@ -142,11 +142,12 @@ pub(crate) enum Node {
     Unary(UnaryOp, Box<Node>),
     Percent(Box<Node>),
     Spilled(Box<Node>),
-    Binary(BinaryOp, Box<Node>, Box<Node>),
+    /// Values with operators between them, worked out from the left.
+    Chain(Box<Node>, Box<[(BinaryOp, Node)]>),
     /// A sum or a difference that is the last step of the whole formula:
     /// one that comes to nothing but the error of binary fractions is 0,
     /// as `=1.1-1-0.1` is in Excel (and `=(1.1-1-0.1)` is not).
-    Last(BinaryOp, Box<Node>, Box<Node>),
+    Last(Box<Node>, Box<[(BinaryOp, Node)]>),
     Call(&'static Func, Box<[Node]>),
     Apply(Box<Node>, Box<[Node]>),
     Let(Box<[(Arc<str>, Node)]>, Box<Node>),
@@ -174,8 +175,10 @@ pub(crate) fn compile(expr: &Expr, own: CellRef, names: &Names) -> Option<Node> 
     }
     .node(expr)?;
     Some(match (expr, node) {
-        (Expr::Binary(..), Node::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b)) => {
-            Node::Last(op, a, b)
+        (Expr::Chain(..), Node::Chain(first, rest))
+            if matches!(rest.last(), Some((BinaryOp::Add | BinaryOp::Sub, _))) =>
+        {
+            Node::Last(first, rest)
         }
         (_, node) => node,
     })
@@ -198,6 +201,10 @@ impl Compiler<'_> {
     }
 
     fn node(&mut self, expr: &Expr) -> Option<Node> {
+        super::with_stack(|| self.made(expr))
+    }
+
+    fn made(&mut self, expr: &Expr) -> Option<Node> {
         Some(match expr {
             Expr::Number(n) => Node::Value(Value::Number(*n)),
             Expr::Text(text) => Node::Value(Value::Text(text.clone())),
@@ -209,7 +216,11 @@ impl Compiler<'_> {
             Expr::Unary(op, e) => Node::Unary(*op, self.boxed(e)?),
             Expr::Percent(e) => Node::Percent(self.boxed(e)?),
             Expr::Spilled(e) => Node::Spilled(self.boxed(e)?),
-            Expr::Binary(op, a, b) => Node::Binary(*op, self.boxed(a)?, self.boxed(b)?),
+            Expr::Chain(first, rest) => {
+                let first = self.boxed(first)?;
+                let rest = rest.iter().map(|(op, next)| Some((*op, self.node(next)?)));
+                Node::Chain(first, rest.collect::<Option<_>>()?)
+            }
             Expr::Paren(e) => self.node(e)?,
             Expr::Missing => Node::Missing,
             Expr::Optional(_) => return None,

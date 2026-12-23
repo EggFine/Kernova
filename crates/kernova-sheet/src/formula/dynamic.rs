@@ -123,6 +123,10 @@ fn at(expr: Expr) -> Expr {
 }
 
 fn mark(expr: Expr, wanted: Wanted, names: &Names) -> Expr {
+    super::with_stack(|| marked(expr, wanted, names))
+}
+
+fn marked(expr: Expr, wanted: Wanted, names: &Names) -> Expr {
     // What is worked out from it is one value too, unless in an array.
     let inner = match wanted {
         Wanted::Array => Wanted::Array,
@@ -134,11 +138,16 @@ fn mark(expr: Expr, wanted: Wanted, names: &Names) -> Expr {
         Expr::Unary(UnaryOp::At, e) => return Expr::Unary(UnaryOp::At, within(e, Wanted::Any)),
         Expr::Unary(op, e) => return Expr::Unary(op, within(e, inner)),
         Expr::Percent(e) => return Expr::Percent(within(e, inner)),
-        Expr::Binary(op @ (BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersect), a, b) => {
-            Expr::Binary(op, within(a, Wanted::Any), within(b, Wanted::Any))
-        }
-        Expr::Binary(op, a, b) => {
-            return Expr::Binary(op, within(a, inner), within(b, inner));
+        Expr::Chain(first, rest) => {
+            let joins = joins_references(&rest);
+            let each = if joins { Wanted::Any } else { inner };
+            let rest = rest.into_iter();
+            let rest = rest.map(|(op, next)| (op, mark(next, each, names)));
+            let chain = Expr::Chain(within(first, each), rest.collect());
+            if !joins {
+                return chain;
+            }
+            chain
         }
         Expr::Call(name, args) => {
             let args = args
@@ -278,35 +287,46 @@ const MANY: [&str; 41] = [
 /// Whether something may be several values, its parts being as Excel took
 /// them.
 fn is_many(expr: &Expr, names: &Names) -> bool {
+    many(expr, names, 0)
+}
+
+/// As [`is_many`], `hops` names away from the formula.
+fn many(expr: &Expr, names: &Names, hops: usize) -> bool {
     match expr {
         Expr::Ref(reference) => covers_many(reference.area),
         Expr::Name(name) => match names.get(&name.to_uppercase()) {
             Some(name) => match parse(&name.refers_to) {
-                Ok(expr) => is_many(&expr, names),
-                Err(_) => true,
+                // Names may go in a circle.
+                Ok(expr) if hops < 64 => many(&expr, names, hops + 1),
+                _ => true,
             },
             // A name nobody defines gives an error all the same.
             None => false,
         },
         Expr::Array(rows) => rows.len() > 1 || rows.first().is_some_and(|row| row.len() > 1),
-        Expr::Paren(e) => is_many(e, names),
-        Expr::Binary(BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersect, ..)
-        | Expr::Spilled(_)
-        | Expr::Apply(..) => true,
+        Expr::Paren(e) => many(e, names, hops),
+        Expr::Chain(_, rest) => joins_references(rest),
+        Expr::Spilled(_) | Expr::Apply(..) => true,
         Expr::Call(name, args) => match name.as_str() {
-            "ROW" | "COLUMN" => args.first().is_some_and(|arg| is_many(arg, names)),
+            "ROW" | "COLUMN" => args.first().is_some_and(|arg| many(arg, names, hops)),
             // From a single row or column comes a single value.
             "XLOOKUP" => args.get(2).is_some_and(|from| match from {
                 Expr::Ref(reference) => {
                     let (r1, c1, r2, c2) = reference.area.bounds();
                     r1 != r2 && c1 != c2
                 }
-                other => is_many(other, names),
+                other => many(other, names, hops),
             }),
             name => find(name).is_none() || MANY.contains(&name),
         },
         _ => false,
     }
+}
+
+/// Whether what a chain does is put references together. Operators of
+/// different precedence are never in one chain.
+fn joins_references(rest: &[(BinaryOp, Expr)]) -> bool {
+    rest.first().is_some_and(|(op, _)| op.joins_references())
 }
 
 fn covers_many(area: Area) -> bool {
@@ -320,7 +340,9 @@ fn has_constant(expr: &Expr) -> bool {
         Expr::Array(rows) => rows.len() > 1 || rows.first().is_some_and(|row| row.len() > 1),
         Expr::Unary(UnaryOp::At, _) => false,
         Expr::Unary(_, e) | Expr::Percent(e) | Expr::Paren(e) => has_constant(e),
-        Expr::Binary(_, a, b) => has_constant(a) || has_constant(b),
+        Expr::Chain(first, rest) => {
+            has_constant(first) || rest.iter().any(|(_, next)| has_constant(next))
+        }
         Expr::Call(name, args) => args
             .iter()
             .enumerate()

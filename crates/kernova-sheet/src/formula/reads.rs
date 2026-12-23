@@ -5,6 +5,7 @@ use super::ast::{BinaryOp, UnaryOp};
 use super::eval::Book;
 use super::functions::{BY_ROWS_SHOWN, Func, VOLATILE};
 use super::node::{AreaRef, Node};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// What a formula depends on.
@@ -27,7 +28,7 @@ pub(crate) fn reads(node: &Node, book: &Book) -> Reads {
         book,
         areas: Vec::new(),
         found: Reads::default(),
-        naming: Vec::new(),
+        named: HashSet::new(),
     };
     finder.visit(node);
     let mut areas = finder.areas;
@@ -49,8 +50,8 @@ struct Finder<'a> {
     book: &'a Book,
     areas: Vec<AreaRef>,
     found: Reads,
-    /// Defined names being gone through, as one may use another.
-    naming: Vec<Arc<str>>,
+    /// Defined names gone through, as one may use another, or itself.
+    named: HashSet<Arc<str>>,
 }
 
 impl Finder<'_> {
@@ -61,19 +62,23 @@ impl Finder<'_> {
     }
 
     fn visit(&mut self, node: &Node) {
+        super::with_stack(|| self.look_at(node));
+    }
+
+    fn look_at(&mut self, node: &Node) {
         match node {
             Node::Ref(area) => self.areas.push(*area),
             Node::Defined(name) => self.defined(name),
             Node::Function(func) => self.called(func),
-            // What is between two references worked out on the way.
-            Node::Binary(BinaryOp::Range, a, b) => {
-                self.found.restless = true;
-                self.all([&**a, &**b]);
-            }
             Node::Unary(UnaryOp::Neg | UnaryOp::Plus | UnaryOp::At, e)
             | Node::Percent(e)
             | Node::Spilled(e) => self.visit(e),
-            Node::Binary(_, a, b) | Node::Last(_, a, b) => self.all([&**a, &**b]),
+            Node::Chain(first, rest) | Node::Last(first, rest) => {
+                // What is between two references worked out on the way.
+                self.found.restless |= rest.iter().any(|(op, _)| *op == BinaryOp::Range);
+                self.visit(first);
+                self.all(rest.iter().map(|(_, next)| next));
+            }
             Node::Call(func, args) => {
                 self.called(func);
                 if matches!(func.name, "SUMIF" | "AVERAGEIF") {
@@ -101,14 +106,11 @@ impl Finder<'_> {
 
     fn defined(&mut self, name: &Arc<str>) {
         self.found.named = true;
-        if self.naming.contains(name) {
-            return;
-        }
-        if let Some(Some(node)) = self.book.defined.get(name) {
+        if let Some(Some(node)) = self.book.defined.get(name)
+            && self.named.insert(name.clone())
+        {
             let node = node.clone();
-            self.naming.push(name.clone());
             self.visit(&node);
-            self.naming.pop();
         }
     }
 

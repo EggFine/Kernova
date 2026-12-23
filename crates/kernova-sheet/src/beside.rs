@@ -273,8 +273,14 @@ impl Workbook {
                     })
             }
             Expr::Paren(inner) => is_date(inner),
-            Expr::Binary(BinaryOp::Add, a, b) => is_date(a) != is_date(b),
-            Expr::Binary(BinaryOp::Sub, a, b) => is_date(a) && !is_date(b),
+            Expr::Chain(first, rest) => {
+                let first = is_date(first);
+                rest.iter().fold(first, |so_far, (op, next)| match op {
+                    BinaryOp::Add => so_far != is_date(next),
+                    BinaryOp::Sub => so_far && !is_date(next),
+                    _ => false,
+                })
+            }
             Expr::Call(name, args) => match name.as_str() {
                 "DATE" | "DATEVALUE" | "EDATE" | "EOMONTH" | "NOW" | "TODAY" | "WORKDAY"
                 | "WORKDAY.INTL" => true,

@@ -24,6 +24,8 @@ libm = "0.2"
 # Reading the XML that FILTERXML looks in.
 quick-xml.workspace = true
 serde.workspace = true
+# More stack for formulas that go deep, such as a LAMBDA that calls itself.
+stacker = "0.1"
 thiserror.workspace = true
 
 [dev-dependencies]

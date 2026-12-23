@@ -10,7 +10,7 @@
 use super::again::Again;
 use super::ast::{BinaryOp, UnaryOp};
 use super::functions::{Args, Call, Func, Indexes, PLACES, pattern_at};
-use super::node::{Names, Node, SheetRef, compile};
+use super::node::{AreaRef, Names, Node, SheetRef, compile};
 use super::parse::parse;
 use super::totals::Totals;
 use super::value::{
@@ -31,6 +31,15 @@ use std::sync::Arc;
 
 /// LAMBDAs that call themselves deeper than this are `#NUM!`.
 const MAX_CALLS: usize = 1024;
+/// As are formulas in formulas deeper than this, however few of them call
+/// themselves.
+const MAX_DEPTH: usize = 100_000;
+/// And one that takes more steps than this, which are some ten seconds'
+/// worth: a LAMBDA that calls itself twice would otherwise never end.
+const MAX_STEPS: u64 = 100_000_000;
+/// A formula that goes through more defined names than this keeps what each
+/// came to.
+const MANY_NAMES: usize = 10_000;
 
 /// The parsed formula of a cell, if Kernova can evaluate it.
 pub(crate) fn evaluable(text: &str) -> Option<super::Expr> {
@@ -200,7 +209,15 @@ pub(crate) struct Calc<'a> {
     used: Vec<Option<(u32, u32)>>,
     /// Defined names being evaluated, to catch one that refers to itself.
     naming: Vec<Arc<str>>,
+    /// How many names the formula being calculated has gone through, and
+    /// what they came to, once they are more than any sensible formula has.
+    named: usize,
+    named_before: HashMap<Arc<str>, Val>,
     calls: usize,
+    /// How many [`eval`](Calc::eval)s are under way, each within the last.
+    depth: usize,
+    /// How many the formula being calculated has taken.
+    steps: u64,
     random: u64,
     /// Big ranges read as arrays, which formulas down a column often share.
     arrays: HashMap<(usize, CellRange), Arc<Array>>,
@@ -249,7 +266,11 @@ impl<'a> Calc<'a> {
             fixed: None,
             used: Vec::new(),
             naming: Vec::new(),
+            named: 0,
+            named_before: HashMap::new(),
             calls: 0,
+            depth: 0,
+            steps: 0,
             random: super::clock::seed(),
             arrays: HashMap::new(),
             arrays_held: 0,
@@ -516,7 +537,10 @@ impl<'a> Calc<'a> {
         let own = key(self.sheet, self.own);
         self.scope = Scope::default();
         self.calls = 0;
+        self.steps = 0;
         self.naming.clear();
+        self.named = 0;
+        self.named_before.clear();
         self.reads_elsewhere = false;
         let result = self.eval(&node);
         let result = self.settled(result);
@@ -938,16 +962,37 @@ impl<'a> Calc<'a> {
         if self.stopped() {
             return Val::V(Value::Empty);
         }
+        // What takes no more of the stack.
+        match node {
+            Node::Value(value) => return Val::V(value.clone()),
+            Node::Ref(area) => return self.area(area),
+            _ => {}
+        }
+        self.steps += 1;
+        if self.depth >= MAX_DEPTH || self.steps > MAX_STEPS {
+            return Val::err(CellError::Num);
+        }
+        self.depth += 1;
+        let val = super::with_stack(|| self.worked_out(node));
+        self.depth -= 1;
+        val
+    }
+
+    fn area(&self, area: &AreaRef) -> Val {
+        match area.sheet {
+            SheetRef::Own => Val::Area(self.sheet, area.range(self.own)),
+            SheetRef::One(sheet) => Val::Area(sheet, area.range(self.own)),
+            SheetRef::Span(..) => Val::Areas(area.areas(self.sheet, self.own).collect()),
+            SheetRef::None => Val::err(CellError::Ref),
+        }
+    }
+
+    fn worked_out(&mut self, node: &Node) -> Val {
         match node {
             Node::Value(value) => Val::V(value.clone()),
             Node::Array(array) => Val::Array(array.clone()),
             Node::Missing => Val::Missing,
-            Node::Ref(area) => match area.sheet {
-                SheetRef::Own => Val::Area(self.sheet, area.range(self.own)),
-                SheetRef::One(sheet) => Val::Area(sheet, area.range(self.own)),
-                SheetRef::Span(..) => Val::Areas(area.areas(self.sheet, self.own).collect()),
-                SheetRef::None => Val::err(CellError::Ref),
-            },
+            Node::Ref(area) => self.area(area),
             Node::Local(name) => match self.scope.get(name) {
                 Some(val) => val.clone(),
                 None => Val::err(CellError::Name),
@@ -978,15 +1023,14 @@ impl<'a> Calc<'a> {
                 let val = self.eval(e);
                 self.all_of(&val)
             }
-            Node::Binary(op, a, b) => {
-                let left = self.eval(a);
-                let right = self.eval(b);
-                self.binary(*op, left, right)
-            }
-            Node::Last(op, a, b) => {
-                let left = self.eval(a);
+            Node::Chain(first, rest) => self.chain(first, rest),
+            Node::Last(first, rest) => {
+                let Some(((op, last), rest)) = rest.split_last() else {
+                    return self.eval(first);
+                };
+                let left = self.chain(first, rest);
                 let left = self.settled(left);
-                let right = self.eval(b);
+                let right = self.eval(last);
                 let right = self.settled(right);
                 // What is left of two numbers alike in their first 15
                 // digits is only the error of binary fractions.
@@ -1022,6 +1066,15 @@ impl<'a> Calc<'a> {
         }
     }
 
+    fn chain(&mut self, first: &Node, rest: &[(BinaryOp, Node)]) -> Val {
+        let mut left = self.eval(first);
+        for (op, next) in rest {
+            let right = self.eval(next);
+            left = self.binary(*op, left, right);
+        }
+        left
+    }
+
     /// `A1#`: everything the formula in a cell gives.
     fn all_of(&mut self, val: &Val) -> Val {
         let Val::Area(sheet, range) = *val else {
@@ -1050,11 +1103,21 @@ impl<'a> Calc<'a> {
             Some(Some(node)) if !self.naming.contains(name) => node.clone(),
             _ => return Val::err(CellError::Name),
         };
+        // Names that each use two others would take twice as long with every
+        // one more.
+        self.named += 1;
+        let many = self.named > MANY_NAMES;
+        if many && let Some(before) = self.named_before.get(name) {
+            return before.clone();
+        }
         self.naming.push(name.clone());
         let before = std::mem::take(&mut self.scope);
         let result = self.eval(&node);
         self.scope = before;
         self.naming.pop();
+        if many {
+            self.named_before.insert(name.clone(), result.clone());
+        }
         result
     }
 
@@ -1091,7 +1154,7 @@ impl<'a> Calc<'a> {
     }
 
     fn binary(&mut self, op: BinaryOp, left: Val, right: Val) -> Val {
-        if matches!(op, BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersect) {
+        if op.joins_references() {
             return join_references(op, left, right);
         }
         let left = self.settled(left);
