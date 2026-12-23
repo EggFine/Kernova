@@ -72,6 +72,11 @@ pub(crate) fn written(at: Moment, now: Moment) -> Written {
     say(&then, &today, ago)
 }
 
+/// Says when something was written, for paper: to the minute.
+pub(crate) fn written_on_paper(at: Moment) -> String {
+    written(at, now()).full
+}
+
 fn say(then: &ZonedDateTime, today: &ZonedDateTime, ago: i64) -> Written {
     let clock = format!("{:02}:{:02}", then.hour(), then.minute());
     let day = format!("{}月{}日", then.month(), then.day());

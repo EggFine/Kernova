@@ -2,7 +2,6 @@
 //! over them, behind a small bubble, where the window has no room for that.
 
 mod card;
-mod stack;
 #[cfg(test)]
 mod tests;
 
@@ -13,9 +12,9 @@ use gpui_kit::base::{Transition, TransitionState};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use kernova_document::{Paragraph, StoryId, StyleId};
+use kernova_editor::card_stack::stack;
 use kernova_editor::{CardColumn, CommentPlaces, Editor, EditorEvent};
 use neo_look::Motion;
-use stack::stack;
 use std::collections::HashMap;
 use std::time::Duration;
 
