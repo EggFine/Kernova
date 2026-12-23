@@ -4,7 +4,7 @@ mod cell;
 
 use super::args::Args;
 use super::lookup::{each_cell, one_area};
-use super::{Call, Category::*, Func, NEW, NO_RANGES, PLACES, VOLATILE, func};
+use super::{Call, Category::*, Func, GOES_OUT, NEW, NO_RANGES, PLACES, VOLATILE, func};
 use crate::formula::eval::Calc;
 use crate::formula::node::Node;
 use crate::formula::value::{Res, Val, to_number, to_text};
@@ -49,7 +49,7 @@ pub(super) const FUNCS: &[Func] = &[
         "返回当前操作环境的信息。",
         Call::Mixed("v", |calc, a| info(calc, &a[0]).into()),
     )
-    .with(VOLATILE),
+    .with(VOLATILE | GOES_OUT),
     func(
         "ISBLANK",
         Information,

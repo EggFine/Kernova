@@ -354,24 +354,8 @@ fn covered_by(sheet: &Sheet, at: CellRef) -> Option<CellRange> {
 /// A formula an agent wrote, with its `=`, for the cell `at`: refused if
 /// Kernova cannot read it.
 fn check_formula(at: impl std::fmt::Display, written: &str) -> Result<(), ToolError> {
-    /// Reading and working out a formula goes one call deeper for each
-    /// operator in a row, so a very long one could use up the stack.
-    const MAX_OPERATORS: usize = 500;
     // Quoted, as it may come from the file.
     let shown = format!("{:?}", short(written));
-    let mut quoted = false;
-    let operators = written
-        .chars()
-        .filter(|c| {
-            quoted ^= *c == '"';
-            !quoted && "+-*/^&=<>%".contains(*c)
-        })
-        .count();
-    if operators > MAX_OPERATORS {
-        return Err(ToolError::new(format!(
-            "The formula for {at} has more than {MAX_OPERATORS} operators. Use a function over a range, such as SUM, or split it over several cells."
-        )));
-    }
     match kernova_sheet::formula::parse(written) {
         Ok(_) => Ok(()),
         Err(kernova_sheet::formula::ParseError::Unsupported(what)) => Err(ToolError::new(format!(

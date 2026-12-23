@@ -8,7 +8,7 @@ mod refs;
 mod shape;
 mod sort;
 
-use super::{Call, Category::*, Func, NEW, NEW_SHEET, PLACES, VOLATILE, func};
+use super::{Call, Category::*, Func, GOES_OUT, NEW, NEW_SHEET, PLACES, VOLATILE, func};
 use crate::formula::eval::Calc;
 use crate::formula::value::{Array, MAX_ARRAY, Res, Val, to_bool, to_number};
 use crate::{CellError, CellRange, CellRef, Value};
@@ -138,7 +138,8 @@ pub(super) const FUNCS: &[Func] = &[
         "link_location 要打开的网址、文件，或以 # 开头的工作簿内位置|[friendly_name] 单元格里显示的内容，省略则显示地址",
         "生成一个可以点击的链接。",
         Call::Each(refs::hyperlink),
-    ),
+    )
+    .with(GOES_OUT),
     func(
         "IMAGE",
         Lookup,
@@ -146,7 +147,7 @@ pub(super) const FUNCS: &[Func] = &[
         "从网址取一张图片放进单元格。Kernova 不会自己为公式上网，目前总是返回 #BLOCKED!。",
         Call::Each(refs::image),
     )
-    .with(NEW),
+    .with(NEW | GOES_OUT),
     func(
         "INDEX",
         Lookup,

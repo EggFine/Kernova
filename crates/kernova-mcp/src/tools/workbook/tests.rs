@@ -554,15 +554,9 @@ fn set_cells_refuses_what_it_cannot_set() {
         json!({ "cell": "A5", "rows": [["=SUM(表1[数量])"]] }),
     );
     assert!(message.contains("table references"), "{message}");
-    let long = format!("=1{}", "+1".repeat(4000));
-    assert!(
-        refusal(
-            &workbook,
-            "set_cells",
-            json!({ "cell": "A5", "rows": [[long]] })
-        )
-        .contains("operators")
-    );
+    let deep = format!("={}1{}", "ABS(".repeat(400), ")".repeat(400));
+    let args = json!({ "cell": "A5", "rows": [[deep]] });
+    assert!(refusal(&workbook, "set_cells", args).contains("not valid"));
     for (rows, why) in [
         (json!("x"), "array of rows"),
         (json!(["x"]), "Row 1"),
