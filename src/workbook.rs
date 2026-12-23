@@ -28,6 +28,7 @@ mod sheets;
 mod sort;
 #[cfg(test)]
 mod tests;
+mod typing;
 mod unsaved;
 mod view;
 
@@ -50,6 +51,7 @@ use neo_ui::{Button, SheetTab, SheetTabs, Toast, ZoomControl};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+pub use typing::TypingPrefs;
 
 actions!(
     kernova_workbook,

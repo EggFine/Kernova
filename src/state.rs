@@ -147,6 +147,8 @@ pub struct AppState {
     pub slides: crate::slides::SlidePrefs,
     /// Whose name comments and changes made here have.
     pub author: crate::author::AuthorPrefs,
+    /// What typing in sheets does beside the cells typed into.
+    pub typing: crate::workbook::TypingPrefs,
     /// How the pane of a document's styles shows them.
     pub styles: crate::workspace::StylePaneLook,
 }

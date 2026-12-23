@@ -6,6 +6,7 @@
 
 use super::WorkbookWindow;
 use super::grid::{to_cell, to_ref};
+use super::typing;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -543,10 +544,11 @@ impl WorkbookWindow {
         };
         let formula = arguments.formula(&self.sheet_grid(cx).workbook, cx);
         let (sheet, at) = (arguments.sheet, arguments.at);
+        let prefs = crate::state::current(cx).typing;
         let result = self.grid.update(cx, |grid, cx| {
             let result = grid
                 .delegate_mut()
-                .edit(|tx| tx.set_input(sheet, at, &formula));
+                .edit(|tx| typing::fill(tx, sheet, &[at], &formula, &prefs));
             cx.notify();
             result
         });

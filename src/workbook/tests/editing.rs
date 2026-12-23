@@ -144,3 +144,76 @@ async fn numbers_give_up_decimals_before_they_turn_to_hashes(cx: &mut TestAppCon
     type_cell(window, "123456", cx);
     assert_eq!(width(&book, cx), 5.0);
 }
+
+#[gpui_kit::test]
+async fn a_row_typed_under_a_table_goes_on_with_it(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    act_book(window, &book, cx, |book, _, cx| {
+        let grid = book.grid.clone();
+        let made = grid.update(cx, |grid, _| {
+            grid.delegate_mut().edit(|tx| {
+                let sheet = tx.workbook().active();
+                for row in 2..=4 {
+                    let cells = [
+                        format!("2026/3/{row}"),
+                        format!("¥{row}.50"),
+                        "10".into(),
+                        format!("=B{row}*C{row}"),
+                    ];
+                    for (col, text) in cells.iter().enumerate() {
+                        tx.set_input(sheet, CellRef::new(row - 1, col as u32), text)?;
+                    }
+                }
+                tx.update_style(sheet, "A2:D4".parse().unwrap(), |style| {
+                    style.borders = kernova_sheet::Borders::all_thin();
+                })
+            })
+        });
+        made.unwrap();
+    });
+    assert_eq!(shown(&book, "D4", cx), "¥45.00");
+    go_to(window, &book, "B5", cx);
+    type_text(window, "5", cx);
+    press(window, "tab", cx);
+    assert_eq!(shown(&book, "B5", cx), "¥5.00");
+    assert_eq!(shown(&book, "D5", cx), "");
+    type_cell(window, "20", cx);
+    assert_eq!(formula_at(&book, "D5", cx), "B5*C5");
+    assert_eq!(shown(&book, "D5", cx), "¥100.00");
+    assert_eq!(
+        style_at(&book, "D5", cx).borders,
+        kernova_sheet::Borders::all_thin()
+    );
+    // What came by itself goes with what was typed.
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "C5", cx), "");
+    assert_eq!(shown(&book, "D5", cx), "");
+    assert_eq!(style_at(&book, "D5", cx), CellStyle::default());
+
+    // Switched off, a cell is only what is typed.
+    cx.update(|cx| {
+        cx.set_global(crate::state::StateStore::at(None));
+        crate::state::update(cx, |state| state.typing.tables_go_on = false);
+    });
+    go_to(window, &book, "C5", cx);
+    type_cell(window, "20", cx);
+    assert_eq!(shown(&book, "D5", cx), "");
+    assert_eq!(style_at(&book, "C5", cx), CellStyle::default());
+}
+
+#[gpui_kit::test]
+async fn formulas_typed_show_what_they_are_made_of(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    for (a1, text, wanted) in [
+        ("A1", "2026/3/1", "2026/3/1"),
+        ("B1", "=A1+30", "2026/3/31"),
+        ("C1", "=B1-A1", "30"),
+        ("A2", "¥12.50", "¥12.50"),
+        ("B2", "=SUM(A2,A2)", "¥25.00"),
+        ("C2", "=B2/A2", "2"),
+    ] {
+        go_to(window, &book, a1, cx);
+        type_cell(window, text, cx);
+        assert_eq!(shown(&book, a1, cx), wanted, "{text}");
+    }
+}

@@ -3,14 +3,15 @@
 //! totals gets the heading's fill and the numbers' format without anybody
 //! asking for them.
 
-use crate::cell::{CellContent, CellRef, Value};
-use crate::format::{DateKind, date_kind};
-use crate::formula::{BinaryOp, Expr, parse};
+use crate::cell::{CellContent, CellRef, MAX_COLS, Value};
+use crate::formula::{Area, offset_text, parse};
+use crate::inherit::Kind;
 use crate::input::Input;
-use crate::sheet::{Sheet, SheetId};
+use crate::sheet::{Sheet, SheetId, same_sheet_name};
 use crate::style::{BorderLine, Borders, CellStyle};
 use crate::workbook::Workbook;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 /// How many cells of the table next to a new one are looked at, and how many
@@ -39,6 +40,7 @@ struct Line<'a> {
     side: Side,
     nearest: CellRef,
     looks: Vec<&'a CellStyle>,
+    typed: bool,
 }
 
 impl Line<'_> {
@@ -60,7 +62,7 @@ impl Line<'_> {
             Side::Above => same >= AGREEING,
             // A table may have no more than two or three columns, and holds
             // other things in others.
-            Side::Left => same >= AGREEING || looks.get(1) == Some(nearest),
+            Side::Left => same >= AGREEING || !self.typed && looks.get(1) == Some(nearest),
         };
         looks.into_iter().next().filter(|_| enough)
     }
@@ -100,35 +102,12 @@ impl Line<'_> {
 /// it: the same as for the new cell before it.
 type Lines<'a> = HashMap<CellRef, Option<(Rc<Line<'a>>, usize)>>;
 
-/// What a number format shows, as far as another number would show wrong in
-/// it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Number,
-    Percent,
-    Date,
-    Time,
-    Text,
-}
-
-impl Kind {
-    fn of(code: &str) -> Kind {
-        match date_kind(code) {
-            Some(DateKind::Date) => Kind::Date,
-            Some(DateKind::Time) => Kind::Time,
-            None if code.contains('%') => Kind::Percent,
-            None if code == "@" => Kind::Text,
-            None => Kind::Number,
-        }
-    }
-}
-
 impl Workbook {
     /// The looks that `cells`, about to be filled together, take from the
     /// table they are right under or right of, for those that are empty and
-    /// have no look of their own. Going down, a look goes on when three of
-    /// the last five cells have it, as in Excel; going right, when
-    /// the last two have it too, and a heading's always.
+    /// have no look of their own. A look goes on when three of the last five
+    /// cells have it, as in Excel; going right, when the last two have it
+    /// too, and a heading's always.
     ///
     /// A number format goes along only if it can show what the cell will
     /// hold: a number of days beside two dates is not a date.
@@ -136,6 +115,26 @@ impl Workbook {
         &self,
         sheet: SheetId,
         cells: impl IntoIterator<Item = (CellRef, Input)>,
+    ) -> Vec<(CellRef, CellStyle)> {
+        self.looks(sheet, cells, false)
+    }
+
+    /// [`looks_beside`](Workbook::looks_beside) for cells somebody types
+    /// into, one after another: as Excel has it and no more, for whoever
+    /// types sees each cell change under their hands.
+    pub fn looks_typed(
+        &self,
+        sheet: SheetId,
+        cells: impl IntoIterator<Item = (CellRef, Input)>,
+    ) -> Vec<(CellRef, CellStyle)> {
+        self.looks(sheet, cells, true)
+    }
+
+    fn looks(
+        &self,
+        sheet: SheetId,
+        cells: impl IntoIterator<Item = (CellRef, Input)>,
+        typed: bool,
     ) -> Vec<(CellRef, CellStyle)> {
         let Some(on) = self.sheet(sheet) else {
             return Vec::new();
@@ -156,14 +155,14 @@ impl Workbook {
                 };
                 let line = side.next(*at).and_then(|next| match lines.get(&next) {
                     Some(line) => line.clone().map(|(line, away)| (line, away + 1)),
-                    None => Some((Rc::new(self.line(on, side, next)?), 1)),
+                    None => Some((Rc::new(self.line(on, side, next, typed)?), 1)),
                 });
                 lines.insert(*at, line.clone());
                 line
             };
             let lines = [in_line(Side::Above), in_line(Side::Left)];
             let look = lines.into_iter().flatten().find_map(|(line, away)| {
-                let mut look = match self.is_heading(on, &line) {
+                let mut look = match !typed && self.is_heading(on, &line) {
                     true => line.looks[0].clone(),
                     false => line.look(away),
                 };
@@ -188,7 +187,71 @@ impl Workbook {
         (holds || !look.looks_like(&CellStyle::default())).then_some(look)
     }
 
-    fn line(&self, sheet: &Sheet, side: Side, nearest: CellRef) -> Option<Line<'_>> {
+    /// The formulas that the other columns of a table go on with once a row
+    /// under it is typed, as Excel's 扩展数据区域格式及公式 has it: with `C2`
+    /// to `C4` holding `=A2*B2` and so on, `C5` gets `=A5*B5` as soon as both
+    /// A5 and B5 hold something. `typed` are the cells just filled, which
+    /// were empty.
+    pub fn formulas_beside(&self, sheet: SheetId, typed: &[CellRef]) -> Vec<(CellRef, String)> {
+        let Some(on) = self.sheet(sheet) else {
+            return Vec::new();
+        };
+        let holds = |at: CellRef| {
+            on.cell(at)
+                .is_some_and(|cell| cell.content != CellContent::Value(Value::Empty))
+        };
+        let mut rows: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for at in typed.iter().filter(|at| at.row > 0 && holds(**at)) {
+            rows.entry(at.row).or_default().insert(at.col);
+        }
+        let mut found = Vec::new();
+        for (row, mut new) in rows {
+            // The columns of the table, by its last row.
+            let in_table = |col: &u32| holds(CellRef::new(row - 1, *col));
+            let mut cols = BTreeSet::new();
+            for col in new.iter().filter(|col| in_table(col)) {
+                if !cols.contains(col) {
+                    cols.extend((0..=*col).rev().take_while(in_table));
+                    cols.extend((*col..MAX_COLS).take_while(in_table));
+                }
+            }
+            let mut waiting: Vec<Waiting> = cols
+                .into_iter()
+                .map(|col| CellRef::new(row, col))
+                .filter(|at| {
+                    let filled = || self.array_at(sheet, *at).or(self.spill_at(sheet, *at));
+                    !holds(*at) && filled().is_none()
+                })
+                .filter_map(|at| {
+                    let formula = going_on(on, at)?;
+                    let reads = read_in_row(on, row, &formula);
+                    Some(Waiting { at, formula, reads })
+                })
+                .collect();
+            // One may wait for another.
+            loop {
+                let is_there = |col: u32| {
+                    new.contains(&col)
+                        || holds(CellRef::new(row, col))
+                        || !holds(CellRef::new(row - 1, col))
+                };
+                let ready = |waiting: &Waiting| {
+                    let mut reads = waiting.reads.iter().cloned();
+                    reads.clone().any(|cols| new.range(cols).next().is_some())
+                        && reads.all(|mut cols| cols.all(is_there))
+                };
+                let Some(next) = waiting.iter().position(ready) else {
+                    break;
+                };
+                let Waiting { at, formula, .. } = waiting.remove(next);
+                new.insert(at.col);
+                found.push((at, formula));
+            }
+        }
+        found
+    }
+
+    fn line(&self, sheet: &Sheet, side: Side, nearest: CellRef, typed: bool) -> Option<Line<'_>> {
         let mut looks = Vec::new();
         let mut next = Some(nearest);
         while let Some(at) = next
@@ -212,6 +275,7 @@ impl Workbook {
             side,
             nearest,
             looks,
+            typed,
         })
     }
 
@@ -242,9 +306,10 @@ impl Workbook {
         let table = table.filter(|code| match (Kind::of(code), input) {
             (Kind::Number, _) => true,
             (Kind::Text, _) => matches!(input, Input::Value(Value::Text(_))),
-            (Kind::Date, Input::Formula(formula)) => {
-                parse(formula).is_ok_and(|formula| self.is_date(sheet, &formula))
-            }
+            (Kind::Date, Input::Formula(formula)) => parse(formula)
+                .ok()
+                .and_then(|formula| self.format_for(sheet.id(), &formula))
+                .is_some_and(|code| Kind::of(&code) == Kind::Date),
             // More of a column is more of the same; another column is not.
             _ => side == Side::Above || !is_number,
         });
@@ -256,41 +321,50 @@ impl Workbook {
             (table, _) => table,
         }
     }
+}
 
-    /// Whether a formula gives a date, by what it is made of.
-    fn is_date(&self, sheet: &Sheet, formula: &Expr) -> bool {
-        let is_date = |formula: &Expr| self.is_date(sheet, formula);
-        match formula {
-            Expr::Ref(reference) => {
-                let on = match &reference.sheet {
-                    Some(name) => self.sheet_by_name(name),
-                    None => Some(sheet),
-                };
-                let (row, col, ..) = reference.area.bounds();
-                on.and_then(|on| on.cell(CellRef::new(row, col)))
-                    .is_some_and(|cell| {
-                        date_kind(self.style(cell.style).format_code()) == Some(DateKind::Date)
-                    })
-            }
-            Expr::Paren(inner) => is_date(inner),
-            Expr::Chain(first, rest) => {
-                let first = is_date(first);
-                rest.iter().fold(first, |so_far, (op, next)| match op {
-                    BinaryOp::Add => so_far != is_date(next),
-                    BinaryOp::Sub => so_far && !is_date(next),
-                    _ => false,
-                })
-            }
-            Expr::Call(name, args) => match name.as_str() {
-                "DATE" | "DATEVALUE" | "EDATE" | "EOMONTH" | "NOW" | "TODAY" | "WORKDAY"
-                | "WORKDAY.INTL" => true,
-                "MAX" | "MIN" | "MEDIAN" => args.first().is_some_and(is_date),
-                "IF" | "IFERROR" => args.iter().any(is_date),
-                _ => false,
-            },
-            _ => false,
+/// A cell that a column's formula goes on in once all it reads of its own
+/// row is there: from one column to another.
+struct Waiting {
+    at: CellRef,
+    formula: String,
+    reads: Vec<RangeInclusive<u32>>,
+}
+
+/// The formula that a column goes on with in the cell under it: the same in
+/// three of its last five cells, the last one among them.
+fn going_on(sheet: &Sheet, at: CellRef) -> Option<String> {
+    let above = |rows: usize| -> Option<String> {
+        let cell = sheet.cell(at.offset(-(rows as i64), 0)?)?;
+        match &cell.content {
+            CellContent::Formula {
+                text, fills: None, ..
+            } => Some(offset_text(text, rows as i64, 0)),
+            _ => None,
         }
+    };
+    let last = above(1)?;
+    let same = (2..=LOOKED_AT).filter(|rows| above(*rows).as_ref() == Some(&last));
+    (same.count() + 1 >= AGREEING).then_some(last)
+}
+
+/// The columns a formula in a row reads of its own row.
+fn read_in_row(sheet: &Sheet, row: u32, formula: &str) -> Vec<RangeInclusive<u32>> {
+    let mut read = Vec::new();
+    if let Ok(formula) = parse(formula) {
+        formula.visit_refs(&mut |reference| {
+            let here = match &reference.sheet {
+                Some(name) => same_sheet_name(name, sheet.name()),
+                None => true,
+            };
+            let is_cells = matches!(reference.area, Area::Cell(_) | Area::Range(..));
+            let (top, left, bottom, right) = reference.area.bounds();
+            if here && is_cells && (top, bottom) == (row, row) {
+                read.push(left..=right);
+            }
+        });
     }
+    read
 }
 
 #[cfg(test)]
@@ -465,5 +539,94 @@ mod tests {
         // A word with nothing under it heads no column.
         let (made, sheet) = book(&[&["日期"]], &[("A1", heading)]);
         assert_eq!(looks(&made, sheet, &[("B1", "今天")]), []);
+    }
+
+    #[test]
+    fn who_types_gets_what_excel_gives_and_no_more() {
+        let (made, sheet) = book(
+            &[
+                &["区域", "一月", "二月", "三月"],
+                &["华东", "12800", "13950", "14100"],
+                &["华南", "9400", "10120", "9900"],
+            ],
+            &[
+                ("A1:D1", heading),
+                ("B2:C2", thousands),
+                ("B3:D3", thousands),
+            ],
+        );
+        let typed = |cell: &str, text: &str| {
+            made.looks_typed(sheet, [(at(cell), parse_input(text))])
+                .pop()
+                .map(|(_, look)| look)
+        };
+        let of = |cell: &str| Some(made.cell_style(sheet, at(cell)).clone());
+        assert_eq!(typed("E1", "合计"), of("D1"));
+        assert_eq!(typed("E3", "5"), of("D3"));
+        assert_eq!(typed("E2", "5"), None, "the last has another");
+        let (two, sheet) = book(&[&["项目", "金额"]], &[("A1:B1", heading)]);
+        let look = two.looks_typed(sheet, [(at("C1"), parse_input("占比"))]);
+        assert_eq!(look, [], "of two");
+    }
+
+    #[test]
+    fn formulas_go_on_once_what_they_read_is_there() {
+        let rows: Vec<Vec<String>> = std::iter::once(
+            ["品名", "数量", "单价", "金额", "含税", "累计", "备注"].map(str::to_owned),
+        )
+        .chain((2..=4).map(|row| {
+            [
+                format!("货 {row}"),
+                format!("{row}"),
+                "12".into(),
+                format!("=B{row}*C{row}"),
+                format!("=D{row}*1.13"),
+                format!("=N(F{})+E{row}", row - 1),
+                "=TODAY()".into(),
+            ]
+        }))
+        .map(Vec::from)
+        .collect();
+        let rows: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|row| row.iter().map(String::as_str).collect())
+            .collect();
+        let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+        let (mut made, sheet) = book(&rows, &[]);
+        let type_in = |book: &mut Workbook, cell: &str, text: &str| -> Vec<String> {
+            book.edit(Origin::User, |tx| tx.set_input(sheet, at(cell), text))
+                .unwrap();
+            book.formulas_beside(sheet, &[at(cell)])
+                .into_iter()
+                .map(|(at, formula)| format!("{at}={formula}"))
+                .collect()
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(type_in(&mut made, "A5", "货 5"), none);
+        assert_eq!(type_in(&mut made, "B5", "5"), none, "no price yet");
+        assert_eq!(
+            type_in(&mut made, "C5", "12"),
+            ["D5=B5*C5", "E5=D5*1.13", "F5=N(F4)+E5"]
+        );
+        // One of its own is left, and what waits for it goes on.
+        assert_eq!(
+            type_in(&mut made, "D5", "100"),
+            ["E5=D5*1.13", "F5=N(F4)+E5"]
+        );
+        // Away from the table nothing does.
+        assert_eq!(type_in(&mut made, "C7", "12"), none);
+
+        // Two of them are too few, and so are three that are not alike.
+        let (mut few, sheet_of_few) = book(&rows[..3], &[]);
+        assert_eq!(sheet_of_few, sheet);
+        few.edit(Origin::User, |tx| tx.set_input(sheet, at("B4"), "4"))
+            .unwrap();
+        assert_eq!(type_in(&mut few, "C4", "12"), none);
+        made.edit(Origin::User, |tx| {
+            tx.set_input(sheet, at("D5"), "=B5*C5+0")?;
+            tx.set_input(sheet, at("B6"), "6")
+        })
+        .unwrap();
+        assert!(!type_in(&mut made, "C6", "12").contains(&"D6=B6*C6+0".to_owned()));
     }
 }

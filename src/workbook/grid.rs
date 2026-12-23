@@ -4,6 +4,7 @@
 
 use super::arrays::PART_OF_ARRAY;
 use super::letters::{Letters, has_chinese, text_size};
+use super::typing;
 use crate::file_window::By;
 use gpui_kit::*;
 use kernova_sheet::{
@@ -946,7 +947,7 @@ impl GridDelegate for SheetGrid {
         &mut self,
         commit: CellCommit,
         window: &mut Window,
-        _: &mut Context<DataGrid<Self>>,
+        cx: &mut Context<DataGrid<Self>>,
     ) -> Result<(), SharedString> {
         if let Some(done) = self.commit_array(&commit) {
             return done;
@@ -980,13 +981,13 @@ impl GridDelegate for SheetGrid {
             true => commit.ranges.iter().map(|r| to_cell_range(*r)).collect(),
             false => Vec::new(),
         };
+        let places: Vec<CellRef> = cells.iter().map(|at| to_ref(*at)).collect();
+        let prefs = crate::state::current(cx).typing;
         let letters = self.letters.clone();
         let mut widened = self.widened.clone();
         let done = self.keeps_arrays(sheet, &ranges).and_then(|()| {
             self.edit(|tx| {
-                for at in &cells {
-                    tx.set_input(sheet, to_ref(*at), &commit.text)?;
-                }
+                typing::fill(tx, sheet, &places, &commit.text, &prefs)?;
                 let cols: BTreeSet<u32> = cells.iter().map(|at| at.col).collect();
                 for col in cols {
                     let at = cells.iter().find(|at| at.col == col).copied();

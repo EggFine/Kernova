@@ -2144,7 +2144,7 @@ async fn insert_function_finds_a_function_by_what_it_does(cx: &mut TestAppContex
     type_text(window, "2", cx);
     press(window, "enter", cx);
     assert_eq!(formula_at(&book, "B10", cx), "ROUND(B8,2)");
-    assert_eq!(shown(&book, "B10", cx), "0.13");
+    assert_eq!(shown(&book, "B10", cx), "13.0%", "as B8 is shown");
     // The 公式 tab's menus start a function too.
     go_to(window, &book, "C10", cx);
     click_label(window, "公式", cx);
