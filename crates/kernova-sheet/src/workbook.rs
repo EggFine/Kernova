@@ -1,6 +1,7 @@
 //! The workbook: its sheets, shared styles and active sheet.
 
-use crate::calc::{Calculation, Engine, Parts};
+use crate::calc::spill::Spills;
+use crate::calc::{Calculation, Engine, Kept, KeptSpill, Parts};
 use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
 use crate::formula::{FileArray, FileFormula, Names};
@@ -17,7 +18,7 @@ use kernova_document::{ImageData, ImageId, Metadata, SourceFile};
 use kernova_theme::Theme;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// A Kernova workbook.
 ///
@@ -54,7 +55,11 @@ pub struct Workbook {
     #[serde(skip)]
     pub(crate) trail: Trail,
     /// What the formulas are calculated with, and what they spill.
-    #[serde(skip)]
+    #[serde(
+        rename = "results",
+        skip_serializing_if = "Engine::is_found_again",
+        serialize_with = "Engine::write_results"
+    )]
     pub(crate) engine: Engine,
 }
 
@@ -393,6 +398,7 @@ impl Workbook {
     pub fn set_calculation(&mut self, options: Calculation) {
         let (before, now) = (self.calculation, options.sound());
         self.calculation = now;
+        self.engine.by_hand = now.manual;
         let circles = (before.iterate, before.iterations, before.least_change)
             != (now.iterate, now.iterations, now.least_change);
         if !now.manual && (self.engine.stale || circles) {
@@ -429,6 +435,61 @@ impl Workbook {
         Some((self.sheets.get(sheet)?.id, at))
     }
 
+    /// The formulas that may give something else each time they are
+    /// calculated: those that tell the time or draw lots, those that go
+    /// round in circles, and what depends on either.
+    pub fn wavering(&self) -> BTreeSet<(SheetId, CellRef)> {
+        let mut book = self.clone();
+        let found = book.with_engine(Engine::wavering);
+        let found = found.into_iter();
+        found
+            .filter_map(|(sheet, at)| Some((self.sheets.get(sheet)?.id, at)))
+            .collect()
+    }
+
+    /// Has formulas take one of the values they give, and tells which: all
+    /// that spill or would and are not in `several`.
+    fn take_one_value_each(
+        &mut self,
+        several: &BTreeSet<(usize, CellRef)>,
+    ) -> Vec<(usize, CellRef)> {
+        let mut found = Vec::new();
+        loop {
+            let spills = self.engine.spills().all();
+            let new: Vec<(usize, CellRef)> = spills
+                .filter(|(sheet, at)| {
+                    let cell = self.sheets[*sheet].cell(*at);
+                    cell.is_some_and(|cell| cell.fills().is_none())
+                        && !several.contains(&(*sheet, *at))
+                })
+                .collect();
+            if new.is_empty() {
+                return found;
+            }
+            self.take_one_value(&new);
+            let mut changes = Changes::default();
+            let cells = new.iter().map(|(sheet, at)| (self.sheets[*sheet].id, *at));
+            changes.cells.extend(cells);
+            self.recalculate_after(changes);
+            found.extend(new);
+        }
+    }
+
+    fn take_one_value(&mut self, cells: &[(usize, CellRef)]) {
+        for (sheet, at) in cells {
+            self.sheets[*sheet].cells.update(at, |cell| {
+                if let CellContent::Formula { text, .. } = &mut cell.content {
+                    *text = crate::formula::one_value(text);
+                }
+            });
+        }
+    }
+
+    /// Shows what the formulas gave when they were last calculated.
+    fn adopt(&mut self, kept: Kept) {
+        self.with_engine(|engine, parts| engine.adopt(parts, kept));
+    }
+
     /// What a formula gives as if it stood in a cell, without putting it
     /// there: its values row by row, or `None` if Kernova cannot read or
     /// evaluate it. Formulas in cells keep the values they have.
@@ -451,16 +512,19 @@ impl Workbook {
         let text = cell.formula_text()?;
         let (text, spills) = match cell.fills() {
             None => crate::formula::to_file(text, &self.names),
-            Some(_) => {
-                let expr = crate::formula::parse(text);
-                (
-                    expr.map_or(text.to_owned(), |expr| expr.to_file_text()),
-                    true,
-                )
-            }
+            Some(_) => (crate::formula::file_text(text), true),
         };
-        let spill = self.engine.spills().get(index, at);
+        let all = self.engine.spills();
+        let spill = all.get(index, at);
         let range = spill.map_or(CellRange::cell(at), |spill| spill.range);
+        // One that gives several values is one that may, whatever it looks
+        // like: Excel would take only the first of them.
+        let (text, spills) = match cell.fills() {
+            None if !spills && (spill.is_some() || all.is_blocked(index, at)) => {
+                (crate::formula::file_text(cell.formula_text()?), true)
+            }
+            _ => (text, spills),
+        };
         // One Kernova cannot calculate stays as it is.
         let kept = cell.fills().filter(|_| !crate::is_evaluable(&text));
         let fixed = self.engine.fills(index, at).or(kept);
@@ -486,6 +550,29 @@ impl Workbook {
         };
         let (ours, theirs) = (self.engine.spills(), other.engine.spills());
         ours.on(i).eq(theirs.on(j))
+    }
+
+    /// The formulas on two sheets of which one has not spilled what the
+    /// other has.
+    pub fn spilled_otherwise(
+        &self,
+        sheet: SheetId,
+        other: &Workbook,
+        there: SheetId,
+    ) -> Vec<CellRef> {
+        let (Some(i), Some(j)) = (self.sheet_index(sheet), other.sheet_index(there)) else {
+            return Vec::new();
+        };
+        let (ours, theirs) = (self.engine.spills(), other.engine.spills());
+        let missing = |a: &Spills, i: usize, b: &Spills, j: usize| -> Vec<CellRef> {
+            let there = a.on(i).filter(|(at, spill)| b.get(j, *at) != Some(spill));
+            there.map(|(at, _)| at).collect()
+        };
+        let mut found = missing(ours, i, theirs, j);
+        found.extend(missing(theirs, j, ours, i));
+        found.sort_unstable();
+        found.dedup();
+        found
     }
 
     /// The names the workbook defines, by name.
@@ -568,6 +655,12 @@ pub struct WorkbookBuilder {
     names: BTreeMap<String, DefinedName>,
     calculation: Calculation,
     images: BTreeMap<ImageId, ImageData>,
+    /// Which formulas may give several values, by the places of their
+    /// sheets; any may unless this is said.
+    several: Option<BTreeSet<(usize, CellRef)>>,
+    /// What formulas had spilled, by the places of their sheets, where
+    /// their values are to be kept.
+    results: Option<Vec<(usize, CellRange, Vec<Value>)>>,
 }
 
 impl WorkbookBuilder {
@@ -592,6 +685,30 @@ impl WorkbookBuilder {
     /// Sets when formulas are calculated and what becomes of circles.
     pub fn calculation(&mut self, options: Calculation) -> &mut Self {
         self.calculation = options.sound();
+        self
+    }
+
+    /// Says which formulas of a sheet added may give several values. Every
+    /// other in the workbook takes one then, as an ordinary formula of an
+    /// Excel file does.
+    pub fn several(&mut self, sheet: usize, cells: impl IntoIterator<Item = CellRef>) -> &mut Self {
+        let several = self.several.get_or_insert_default();
+        several.extend(cells.into_iter().map(|at| (sheet, at)));
+        self
+    }
+
+    /// Says what formulas of a sheet added had put in the cells around
+    /// them: the range each fills, and its values row by row. Where the
+    /// workbook is calculated by hand it shows these and the values its
+    /// cells have, until someone has it calculated.
+    pub fn results(
+        &mut self,
+        sheet: usize,
+        spilled: impl IntoIterator<Item = (CellRange, Vec<Value>)>,
+    ) -> &mut Self {
+        let results = self.results.get_or_insert_default();
+        let spilled = spilled.into_iter();
+        results.extend(spilled.map(|(range, values)| (sheet, range, values)));
         self
     }
 
@@ -761,9 +878,34 @@ impl WorkbookBuilder {
             trail: Trail::default(),
             engine: Engine::default(),
         };
+        workbook.engine.by_hand = workbook.calculation.manual;
         workbook.repair_objects();
         workbook.resolve_colors();
-        workbook.recalculate();
+        let Some(results) = self.results.filter(|_| workbook.calculation.manual) else {
+            workbook.recalculate();
+            if let Some(several) = &self.several {
+                workbook.take_one_value_each(several);
+            }
+            return workbook;
+        };
+        if let Some(several) = &self.several {
+            // Which they are only shows once they are calculated.
+            let mut trial = workbook.clone();
+            trial.calculation.manual = false;
+            trial.recalculate();
+            let found = trial.take_one_value_each(several);
+            workbook.take_one_value(&found);
+        }
+        let spilled = results.into_iter().map(|(sheet, range, values)| KeptSpill {
+            sheet: SheetId(sheet as u64 + 1),
+            range,
+            values,
+        });
+        workbook.adopt(Kept {
+            // Whether anything waited, the file does not say.
+            stale: true,
+            spilled: spilled.collect(),
+        });
         workbook
     }
 }
@@ -832,6 +974,8 @@ struct WorkbookData {
     calculation: Calculation,
     #[serde(default)]
     images: BTreeMap<ImageId, ImageData>,
+    #[serde(default)]
+    results: Option<Kept>,
 }
 
 impl TryFrom<WorkbookData> for Workbook {
@@ -901,9 +1045,13 @@ impl TryFrom<WorkbookData> for Workbook {
             trail: Trail::default(),
             engine: Engine::default(),
         };
+        workbook.engine.by_hand = workbook.calculation.manual;
         workbook.repair_objects();
         workbook.resolve_colors();
-        workbook.recalculate();
+        match data.results.filter(|_| workbook.calculation.manual) {
+            Some(results) => workbook.adopt(results),
+            None => workbook.recalculate(),
+        }
         Ok(workbook)
     }
 }

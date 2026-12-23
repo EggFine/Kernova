@@ -176,7 +176,8 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditE
             tx.move_range(sheet, range, to, at)
         }
         23 => tx.copy_range(sheet, range, sheet, at),
-        24 | 25 => tx.merge(sheet, range),
+        // Not over an array formula.
+        24 | 25 => tx.merge(sheet, range).or(Ok(())),
         26 => tx.unmerge(sheet, range),
         27 => tx.set_column_width(sheet, at.col, Some(f64::from(rng.below(30)))),
         28 => tx.set_row_height(sheet, at.row, (rng.below(3) > 0).then_some(20.0)),

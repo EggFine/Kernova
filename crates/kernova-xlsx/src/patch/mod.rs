@@ -83,9 +83,12 @@ pub(crate) fn patch(
         headings = Some(tables);
     }
     let edited = editor.finish()?;
-    let checked = match headings {
-        Some(headings) => Some(check::check(source.bytes(), &edited.bytes, now, &headings)?),
-        None => None,
+    let (checked, unsettled) = match headings {
+        Some(headings) => {
+            let checked = check::check(source.bytes(), &edited.bytes, now, &headings)?;
+            (Some(checked.read), checked.unsettled)
+        }
+        None => (None, Vec::new()),
     };
     let cells = checked
         .as_ref()
@@ -96,6 +99,7 @@ pub(crate) fn patch(
         formats: special_formats(now, checked.as_ref().unwrap_or(&base), &formats),
         cells,
         signature_removed: edited.signature_removed,
+        unsettled,
     })
 }
 

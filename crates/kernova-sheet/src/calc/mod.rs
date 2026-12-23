@@ -16,10 +16,12 @@ mod dirty;
 pub(crate) mod fixed;
 mod groups;
 pub(crate) mod hash;
+mod kept;
 mod options;
 mod ranges;
 pub(crate) mod spill;
 
+pub(crate) use kept::{Kept, KeptSpill};
 pub use options::Calculation;
 
 use crate::changes::Changes;
@@ -61,6 +63,9 @@ pub(crate) struct Engine {
     circles: BTreeSet<(usize, u32, u32)>,
     /// Something waits to be calculated.
     pub stale: bool,
+    /// 手动: what the formulas gave cannot be found again by calculating
+    /// them, as something may wait.
+    pub by_hand: bool,
 }
 
 impl Clone for Engine {
@@ -73,6 +78,7 @@ impl Clone for Engine {
             circular: self.circular,
             circles: self.circles.clone(),
             stale: self.stale,
+            by_hand: self.by_hand,
         }
     }
 }
@@ -156,6 +162,26 @@ impl Engine {
     pub fn circle(&self) -> Option<(usize, CellRef)> {
         let &(sheet, row, col) = self.circles.first()?;
         Some((sheet, CellRef::new(row, col)))
+    }
+
+    /// The formulas that may give something else each time they are
+    /// calculated: those that tell the time or draw lots, those that go
+    /// round in circles, and what depends on either.
+    pub fn wavering(&mut self, parts: &mut Parts) -> Vec<(usize, CellRef)> {
+        if self.loaded.is_none() {
+            self.load(parts);
+        }
+        let Some(loaded) = &mut self.loaded else {
+            return Vec::new();
+        };
+        let mut dirty = Dirty::default();
+        loaded.mark_restless(&mut dirty);
+        for &(sheet, row, col) in &self.circles {
+            loaded.mark(&mut dirty, sheet, CellRef::new(row, col));
+        }
+        dirty.spread(&loaded.groups, &loaded.index, &self.spills);
+        let work = loaded.work(&dirty.runs).into_iter();
+        work.map(|work| (work.sheet, work.at)).collect()
     }
 
     /// Calculates what gives something else each time, and what depends on

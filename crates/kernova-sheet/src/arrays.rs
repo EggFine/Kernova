@@ -7,6 +7,8 @@ use crate::{
     Workbook,
 };
 
+pub(crate) const NOT_IN_MERGES: &str = "数组公式对合并单元格无效。";
+
 impl Workbook {
     /// The cells that an array formula entered with Ctrl+Shift+Enter fills,
     /// if a cell is one of them. Only the formula as a whole can be changed.
@@ -34,7 +36,8 @@ impl Workbook {
 impl Tx<'_> {
     /// Enters a formula into a range as Ctrl+Shift+Enter does: it fills the
     /// range whatever it gives. What the other cells held goes. A range
-    /// that takes in only part of another such array is refused.
+    /// that takes in only part of another such array is refused, and so is
+    /// one with merged cells in it, as in Excel.
     pub fn set_array_formula(
         &mut self,
         sheet: SheetId,
@@ -46,6 +49,14 @@ impl Tx<'_> {
         let there = there.ok_or(EditError::SheetNotFound(sheet))?;
         if cuts_an_array(there, range) {
             return Err(EditError::Invalid("不能只更改数组的一部分。"));
+        }
+        if there
+            .props
+            .merges
+            .iter()
+            .any(|merge| merge.intersects(&range))
+        {
+            return Err(EditError::Invalid(NOT_IN_MERGES));
         }
         let style = there.cell(range.start).map(|cell| cell.style);
         self.clear_contents(sheet, range)?;
@@ -64,14 +75,16 @@ impl Tx<'_> {
     }
 }
 
+/// The cells that the array formulas of a sheet were entered into.
+pub(crate) fn of(sheet: &Sheet) -> impl Iterator<Item = CellRange> + '_ {
+    let formulas = sheet.cells.formula_cells();
+    formulas.filter_map(|(at, cell)| cell.fills()?.from(at))
+}
+
 /// Whether some of the cells an array formula fills are in a range, and
 /// some are not.
 fn cuts_an_array(sheet: &Sheet, range: CellRange) -> bool {
-    let mut arrays = sheet
-        .cells
-        .formula_cells()
-        .filter_map(|(at, cell)| cell.fills()?.from(at));
-    arrays.any(|array| {
+    of(sheet).any(|array| {
         array.intersects(&range) && !(range.contains(array.start) && range.contains(array.end))
     })
 }

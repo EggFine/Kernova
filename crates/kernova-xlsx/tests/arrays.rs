@@ -522,6 +522,153 @@ fn how_a_workbook_is_calculated_is_kept() {
     assert_eq!(read.calculation(), options);
 }
 
+/// A formula cell of an old file, with the value Excel had for it.
+fn old(place: &str, formula: &str, value: &str) -> String {
+    format!(r#"<c r="{place}"><f>{formula}</f><v>{value}</v></c>"#)
+}
+
+#[test]
+fn a_formula_nobody_marked_takes_one_value() {
+    // Functions that give several values where no rule expects them to.
+    for (text, value) in [
+        ("CELL(\"width\",A1)", "10"),
+        ("N(OFFSET(A1,{0,1},0))", "3"),
+        ("SUBTOTAL(9,OFFSET(A1,{0,1},0))", "3"),
+        ("AGGREGATE(14,6,A1:A3,{1,2})", "3"),
+        (
+            "_xlfn.FILTERXML(\"&lt;a&gt;&lt;b&gt;5&lt;/b&gt;&lt;b&gt;6&lt;/b&gt;&lt;/a&gt;\",\"//b\")",
+            "5",
+        ),
+    ] {
+        let rows = [&*old("C1", text, value), &old("C2", "C1*2", "0"), ""];
+        for calculation in ["", r#"<calcPr calcMode="manual"/>"#] {
+            let mut book = Book::open(&file(rows, false, calculation));
+            let shown = book.shown("C1:D1");
+            assert!(shown.ends_with(','), "{text}: {shown}");
+            assert!(book.text("C1").starts_with('@'), "{text}");
+            // Anything else changes, and the file holds it as it did.
+            book.put("A3", "9");
+            let saved = book.save();
+            let there = saved.cells["C1"].child("x:f").unwrap().text();
+            let text = text.replace("&lt;", "<").replace("&gt;", ">");
+            assert_eq!(there, text);
+            assert_eq!(saved.cell("D1"), "-", "{text}");
+            assert!(!saved.cell("C1").contains("cm"), "{text}");
+            // Also where it has to be written again.
+            book.edit(|tx, sheet| tx.insert_rows(sheet, 8, 1));
+            book.edit(|tx, sheet| tx.insert_columns(sheet, 1, 1));
+            let saved = book.save();
+            assert!(!saved.cell("D1").contains("cm"), "{text}");
+            let back = Book::open(&saved.bytes);
+            assert_eq!(back.text("D1"), book.text("D1"));
+        }
+    }
+    // One that is typed in here gives both, and is marked.
+    let mut book = Book::open(&file(["", "", ""], false, ""));
+    book.put("C1", "=N(OFFSET(A1,{0,1},0))");
+    assert_eq!(book.shown("C1:D1"), "3,1");
+    let saved = book.save();
+    let there = saved.cell("C1");
+    assert_eq!(there, "cm1 array(C1:D1) =N(OFFSET(A1,{0,1},0)) 3");
+    assert_eq!(Book::open(&saved.bytes).shown("C1:D1"), "3,1");
+}
+
+#[test]
+fn by_hand_a_file_shows_what_it_has() {
+    // Nothing in it is what calculating would give.
+    let rows = [
+        &*(old("C1", "A1*2", "70")
+            + r#"<c r="E1" cm="2"><f t="array" ref="E1:E2">_xlfn._xlws.SORT(A1:A2)</f><v>80</v></c>"#),
+        r#"<c r="C2"><f>A2*2</f></c><c r="E2"><v>81</v></c>"#,
+        &old("C3", "RAND()", "0.5"),
+    ];
+    let by_hand = r#"<calcPr calcId="191029" calcMode="manual"/>"#;
+    let source = file(rows, true, by_hand);
+    let mut book = Book::open(&source);
+    // A formula that has no value yet gets one.
+    assert_eq!(book.shown("C1:C3"), "70;2;0.5");
+    assert_eq!(book.shown("E1:E2"), "80;81");
+    assert!(book.0.is_stale());
+    assert_eq!(book.save().bytes, source);
+    book.put("A1", "5");
+    assert_eq!(book.shown("C1:C3"), "70;2;0.5");
+    let file = export_as(&book.0, FileKind::Workbook).unwrap();
+    assert_eq!(file.unsettled, []);
+    let saved = Saved::of(&file.bytes);
+    assert_eq!(
+        saved.cells("A1 C1 C2 C3 E2"),
+        ["5", "=A1*2 70", "=A2*2", "=RAND() 0.5", "81"]
+    );
+    assert!(saved.parts["xl/workbook.xml"].contains(by_hand));
+    let back = Book::open(&saved.bytes);
+    assert_eq!(back.shown("C1:E3"), book.shown("C1:E3"));
+    book.0.calculate();
+    assert_eq!(book.shown("C1:C2"), "10;2");
+    assert_eq!(book.shown("E1:E2"), "1;5");
+    assert_eq!(
+        book.save().cells("C1 E1"),
+        ["=A1*2 10", "cm2 array(E1:E2) =_xlfn._xlws.SORT(A1:A2) 1"]
+    );
+    // One that asks for it is calculated when it is opened, and goes on
+    // asking.
+    let asks = r#"<calcPr calcMode="manual" fullCalcOnLoad="1"/>"#;
+    let mut book = Book::open(&crate::file(rows, true, asks));
+    assert_eq!(book.shown("C1:C2"), "6;2");
+    assert!(!book.0.is_stale());
+    book.put("A1", "5");
+    assert_eq!(book.shown("C1:C2"), "6;2");
+    assert!(book.save().parts["xl/workbook.xml"].contains(asks));
+}
+
+#[test]
+fn values_that_never_settle_do_not_keep_a_file_from_being_saved() {
+    let iterate = r#"<calcPr iterate="1"/>"#;
+    for (one, other) in [
+        ("0.1*(A2+C2)", "0.1*(A3+C1)"),
+        // It grows every time.
+        ("C2*2+1", "C1*2+1"),
+    ] {
+        let rows = [
+            &*old("C1", one, "1"),
+            &old("C2", other, "1"),
+            &old("C3", "C2+1", "2"),
+        ];
+        let mut book = Book::open(&file(rows, false, iterate));
+        for i in 0..5 {
+            book.put("A2", &(i + 5).to_string());
+            let file = export_as(&book.0, FileKind::Workbook).unwrap();
+            assert_eq!(file.unsettled, []);
+            let back = Book::open(&file.bytes);
+            assert_eq!(back.text("C1"), one);
+        }
+    }
+    let rows = [
+        &*old("C1", "RAND()", "0.1"),
+        &old("C2", "C1+NOW()", "1"),
+        &old("C3", "A1*2", "6"),
+    ];
+    let mut book = Book::open(&file(rows, false, ""));
+    book.put("A1", "4");
+    let file = export_as(&book.0, FileKind::Workbook).unwrap();
+    assert_eq!(file.unsettled, []);
+}
+
+#[test]
+fn what_a_file_says_of_calculating_stays_unless_it_is_changed() {
+    let tables = r#"<calcPr calcId="162913" calcMode="autoNoTable" fullCalcOnLoad="1"/>"#;
+    let mut book = Book::open(&file(["", "", ""], false, tables));
+    book.put("A1", "4");
+    assert!(book.save().parts["xl/workbook.xml"].contains(tables));
+    book.0.set_calculation(Calculation {
+        iterate: true,
+        ..book.0.calculation()
+    });
+    let saved = book.save();
+    let part = &saved.parts["xl/workbook.xml"];
+    assert!(part.contains(r#"calcMode="autoNoTable""#), "{part}");
+    assert!(part.contains(r#"iterate="1""#), "{part}");
+}
+
 struct Dice(u64);
 
 impl Dice {

@@ -33,7 +33,7 @@ pub(crate) fn with_room(all: &Fixed, sheets: &[Sheet]) -> Fixed {
 }
 
 /// Whether nothing but the formula in its first cell is in a range.
-fn is_empty(sheet: &Sheet, range: CellRange) -> bool {
+pub(crate) fn is_empty(sheet: &Sheet, range: CellRange) -> bool {
     let nothing = CellContent::Value(Value::Empty);
     let mut merges = sheet.props.merges.iter();
     !merges.any(|merge| merge.intersects(&range))

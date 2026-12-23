@@ -1,8 +1,8 @@
 //! Array formulas entered with Ctrl+Shift+Enter, beside those that spill.
 
 use kernova_sheet::{
-    Calculation, CellRange, CellRef, EditError, Origin, PasteOptions, PasteWhat, SheetId, Tx,
-    Workbook,
+    Calculation, Cell, CellContent, CellRange, CellRef, EditError, Origin, PasteOptions, PasteWhat,
+    SheetId, SheetProps, Tx, Value, Workbook,
 };
 
 fn at(text: &str) -> CellRef {
@@ -139,11 +139,118 @@ fn it_is_known_when_one_loses_a_cell() {
         book.edit(|tx, sheet| tx.clear_contents(sheet, over("D2")))
             .unwrap();
         assert_eq!((arrays(&book).len(), book.0.broken_arrays()), (1, 0));
-        // Merged with others they are not its own either.
-        book.edit(|tx, sheet| tx.merge(sheet, over("D3:E3")))
-            .unwrap();
-        assert_eq!((arrays(&book).len(), book.0.broken_arrays()), (0, 1));
     }
+}
+
+#[test]
+fn it_goes_into_no_merged_cells() {
+    let mut book = Book::new(&[("A1", "1"), ("A2", "2")]);
+    book.edit(|tx, sheet| tx.merge(sheet, over("D3:E3")))
+        .unwrap();
+    for range in ["C1:D3", "D3:E3", "E3"] {
+        let refused = book.enter(range, "A1:A2").unwrap_err();
+        assert_eq!(refused.to_string(), "数组公式对合并单元格无效。");
+    }
+    // And its cells are not merged with others.
+    book.enter("C1:D2", "A1:A2").unwrap();
+    for range in ["C1:D2", "D2:E2"] {
+        let refused = book.edit(|tx, sheet| tx.merge(sheet, over(range)));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "数组公式对合并单元格无效。"
+        );
+    }
+    // One in a cell of its own can be the first of some that are.
+    book.enter("G1", "SUM(A1:A2*2)").unwrap();
+    book.edit(|tx, sheet| tx.merge(sheet, over("G1:H1")))
+        .unwrap();
+    assert_eq!(book.shown("G1"), "6");
+}
+
+#[test]
+fn what_gives_one_value_in_a_file_takes_one() {
+    // Those that no rule knows to give several show it when calculated.
+    let build = |manual: bool| {
+        let mut builder = Workbook::builder();
+        builder.calculation(Calculation {
+            manual,
+            ..Calculation::default()
+        });
+        let formula = |text: &str| Cell {
+            content: CellContent::Formula {
+                text: text.into(),
+                cached: Value::Number(7.0),
+                fills: None,
+            },
+            ..Cell::default()
+        };
+        let cells = [
+            ("A1", formula("CELL(\"width\",A9)")),
+            ("A2", formula("D1*2")),
+            ("A3", formula("N(OFFSET(D1,{0,1},0))")),
+            ("D1", Cell::value(Value::Number(5.0))),
+            ("D2", Cell::value(Value::Number(6.0))),
+            ("F1", formula("SEQUENCE(2)")),
+        ];
+        let sheet = builder.sheet(
+            SheetProps::default(),
+            cells.map(|(place, cell)| (at(place), cell)),
+        );
+        builder.several(sheet, [at("F1")]);
+        let there = vec![Value::Number(7.0), Value::Number(9.0)];
+        builder.results(sheet, [(over("F1:F2"), there)]);
+        let book = builder.build();
+        let sheet = book.active();
+        Book(book, sheet)
+    };
+    for manual in [false, true] {
+        let mut book = build(manual);
+        let text = |book: &Book, place: &str| {
+            let cell = book.0.sheet(book.1).unwrap().cell(at(place)).unwrap();
+            cell.formula_text().unwrap().to_owned()
+        };
+        assert_eq!(text(&book, "A1"), "@CELL(\"width\",A9)");
+        assert_eq!(text(&book, "A3"), "@N(OFFSET(D1,{0,1},0))");
+        assert_eq!(text(&book, "F1"), "SEQUENCE(2)");
+        assert_eq!(book.0.is_stale(), manual);
+        if manual {
+            // It shows what the file has until it is calculated.
+            assert_eq!(book.shown("A1:A3"), "7;7;7");
+            assert_eq!(book.shown("F1:F2"), "7;9");
+            // So does Kernova's own file.
+            let json = serde_json::to_string(&book.0).unwrap();
+            let back: Workbook = serde_json::from_str(&json).unwrap();
+            assert!(back.is_stale());
+            assert_eq!(book.shown("F1:F2"), Book(back, book.1).shown("F1:F2"));
+            // An edit calculates what it puts in and leaves the rest.
+            book.edit(|tx, sheet| tx.set_input(sheet, at("H1"), "=SUM(F1#)"))
+                .unwrap();
+            assert_eq!(book.shown("H1"), "16");
+            assert_eq!(book.shown("F1:F2"), "7;9");
+            book.0.calculate();
+            assert!(!book.0.is_stale());
+            assert_eq!(book.shown("H1"), "3");
+        }
+        assert_eq!(book.shown("A3"), "5");
+        assert_eq!(book.shown("F1:F2"), "1;2");
+        assert_eq!(book.shown("B1"), "");
+        // A file holds them as it did.
+        let file = |place: &str| book.0.file_formula(book.1, at(place)).unwrap();
+        assert_eq!(file("A1").text, "CELL(\"width\",A9)");
+        assert_eq!(file("A1").array, None);
+        assert_eq!(file("A3").array, None);
+        assert!(file("F1").array.is_some_and(|array| array.dynamic));
+    }
+    // Entered here it gives both values, and a file has to say so.
+    let mut book = Book::new(&[("A1", "=CELL(\"width\",A9)")]);
+    let file = book.0.file_formula(book.1, at("A1")).unwrap();
+    let marked = file.array.unwrap();
+    assert_eq!((marked.range, marked.dynamic), (over("A1:B1"), true));
+    // Also when it has no room for them.
+    book.edit(|tx, sheet| tx.set_input(sheet, at("B1"), "x"))
+        .unwrap();
+    let file = book.0.file_formula(book.1, at("A1")).unwrap();
+    assert!(file.array.is_some_and(|array| array.dynamic));
 }
 
 #[test]

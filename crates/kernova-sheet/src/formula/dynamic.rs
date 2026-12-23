@@ -45,12 +45,35 @@ pub fn from_file(text: &str, names: &Names) -> String {
     }
 }
 
+/// A formula that takes one of the values it would give, as an ordinary one
+/// of an Excel file does. For those that [`from_file`] did not know to give
+/// several.
+pub(crate) fn one_value(text: &str) -> String {
+    match parse(text) {
+        Ok(expr) => at(expr).to_text(),
+        Err(_) => text.to_owned(),
+    }
+}
+
 /// How an Excel file has to hold a formula, and whether it has to be marked
 /// as one that may spill. One Kernova cannot read is as it came from a file.
 pub(crate) fn to_file(text: &str, names: &Names) -> (String, bool) {
     let Ok(expr) = parse(text) else {
         return (text.to_owned(), false);
     };
+    // `@` before the whole of an ordinary formula says nothing more: the
+    // cell takes one value anyway.
+    if let Expr::Unary(UnaryOp::At, inner) = &expr {
+        let inner = match &**inner {
+            Expr::Paren(inner) => inner,
+            inner => inner,
+        };
+        let mut bare = inner.clone();
+        strip(&mut bare);
+        if ordinary(bare.clone(), names) == *inner {
+            return (bare.to_file_text(), false);
+        }
+    }
     let mut bare = expr.clone();
     let ats = strip(&mut bare);
     let spills = ordinary(bare.clone(), names) != expr;

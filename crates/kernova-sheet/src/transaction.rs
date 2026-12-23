@@ -905,7 +905,8 @@ impl Tx<'_> {
     }
 
     /// Merges a range. Merges it overlaps are undone first, and only the
-    /// top left cell keeps its content, as in Excel.
+    /// top left cell keeps its content, as in Excel. A range with cells of
+    /// an array formula that fills several is refused.
     pub fn merge(&mut self, sheet: SheetId, range: CellRange) -> Result<(), EditError> {
         Tx::check_range(range)?;
         if range.len() < 2 {
@@ -913,6 +914,11 @@ impl Tx<'_> {
         }
         if range.len() > MAX_DENSE {
             return Err(EditError::Invalid("合并区域太大。"));
+        }
+        let in_array = crate::arrays::of(self.sheet(sheet)?)
+            .any(|array| array.len() > 1 && array.intersects(&range));
+        if in_array {
+            return Err(EditError::Invalid(crate::arrays::NOT_IN_MERGES));
         }
         let others: Vec<(CellRef, StyleId)> = self
             .sheet(sheet)?

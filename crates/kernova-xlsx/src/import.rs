@@ -294,7 +294,8 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             }
         }
     }
-    builder.calculation(read_calculation(&workbook_xml));
+    let (calculation, keep) = read_calculation(&workbook_xml);
+    builder.calculation(calculation);
     let metadata_part = rels.part_of_type("/sheetMetadata").map(str::to_owned);
     let marks = match &metadata_part {
         Some(part) => Marks::read(reader.xml(part)?.as_ref()),
@@ -339,6 +340,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         text_left: &text_left,
         names: &names,
         marks: &marks,
+        keep,
     };
     let mut total_cells = 0usize;
     let mut active = 0usize;
@@ -375,6 +377,8 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             let SheetRead {
                 mut props,
                 cells,
+                several,
+                results,
                 warnings: noted,
             } = read?;
             warnings.merge(noted);
@@ -390,6 +394,10 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             props.name = entry.attr("name").unwrap_or("").to_owned();
             props.hidden = matches!(entry.attr("state"), Some("hidden" | "veryHidden"));
             let index = builder.sheet(props, cells);
+            builder.several(index, several);
+            if keep {
+                builder.results(index, results);
+            }
             parts.push(SheetPart {
                 part: part.clone(),
                 tab: *tab,
@@ -437,18 +445,20 @@ struct Formats {
 }
 
 /// When the file wants its formulas calculated, and what is to become of
-/// those that go round in a circle.
-fn read_calculation(workbook: &Element) -> Calculation {
+/// those that go round in a circle. Also whether they show what the file has
+/// for them until someone calculates it by hand.
+fn read_calculation(workbook: &Element) -> (Calculation, bool) {
     let usual = Calculation::default();
     let Some(calc) = workbook.child("x:calcPr") else {
-        return usual;
+        return (usual, false);
     };
     let is = |name: &str, usual: bool| match calc.attr(name) {
         Some(value) => value == "1" || value == "true",
         None => usual,
     };
-    Calculation {
-        manual: calc.attr("calcMode") == Some("manual"),
+    let manual = calc.attr("calcMode") == Some("manual");
+    let calculation = Calculation {
+        manual,
         before_saving: is("calcOnSave", usual.before_saving),
         iterate: is("iterate", usual.iterate),
         iterations: calc
@@ -459,7 +469,8 @@ fn read_calculation(workbook: &Element) -> Calculation {
             .attr("iterateDelta")
             .and_then(|change| change.parse().ok())
             .unwrap_or(usual.least_change),
-    }
+    };
+    (calculation, manual && !is("fullCalcOnLoad", false))
 }
 
 fn read_core(core: &Element) -> Metadata {
@@ -1124,6 +1135,8 @@ struct Shared<'a> {
     text_left: &'a AtomicI64,
     names: &'a Names,
     marks: &'a Marks,
+    /// Whether to keep what formulas show in the cells around them.
+    keep: bool,
 }
 
 /// The rows of a worksheet as they are read.
@@ -1136,6 +1149,8 @@ struct Rows<'a> {
     shared: HashMap<String, (CellRef, String)>,
     /// The cells that show values of formulas in others.
     filled: Filled,
+    /// The formulas marked as working with arrays.
+    several: Vec<CellRef>,
     next_row: u32,
 }
 
@@ -1210,7 +1225,7 @@ impl Rows<'_> {
                     .map_or(Value::Empty, Value::Number),
             };
             let value = match value {
-                Value::Number(n) if self.file.date1904 && !c.child("x:f").is_some() => {
+                Value::Number(n) if self.file.date1904 => {
                     if self
                         .file
                         .formats
@@ -1228,7 +1243,7 @@ impl Rows<'_> {
             };
             let content = match c.child("x:f") {
                 Some(f) => self.formula(at, c, f, value),
-                None if self.filled.has(at) => CellContent::default(),
+                None if self.filled.take(at, &value) => CellContent::default(),
                 None => CellContent::Value(value),
             };
             let texts = match &content {
@@ -1303,8 +1318,11 @@ impl Rows<'_> {
         let range = range
             .filter(|range: &CellRange| array && range.start == at)
             .unwrap_or(CellRange::cell(at));
+        if array || dynamic {
+            self.several.push(at);
+        }
         if is_evaluable(&text) {
-            self.filled.add(range);
+            self.filled.add(range, &value);
         } else {
             self.warnings.add(
                 "unsupported",
@@ -1323,6 +1341,10 @@ impl Rows<'_> {
 struct SheetRead {
     props: SheetProps,
     cells: BTreeMap<CellRef, Cell>,
+    /// The formulas marked as working with arrays.
+    several: Vec<CellRef>,
+    /// What it shows of those that fill several cells, where that is kept.
+    results: Vec<(CellRange, Vec<Value>)>,
     warnings: Warnings,
 }
 
@@ -1333,7 +1355,8 @@ fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead,
         cells: BTreeMap::new(),
         lines: Vec::new(),
         shared: HashMap::new(),
-        filled: Filled::default(),
+        filled: Filled::new(shared.keep),
+        several: Vec::new(),
         next_row: 0,
     };
     let mut failed = None;
@@ -1353,6 +1376,8 @@ fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead,
         mut warnings,
         cells,
         lines,
+        filled,
+        several,
         ..
     } = rows;
     let (xml, theme) = (&xml, shared.theme);
@@ -1461,6 +1486,8 @@ fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead,
     Ok(SheetRead {
         props,
         cells,
+        several,
+        results: filled.results(),
         warnings: std::mem::take(warnings),
     })
 }

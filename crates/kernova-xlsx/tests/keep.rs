@@ -692,6 +692,16 @@ fn a_tables_columns_follow_with_the_formulas_that_name_them() {
 }
 
 #[test]
+fn an_array_formula_in_a_tables_heading_is_text_in_the_file() {
+    let mut book = Book::rich();
+    let sheet = book.sheet("明细");
+    book.edit(|tx| tx.set_array_formula(sheet, area("A1"), "\"品\"&\"名\""));
+    let parts = book.save();
+    let table = xml(&parts, "xl/tables/table1.xml");
+    assert_eq!(attrs(&table, "x:tableColumn", "name")[0], "品名");
+}
+
+#[test]
 fn a_slicer_goes_with_the_column_it_filters() {
     let mut book = Book::rich();
     let sheet = book.sheet("明细");

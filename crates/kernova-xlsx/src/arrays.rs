@@ -6,7 +6,7 @@
 use kernova_ooxml::tree::{Elem, Tree};
 use kernova_ooxml::xml::Element;
 use kernova_sheet::formula::{Names, from_file, parse};
-use kernova_sheet::{CellRange, CellRef};
+use kernova_sheet::{CellRange, CellRef, Value};
 use std::collections::BTreeSet;
 
 pub(crate) const METADATA_CT: &str =
@@ -156,24 +156,70 @@ pub(crate) fn meant(text: &str, array: bool, names: &Names) -> String {
     parse(text).map_or_else(|_| text.to_owned(), |expr| expr.to_text())
 }
 
+/// More values than this are not kept for the formulas of a sheet, which
+/// are calculated to show them.
+const MOST_RESULTS: u64 = 5_000_000;
+
 /// The ranges of a sheet that array formulas fill, as its cells are read
 /// from the top.
 #[derive(Default)]
 pub(crate) struct Filled {
-    ranges: Vec<CellRange>,
+    /// The ranges, and where in `results` their values are.
+    ranges: Vec<(CellRange, Option<usize>)>,
+    /// What the file shows in them, row by row, if that is to be kept.
+    results: Option<Vec<(CellRange, Vec<Value>)>>,
+    count: u64,
 }
 
 impl Filled {
-    pub fn add(&mut self, range: CellRange) {
-        if range.len() > 1 {
-            self.ranges.retain(|known| known.end.row >= range.start.row);
-            self.ranges.push(range);
+    /// Whether to keep what the file shows.
+    pub fn new(keep: bool) -> Self {
+        Filled {
+            results: keep.then(Vec::new),
+            ..Filled::default()
         }
     }
 
-    /// Whether a cell shows a value of a formula in another.
-    pub fn has(&self, at: CellRef) -> bool {
+    /// Adds the range a formula fills, of which the first cell shows
+    /// `value`.
+    pub fn add(&mut self, range: CellRange, value: &Value) {
+        if range.len() < 2 {
+            return;
+        }
+        self.ranges
+            .retain(|(known, _)| known.end.row >= range.start.row);
+        let mut kept = None;
+        if let Some(results) = &mut self.results
+            && self.count.saturating_add(range.len()) <= MOST_RESULTS
+        {
+            self.count += range.len();
+            let mut values = vec![Value::Empty; range.len() as usize];
+            values[0] = value.clone();
+            kept = Some(results.len());
+            results.push((range, values));
+        }
+        self.ranges.push((range, kept));
+    }
+
+    /// Takes the value of a cell without a formula of its own if it is one
+    /// of a formula in another, and tells whether it is.
+    pub fn take(&mut self, at: CellRef, value: &Value) -> bool {
         let mut ranges = self.ranges.iter();
-        ranges.any(|range| range.contains(at) && range.start != at)
+        let Some((range, kept)) = ranges.find(|(range, _)| range.contains(at) && range.start != at)
+        else {
+            return false;
+        };
+        if let (Some(results), Some(kept)) = (&mut self.results, kept) {
+            let row = u64::from(at.row - range.start.row);
+            let col = u64::from(at.col - range.start.col);
+            let place = row * u64::from(range.cols()) + col;
+            results[*kept].1[place as usize] = value.clone();
+        }
+        true
+    }
+
+    /// What the file shows of formulas that fill several cells.
+    pub fn results(self) -> Vec<(CellRange, Vec<Value>)> {
+        self.results.unwrap_or_default()
     }
 }

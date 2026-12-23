@@ -23,8 +23,8 @@ pub use ast::{Addr, Area, BinaryOp, Expr, Line, Reference, UnaryOp};
 #[doc(hidden)]
 pub use clock::fix_clock;
 pub use clock::now;
-pub(crate) use dynamic::to_file;
 pub use dynamic::{FileArray, FileFormula, Names, from_file};
+pub(crate) use dynamic::{one_value, to_file};
 pub use functions::{Category, FUNCTIONS, is_known};
 pub use help::{ArgumentHelp, FunctionHelp, function_help, functions_in};
 pub use parse::{ParseError, parse};
@@ -32,6 +32,12 @@ pub use scan::{CallAt, FoundReference, call_around, call_at_end, first_call, ref
 pub use template::Template;
 
 use std::ops::Range;
+
+/// A formula as files write it, with the names of newer functions marked.
+pub(crate) fn file_text(text: &str) -> String {
+    parse(text).map_or_else(|_| text.to_owned(), |expr| expr.to_file_text())
+}
+
 /// Cells of a sheet as a formula names them wherever it stands:
 /// `Sheet1!$A$1:$B$5`.
 pub fn fixed(sheet: &str, range: crate::CellRange) -> String {

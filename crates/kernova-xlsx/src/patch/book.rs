@@ -403,14 +403,13 @@ pub(super) fn update_calculation(
     now: Calculation,
     values_changed: bool,
 ) {
-    let changes = calculation(&now).into_iter().filter(|(name, _)| {
-        if *name == "fullCalcOnLoad" {
-            values_changed
-        } else {
-            was != now
-        }
+    let changes = calculation(&was).into_iter().zip(calculation(&now));
+    let changes = changes.filter(|((name, was), (_, now))| {
+        // Only what is another now, for the file may say more of it than
+        // Kernova knows: `calcMode="autoNoTable"`.
+        was != now || (*name == "fullCalcOnLoad" && now.is_some() && values_changed)
     });
-    let changes: Vec<_> = changes.collect();
+    let changes: Vec<_> = changes.map(|(_, change)| change).collect();
     if changes.iter().all(|(_, value)| value.is_none()) && root.child("x:calcPr").is_none() {
         return;
     }

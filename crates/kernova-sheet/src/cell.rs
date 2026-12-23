@@ -432,6 +432,12 @@ pub struct Extent {
     cols: NonZeroU32,
 }
 
+impl CellContent {
+    pub fn is_formula(&self) -> bool {
+        matches!(self, CellContent::Formula { .. })
+    }
+}
+
 impl Extent {
     /// That of a range.
     pub fn of(range: CellRange) -> Self {

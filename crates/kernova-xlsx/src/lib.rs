@@ -55,11 +55,34 @@ pub enum XlsxError {
     #[error("读写 Excel 工作簿时出错：{0}")]
     Io(#[from] std::io::Error),
     /// A file made to take the place of the one it came from is not right.
-    /// The message says where.
     #[error(
-        "写出来的 Excel 文件没有通过 Kernova 的自查，所以没有存，原来的文件没有动。请先另存为 .kns，免得丢掉这次的改动。\n详细信息：{0}"
+        "写出来的 Excel 文件没有通过 Kernova 的自查{}，所以没有存，原来的文件没有动。请先另存为 .kns，免得丢掉这次的改动。\n详细信息：{}",
+        .0.told(),
+        .0.detail
     )]
-    Check(String),
+    Check(Fault),
+}
+
+/// What is wrong with a file that was not saved for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fault {
+    /// The name of the sheet it is on, if it is on one.
+    pub sheet: Option<String>,
+    /// The first cell that says something else in the file.
+    pub cell: Option<CellRef>,
+    /// The part of the file, or what was found, for whoever looks into it.
+    pub detail: String,
+}
+
+impl Fault {
+    /// Where it is, to go on with after a sentence's subject.
+    fn told(&self) -> String {
+        match (&self.sheet, self.cell) {
+            (Some(sheet), Some(cell)) => format!("：工作表“{sheet}”的 {cell} 读回来不一样"),
+            (Some(sheet), None) => format!("：工作表“{sheet}”读回来不一样"),
+            _ => String::new(),
+        }
+    }
 }
 
 impl From<OpcError> for XlsxError {
@@ -99,6 +122,11 @@ pub struct Exported {
     /// Whether a digital signature was taken off: it was for the file as
     /// it was.
     pub signature_removed: bool,
+    /// The formulas whose values came out otherwise when the file was read
+    /// back, though not for telling the time or going round in circles.
+    /// The file shows what the workbook does, and Excel calculates it again
+    /// when it opens it.
+    pub unsettled: Vec<(SheetId, CellRef)>,
 }
 
 /// Reads an XLSX or XLSM file into a workbook, which keeps the file as its
@@ -137,6 +165,7 @@ pub fn export_as(workbook: &Workbook, kind: FileKind) -> Result<Exported, XlsxEr
         formats: HashMap::new(),
         cells: Vec::new(),
         signature_removed: false,
+        unsettled: Vec::new(),
     })
 }
 
