@@ -3,8 +3,9 @@
 
 use super::LooksTheme;
 use gpui_kit::{App, Global, RenderImage};
+use kernova_drawing::Bitmap;
 use kernova_editor::style_preview;
-use kernova_slides::{Color, Effects, Fill, Outline};
+use kernova_slides::{Color, Effects, Fill, Outline, PictureLook};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -64,6 +65,21 @@ impl Previews {
         let fill = Color::theme(kernova_slides::ThemeSlot::Accent1);
         Self::get(&("effect", effects, &palette, page, size), cx, || {
             style_preview::effect_image(fill, effects, &palette, page, size, SCALE)
+        })
+    }
+
+    /// A picture looking as `look` says, on the page's colour.
+    pub(super) fn picture(
+        sample: &Arc<Bitmap>,
+        look: &PictureLook,
+        theme: &LooksTheme,
+        size: (f32, f32),
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        let (palette, page) = (theme.palette, theme.page);
+        let shown = ("picture", sample.id(), look, &palette, page, size);
+        Self::get(&shown, cx, || {
+            style_preview::picture_image(sample, look, &palette, page, size, SCALE)
         })
     }
 

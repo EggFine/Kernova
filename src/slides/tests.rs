@@ -4267,3 +4267,79 @@ async fn the_presenter_view_pages_the_show_shows_the_notes_and_ends_with_it(
     assert_eq!(cx.update(|cx| shown.read(cx).current), 2);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui_kit::test]
+async fn picture_format_dresses_the_pictures_selected_and_resets_them(cx: &mut TestAppContext) {
+    use super::picture_format::PICTURE_FORMAT;
+    use kernova_drawing::{Bitmap, raster};
+    use kernova_slides::{PictureLook, Recolor, Shadow};
+    let (dir, window, shown) = sample_window("picture-format", cx).await;
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    let grey = Bitmap::new(40, 30, [90, 120, 200, 255].repeat(1200)).expect("dots");
+    let file = raster::png(&grey).expect("a picture file");
+    let (one, two) = cx
+        .update_window(window, |_, window, cx| {
+            shown.update(cx, |this, cx| {
+                let slide = this.presentation.slides()[this.current].id;
+                let made = this.try_edit(window, cx, |tx| {
+                    let one = tx.insert_picture(slide, file.clone(), None)?;
+                    let two = tx.insert_picture(slide, file, None)?;
+                    Ok((one, two))
+                });
+                made.expect("the pictures are added")
+            })
+        })
+        .expect("window is open");
+    let look = |id, cx: &mut TestAppContext| -> PictureLook {
+        cx.update(
+            |cx| match &shown.read(cx).presentation.shape(id).expect("there").kind {
+                ShapeKind::Picture(picture) => picture.look.clone(),
+                other => panic!("{other:?}"),
+            },
+        )
+    };
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![one], cx)
+    });
+    // 形状格式 is not for pictures.
+    cx.update(|cx| assert!(!shown.read(cx).shape_format_shown()));
+    click_label(window, "图片格式", cx);
+    cx.update(|cx| assert_eq!(shown.read(cx).home.tab, PICTURE_FORMAT));
+    click_id(window, "picture-corrections", cx);
+    click_label(window, "亮度 +20%，对比度 -20%", cx);
+    let colors = look(one, cx).colors;
+    assert_eq!((colors.brightness, colors.contrast), (0.2, -0.2));
+    click_id(window, "picture-colour", cx);
+    click_label(window, "灰度", cx);
+    click_id(window, "picture-transparency", cx);
+    click_label(window, "透明度：50%", cx);
+    let changed = look(one, cx);
+    assert_eq!(changed.colors.recolor, Some(Recolor::Grayscale));
+    assert_eq!((changed.colors.brightness, changed.alpha), (0.2, 0.5));
+
+    // Both at once from here.
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![one, two], cx)
+    });
+    click_id(window, "picture-weight", cx);
+    click_label(window, "3 磅", cx);
+    click_id(window, "picture-effects", cx);
+    click_label(window, "偏移：右下", cx);
+    for id in [one, two] {
+        let own = look(id, cx);
+        assert_eq!(own.outline.map(|line| line.width), Some(38_100));
+        assert_eq!(own.effects.shadow, Some(Shadow::default()));
+    }
+    // One step for both, and 重设图片 takes all of it away.
+    press(window, "ctrl-z", cx);
+    assert!(look(two, cx).effects.is_none());
+    assert!(look(two, cx).outline.is_some());
+    click_id(window, "picture-reset", cx);
+    assert!(look(one, cx).is_plain() && look(two, cx).is_plain());
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    cx.update(|cx| assert_ne!(shown.read(cx).home.tab, PICTURE_FORMAT));
+    let _ = std::fs::remove_dir_all(dir);
+}

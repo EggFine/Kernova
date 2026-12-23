@@ -48,6 +48,15 @@ impl ShapePictures {
         }
     }
 
+    /// A picture small, for the galleries of what can be done to it:
+    /// `None` while it is being decoded, and if it cannot be.
+    pub fn sample(&self, id: ImageId, window: &mut Window, cx: &mut App) -> Option<Arc<Bitmap>> {
+        let file = self.file(id)?;
+        let decoded = file.image.clone().use_render_image(window, cx)?;
+        file.dots(|| page::decoded(&decoded))?;
+        file.sample((160, 120))
+    }
+
     pub(crate) fn file(&self, id: ImageId) -> Option<Arc<PictureFile>> {
         self.images.get(&id).cloned()
     }

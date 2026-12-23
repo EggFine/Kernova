@@ -6,8 +6,11 @@
 use crate::drawing::page::render_image;
 use gpui_kit::RenderImage;
 use kernova_drawing::raster::RasterCanvas;
-use kernova_drawing::style::{Effects, Fill, Outline, ShapeStyle};
-use kernova_drawing::{Affine, Color, NoPictures, Palette, Rgba, Scene, draw_shape, presets};
+use kernova_drawing::style::{Effects, Fill, Insets, Outline, PictureId, ShapeStyle};
+use kernova_drawing::{
+    Affine, Bitmap, Color, NoPictures, Palette, PictureLook, Pictures, Rgba, Scene, draw_picture,
+    draw_shape, presets,
+};
 use std::sync::Arc;
 
 pub use kernova_drawing::look_key;
@@ -127,6 +130,54 @@ pub fn fill_image(
             (width, height),
             Affine::IDENTITY,
             &style,
+            &scene,
+        );
+        Some(())
+    })
+}
+
+/// A picture `size` points large, with `scale` dots to the point, of
+/// `sample` looking as `look` says, on `paper`: a tile of the galleries for
+/// pictures. It covers the tile, whatever is cut off its sides.
+pub fn picture_image(
+    sample: &Arc<Bitmap>,
+    look: &PictureLook,
+    palette: &Palette,
+    paper: Color,
+    (width, height): (f32, f32),
+    scale: f32,
+) -> Option<Arc<RenderImage>> {
+    struct Only<'a>(&'a Arc<Bitmap>);
+    impl Pictures for Only<'_> {
+        fn picture(&self, _: PictureId) -> Option<Arc<Bitmap>> {
+            Some(self.0.clone())
+        }
+    }
+    let own = sample.width() as f32 / sample.height() as f32;
+    // How much of its width and height the tile has room for.
+    let (wide, high) = (
+        (width / height / own).min(1.0),
+        (own * height / width).min(1.0),
+    );
+    let crop = Insets {
+        left: (1.0 - wide) / 2.0,
+        right: (1.0 - wide) / 2.0,
+        top: (1.0 - high) / 2.0,
+        bottom: (1.0 - high) / 2.0,
+    };
+    picture((width, height), scale, Rgba::of(paper, palette), |canvas| {
+        let scene = Scene {
+            palette,
+            pictures: &Only(sample),
+            kept: None,
+        };
+        let shown = (PictureId(0), crop);
+        draw_picture(
+            canvas,
+            shown,
+            look,
+            (width, height),
+            Affine::IDENTITY,
             &scene,
         );
         Some(())

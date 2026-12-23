@@ -1,5 +1,6 @@
-//! How shapes look, for every window that has them: the menus of 填充,
-//! 线条 and 效果 as PowerPoint's 形状格式 has them, for slides' shapes and
+//! How shapes and pictures look, for every window that has them: the menus
+//! of 填充, 线条 and 效果 as PowerPoint's 形状格式 has them, and 图片格式's
+//! 校正, 颜色 and 透明度, for slides' shapes and
 //! backgrounds, table cells, and charts and their parts.
 //!
 //! A menu is given only what there is now (a [`Fill`](kernova_slides::Fill),
@@ -19,13 +20,15 @@
 mod effects;
 mod fill;
 mod line;
+mod picture;
 mod previews;
 
 #[allow(unused_imports)] // The 设置形状格式 pane and the charts' take them next.
 pub(crate) use effects::{EFFECT_KINDS, EffectsGallery, EffectsMenu};
 #[allow(unused_imports)]
 pub(crate) use fill::{FillMenu, kind_of, light_variation, page_presets};
-pub(crate) use line::{LineMenu, some_line};
+pub(crate) use line::{LineMenu, line_dashes, line_weights, some_line};
+pub(crate) use picture::{PictureMenu, PicturePage, reset_picture};
 
 use gpui_kit::{App, ElementId, Global, Window};
 use kernova_slides::{Color, Palette};
