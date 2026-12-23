@@ -18,9 +18,9 @@ use crate::frame_edit::{
     self, FrameBox, Gesture, Hit, Item, Kind, Look, Mods, Preview, Pt, Rect, View,
 };
 use gpui_kit::*;
-use kernova_editor::slide_view::slide_points;
+use kernova_editor::slide_view::{slide_points, table_heights};
 use kernova_slides::{
-    Frame, ImageData, ImageId, Shape, ShapeId, ShapeKind, Slide, SlideId, ZOrder,
+    Frame, ImageData, ImageId, Origin, Shape, ShapeId, ShapeKind, Slide, SlideId, ZOrder,
 };
 use neo_ui::{MenuItem, PointMenu};
 use std::cell::Cell;
@@ -139,6 +139,9 @@ pub(super) struct Objects {
     preview: Option<Preview>,
     /// Where the slide was last drawn.
     pub(super) bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// A file was opened whose tables may say they are another size than
+    /// their columns and rows make them.
+    pub(super) tables_unfitted: bool,
 }
 
 impl Objects {
@@ -310,8 +313,11 @@ fn item(shape: &Shape) -> Item {
     Item {
         key: shape.id.0,
         frame: frame_box(&shape.frame),
+        // A table does not turn, as in PowerPoint: no handle to turn it.
         kind: if is_line(shape) {
             Kind::Line
+        } else if matches!(shape.kind, ShapeKind::Table(_)) {
+            Kind::Upright
         } else {
             Kind::Box
         },
@@ -1193,6 +1199,8 @@ impl PresentationWindow {
             .items()
             .into_iter()
             .filter(|item| selected.contains(&ShapeId(item.key)))
+            // Tables neither turn nor flip.
+            .filter(|item| item.kind != Kind::Upright)
             .map(|item| {
                 let mut frame = item.frame;
                 match how {
@@ -1205,6 +1213,56 @@ impl PresentationWindow {
             })
             .collect();
         self.set_frames(&frames, window, cx);
+    }
+
+    /// Fits each table's frame to the table as it is drawn, its columns'
+    /// widths and its rows' heights, as PowerPoint does on opening a file
+    /// that says otherwise: the frame selected is then the table's. The
+    /// file is not changed by it, so nothing is to undo or to save.
+    pub(super) fn fit_tables(&mut self, window: &Window) {
+        if !std::mem::take(&mut self.objects.tables_unfitted) {
+            return;
+        }
+        let mut fitted = Vec::new();
+        for (index, slide) in self.presentation.slides().iter().enumerate() {
+            for shape in &slide.shapes {
+                let ShapeKind::Table(table) = &shape.kind else {
+                    continue;
+                };
+                let width: i64 = table.columns.iter().sum();
+                let Some(heights) =
+                    table_heights(&self.presentation, index, shape.id, &self.fonts, window)
+                else {
+                    continue;
+                };
+                let height = (heights.iter().sum::<f32>() * 12_700.0).round() as i64;
+                let frame = shape.frame;
+                // Half a point either way is the same.
+                let off = |a: i64, b: i64| (a - b).abs() > 6_350;
+                if (width > 0 && off(width, frame.width))
+                    || (height > 0 && off(height, frame.height))
+                {
+                    fitted.push((
+                        shape.id,
+                        Frame {
+                            width: if width > 0 { width } else { frame.width },
+                            height: if height > 0 { height } else { frame.height },
+                            rotation: 0.0,
+                            ..frame
+                        },
+                    ));
+                }
+            }
+        }
+        if fitted.is_empty() {
+            return;
+        }
+        let presentation = Rc::make_mut(&mut self.presentation);
+        let _ = presentation.edit(Origin::System, |tx| {
+            fitted
+                .into_iter()
+                .try_for_each(|(id, frame)| tx.set_frame(id, frame))
+        });
     }
 
     pub(super) fn bring_to_front(

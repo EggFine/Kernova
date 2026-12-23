@@ -16,25 +16,28 @@
 mod effects;
 mod fill;
 mod line;
+mod number;
 
 pub(crate) use effects::EffectsPane;
 pub(crate) use fill::FillPane;
 pub(crate) use line::LinePane;
 
 use super::{LooksTheme, Setting, colour_menu, part, remember_colour, show_tab, tab_shown};
+use crate::side_pane::{PaneHeader, SidePane};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use kernova_slides::Color;
-use neo_ui::{Button, CollapsibleSection, ComboBox, Popover, Segmented, SelectSize, Slider};
+use neo_ui::{Button, CollapsibleSection, Popover, Segmented, Slider};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 /// How wide the pane is.
-pub(crate) const PANE_WIDTH: Pixels = px(300.);
+pub(crate) const PANE_WIDTH: Pixels = px(320.);
 
 /// How wide what a row sets is, before its control.
-const LABEL: Pixels = px(72.);
+const LABEL: Pixels = px(88.);
 
 /// How wide a number field is.
 const NUMBER: Pixels = px(84.);
@@ -157,33 +160,12 @@ impl FormatPane {
 
 impl RenderOnce for FormatPane {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.theme();
-        let (border, background) = (look.border, look.background);
-        let close = self.on_close.clone().map(|on_close| {
-            Button::new(part(&self.id, "close"))
-                .ghost()
-                .xsmall()
-                .icon(IconName::X)
-                .tooltip("关闭")
-                .accessibility_label("关闭窗格")
-                .on_click(move |_, window, cx| on_close(window, cx))
-        });
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .pl_3()
-            .pr_2()
-            .pt_2()
-            .pb_1()
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title.clone()),
-            )
-            .children(close);
+        let mut header = PaneHeader::new(self.id.clone(), self.title.clone());
+        if let Some(on_close) = self.on_close.clone() {
+            header = header.on_close("关闭窗格", "关闭", move |window, cx| {
+                on_close(window, cx)
+            });
+        }
         let tabs = (!self.tabs.is_empty()).then(|| {
             let tab = Self::tab(&self.id, self.tabs.len(), cx);
             let id = self.id.clone();
@@ -199,19 +181,10 @@ impl RenderOnce for FormatPane {
                     show_tab(id.clone(), *at, cx);
                     window.refresh();
                 });
-            div().px_3().pb_1().child(tabs)
+            div().px_3().pt_2().pb_1().child(tabs).into_any_element()
         });
-        div()
-            .id(self.id.clone())
-            .w(PANE_WIDTH)
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .border_l_1()
-            .border_color(border)
-            .bg(background)
-            .child(header)
+        SidePane::new(self.id.clone(), header)
+            .width(PANE_WIDTH)
             .children(self.above)
             .children(tabs)
             .child(
@@ -220,6 +193,7 @@ impl RenderOnce for FormatPane {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .pt_1()
                     .pb_4()
                     .flex()
                     .flex_col()
@@ -275,25 +249,49 @@ impl RenderOnce for Section {
             .and_then(|open| open.0.get(&self.id).copied())
             .unwrap_or(self.open);
         let id = self.id.clone();
-        let header = Button::new(part(&self.id, "header"))
-            .ghost()
-            .compact()
+        let theme = cx.theme();
+        let (quiet, wash) = (theme.muted_foreground, theme.muted);
+        // The header is a row of the chevron and the name, bold and the
+        // labels' size, with more room above than below, so it heads what
+        // is under it rather than sitting between rows.
+        let header = div()
+            .id(part(&self.id, "header"))
+            .role(Role::Button)
+            .aria_label(self.name)
+            .aria_expanded(open)
             .w_full()
-            .justify_start()
-            .icon(if open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .label(self.name)
-            .accessibility_expanded(open)
+            .h(px(28.))
+            .px_1p5()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(wash))
+            .child(
+                gpui_kit::component::Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size_3p5()
+                .text_color(quiet),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.name),
+            )
             .on_click(move |_, window, cx| {
                 cx.default_global::<Open>().0.insert(id.clone(), !open);
                 window.refresh();
-            });
+            })
+            .test_support();
         CollapsibleSection::new(part(&self.id, "fold"), open)
             .accessibility_label(self.name)
-            .header(div().w_full().px_1().child(header))
+            .header(div().w_full().px_1p5().pt_2().child(header))
             .content(
                 div()
                     .px_3()
@@ -320,6 +318,7 @@ pub(crate) fn row(label: &'static str, control: impl IntoElement, cx: &App) -> D
             div()
                 .w(LABEL)
                 .flex_none()
+                .whitespace_nowrap()
                 .text_sm()
                 .text_color(muted)
                 .child(label),
@@ -416,34 +415,10 @@ impl NumberField {
         self.on_change = Some(on_change);
         self
     }
-
-    /// The values the up and down keys go through: the value there is,
-    /// and up to sixty steps each way, as far as the range goes.
-    fn steps(&self) -> Vec<f32> {
-        let step = self.step.max(f32::EPSILON);
-        let here = self.value.clamp(self.least, self.most);
-        let grid = |value: f32| (value / step).round() * step;
-        let mut steps = vec![self.least];
-        for at in -60..=60 {
-            let value = if at == 0 {
-                here
-            } else {
-                grid(here) + at as f32 * step
-            };
-            if value > self.least + step / 100.0 && value < self.most - step / 100.0 {
-                steps.push(value);
-            }
-        }
-        steps.push(self.most);
-        steps.sort_by(f32::total_cmp);
-        steps.dedup_by(|a, b| (*a - *b).abs() < step / 100.0);
-        steps
-    }
 }
 
 impl RenderOnce for NumberField {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let text = with_unit(self.value, self.places, self.unit);
         if self.disabled {
             let muted = cx.theme().muted_foreground;
             return div()
@@ -452,40 +427,19 @@ impl RenderOnce for NumberField {
                 .flex_none()
                 .text_sm()
                 .text_color(muted)
-                .child(text)
+                .child(with_unit(self.value, self.places, self.unit))
                 .into_any_element();
         }
-        let suggestions: Rc<[SharedString]> = self
-            .steps()
-            .into_iter()
-            .map(|value| SharedString::from(with_unit(value, self.places, self.unit)))
-            .collect();
-        let (least, most, unit, places) = (self.least, self.most, self.unit, self.places);
-        let on_change = self.on_change.clone();
-        ComboBox::new(self.id.clone(), text)
-            .suggestions(suggestions)
-            .numeric(true)
-            .size(SelectSize::Small)
-            .accessibility_label(self.label)
-            .on_commit(move |typed, window, cx| {
-                let wrong = || {
-                    SharedString::from(format!(
-                        "请填 {} 到 {} 之间的数",
-                        with_unit(least, places, unit),
-                        with_unit(most, places, unit)
-                    ))
-                };
-                let value = parse_number(typed, unit).ok_or_else(wrong)?;
-                if value < least - f32::EPSILON || value > most + f32::EPSILON {
-                    return Err(wrong());
-                }
-                if let Some(on_change) = &on_change {
-                    on_change(value.clamp(least, most), None, window, cx);
-                }
-                Ok(())
-            })
+        div()
             .w(self.width)
             .flex_none()
+            .child(number::Stepper::new(
+                self.id,
+                self.label,
+                self.value,
+                (self.least, self.most, self.step, self.places, self.unit),
+                self.on_change,
+            ))
             .into_any_element()
     }
 }
@@ -734,26 +688,7 @@ impl RenderOnce for ColourButton {
 
 #[cfg(test)]
 mod tests {
-    use super::{NumberField, parse_number, short, with_unit};
-
-    #[test]
-    fn the_keys_step_from_the_value_there_is() {
-        let field = NumberField::new("width", "宽度", 0.75)
-            .range(0.0, 1584.0)
-            .step(0.25)
-            .unit("磅");
-        let steps = field.steps();
-        let at = steps.iter().position(|value| *value == 0.75).unwrap();
-        assert_eq!(steps[at + 1], 1.0);
-        assert_eq!(steps[at - 1], 0.5);
-        assert_eq!(steps[0], 0.0);
-        assert_eq!(*steps.last().unwrap(), 1584.0);
-        // A value off the steps is kept as it is.
-        let steps = NumberField::new("angle", "角度", 12.4)
-            .range(0.0, 359.9)
-            .steps();
-        assert!(steps.contains(&12.4) && steps.contains(&13.0));
-    }
+    use super::{parse_number, short, with_unit};
 
     #[test]
     fn numbers_are_written_short_with_their_units() {

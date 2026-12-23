@@ -13,6 +13,7 @@ mod frame_edit;
 mod looks;
 mod recovery;
 mod settings;
+mod side_pane;
 mod slides;
 mod start;
 mod state;

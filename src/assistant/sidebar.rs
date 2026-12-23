@@ -140,6 +140,20 @@ impl Sidebar {
         }
     }
 
+    /// Whether it is open, shown or covered by another pane the window
+    /// has on its right.
+    pub(crate) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// How wide it is when it shows.
+    pub(crate) fn width(&self, cx: &App) -> Pixels {
+        self.split
+            .read(cx)
+            .size(1)
+            .unwrap_or_else(|| px(prefs::current(cx).width().unwrap_or(WIDTH)))
+    }
+
     /// Whether the user is in it, rather than in the file.
     pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
         let focus = self.focus.as_ref();

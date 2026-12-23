@@ -28,7 +28,7 @@ pub(crate) use form::ServiceForm;
 pub(crate) use keys::Keys;
 pub(crate) use panel::{Assistant, Closed};
 pub use prefs::AiPrefs;
-pub(crate) use sidebar::{Sidebar, SidebarHost, bind_keys};
+pub(crate) use sidebar::{Sidebar, SidebarHost, ToggleAssistant, bind_keys};
 pub(crate) use slides::PresentationSurface;
 pub(crate) use surface::Surface;
 pub(crate) use workbook::WorkbookSurface;

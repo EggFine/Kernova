@@ -29,7 +29,7 @@ mod themes;
 mod transitions;
 mod view;
 
-use crate::assistant::{Sidebar, SidebarHost as _};
+use crate::assistant::Sidebar;
 use crate::file_window::undo_tooltip;
 use crate::workspace;
 use gpui_kit::assets::IconName;
@@ -471,6 +471,7 @@ impl PresentationWindow {
     /// nothing to undo.
     fn replace(&mut self, presentation: Presentation, cx: &mut Context<Self>) {
         self.presentation = Rc::new(presentation);
+        self.objects.tables_unfitted = true;
         self.history.clear();
         self.saved_revision = Some(self.history.revision());
         self.last_edit = None;
@@ -1186,14 +1187,19 @@ impl PresentationWindow {
             .tooltip("重做 (Ctrl+Y)")
             .disabled(!can_redo)
             .on_click(cx.listener(|this, _, window, cx| this.redo(&RedoEdit, window, cx)));
-        let titlebar = Titlebar::new("Kernova", mark)
-            .navigation(false)
-            .mode_toggle(false)
-            .push_left(save)
-            .push_left(undo)
-            .push_left(redo)
-            .center(name)
-            .push_right(self.sidebar.button(cx));
+        let titlebar =
+            Titlebar::new("Kernova", mark)
+                .navigation(false)
+                .mode_toggle(false)
+                .push_left(save)
+                .push_left(undo)
+                .push_left(redo)
+                .center(name)
+                .push_right(self.sidebar.button(cx).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.assistant_button(&crate::assistant::ToggleAssistant, window, cx);
+                    },
+                )));
         if !cfg!(target_os = "linux") {
             return titlebar;
         }
@@ -1585,17 +1591,21 @@ impl PresentationWindow {
 impl Render for PresentationWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.take_pending_notes(window, cx);
+        self.fit_tables(window);
         let title_bar = self.title_bar(cx);
         let backstage = self.backstage.map(|page| self.backstage_view(page, cx));
         let ribbon = self.ribbon(cx);
         let mode = self.view.mode;
+        // Where the window is too narrow for 设置形状格式 and the assistant
+        // both, the one brought up later covers the other.
+        let (format_shown, sidebar_shown) = self.panes_shown(window, cx);
         let work = match mode {
             view::ViewMode::Normal => {
                 let pane = self.slide_pane(cx);
                 let area = self.slide_area(window, cx);
                 let notes = self.notes_pane(cx);
                 // 设置形状格式, between the slides and the assistant.
-                let format = self.format_pane_view(cx);
+                let format = format_shown.then(|| self.format_pane_view(cx)).flatten();
                 h_flex()
                     .flex_1()
                     .min_h_0()
@@ -1662,7 +1672,7 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::print_presentation))
             .map(|root| Self::view_actions(root, cx))
             .map(|root| Self::find_actions(root, cx))
-            .on_action(cx.listener(Self::toggle_assistant))
+            .on_action(cx.listener(Self::assistant_button))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::start_from_beginning))
@@ -1748,18 +1758,19 @@ impl Render for PresentationWindow {
                 Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
                 None => root
                     .child(ribbon)
-                    .child(
-                        div().flex_1().min_h_0().child(
-                            self.sidebar.beside(
-                                v_flex()
-                                    .size_full()
-                                    .min_w_0()
-                                    .children(find_bar)
-                                    .child(work)
-                                    .into_any_element(),
-                            ),
-                        ),
-                    )
+                    .child(div().flex_1().min_h_0().child({
+                        let file = v_flex()
+                            .size_full()
+                            .min_w_0()
+                            .children(find_bar)
+                            .child(work)
+                            .into_any_element();
+                        if sidebar_shown {
+                            self.sidebar.beside(file)
+                        } else {
+                            file
+                        }
+                    }))
                     .child(status),
             })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))

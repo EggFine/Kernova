@@ -130,5 +130,6 @@ impl SidebarHost for PresentationWindow {
 
     fn uncover_file(&mut self) {
         self.backstage = None;
+        self.home.pane.sidebar_brought_up();
     }
 }

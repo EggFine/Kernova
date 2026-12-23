@@ -4264,7 +4264,7 @@ fn shows(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) -> bool 
 
 /// The field of the number box `id`, to click and type in.
 fn field(id: &'static str) -> gpui_kit::ElementId {
-    (gpui_kit::ElementId::Name(id.into()), "combobox-root").into()
+    (gpui_kit::ElementId::Name(id.into()), "number-field").into()
 }
 
 /// Whether the window shows the element `id`.
@@ -4391,6 +4391,18 @@ async fn the_format_pane_sets_fills_lines_effects_and_sizes(cx: &mut TestAppCont
         Some(10 * 12_700)
     );
     press(window, "escape", cx);
+    // The arrows step it, and so do the up and down keys.
+    click_id(window, "pane-effects-shadow-distance-field-up", cx);
+    assert_eq!(
+        geometry(cx).0.effects.shadow.map(|shadow| shadow.distance),
+        Some(11 * 12_700)
+    );
+    press(window, "down", cx);
+    press(window, "down", cx);
+    assert_eq!(
+        geometry(cx).0.effects.shadow.map(|shadow| shadow.distance),
+        Some(9 * 12_700)
+    );
 
     // 大小与属性: a width typed keeps the height until 锁定纵横比 is ticked.
     click_label(window, "大小与属性", cx);
@@ -4476,4 +4488,106 @@ async fn a_picture_is_cropped_in_the_pane_and_keeps_its_size(cx: &mut TestAppCon
     assert_eq!(crop.left, 0.25);
     assert_eq!(frame.width, inches(0.0, 0.0, 3.0, 0.0).width);
     assert_eq!(frame.x, inches(2.0, 0.0, 0.0, 0.0).x);
+}
+
+#[gpui_kit::test]
+async fn in_a_narrow_window_the_later_pane_covers_the_earlier(cx: &mut TestAppContext) {
+    use crate::assistant::ToggleAssistant;
+    let (_dir, window, shown) = sample_window("narrow-panes", cx).await;
+    focus_slide(window, &shown, cx);
+    let assistant = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            shown.update(cx, |this, cx| {
+                this.assistant_button(&ToggleAssistant, window, cx)
+            });
+        })
+        .expect("window is open");
+        settle(window, cx);
+    };
+    let format = |cx: &mut TestAppContext| {
+        shown.update(cx, |this, cx| this.open_format_pane("", cx));
+        settle(window, cx);
+    };
+    let sizes = |width: f32, cx: &mut TestAppContext| {
+        cx.simulate_window_resize(window, size(px(width), px(820.)));
+        settle(window, cx);
+    };
+
+    // Wide enough, both show side by side.
+    sizes(1700., cx);
+    format(cx);
+    assistant(cx);
+    assert!(has(window, "slides-format-pane", cx));
+    assert!(has(window, "assistant", cx));
+
+    // Narrow, the assistant, brought up later, covers the pane.
+    sizes(1240., cx);
+    assert!(!has(window, "slides-format-pane", cx));
+    assert!(has(window, "assistant", cx));
+    // The pane brought up again covers the assistant, and the assistant's
+    // button brings it back over the pane rather than closing it.
+    format(cx);
+    assert!(has(window, "slides-format-pane", cx));
+    assert!(!has(window, "assistant", cx));
+    assistant(cx);
+    assert!(!has(window, "slides-format-pane", cx));
+    assert!(has(window, "assistant", cx));
+    format(cx);
+    // Closed, the pane shows the assistant under it.
+    click_id(window, "slides-format-pane-close", cx);
+    assert!(has(window, "assistant", cx));
+    // And once the assistant is closed too, the slide has all the room.
+    assistant(cx);
+    assert!(!has(window, "assistant", cx));
+    assert!(!has(window, "slides-format-pane", cx));
+}
+
+#[gpui_kit::test]
+async fn a_table_opened_is_as_large_as_its_columns_and_rows(cx: &mut TestAppContext) {
+    use kernova_slides::{Origin, ShapeKind};
+    // A file whose table says it is larger than its columns and rows.
+    let mut presentation = sample();
+    let table = presentation
+        .slides()
+        .iter()
+        .flat_map(|slide| &slide.shapes)
+        .find(|shape| matches!(shape.kind, ShapeKind::Table(_)))
+        .map(|shape| shape.id)
+        .expect("the sample has a table");
+    presentation
+        .edit(Origin::User, |tx| {
+            tx.update_shape(table, |shape| {
+                shape.frame.width += 1_828_800;
+                shape.frame.height += 914_400;
+            })
+        })
+        .expect("make it larger");
+    let dir = folder("unfitted-table", cx);
+    let path = dir.join("表格.knp");
+    kernova_format::presentation::save(&path, PresentationFormat::Native, &presentation)
+        .expect("save it");
+    let (window, shown) = open_slides(cx).await;
+    load(window, &shown, path, cx);
+    cx.update(|cx| {
+        let this = shown.read(cx);
+        let shape = this
+            .presentation
+            .slides()
+            .iter()
+            .flat_map(|slide| &slide.shapes)
+            .find(|shape| shape.id == table)
+            .expect("the table is there");
+        let ShapeKind::Table(grid) = &shape.kind else {
+            panic!("a table");
+        };
+        assert_eq!(shape.frame.width, grid.columns.iter().sum::<i64>());
+        let rows: i64 = grid.rows.iter().map(|row| row.height).sum();
+        assert!(
+            (shape.frame.height - rows).abs() <= 6_350,
+            "{} against {rows}",
+            shape.frame.height
+        );
+        // Opening it is no change to save or undo.
+        assert!(!this.is_modified());
+    });
 }

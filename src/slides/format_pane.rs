@@ -66,7 +66,29 @@ pub(super) struct PaneState {
     /// 锁定纵横比, once it is ticked or cleared: until then it is ticked
     /// for a picture, as PowerPoint's.
     lock_ratio: Option<bool>,
+    /// When the pane and the assistant were last brought up, in the order
+    /// things happened: where the window is too narrow for both, the later
+    /// covers the earlier.
+    opened: u64,
+    sidebar_opened: u64,
+    order: u64,
 }
+
+impl PaneState {
+    fn next(&mut self) -> u64 {
+        self.order += 1;
+        self.order
+    }
+
+    /// The assistant opened, over the pane where both do not fit.
+    pub(super) fn sidebar_brought_up(&mut self) {
+        self.sidebar_opened = self.next();
+    }
+}
+
+/// The least the slide is left between the slides and the panes on the
+/// right before the later pane covers the earlier.
+const MIDDLE_LEAST: Pixels = px(480.);
 
 /// Which of 大小与属性's numbers a field sets.
 #[derive(Clone, Copy)]
@@ -105,6 +127,7 @@ impl PresentationWindow {
     /// 其他…选项 rows and the right-click menu's 设置…格式 open it.
     pub(super) fn open_format_pane(&mut self, tab: &str, cx: &mut Context<Self>) {
         self.home.pane.open = true;
+        self.home.pane.opened = self.home.pane.next();
         self.home.pane.background = None;
         let tabs = self.pane_for().tabs();
         if let Some(at) = tabs.iter().position(|each| *each == tab) {
@@ -127,6 +150,43 @@ impl PresentationWindow {
                 .collect(),
         );
         cx.notify();
+    }
+
+    /// Whether the pane and the assistant show: both where they leave the
+    /// slide room enough, and the later brought up where they do not, over
+    /// the other until it is closed.
+    pub(super) fn panes_shown(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let (pane, sidebar) = (self.home.pane.open, self.sidebar.is_open());
+        if !(pane && sidebar) {
+            return (pane, sidebar);
+        }
+        let middle = window.viewport_size().width
+            - px(super::PANE_WIDTH)
+            - crate::looks::PANE_WIDTH
+            - self.sidebar.width(cx);
+        if middle >= MIDDLE_LEAST {
+            (true, true)
+        } else if self.home.pane.opened > self.home.pane.sidebar_opened {
+            (true, false)
+        } else {
+            (false, true)
+        }
+    }
+
+    /// Alt+I and the title bar's button: an assistant the pane covers is
+    /// brought up over it, rather than closed.
+    pub(super) fn assistant_button(
+        &mut self,
+        action: &crate::assistant::ToggleAssistant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar.is_open() && !self.panes_shown(window, cx).1 {
+            self.home.pane.sidebar_brought_up();
+            cx.notify();
+            return;
+        }
+        crate::assistant::SidebarHost::toggle_assistant(self, action, window, cx);
     }
 
     /// The pane, where it is open and the slides are shown as they are
@@ -344,14 +404,14 @@ impl PresentationWindow {
                 this.home.pane.lock_ratio = Some(*checked);
                 cx.notify();
             }));
+        // A table does not turn, as in PowerPoint.
+        let turns = !matches!(self.pane_for(), For::Table);
         Section::new("pane-size", "大小")
             .child(row("高度", self.frame_field(Side::Height, "高度", cx), cx))
             .child(row("宽度", self.frame_field(Side::Width, "宽度", cx), cx))
-            .child(row(
-                "旋转",
-                self.frame_field(Side::Rotation, "旋转", cx),
-                cx,
-            ))
+            .children(turns.then(|| {
+                row("旋转", self.frame_field(Side::Rotation, "旋转", cx), cx).into_any_element()
+            }))
             .child(lock)
     }
 
