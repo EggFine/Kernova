@@ -33,6 +33,7 @@ mod cell;
 mod cells;
 mod changes;
 mod chart;
+mod comments;
 pub mod csv;
 mod error;
 mod excerpt;
@@ -68,6 +69,7 @@ pub use cell::{
 pub use cells::Cells;
 pub use changes::{Changes, SheetChanges};
 pub use chart::{ChartRange, SeriesIn};
+pub use comments::Note;
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
 pub use input::{Input, long_digits, parse_input, parse_input_in, parse_number, typed_text};
@@ -96,6 +98,7 @@ pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 // The types the model shares with Kernova's documents.
 pub use kernova_chart::Chart;
 pub use kernova_document::{ImageData, ImageFormat, ImageId, Metadata, Origin, SourceFile};
+pub use kernova_review::{Author, Comment, CommentId, Moment, Stamp, Thread};
 pub use kernova_shapes::{Crop, Frame, Geometry, Picture, ShapeError};
 pub use kernova_theme::{
     Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,

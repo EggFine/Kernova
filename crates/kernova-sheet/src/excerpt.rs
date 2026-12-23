@@ -19,14 +19,16 @@ impl Workbook {
     }
 
     /// [`Workbook::only_sheet`] with only the cells `kept` picks: the others
-    /// are empty, and there is no filter, whose conditions say what is in
-    /// them, nor the objects over them.
+    /// are empty, without comments and notes, and there is no filter, whose
+    /// conditions say what is in them, nor the objects over them.
     pub fn excerpt(&self, id: SheetId, kept: impl Fn(CellRef) -> bool) -> Option<Workbook> {
         let sheet = self.sheet(id)?;
-        let props = SheetProps {
+        let mut props = SheetProps {
             filter: None,
             ..sheet.props.clone()
         };
+        props.comments.retain(|_, comment| kept(comment.on));
+        props.notes.retain(|at, _| kept(*at));
         let cells = sheet.cells.iter().filter(|(at, _)| kept(*at));
         let sheet = Sheet {
             id,

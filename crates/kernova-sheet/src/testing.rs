@@ -122,13 +122,85 @@ fn cell_text(book: &Workbook, rng: &mut Rng) -> String {
     }
 }
 
+/// Something said about a cell.
+fn random_comment(tx: &mut Tx<'_>, sheet: SheetId, rng: &mut Rng) -> Result<(), EditError> {
+    let some_text = |rng: &mut Rng| format!("说{}", rng.below(4));
+    let by = |rng: &mut Rng| {
+        let author = ["Ada", "Ben"][rng.below(2) as usize];
+        Stamp::new(author, Moment::new(i64::from(rng.below(3)), 0))
+    };
+    let book = tx.workbook();
+    let on = book.sheet(sheet).expect("a sheet");
+    let comments: Vec<(CommentId, CellRef)> = on
+        .props()
+        .comments
+        .iter()
+        .map(|(id, comment)| (*id, comment.on))
+        .collect();
+    let some = |rng: &mut Rng| comments.get(rng.below(comments.len().max(1) as u32) as usize);
+    let at = match some(rng) {
+        Some((_, at)) if rng.below(3) > 0 => *at,
+        _ => rng.cell(),
+    };
+    match (rng.below(12), some(rng)) {
+        (0 | 1, Some((id, _))) => tx.set_comment_text(sheet, *id, &some_text(rng)),
+        (2, Some((id, _))) => tx.resolve_comment(sheet, *id, rng.below(3) > 0),
+        (3 | 4, Some((id, _))) => tx.remove_comment(sheet, *id),
+        (5..=7, _) => {
+            let mut note = on.note(at).cloned().unwrap_or_default();
+            match rng.below(5) {
+                0 => return tx.set_note(sheet, at, None),
+                1 => note.shown = !note.shown,
+                2 => {
+                    note.frame = Some(Anchor::Cell {
+                        from: Corner {
+                            cell: rng.cell(),
+                            ..Corner::default()
+                        },
+                        width: 10,
+                        height: 10,
+                    })
+                }
+                _ => note.text = kernova_shapes::text::TextBody::from_text(&some_text(rng)),
+            }
+            tx.set_note(sheet, at, Some(note))
+        }
+        _ => {
+            let id = CommentId((0..4).fold(0, |id, _| id << 30 | u128::from(rng.below(1 << 30))));
+            let comment = Comment::new(at, by(rng), some_text(rng));
+            tx.put_comment(sheet, id, at, comment)
+        }
+    }
+}
+
+/// The same edits, mostly of comments and of where cells are.
+pub(crate) fn random_comment_edit(book: &mut Workbook, rng: &mut Rng, mark: &str) -> Transaction {
+    edit_of(book, rng, |tx, rng| match rng.below(4) {
+        0 => random_change(tx, rng, mark),
+        _ => {
+            let sheet = some_sheet(tx.workbook(), rng);
+            random_comment(tx, sheet, rng)
+        }
+    })
+}
+
+/// A workbook with some comments.
+pub(crate) fn random_comments(rng: &mut Rng) -> Workbook {
+    let mut book = random_workbook(rng);
+    for _ in 0..4 {
+        random_comment_edit(&mut book, rng, "");
+    }
+    book
+}
+
 /// One of the things a person does. `mark` tells names given on one side
 /// from those on the other, now and then.
 fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditError> {
     let sheet = some_sheet(tx.workbook(), rng);
     let (at, range) = (rng.cell(), rng.range());
     let count = 1 + rng.below(3);
-    match rng.below(46) {
+    match rng.below(50) {
+        46..=49 => random_comment(tx, sheet, rng),
         0..=7 => {
             for _ in 0..=rng.below(4) {
                 let at = rng.cell();

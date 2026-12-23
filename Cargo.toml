@@ -12,7 +12,9 @@ gpui-kit.workspace = true
 jiff = "1"
 # The AI assistant: the services the user has a key to.
 kernova-ai.workspace = true
+kernova-chart.workspace = true
 kernova-document.workspace = true
+kernova-drawing.workspace = true
 kernova-editor.workspace = true
 kernova-format.workspace = true
 kernova-mcp.workspace = true
@@ -29,8 +31,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
-# Charts put into the sheets of the tests.
-kernova-chart.workspace = true
 # Puts parts into Office files that Kernova itself does not write.
 kernova-ooxml.workspace = true
 

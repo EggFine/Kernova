@@ -995,6 +995,8 @@ fn repair_props(props: &mut SheetProps) {
     {
         props.frozen = None;
     }
+    props.comments.retain(|_, comment| comment.on.is_valid());
+    props.notes.retain(|at, _| at.is_valid());
 }
 
 /// What Kernova's JSON holds, checked before it becomes a workbook.
@@ -1049,6 +1051,14 @@ impl TryFrom<WorkbookData> for Workbook {
                 if !at.is_valid() || cell.style.0 as usize >= styles.len() {
                     return bad(format!("工作表“{}”的单元格 {at} 无效", sheet.name()));
                 }
+            }
+            let commented = sheet.props.comments.values().map(|comment| &comment.on);
+            if let Some(at) = (commented.chain(sheet.props.notes.keys())).find(|at| !at.is_valid())
+            {
+                return bad(format!(
+                    "工作表“{}”的批注所在的单元格 {at} 无效",
+                    sheet.name()
+                ));
             }
             let merges = &sheet.props.merges;
             for (j, merge) in merges.iter().enumerate() {

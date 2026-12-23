@@ -1071,7 +1071,7 @@ impl Scene<'_> {
     }
 }
 
-impl Rulers {
+impl Rulers<'_> {
     /// How far up the axis of values the ground is.
     fn floor_of(&self, made: &[Option<Ruler>], group: &Group) -> f64 {
         let ruler = |i: usize| {

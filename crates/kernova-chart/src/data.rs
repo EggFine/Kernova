@@ -7,6 +7,7 @@ use crate::model::{
 };
 use crate::numerals::{Numerals, PlainNumerals};
 use crate::stats;
+use std::collections::HashMap;
 
 /// From where to where a point goes along the value axis: a bar's foot and
 /// end, an area's lower and upper edge.
@@ -16,7 +17,7 @@ pub type Span = Option<(f64, f64)>;
 pub fn count(group: &Group) -> usize {
     match &group.kind {
         Kind::Histogram(_) | Kind::Pareto(_) => return columns(&PlainNumerals, group).values.len(),
-        Kind::Boxes(_) => return distinct(group).len(),
+        Kind::Boxes(_) => return shared(group).names.len(),
         _ => {}
     }
     group
@@ -168,13 +169,13 @@ pub fn columns(numerals: &dyn Numerals, group: &Group) -> Columns {
                 })
                 .collect()
         }
-        None => distinct(group)
-            .into_iter()
-            .map(|name| {
-                let sum = of_name(series, name.as_deref()).sum();
-                (name.unwrap_or_default(), sum)
-            })
-            .collect(),
+        None => {
+            let shared = shared(group);
+            let sums = shared.values.first().into_iter().flatten();
+            let sums = sums.map(|values| values.iter().sum());
+            let names = shared.names.into_iter().map(Option::unwrap_or_default);
+            names.zip(sums).collect()
+        }
     };
     if pareto {
         made.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -187,38 +188,48 @@ pub fn columns(numerals: &dyn Numerals, group: &Group) -> Columns {
     }
 }
 
-/// The name of a point's category, where it has names.
-fn name_at(series: &Series, index: usize) -> Option<&str> {
-    match &series.categories {
-        Categories::Names { levels, .. } => {
-            let level = levels.first()?;
-            // An empty cell goes on with the name above it.
-            let known = level.iter().take(index + 1).rev();
-            known.flatten().next().map(String::as_str)
-        }
-        Categories::Numbers(_) => None,
-    }
+/// The points of a group by their categories, for kinds whose points can
+/// share them.
+#[derive(Default)]
+pub struct Shared {
+    /// Each category once.
+    pub names: Vec<Option<String>>,
+    /// The values of each series in each category.
+    pub values: Vec<Vec<Vec<f64>>>,
 }
 
-/// The categories of a group whose points can share them, each once.
-pub fn distinct(group: &Group) -> Vec<Option<String>> {
-    let mut names: Vec<Option<String>> = Vec::new();
-    for series in &group.series {
-        for i in 0..series.values.values.len() {
-            let name = name_at(series, i).map(str::to_owned);
-            if !names.contains(&name) {
-                names.push(name);
+/// The categories of a group whose points can share them, each once, with
+/// what is in them.
+pub fn shared(group: &Group) -> Shared {
+    let mut places: HashMap<Option<&str>, usize> = HashMap::new();
+    let mut found = Vec::new();
+    for (s, series) in group.series.iter().enumerate() {
+        // An empty cell goes on with the name above it.
+        let level = match &series.categories {
+            Categories::Names { levels, .. } => levels.first(),
+            Categories::Numbers(_) => None,
+        };
+        let mut name: Option<&str> = None;
+        for (i, value) in series.values.values.iter().enumerate() {
+            if let Some(own) = level.and_then(|level| level.get(i)?.as_deref()) {
+                name = Some(own);
             }
+            let next = places.len();
+            let at = *places.entry(name).or_insert(next);
+            found.push((s, at, value.filter(|value| value.is_finite())));
         }
     }
-    names
-}
-
-/// The values of a series that are in one category.
-pub fn of_name<'a>(series: &'a Series, name: Option<&'a str>) -> impl Iterator<Item = f64> + 'a {
-    (0..series.values.values.len())
-        .filter(move |i| name_at(series, *i) == name)
-        .filter_map(|i| series.values.get(i))
+    let mut shared = Shared {
+        names: vec![None; places.len()],
+        values: vec![vec![Vec::new(); places.len()]; group.series.len()],
+    };
+    for (name, at) in places {
+        shared.names[at] = name.map(str::to_owned);
+    }
+    for (s, at, value) in found {
+        shared.values[s][at].extend(value);
+    }
+    shared
 }
 
 /// A scatter chart's x: its own numbers, or 1, 2, 3 where it has none.

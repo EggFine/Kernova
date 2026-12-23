@@ -287,46 +287,35 @@ pub(super) fn current_region(sheet: &Sheet, at: CellRef) -> CellRange {
     let Some(used) = sheet.used_range() else {
         return range;
     };
-    // The lines beside each edge, and how much of each was seen empty: of a
-    // long one only what it grew by is looked at again.
-    let mut seen: [Option<(u32, u32, u32)>; 4] = [None; 4];
+    let around = |start: u32, end: u32| start.saturating_sub(1)..=end + 1;
     loop {
-        let (top, left) = (
-            range.start.row.saturating_sub(1),
-            range.start.col.saturating_sub(1),
-        );
-        let (bottom, right) = (range.end.row + 1, range.end.col + 1);
-        let mut any = |edge: usize, line: u32, from: u32, to: u32| {
-            let at = |along: u32| match edge {
-                0 | 1 => CellRef::new(line, along),
-                _ => CellRef::new(along, line),
-            };
-            let empty = match seen[edge] {
-                Some((known, start, end)) if known == line => !(from..start)
-                    .chain(end + 1..=to)
-                    .any(|x| filled(sheet, at(x))),
-                _ => !(from..=to).any(|x| filled(sheet, at(x))),
-            };
-            seen[edge] = empty.then_some((line, from, to));
-            !empty
+        let before = range;
+        // Each way as far as it goes before the other is looked at again:
+        // a long list would otherwise be gone through once for every row.
+        let row_filled = |row: u32| {
+            let mut cols = around(before.start.col, before.end.col);
+            cols.any(|col| filled(sheet, CellRef::new(row, col)))
         };
-        let mut grown = range;
-        if range.start.row > 0 && any(0, top, left, right) {
-            grown.start.row = top;
+        while range.start.row > 0 && row_filled(range.start.row - 1) {
+            range.start.row -= 1;
         }
-        if bottom <= used.end.row && any(1, bottom, left, right) {
-            grown.end.row = bottom;
+        while range.end.row < used.end.row && row_filled(range.end.row + 1) {
+            range.end.row += 1;
         }
-        if range.start.col > 0 && any(2, left, top, bottom) {
-            grown.start.col = left;
+        let rows = (range.start.row, range.end.row);
+        let col_filled = |col: u32| {
+            let mut rows = around(rows.0, rows.1);
+            rows.any(|row| filled(sheet, CellRef::new(row, col)))
+        };
+        while range.start.col > 0 && col_filled(range.start.col - 1) {
+            range.start.col -= 1;
         }
-        if right <= used.end.col && any(3, right, top, bottom) {
-            grown.end.col = right;
+        while range.end.col < used.end.col && col_filled(range.end.col + 1) {
+            range.end.col += 1;
         }
-        if grown == range {
+        if range == before {
             return range;
         }
-        range = grown;
     }
 }
 

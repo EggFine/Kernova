@@ -1,11 +1,15 @@
 //! Slides and the layouts they start from.
 
 use crate::shape::{Placeholder, PlaceholderKind, Shape, ShapeKind};
-use crate::{Advance, EditError, FileOrigin, ShapeId, SlideId, SlideSize, Transition};
+use crate::{
+    Advance, CommentPlace, EditError, FileOrigin, ShapeId, SlideId, SlideSize, Transition,
+};
 use kernova_drawing::style::Fill;
+use kernova_review::{Comment, CommentId};
 use kernova_shapes::text::TextBody;
 use kernova_shapes::{Frame, Geometry, check_fill};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The layout a slide was made from, which says what placeholders it
 /// started with. A PPTX file gets one slide layout for each.
@@ -155,6 +159,9 @@ pub struct Slide {
     /// When the show goes on from the slide.
     #[serde(default, skip_serializing_if = "Advance::is_default")]
     pub advance: Advance,
+    /// What people say about the slide and reply to that.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub comments: BTreeMap<CommentId, Comment<CommentPlace>>,
     /// The slide of a PowerPoint file it was read from.
     #[serde(skip)]
     pub origin: FileOrigin,
@@ -184,6 +191,7 @@ impl Slide {
             hidden: false,
             transition: None,
             advance: Advance::default(),
+            comments: BTreeMap::new(),
             origin: FileOrigin::default(),
         }
     }
@@ -286,6 +294,7 @@ impl Slide {
         for shape in &mut self.shapes {
             shape.normalize();
         }
+        self.normalize_comments();
     }
 
     pub(crate) fn check(&self) -> Result<(), EditError> {
@@ -294,6 +303,13 @@ impl Slide {
             transition.check()?;
         }
         self.advance.check()?;
+        for comment in self.comments.values() {
+            if let CommentPlace::Shape(id) = comment.on
+                && !self.shapes.iter().any(|shape| shape.id == id)
+            {
+                return Err(EditError::ShapeNotFound(id));
+            }
+        }
         self.shapes.iter().try_for_each(Shape::check)
     }
 }

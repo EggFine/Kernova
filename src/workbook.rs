@@ -11,6 +11,7 @@ mod arrays;
 mod assistant;
 mod autosave;
 mod calculation;
+mod charts;
 mod find;
 mod formulas;
 mod functions;
@@ -106,6 +107,7 @@ pub fn bind_keys(cx: &mut App) {
     names::bind_keys(cx);
     keys::bind_keys(cx);
     objects::bind_keys(cx);
+    charts::bind_keys(cx);
     crate::assistant::bind_keys(CONTEXT, cx);
 }
 
@@ -210,6 +212,8 @@ pub struct WorkbookWindow {
     arguments: Option<arguments::Arguments>,
     /// The charts, shapes and pictures over the sheet shown.
     objects: objects::Objects,
+    /// The galleries of 插入 → 图表.
+    chart_menus: crate::charts::ChartMenus,
     print: print::PrintState,
     /// 视图 → 编辑栏.
     formula_bar_shown: bool,
@@ -302,6 +306,7 @@ impl WorkbookWindow {
             repeating: Default::default(),
             arguments: None,
             objects: objects::Objects::new(window, cx),
+            chart_menus: Default::default(),
             print: print::PrintState::new(cx),
             formula_bar_shown: true,
             sheet_bounds: Rc::default(),
@@ -1382,7 +1387,10 @@ impl Render for WorkbookWindow {
                     Self::print_actions(
                         Self::find_actions(
                             Self::paste_actions(
-                                Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                                Self::chart_actions(
+                                    Self::line_actions(Self::format_actions(v_flex(), cx), cx),
+                                    cx,
+                                ),
                                 cx,
                             ),
                             cx,

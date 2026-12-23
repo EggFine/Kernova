@@ -35,6 +35,7 @@ use crate::{
 };
 use kernova_document::Metadata;
 use kernova_history::{Attribute, Clash, Meets, Priority, Side, meet_or_drop, merged_order};
+use kernova_review::{CommentChange, CommentId};
 use kernova_shapes::{TextDelta, meet_texts};
 use kernova_theme::Theme;
 use std::collections::HashMap;
@@ -135,6 +136,9 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Result {
                 new: other_new,
             },
         ) if sheet == other_sheet => {
+            if let Some(met) = comments_meet(*sheet, (old, new), (other_old, other_new), priority) {
+                return Ok(met);
+            }
             if new.is_same_setting(other_new) {
                 let set = |old: &SheetSetting, new: &SheetSetting| Step::Set {
                     sheet: *sheet,
@@ -954,7 +958,13 @@ fn setting_follows(
         b.extend(replace(sheet, new, &before));
     }
     b.push(moved);
-    let was = old.follow(sheet, &step.change).map(|(_, old)| old);
+    // One that is taken off says where it was.
+    let was = old.follow(sheet, &step.change);
+    let after_sheet = match (new, &was) {
+        (SheetSetting::Comment(_, None), Some((sheet, _))) => *sheet,
+        _ => after_sheet,
+    };
+    let was = was.map(|(_, old)| old);
     let a = match was {
         Some(was) if was != after => vec![set(after_sheet, was, after)],
         _ => Vec::new(),
@@ -963,6 +973,57 @@ fn setting_follows(
         a,
         b,
         lost: (lossy, false),
+    }
+}
+
+/// Two changes of comments or of one note, `None` if they are something else.
+fn comments_meet(
+    sheet: SheetId,
+    a: (&SheetSetting, &SheetSetting),
+    b: (&SheetSetting, &SheetSetting),
+    priority: Priority,
+) -> Option<Met> {
+    use SheetSetting::{Comment, Note};
+    let set = |old: SheetSetting, new: SheetSetting| Step::Set { sheet, old, new };
+    match (a, b) {
+        (
+            (Comment(id, old), Comment(_, new)),
+            (Comment(other, other_old), Comment(_, other_new)),
+        ) => {
+            let change = |id: &CommentId, old: &Option<_>, new: &Option<_>| CommentChange {
+                id: *id,
+                old: old.clone(),
+                new: new.clone(),
+            };
+            let met = change(id, old, new).meet(&change(other, other_old, other_new), priority);
+            let steps = |changes: Vec<CommentChange<CellRef>>| {
+                let changes = changes.into_iter();
+                let steps = changes.map(|c| set(Comment(c.id, c.old), Comment(c.id, c.new)));
+                steps.collect()
+            };
+            Some(Met {
+                a: steps(met.a),
+                b: steps(met.b),
+                lost: met.lost,
+            })
+        }
+        ((Note(at, Some(old)), Note(_, Some(one))), (Note(other, _), Note(_, Some(two))))
+            if at == other =>
+        {
+            let merged = old.merged(one, two, priority.wins);
+            let after = |there: &crate::Note| -> Vec<Step> {
+                let note = |note: &crate::Note| Note(*at, Some(Box::new(note.clone())));
+                let step = (*there != merged).then(|| set(note(there), note(&merged)));
+                step.into_iter().collect()
+            };
+            let holds = |own: &crate::Note| old.merged(own, &merged, Side::A) == merged;
+            Some(Met {
+                a: after(two),
+                b: after(one),
+                lost: (!holds(one), !holds(two)),
+            })
+        }
+        _ => None,
     }
 }
 
@@ -976,6 +1037,8 @@ pub(crate) fn replace(sheet: SheetId, old: &SheetSetting, new: &SheetSetting) ->
         SheetSetting::ColumnWidth(col, _) => SheetSetting::ColumnWidth(*col, None),
         SheetSetting::RowHeight(row, _) => SheetSetting::RowHeight(*row, None),
         SheetSetting::Merged(range, _) => SheetSetting::Merged(*range, false),
+        SheetSetting::Comment(id, _) => SheetSetting::Comment(*id, None),
+        SheetSetting::Note(at, _) => SheetSetting::Note(*at, None),
         other => other.clone(),
     };
     vec![set(old.clone(), off(old)), set(off(new), new.clone())]
@@ -1590,7 +1653,8 @@ mod tests {
     use super::*;
     use crate::Workbook;
     use crate::testing::{
-        Rng, is_sound, random_edit, random_object_edit, random_objects, random_workbook, seeds,
+        Rng, is_sound, random_comment_edit, random_comments, random_edit, random_object_edit,
+        random_objects, random_workbook, seeds,
     };
 
     #[test]
@@ -1603,6 +1667,13 @@ mod tests {
     #[test]
     fn two_who_change_one_object_meet_in_either_order() {
         let met = meet_in_either_order(random_objects, random_object_edit);
+        assert!(met[0] > met[1] * 5, "{met:?}");
+    }
+
+    /// The same for edits that are mostly about comments.
+    #[test]
+    fn two_who_comment_meet_in_either_order() {
+        let met = meet_in_either_order(random_comments, random_comment_edit);
         assert!(met[0] > met[1] * 5, "{met:?}");
     }
 
@@ -1671,6 +1742,7 @@ mod tests {
     fn every_edit_is_taken_back_exactly() {
         taken_back_exactly(random_workbook, random_edit);
         taken_back_exactly(random_objects, random_object_edit);
+        taken_back_exactly(random_comments, random_comment_edit);
     }
 
     /// Undo and redo lead through the same states, to the letter.

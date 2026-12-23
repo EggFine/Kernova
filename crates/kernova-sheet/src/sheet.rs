@@ -1,7 +1,7 @@
 //! Worksheets.
 
 use crate::objects::Objects;
-use crate::{AutoFilter, Cell, CellRange, CellRef, Cells};
+use crate::{AutoFilter, Cell, CellRange, CellRef, Cells, Comment, CommentId, Note};
 use kernova_theme::Color;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -200,6 +200,12 @@ pub struct SheetProps {
     /// and the rows they hide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<AutoFilter>,
+    /// 批注: what people say about cells and reply to that.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub comments: BTreeMap<CommentId, Comment<CellRef>>,
+    /// 备注, by their cells.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<CellRef, Note>,
 }
 
 /// A worksheet: its id, name and layout, and its cells, kept sparsely.

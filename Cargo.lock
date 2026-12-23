@@ -4230,6 +4230,7 @@ dependencies = [
  "kernova-ai",
  "kernova-chart",
  "kernova-document",
+ "kernova-drawing",
  "kernova-editor",
  "kernova-format",
  "kernova-mcp",
@@ -4419,6 +4420,7 @@ dependencies = [
 name = "kernova-review"
 version = "0.2.0"
 dependencies = [
+ "kernova-history",
  "serde",
  "serde_json",
 ]
@@ -4447,6 +4449,7 @@ dependencies = [
  "kernova-document",
  "kernova-drawing",
  "kernova-history",
+ "kernova-review",
  "kernova-shapes",
  "kernova-theme",
  "libm",
@@ -4464,6 +4467,7 @@ dependencies = [
  "kernova-document",
  "kernova-drawing",
  "kernova-history",
+ "kernova-review",
  "kernova-shapes",
  "kernova-theme",
  "serde",
