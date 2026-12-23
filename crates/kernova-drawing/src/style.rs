@@ -63,7 +63,9 @@ pub enum Fill {
     Solid(Color),
     Gradient(Gradient),
     Pattern(PatternFill),
-    Picture(PictureFill),
+    /// Boxed, since it says much more than the others, which there are
+    /// thousands of on a chart.
+    Picture(Box<PictureFill>),
 }
 
 impl From<Color> for Fill {

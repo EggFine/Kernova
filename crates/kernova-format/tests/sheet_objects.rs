@@ -1,10 +1,11 @@
 //! Charts, shapes and pictures over the cells, saved and opened again.
 
 use kernova_chart::ChartKind;
+use kernova_drawing::style::Outline;
 use kernova_format::native::{export_workbook, import_workbook};
 use kernova_sheet::{
-    Anchor, Color, Corner, Geometry, ImageData, Object, ObjectKind, Origin, Picture, SheetShape,
-    ThemeSlot, Workbook,
+    Anchor, Color, Corner, Form, Geometry, ImageData, Object, ObjectKind, Origin, Picture,
+    PictureLook, SheetShape, ThemeSlot, Workbook,
 };
 
 fn png() -> Vec<u8> {
@@ -66,7 +67,13 @@ fn book() -> Workbook {
         let image = tx.add_image(ImageData::from_bytes(png()).unwrap())?;
         // One that nothing shows is not worth saving.
         tx.add_image(ImageData::from_bytes([png(), vec![0]].concat()).unwrap())?;
-        let picture = Picture::from(image);
+        let mut picture = Picture::from(image);
+        picture.look = PictureLook {
+            form: Form::preset("ellipse"),
+            outline: Some(Outline::new(Color::theme(ThemeSlot::Accent3), 38_100)),
+            alpha: 0.5,
+            ..PictureLook::default()
+        };
         let kind = ObjectKind::Picture(Box::new(picture));
         tx.add_object(sheet, Object::new("", over("A20", "C30"), kind))
     })

@@ -91,7 +91,7 @@ pub(crate) fn draw_background(
                     mode,
                     ..picture_fill(image)
                 };
-                *picture == plain
+                **picture == plain
             };
             let tiled = is(PictureMode::tiled());
             (tiled || is(PictureMode::default())).then_some((image, tiled))

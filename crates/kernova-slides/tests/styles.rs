@@ -2,10 +2,10 @@
 //! of them, and what they share with files from before.
 
 use kernova_slides::{
-    Advance, Color, Compound, EditError, Effect, Effects, Fill, Frame, Geometry, Glow, Gradient,
-    ImageData, ImageId, Layout, LineEndKind, Origin, Outline, Pattern, PatternFill, PictureFill,
-    Presentation, Reflection, Shadow, Shape, ShapeId, ShapeKind, Theme, ThemeSlot, Transition, Tx,
-    picture_fill,
+    Advance, Color, Compound, EditError, Effect, Effects, Fill, Form, Frame, Geometry, Glow,
+    Gradient, ImageData, ImageId, Layout, LineEndKind, Origin, Outline, Pattern, PatternFill,
+    Picture, PictureColors, PictureFill, PictureLook, Presentation, Recolor, Reflection, Shadow,
+    Shape, ShapeId, ShapeKind, Theme, ThemeSlot, Transition, Tx, picture_fill,
 };
 
 fn png(width: u32, height: u32) -> Vec<u8> {
@@ -73,7 +73,7 @@ fn a_shape_takes_every_kind_of_fill_line_and_effect() {
         })
         .unwrap();
     let look = geometry(&pres, shape);
-    assert_eq!(look.fill, Fill::Picture(picture_fill(image)));
+    assert_eq!(look.fill, Fill::from(picture_fill(image)));
     assert_eq!((&look.outline, &look.effects), (&Some(line), &effects));
     // The picture is one the file must hold.
     assert!(pres.referenced_images().contains(&image));
@@ -125,6 +125,106 @@ fn what_cannot_be_drawn_is_refused() {
         };
         tx.set_effects(shape, effects)
     });
+}
+
+/// A presentation with one picture on its slide.
+fn with_picture() -> (Presentation, ShapeId) {
+    let mut pres = Presentation::new();
+    let (picture, _) = pres
+        .edit(Origin::User, |tx| {
+            let slide = tx.add_slide(0, Layout::Blank)?;
+            tx.insert_picture(slide, png(300, 200), None)
+        })
+        .unwrap();
+    (pres, picture)
+}
+
+fn picture(pres: &Presentation, shape: ShapeId) -> &Picture {
+    match &pres.shape(shape).unwrap().kind {
+        ShapeKind::Picture(picture) => picture,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_picture_is_dressed_as_a_shape_is_and_has_colours_besides() {
+    let (mut pres, id) = with_picture();
+    let bare = pres.clone();
+    assert_eq!(pres.format_version(), 1);
+    let accent = Color::theme(ThemeSlot::Accent2);
+    let shadow = Effects {
+        shadow: Some(Shadow::default()),
+        ..Effects::default()
+    };
+    let look = PictureLook {
+        form: Form::preset("roundRect"),
+        fill: accent.into(),
+        outline: Some(Outline::new(accent, 57_150)),
+        effects: shadow,
+        colors: PictureColors {
+            brightness: 0.2,
+            contrast: -0.4,
+            recolor: Some(Recolor::Duotone {
+                dark: Color::BLACK,
+                light: accent,
+            }),
+        },
+        alpha: 0.75,
+    };
+    let (_, step) = pres
+        .edit(Origin::User, |tx| {
+            tx.set_fill(id, look.fill.clone())?;
+            tx.set_outline(id, look.outline.clone())?;
+            tx.set_effects(id, look.effects.clone())?;
+            tx.update_picture(id, |picture| {
+                picture.look.form = look.form.clone();
+                picture.look.colors = look.colors;
+                picture.look.alpha = look.alpha;
+            })
+        })
+        .unwrap();
+    assert_eq!(picture(&pres, id).look, look);
+    assert_eq!(pres.format_version(), 2);
+    assert_eq!(reopened(&pres).slides(), pres.slides());
+    pres.apply(&step.inverted()).unwrap();
+    assert_eq!(pres, bare);
+
+    // Only the picture's own steps make it a new kind of file.
+    let mut any = |change: fn(&mut PictureLook)| {
+        pres.edit(Origin::User, |tx| {
+            tx.update_picture(id, |picture| {
+                picture.look = PictureLook::default();
+                change(&mut picture.look);
+            })
+        })
+        .unwrap();
+        pres.format_version()
+    };
+    assert_eq!(any(|_| {}), 1);
+    assert_eq!(any(|look| look.alpha = 0.5), 2);
+    assert_eq!(any(|look| look.colors.brightness = 0.1), 2);
+    assert_eq!(any(|look| look.form = Form::preset("ellipse")), 2);
+}
+
+#[test]
+fn a_picture_that_cannot_be_drawn_is_refused() {
+    let (mut pres, id) = with_picture();
+    let (shape, _) = pres
+        .edit(Origin::User, |tx| {
+            let slide = tx.presentation().slides()[0].id;
+            tx.add_geometry(slide, "rect", Frame::new(0, 0, 900_000, 600_000))
+        })
+        .unwrap();
+    let mut refused = |f: &dyn Fn(&mut Tx) -> Result<(), EditError>| {
+        let before = pres.clone();
+        assert!(pres.edit(Origin::User, |tx| f(tx)).is_err());
+        assert_eq!(pres, before);
+    };
+    refused(&|tx| tx.set_fill(id, picture_fill(ImageId(99))));
+    refused(&|tx| tx.update_picture(id, |picture| picture.look.alpha = 1.5));
+    refused(&|tx| tx.update_picture(id, |picture| picture.look.colors.contrast = f32::NAN));
+    refused(&|tx| tx.update_picture(id, |picture| picture.image = ImageId(99)));
+    refused(&|tx| tx.update_picture(shape, |_| {}));
 }
 
 /// A shape as Kernova 0.2 saved it opens as it was, and is saved the same.

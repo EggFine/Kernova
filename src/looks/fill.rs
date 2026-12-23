@@ -520,7 +520,7 @@ impl FillMenu {
                         1 => PictureMode::tiled(),
                         _ => PictureMode::default(),
                     };
-                    hand(&on_change, picture.into(), false, window, cx);
+                    hand(&on_change, Fill::Picture(picture), false, window, cx);
                 }
             });
         let muted = cx.theme().muted_foreground;

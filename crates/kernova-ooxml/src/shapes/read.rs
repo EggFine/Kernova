@@ -135,7 +135,7 @@ impl Reader<'_> {
             "a:solidFill" => (self.color)(element).map(Fill::Solid),
             "a:gradFill" => self.gradient(element).map(Fill::Gradient),
             "a:pattFill" => Some(Fill::Pattern(self.pattern(element))),
-            "a:blipFill" => self.picture_fill(element).map(Fill::Picture),
+            "a:blipFill" => self.picture_fill(element).map(Fill::from),
             _ => None,
         };
         let mut fill = fill.unwrap_or_default();

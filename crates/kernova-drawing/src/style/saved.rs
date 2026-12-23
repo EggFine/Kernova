@@ -57,7 +57,7 @@ impl<'de> Deserialize<'de> for Fill {
             Saved::Solid(color) => Fill::Solid(color),
             Saved::Made(Made::Gradient(gradient)) => Fill::Gradient(gradient),
             Saved::Made(Made::Pattern(pattern)) => Fill::Pattern(pattern),
-            Saved::Made(Made::Picture(picture)) => Fill::Picture(picture),
+            Saved::Made(Made::Picture(picture)) => Fill::from(picture),
         })
     }
 }

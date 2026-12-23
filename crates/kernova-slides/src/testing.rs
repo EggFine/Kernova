@@ -138,7 +138,7 @@ fn fill(pres: &Presentation, rng: &mut Rng) -> Fill {
     let images: Vec<ImageId> = pres.images().keys().copied().collect();
     match rng.below(4) {
         0 => Fill::None,
-        1 if !images.is_empty() => Fill::Picture(picture_fill(*rng.one(&images))),
+        1 if !images.is_empty() => Fill::from(picture_fill(*rng.one(&images))),
         _ => rng.color().into(),
     }
 }
@@ -272,7 +272,14 @@ fn change_shape(shape: &mut Shape, fill: Fill, rng: &mut Rng) {
             }
             _ => change_text(&mut geometry.text.paragraphs, rng),
         },
-        ShapeKind::Picture(picture) => picture.crop.left = f64::from(rng.below(3)) / 10.0,
+        ShapeKind::Picture(picture) => match rng.below(6) {
+            0 => picture.look.fill = fill,
+            1 => picture.look.outline = rng.chance(70).then(|| Outline::new(rng.color(), 12_700)),
+            2 => picture.look.form = Form::preset(rng.one(&["ellipse", "roundRect", "rect"])),
+            3 => picture.look.colors.brightness = rng.below(3) as f32 / 4.0,
+            4 => picture.look.alpha = 1.0 - rng.below(3) as f32 / 4.0,
+            _ => picture.crop.left = f64::from(rng.below(3)) / 10.0,
+        },
         ShapeKind::Table(table) => {
             let (r, c) = (rng.below(3) as usize, rng.below(3) as usize);
             match rng.below(6) {

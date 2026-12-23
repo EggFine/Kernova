@@ -879,7 +879,7 @@ pub(crate) mod tests {
         assert_eq!((bounds.width, bounds.height), (40.0, 20.0));
         // And every preset a presentation may have is one Kernova draws.
         for name in kernova_slides::PRESET_GEOMETRIES {
-            assert!(presets::preset(name).is_some(), "{name}");
+            assert!(kernova_drawing::presets::preset(name).is_some(), "{name}");
         }
     }
 }

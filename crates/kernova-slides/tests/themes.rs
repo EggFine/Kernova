@@ -174,7 +174,7 @@ fn backgrounds_take_gradients_and_pictures_and_refuse_bad_ones() {
     for bad in [
         Fill::Gradient(backwards),
         Fill::Gradient(lone),
-        Fill::Picture(missing),
+        missing.into(),
     ] {
         let refused = pres.edit(Origin::User, |tx| {
             tx.set_background(slide, Some(bad.clone()))
@@ -187,7 +187,7 @@ fn backgrounds_take_gradients_and_pictures_and_refuse_bad_ones() {
     );
 
     // A tiled picture: the picture counts as used, so saving keeps it.
-    let picture = Fill::Picture(PictureFill {
+    let picture = Fill::from(PictureFill {
         mode: PictureMode::tiled(),
         ..picture_fill(image)
     });

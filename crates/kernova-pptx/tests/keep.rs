@@ -1291,7 +1291,7 @@ fn a_picture_filling_a_shape_keeps_what_was_done_to_it() {
     let mut written = |change: &dyn Fn(&mut PictureFill)| {
         let mut picture = picture.clone();
         change(&mut picture);
-        deck.edit(|tx| tx.set_fill(hill, picture).unwrap());
+        deck.edit(|tx| tx.set_fill(hill, *picture).unwrap());
         let parts = deck.save();
         deck.undo_all();
         assert_eq!(deck.bytes(), deck.source);

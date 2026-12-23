@@ -203,7 +203,7 @@ fn main() {
             ("can", Fill::Solid(accent(1))),
             (
                 "rect",
-                Fill::Picture(PictureFill {
+                Fill::from(PictureFill {
                     crop: Insets::default(),
                     mode: PictureMode::Stretch {
                         into: Insets::default(),
@@ -213,7 +213,7 @@ fn main() {
             ),
             (
                 "ellipse",
-                Fill::Picture(PictureFill {
+                Fill::from(PictureFill {
                     crop: Insets {
                         left: 0.4,
                         top: 0.1,
@@ -228,7 +228,7 @@ fn main() {
             ),
             (
                 "rect",
-                Fill::Picture(PictureFill {
+                Fill::from(PictureFill {
                     crop: Insets::default(),
                     mode: PictureMode::Tile {
                         x: 0,
@@ -243,7 +243,7 @@ fn main() {
             ),
             (
                 "rect",
-                Fill::Picture(PictureFill {
+                Fill::from(PictureFill {
                     crop: Insets::default(),
                     mode: PictureMode::Stretch {
                         into: Insets::default(),
@@ -568,7 +568,7 @@ fn main() {
             );
         }
         for (i, effects) in effects.iter().enumerate() {
-            let picture = Fill::Picture(PictureFill {
+            let picture = Fill::from(PictureFill {
                 crop: Insets::default(),
                 mode: PictureMode::Stretch {
                     into: Insets::default(),

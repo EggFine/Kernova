@@ -361,7 +361,17 @@ fn random_setting(object: &mut Object, from: &str, rng: &mut Rng) {
     let which = rng.below(9);
     match &mut object.kind {
         ObjectKind::Picture(picture) => {
-            picture.crop.left = f64::from(which) / 20.0;
+            match which {
+                0 => picture.look.fill = color.into(),
+                1 => {
+                    let line = kernova_drawing::style::Outline::new(color, 12_700);
+                    picture.look.outline = Some(line);
+                }
+                2 => picture.look.form = Form::preset("ellipse"),
+                3 => picture.look.colors.contrast = 0.25,
+                4 => picture.look.alpha = 0.5,
+                _ => picture.crop.left = f64::from(which) / 20.0,
+            }
             object.rotation = f64::from(rng.below(3)) * 90.0;
         }
         ObjectKind::Shape(shape) => {

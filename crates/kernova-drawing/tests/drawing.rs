@@ -100,7 +100,7 @@ fn a_gradient_runs_from_its_first_colour_to_its_last() {
 #[test]
 fn a_cropped_picture_shows_only_what_is_left() {
     let fill = |crop| {
-        filled(Fill::Picture(PictureFill {
+        filled(Fill::from(PictureFill {
             crop,
             ..PictureId(1).into()
         }))

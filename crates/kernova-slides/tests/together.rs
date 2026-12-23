@@ -219,3 +219,44 @@ fn small_changes_are_small_records() {
     );
     assert!(size_of_val(&undone.steps[0]) + size_of_val(&**change) < 1024);
 }
+
+#[test]
+fn two_dress_one_picture() {
+    let mut pres = Presentation::new();
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x03\0\0\0\x02\x08\x06\0\0\0";
+    let (id, _) = edit(&mut pres, |tx| {
+        let slide = tx.add_slide(0, Layout::Blank)?;
+        tx.insert_picture(slide, png.to_vec(), None)
+    });
+    let line = Outline::new(Color::BLACK, 38_100);
+    let brighter = |by: f32| {
+        move |tx: &mut Tx<'_>| tx.update_picture(id, |picture| picture.look.colors.brightness = by)
+    };
+    let look = |pres: &Presentation| match &pres.shape(id).unwrap().kind {
+        ShapeKind::Picture(picture) => picture.look.clone(),
+        other => panic!("{other:?}"),
+    };
+    let after = together(
+        &pres,
+        |tx| {
+            brighter(0.2)(tx)?;
+            tx.set_outline(id, Some(line.clone()))
+        },
+        |tx| {
+            tx.update_picture(id, |picture| {
+                picture.look.colors.contrast = 0.4;
+                picture.crop.left = 0.1;
+            })
+        },
+    );
+    let own = look(&after);
+    assert_eq!((own.colors.brightness, own.colors.contrast), (0.2, 0.4));
+    assert_eq!(own.outline, Some(line.clone()));
+
+    // One is taken back under the other.
+    let ((), first) = edit(&mut pres, brighter(0.2));
+    edit(&mut pres, |tx| tx.set_outline(id, Some(line.clone())));
+    pres.apply(&first.inverted()).unwrap();
+    let own = look(&pres);
+    assert_eq!((own.colors.brightness, own.outline), (0.0, Some(line)));
+}

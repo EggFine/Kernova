@@ -38,7 +38,7 @@ impl From<PatternFill> for Fill {
 
 impl From<PictureFill> for Fill {
     fn from(picture: PictureFill) -> Self {
-        Fill::Picture(picture)
+        Fill::Picture(Box::new(picture))
     }
 }
 
@@ -152,7 +152,7 @@ impl Fill {
             Fill::Gradient(gradient) => gradient.repair(),
             Fill::Picture(picture) => {
                 picture.colors.repair();
-                *picture = PictureFill {
+                **picture = PictureFill {
                     alpha: within(picture.alpha, 0.0, 1.0),
                     colors: picture.colors,
                     turns: picture.turns,
@@ -529,7 +529,7 @@ mod tests {
             })
         };
         let picture = |crop: Insets, alpha: f32| {
-            Fill::Picture(PictureFill {
+            Fill::from(PictureFill {
                 crop,
                 alpha,
                 ..PictureId(1).into()

@@ -90,7 +90,7 @@ pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 // The types the model shares with Kernova's documents.
 pub use kernova_chart::Chart;
 pub use kernova_document::{ImageData, ImageFormat, ImageId, Metadata, Origin, SourceFile};
-pub use kernova_shapes::{Crop, Frame, Geometry, Picture, ShapeError};
+pub use kernova_shapes::{Crop, Form, Frame, Geometry, Picture, PictureLook, ShapeError};
 pub use kernova_theme::{
     Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };
