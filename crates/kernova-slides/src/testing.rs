@@ -143,6 +143,118 @@ fn fill(pres: &Presentation, rng: &mut Rng) -> Fill {
     }
 }
 
+/// Puts in or takes out rows and columns of a table, merges its cells or
+/// changes one.
+fn random_table_change(tx: &mut Tx<'_>, id: ShapeId, rng: &mut Rng) -> Result<(), EditError> {
+    let shape = tx.presentation().shape(id);
+    let Some(ShapeKind::Table(table)) = shape.map(|shape| &shape.kind) else {
+        return Ok(());
+    };
+    let table = table.clone();
+    let axis = *rng.one(&[TableAxis::Rows, TableAxis::Columns]);
+    let count = table.count(axis);
+    let at = rng.below(count as u32) as usize;
+    let few = 1 + rng.below(2) as usize;
+    let fill = rng.color();
+    let (r, c) = (
+        rng.below(table.rows.len() as u32) as usize,
+        rng.below(table.columns.len() as u32) as usize,
+    );
+    match rng.below(12) {
+        0..=2 if count < 7 => {
+            // Mostly like the one beside it.
+            let like = match rng.chance(70) {
+                true => at,
+                false => rng.below(count as u32) as usize,
+            };
+            let at = at + rng.below(2) as usize;
+            tx.insert_table_lines(id, axis, at, few, like)
+        }
+        0..=4 if count > few => {
+            let at = at.min(count - few);
+            tx.delete_table_lines(id, axis, at..at + few)
+        }
+        // As one does who gives the whole table anew.
+        5 => tx.update_shape(id, |shape| {
+            let ShapeKind::Table(table) = &mut shape.kind else {
+                return;
+            };
+            let row = TableRow {
+                height: 7,
+                cells: vec![TableCell::default(); table.columns.len()],
+            };
+            if rng.chance(50) || table.rows.len() < 2 {
+                table.rows.push(row);
+            } else {
+                for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    (cell.row_span, cell.column_span) = (1, 1);
+                }
+                table.rows.remove(r);
+                if rng.chance(30) {
+                    table.rows.insert(0, row.clone());
+                    table.rows.insert(1, row);
+                }
+            }
+        }),
+        6..=8 => tx.update_shape(id, |shape| {
+            // Merges cells, or takes all that are merged apart.
+            let ShapeKind::Table(table) = &mut shape.kind else {
+                return;
+            };
+            let cells = || {
+                (0..table.rows.len()).flat_map(|r| (0..table.columns.len()).map(move |c| (r, c)))
+            };
+            let is_free = |(r, c): (usize, usize)| {
+                let cell = &table.rows[r].cells[c];
+                table.owner(r, c) == (r, c) && (cell.row_span, cell.column_span) == (1, 1)
+            };
+            let high = 1 + rng.below(3) as usize;
+            let wide = 1 + rng.below(3) as usize;
+            let area = cells().filter(|(row, column)| {
+                (r..r + high).contains(row) && (c..c + wide).contains(column)
+            });
+            let area: Vec<_> = area.collect();
+            if area.len() == high * wide && area.iter().all(|cell| is_free(*cell)) {
+                let cell = &mut table.rows[r].cells[c];
+                (cell.row_span, cell.column_span) = (high as u32, wide as u32);
+            } else {
+                for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    if rng.chance(70) {
+                        (cell.row_span, cell.column_span) = (1, 1);
+                    }
+                }
+            }
+        }),
+        9 => tx.update_cell(id, r, c, |cell| cell.fill = Some(fill.into())),
+        _ => tx.update_cell(id, r, c, |cell| change_text(&mut cell.text.paragraphs, rng)),
+    }
+}
+
+/// The same edits, mostly of tables.
+pub(crate) fn random_table_edit(pres: &mut Presentation, rng: &mut Rng, ids: u64) -> Transaction {
+    random_edit_of(pres, rng, ids, |tx, rng| {
+        let pres = tx.presentation();
+        let slides: Vec<SlideId> = pres.slides().iter().map(|s| s.id).collect();
+        let is_table = |shape: &Shape| matches!(shape.kind, ShapeKind::Table(_));
+        let tables = pres.shapes().filter(|(_, shape)| is_table(shape));
+        let tables: Vec<ShapeId> = tables.map(|(_, shape)| shape.id).collect();
+        if slides.is_empty() || rng.chance(5) {
+            return random_change(tx, rng);
+        }
+        if tables.is_empty() || rng.chance(5) {
+            let (slide, frame) = (*rng.one(&slides), rng.frame());
+            return tx.add_table(slide, 4, 4, frame).map(drop);
+        }
+        // Mostly the same one.
+        let table = if rng.chance(80) {
+            tables[0]
+        } else {
+            *rng.one(&tables)
+        };
+        random_table_change(tx, table, rng)
+    })
+}
+
 /// Puts in, changes or takes out a comment on a slide.
 fn random_comment(tx: &mut Tx<'_>, slide: SlideId, rng: &mut Rng) -> Result<(), EditError> {
     let on = tx.presentation().slide(slide);
@@ -292,6 +404,7 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng) -> Result<(), EditError> {
                 }
             })
         }
+        6 => random_table_change(tx, shape, rng),
         _ => tx.update_shape(shape, |shape| change_shape(shape, fill, rng)),
     }
 }
@@ -336,13 +449,14 @@ fn change_shape(shape: &mut Shape, fill: Fill, rng: &mut Rng) {
         },
         ShapeKind::Picture(picture) => picture.crop.left = f64::from(rng.below(3)) / 10.0,
         ShapeKind::Table(table) => {
-            let (r, c) = (rng.below(3) as usize, rng.below(3) as usize);
+            let (rows, columns) = (table.rows.len(), table.columns.len());
+            let r = (rng.below(3) as usize).min(rows - 1);
+            let c = (rng.below(3) as usize).min(columns - 1);
             match rng.below(6) {
                 0 => table.columns[c] = i64::from(rng.below(9)) * 10_000,
                 1 => table.first_row = rng.chance(50),
-                2 | 3 => {
+                2 | 3 if rows > 1 && columns > 2 => {
                     // Merges two by two cells, or takes the merged apart.
-                    let rows = table.rows.len();
                     let is_merged = |cell: &TableCell| (cell.row_span, cell.column_span) != (1, 1);
                     let mut cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
                     if cells.any(|cell| is_merged(cell)) {
@@ -355,12 +469,10 @@ fn change_shape(shape: &mut Shape, fill: Fill, rng: &mut Rng) {
                     }
                 }
                 4 => {
-                    let rows = table.rows.len();
-                    table.rows[r.min(rows - 1)].cells[c].fill = (!fill.is_none()).then_some(fill);
+                    table.rows[r].cells[c].fill = (!fill.is_none()).then_some(fill);
                 }
                 _ => {
-                    let rows = table.rows.len();
-                    let cell = &mut table.rows[r.min(rows - 1)].cells[c];
+                    let cell = &mut table.rows[r].cells[c];
                     change_text(&mut cell.text.paragraphs, rng);
                 }
             }

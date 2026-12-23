@@ -87,6 +87,7 @@ impl Presentation {
                 }
             }
             Step::SetShape { slide, shape, .. }
+            | Step::Line { slide, shape, .. }
             | Step::Text {
                 slide,
                 place: TextPlace::Shape(shape) | TextPlace::Cell(shape, ..),
