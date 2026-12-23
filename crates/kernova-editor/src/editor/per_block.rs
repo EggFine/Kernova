@@ -2,7 +2,7 @@
 //! many words it has: after an edit, only for the blocks it touched.
 
 use crate::breaking::is_east_asian;
-use kernova_document::{Block, Changes, Document, Paragraph};
+use kernova_document::{Block, Changes, Document, Paragraph, View};
 
 /// Something about each block of a document, in the blocks' order.
 pub(super) struct PerBlock<T>(Vec<Option<T>>);
@@ -64,7 +64,12 @@ pub(super) fn words(block: &Block) -> usize {
         }
         count
     };
-    block.as_paragraph().map_or(0, characters)
+    // What was taken out counts no more, though it may still be there.
+    let paragraph = block.as_paragraph();
+    paragraph.map_or(0, |paragraph| match paragraph.has_tracked() {
+        true => characters(&paragraph.shown(View::Final).paragraph),
+        false => characters(paragraph),
+    })
 }
 
 #[cfg(test)]

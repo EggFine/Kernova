@@ -17,7 +17,8 @@ impl Editor {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        self.make_edit(Origin::Ai, Some(request), window, cx, f)
+        let by = Some(self.agent(cx));
+        self.make_edit(Origin::Ai, by, Some(request), window, cx, f)
     }
 
     /// Whether what was edited for `request` can be taken back.
@@ -27,6 +28,13 @@ impl Editor {
             RequestState::Ready if self.composition.is_some() => RequestState::Covered,
             state => state,
         }
+    }
+
+    /// In how many places what was edited for `request` was accepted since,
+    /// as tracked changes, and so stays if it is [taken
+    /// back](Self::take_back).
+    pub fn accepted_of(&self, request: RequestId) -> usize {
+        self.doc.accepted_of(&self.history, request)
     }
 
     /// Undoes what was edited for `request` and leaves what was edited

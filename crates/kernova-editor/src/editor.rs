@@ -5,7 +5,7 @@
 use crate::actions::*;
 use crate::element::DocumentElement;
 use crate::fonts::FontBook;
-use crate::layout::{DocumentLayout, Look};
+use crate::layout::{DocumentLayout, Look, Markup};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     Block, BlockId, Changes, Document, EditError, History, ImageId, Origin, Paragraph, Position,
-    Range, RequestId, Revision, RunProps, StoryId, StyleId, Transaction, Tx,
+    Range, RequestId, Revision, RunProps, Stamp, StoryId, StyleId, Transaction, Tx,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -40,6 +40,7 @@ mod sections;
 mod styles;
 mod tables;
 mod text_view;
+mod tracking;
 mod view;
 mod word_formatting;
 mod word_keys;
@@ -53,6 +54,7 @@ use page_text::PageTextEdit;
 use per_block::{PerBlock, words};
 use search::Search;
 use tables::ColumnBorder;
+use tracking::Tracking;
 
 pub use comments::{CardColumn, CommentAnchor, CommentPlaces, comment_text};
 pub(crate) use comments::{CommentTint, text_beside};
@@ -66,6 +68,7 @@ pub use sections::{PageScope, PageSettings};
 pub use styles::{StyleLook, goes_round, new_style_id, style_to_look};
 pub use tables::{TableCommand, TablePlace};
 pub(crate) use text_view::TextView;
+pub use tracking::Resolved;
 pub(crate) use view::{Frame, MarkLook, ParagraphMarks};
 pub use word_formatting::{
     CaseChange, CopiedFormat, MAX_FONT_SIZE, MIN_FONT_SIZE, change_case, next_case, next_font_size,
@@ -133,6 +136,11 @@ pub enum EditorEvent {
     PagesChanged,
     /// The text a comment is on was clicked.
     CommentClicked(StoryId),
+    /// The pointer went onto the text of a tracked change, or off it.
+    ChangeHovered,
+    /// Something was to be changed while the text shows as it was
+    /// [before the changes](Editor::shows_original), where nothing can be.
+    EditRefused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +194,7 @@ pub struct Editor {
     search: Option<Search>,
     /// How tracked changes show, and who has which colour.
     look: Look,
+    tracking: Tracking,
     comments: Comments,
     /// The document's pictures as GPUI images, kept while their bytes stay
     /// the same so each is decoded once.
@@ -238,12 +247,14 @@ impl Editor {
             styles_used: RefCell::default(),
             search: None,
             look: Look::default(),
+            tracking: Tracking::default(),
             comments: Comments::default(),
             images: Rc::new(HashMap::new()),
             show_marks: false,
             painter: None,
             copied_format: None,
         };
+        editor.find_tracked();
         editor.find_comments();
         editor
     }
@@ -269,8 +280,12 @@ impl Editor {
         self.not_laid_out = Changes::default();
         self.words = PerBlock::new(&self.doc, words);
         self.styles_used.take();
+        self.look.authors.forget();
+        // Everyone sees at first what others changed.
+        self.look.markup = Markup::All;
         self.find_matches();
         self.find_comments();
+        self.find_tracked();
         self.autoscroll = true;
         cx.emit(EditorEvent::Edited);
         cx.notify();
@@ -378,9 +393,25 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// Makes an edit from the current selection, records it for undo and
-    /// moves the selection to where the closure says.
+    /// Makes an edit of the text from the current selection, records it for
+    /// undo and moves the selection to where the closure says.
     fn edit(
+        &mut self,
+        kind: EditKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Tx<'_>, Selection) -> Result<Selection, EditError>,
+    ) -> bool {
+        if self.shows_original() {
+            cx.emit(EditorEvent::EditRefused);
+            return false;
+        }
+        self.edit_any(kind, window, cx, f)
+    }
+
+    /// The same for something that is not the text itself, such as what
+    /// comments say.
+    fn edit_any(
         &mut self,
         kind: EditKind,
         window: &mut Window,
@@ -389,7 +420,8 @@ impl Editor {
     ) -> bool {
         self.commit_composition();
         let before = self.selection;
-        let result = self.doc.edit(Origin::User, |tx| f(tx, before));
+        let by = self.writer(cx);
+        let result = (self.doc).edit_by(Origin::User, by, |tx| f(tx, before));
         let (after, mut transaction) = match result {
             Ok(done) => done,
             Err(error) => {
@@ -444,14 +476,17 @@ impl Editor {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        self.make_edit(origin, None, window, cx, f)
+        let by = Some(self.agent(cx));
+        self.make_edit(origin, by, None, window, cx, f)
     }
 
     /// Makes an edit for [`Editor::edit_document`], or for a request to the
-    /// assistant.
+    /// assistant. It is a tracked change of `by`'s, if the document tracks
+    /// them. `None` is for what is never one.
     fn make_edit<T>(
         &mut self,
         origin: Origin,
+        by: Option<Stamp>,
         request: Option<RequestId>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -459,7 +494,10 @@ impl Editor {
     ) -> Result<T, EditError> {
         self.commit_composition();
         let before = self.selection;
-        let (value, mut transaction) = self.doc.edit(origin, f)?;
+        let (value, mut transaction) = match by {
+            Some(by) => self.doc.edit_by(origin, by, f)?,
+            None => self.doc.edit(origin, f)?,
+        };
         if transaction.is_empty() {
             return Ok(value);
         }
@@ -504,6 +542,7 @@ impl Editor {
             self.follow_matches(&changes);
         }
         self.follow_comments(&changes);
+        self.follow_tracked(&changes);
         self.not_laid_out.append(changes);
     }
 

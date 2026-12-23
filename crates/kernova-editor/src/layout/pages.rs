@@ -627,6 +627,7 @@ mod tests {
                 Some(broken) if broken == index => LineEnd::PageBreak,
                 _ => LineEnd::Wrap,
             },
+            is_changed: false,
         };
         BlockLayout {
             id: BlockId(id),

@@ -5,6 +5,7 @@ use crate::actions::*;
 use gpui_kit::{ClipboardItem, Context, Window};
 use kernova_document::{
     CopiedThread, EditError, IMAGE_CHAR, ImageData, ImageFormat, ImageId, Paragraph, StyleId, Tx,
+    View,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -37,6 +38,7 @@ impl Editor {
         let Ok(fragment) = self.doc.copy_fragment(self.selection.range()) else {
             return false;
         };
+        let fragment = as_shown(fragment, self.markup().view().unwrap_or(View::Final));
         // Other programs get the text without the image characters.
         let text = fragment
             .iter()
@@ -149,6 +151,44 @@ impl Editor {
     pub fn paste_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.paste(&Paste, window, cx);
     }
+}
+
+/// Copied paragraphs without tracked changes, as a view shows them. If it
+/// shows nothing of them, as when only text that was taken out is copied,
+/// they are all of what was.
+fn as_shown(fragment: Vec<Paragraph>, view: View) -> Vec<Paragraph> {
+    if !fragment.iter().any(Paragraph::has_tracked) {
+        return fragment;
+    }
+    let mut all: Vec<Paragraph> = Vec::with_capacity(fragment.len());
+    let mut goes_on = false;
+    for paragraph in &fragment {
+        let shown = paragraph.shown(view).paragraph;
+        match all
+            .last_mut()
+            .filter(|last| goes_on && last.cell == shown.cell)
+        {
+            None => all.push(shown),
+            Some(last) if last.is_empty() => *last = shown,
+            Some(last) => shown.runs.into_iter().for_each(|run| last.push(run)),
+        }
+        goes_on = match view {
+            View::Final => paragraph.mark_deleted().is_some(),
+            View::Original => paragraph.mark_inserted().is_some(),
+        };
+    }
+    if !all.iter().all(Paragraph::is_empty) {
+        return all;
+    }
+    let plain = fragment.into_iter().map(|mut paragraph| {
+        paragraph.tracked = Default::default();
+        for run in &mut paragraph.runs {
+            run.props.tracked = Default::default();
+        }
+        paragraph.normalize();
+        paragraph
+    });
+    plain.collect()
 }
 
 /// Gives pasted images pictures of this document: the same picture if the

@@ -3,7 +3,7 @@
 //! show what they say are the owner's to draw, in the room the editor keeps
 //! for them beside the pages.
 
-use super::{EditKind, Editor, EditorEvent, PAGE_GAP, Selection, navigation, per_block::PerBlock};
+use super::{EditKind, Editor, EditorEvent, PAGE_GAP, Selection, per_block::PerBlock};
 use crate::layout::{AUTHOR_COLORS, DocumentLayout, author_color};
 use gpui_kit::base::{ReducedMotion, Transition, TransitionState};
 use gpui_kit::{App, Bounds, Context, Hsla, Pixels, Point, Window, point, px};
@@ -411,14 +411,7 @@ impl Editor {
         if start != end {
             return Range::new(start, end);
         }
-        let text = self.paragraph_text(start.block);
-        let (first, last) = navigation::word_at(&text, start.offset);
-        let word = &text[first..last];
-        if word.trim().is_empty() {
-            return Range::new(start, start);
-        }
-        let at = |offset| Position::new(start.block, offset);
-        Range::new(at(first), at(last))
+        self.word_at_cursor()
     }
 
     /// Starts a comment on the selection, which its owner has a card for
@@ -533,7 +526,7 @@ impl Editor {
     ) -> Option<StoryId> {
         let mut made = None;
         let autoscroll = self.autoscroll;
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
+        self.edit_any(EditKind::Other, window, cx, |tx, selection| {
             made = Some(f(tx)?);
             Ok(selection)
         });

@@ -290,13 +290,7 @@ impl Editor {
         if start != end {
             return Range::new(start, end);
         }
-        let text = self.paragraph_text(start.block);
-        let (first, last) = super::navigation::word_at(&text, start.offset);
-        if text[first..last].trim().is_empty() {
-            return Range::new(start, start);
-        }
-        let at = |offset| Position::new(start.block, offset);
-        Range::new(at(first), at(last))
+        self.word_at_cursor()
     }
 
     /// The styles that something in the document is in.

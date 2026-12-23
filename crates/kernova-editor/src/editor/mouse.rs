@@ -1,8 +1,7 @@
 //! The mouse: clicks, dragging a selection or a scroll bar, and the wheel.
 
 use super::{
-    Editor, EditorEvent, SCROLLBAR_WIDTH, Selection, hyperlinks::HoveredLink, navigation::word_at,
-    tables::ColumnBorder,
+    Editor, EditorEvent, SCROLLBAR_WIDTH, Selection, hyperlinks::HoveredLink, tables::ColumnBorder,
 };
 use crate::links;
 use gpui_kit::{
@@ -125,13 +124,13 @@ impl Editor {
             }
             0 | 1 => self.move_head(pos, upstream, event.modifiers.shift, window, cx),
             2 => {
-                let text = self.paragraph_text(pos.block);
-                let (start, end) = word_at(&text, pos.offset);
+                let (anchor, head) = self.word_around(pos);
+                let upstream = false;
                 self.select(
                     Selection {
-                        anchor: Position::new(pos.block, start),
-                        head: Position::new(pos.block, end),
-                        upstream: false,
+                        anchor,
+                        head,
+                        upstream,
                     },
                     window,
                     cx,
@@ -169,6 +168,7 @@ impl Editor {
                 self.column_hover = hover;
                 cx.notify();
             }
+            self.hover_change(Some(event.position), cx);
             let ready = event.modifiers.secondary(cx);
             let link = self.link_at(event.position);
             let same = match (&self.hovered_link, &link) {
@@ -187,6 +187,7 @@ impl Editor {
             }
             return;
         };
+        self.hover_change(None, cx);
         if self.hovered_link.take().is_some() {
             cx.notify();
         }

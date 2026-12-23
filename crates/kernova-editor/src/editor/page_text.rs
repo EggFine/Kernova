@@ -217,6 +217,26 @@ impl Editor {
         self.laid_out(window);
     }
 
+    /// Goes to the body, or to a page that shows a header or footer, to edit
+    /// it. Returns false if none does.
+    pub(super) fn show_story(
+        &mut self,
+        story: StoryId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if story == StoryId::BODY {
+            self.end_page_text_edit(window, cx);
+            return true;
+        }
+        let near = self.current_page() - 1;
+        let shown = self.laid_out(window).page_showing(story, near);
+        if let Some((page, edge)) = shown {
+            self.edit_page_text(edge, page, window, cx);
+        }
+        self.story() == story
+    }
+
     /// Stops editing the header or footer, and goes back to where the cursor
     /// was in the body.
     pub fn end_page_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -99,6 +99,11 @@ impl AuthorColors {
         self.first = first;
     }
 
+    /// Forgets everyone, for another document.
+    pub(crate) fn forget(&mut self) {
+        self.known = Rc::default();
+    }
+
     /// Takes in someone new.
     pub(crate) fn meet(&mut self, author: &Author) {
         if !self.known.contains(author) {
