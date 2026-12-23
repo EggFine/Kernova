@@ -531,7 +531,7 @@ fn read_said(tool: &str, args: &Value, answer: &Value, doc: &Document) -> String
         "search" => found_said(args, answer),
         "read_table" => "读了一个表格".into(),
         "get_comments" => match answer["comments"].as_array().map_or(0, Vec::len) {
-            0 => "看了批注，没有".into(),
+            0 => "看了，没有批注".into(),
             count => format!("读了 {count} 条批注"),
         },
         _ => "读了文档".into(),
