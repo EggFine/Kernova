@@ -7,8 +7,11 @@
 
 use crate::trail::Change;
 use crate::{AutoFilter, CellRange, CellRef, PageSetup, SheetId, SheetProps};
+use kernova_review::CommentId;
 use kernova_theme::Color;
 use std::collections::{BTreeMap, BTreeSet};
+
+type CellComment = kernova_review::Comment<CellRef>;
 
 /// One of a sheet's settings, with its value.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +30,10 @@ pub enum SheetSetting {
     HeadingsHidden(bool),
     Zoom(Option<u16>),
     Filter(Option<Box<AutoFilter>>),
+    /// A comment on a cell or a reply, `None` where there is none.
+    Comment(CommentId, Option<Box<CellComment>>),
+    /// The note on a cell.
+    Note(CellRef, Option<Box<crate::Note>>),
 }
 
 use SheetSetting::*;
@@ -37,6 +44,8 @@ impl SheetSetting {
         match (self, other) {
             (ColumnWidth(a, _), ColumnWidth(b, _)) | (RowHeight(a, _), RowHeight(b, _)) => a == b,
             (Merged(a, _), Merged(b, _)) => a == b,
+            (Comment(a, _), Comment(b, _)) => a == b,
+            (Note(a, _), Note(b, _)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -55,6 +64,8 @@ impl SheetSetting {
             HeadingsHidden(_) => HeadingsHidden(props.headings_hidden),
             Zoom(_) => Zoom(props.zoom),
             Filter(_) => Filter(props.filter.clone().map(Box::new)),
+            Comment(id, _) => Comment(*id, props.comments.get(id).cloned().map(Box::new)),
+            Note(at, _) => Note(*at, props.notes.get(at).cloned().map(Box::new)),
         }
     }
 
@@ -83,6 +94,18 @@ impl SheetSetting {
             HeadingsHidden(hidden) => props.headings_hidden = *hidden,
             Zoom(zoom) => props.zoom = *zoom,
             Filter(filter) => props.filter = filter.as_deref().cloned(),
+            Comment(id, Some(comment)) => {
+                props.comments.insert(*id, (**comment).clone());
+            }
+            Comment(id, None) => {
+                props.comments.remove(id);
+            }
+            Note(at, Some(note)) => {
+                props.notes.insert(*at, (**note).clone());
+            }
+            Note(at, None) => {
+                props.notes.remove(at);
+            }
         }
     }
 
@@ -97,12 +120,29 @@ impl SheetSetting {
                 let (sheet, range) = follow_merge(change, sheet, *range)?;
                 Some((sheet, Merged(range, *merged)))
             }
+            Comment(id, Some(comment)) => {
+                let (sheet, at) = change.cell(sheet, comment.on)?;
+                let mut comment = comment.clone();
+                comment.on = at;
+                Some((sheet, Comment(*id, Some(comment))))
+            }
+            Note(at, note) => {
+                let (sheet, now) = change.cell(sheet, *at)?;
+                let note = note.as_ref().map(|note| Box::new(note.moved(*at, now)));
+                Some((sheet, Note(now, note)))
+            }
             Page(page) => here(Page(Box::new(follow_page(change, sheet, page)))),
             Filter(Some(filter)) => {
                 here(Filter(follow_filter(change, sheet, filter).map(Box::new)))
             }
-            Frozen(_) | Hidden(_) | TabColor(_) | GridlinesHidden(_) | HeadingsHidden(_)
-            | Zoom(_) | Filter(None) => here(self.clone()),
+            Frozen(_)
+            | Hidden(_)
+            | TabColor(_)
+            | GridlinesHidden(_)
+            | HeadingsHidden(_)
+            | Zoom(_)
+            | Filter(None)
+            | Comment(_, None) => here(self.clone()),
         }
     }
 }
@@ -197,6 +237,8 @@ impl SheetProps {
             headings_hidden,
             zoom,
             filter,
+            comments,
+            notes,
         } = self;
         let mut changed = Vec::new();
         // What is no longer merged comes first, to make room.
@@ -233,6 +275,23 @@ impl SheetProps {
         );
         note(*zoom != new.zoom, Zoom(None));
         note(*filter != new.filter, Filter(None));
+        // A reply goes before what it is to, and comes after that.
+        let is_reply = |id: &CommentId, comments: &BTreeMap<CommentId, CellComment>| {
+            let comment = comments.get(id);
+            comment.is_some_and(|comment| comment.reply_to.is_some())
+        };
+        let mut gone: Vec<CommentId> = comments.keys().copied().collect();
+        gone.retain(|id| !new.comments.contains_key(id));
+        gone.sort_by_key(|id| !is_reply(id, comments));
+        let mut there: Vec<CommentId> = new.comments.keys().copied().collect();
+        there.retain(|id| comments.get(id) != new.comments.get(id));
+        there.sort_by_key(|id| is_reply(id, &new.comments));
+        changed.extend(gone.into_iter().chain(there).map(|id| Comment(id, None)));
+        let cells = notes.keys().chain(new.notes.keys()).copied();
+        let cells: BTreeSet<CellRef> = cells
+            .filter(|at| notes.get(at) != new.notes.get(at))
+            .collect();
+        changed.extend(cells.into_iter().map(|at| Note(at, None)));
         changed
             .into_iter()
             .map(|setting| (setting.of(self), setting.of(new)))

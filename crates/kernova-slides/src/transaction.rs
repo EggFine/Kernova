@@ -12,6 +12,7 @@ use kernova_drawing::style::{Effects, Fill, Outline};
 use kernova_history::{Attribute, Change};
 use kernova_shapes::TextDelta;
 use kernova_theme::{Color, Share, ThemeColor, ThemeSlot};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The steps of one edit, applied together and undone together.
@@ -50,6 +51,8 @@ impl Transaction {
                 Step::Shapes { slide, .. }
                 | Step::SetSlide { slide, .. }
                 | Step::SetShape { slide, .. }
+                | Step::Line { slide, .. }
+                | Step::Comment { slide, .. }
                 | Step::Text { slide, .. } => add(*slide),
                 _ => {}
             }
@@ -171,15 +174,20 @@ impl Tx<'_> {
 
     /// Inserts a slide at `index`, such as one copied from another
     /// presentation, giving it and its shapes new ids. Its pictures' data
-    /// must be in this presentation. Returns its id.
+    /// must be in this presentation. It comes with its comments, but for
+    /// those that are here already, as they are when it is a copy of a slide
+    /// that is still here. Returns its id.
     pub fn insert_slide(&mut self, index: usize, mut slide: Slide) -> Result<SlideId, EditError> {
         self.check_insert_index(index)?;
         slide.normalize();
         self.pres.check_slide(&slide)?;
         slide.id = self.pres.alloc_slide_id();
+        let mut shapes = HashMap::new();
         for shape in &mut slide.shapes {
-            shape.id = self.pres.alloc_shape_id();
+            let id = self.pres.alloc_shape_id();
+            shapes.insert(std::mem::replace(&mut shape.id, id), id);
         }
+        slide.take_over_comments(&shapes, |id| self.pres.comment(id).is_some());
         let id = slide.id;
         self.put_slide(index, slide)?;
         Ok(id)
@@ -493,8 +501,14 @@ impl Tx<'_> {
         self.add_shape(slide, shape)
     }
 
+    /// Takes a shape off its slide. Comments on it stay, where it was.
     pub fn remove_shape(&mut self, id: ShapeId) -> Result<(), EditError> {
         let (slide_index, index) = self.locate(id)?;
+        let on = &self.pres.slides()[slide_index];
+        let slide = on.id;
+        for change in on.comments_left_by(&on.shapes[index]) {
+            self.push(Step::Comment { slide, change })?;
+        }
         self.list_shapes(slide_index, |shapes| Listed::removal(shapes, index))
     }
 
@@ -824,7 +838,7 @@ impl Tx<'_> {
         self.push(Step::Shapes { slide, list })
     }
 
-    fn push(&mut self, step: Step) -> Result<(), EditError> {
+    pub(crate) fn push(&mut self, step: Step) -> Result<(), EditError> {
         self.pres.apply_step(&step)?;
         push_joined(&mut self.steps, step);
         Ok(())

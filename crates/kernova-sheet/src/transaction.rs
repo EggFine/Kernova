@@ -185,7 +185,9 @@ impl Workbook {
         }
         let back = step.change.inverted();
         for sheet in self.sheets.iter().filter(|s| s.id == from || s.id == to) {
-            for (_, setting) in SheetProps::default().changes(&sheet.props) {
+            // Replies come after what they are to, and go before it.
+            let settings = SheetProps::default().changes(&sheet.props);
+            for (_, setting) in settings.into_iter().rev() {
                 let after = setting.follow(sheet.id, &step.change);
                 let before = after.and_then(|(id, after)| after.follow(id, &back));
                 match before {
@@ -614,7 +616,7 @@ impl Tx<'_> {
     }
 
     /// Sets one of a sheet's settings.
-    fn set(&mut self, sheet: SheetId, new: SheetSetting) -> Result<(), EditError> {
+    pub(crate) fn set(&mut self, sheet: SheetId, new: SheetSetting) -> Result<(), EditError> {
         let old = new.of(&self.sheet(sheet)?.props);
         if old == new {
             return Ok(());
