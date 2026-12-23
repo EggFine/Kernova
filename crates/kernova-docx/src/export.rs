@@ -22,7 +22,7 @@ pub(crate) mod tracked;
 
 pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxError> {
     let doc = &*doc.for_file();
-    let doc = &*doc.with_rows_marked(|_, _| true);
+    let doc = &*doc.with_rows_marked(|_, _, _| true);
     let numbering = NumberingIds::new(doc);
     let tracked = Tracked::new(doc);
     let mut links = Links::default();

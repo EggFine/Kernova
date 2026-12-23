@@ -1168,7 +1168,7 @@ impl Tree {
 
     /// A new part with this root, which declares all that it was made with.
     pub fn new(mut root: Elem) -> Tree {
-        if !root.declares {
+        if !root.declares || root.scope.outer.is_some() {
             let mut bindings: Vec<(String, String)> = Vec::new();
             let mut scope = Some(&*root.scope);
             while let Some(here) = scope {

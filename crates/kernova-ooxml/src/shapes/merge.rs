@@ -5,6 +5,7 @@ use crate::merge::Rules;
 use crate::tree::Elem;
 
 const RULES: Rules = Rules {
+    settings: |name| name == "a:ln",
     order: order_in,
     either: EITHER,
     whole: is_whole,

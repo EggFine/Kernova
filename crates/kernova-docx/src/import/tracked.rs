@@ -23,6 +23,8 @@ pub(super) struct Tracking {
     /// The ranges of moves that began and did not end yet: whether text was
     /// moved from there, and the id that names the end.
     open: Vec<(bool, String, MoveId)>,
+    /// The last one of each side that ended in the paragraph being read.
+    ended: [Option<MoveId>; 2],
 }
 
 /// What an element that holds changed text says of it.
@@ -69,8 +71,11 @@ impl Tracking {
         let is_from = mark.name.starts_with("w:moveFrom");
         let id = mark.attr("w:id").unwrap_or_default().trim();
         if mark.name.ends_with("End") {
-            self.open
-                .retain(|(from, open, _)| *from != is_from || open != id);
+            let is_it =
+                |(from, open, _): &mut (bool, String, MoveId)| *from == is_from && open == id;
+            if let Some((_, _, id)) = self.open.extract_if(.., is_it).last() {
+                self.ended[usize::from(is_from)] = Some(id);
+            }
             return;
         }
         let name = mark.attr("w:name").map(str::trim);
@@ -80,6 +85,15 @@ impl Tracking {
         let next = MoveId(self.moves.len() as u64 + 1);
         let moved = *self.moves.entry(name.to_owned()).or_insert(next);
         self.open.push((is_from, id.to_owned(), moved));
+    }
+
+    /// What the mark that ends the paragraph being read was moved with. It
+    /// is said before the text, in which that may begin or end.
+    fn mark_moved(&self, is_from: bool) -> Option<MoveId> {
+        let mut open = self.open.iter().rev();
+        let open = open.find(|(from, ..)| *from == is_from);
+        open.map(|(_, _, id)| *id)
+            .or(self.ended[usize::from(is_from)])
     }
 
     /// What there is to say of a text that is read in between, which knows
@@ -210,6 +224,7 @@ impl BodyReader<'_, '_> {
                 self.warnings.keep(Kept::Revisions, 1);
             }
         }
+        self.tracking.ended = [None; 2];
         for name in ["w:numPr", "w:sectPr"] {
             let own = ppr.and_then(|ppr| ppr.child(name));
             let count = own.map_or(0, changes_in);
@@ -223,6 +238,28 @@ impl BodyReader<'_, '_> {
             return;
         }
         paragraph.tracked = Rare::new(tracked);
+    }
+
+    /// Says of the mark that ends a paragraph with what it was moved, now
+    /// that the text before it was read.
+    pub(super) fn paragraph_moved(&self, ppr: Option<&Element>, paragraph: &mut Paragraph) {
+        let mark = ppr.and_then(|ppr| ppr.child("w:rPr"));
+        for element in mark.into_iter().flat_map(Element::elements) {
+            let is_from = element.is("w:moveFrom");
+            if !is_from && !element.is("w:moveTo") || paragraph.tracked.is_empty() {
+                continue;
+            }
+            let moved = self.tracking.mark_moved(is_from);
+            paragraph.tracked.change(|tracked| {
+                let side = match is_from {
+                    true => &mut tracked.deleted,
+                    false => &mut tracked.inserted,
+                };
+                if let Some(edit) = side {
+                    edit.moved = moved;
+                }
+            });
+        }
     }
 
     /// Whether a row was put in or taken out, as its `w:trPr` says.

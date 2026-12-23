@@ -5,21 +5,34 @@ use crate::step::{Lines, Part, Setting, Step};
 use crate::{
     Attribute, Block, BlockContent, BlockId, CellRef, ColumnAttribute, Document, EditError, LineId,
     LineSpacing, MAX_TABLE_SIZE, Paragraph, ParagraphAttribute, ParagraphProps, Position, Rare,
-    RowAttribute, TableAttribute, TableDef, TableId, TrackedRow, View,
+    RowAttribute, Stamp, TableAttribute, TableDef, TableId, TrackedRow, View,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// What is tracked of a row that someone puts in.
+fn row_put_in(by: Option<&Stamp>) -> Rare<TrackedRow> {
+    Rare::new(TrackedRow {
+        inserted: by.cloned().map(Into::into),
+        deleted: None,
+    })
+}
 
 impl Tx<'_> {
     /// Adds a table's grid, for paragraphs to fill, and returns its id. The
     /// edit fails unless it gives every cell a paragraph.
-    pub fn add_table(&mut self, mut table: TableDef) -> Result<TableId, EditError> {
+    pub fn add_table(&mut self, table: TableDef) -> Result<TableId, EditError> {
+        self.put_table(table, self.author.clone())
+    }
+
+    /// Adds a table's grid whose rows are marked as put in by someone.
+    fn put_table(&mut self, mut table: TableDef, by: Option<Stamp>) -> Result<TableId, EditError> {
         let id = self.doc.alloc_table_id();
         if !table.is_valid() {
             return Err(EditError::BrokenTable(id));
         }
         table.sort_merges();
         for row in &mut table.rows {
-            row.tracked = self.row_put_in();
+            row.tracked = row_put_in(by.as_ref());
         }
         self.push(Step::Add(Box::new(Part::Table(id, table))))?;
         Ok(id)
@@ -75,7 +88,7 @@ impl Tx<'_> {
         let index = self.doc.place_of(first).unwrap_or(index);
         let before = block_before(self.doc.all_blocks(), index);
         let last = ids[ids.len() - 1];
-        let id = self.add_table(table)?;
+        let id = self.put_table(table, self.tracks(Some(at.block)))?;
         let after = match (is_start, is_end) {
             (true, _) => before,
             (_, true) => Some(last),
@@ -123,8 +136,10 @@ impl Tx<'_> {
         let template = old.rows[index.saturating_sub(1).min(old.rows.len() - 1)].id;
         let ids = self.doc.alloc_row_ids(id, count);
         let mut grid = old.with_rows_inserted(index, &ids);
+        let place = self.table_range(id)?.start;
+        let by = self.tracks(Some(self.doc.all_blocks()[place].id));
         for row in &mut grid.rows[index..index + count] {
-            row.tracked = self.row_put_in();
+            row.tracked = row_put_in(by.as_ref());
         }
         self.rebuild_table(id, grid, |doc, cell| {
             let like = CellRef {
@@ -251,14 +266,6 @@ impl Tx<'_> {
         let grid = old.with_split(row, column);
         self.rebuild_table(id, grid, |doc, cell| {
             cell_paragraph(cell, like_paragraph(doc, &old, anchor).as_ref())
-        })
-    }
-
-    /// What is tracked of a row that is put in.
-    fn row_put_in(&self) -> Rare<TrackedRow> {
-        Rare::new(TrackedRow {
-            inserted: self.author.clone().map(Into::into),
-            deleted: None,
         })
     }
 

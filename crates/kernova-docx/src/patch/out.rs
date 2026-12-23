@@ -145,6 +145,7 @@ impl Out<'_, '_> {
         elem: &Elem,
         from: &str,
         elsewhere: bool,
+        there: &Scope,
     ) -> Result<Option<Elem>, DocxError> {
         let is_here = key(from) == key(&self.part);
         if is_here && !elsewhere {
@@ -153,7 +154,7 @@ impl Out<'_, '_> {
         if elem.is("w:footnoteReference") || elem.is("w:endnoteReference") {
             return self.copy_note(elem);
         }
-        let mut copy = elem.clone();
+        let mut copy = elem.portable(there);
         let mut ids: HashSet<String> = HashSet::new();
         copy.walk(&mut |inner| {
             let refs = inner.attrs().filter(|(name, _)| name.starts_with("r:"));

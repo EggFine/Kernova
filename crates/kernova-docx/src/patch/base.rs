@@ -1,16 +1,16 @@
 //! The file as it was read, with the numbers that its parts have in the
 //! document.
 
+use super::changes::MoveNames;
 use super::names::{Names, paragraphs, texts};
 use super::props::{FileIds, Format, Said};
-use super::ranges::MoveNames;
 use super::weave::At;
 use crate::import::Read;
 use crate::import::trace::{ParagraphTrace, Piece, TableTrace, TextTrace};
 use kernova_document::{
-    BlockId, Document, ImageData, ImageId, ListId, ListRef, PageEdge, PageKind, PageStories,
-    Paragraph, ParagraphFormat, ParagraphWas, Section, SectionId, StoryId, StyleId, TableDef,
-    TableId, TableRow,
+    BlockId, Document, ImageData, ImageId, LineId, ListId, ListRef, PageEdge, PageKind,
+    PageStories, Paragraph, ParagraphFormat, ParagraphWas, Section, SectionId, StoryId, StyleId,
+    TableDef, TableId, TableRow, TrackedEdit,
 };
 use kernova_ooxml::tree::{Elem, Scope};
 use std::borrow::Cow;
@@ -313,29 +313,70 @@ impl<'t> Base<'t> {
         self.read.document.story(id).is_some().then_some(id)
     }
 
-    /// Whether the file has a row that was put in or taken out as this one
-    /// was, without saying so of all that is in it.
-    pub fn says_only_of_row(&self, table: TableId, row: &TableRow) -> bool {
+    /// The document as the file is to say it: text in rows that were put in
+    /// or taken out is marked as that too, but not where the file has that
+    /// row without saying so of the text, or has the paragraph as it is.
+    pub fn with_rows_marked<'d>(&self, now: &'d Document) -> Cow<'d, Document> {
+        // Whether the file has said it of the row yet.
+        let mut rows: HashMap<(TableId, LineId), bool> = HashMap::new();
+        for (id, table) in now.tables() {
+            for row in table.rows.iter().filter(|row| !row.tracked.is_empty()) {
+                let is_known = self.has_row(*id, row);
+                if !is_known || !self.says_only_of_row(*id, row) {
+                    rows.insert((*id, row.id), is_known);
+                }
+            }
+        }
+        if rows.is_empty() {
+            return Cow::Borrowed(now);
+        }
+        let paragraphs = self.texts.iter().flat_map(|text| &text.paragraphs);
+        let there: HashMap<BlockId, &Paragraph> = paragraphs
+            .map(|paragraph| (paragraph.id, &paragraph.paragraph))
+            .collect();
+        now.with_rows_marked(|id, paragraph, row| {
+            let place = paragraph.cell.map(|cell| (cell.table, row.id));
+            let is_known = place.and_then(|place| rows.get(&place));
+            is_known.is_some_and(|is_known| {
+                !is_known || there.get(&id).is_none_or(|was| *was != paragraph)
+            }) && !self.is_added(id, paragraph, false)
+        })
+    }
+
+    /// Whether the file has a row that was put in or taken out as this was.
+    fn has_row(&self, table: TableId, row: &TableRow) -> bool {
+        let mut tables = self.texts.iter().filter_map(|text| text.table(table));
+        let rows = tables.next().map(|table| &table.def.rows);
+        let mut rows = rows.into_iter().flatten();
+        rows.any(|was| was.id == row.id && was.tracked == row.tracked)
+    }
+
+    /// Whether the file says that a row that it has was put in or taken out,
+    /// but not of the text in it.
+    fn says_only_of_row(&self, table: TableId, row: &TableRow) -> bool {
         let mut texts = self.texts.iter();
-        let Some((text, own)) = texts.find_map(|text| Some((text, text.table(table)?))) else {
+        let Some(text) = texts.find(|text| text.table(table).is_some()) else {
             return false;
         };
-        let was = own.def.rows.iter().find(|was| was.id == row.id);
-        if was.is_none_or(|was| was.tracked != row.tracked) {
-            return false;
-        }
-        let [inserted, deleted] = [row.inserted(), row.deleted()].map(|edit| edit.is_some());
+        let is_said = |put_in: Option<&TrackedEdit>, taken_out: Option<&TrackedEdit>| {
+            (put_in.is_some() || row.inserted().is_none())
+                && (taken_out.is_some() || row.deleted().is_none())
+        };
+        let is_unsaid = |paragraph: &&Paragraph| {
+            let mut runs = paragraph.runs.iter().map(|run| &run.props);
+            !is_said(paragraph.mark_inserted(), paragraph.mark_deleted())
+                || runs.any(|props| !is_said(props.inserted(), props.deleted()))
+        };
         let paragraphs = text.in_table(table).iter();
-        let mut paragraphs = paragraphs.map(|b| &text.paragraphs[*b].paragraph);
-        paragraphs.any(|paragraph| {
-            let (put_in, taken_out) = (paragraph.mark_inserted(), paragraph.mark_deleted());
-            let mark = (put_in.is_some(), taken_out.is_some());
-            let runs = paragraph.runs.iter().map(|run| &run.props);
-            let runs = runs.map(|props| (props.inserted().is_some(), props.deleted().is_some()));
-            let is_said = |(put_in, taken_out)| (put_in || !inserted) && (taken_out || !deleted);
-            paragraph.cell.is_some_and(|cell| cell.row == row.id)
-                && !runs.chain([mark]).all(is_said)
-        })
+        let paragraphs = paragraphs.map(|b| &text.paragraphs[*b].paragraph);
+        // An empty paragraph may be one that a cell is only given here.
+        let (empty, others): (Vec<&Paragraph>, Vec<&Paragraph>) = paragraphs
+            .filter(|p| p.cell.is_some_and(|cell| cell.row == row.id))
+            .partition(|p| p.is_empty());
+        match others.is_empty() {
+            true => empty.iter().all(is_unsaid),
+            false => others.iter().any(is_unsaid),
+        }
     }
 
     /// The names that moves have in the file.
@@ -456,9 +497,12 @@ impl<'t> Base<'t> {
             mark: [now.mark_inserted(), now.mark_deleted()],
             before: formatted(now).map(|was| {
                 let ParagraphFormat { style, props, list } = &was.format;
-                // What its table says of it, it need not have said.
-                let from = from
-                    .filter(|from| ids.is_unspaced(from, now) && from.paragraph.props == *props);
+                // What its table said of it, it need not have said.
+                let from = from.filter(|from| {
+                    ids.is_unspaced(from, now)
+                        && !ids.is_unspaced_as(from, now, style)
+                        && from.paragraph.props == *props
+                });
                 let format = Format {
                     style,
                     props: from.map_or(props, |from| &from.trace.own),

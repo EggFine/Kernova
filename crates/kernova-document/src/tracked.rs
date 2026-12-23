@@ -9,8 +9,8 @@
 //! request and edits made at once need nothing new.
 
 use crate::{
-    Block, Document, LineId, ListRef, Paragraph, ParagraphProps, RunProps, SectionId, Stamp,
-    StyleId, TableId, TableRow, View,
+    Block, BlockId, Document, LineId, ListRef, Paragraph, ParagraphProps, RunProps, SectionId,
+    Stamp, StyleId, TableId, TableRow, View,
 };
 use kernova_history::{Attribute, Change, attributes};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -469,38 +469,42 @@ impl Document {
         Cow::Owned(doc)
     }
 
-    /// The document with everything in some rows of tables that were put in
-    /// or taken out marked as that too. Here a row says so for all that is
-    /// in it, but Word says it of the text as well.
+    /// The document with the text in rows of tables that were put in or taken
+    /// out marked as that too. Here a row says so for all that is in it, but
+    /// Word says it of the text as well. `is_picked` tells of a paragraph and
+    /// the row it is in whether to do so.
     pub fn with_rows_marked(
         &self,
-        is_picked: impl Fn(TableId, &TableRow) -> bool,
+        is_picked: impl Fn(BlockId, &Paragraph, &TableRow) -> bool,
     ) -> Cow<'_, Document> {
-        let mut picked: HashMap<(TableId, LineId), TrackedRow> = HashMap::new();
-        for (id, table) in self.tables() {
-            for row in &table.rows {
-                if let Some(tracked) = row.tracked.get().filter(|_| is_picked(*id, row)) {
-                    picked.insert((*id, row.id), tracked.clone());
-                }
-            }
-        }
-        if picked.is_empty() {
+        let tables = self.tables().iter();
+        let rows: HashMap<(TableId, LineId), &TableRow> = tables
+            .flat_map(|(id, table)| table.rows.iter().map(|row| ((*id, row.id), row)))
+            .filter(|(_, row)| !row.tracked.is_empty())
+            .collect();
+        if rows.is_empty() {
             return Cow::Borrowed(self);
         }
         let mut doc = self.clone();
-        let paragraphs = doc.all_blocks_mut().iter_mut();
-        for paragraph in paragraphs.filter_map(Block::as_paragraph_mut) {
-            let row = paragraph.cell.map(|cell| (cell.table, cell.row));
-            let Some(row) = row.and_then(|row| picked.get(&row)) else {
+        for block in doc.all_blocks_mut() {
+            let id = block.id;
+            let Some(paragraph) = block.as_paragraph_mut() else {
                 continue;
             };
+            let row = paragraph
+                .cell
+                .and_then(|cell| rows.get(&(cell.table, cell.row)));
+            let Some(row) = row.filter(|row| is_picked(id, paragraph, row)) else {
+                continue;
+            };
+            let says = row.tracked.get().cloned().unwrap_or_default();
             let say = |inserted: &mut Option<Box<TrackedEdit>>,
                        deleted: &mut Option<Box<TrackedEdit>>| {
                 if inserted.is_none() {
-                    inserted.clone_from(&row.inserted);
+                    inserted.clone_from(&says.inserted);
                 }
                 if deleted.is_none() {
-                    deleted.clone_from(&row.deleted);
+                    deleted.clone_from(&says.deleted);
                 }
             };
             paragraph

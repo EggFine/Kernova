@@ -8,8 +8,8 @@ use crate::import::read;
 use crate::units::{half_points, unsigned_twips};
 use crate::{DocxError, theme};
 use kernova_document::{
-    BlockId, CommentThread, Document, IMAGE_CHAR, Paragraph, Position, RunProps, Section, StoryId,
-    StoryKind, StyleId, TableDef, TrackedEdit,
+    BlockId, CommentThread, Document, IMAGE_CHAR, Paragraph, ParagraphProps, Position, Range,
+    RunProps, Section, StoryId, StoryKind, StyleId, TableDef, TrackedEdit,
 };
 use kernova_ooxml::edit::new_faults;
 use std::collections::HashMap;
@@ -175,7 +175,8 @@ fn comment_difference(
     };
     let of = |doc: &Document, threads: Vec<CommentThread>| -> Vec<(_, _, Vec<StoryId>)> {
         let found = threads.iter().map(|thread| {
-            let on = [thread.on.start, thread.on.end].map(|at| place(doc, at));
+            let on = without_empty_ends(doc, thread.on);
+            let on = [on.start, on.end].map(|at| place(doc, at));
             (on, said(doc, thread), thread.comments().collect())
         });
         found.collect()
@@ -386,6 +387,36 @@ fn paragraph_difference(
     found
 }
 
+/// What a comment is on without the empty paragraphs at its ends, which are
+/// not commented on unless there is nothing else.
+fn without_empty_ends(doc: &Document, on: Range) -> Range {
+    let is_empty = |at: Position| doc.paragraph(at.block).is_some_and(Paragraph::is_empty);
+    let ends = [is_empty(on.start), is_empty(on.end)];
+    if on.start.block == on.end.block || ends == [false, false] {
+        return on;
+    }
+    let all = doc.paragraphs().skip_while(|(id, _)| *id != on.start.block);
+    let mut inside = Vec::new();
+    for (id, paragraph) in all {
+        if !paragraph.is_empty() {
+            inside.push(Range::new(
+                Position::new(id, 0),
+                Position::new(id, paragraph.len()),
+            ));
+        }
+        if id == on.end.block {
+            break;
+        }
+    }
+    let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
+        return on;
+    };
+    Range::new(
+        if ends[0] { first.start } else { on.start },
+        if ends[1] { last.end } else { on.end },
+    )
+}
+
 /// The letters of a paragraph that a file can hold, with their formatting.
 fn letters(paragraph: &Paragraph) -> impl Iterator<Item = (char, &RunProps)> {
     paragraph.runs.iter().flat_map(|run| {
@@ -422,8 +453,35 @@ fn paragraph_change_difference(a: &Paragraph, b: &Paragraph) -> Option<&'static 
     {
         return Some("w:pPr w:author");
     }
-    let by = |paragraph| base::formatted(paragraph).map(|was| was.by.author.clone());
-    (by(a) != by(b)).then_some("w:pPrChange")
+    let is_same = match (base::formatted(a), base::formatted(b)) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let (x, y) = (&a.format, &b.format);
+            a.by.author.name().trim() == b.by.author.name().trim()
+                && x.props.alignment == y.props.alignment
+                && x.list.map(|list| list.level) == y.list.map(|list| list.level)
+        }
+        // What the file does not say is what a table's style says, so that
+        // it can be as it was once the file is read.
+        (None, Some(was)) => {
+            let (was, now) = (&was.format.props, &a.props);
+            let lengths = |props: &ParagraphProps| {
+                [
+                    props.indent_left,
+                    props.indent_right,
+                    props.first_line_indent,
+                    props.space_before,
+                    props.space_after,
+                ]
+            };
+            let mut lengths = lengths(was).into_iter().zip(lengths(now));
+            lengths.all(|(a, b)| a.zip(b).map_or(a == b, |(a, b)| (a - b).abs() < 0.1))
+                && was.alignment == now.alignment
+                && was.line_spacing == now.line_spacing
+        }
+        (Some(_), None) => false,
+    };
+    (!is_same).then_some("w:pPrChange")
 }
 
 /// What letters with these properties look different in.
@@ -443,10 +501,16 @@ fn look_difference(a: &RunProps, b: &RunProps) -> Option<&'static str> {
         ("w:rFonts", name(&a.font_family) == name(&b.font_family)),
         ("w:ins w:author", is_by_same(a.inserted(), b.inserted())),
         ("w:del w:author", is_by_same(a.deleted(), b.deleted())),
-        (
-            "w:rPrChange",
-            formatted(a).map(|was| &was.by.author) == formatted(b).map(|was| &was.by.author),
-        ),
+        ("w:rPrChange", {
+            match (formatted(a), formatted(b)) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    a.by.author.name().trim() == b.by.author.name().trim()
+                        && look_difference(&a.props, &b.props).is_none()
+                }
+                _ => false,
+            }
+        }),
     ];
     same.iter().find(|(_, same)| !same).map(|(name, _)| *name)
 }

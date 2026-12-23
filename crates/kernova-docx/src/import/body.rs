@@ -516,9 +516,6 @@ impl<'a, 'b> BodyReader<'a, 'b> {
 
     fn paragraph(&mut self, p: &Element) {
         let ppr = p.child("w:pPr");
-        if ppr.is_some_and(|ppr| ppr.child("w:pPrChange").is_some()) {
-            self.warnings.keep(Kept::Revisions, 1);
-        }
         let raw = ppr.map(RawParagraph::parse).unwrap_or_default();
         let (format, own) = self.paragraph_format(&raw);
         let ParagraphFormat { style, props, list } = format;
@@ -536,6 +533,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         let base = RunProps::default();
         self.font_size = self.styles.font_size(&paragraph.style);
         self.inline(p, &mut paragraph, &base, None);
+        self.paragraph_moved(ppr, &mut paragraph);
         let pieces = std::mem::take(&mut self.pieces);
         if let Some(trace) = self.trace.as_mut().and_then(Trace::text)
             && let Some(place) = place(p)

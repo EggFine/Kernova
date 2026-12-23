@@ -15,6 +15,7 @@
 mod arrange;
 mod atoms;
 mod base;
+mod changes;
 mod check;
 mod comments;
 mod lists;
@@ -38,6 +39,7 @@ use crate::vocab::{NS_A, REL_FOOTER, REL_HEADER, REL_THEME};
 use crate::{DocxError, Exported, FileKind, theme};
 use arrange::{Node, arrange};
 use base::{Base, BaseText};
+use changes::MoveNames;
 use kernova_document::{
     BlockId, Document, ImageId, PageEdge, Paragraph, SourceFile, StoryId, StoryKind, StyleId,
     TableId,
@@ -47,7 +49,7 @@ use kernova_ooxml::tree::{Elem, Item, Scope, Tree};
 use notes::Refs;
 use out::{Out, Shared};
 use props::FileIds;
-use ranges::{MoveNames, Thread};
+use ranges::Thread;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use weave::{Weaver, Woven};
@@ -68,7 +70,7 @@ pub(crate) fn patch(
         read.unname();
     }
     let base = Base::new(&read, source.ids(), now);
-    let now = &*now.with_rows_marked(|table, row| !base.says_only_of_row(table, row));
+    let now = &*base.with_rows_marked(now);
     let mut editor = Editor::open(source.bytes())?;
     let convert =
         kind.is_some_and(|kind| editor.content_type(&read.main) != Some(kind.content_type()));
@@ -319,7 +321,7 @@ impl<'p> Patch<'p, '_> {
         if !new.gone.is_empty() || is_body && !self.threads.is_empty() {
             ranges::clean(&mut root, &new.gone);
         }
-        ranges::finish_changes(&mut root, text.root, &mut self.moves);
+        changes::finish_changes(&mut root, text.root, &mut self.moves);
         let now = Refs::of(&root);
         let mut tree = (*self.base.read.trace.texts[text.index].tree).clone();
         tree.root = root;
@@ -351,6 +353,7 @@ impl<'p> Patch<'p, '_> {
         let blocks = new.blocks();
         let items = self.holder(&text, &holder, blocks, &mut new)?;
         root.items_mut().extend(items);
+        changes::finish_changes(&mut root, &holder, &mut self.moves);
         self.shared.editor.put_tree(&part, &Tree::new(root))?;
         let kind = self.shared.kind(kind);
         let main = &self.base.read.main;

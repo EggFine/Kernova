@@ -23,6 +23,7 @@ pub(super) const WORD: Rules = Rules {
     // Both give text a background, and Kernova reads either.
     either: &[&["w:highlight", "w:shd"]],
     whole: |_, _| false,
+    settings: |name| matches!(name, "w:rPr" | "w:pPr"),
     rivals,
 };
 
@@ -297,11 +298,21 @@ impl FileIds {
     /// Whether what a table said of a paragraph of the file no longer holds,
     /// since it has left that, or is of another style.
     pub fn is_unspaced(&self, was: &BaseParagraph<'_>, now: &Paragraph) -> bool {
+        self.is_unspaced_as(was, now, &now.style)
+    }
+
+    /// The same, for where a paragraph is now in a style that it has or had.
+    pub fn is_unspaced_as(
+        &self,
+        was: &BaseParagraph<'_>,
+        now: &Paragraph,
+        style: &StyleId,
+    ) -> bool {
         let table = |paragraph: &Paragraph| paragraph.cell.map(|cell| cell.table);
         was.is_spaced_by_table()
             && (table(&was.paragraph) != table(now)
-                || was.paragraph.style != now.style
-                || self.respaced.contains(&now.style))
+                || was.paragraph.style != *style
+                || self.respaced.contains(style))
     }
 
     pub fn is_changed(&self, list: Option<ListRef>) -> bool {
@@ -335,7 +346,7 @@ pub(super) fn sign(elem: &mut Elem, by: &Stamp) {
 }
 
 /// The number of a change that has none yet. See
-/// [`number_changes`](super::ranges::number_changes).
+/// [`finish_changes`](super::changes::finish_changes).
 pub(super) const NO_NUMBER: &str = "new";
 
 /// An element that says who made a change.
@@ -406,6 +417,9 @@ pub(super) fn restyle(holder: &mut Elem, was: &RunProps, now: &RunProps, ids: &F
     }
     merge(holder, NAME, &old, &new);
     if changed == changes {
+        if changes.is_none() {
+            before.forget(holder);
+        }
         return;
     }
     let change = changes.map(|was| (&was.by, written(&was.props)));
@@ -450,15 +464,21 @@ impl Before<'_> {
         true
     }
 
+    /// Leaves out a change that did nothing one could see, once the settings
+    /// are others: it would seem to have made that difference.
+    fn forget(&mut self, holder: &mut Elem) {
+        if let Some(own) = holder.child_mut(self.name) {
+            own.remove(self.change);
+        }
+        drop_empty(holder, self.name);
+    }
+
     /// Says who made a change, and with which settings before; or that there
     /// was none. `known` are the settings that the file is known to give for
     /// before, or to have had.
     fn say(&mut self, holder: &mut Elem, change: Option<(&Stamp, Elem)>, known: &Elem) {
         let Some((by, was)) = change else {
-            if let Some(own) = holder.child_mut(self.name) {
-                own.remove(self.change);
-            }
-            drop_empty(holder, self.name);
+            self.forget(holder);
             return;
         };
         let there = self.own.as_ref().and_then(|own| own.child(self.change));
@@ -567,6 +587,8 @@ pub(super) fn respace(holder: &mut Elem, was: Said<'_>, now: Said<'_>, ids: &Fil
         let known = changed.map_or(old, |(_, was)| was);
         let changes = changes.as_ref().map(|(by, was)| (by, was.clone()));
         before.say(holder, changes, &known);
+    } else if changes.is_none() && old.to_xml() != new.to_xml() {
+        before.forget(holder);
     }
 }
 

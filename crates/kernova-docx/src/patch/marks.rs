@@ -300,7 +300,7 @@ impl Marks {
 
 /// The letters from one place to before another. The ends of paragraphs
 /// count only where there is nothing else.
-fn between(from: At, to: At, letters: &dyn Letters) -> impl Iterator<Item = At> {
+pub(super) fn between(from: At, to: At, letters: &dyn Letters) -> impl Iterator<Item = At> {
     let mut found = Vec::new();
     let mut ends = Vec::new();
     for b in from.0..=to.0 {

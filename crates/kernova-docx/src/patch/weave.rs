@@ -202,7 +202,13 @@ impl<'w, 't> Weaver<'w, 't> {
                     }
                     _ => false,
                 };
-                places == Some((Some(first), Some(last))) && !is_followed
+                // Where text was moved out of it, the marks could go along.
+                let is_whole = || {
+                    let all = was.get(id).map(|(a, b)| marks::between(*a, *b, self));
+                    let places = all.into_iter().flatten().filter_map(|at| self.now_at(at));
+                    places.is_sorted()
+                };
+                places == Some((Some(first), Some(last))) && !is_followed && is_whole()
             };
             let scope = self.text.scope();
             match now.get(id).copied() {
@@ -819,18 +825,11 @@ impl<'w, 't> Weaver<'w, 't> {
         let mut waiting: Vec<(Place, usize)> = Vec::new();
         let first_kept = found[..letters.len()].iter().position(Option::is_some);
         for (i, (letter, props)) in letters.iter().enumerate() {
-            if let Some(marks) = self.marks.before.remove(&(n, i)) {
-                self.finish(&mut text, &mut leaves);
-                for atom in waiting.drain(..) {
-                    leaves.push(self.kept_leaf(atom));
-                }
-                let chain = self.around(props, found[i], origins[i], n);
-                put_marks(marks, &chain, &mut leaves);
-            }
             let is_new = found[i].is_none();
             if is_new {
                 // New text at the end of a field goes behind it: the field
-                // would take it along when it is worked out again.
+                // would take it along when it is worked out again. All else
+                // that waits comes behind the new text.
                 let is_first = i == 0 || found[i - 1].is_some();
                 let is_inside = |weaver: &Self| {
                     let link = props.link.as_ref();
@@ -847,20 +846,31 @@ impl<'w, 't> Weaver<'w, 't> {
                         }
                     }
                 }
-                if first_kept.is_some_and(|first| i == 0 && first > 0) {
-                    // Before all else in the paragraph, but behind the marks
-                    // that start there.
-                    let first = Spot::Before((n, first_kept.unwrap_or(0)));
-                    self.flush_marks(first, &mut leaves);
-                }
-            } else {
-                let more = self.spots.remove(&Spot::Before((n, i))).unwrap_or_default();
-                if !waiting.is_empty() || !more.is_empty() {
-                    self.finish(&mut text, &mut leaves);
-                }
-                for atom in waiting.drain(..).chain(more) {
+            } else if !waiting.is_empty() {
+                self.finish(&mut text, &mut leaves);
+                for atom in waiting.drain(..) {
                     leaves.push(self.kept_leaf(atom));
                 }
+            }
+            if let Some(marks) = self.marks.before.remove(&(n, i)) {
+                self.finish(&mut text, &mut leaves);
+                let chain = self.around(props, found[i], origins[i], n);
+                put_marks(marks, &chain, &mut leaves);
+            }
+            if !is_new {
+                let more = self.spots.remove(&Spot::Before((n, i))).unwrap_or_default();
+                if !more.is_empty() {
+                    self.finish(&mut text, &mut leaves);
+                }
+                for atom in more {
+                    leaves.push(self.kept_leaf(atom));
+                }
+            } else if let Some(first) = first_kept.filter(|first| i == 0 && *first > 0) {
+                // Before all else in the paragraph, but behind the marks
+                // that start there, and in a field if it is the same link.
+                let link = found[first].and_then(|at| self.link_of(at));
+                let is_inside = link.is_some() && link == props.link.as_ref();
+                self.flush_marks(Spot::Before((n, first)), is_inside, &mut leaves);
             }
             self.letter(
                 n,
@@ -872,11 +882,6 @@ impl<'w, 't> Weaver<'w, 't> {
                 &mut leaves,
                 out,
             )?;
-            if let Some(marks) = self.marks.after.remove(&(n, i)) {
-                self.finish(&mut text, &mut leaves);
-                let chain = self.around(props, found[i], origins[i], n);
-                put_marks(marks, &chain, &mut leaves);
-            }
             if !is_new {
                 waiting = self.spots.remove(&Spot::After((n, i))).unwrap_or_default();
                 // The rest of a field follows at once.
@@ -892,6 +897,11 @@ impl<'w, 't> Weaver<'w, 't> {
                         }
                     }
                 }
+            }
+            if let Some(marks) = self.marks.after.remove(&(n, i)) {
+                self.finish(&mut text, &mut leaves);
+                let chain = self.around(props, found[i], origins[i], n);
+                put_marks(marks, &chain, &mut leaves);
             }
         }
         self.finish(&mut text, &mut leaves);
@@ -1014,14 +1024,16 @@ impl<'w, 't> Weaver<'w, 't> {
         source.is_some_and(|source| marks::ends_field(source.atoms[atom].item))
     }
 
-    /// Puts down the marks that stand first at a spot, up to a field.
-    fn flush_marks(&mut self, spot: Spot, leaves: &mut Vec<Leaf>) {
+    /// Puts down the marks that stand first at a spot, up to a field or
+    /// `with_field`.
+    fn flush_marks(&mut self, spot: Spot, with_field: bool, leaves: &mut Vec<Leaf>) {
         let atoms = self.spots.remove(&spot).unwrap_or_default();
         let starts_field = |(b, atom): &(Place, usize)| {
             let source = self.sources[*b].as_ref();
             source.is_some_and(|source| marks::is_field_mark(source.atoms[*atom].item))
         };
-        let count = atoms.iter().position(starts_field).unwrap_or(atoms.len());
+        let field = atoms.iter().position(starts_field);
+        let count = field.filter(|_| !with_field).unwrap_or(atoms.len());
         for atom in &atoms[..count] {
             leaves.push(self.kept_leaf(*atom));
         }
@@ -1233,7 +1245,8 @@ impl<'w, 't> Weaver<'w, 't> {
             .is_some_and(|(around, _)| around.is("w:r"));
         // One that a cut took away can come back as it was.
         let is_elsewhere = text.index != self.text.index || self.is_kept((b, letter));
-        let Some(mut copy) = out.copy_object(elem, text.part, is_elsewhere)? else {
+        let there = self.text.scope();
+        let Some(mut copy) = out.copy_object(elem, text.part, is_elsewhere, there)? else {
             return Ok(None);
         };
         if !is_same_size(&was, &now) {
@@ -1275,7 +1288,10 @@ impl<'w, 't> Weaver<'w, 't> {
         let Some((b, letter)) = origin else {
             let now = self.look(props);
             let link = link(props).map(Wrap::Link);
-            return link.into_iter().chain([Wrap::Run(None, 0, now)]).collect();
+            let mut chain: Vec<Wrap> = link.into_iter().chain([Wrap::Run(None, 0, now)]).collect();
+            let new = edits(props).map(|edit| edit.cloned().map(Rc::new));
+            self.put_edits(&mut chain, new);
+            return chain;
         };
         // Text that was copied from elsewhere, or takes after text that is
         // gone, has only its look from there.
@@ -1626,6 +1642,13 @@ pub(super) fn as_second(elem: &mut Elem) {
     elem.remove_attr("w14:textId");
     if let Some(props) = elem.child_mut("w:pPr") {
         props.remove("w:sectPr");
+    }
+    forget_changes(elem);
+}
+
+/// Takes off a paragraph what is said of changes to it as a whole.
+pub(super) fn forget_changes(elem: &mut Elem) {
+    if let Some(props) = elem.child_mut("w:pPr") {
         props.remove("w:pPrChange");
         if let Some(mark) = props.child_mut("w:rPr") {
             for name in ["w:ins", "w:del", "w:moveFrom", "w:moveTo"] {
