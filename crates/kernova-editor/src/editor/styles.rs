@@ -131,16 +131,21 @@ pub fn goes_round(doc: &Document, style: &StyleId, base: &StyleId) -> bool {
     false
 }
 
+/// How much of a style's name its id has at most.
+const MOST_LETTERS: usize = 60;
+
 /// An id for a new style of a name: the letters and digits of it that any
 /// program reads, as Word makes one.
 pub fn new_style_id(doc: &Document, name: &str) -> StyleId {
-    let letters: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
-    let stem = match letters.is_empty() {
-        true => "Style".to_owned(),
-        false => letters,
-    };
+    let letters = name.chars().filter(char::is_ascii_alphanumeric);
+    let letters: String = letters.take(MOST_LETTERS).collect();
     let is_free = |id: &StyleId| !doc.styles().contains(id);
-    let first = (!name.is_empty() && name.is_ascii()).then(|| StyleId::new(stem.clone()));
+    let is_readable = name.is_ascii() && !letters.is_empty();
+    let stem = match is_readable {
+        true => letters,
+        false => "Style".to_owned(),
+    };
+    let first = is_readable.then(|| StyleId::new(stem.clone()));
     let numbered = (1..).map(|number| StyleId::new(format!("{stem}{number}")));
     let mut ids = first.into_iter().chain(numbered);
     ids.find(is_free).unwrap_or(StyleId::NORMAL)
