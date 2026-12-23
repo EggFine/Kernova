@@ -7,7 +7,7 @@
 
 use crate::attributes::{StyleAttribute, ThemeAttribute};
 use crate::step::{Part, Setting, Step};
-use crate::{Block, Document, Paragraph, Section, Settings, Style, StyleId, ThemeFonts};
+use crate::{Block, Document, Paragraph, Section, Settings, StyleId, ThemeFonts};
 use kernova_theme::Palette;
 
 impl Paragraph {
@@ -99,11 +99,7 @@ impl Document {
     /// set for headers and footers, fields, a theme, and colors and fonts
     /// that follow it.
     pub fn format_version(&self) -> u32 {
-        let text = self
-            .all_paragraphs()
-            .flat_map(|(_, paragraph)| &paragraph.runs);
-        let styles = self.styles().iter().map(|style: &Style| &style.run);
-        let mut props = text.map(|run| &run.props).chain(styles);
+        let mut props = self.run_props();
         // The paper and margins are all version 1 has of a section.
         let last = Section {
             page: *self.page(),

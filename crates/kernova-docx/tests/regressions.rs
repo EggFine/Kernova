@@ -265,7 +265,7 @@ fn default_spacing_in_lines_reaches_normal_with_indents_in_characters() {
 }
 
 #[test]
-fn theme_fonts_are_kept_as_typefaces() {
+fn fonts_go_on_following_the_theme() {
     let theme = r#"<?xml version="1.0" encoding="UTF-8"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:fontScheme name="Office"><a:majorFont><a:latin typeface="等线 Light"/><a:ea typeface=""/><a:cs typeface=""/><a:font script="Hans" typeface="等线 Light"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/><a:font script="Hans" typeface="等线"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#;
     let docx = Docx {
         body: r#"<w:p><w:r><w:t>Hello 你好</w:t></w:r></w:p><w:p><w:r><w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:ascii="Arial" w:eastAsiaTheme="majorEastAsia"/></w:rPr><w:t>标题</w:t></w:r></w:p>"#,
@@ -281,25 +281,27 @@ fn theme_fonts_are_kept_as_typefaces() {
     let imported = kernova_docx::import(&bytes).unwrap();
     let doc = &imported.document;
     let normal = &doc.styles().get(&StyleId::NORMAL).unwrap().run;
-    assert_eq!(normal.font_family.as_deref(), Some("Calibri"));
-    assert_eq!(normal.font_family_east_asia.as_deref(), Some("等线"));
+    assert_eq!(normal.font_family.as_deref(), Some("+mn-lt"));
+    assert_eq!(normal.font_family_east_asia.as_deref(), Some("+mn-ea"));
     // The theme font supersedes the typeface written beside it.
     let heading = doc.paragraphs().nth(1).unwrap().1;
-    assert_eq!(
-        heading.runs[0].props.font_family.as_deref(),
-        Some("等线 Light")
-    );
-    assert_eq!(
-        heading.runs[0].props.font_family_east_asia.as_deref(),
-        Some("等线 Light")
-    );
+    let props = &heading.runs[0].props;
+    assert_eq!(props.font_family.as_deref(), Some("+mj-lt"));
+    let shown = doc.effective_run_props(heading, props);
+    assert_eq!(shown.font_family.as_deref(), Some("等线 Light"));
+    assert_eq!(shown.font_family_east_asia.as_deref(), Some("等线 Light"));
+
+    // A file of Kernova's own has the theme too.
     let mut alone = doc.clone();
     alone.set_source(None);
-    let styles = part(&kernova_docx::export(&alone).unwrap(), "word/styles.xml").unwrap();
-    assert!(
-        styles.contains("Calibri") && styles.contains("等线"),
-        "{styles}"
-    );
+    let alone = kernova_docx::export(&alone).unwrap();
+    let styles = part(&alone, "word/styles.xml").unwrap();
+    let names =
+        r#"w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia""#;
+    assert!(styles.contains(names), "{styles}");
+    let back = kernova_docx::import(&alone).unwrap().document;
+    assert_eq!(back.theme(), doc.theme());
+    assert_eq!(back.styles(), doc.styles());
 }
 
 #[test]

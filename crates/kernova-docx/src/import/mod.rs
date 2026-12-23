@@ -8,11 +8,11 @@ mod pictures;
 mod props;
 mod sections;
 pub(crate) mod styles;
-mod theme;
 pub(crate) mod trace;
 
 use crate::DocxError;
 use crate::package::{Package, rel_type};
+use crate::theme::Themed;
 use crate::units::parse_length;
 use crate::xml::Element;
 use body::BodyReader;
@@ -21,7 +21,6 @@ use numbering::Numbering;
 use pictures::Pictures;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use styles::StyleSheet;
-use theme::ThemeFonts;
 use trace::Trace;
 
 /// How the type of the relationship to a document's macros ends.
@@ -156,6 +155,8 @@ pub(crate) struct Read {
     pub main: String,
     /// The file's styles by their ids in the document.
     pub styles: HashMap<StyleId, String>,
+    /// Whether it has a theme that can be read.
+    pub has_theme: bool,
     /// The paragraph styles that put a paragraph in a list.
     pub numbered: HashSet<StyleId>,
     /// The parts of the pictures.
@@ -218,13 +219,15 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         .filter(|pitch| *pitch > 0.0)
         .unwrap_or(DEFAULT_LINE_PITCH);
 
-    // An unreadable theme only loses the fonts it names; the typefaces
-    // written beside them stand in.
-    let theme = rels
-        .part_of_type(rel_type::THEME)
-        .and_then(|part| package.read_xml(part).ok().flatten())
-        .map(|root| ThemeFonts::parse(&root))
-        .unwrap_or_default();
+    // An unreadable theme only loses that the text follows it: how it looks
+    // is written beside.
+    let mut beside = |kind| {
+        let part = rels.part_of_type(kind)?;
+        package.read_xml(part).ok().flatten()
+    };
+    let (theme, settings) = (beside(rel_type::THEME), beside(rel_type::SETTINGS));
+    let theme = Themed::new(theme.as_ref(), settings.as_ref());
+    let own_theme = theme.file.clone();
     let styles = match rels.part_of_type(rel_type::STYLES) {
         Some(part) => match package.read_xml(part) {
             Ok(Some(root)) => StyleSheet::parse(&root, line_pitch, theme),
@@ -262,15 +265,15 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
 
     let mut builder = Document::builder();
     builder.meta = meta;
-    builder.settings.different_even_pages = rels
-        .part_of_type(rel_type::SETTINGS)
-        .and_then(|part| package.read_xml(part).ok().flatten())
-        .and_then(|settings| {
-            settings
-                .child("w:evenAndOddHeaders")
-                .and_then(props::on_off)
-        })
-        .unwrap_or(false);
+    let has_theme = own_theme.is_some();
+    if let Some(own) = own_theme {
+        builder.theme = own.theme;
+    }
+    let even_pages = settings.as_ref().and_then(|settings| {
+        let even = settings.child("w:evenAndOddHeaders")?;
+        props::on_off(even)
+    });
+    builder.settings.different_even_pages = even_pages.unwrap_or(false);
     let mut reader = BodyReader::new(
         &mut builder,
         &styles,
@@ -301,6 +304,7 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         kept: warnings.kept(),
         main,
         styles: ids,
+        has_theme,
         numbered,
         pictures,
         trace: trace.unwrap_or_default(),

@@ -10,6 +10,7 @@
 mod export;
 mod import;
 mod patch;
+mod theme;
 mod units;
 mod vocab;
 

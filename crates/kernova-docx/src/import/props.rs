@@ -1,6 +1,6 @@
 //! Reading `w:pPr` and `w:rPr`.
 
-use super::theme::ThemeFonts;
+use crate::theme::{FILL_COLOR, TEXT_COLOR, Themed};
 use crate::units::{parse_length, parse_number};
 use crate::vocab::HIGHLIGHT_COLORS;
 use crate::xml::Element;
@@ -262,8 +262,8 @@ pub(crate) struct RawRun {
 }
 
 impl RawRun {
-    /// Reads a `w:rPr`. `theme` gives the typefaces of theme fonts.
-    pub fn parse(rpr: &Element, theme: &ThemeFonts) -> Self {
+    /// Reads a `w:rPr` of a file with this theme.
+    pub fn parse(rpr: &Element, theme: &Themed) -> Self {
         let mut raw = RawRun::default();
         let mut highlight = None;
         let mut shading = None;
@@ -273,13 +273,15 @@ impl RawRun {
                 "w:rStyle" => raw.style = child.attr("w:val").map(|id| id.trim().to_owned()),
                 "w:rFonts" => {
                     // A theme font supersedes the typeface written beside
-                    // it, which stands in only where the theme gives none.
+                    // it, which stands in where the theme gives none.
                     let font = |theme_font: &str, name: &str| {
-                        let themed = child.attr(theme_font).and_then(|font| theme.typeface(font));
-                        themed
-                            .or_else(|| child.attr(name).map(str::trim))
-                            .filter(|font| !font.is_empty())
-                            .map(str::to_owned)
+                        let themed = child.attr(theme_font).and_then(|font| theme.font(font));
+                        let named = child.attr(name).map(str::trim);
+                        let named = named.filter(|font| !font.is_empty());
+                        match themed {
+                            Some((font, true)) => Some(font.to_owned()),
+                            themed => (named.or(themed.map(|(font, _)| font))).map(str::to_owned),
+                        }
                     };
                     if let Some(latin) =
                         font("w:asciiTheme", "w:ascii").or_else(|| font("w:hAnsiTheme", "w:hAnsi"))
@@ -303,7 +305,10 @@ impl RawRun {
                         _ => Some(true),
                     };
                 }
-                "w:color" => props.color = child.attr("w:val").and_then(parse_color),
+                "w:color" => {
+                    let themed = theme.color(child, TEXT_COLOR);
+                    props.color = themed.or_else(|| child.attr("w:val").and_then(parse_color));
+                }
                 "w:sz" => {
                     props.font_size = child
                         .attr("w:val")
@@ -319,9 +324,9 @@ impl RawRun {
                     });
                 }
                 "w:shd" => {
-                    shading = child
-                        .attr("w:fill")
-                        .and_then(parse_color)
+                    let themed = theme.color(child, FILL_COLOR);
+                    shading = themed
+                        .or_else(|| child.attr("w:fill").and_then(parse_color))
                         .filter(|_| child.attr("w:val").map(str::trim) != Some("nil"));
                 }
                 "w:vertAlign" => {
@@ -391,7 +396,7 @@ mod tests {
              <w:highlight w:val=\"yellow\"/><w:u w:val=\"none\"/><w:vertAlign w:val=\"subscript\"/>\
              <w:vanish/></w:rPr>",
             ),
-            &ThemeFonts::default(),
+            &Themed::default(),
         );
         assert_eq!(raw.style.as_deref(), Some("a7"));
         assert!(raw.hidden);
@@ -415,28 +420,32 @@ mod tests {
              w:eastAsiaTheme=\"minorEastAsia\" w:eastAsia=\"等线\" w:hAnsiTheme=\"minorHAnsi\"/>\
              <w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"D9D9D9\"/></w:rPr>",
         );
-        // The theme's typefaces supersede those written beside them...
-        let theme = ThemeFonts::parse(
-            &parse(
-                "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+        // The theme's fonts supersede those written beside them, where it has
+        // them...
+        let theme = parse(
+            "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
                  <a:themeElements><a:fontScheme><a:minorFont><a:latin typeface=\"Aptos\"/>\
                  <a:ea typeface=\"\"/><a:font script=\"Hans\" typeface=\"等线\"/></a:minorFont>\
                  </a:fontScheme></a:themeElements></a:theme>"
-                    .as_bytes(),
-            )
-            .unwrap(),
+                .as_bytes(),
         );
+        let theme = Themed::new(Some(&theme.unwrap()), None);
         let p = RawRun::parse(&rpr, &theme).props;
-        assert_eq!(p.font_family.as_deref(), Some("Aptos"));
-        assert_eq!(p.font_family_east_asia.as_deref(), Some("等线"));
+        assert_eq!(p.font_family.as_deref(), Some("+mn-lt"));
+        assert_eq!(p.font_family_east_asia.as_deref(), Some("+mn-ea"));
+        let heading =
+            element("<w:rPr><w:rFonts w:asciiTheme=\"majorHAnsi\" w:ascii=\"Cambria\"/></w:rPr>");
+        let p = RawRun::parse(&heading, &theme).props;
+        assert_eq!(p.font_family.as_deref(), Some("Cambria"));
+        let p = RawRun::parse(&rpr, &theme).props;
         assert_eq!(p.highlight, Some(Color::rgb(0xD9, 0xD9, 0xD9)));
         // ...which stand in where there is no theme.
-        let p = RawRun::parse(&rpr, &ThemeFonts::default()).props;
+        let p = RawRun::parse(&rpr, &Themed::default()).props;
         assert_eq!(p.font_family.as_deref(), Some("Calibri"));
         assert_eq!(p.font_family_east_asia.as_deref(), Some("等线"));
         let auto = RawRun::parse(
             &element("<w:rPr><w:shd w:val=\"clear\" w:fill=\"auto\"/></w:rPr>"),
-            &ThemeFonts::default(),
+            &Themed::default(),
         );
         assert_eq!(auto.props.highlight, None);
     }

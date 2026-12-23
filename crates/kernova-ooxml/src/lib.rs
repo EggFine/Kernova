@@ -12,6 +12,7 @@ pub mod edit;
 pub mod merge;
 pub mod package;
 pub mod shapes;
+pub mod theme;
 pub mod tree;
 pub mod values;
 pub mod xml;

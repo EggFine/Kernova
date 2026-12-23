@@ -39,7 +39,7 @@ impl Rules {
             if was.attr(name) != now.attr(name) {
                 file.put_attr(name, now.attr(name));
                 for rival in (self.rivals)(now.name(), name) {
-                    file.remove_attr(rival);
+                    file.put_attr(rival, now.attr(rival));
                 }
             }
         }

@@ -2,9 +2,9 @@
 //! does it hold together, and does it say what the document says?
 
 use super::names::{Numbered, numbers_in, texts};
-use crate::DocxError;
 use crate::import::read;
 use crate::units::{half_points, unsigned_twips};
+use crate::{DocxError, theme};
 use kernova_document::{
     BlockId, CommentThread, Document, IMAGE_CHAR, Paragraph, Position, RunProps, Section, StoryId,
     StoryKind, StyleId, TableDef,
@@ -89,6 +89,9 @@ fn difference(
     }
     if read.settings() != now.settings() || read.meta() != now.meta() {
         look.get_or_insert_with(|| "settings".into());
+    }
+    if theme::is_needed(now) && read.theme() != now.theme() {
+        look.get_or_insert_with(|| "a:theme".into());
     }
     if let Some(found) = comment_difference(read, now, stories) {
         return Some(found);

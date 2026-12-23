@@ -1,13 +1,14 @@
 //! Writing a document as a DOCX package.
 
 use crate::package::PackageWriter;
+use crate::theme::{self, FILL_COLOR, TEXT_COLOR};
 use crate::units::{MAX_TWIPS, half_points, line_240ths, twips, unsigned_twips};
 use crate::vocab::*;
 use crate::xml::Writer;
 use crate::{DocxError, FileKind};
 use comments::{Comments, ParagraphNames};
 use kernova_document::{
-    Alignment, BlockId, Document, Field, ImageId, InlineImage, LineSpacing, ListDef, ListId,
+    Alignment, BlockId, Color, Document, Field, ImageId, InlineImage, LineSpacing, ListDef, ListId,
     ListKind, Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style, StyleId,
     StyleKind, TableDef, VerticalAlign,
 };
@@ -31,11 +32,17 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
     let pages = page_texts.parts.iter().map(|page| &page.part);
     let parts: Vec<&SidePart> = pages.chain(&comments.parts).collect();
     let has_numbering = !numbering.ids.is_empty();
+    let has_theme = theme::is_needed(doc);
 
     let mut package = PackageWriter::new();
     package.add(
         "[Content_Types].xml",
-        &content_types(kind, has_numbering, &pictures.formats(doc), &parts),
+        &content_types(
+            kind,
+            (has_numbering, has_theme),
+            &pictures.formats(doc),
+            &parts,
+        ),
     )?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(doc))?;
@@ -43,7 +50,7 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
     package.add("word/document.xml", &document_xml)?;
     package.add(
         "word/_rels/document.xml.rels",
-        &document_rels(has_numbering, &links, &pictures, &parts),
+        &document_rels((has_numbering, has_theme), &links, &pictures, &parts),
     )?;
     for part in parts {
         package.add(&format!("word/{}", part.name), &part.xml)?;
@@ -60,6 +67,9 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
     package.add("word/settings.xml", &settings_part(doc))?;
     if has_numbering {
         package.add("word/numbering.xml", &numbering_part(doc, &numbering))?;
+    }
+    if has_theme {
+        package.add("word/theme/theme1.xml", &theme::part(doc))?;
     }
     Ok(package.finish()?)
 }
@@ -83,6 +93,7 @@ struct SidePart {
 const RID_STYLES: &str = "rId1";
 const RID_SETTINGS: &str = "rId2";
 const RID_NUMBERING: &str = "rId3";
+const RID_THEME: &str = "rId4";
 
 /// External hyperlink targets and their relationship ids.
 #[derive(Default)]
@@ -181,7 +192,7 @@ impl NumberingIds {
 
 fn content_types(
     kind: FileKind,
-    has_numbering: bool,
+    (has_numbering, has_theme): (bool, bool),
     pictures: &BTreeMap<&str, &str>,
     parts: &[&SidePart],
 ) -> String {
@@ -215,6 +226,9 @@ fn content_types(
     ];
     if has_numbering {
         named.push(("/word/numbering.xml", format!("{MAIN}.numbering+xml")));
+    }
+    if has_theme {
+        named.push(("/word/theme/theme1.xml", theme::CONTENT_TYPE.to_owned()));
     }
     let names: Vec<String> = parts.iter().map(|p| format!("/word/{}", p.name)).collect();
     for (part, name) in parts.iter().zip(&names) {
@@ -261,7 +275,7 @@ fn package_rels() -> String {
 }
 
 fn document_rels(
-    has_numbering: bool,
+    (has_numbering, has_theme): (bool, bool),
     links: &Links,
     pictures: &Pictures,
     parts: &[&SidePart],
@@ -272,6 +286,9 @@ fn document_rels(
     ];
     if has_numbering {
         rels.push((RID_NUMBERING, REL_NUMBERING, "numbering.xml", false));
+    }
+    if has_theme {
+        rels.push((RID_THEME, REL_THEME, "theme/theme1.xml", false));
     }
     let links = links.rels();
     rels.extend(
@@ -949,11 +966,16 @@ pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool
     }
     let mut fonts = Vec::new();
     if let Some(font) = &props.font_family {
-        fonts.push(("w:ascii", font.as_str()));
-        fonts.push(("w:hAnsi", font.as_str()));
+        match theme::font_name(font) {
+            Some(font) => fonts.extend([("w:asciiTheme", font), ("w:hAnsiTheme", font)]),
+            None => fonts.extend([("w:ascii", font.as_str()), ("w:hAnsi", font.as_str())]),
+        }
     }
     if let Some(font) = &props.font_family_east_asia {
-        fonts.push(("w:eastAsia", font.as_str()));
+        fonts.push(match theme::font_name(font) {
+            Some(font) => ("w:eastAsiaTheme", font),
+            None => ("w:eastAsia", font.as_str()),
+        });
     }
     if !fonts.is_empty() {
         r.empty("w:rFonts", &fonts);
@@ -964,7 +986,10 @@ pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool
     on_off(&mut r, "w:iCs", props.italic);
     on_off(&mut r, "w:strike", props.strikethrough);
     if let Some(color) = props.color {
-        r.empty("w:color", &[("w:val", &color.to_hex())]);
+        let (look, names) = (color.to_hex(), theme::color_names(color, TEXT_COLOR));
+        let mut color = vec![("w:val", look.as_str())];
+        color.extend(names.iter().map(|(name, value)| (*name, value.as_str())));
+        r.empty("w:color", &color);
     }
     if let Some(size) = props.font_size {
         let size = half_points(size).to_string();
@@ -972,7 +997,10 @@ pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool
         r.empty("w:szCs", &[("w:val", &size)]);
     }
     // Styles have no highlight, but shading does the same.
-    let name = |color| highlight_name(color).filter(|_| with_style);
+    let name = |color: Color| {
+        let is_fixed = color.theme_color().is_none();
+        highlight_name(color).filter(|_| with_style && is_fixed)
+    };
     let highlight = props.highlight.map(|color| (color, name(color)));
     if let Some((_, Some(name))) = highlight {
         r.empty("w:highlight", &[("w:val", name)]);
@@ -983,14 +1011,10 @@ pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool
         None => {}
     }
     if let Some((color, None)) = highlight {
-        r.empty(
-            "w:shd",
-            &[
-                ("w:val", "clear"),
-                ("w:color", "auto"),
-                ("w:fill", &color.to_hex()),
-            ],
-        );
+        let (look, names) = (color.to_hex(), theme::color_names(color, FILL_COLOR));
+        let mut shading = vec![("w:val", "clear"), ("w:color", "auto"), ("w:fill", &look)];
+        shading.extend(names.iter().map(|(name, value)| (*name, value.as_str())));
+        r.empty("w:shd", &shading);
     }
     if let Some(align) = props.vertical_align {
         let value = match align {

@@ -765,7 +765,9 @@ impl Workspace {
                 // Word's gallery shows them: black in the window's text
                 // colour, and any other so that it can be read there.
                 let run = doc.styles().resolve_paragraph(&id).run;
-                let family = self.format.fonts.latin(run.font_family.as_deref());
+                let named = run.font_family.as_deref();
+                let named = named.map(|name| doc.theme().fonts.resolve(name));
+                let family = self.format.fonts.latin(named);
                 let size = run
                     .font_size
                     .unwrap_or(kernova_editor::layout::DEFAULT_FONT_SIZE_PT);

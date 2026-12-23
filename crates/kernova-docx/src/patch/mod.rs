@@ -33,8 +33,8 @@ mod weave;
 use names::numbers;
 
 use crate::import::{is_macro, read};
-use crate::vocab::{REL_FOOTER, REL_HEADER};
-use crate::{DocxError, Exported, FileKind};
+use crate::vocab::{NS_A, REL_FOOTER, REL_HEADER, REL_THEME};
+use crate::{DocxError, Exported, FileKind, theme};
 use arrange::{Node, arrange};
 use base::{Base, BaseText};
 use kernova_document::{
@@ -166,6 +166,7 @@ impl<'p> Patch<'p, '_> {
     /// anything to do.
     fn run(&mut self) -> Result<bool, DocxError> {
         let mut is_changed = self.properties()?;
+        is_changed |= self.theme()?;
         is_changed |= self.styles()?;
         is_changed |= self.lists()?;
         self.shared.last_drawing = self.base.last_drawing();
@@ -226,6 +227,49 @@ impl<'p> Patch<'p, '_> {
             self.even_pages(differ)?;
         }
         Ok(is_other || !changes.is_empty())
+    }
+
+    /// The theme, which a file that has none is given once something in the
+    /// document follows it.
+    fn theme(&mut self) -> Result<bool, DocxError> {
+        let (was, now) = (self.base.read.document.theme(), self.now.theme());
+        let main = &self.base.read.main;
+        let editor = &mut self.shared.editor;
+        let part = editor.related(main, "/theme")?;
+        let part = part.filter(|part| editor.has_part(part));
+        let Some(part) = part.as_ref().filter(|_| self.base.read.has_theme) else {
+            if !theme::is_needed(self.now) {
+                return Ok(false);
+            }
+            let mut markup = theme::part(self.now);
+            if self.shared.strict {
+                markup = markup.replace(NS_A, "http://purl.oclc.org/ooxml/drawingml/main");
+            }
+            let markup = markup.into_bytes();
+            // One that cannot be read did nothing.
+            if let Some(part) = part {
+                editor.put(&part, markup)?;
+                return Ok(true);
+            }
+            editor.unrelate(main, |rel| rel.kind.ends_with("/theme"))?;
+            let part = editor.add("word/theme/theme1.xml", theme::CONTENT_TYPE, markup)?;
+            let kind = self.shared.kind(REL_THEME);
+            self.shared.editor.relate(main, &kind, &part, false)?;
+            return Ok(true);
+        };
+        if was == now {
+            return Ok(false);
+        }
+        let Some(mut tree) = editor.tree(part, &[])? else {
+            return Ok(false);
+        };
+        kernova_ooxml::theme::change(
+            &mut tree.root,
+            (&was.colors, &was.fonts),
+            (&now.name, &now.colors, &now.fonts),
+        );
+        editor.put_tree(part, &tree)?;
+        Ok(true)
     }
 
     /// Changes the body, or a header or footer.
