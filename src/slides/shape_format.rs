@@ -14,7 +14,7 @@ use kernova_slides::{
 };
 use neo_look::Hex;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
-use neo_ui::{Button, ColourMenu, DropdownMenu as _, MenuItem, Popover};
+use neo_ui::{Button, DropdownMenu as _, MenuItem, Popover};
 
 /// The tab's id.
 pub(super) const SHAPE_FORMAT: &str = "shape-format";
@@ -246,17 +246,15 @@ impl PresentationWindow {
 
     pub(super) fn pick_outline(
         &mut self,
-        colour: Option<Hex>,
+        color: Option<Color>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.home.shape.outline_open = false;
-        if let Some(colour) = colour {
-            ColourMenu::remember(&mut self.home.shape.recent, colour);
+        if let Some(color) = color {
+            crate::colours::remember(&mut self.home.shape.recent, color);
         }
-        let theme = self.presentation.theme();
-        let picked = colour.map(|colour| super::ribbon::theme_color(theme, colour));
-        self.outline_shapes(window, cx, move |outline| match picked {
+        self.outline_shapes(window, cx, move |outline| match color {
             Some(color) => Self::some_line(outline).ink = color.into(),
             None => *outline = None,
         });

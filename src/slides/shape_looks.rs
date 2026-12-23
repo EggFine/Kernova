@@ -249,6 +249,7 @@ impl PresentationWindow {
             self.gradient_line_body(outline.as_ref(), cx)
         } else {
             let shown = cx.entity().downgrade();
+            let palette = self.presentation.theme().palette();
             super::ribbon::colour_menu(
                 "shape-outline-menu",
                 "形状轮廓",
@@ -257,8 +258,9 @@ impl PresentationWindow {
                 &self.home.shape.recent,
             )
             .none("无轮廓")
-            .on_pick(move |colour, _, window, cx| {
-                let _ = shown.update(cx, |this, cx| this.pick_outline(colour, window, cx));
+            .on_pick(move |pick, window, cx| {
+                let color = crate::colours::picked(&palette, pick);
+                let _ = shown.update(cx, |this, cx| this.pick_outline(color, window, cx));
             })
             .into_any_element()
         };

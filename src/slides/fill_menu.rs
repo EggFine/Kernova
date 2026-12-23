@@ -8,7 +8,8 @@
 //! shapes, so each shows exactly what picking it gives.
 
 use super::PresentationWindow;
-use super::ribbon::{colour_menu, theme_color};
+use super::ribbon::colour_menu;
+use crate::colours::{picked, remember};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
@@ -18,7 +19,7 @@ use kernova_slides::{
     ThemeColor, ThemeSlot, picture_fill,
 };
 use neo_look::Hex;
-use neo_ui::{Button, ColourMenu, Segmented};
+use neo_ui::{Button, Segmented};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -395,8 +396,10 @@ impl PresentationWindow {
             Some(none) => menu.none(none),
             None => menu,
         };
-        menu.on_pick(move |colour, _, window, cx| {
-            let _ = shown.update(cx, |this, cx| this.pick_solid(target, colour, window, cx));
+        let palette = self.presentation.theme().palette();
+        menu.on_pick(move |pick, window, cx| {
+            let color = picked(&palette, pick);
+            let _ = shown.update(cx, |this, cx| this.pick_solid(target, color, window, cx));
         })
         .into_any_element()
     }
@@ -404,20 +407,16 @@ impl PresentationWindow {
     fn pick_solid(
         &mut self,
         target: FillTarget,
-        colour: Option<Hex>,
+        color: Option<Color>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let menu = self.fill_menu_mut(target);
         menu.open = false;
-        if let Some(colour) = colour {
-            ColourMenu::remember(&mut menu.recent, colour);
+        if let Some(color) = color {
+            remember(&mut menu.recent, color);
         }
-        let theme = self.presentation.theme();
-        let fill = match colour {
-            Some(colour) => Fill::Solid(theme_color(theme, colour)),
-            None => Fill::None,
-        };
+        let fill = color.map_or(Fill::None, Fill::Solid);
         self.set_fill_of(target, fill, window, cx);
     }
 
@@ -452,6 +451,7 @@ impl PresentationWindow {
         let ids = target.ids();
         let gradient = self.gradient_seen(target);
         let theme = self.presentation.theme();
+        let palette = theme.palette();
         let look = cx.theme();
         let (border, primary, muted) = (look.border, look.primary, look.muted_foreground);
         let tile =
@@ -554,12 +554,12 @@ impl PresentationWindow {
             stop,
             &self.fill_menu(target).recent,
         )
-        .on_pick(move |colour, _, window, cx| {
-            let Some(colour) = colour else {
+        .on_pick(move |pick, window, cx| {
+            let Some(color) = picked(&palette, pick) else {
                 return;
             };
             let _ = shown.update(cx, |this, cx| {
-                ColourMenu::remember(&mut this.fill_menu_mut(target).recent, colour);
+                remember(&mut this.fill_menu_mut(target).recent, color);
                 let mut gradient = this.gradient_seen(target);
                 let at = if this.fill_menu(target).gradient_end {
                     gradient.stops.len().saturating_sub(1)
@@ -567,7 +567,7 @@ impl PresentationWindow {
                     0
                 };
                 if let Some(stop) = gradient.stops.get_mut(at) {
-                    stop.color = theme_color(this.presentation.theme(), colour);
+                    stop.color = color;
                 }
                 this.set_fill_of(target, gradient.into(), window, cx)
             });
@@ -714,6 +714,7 @@ impl PresentationWindow {
     fn pattern_body(&self, target: FillTarget, cx: &mut Context<Self>) -> AnyElement {
         let ids = target.ids();
         let theme = self.presentation.theme();
+        let palette = theme.palette();
         let now = match self.fill_seen(target) {
             Fill::Pattern(pattern) => Some(pattern),
             _ => None,
@@ -774,13 +775,12 @@ impl PresentationWindow {
             Some(if side { paper } else { ink }),
             &self.fill_menu(target).recent,
         )
-        .on_pick(move |colour, _, window, cx| {
-            let Some(colour) = colour else {
+        .on_pick(move |pick, window, cx| {
+            let Some(color) = picked(&palette, pick) else {
                 return;
             };
             let _ = shown.update(cx, |this, cx| {
-                ColourMenu::remember(&mut this.fill_menu_mut(target).recent, colour);
-                let picked = theme_color(this.presentation.theme(), colour);
+                remember(&mut this.fill_menu_mut(target).recent, color);
                 let mut fill = match this.fill_seen(target) {
                     Fill::Pattern(pattern) => pattern,
                     _ => PatternFill {
@@ -790,9 +790,9 @@ impl PresentationWindow {
                     },
                 };
                 if this.fill_menu(target).pattern_paper {
-                    fill.paper = picked;
+                    fill.paper = color;
                 } else {
-                    fill.ink = picked;
+                    fill.ink = color;
                 }
                 this.set_fill_of(target, Fill::Pattern(fill), window, cx)
             });

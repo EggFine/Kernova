@@ -979,6 +979,67 @@ async fn the_colour_buttons_apply_the_colour_used_last(cx: &mut TestAppContext) 
     });
 }
 
+#[gpui_kit::test]
+async fn a_standard_colour_stays_when_the_theme_changes(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        type_in(&workspace, "橙色", window, cx);
+        window.press("ctrl-a", cx);
+    })
+    .expect("window is open");
+    let color = |cx: &mut TestAppContext| {
+        cx.update(|cx| workspace.read(cx).editor.read(cx).formatting().color)
+            .expect("a colour")
+    };
+    let pick = |part: &'static str, place: usize, cx: &mut TestAppContext| {
+        click("text-color-arrow", window, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.click(swatch("text-color-menu", part, place), cx);
+        })
+        .expect("window is open");
+        settle(window, cx);
+    };
+    let accent = |accent: Color, cx: &mut TestAppContext| {
+        let editor = cx.update(|cx| workspace.read(cx).editor.clone());
+        cx.update_window(window, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                let mut theme = editor.document().theme().clone();
+                theme.colors.accents[3] = accent;
+                let edit = |tx: &mut kernova_document::Tx<'_>| tx.set_theme(theme);
+                editor.edit_document(kernova_document::Origin::User, window, cx, edit)
+            })
+        })
+        .expect("window is open")
+        .expect("the theme changes");
+        settle(window, cx);
+    };
+    let (orange, green) = (Color::rgb(0xFF, 0xC0, 0), Color::rgb(0x1F, 0x8A, 0x70));
+
+    // The standard orange looks like the theme's fourth accent.
+    pick("standard", 2, cx);
+    assert_eq!(color(cx), orange);
+    click("text-color-arrow", window, cx);
+    cx.update_window(window, |_, window, _| {
+        let ringed = |part, place| {
+            window
+                .find(swatch("text-color-menu", part, place))
+                .selected()
+        };
+        assert_eq!(ringed("standard", 2), Some(true));
+        assert_eq!(ringed("theme", 7), Some(false));
+    })
+    .expect("window is open");
+    click("text-color-arrow", window, cx);
+    accent(green, cx);
+    assert_eq!(color(cx), orange);
+
+    accent(orange, cx);
+    pick("theme", 7, cx);
+    assert_eq!(color(cx).to_hex(), orange.to_hex());
+    accent(green, cx);
+    assert_eq!(color(cx).to_hex(), green.to_hex());
+}
+
 /// The id of a swatch in a part of a colour menu.
 fn swatch(menu: &'static str, part: &'static str, place: usize) -> ElementId {
     let grid = ElementId::from((ElementId::from(menu), part));
@@ -1057,8 +1118,8 @@ async fn the_font_dialog_has_the_themes_colours(cx: &mut TestAppContext) {
         let workspace = workspace.read(cx);
         let color = workspace.editor.read(cx).formatting().color;
         assert_eq!(color, Some(Color::theme(ThemeSlot::Accent2)));
-        // The ribbon's menu has it among those used lately.
-        assert_eq!(workspace.format.recent_colors.len(), 1);
+        // Already under 主题颜色, it is not put among those used lately.
+        assert!(workspace.format.recent_colors.is_empty());
     });
 }
 
