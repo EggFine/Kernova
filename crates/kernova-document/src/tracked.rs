@@ -10,6 +10,7 @@
 
 use crate::{
     Block, Document, ListRef, Paragraph, ParagraphProps, RunProps, SectionId, Stamp, StyleId,
+    TableRow, View,
 };
 use kernova_history::{Attribute, Change, attributes};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -17,7 +18,7 @@ use std::borrow::Cow;
 
 /// Something nearly nothing has, so that not to have it takes next to no
 /// room: it is as its default then.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Rare<T>(Option<Box<T>>);
 
 impl<T: Default + PartialEq> Rare<T> {
@@ -189,6 +190,17 @@ pub struct ParagraphWas {
     pub format: ParagraphFormat,
 }
 
+/// The tracked changes of a row of a table. All of the row was put in or
+/// taken out, whatever is in it, which has no marks of that.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrackedRow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inserted: Option<Box<TrackedEdit>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<Box<TrackedEdit>>,
+}
+
 /// The formatting of a paragraph as a whole.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -237,6 +249,33 @@ attributes! {
     Inserted(Option<Box<TrackedEdit>>) = inserted;
     Deleted(Option<Box<TrackedEdit>>) = deleted;
     Was(Option<Box<ParagraphWas>>) = was;
+}
+
+attributes! {
+    /// A setting of [`TrackedRow`].
+    TrackedRowAttribute of TrackedRow, all TrackedRow { inserted, deleted } =>
+    Inserted(Option<Box<TrackedEdit>>) = inserted;
+    Deleted(Option<Box<TrackedEdit>>) = deleted;
+}
+
+impl TableRow {
+    /// Who put the row in, if that is tracked.
+    pub fn inserted(&self) -> Option<&TrackedEdit> {
+        self.tracked.get()?.inserted.as_deref()
+    }
+
+    /// Who took the row out, if that is tracked.
+    pub fn deleted(&self) -> Option<&TrackedEdit> {
+        self.tracked.get()?.deleted.as_deref()
+    }
+
+    /// Whether a view shows it.
+    pub fn is_shown(&self, view: View) -> bool {
+        match view {
+            View::Final => self.deleted().is_none(),
+            View::Original => self.inserted().is_none(),
+        }
+    }
 }
 
 impl RunProps {
@@ -355,6 +394,14 @@ impl Document {
         for comment in doc.comments_mut().values_mut() {
             comment.by = no_one.clone();
             comment.initials = no_one.author.initials();
+        }
+        for table in doc.tables_mut().values_mut() {
+            for row in table.rows.iter_mut().filter(|row| !row.tracked.is_empty()) {
+                row.tracked.change(|tracked| {
+                    unnamed(&mut tracked.inserted);
+                    unnamed(&mut tracked.deleted);
+                });
+            }
         }
         let paragraphs = doc.all_blocks_mut().iter_mut();
         for paragraph in paragraphs.filter_map(Block::as_paragraph_mut) {

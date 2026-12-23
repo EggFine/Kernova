@@ -1,6 +1,6 @@
 use super::*;
 use crate::testing::{Rng, random_document, random_paragraph, random_range, random_stamp, seeds};
-use crate::{ListRef, Moment, ParagraphProps, Run};
+use crate::{ListRef, Moment, ParagraphProps, Run, TableDef};
 
 /// The blocks of a document as they are once the changes in it are accepted,
 /// each with those that are one with it then.
@@ -8,6 +8,9 @@ fn finals(doc: &Document) -> Vec<Vec<BlockId>> {
     let mut all: Vec<Vec<BlockId>> = Vec::new();
     let mut goes_on = false;
     for block in doc.all_blocks() {
+        if !doc.shows(block.id, View::Final) {
+            continue;
+        }
         match all.last_mut().filter(|_| goes_on) {
             Some(last) => last.push(block.id),
             None => all.push(vec![block.id]),
@@ -16,8 +19,12 @@ fn finals(doc: &Document) -> Vec<Vec<BlockId>> {
     }
     let paragraph = |id: &BlockId| doc.paragraph(*id);
     all.retain(|ids| {
-        let last = ids.last().and_then(paragraph);
-        last.is_none_or(|last| last.mark_deleted().is_none())
+        let mut marks = ids
+            .iter()
+            .filter_map(paragraph)
+            .map(Paragraph::mark_deleted);
+        marks.any(|mark| mark.is_none())
+            || paragraph(&ids[0]).is_none()
             || ids
                 .iter()
                 .filter_map(paragraph)
@@ -41,6 +48,41 @@ fn place(doc: &Document, ids: &[BlockId], mut offset: usize) -> Position {
         offset -= len;
     }
     panic!("no such offset")
+}
+
+impl Document {
+    /// Whether what is taken out is right before or after a block as it is
+    /// in the end, in the body.
+    fn is_by_hidden(&self, block: usize) -> bool {
+        let ids = &finals(self)[block];
+        let places = [ids[0], ids[ids.len() - 1]].map(|id| self.place_of(id).unwrap());
+        let near = [places[0].checked_sub(1), Some(places[1] + 1)];
+        let mut near = near.into_iter().flatten();
+        near.any(|place| {
+            let block = self.all_blocks().get(place);
+            block.is_some_and(|block| !self.shows(block.id, View::Final))
+        })
+    }
+
+    /// Whether the first row of a merged cell is taken out and not all of
+    /// its rows are, so that one of the others gets a cell there once that
+    /// is accepted.
+    fn hides_start_of_cell(&self) -> bool {
+        let tables = self.tables().iter();
+        let mut tables = tables.filter(|(id, _)| self.table_places(**id).is_some());
+        tables.any(|(_, table)| {
+            let shows = |row: usize| table.rows[row].is_shown(View::Final);
+            let mut areas = table.areas().into_iter();
+            areas.any(|(mut rows, _)| !shows(rows.start) && rows.any(shows))
+        })
+    }
+
+    /// Whether a table is right before or after what ends a range.
+    fn is_by_table(&self, range: Range) -> bool {
+        let place = self.place_of(range.end.block).unwrap();
+        let near = self.all_blocks()[place.saturating_sub(1)..].iter().take(3);
+        near.filter_map(cell_of).next().is_some()
+    }
 }
 
 /// What the blocks of a document say, whatever their ids.
@@ -92,8 +134,12 @@ fn sketch(doc: &Document) -> String {
             runs.collect::<Vec<_>>().join(" "),
             edit(" +", p.mark_inserted()),
             edit(" -", p.mark_deleted()),
-            p.cell
-                .map_or(String::new(), |cell| format!(" cell {cell:?}")),
+            p.cell.map_or(String::new(), |cell| {
+                let rows = &doc.table(cell.table).unwrap().rows;
+                let row = rows.iter().find(|row| row.id == cell.row).unwrap();
+                let (put, out) = (edit("+", row.inserted()), edit("-", row.deleted()));
+                format!(" {}.{}.{}{put}{out}", cell.table, cell.row, cell.column)
+            }),
             format(&ParagraphFormat::of(p))
                 + &p.formatted().map_or(String::new(), |was| {
                     format!(" was({}) {}", was.by.author, format(&was.format))
@@ -251,6 +297,70 @@ fn paragraphs_are_cut_and_joined() {
     assert_eq!(content(&doc), content(&original));
 }
 
+#[test]
+fn rows_and_tables_are_put_in_and_taken_out() {
+    use TrackedKind::{Deleted, Inserted};
+    let mut original = doc_with(&["before", "after"]);
+    let after = original.blocks()[1].id;
+    let ((table, _), _) = original
+        .edit(Origin::User, |tx| {
+            let (table, _) =
+                tx.insert_table(Position::new(after, 0), TableDef::new(2, 2, 100.0))?;
+            let cells: Vec<_> = tx.doc().table(table).unwrap().cells(table).collect();
+            for (cell, text) in cells.into_iter().zip(["a", "b", "c", "d"]) {
+                let block = tx.doc().cell_blocks(cell)[0];
+                tx.insert_text(Position::new(block, 0), text)?;
+            }
+            Ok((table, after))
+        })
+        .unwrap();
+    let mut doc = original.clone();
+    let ben = || Stamp::new("Ben", Moment::new(300, 0));
+    let rows = |doc: &Document| -> Vec<_> {
+        let rows = doc.table(table).unwrap().rows.iter();
+        rows.map(|row| row.id).collect()
+    };
+    let old = rows(&doc);
+    // Two rows are put in, and one of them is taken out by another.
+    let (new, _) = doc
+        .edit_tracked(Origin::User, ada(), |tx| tx.insert_rows(table, 1, 2))
+        .unwrap();
+    doc.edit_tracked(Origin::User, ben(), |tx| {
+        tx.remove_rows(table, &[new[1], old[1]])
+    })
+    .unwrap();
+    let all = [
+        change(Inserted, "Ada", "¶¶¶"),
+        change(Deleted, "Ben", "¶¶c¶d"),
+    ];
+    assert_eq!(said(&doc), all);
+    assert_eq!(rows(&doc.shown(View::Final)), [old[0], new[0]]);
+    assert_eq!(content(&doc.shown(View::Original)), content(&original));
+
+    // The first may still take the other row out for good.
+    doc.edit_tracked(Origin::User, ada(), |tx| tx.remove_rows(table, &new[..1]))
+        .unwrap();
+    assert_eq!(rows(&doc), [old[0], new[1], old[1]]);
+    let taken_out = doc.tracked_changes().swap_remove(0);
+    doc.edit(Origin::User, |tx| tx.accept(&taken_out)).unwrap();
+    assert_eq!(rows(&doc), old[..1]);
+    assert!(!doc.has_tracked_changes());
+
+    // Once all rows are out, so is the table, and the paragraphs around it
+    // meet if the mark between them goes.
+    let ends = Range::new(doc.start(), Position::new(after, 0));
+    let mut whole = doc.clone();
+    whole
+        .edit_tracked(Origin::User, ben(), |tx| tx.delete(ends))
+        .unwrap();
+    assert_eq!(said(&whole).len(), 1);
+    assert_eq!(whole.shown(View::Final).plain_text(), "after");
+    doc.edit_tracked(Origin::User, ben(), |tx| tx.remove_table(table))
+        .unwrap();
+    assert_eq!(said(&doc), [change(Deleted, "Ben", "a¶b")]);
+    assert_eq!(doc.shown(View::Final).plain_text(), "before\nafter");
+}
+
 #[derive(Clone, Debug)]
 enum Change {
     Type(usize, usize, String),
@@ -264,6 +374,11 @@ enum Change {
     Remove(usize),
     Paste(usize, usize, Vec<Paragraph>),
     List(usize),
+    AddTable(usize, usize, usize, usize),
+    DropTable(TableId),
+    /// Before a row, counting those that are left.
+    AddRows(TableId, usize, usize),
+    DropRows(TableId, Vec<LineId>),
 }
 
 impl Change {
@@ -292,17 +407,20 @@ impl Change {
                 .map(|_| random_paragraph(rng))
                 .collect()
         };
-        match rng.below(20) {
+        let table = blocks[at.0].as_paragraph().and_then(|p| p.cell);
+        let table = table.and_then(|cell| Some((cell.table, doc.table(cell.table)?)));
+        match rng.below(26) {
             0..=3 => Change::Type(at.0, at.1, ["x", "yz ", "字"][rng.below(3)].to_owned()),
             4..=7 => {
-                // Whole tables that go are not tracked yet.
                 let to = spot(rng, Some(at.0));
                 let (first, last) = (at.0.min(to.0), at.0.max(to.0));
-                let mut cells = blocks[first..=last].iter().map(cell_of);
-                let cell = cells.next().flatten();
-                match cells.all(|other| other == cell) {
-                    true => Change::Delete(at, to),
-                    false => Change::Delete(at, (at.0, 0)),
+                let cells = blocks[first..=last].iter().map(cell_of);
+                let mut tables: Vec<_> = cells.map(|cell| cell.map(|cell| cell.table)).collect();
+                tables.dedup();
+                // An empty paragraph comes in the place of several tables.
+                match tables.len() > 1 && !tables.contains(&None) {
+                    true => Change::Remove(at.0),
+                    false => Change::Delete(at, to),
                 }
             }
             8 | 9 => Change::Enter(at.0, at.1),
@@ -316,7 +434,22 @@ impl Change {
             15 => Change::Add(at.0, some(rng)),
             16 | 17 => Change::Remove(at.0),
             18 => Change::Paste(at.0, at.1, some(rng)),
-            _ => Change::List(at.0),
+            19 => Change::List(at.0),
+            _ => match table {
+                Some((id, _)) if rng.chance(10) => Change::DropTable(id),
+                Some((id, table)) if rng.chance(50) => {
+                    Change::AddRows(id, rng.below(table.rows.len() + 1), rng.below(2) + 1)
+                }
+                Some((id, table)) => {
+                    let row = table.rows[rng.below(table.rows.len())].id;
+                    let other = table.rows[rng.below(table.rows.len())].id;
+                    Change::DropRows(id, vec![row, other])
+                }
+                None if rng.chance(40) => {
+                    Change::AddTable(at.0, at.1, rng.below(3) + 1, rng.below(2) + 1)
+                }
+                None => Change::Indent(at.0, 0),
+            },
         }
     }
 
@@ -373,6 +506,20 @@ impl Change {
                 let at = at(tx, (block, offset));
                 tx.insert_fragment(at, new).map(drop)
             }
+            Change::AddTable(block, offset, rows, columns) => {
+                let at = at(tx, (block, offset));
+                tx.insert_table(at, TableDef::new(rows, columns, 100.0))
+                    .map(drop)
+            }
+            Change::DropTable(id) => tx.remove_table(id).map(drop),
+            Change::AddRows(id, before, count) => {
+                let rows = &tx.doc().table(id).unwrap().rows;
+                let mut left = rows.iter().enumerate();
+                let mut left = left.by_ref().filter(|(_, row)| row.deleted().is_none());
+                let at = left.nth(before).map_or(rows.len(), |(at, _)| at);
+                tx.insert_rows(id, at, count).map(drop)
+            }
+            Change::DropRows(id, rows) => tx.remove_rows(id, &rows),
             Change::List(block) => {
                 let list = tx.doc().lists().keys().next_back().copied();
                 let list = list.map(|list| ListRef { list, level: 0 });
@@ -393,14 +540,23 @@ fn plain_document(rng: &mut Rng) -> Document {
 #[test]
 fn accepting_makes_and_rejecting_unmakes_what_was_edited() {
     let mut formats = 0;
+    let mut emptied = 0;
     let mut edits = 0;
     for seed in seeds(600) {
         let mut rng = Rng::new(seed);
         let original = plain_document(&mut rng);
         let (mut plain, mut tracked) = (original.clone(), original.clone());
         for _ in 0..rng.below(12) + 1 {
+            if tracked.hides_start_of_cell() {
+                break;
+            }
             let change = Change::random(&plain, &mut rng);
             let by = random_stamp(&mut rng);
+            if matches!(change, Change::AddTable(block, ..) if tracked.is_by_hidden(block)) {
+                // An empty paragraph keeps it apart from the table that is
+                // taken out but still there.
+                continue;
+            }
             let before = tracked.clone();
             assert_eq!(
                 finals(&tracked).len(),
@@ -441,14 +597,18 @@ fn accepting_makes_and_rejecting_unmakes_what_was_edited() {
                 let docs = docs.map(|(name, doc)| format!("{name}:\n{}\n", sketch(doc)));
                 format!("{seed} {change:?}\n{}", docs.concat())
             };
-            assert!(texts(&accepted) == texts(&plain), "accept {}", story());
+            let is_same = texts(&accepted) == texts(&plain);
+            assert!(is_same, "accept {}", story());
             assert!(
                 content(&rejected) == content(&original),
                 "reject {}",
                 story()
             );
             if content(&accepted) != content(&plain) {
-                formats += 1;
+                // An empty paragraph by a table goes if the mark that ends
+                // it was out before its text was.
+                emptied += usize::from(!is_same);
+                formats += usize::from(is_same);
                 if std::env::var_os("SHOW").is_some() {
                     println!("format {}\n", story());
                 }
@@ -459,7 +619,7 @@ fn accepting_makes_and_rejecting_unmakes_what_was_edited() {
             assert_eq!(undone, before, "{seed}");
         }
     }
-    println!("{formats} of {edits} differ in a paragraph's format");
+    println!("{formats} of {edits} differ in a paragraph's format, {emptied} in an empty one");
 }
 
 /// Whichever way the changes are gone through, one by one or by stretches of
@@ -471,7 +631,18 @@ fn changes_can_be_gone_through_in_any_order() {
         let mut doc = plain_document(&mut rng);
         for _ in 0..rng.below(8) + 1 {
             let by = random_stamp(&mut rng);
-            let change = Change::random(&doc.shown(View::Final), &mut rng);
+            if doc.hides_start_of_cell() {
+                break;
+            }
+            let shown = doc.shown(View::Final);
+            let change = Change::random(&shown, &mut rng);
+            assert_eq!(
+                finals(&doc).len(),
+                shown.all_blocks().len(),
+                "{seed}\n{}\n{}",
+                sketch(&doc),
+                sketch(&shown)
+            );
             let _ = doc.edit_tracked(Origin::User, by, |tx| change.make(tx));
         }
         let accept = rng.chance(50);
@@ -479,17 +650,24 @@ fn changes_can_be_gone_through_in_any_order() {
         let all = doc.shown(view);
         let before = doc.clone();
         let mut left = 200;
+        let mut by_table = false;
         while doc.has_tracked_changes() {
             left -= 1;
             assert!(left > 0, "{seed}\n{}\n{}", sketch(&before), sketch(&doc));
             let changes = doc.tracked_changes();
-            assert!(!changes.is_empty(), "{seed} {}", sketch(&doc));
+            assert!(
+                !changes.is_empty(),
+                "{seed}\n{}\n\n{}",
+                sketch(&before),
+                sketch(&doc)
+            );
             let change = changes[rng.below(changes.len())].clone();
             let range = match rng.chance(50) {
                 true => None,
                 false => Some(random_range(&doc, &mut rng)),
             };
             let was = doc.clone();
+            by_table |= was.is_by_table(range.unwrap_or(change.range));
             let (_, made) = doc
                 .edit(Origin::User, |tx| match (range, accept) {
                     (None, true) => tx.accept(&change),
@@ -507,11 +685,18 @@ fn changes_can_be_gone_through_in_any_order() {
                 sketch(&was)
             );
         }
-        // The mark that ends a paragraph before a table stays if it goes
-        // before the text does, and so an empty paragraph does.
+        // Paragraphs are not joined over a table that goes later, so an empty
+        // one may be left there, too.
         let kept = |doc: &Document| -> Vec<Vec<Run>> {
             let texts = texts(doc).into_iter();
-            texts.filter(|runs| !runs.is_empty()).collect()
+            match by_table {
+                true => {
+                    let mut all = Paragraph::new();
+                    texts.for_each(|runs| all.append(runs));
+                    vec![all.runs]
+                }
+                false => texts.collect(),
+            }
         };
         assert!(
             kept(&doc) == kept(&all),

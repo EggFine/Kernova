@@ -1,9 +1,10 @@
 use crate::join::push_joined;
 use crate::step::{Setting, Step};
+use crate::tx::cell_of;
 use crate::{
     BlockId, Document, EditError, Origin, Paragraph, ParagraphAttribute, Position, RareAttribute,
-    RequestId, RunAttribute, Stamp, TrackedKind, TrackedParagraphAttribute, TrackedTextAttribute,
-    Transaction,
+    RequestId, RowAttribute, RunAttribute, Stamp, TrackedKind, TrackedParagraphAttribute,
+    TrackedRowAttribute, TrackedTextAttribute, Transaction,
 };
 use kernova_history::Undoable;
 use std::collections::HashSet;
@@ -58,7 +59,7 @@ impl Undoable for Transaction {
 }
 
 impl Transaction {
-    /// Who it marks text or marks that end paragraphs as taken out by.
+    /// Who it marks text, marks that end paragraphs or rows as taken out by.
     fn takes_out_as(&self) -> HashSet<Stamp> {
         let mut all = HashSet::new();
         for step in &self.steps {
@@ -76,6 +77,14 @@ impl Transaction {
                     if let ParagraphAttribute::Tracked(RareAttribute(
                         TrackedParagraphAttribute::Deleted(Some(edit)),
                     )) = &change.new
+                    {
+                        all.insert(edit.by.clone());
+                    }
+                }
+                Step::Set(Setting::Row(_, _, change)) => {
+                    if let RowAttribute::Tracked(RareAttribute(TrackedRowAttribute::Deleted(
+                        Some(edit),
+                    ))) = &change.new
                     {
                         all.insert(edit.by.clone());
                     }
@@ -144,7 +153,9 @@ impl Document {
                     change.map_position(after, start),
                     change.map_position(after, end),
                 );
-                size(after, now_start, now_end) < size(self, start, end)
+                let cell = self.block(start.block).and_then(cell_of);
+                cell.is_some() && after.block(start.block).is_none()
+                    || size(after, now_start, now_end) < size(self, start, end)
             }
         });
         places.count()
@@ -363,6 +374,43 @@ mod tests {
         let (_, tx) = doc.edit(Origin::User, |tx| tx.reject(&changes[0])).unwrap();
         history.record(tx);
         assert_eq!(doc.accepted_of(&history, request), 0);
+    }
+
+    #[test]
+    fn rows_a_request_took_out_count_once_that_is_accepted() {
+        let mut doc = Document::new();
+        let mut history = History::default();
+        let at = doc.start();
+        let ((table, _), _) = doc
+            .edit(Origin::User, |tx| {
+                tx.insert_table(at, TableDef::new(3, 1, 100.0))
+            })
+            .unwrap();
+        let rows: Vec<_> = doc
+            .table(table)
+            .unwrap()
+            .rows
+            .iter()
+            .map(|row| row.id)
+            .collect();
+        let request = RequestId::new();
+        let assistant = Stamp::new("AI 助手", crate::Moment::new(90, 0));
+        let (_, tx) = doc
+            .edit_tracked(Origin::Ai, assistant, |tx| {
+                tx.remove_rows(table, &[rows[0], rows[2]])
+            })
+            .unwrap();
+        history.record_for(request, tx);
+        assert_eq!(doc.accepted_of(&history, request), 0);
+        let changes = doc.tracked_changes();
+        assert_eq!(changes.len(), 2);
+        let (_, tx) = doc.edit(Origin::User, |tx| tx.accept(&changes[0])).unwrap();
+        history.record(tx);
+        assert_eq!(doc.accepted_of(&history, request), 1);
+        history.take_back(request, &mut doc).unwrap().unwrap();
+        let left = &doc.table(table).unwrap().rows;
+        assert_eq!(left.iter().map(|row| row.id).collect::<Vec<_>>(), rows[1..]);
+        assert!(!doc.has_tracked_changes());
     }
 
     #[test]

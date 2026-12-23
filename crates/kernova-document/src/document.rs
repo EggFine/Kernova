@@ -756,6 +756,10 @@ impl Document {
         &mut self.lists
     }
 
+    pub(crate) fn tables_mut(&mut self) -> &mut BTreeMap<TableId, TableDef> {
+        &mut self.tables
+    }
+
     pub(crate) fn table_mut(&mut self, id: TableId) -> Option<&mut TableDef> {
         self.tables.get_mut(&id)
     }

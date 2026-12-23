@@ -55,10 +55,6 @@ impl<'a> Tx<'a> {
     /// Ends the edit: puts a paragraph after a table that ends a story,
     /// and checks the tables that changed.
     pub(crate) fn finish(&mut self) -> Result<(), EditError> {
-        self.untracked(Self::finish_untracked)
-    }
-
-    fn finish_untracked(&mut self) -> Result<(), EditError> {
         let ends_in_table = |blocks: &[Block]| {
             let last = blocks.last();
             last.filter(|block| cell_of(block).is_some())
@@ -79,10 +75,9 @@ impl<'a> Tx<'a> {
             }
         }
         for last in ends {
-            let block = self.new_block(BlockContent::Paragraph(Paragraph::new()));
-            self.insert_blocks(Some(last), vec![block])?;
+            self.end_after_table(last)?;
         }
-        self.drop_loose_comments()?;
+        self.untracked(Self::drop_loose_comments)?;
         self.doc.validate_tables(&self.tables)
     }
 
@@ -401,12 +396,21 @@ impl<'a> Tx<'a> {
         if let Some(by) = self.tracks(Some(id)) {
             return self.track_removal(&ids, &by);
         }
-        let range = index..index + ids.len();
-        let is_story = index == 0 || self.doc.all_blocks()[index - 1].is_boundary();
-        if is_story && self.doc.story_end(index) == range.end {
+        let blocks = self.doc.all_blocks();
+        let is_in_story = |block: &&Block| !block.is_boundary();
+        let before = blocks[..index].iter().rev().take_while(is_in_story);
+        let after = blocks[index..].iter().take_while(is_in_story);
+        if before.chain(after).all(|block| ids.contains(&block.id)) {
             return Err(EditError::LastBlock);
         }
-        self.delete_blocks(range)
+        for id in ids.iter().rev() {
+            let place = self
+                .doc
+                .place_of(*id)
+                .ok_or(EditError::BlockNotFound(*id))?;
+            self.delete_blocks(place..place + 1)?;
+        }
+        Ok(())
     }
 
     /// Moves the blocks from `first` to `last` to after a block that is none

@@ -5,8 +5,9 @@ use super::{Tx, cell_of};
 use crate::diff::format_step;
 use crate::{Attribute, ParagraphAttribute};
 use crate::{
-    Block, BlockId, EditError, Paragraph, ParagraphFormat, ParagraphWas, Position, Run, RunProps,
-    Shown, Stamp, StoryId, TextWas, TrackedEdit, TrackedText, View,
+    Block, BlockContent, BlockId, EditError, LineId, Paragraph, ParagraphFormat, ParagraphWas,
+    Position, Run, RunProps, Shown, Stamp, StoryId, TableId, TextWas, TrackedEdit,
+    TrackedParagraph, TrackedText, View,
 };
 use kernova_history::text_changes;
 use std::ops;
@@ -160,6 +161,18 @@ impl Tx<'_> {
                 .tracked
                 .change(|tracked| tracked.inserted = Some(by.clone().into()));
         }
+        // The mark that ends a cell is none to put in.
+        let into = after.and_then(|id| self.doc.paragraph(id)?.cell);
+        for place in 0..paragraphs.len() {
+            let cell = paragraphs[place].cell;
+            let next = paragraphs.get(place + 1);
+            let ends_cell = next.map_or(cell != into, |next| next.cell != cell);
+            if cell.is_some() && ends_cell {
+                paragraphs[place]
+                    .tracked
+                    .change(|tracked| tracked.inserted = None);
+            }
+        }
         // After the last of a story or cell, the mark put in is the one that
         // ends it now, and its own ends the last of these.
         let before = after.and_then(|id| Some((id, self.doc.paragraph(id)?)));
@@ -183,7 +196,7 @@ impl Tx<'_> {
         let mut all = vec![id];
         let mut last = id;
         while self.doc.runs_on(last, View::Final)
-            && let Some(next) = self.doc.joinable_after(last)
+            && let Some(next) = self.doc.next_shown(last, View::Final)
         {
             all.push(next);
             last = next;
@@ -202,17 +215,54 @@ impl Tx<'_> {
         let (last, _) = self.doc.checked(end)?;
         let blocks = &self.doc.all_blocks()[first..=last];
         let ids: Vec<BlockId> = blocks.iter().map(|block| block.id).collect();
+        let mut tables = self.tables_deleted(start, end)?;
         for (place, id) in ids.iter().enumerate().rev() {
-            let len = self.doc.paragraph(*id).map_or(0, Paragraph::len);
+            let Some(paragraph) = self.doc.paragraph(*id) else {
+                continue;
+            };
+            let (len, cell) = (paragraph.len(), paragraph.cell);
+            if let Some(goes) = tables
+                .iter_mut()
+                .find(|(table, _)| cell.is_some_and(|cell| cell.table == *table))
+            {
+                // All of it at once.
+                if !std::mem::replace(&mut goes.1, true) {
+                    let rows = self
+                        .doc
+                        .table(goes.0)
+                        .into_iter()
+                        .flat_map(|table| &table.rows);
+                    let rows: Vec<LineId> = rows.map(|row| row.id).collect();
+                    self.track_rows_out(goes.0, &rows, by)?;
+                }
+                continue;
+            }
             let from = if place == 0 { start.offset } else { 0 };
             let goes_beyond = place + 1 < ids.len();
             let to = if goes_beyond { len } else { end.offset };
             self.track_out(*id, from..to, by)?;
-            if goes_beyond {
+            // Not if the range ends with a table that goes, or nothing is
+            // left before another that stays.
+            let next = self.doc.next_shown(*id, View::Final);
+            let next = next.filter(|_| self.next_left(*id).is_some());
+            if goes_beyond && next.is_some_and(|next| ids.contains(&next)) {
                 self.track_mark_out(*id, by)?;
             }
         }
         Ok(())
+    }
+
+    /// The paragraph after one in which its text would go on without the mark
+    /// between them, past those of which nothing is left.
+    fn next_left(&self, id: BlockId) -> Option<BlockId> {
+        let mut next = self.doc.next_shown(id, View::Final)?;
+        loop {
+            let paragraph = self.doc.paragraph(next)?;
+            if paragraph.mark_deleted().is_none() || !paragraph.shows_nothing(View::Final) {
+                return Some(next);
+            }
+            next = self.doc.next_shown(next, View::Final)?;
+        }
     }
 
     /// Takes text out: what `by` put in goes, and the rest is marked.
@@ -251,7 +301,7 @@ impl Tx<'_> {
     /// Takes the mark out that ends a paragraph, if another can be joined to
     /// it there: one that `by` put in goes, and another is marked.
     fn track_mark_out(&mut self, id: BlockId, by: &Stamp) -> Result<(), EditError> {
-        let Some(next) = self.doc.joinable_after(id) else {
+        let Some(next) = self.doc.next_shown(id, View::Final) else {
             return Ok(());
         };
         let paragraph = self.doc.paragraph(id);
@@ -259,7 +309,9 @@ impl Tx<'_> {
         if first.mark_deleted().is_some() {
             return Ok(());
         }
-        if !is_by(first.mark_inserted(), by) {
+        // A table that is still there keeps them apart, too.
+        let is_next = self.doc.joinable_after(id) == Some(next);
+        if !is_next || !is_by(first.mark_inserted(), by) {
             return self.mark_deleted(id, by);
         }
         if first.shows_nothing(View::Final) {
@@ -278,6 +330,106 @@ impl Tx<'_> {
         })
     }
 
+    /// The tables that deleting a range takes out whole: those it covers and
+    /// goes beyond. Each with `false`, as it is not done.
+    fn tables_deleted(
+        &self,
+        start: Position,
+        end: Position,
+    ) -> Result<Vec<(TableId, bool)>, EditError> {
+        // What is taken out already does not count.
+        let (first, paragraph) = self.doc.checked(start)?;
+        let has_start = paragraph.shows_nothing_in(0..start.offset, View::Final);
+        let (last, paragraph) = self.doc.checked(end)?;
+        let has_end = paragraph.shows_nothing_in(end.offset..paragraph.len(), View::Final);
+        let blocks = &self.doc.all_blocks()[first..=last];
+        let mut tables: Vec<TableId> = Vec::new();
+        for cell in blocks.iter().filter_map(cell_of) {
+            if !tables.contains(&cell.table) {
+                tables.push(cell.table);
+            }
+        }
+        tables.retain(|table| {
+            let places = self.doc.table_places(*table).into_iter().flatten();
+            let is_shown = |place: &usize| {
+                let block = &self.doc.all_blocks()[*place];
+                self.doc.shows(block.id, View::Final)
+            };
+            let shown: Vec<usize> = places.filter(is_shown).collect();
+            let (Some(&from), Some(&to)) = (shown.first(), shown.last()) else {
+                return false;
+            };
+            let is_covered = (first < from || first == from && has_start)
+                && (to < last || to == last && has_end);
+            is_covered && (first < from || to < last)
+        });
+        Ok(tables.into_iter().map(|table| (table, false)).collect())
+    }
+
+    /// Takes rows of a table out: those `by` put in go, and the rest are
+    /// marked.
+    pub(super) fn track_rows_out(
+        &mut self,
+        id: TableId,
+        rows: &[LineId],
+        by: &Stamp,
+    ) -> Result<(), EditError> {
+        let table = self.doc.table(id).ok_or(EditError::UnknownTable(id))?;
+        let (mut table, mut own) = (table.clone(), Vec::new());
+        for row in table.rows.iter_mut().filter(|row| rows.contains(&row.id)) {
+            if row.deleted().is_some() {
+                continue;
+            }
+            if is_by(row.inserted(), by) {
+                own.push(row.id);
+            } else {
+                let edit = by.clone().into();
+                row.tracked.change(|tracked| tracked.deleted = Some(edit));
+            }
+        }
+        self.untracked(|tx| {
+            tx.update_table(id, |grid| *grid = table)?;
+            match own.is_empty() {
+                true => Ok(()),
+                false => tx.remove_rows(id, &own),
+            }
+        })
+    }
+
+    /// Adds an empty paragraph after a table, whose last paragraph is
+    /// `last`, for the story not to end with it. If that is tracked, the
+    /// mark that ended the story now ends this one.
+    pub(super) fn end_after_table(&mut self, last: BlockId) -> Result<(), EditError> {
+        let mut added = Paragraph::new();
+        if let Some(by) = self.tracks(Some(last)) {
+            let inserted = || TrackedParagraph {
+                inserted: Some(by.clone().into()),
+                ..TrackedParagraph::default()
+            };
+            let cell = self
+                .doc
+                .paragraph(last)
+                .and_then(|paragraph| paragraph.cell);
+            let places = cell.and_then(|cell| self.doc.table_places(cell.table));
+            let before =
+                places.and_then(|places| self.doc.all_blocks().get(places.start.checked_sub(1)?));
+            let before = before.filter(|before| cell_of(before).is_none());
+            match before.and_then(|before| Some((before.id, before.as_paragraph()?))) {
+                Some((id, before)) => {
+                    let was = self.cut_was(before, &added, &by);
+                    added.put_mark(&before.mark());
+                    added.tracked.change(|tracked| tracked.was = was);
+                    let mut cut = Paragraph::new();
+                    cut.tracked = crate::Rare::new(inserted());
+                    self.change_settings(id, |paragraph| paragraph.put_mark(&cut.mark()))?;
+                }
+                None => added.tracked = crate::Rare::new(inserted()),
+            }
+        }
+        let block = self.new_block(BlockContent::Paragraph(added));
+        self.insert_blocks(Some(last), vec![block])
+    }
+
     fn mark_deleted(&mut self, id: BlockId, by: &Stamp) -> Result<(), EditError> {
         self.change_settings(id, |paragraph| {
             let edit = by.clone().into();
@@ -292,8 +444,10 @@ impl Tx<'_> {
         // The last of a story or cell goes with the mark of the one before,
         // and leaves its own.
         let last = ids[ids.len() - 1];
-        if self.doc.joinable_after(last).is_none()
-            && let Some(before) = self.doc.joinable_before(ids[0])
+        let before = self.doc.before_shown(ids[0], View::Final);
+        if self.doc.next_shown(last, View::Final).is_none()
+            && let Some(before) = before
+            && self.doc.next_shown(before, View::Final).is_some()
         {
             self.may_go(ids)?;
             let len = self.doc.paragraph(last).map_or(0, Paragraph::len);
@@ -473,14 +627,15 @@ impl Tx<'_> {
             let paragraph = block.as_paragraph();
             paragraph.is_some_and(|paragraph| {
                 paragraph.mark_deleted().is_none() || !paragraph.shows_nothing(View::Final)
-            })
+            }) && self.doc.shows(block.id, View::Final)
         };
         let is_other = |block: &&Block| match cell {
             Some(cell) => cell_of(block) == Some(cell),
             None => !block.is_boundary(),
         };
         let blocks = self.doc.all_blocks();
-        let mut after = blocks[place + ids.len()..].iter().take_while(is_other);
+        let mut after = blocks[place + 1..].iter().take_while(is_other);
+        let mut after = after.by_ref().filter(|block| !ids.contains(&block.id));
         if after.any(|block| stays(&block)) {
             return Ok(true);
         }

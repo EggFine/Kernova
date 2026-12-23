@@ -5,9 +5,11 @@ use crate::diff::format_step;
 use crate::step::{Setting, Step, format_of};
 use crate::tx::cell_of;
 use crate::{
-    Attribute, Block, BlockId, Document, EditError, Origin, Paragraph, ParagraphAttribute,
-    ParagraphFormat, Position, Range, RunProps, Stamp, StyleId, StyleKind, TrackedEdit, Tx,
+    Attribute, Author, Block, BlockId, Document, EditError, LineId, Origin, Paragraph,
+    ParagraphAttribute, ParagraphFormat, Position, Range, RunProps, Stamp, StyleId, StyleKind,
+    TableDef, TableId, TableRow, TrackedEdit, Tx,
 };
+use std::collections::HashMap;
 use std::ops;
 
 /// What to show of text with tracked changes, apart from all of them.
@@ -163,7 +165,17 @@ impl Paragraph {
 
     /// Whether a view shows none of its text.
     pub fn shows_nothing(&self, view: View) -> bool {
-        let mut runs = self.runs.iter().filter(|run| !run.text.is_empty());
+        self.shows_nothing_in(0..self.len(), view)
+    }
+
+    /// Whether a view shows none of a stretch of its text.
+    pub(crate) fn shows_nothing_in(&self, range: ops::Range<usize>, view: View) -> bool {
+        let mut start = 0;
+        let mut runs = self.runs.iter().filter(|run| {
+            let text = start..start + run.text.len();
+            start = text.end;
+            text.start.max(range.start) < text.end.min(range.end)
+        });
         !runs.any(|run| run.props.is_shown(view))
     }
 
@@ -261,29 +273,55 @@ impl Document {
         is_with.then(|| self.all_blocks()[place + 1].id)
     }
 
-    /// The paragraph before one that it would be joined to.
-    pub(crate) fn joinable_before(&self, id: BlockId) -> Option<BlockId> {
-        let place = self.place_of(id)?;
-        let before = self.all_blocks().get(place.checked_sub(1)?)?.id;
-        (self.joinable_after(before) == Some(id)).then_some(before)
+    /// Whether a view shows a block. The paragraphs of a table's row are gone
+    /// with the row.
+    pub fn shows(&self, id: BlockId, view: View) -> bool {
+        let cell = self.paragraph(id).and_then(|paragraph| paragraph.cell);
+        let Some(cell) = cell else { return true };
+        let table = self.table(cell.table);
+        let mut rows = table.into_iter().flat_map(|table| &table.rows);
+        let row = rows.find(|row| row.id == cell.row);
+        row.is_none_or(|row| row.is_shown(view))
     }
 
-    /// Whether a paragraph goes on in the next one in a view, as the mark
-    /// that ends it was taken out, or not put in yet. That may be said of the
-    /// last of a story too, which then is what the one before goes on in.
+    /// The paragraph after one that it would be joined to in a view if the
+    /// mark between them went: there may be a table between them that is not
+    /// shown.
+    pub(crate) fn next_shown(&self, id: BlockId, view: View) -> Option<BlockId> {
+        let blocks = &self.all_blocks()[self.place_of(id)?..];
+        let cell = blocks[0].as_paragraph()?.cell;
+        let mut after = blocks[1..].iter().take_while(|block| !block.is_boundary());
+        let next = after.find(|block| self.shows(block.id, view))?;
+        (cell_of(next) == cell).then_some(next.id)
+    }
+
+    /// The block before another in its story that a view shows.
+    pub(crate) fn before_shown(&self, id: BlockId, view: View) -> Option<BlockId> {
+        let before = self.all_blocks()[..self.place_of(id)?].iter().rev();
+        let mut before = before.take_while(|block| !block.is_boundary());
+        let shown = before.find(|block| self.shows(block.id, view));
+        shown.map(|block| block.id)
+    }
+
+    /// Whether a paragraph goes on in the next one shown in a view, as the
+    /// mark that ends it was taken out, or not put in yet. So it does if
+    /// nothing is left of the next one and nothing follows that.
     pub fn runs_on(&self, id: BlockId, view: View) -> bool {
-        let is_mark_gone = |id: BlockId| {
-            let paragraph = self.paragraph(id);
-            let mark = paragraph.and_then(|paragraph| match view {
-                View::Final => paragraph.mark_deleted(),
-                View::Original => paragraph.mark_inserted(),
-            });
-            mark.is_some()
+        let is_mark_gone = |paragraph: &Paragraph| match view {
+            View::Final => paragraph.mark_deleted().is_some(),
+            View::Original => paragraph.mark_inserted().is_some(),
         };
-        let Some(next) = self.joinable_after(id) else {
+        let next = self.next_shown(id, view);
+        let Some((first, (next, second))) = self
+            .paragraph(id)
+            .zip(next.and_then(|next| Some((next, self.paragraph(next)?))))
+        else {
             return false;
         };
-        is_mark_gone(id) || is_mark_gone(next) && self.joinable_after(next).is_none()
+        is_mark_gone(first)
+            || is_mark_gone(second)
+                && second.shows_nothing(view)
+                && self.next_shown(next, view).is_none()
     }
 
     /// The position after what was taken out right after another and is
@@ -301,7 +339,7 @@ impl Document {
                 start = end;
             }
             let goes_on = at.offset == start && paragraph.mark_deleted().is_some();
-            match self.joinable_after(at.block).filter(|_| goes_on) {
+            match self.next_shown(at.block, View::Final).filter(|_| goes_on) {
                 Some(next) => at = Position::new(next, 0),
                 None => break,
             }
@@ -311,8 +349,20 @@ impl Document {
 
     /// Whether anything in the document is a tracked change.
     pub fn has_tracked_changes(&self) -> bool {
-        self.all_paragraphs()
-            .any(|(_, paragraph)| paragraph.has_tracked())
+        self.tables_with_tracked().next().is_some()
+            || self
+                .all_paragraphs()
+                .any(|(_, paragraph)| paragraph.has_tracked())
+    }
+
+    /// The tables in the text with rows that were put in or taken out. One
+    /// that is gone from the text is kept, but does not count.
+    fn tables_with_tracked(&self) -> impl Iterator<Item = TableId> {
+        let has_tracked = |table: &TableDef| table.rows.iter().any(|row| !row.tracked.is_empty());
+        let tables = self.tables().iter();
+        let tables = tables.filter(move |(_, table)| has_tracked(table));
+        let ids = tables.map(|(id, _)| *id);
+        ids.filter(|id| self.table_places(*id).is_some())
     }
 
     /// The document as a view shows it, without tracked changes. Where a
@@ -339,70 +389,158 @@ impl Document {
         )
     }
 
-    /// The tracked changes, from those of each paragraph, in order, as
+    /// The tracked changes, from those of each paragraph, as
     /// [`Paragraph::tracked_ranges`] says them. For one who keeps that.
     pub fn tracked_changes_in<R: AsRef<[TrackedRange]>>(
         &self,
         paragraphs: impl IntoIterator<Item = (BlockId, R)>,
     ) -> Vec<TrackedChange> {
-        let mut all: Vec<TrackedChange> = Vec::new();
-        // Those that go on in the paragraph named, by their place.
-        let mut open: Vec<(BlockId, usize)> = Vec::new();
+        let mut parts: Vec<Part> = Vec::new();
         for (block, ranges) in paragraphs {
-            let next = self.joinable_after(block);
-            let before = std::mem::take(&mut open);
-            for change in ranges.as_ref() {
-                let TrackedRange {
-                    kind,
-                    by,
-                    range,
-                    mark,
-                } = change;
-                if *kind == TrackedKind::ParagraphFormatted && self.is_of_cut(block) {
+            let Some(place) = self.place_of(block) else {
+                continue;
+            };
+            for tracked in ranges.as_ref() {
+                if tracked.kind == TrackedKind::ParagraphFormatted && self.is_of_cut(block) {
                     continue;
                 }
-                let end = match next.filter(|_| *mark) {
-                    Some(next) => Position::new(next, 0),
-                    None => Position::new(block, range.end),
-                };
-                let goes_on = before.iter().find(|(id, place)| {
-                    let other = &all[*place];
-                    *id == block
-                        && range.start == 0
-                        && other.kind == *kind
-                        && other.by.author == by.author
+                parts.push(Part {
+                    kind: tracked.kind,
+                    by: tracked.by.clone(),
+                    start: (place, tracked.range.start),
+                    end: match tracked.mark {
+                        true => (place + 1, 0),
+                        false => (place, tracked.range.end),
+                    },
                 });
-                let place = match goes_on {
-                    Some((_, place)) => *place,
-                    None => {
-                        all.push(TrackedChange {
-                            kind: *kind,
-                            by: by.clone(),
-                            range: Range::new(Position::new(block, range.start), end),
-                        });
-                        all.len() - 1
-                    }
-                };
-                all[place].range.end = end;
-                if let Some(next) = next.filter(|_| *mark) {
-                    open.push((next, place));
+            }
+        }
+        let rows = self.tables_with_tracked();
+        for (row, [start, end]) in rows.flat_map(|id| self.row_places(id)) {
+            let edits = [
+                (TrackedKind::Deleted, row.deleted()),
+                (TrackedKind::Inserted, row.inserted()),
+            ];
+            parts.extend(edits.into_iter().filter_map(|(kind, edit)| {
+                Some(Part {
+                    kind,
+                    by: edit?.by.clone(),
+                    start,
+                    end: (end.0 + 1, 0),
+                })
+            }));
+        }
+        // What starts first and, of that, what goes further.
+        parts.sort_by_key(|part| (part.start, part.kind, std::cmp::Reverse(part.end)));
+
+        // Those of one kind and author that touch are one.
+        let mut whole: Vec<Part> = Vec::new();
+        let mut last_of: HashMap<(TrackedKind, Author), usize> = HashMap::new();
+        for part in parts {
+            let key = (part.kind, part.by.author.clone());
+            let last = last_of.get(&key).map(|index| &mut whole[*index]);
+            match last.filter(|last| part.start <= last.end) {
+                Some(last) => last.end = last.end.max(part.end),
+                None => {
+                    last_of.insert(key, whole.len());
+                    whole.push(part);
                 }
             }
         }
-        all
+        whole.into_iter().map(|part| self.change_of(part)).collect()
+    }
+
+    /// The rows of a table, each with where it starts and ends: the place of
+    /// its first paragraph and an offset there, and that of its last. One
+    /// that merged cells of others cover has none, and is at the end of the
+    /// one before.
+    fn row_places(&self, id: TableId) -> Vec<(&TableRow, [(usize, usize); 2])> {
+        let Some((table, places)) = self.table(id).zip(self.table_places(id)) else {
+            return Vec::new();
+        };
+        let mut next = places.start;
+        let rows = table.rows.iter().map(|row| {
+            let first = next;
+            let in_row = |block: &Block| cell_of(block).is_some_and(|cell| cell.row == row.id);
+            while next < places.end && in_row(&self.all_blocks()[next]) {
+                next += 1;
+            }
+            let last = next.saturating_sub(1).max(places.start);
+            let end = (last, self.len_at(last));
+            let start = if next > first { (first, 0) } else { end };
+            (row, [start, end])
+        });
+        rows.collect()
+    }
+
+    /// The rows of tables that are all in a range.
+    fn rows_in(&self, start: (usize, usize), end: (usize, usize)) -> Vec<(TableId, Vec<LineId>)> {
+        let mut tables: Vec<TableId> = Vec::new();
+        for cell in self.all_blocks()[start.0..=end.0]
+            .iter()
+            .filter_map(cell_of)
+        {
+            if !tables.contains(&cell.table) {
+                tables.push(cell.table);
+            }
+        }
+        let rows = tables.into_iter().map(|table| {
+            let rows = self.row_places(table).into_iter();
+            let rows = rows.filter(|(_, places)| start <= places[0] && places[1] <= end);
+            (table, rows.map(|(row, _)| row.id).collect())
+        });
+        rows.collect()
+    }
+
+    /// The length of the text of the block at a place.
+    fn len_at(&self, place: usize) -> usize {
+        let paragraph = self.all_blocks()[place].as_paragraph();
+        paragraph.map_or(0, Paragraph::len)
+    }
+
+    fn change_of(&self, part: Part) -> TrackedChange {
+        let at =
+            |(place, offset): (usize, usize)| Position::new(self.all_blocks()[place].id, offset);
+        let start = at(part.start);
+        // One that ends with a paragraph goes on to the next, if that would
+        // be joined to it.
+        let end = match part.end {
+            (place, 0) if place > part.start.0 => {
+                let last = self.all_blocks()[place - 1].id;
+                match self.joinable_after(last) {
+                    Some(next) => Position::new(next, 0),
+                    None => at((place - 1, self.len_at(place - 1))),
+                }
+            }
+            end => at(end),
+        };
+        TrackedChange {
+            kind: part.kind,
+            by: part.by,
+            range: Range::new(start, end),
+        }
     }
 
     /// Whether a paragraph was formatted anew by cutting it from the one
     /// before.
     fn is_of_cut(&self, block: BlockId) -> bool {
-        let place = self.place_of(block);
-        let before = place.and_then(|place| self.all_blocks().get(place.checked_sub(1)?));
-        let first = before.and_then(Block::as_paragraph);
+        let first = self.before_shown(block, View::Original);
+        let first = first.and_then(|first| self.paragraph(first));
         let second = self.paragraph(block);
         first
             .zip(second)
             .is_some_and(|(first, second)| came_of_cut(first, second))
     }
+}
+
+/// A stretch of one kind by one author, from one place among all blocks and
+/// offset there to another. One that ends with the mark of a paragraph or
+/// with a row ends where the next block starts.
+struct Part {
+    kind: TrackedKind,
+    by: Stamp,
+    start: (usize, usize),
+    end: (usize, usize),
 }
 
 /// Which tracked changes to accept or reject.
@@ -489,31 +627,102 @@ impl Tx<'_> {
         let (start, end) = self.doc().ordered(range)?;
         let (first, _) = self.doc().checked(start)?;
         let (last, _) = self.doc().checked(end)?;
+        let rows = self
+            .doc()
+            .rows_in((first, start.offset), (last, end.offset));
         let blocks: Vec<BlockId> = self.doc().all_blocks()[first..=last]
             .iter()
             .map(|block| block.id)
             .collect();
-        // From the last, so that a paragraph is right before another is
-        // joined to it.
-        for (place, id) in blocks.iter().enumerate().rev() {
-            let Some(paragraph) = self.doc().paragraph(*id).filter(|p| p.has_tracked()) else {
-                continue;
-            };
-            let len = paragraph.len();
+        let part = |doc: &Document, place: usize| {
+            let len = doc.paragraph(blocks[place])?.len();
             let from = if place == 0 { start.offset } else { 0 };
             let goes_beyond = place + 1 < blocks.len();
             let to = if goes_beyond { len } else { end.offset };
-            let next = self.doc().joinable_after(*id);
+            let next = doc.joinable_after(blocks[place]);
             let has_mark = goes_beyond || to == len && next.is_none();
-            self.resolve_text(*id, from..to, picked)?;
-            if to == len && (from == 0 || has_mark) {
+            Some((from..to, to == len, has_mark))
+        };
+
+        // Formatting anew by cutting a paragraph goes the way of the cut.
+        for (place, id) in blocks.iter().enumerate() {
+            let Some(paragraph) = self.doc().paragraph(*id) else {
+                continue;
+            };
+            let is_cut = picked.has_edit(TrackedKind::Inserted, paragraph.mark_inserted())
+                && part(self.doc(), place).is_some_and(|(_, _, has_mark)| has_mark);
+            let second = self.doc().next_shown(*id, View::Original);
+            let second = second.filter(|_| is_cut).filter(|second| {
+                let second = self.doc().paragraph(*second);
+                second.is_some_and(|second| came_of_cut(paragraph, second))
+            });
+            if let Some(second) = second {
+                let all = Picked {
+                    accept: picked.accept,
+                    only: None,
+                };
+                self.resolve_format(second, &all)?;
+            }
+        }
+        // Tables that go no longer keep the paragraphs around them apart.
+        for (table, rows) in rows {
+            self.resolve_rows(table, &rows, picked)?;
+        }
+        // From the last, so that a paragraph is right before another is
+        // joined to it.
+        for (place, id) in blocks.iter().enumerate().rev() {
+            if !self
+                .doc()
+                .paragraph(*id)
+                .is_some_and(Paragraph::has_tracked)
+            {
+                continue;
+            }
+            let Some((text, has_end, has_mark)) = part(self.doc(), place) else {
+                continue;
+            };
+            let is_whole = has_end && (text.start == 0 || has_mark);
+            self.resolve_text(*id, text, picked)?;
+            if is_whole {
                 self.resolve_format(*id, picked)?;
             }
             if has_mark {
-                self.resolve_mark(*id, next, picked)?;
+                self.resolve_mark(*id, picked)?;
             }
         }
         Ok(())
+    }
+
+    /// Accepts or rejects what was done to rows of a table.
+    fn resolve_rows(
+        &mut self,
+        id: TableId,
+        rows: &[LineId],
+        picked: &Picked<'_>,
+    ) -> Result<(), EditError> {
+        let table = self.doc().table(id).ok_or(EditError::UnknownTable(id))?;
+        let (mut table, mut gone) = (table.clone(), Vec::new());
+        for row in table.rows.iter_mut().filter(|row| rows.contains(&row.id)) {
+            let inserted = picked.has_edit(TrackedKind::Inserted, row.inserted());
+            let deleted = picked.has_edit(TrackedKind::Deleted, row.deleted());
+            if picked.accept && deleted || !picked.accept && inserted {
+                gone.push(row.id);
+            } else if inserted || deleted {
+                row.tracked.change(|tracked| {
+                    if inserted {
+                        tracked.inserted = None;
+                    }
+                    if deleted {
+                        tracked.deleted = None;
+                    }
+                });
+            }
+        }
+        self.update_table(id, |grid| *grid = table)?;
+        match gone.is_empty() {
+            true => Ok(()),
+            false => self.remove_rows(id, &gone),
+        }
     }
 
     fn resolve_text(
@@ -607,12 +816,7 @@ impl Tx<'_> {
     }
 
     /// Accepts or rejects what was done to the mark that ends a paragraph.
-    fn resolve_mark(
-        &mut self,
-        id: BlockId,
-        next: Option<BlockId>,
-        picked: &Picked<'_>,
-    ) -> Result<(), EditError> {
+    fn resolve_mark(&mut self, id: BlockId, picked: &Picked<'_>) -> Result<(), EditError> {
         let Some(paragraph) = self.doc().paragraph(id) else {
             return Ok(());
         };
@@ -621,20 +825,8 @@ impl Tx<'_> {
         if !inserted && !deleted {
             return Ok(());
         }
-        if let Some(next) = next.filter(|_| inserted)
-            && self
-                .doc()
-                .paragraph(next)
-                .is_some_and(|second| came_of_cut(paragraph, second))
-        {
-            let all = Picked {
-                accept: picked.accept,
-                only: None,
-            };
-            self.resolve_format(next, &all)?;
-        }
         let goes = picked.accept && deleted || !picked.accept && inserted;
-        if goes && self.remove_mark(id, next, !picked.accept)? {
+        if goes && self.remove_mark(id, !picked.accept)? {
             return Ok(());
         }
         self.change_settings(id, |paragraph| {
@@ -649,53 +841,36 @@ impl Tx<'_> {
         })
     }
 
-    /// Takes away the mark that ends a paragraph, and gives `false` if it
-    /// cannot go. A paragraph without text goes with it. Otherwise the next
-    /// one is joined to it, and the format is that of the next `if_put_in`,
-    /// which the paragraph had before it was cut, or if nothing is left of
-    /// the first.
-    fn remove_mark(
-        &mut self,
-        id: BlockId,
-        next: Option<BlockId>,
-        if_put_in: bool,
-    ) -> Result<bool, EditError> {
-        let place = self
-            .doc()
-            .place_of(id)
-            .ok_or(EditError::BlockNotFound(id))?;
-        let blocks = self.doc().all_blocks();
+    /// Takes away the mark that ends a paragraph, and gives `false` if there
+    /// is nothing it keeps apart. A paragraph without text goes with it.
+    /// Otherwise the next one is joined to it, and the format is that of the
+    /// next `if_put_in`, which the paragraph had before it was cut, or if
+    /// nothing is left of the first.
+    fn remove_mark(&mut self, id: BlockId, if_put_in: bool) -> Result<bool, EditError> {
+        let doc = self.doc();
+        let place = doc.place_of(id).ok_or(EditError::BlockNotFound(id))?;
+        let blocks = doc.all_blocks();
         let paragraph = blocks[place].as_paragraph();
         let paragraph = paragraph.ok_or(EditError::NotAParagraph(id))?;
+        let next = doc.joinable_after(id);
         if paragraph.is_empty() {
-            // A story and a cell keep one paragraph, and a story one after
-            // its last table.
-            let before = place.checked_sub(1).map(|place| &blocks[place]);
+            let last = place.checked_sub(1).map(|place| &blocks[place]);
+            let last = last.filter(|last| !last.is_boundary()).map(cell_of);
+            // A cell keeps one paragraph, and so does a story, after its last
+            // table.
             let is_needed = match paragraph.cell {
                 _ if next.is_some() => false,
-                Some(cell) => before.and_then(cell_of) != Some(cell),
-                None => {
-                    self.doc().story_end(place) == place + 1
-                        && before
-                            .is_none_or(|before| before.is_boundary() || cell_of(before).is_some())
-                }
+                Some(cell) => last != Some(Some(cell)),
+                None => doc.story_end(place) == place + 1 && last != Some(None),
             };
             if !is_needed {
                 self.delete_blocks(place..place + 1)?;
             }
             return Ok(!is_needed);
         }
+        // It stays apart from a table, and ends the last of a story.
         let Some(next) = next else {
-            // It goes on the end of the one before, and that keeps its mark.
-            let Some(before) = self.doc().joinable_before(id) else {
-                return Ok(false);
-            };
-            let mark = self.doc().paragraph(before).map(Paragraph::mark);
-            self.join(before, id, false)?;
-            self.change_settings(before, |paragraph| {
-                paragraph.put_mark(&mark.unwrap_or_default());
-            })?;
-            return Ok(true);
+            return Ok(false);
         };
         let takes_next = if_put_in || paragraph.shows_nothing(View::Final);
         self.join(id, next, takes_next)?;
