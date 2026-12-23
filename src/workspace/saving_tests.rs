@@ -1,0 +1,124 @@
+//! What is asked before a document is saved, driven as a person drives it.
+
+use super::Workspace;
+use super::ribbon::tests::{open, press, settle};
+use crate::state::StateStore;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use kernova_document::Document;
+use kernova_format::Format;
+use std::path::{Path, PathBuf};
+
+fn folder(tag: &str, cx: &mut TestAppContext) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kernova-saving-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("make the folder");
+    let store = StateStore::at(Some(dir.join("state.json")));
+    cx.update(|cx| cx.set_global(store));
+    dir
+}
+
+/// A Word file with macros.
+fn write_with_macros(path: &Path) {
+    kernova_format::save(path, Format::Docx, &Document::new()).expect("write it");
+    let bytes = std::fs::read(path).expect("read it");
+    let mut editor = kernova_ooxml::edit::Editor::open(&bytes).expect("open the package");
+    let content_type = "application/vnd.ms-office.vbaProject";
+    let part = editor
+        .add("word/vbaProject.bin", content_type, b"macros".to_vec())
+        .expect("add it");
+    let kind = "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
+    editor
+        .relate("word/document.xml", kind, &part, false)
+        .expect("relate it");
+    let edited = editor.finish().expect("write the package");
+    std::fs::write(path, edited.bytes).expect("write the file");
+}
+
+fn load(
+    window: AnyWindowHandle,
+    workspace: &Entity<Workspace>,
+    path: &Path,
+    cx: &mut TestAppContext,
+) {
+    let path = path.to_owned();
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.open_path(path, window, cx));
+    })
+    .expect("window is open");
+    settle(window, cx);
+}
+
+fn write_text(window: AnyWindowHandle, text: &str, cx: &mut TestAppContext) {
+    cx.update_window(window, |_, window, cx| window.input(text, cx))
+        .expect("window is open");
+    settle(window, cx);
+}
+
+/// Presses a button of the question the window asks.
+fn answer(window: AnyWindowHandle, index: u64, cx: &mut TestAppContext) {
+    let button = gpui_kit::ElementId::NamedInteger("question-answer".into(), index);
+    cx.update_window(window, |_, window, cx| window.click(button, cx))
+        .expect("window is open");
+    settle(window, cx);
+}
+
+fn is_modified(workspace: &Entity<Workspace>, cx: &TestAppContext) -> bool {
+    cx.read(|cx| workspace.read(cx).editor.read(cx).is_modified())
+}
+
+fn kept(path: &Path) -> Vec<String> {
+    kernova_format::open(path).expect("read it").1.kept
+}
+
+#[gpui_kit::test]
+async fn macros_go_only_when_the_user_says_so(cx: &mut TestAppContext) {
+    let dir = folder("macros", cx);
+    let source = dir.join("报告.docm");
+    write_with_macros(&source);
+    let (window, workspace) = open(1100., cx).await;
+    load(window, &workspace, &source, cx);
+    write_text(window, "改过", cx);
+    // The file's own kind takes them.
+    press(window, "ctrl-s", cx);
+    assert!(!is_modified(&workspace, cx));
+    assert_eq!(kept(&source), ["宏（不会运行）"]);
+    // Another kind does not, and the question offers one that does.
+    let plain = dir.join("报告.docx");
+    press(window, "f12", cx);
+    cx.simulate_new_path_selection(|_| Some(plain.clone()));
+    settle(window, cx);
+    assert!(!plain.exists(), "not before the answer");
+    answer(window, 1, cx);
+    assert!(plain.exists() && kept(&plain).is_empty());
+    // Asked once for a file.
+    write_text(window, "又改", cx);
+    press(window, "ctrl-s", cx);
+    assert!(!is_modified(&workspace, cx));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn changes_another_program_made_are_not_saved_over_unasked(cx: &mut TestAppContext) {
+    let dir = folder("elsewhere", cx);
+    let path = dir.join("报告.docx");
+    kernova_format::save(&path, Format::Docx, &Document::new()).expect("write it");
+    let (window, workspace) = open(1100., cx).await;
+    load(window, &workspace, &path, cx);
+    // Saving here is no change made elsewhere.
+    for text in ["一", "二"] {
+        write_text(window, text, cx);
+        press(window, "ctrl-s", cx);
+        assert!(!is_modified(&workspace, cx));
+    }
+    std::fs::write(&path, b"from elsewhere").expect("write over it");
+    write_text(window, "三", cx);
+    press(window, "ctrl-s", cx);
+    assert!(is_modified(&workspace, cx), "not saved yet");
+    assert_eq!(std::fs::read(&path).unwrap(), b"from elsewhere");
+    answer(window, 1, cx);
+    assert!(!is_modified(&workspace, cx));
+    let (_, again) = kernova_format::open(&path).expect("a document again");
+    assert_eq!(again.document.plain_text(), "一二三");
+    let _ = std::fs::remove_dir_all(dir);
+}

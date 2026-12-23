@@ -6,8 +6,10 @@
 //! Errors here are generic; each format crate turns them into messages that
 //! name its own kind of file.
 
+pub mod cards;
 pub mod diff;
 pub mod edit;
+pub mod merge;
 pub mod package;
 pub mod shapes;
 pub mod tree;

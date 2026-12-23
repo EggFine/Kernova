@@ -74,7 +74,7 @@ impl ParagraphNames<'_> {
 
 /// `w:date`, which holds what the clock on the wall showed but is written
 /// as if that were universal time, and what universal time really was.
-fn dates(at: Option<Moment>) -> (Option<String>, Option<String>) {
+pub(crate) fn dates(at: Option<Moment>) -> (Option<String>, Option<String>) {
     let text = |moment: Moment| format!("{}Z", moment.clock_text());
     (at.map(text), at.and_then(|at| at.universal()).map(text))
 }
@@ -214,7 +214,7 @@ impl Comments {
 }
 
 /// The mark of a comment: in the body, or at the start of its own text.
-pub(super) fn write_reference(w: &mut Writer, mark: &str, attrs: &[(&str, &str)]) {
+pub(crate) fn write_reference(w: &mut Writer, mark: &str, attrs: &[(&str, &str)]) {
     w.open("w:r", &[]);
     w.open("w:rPr", &[]);
     w.empty("w:rStyle", &[("w:val", COMMENT_REFERENCE.as_str())]);
@@ -224,7 +224,7 @@ pub(super) fn write_reference(w: &mut Writer, mark: &str, attrs: &[(&str, &str)]
 }
 
 /// The style of those marks, as Word has it.
-pub(super) fn reference_style() -> Style {
+pub(crate) fn reference_style() -> Style {
     let mut style = Style::character(COMMENT_REFERENCE, "annotation reference");
     style.run.font_size = Some(8.0);
     style

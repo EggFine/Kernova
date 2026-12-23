@@ -4365,6 +4365,7 @@ dependencies = [
  "kernova-document",
  "kernova-format",
  "kernova-markdown",
+ "kernova-ooxml",
  "kernova-sheet",
  "kernova-slides",
  "serde",
@@ -4375,6 +4376,7 @@ dependencies = [
 name = "kernova-ooxml"
 version = "0.2.0"
 dependencies = [
+ "flate2",
  "kernova-drawing",
  "quick-xml 0.42.0",
  "thiserror 2.0.21",
@@ -4395,7 +4397,6 @@ dependencies = [
 name = "kernova-pptx"
 version = "0.2.0"
 dependencies = [
- "flate2",
  "kernova-drawing",
  "kernova-ooxml",
  "kernova-slides",

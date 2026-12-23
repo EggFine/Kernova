@@ -1,11 +1,13 @@
-//! What an Excel or PowerPoint file holds besides what Kernova shows
-//! survives a stay in a `.kns` or `.knp` file.
+//! What an Office file holds besides what Kernova shows survives a stay in
+//! one of Kernova's own files.
 
+use kernova_document::{BlockId, Document, Position, Range};
 use kernova_format::native::{
-    export_presentation, export_presentation_copy, export_workbook, export_workbook_copy,
+    self, export_presentation, export_presentation_copy, export_workbook, export_workbook_copy,
     import_presentation, import_workbook,
 };
 use kernova_format::workbook::{WorkbookFormat, export, import};
+use kernova_format::{Card, Format};
 use kernova_ooxml::xml::parse;
 use kernova_sheet::{CellRange, CellRef, Origin, Tx, Workbook};
 use kernova_slides::{Frame, Presentation, Shape, ShapeKind};
@@ -455,5 +457,226 @@ fn a_presentation_made_in_kernova_takes_no_office_file() {
         })
         .unwrap();
     let package = unpack(&export_presentation(&presentation).unwrap());
+    assert!(package.iter().all(|(name, _)| !name.starts_with("office/")));
+}
+
+/// The document with a bit of everything that `kernova-docx` tests with.
+fn letter() -> Vec<u8> {
+    let text = include_str!("../../kernova-docx/tests/fixtures/rich.txt").replace("\r\n", "\n");
+    let parts: Vec<(String, Vec<u8>)> = format!("\n{text}")
+        .split("\n### ")
+        .skip(1)
+        .map(|section| {
+            let (name, body) = section.split_once('\n').unwrap();
+            let body = body.trim_end_matches('\n');
+            let is_hex = [".png", ".xlsx", ".bin"]
+                .iter()
+                .any(|end| name.ends_with(end));
+            let bytes = if is_hex {
+                (0..body.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&body[i..i + 2], 16).unwrap())
+                    .collect()
+            } else {
+                body.as_bytes().to_vec()
+            };
+            (name.to_owned(), bytes)
+        })
+        .collect();
+    pack(&parts)
+}
+
+fn open_letter(bytes: &[u8]) -> Document {
+    kernova_docx::import(bytes).unwrap().document
+}
+
+fn docx(doc: &Document) -> Vec<u8> {
+    kernova_docx::export(doc).unwrap()
+}
+
+fn through_knd(doc: &Document) -> Document {
+    let file = native::export(doc).unwrap();
+    let again = native::import(&file).unwrap();
+    assert!(again.warnings.is_empty());
+    // What is stored needs nothing to be brought up to date.
+    let inside = unpack(&file);
+    let find = |name: &str| inside.iter().find(|(own, _)| own == name).unwrap();
+    let (_, stored) = find("office/document.docx");
+    let (written, ids) = kernova_docx::export_source(&again.document)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unpack(&written.bytes), unpack(stored));
+    let notes: serde_json::Value = serde_json::from_slice(&find("office/document.json").1).unwrap();
+    assert_eq!(notes["ids"], serde_json::json!(ids));
+    again.document
+}
+
+fn change<T>(
+    doc: &mut Document,
+    f: impl FnOnce(&mut kernova_document::Tx) -> Result<T, kernova_document::EditError>,
+) {
+    doc.edit(kernova_document::Origin::User, f).unwrap();
+}
+
+/// The first paragraph with a text, and the place after the text in it.
+fn after(doc: &Document, text: &str) -> Position {
+    let mut found = doc.all_paragraphs().filter_map(|(id, paragraph)| {
+        let own = paragraph.text();
+        let at = own.find(text)? + text.len();
+        Some((id, at))
+    });
+    let (block, offset): (BlockId, usize) = found.next().unwrap();
+    Position::new(block, offset)
+}
+
+#[test]
+fn a_word_file_comes_out_of_a_knd_as_it_went_in() {
+    let source = letter();
+    let again = through_knd(&open_letter(&source));
+    assert_eq!(docx(&again), source);
+    assert_eq!(docx(&through_knd(&again)), source);
+}
+
+#[test]
+fn edits_of_a_word_file_before_and_after_the_stay_add_up() {
+    let mut doc = open_letter(&letter());
+    // A copy of what has a footnote and an endnote before the first of
+    // them, so that the notes have other numbers; some text gone; a row.
+    let (noted, end) = (after(&doc, "普通的字").block, after(&doc, "第一章 总则"));
+    let copy = doc.paragraph(noted).unwrap().clone();
+    let amount = doc.paragraph(after(&doc, "材料").block).unwrap();
+    let table = amount.cell.unwrap().table;
+    let list = after(&doc, "第一条");
+    change(&mut doc, |tx| {
+        tx.insert_paragraphs(Some(end.block), vec![copy])?;
+        tx.insert_rows(table, 1, 1)?;
+        tx.delete(Range::new(Position::new(list.block, 0), list))
+    });
+    let direct = unpack(&docx(&doc));
+    let again = through_knd(&doc);
+    assert_eq!(unpack(&docx(&again)), direct);
+    // The same edits give the same file in both.
+    let both = [doc, again].map(|mut doc| {
+        let (at, name) = (after(&doc, "网页"), after(&doc, "张三"));
+        change(&mut doc, |tx| {
+            tx.insert_text(at, "和别处")?;
+            tx.delete(Range::new(Position::new(name.block, 0), name))
+        });
+        unpack(&docx(&doc))
+    });
+    assert_eq!(both[0], both[1]);
+    let (_, body) = both[0]
+        .iter()
+        .find(|(name, _)| name == "word/document.xml")
+        .unwrap();
+    let body = String::from_utf8_lossy(body);
+    assert!(body.contains("和别处") && body.contains("<w:sdt>") && body.contains("<m:oMath>"));
+    let (_, notes) = both[0]
+        .iter()
+        .find(|(name, _)| name == "word/footnotes.xml")
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(notes).matches("脚注里的话").count(),
+        2
+    );
+}
+
+/// The copy for after a crash is made without writing the Word file.
+#[test]
+fn a_recovery_copy_goes_on_where_the_document_was() {
+    let source = letter();
+    let mut doc = open_letter(&source);
+    let at = after(&doc, "第二条");
+    change(&mut doc, |tx| tx.insert_text(at, "：新的"));
+    let copy = native::import(&native::export_copy(&doc).unwrap())
+        .unwrap()
+        .document;
+    assert_eq!(copy.source().unwrap().bytes(), source);
+    assert_eq!(docx(&copy), docx(&doc));
+}
+
+#[test]
+fn deleted_text_does_not_hide_in_the_knd() {
+    let mut doc = open_letter(&letter());
+    let mark = after(&doc, "主题色");
+    let mark = Range::new(mark, Position::new(mark.block, mark.offset + 3));
+    let name = after(&doc, "张三");
+    change(&mut doc, |tx| {
+        tx.delete(mark)?;
+        tx.delete(Range::new(Position::new(name.block, 0), name))
+    });
+    let package = unpack(&native::export(&doc).unwrap());
+    let (_, office) = package
+        .iter()
+        .find(|(name, _)| name == "office/document.docx")
+        .unwrap();
+    for (name, bytes) in package.iter().cloned().chain(unpack(office)) {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains("脚注里的话") && !text.contains("张三"),
+            "{name}"
+        );
+    }
+}
+
+/// Notes that say nothing right are not a reason not to open the document,
+/// which still says what it says.
+#[test]
+fn a_damaged_note_about_the_word_file_is_left_alone() {
+    let source = letter();
+    let mut doc = open_letter(&source);
+    let at = after(&doc, "第二条");
+    change(&mut doc, |tx| tx.insert_text(at, "：新的"));
+    for notes in [
+        "nonsense",
+        r#"{"ids":[]}"#,
+        r#"{"ids":[1]}"#,
+        r#"{"ids":[1,18446744073709551615,3]}"#,
+        r#"{"ids":[1,2,7,7]}"#,
+        r#"{"ids":[1,30,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}"#,
+    ] {
+        let mut parts = unpack(&native::export(&doc).unwrap());
+        for (name, bytes) in &mut parts {
+            if name == "office/document.json" {
+                *bytes = notes.as_bytes().to_vec();
+            }
+        }
+        let again = native::import(&pack(&parts)).unwrap().document;
+        assert_eq!(again.source().is_none(), notes == "nonsense", "{notes}");
+        let texts = |doc: &Document| -> Vec<String> {
+            doc.all_paragraphs()
+                .map(|(_, paragraph)| paragraph.text())
+                .collect()
+        };
+        assert_eq!(texts(&again), texts(&doc), "{notes}");
+        let back = open_letter(&docx(&again));
+        assert_eq!(texts(&back), texts(&doc), "{notes}");
+    }
+}
+
+/// The pictures that stand for charts and the like are none of the file's,
+/// and a real one is.
+#[test]
+fn markdown_has_the_pictures_of_a_word_file_but_no_cards() {
+    let doc = open_letter(&letter());
+    let shown = doc
+        .paragraphs()
+        .flat_map(|(_, p)| p.images().collect::<Vec<_>>());
+    let bytes = shown.map(|(_, image)| doc.image(image.image).unwrap().bytes.clone());
+    let (cards, pictures): (Vec<_>, Vec<_>) = bytes.partition(|bytes| Card::of(bytes).is_some());
+    assert!(!cards.is_empty() && !pictures.is_empty());
+    let markdown = kernova_format::export(Format::Markdown, &doc).unwrap();
+    let markdown = String::from_utf8(markdown).unwrap();
+    assert_eq!(markdown.matches("](data:image/").count(), pictures.len());
+}
+
+#[test]
+fn a_document_made_in_kernova_takes_no_office_file() {
+    let mut doc = Document::new();
+    let first = doc.all_paragraphs().next().unwrap().0;
+    change(&mut doc, |tx| {
+        tx.insert_text(Position::new(first, 0), "你好")
+    });
+    let package = unpack(&native::export(&doc).unwrap());
     assert!(package.iter().all(|(name, _)| !name.starts_with("office/")));
 }

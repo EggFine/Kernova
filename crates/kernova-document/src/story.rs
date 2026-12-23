@@ -51,6 +51,11 @@ impl StoryId {
     /// The document's text.
     pub const BODY: StoryId = StoryId(END);
 
+    /// The story that a block of this id starts, in whatever document has it.
+    pub fn starting_at(block: BlockId) -> StoryId {
+        StoryId(block)
+    }
+
     /// What to give [`Tx::insert_paragraphs`](crate::Tx::insert_paragraphs)
     /// or [`Tx::move_blocks`](crate::Tx::move_blocks) to put something at
     /// the start of the story.

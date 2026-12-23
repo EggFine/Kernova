@@ -224,7 +224,8 @@ fn text_in_reading_order() {
             "张三",
             "嵌套",
             "30",
-            "图1",
+            // The card for a picture that is not in the file.
+            "\u{fffc}图1",
             "\u{c}",
             "项目一",
             "子项目",
@@ -239,7 +240,7 @@ fn text_in_reading_order() {
             "智能内容控件自定义",
             "块级控件",
             "甲\t乙\n丙\n丁-戊\u{F0FC}",
-            "公式 x=1批注隐藏文字",
+            "公式 x=1\u{fffc}批注隐藏文字\u{fffc}",
             "未知样式",
             "引用",
         ]
@@ -253,22 +254,14 @@ fn warnings_are_reported_once_each() {
     unique.sort();
     unique.dedup();
     assert_eq!(unique.len(), warnings.len(), "{warnings:#?}");
-    for expected in [
-        "表格",
-        "图片",
-        "页眉",
-        "修订",
-        "脚注",
-        "公式已转换",
-        "隐藏文字",
-        "嵌入的对象",
-    ] {
+    // What only shows as a card says so itself.
+    for expected in ["表格", "页眉", "隐藏文字"] {
         assert!(
             warnings.iter().any(|w| w.contains(expected)),
             "no warning about {expected}: {warnings:#?}"
         );
     }
-    assert_eq!(warnings.len(), 8, "{warnings:#?}");
+    assert_eq!(warnings.len(), 3, "{warnings:#?}");
 }
 
 #[test]
@@ -369,7 +362,7 @@ fn paragraph_and_run_formatting() {
     assert_eq!(none.underline, Some(false));
     assert_eq!(none.strikethrough, Some(false));
 
-    let picture = paragraph(&doc, "图1");
+    let picture = paragraph(&doc, "\u{fffc}图1");
     assert_eq!(picture.props.alignment, Some(Alignment::Center));
 
     let unknown = paragraph(&doc, "未知样式");
@@ -495,7 +488,9 @@ fn sections_page_setup_and_metadata() {
 
 #[test]
 fn imported_document_exports_again() {
-    let doc = import().document;
+    let mut doc = import().document;
+    // On its own, not in the file it came from.
+    doc.set_source(None);
     let bytes = kernova_docx::export(&doc).unwrap();
     let back = kernova_docx::import(&bytes).unwrap();
     assert!(back.warnings.is_empty(), "{:?}", back.warnings);

@@ -6,7 +6,8 @@ use crate::story::{END, SavedStory};
 use crate::{
     AreaGrid, BlockId, CellRef, Comment, EditError, ImageData, ImageId, LineId, ListDef, ListId,
     MAX_LIST_LEVEL, PageSetup, Paragraph, ParagraphProps, Run, RunProps, Section, SectionId,
-    Settings, StoryId, StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId, Theme,
+    Settings, SourceFile, StoryId, StoryKind, Style, StyleId, StyleKind, Styles, TableDef, TableId,
+    Theme,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -37,6 +38,10 @@ pub struct Imported {
     /// One line per kind of content that was dropped or approximated, for
     /// showing to the user.
     pub warnings: Vec<String>,
+    /// What an Office file holds that Kernova does not show, such as
+    /// `图表 2 个`. It stays in the document's
+    /// [source](Document::source), and so in what is saved.
+    pub kept: Vec<String>,
 }
 
 /// What a block holds: a paragraph. Tables are paragraphs marked with their
@@ -145,6 +150,9 @@ pub struct Document {
     blocks: Blocks,
     #[serde(skip)]
     ids: Ids,
+    /// The Office file the document came from.
+    #[serde(skip)]
+    source: Option<SourceFile>,
 }
 
 /// What gives out the document's ids. None is given out twice, not even
@@ -193,6 +201,17 @@ impl Document {
 
     pub fn meta(&self) -> &Metadata {
         &self.meta
+    }
+
+    /// The Office file the document came from, if it came from one.
+    pub fn source(&self) -> Option<&SourceFile> {
+        self.source.as_ref()
+    }
+
+    /// Says which Office file the document came from, for file readers.
+    /// Saving in the format of that file changes only what was edited.
+    pub fn set_source(&mut self, source: Option<SourceFile>) {
+        self.source = source;
     }
 
     /// The paper and margins of the last section, which is all there is in
@@ -262,8 +281,8 @@ impl Document {
     }
 
     /// The document without what edits may leave behind: sections no
-    /// paragraph ends, headers and footers no section shows, pictures no
-    /// paragraph shows and tables no paragraph is in. It is what a file
+    /// paragraph ends, headers and footers no section shows, comments on
+    /// nothing, pictures no paragraph shows and tables no paragraph is in. It is what a file
     /// should hold.
     pub fn without_unused(&self) -> Document {
         let mut doc = self.clone();
@@ -286,6 +305,10 @@ impl Document {
         for id in hidden {
             let start = doc.place_of(id.0).expect("a story found just now");
             doc.remove_blocks(start..doc.story_end(start + 1));
+        }
+        for id in doc.loose_comments() {
+            doc.comments.remove(&id);
+            doc.take_story(id);
         }
         let images = doc.referenced_images();
         let tables: BTreeSet<TableId> = doc
@@ -813,8 +836,8 @@ impl Document {
     }
 }
 
-/// Documents are equal when their content is; the id counters are not part
-/// of it.
+/// Documents are equal when their content is; the id counters and the file it
+/// came from are not part of it.
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         self.meta == other.meta
@@ -919,11 +942,30 @@ impl DocumentBuilder {
     }
 
     pub fn build(self) -> Document {
+        self.build_placed().0
+    }
+
+    /// Builds the document, and says for the paragraphs of the body and then
+    /// of each story, in order, which of those given for that text each one
+    /// is. `None` for one that a repair added.
+    pub fn build_placed(self) -> (Document, Vec<Vec<Option<usize>>>) {
         let mut styles = self.styles;
         let mut lists = self.lists;
         let (kinds, mut texts): (Vec<StoryKind>, Vec<Vec<Paragraph>>) =
             self.stories.into_iter().unzip();
         texts.insert(0, self.paragraphs);
+        let mut texts: Vec<Vec<Placed>> = texts
+            .into_iter()
+            .map(|paragraphs| {
+                let paragraphs = paragraphs.into_iter().enumerate();
+                paragraphs
+                    .map(|(index, paragraph)| Placed {
+                        paragraph,
+                        given: Some(index),
+                    })
+                    .collect()
+            })
+            .collect();
         if !styles.contains(&StyleId::NORMAL)
             && let Some(normal) = Styles::builtin().get(&StyleId::NORMAL)
         {
@@ -933,12 +975,13 @@ impl DocumentBuilder {
         let mut tables = self.tables;
         repair_tables(&mut texts, &mut tables);
         for paragraphs in &mut texts {
-            let ends = |last: &Paragraph| last.cell.is_none() && last.section.is_none();
+            let ends =
+                |last: &Placed| last.paragraph.cell.is_none() && last.paragraph.section.is_none();
             if !paragraphs.last().is_some_and(ends) {
-                paragraphs.push(Paragraph::new());
+                paragraphs.push(Placed::added(Paragraph::new()));
             }
         }
-        for paragraph in texts.iter_mut().flatten() {
+        for Placed { paragraph, .. } in texts.iter_mut().flatten() {
             // An image of a picture the builder lacks has nothing to show.
             paragraph.runs.retain(|run| {
                 run.props
@@ -974,13 +1017,17 @@ impl DocumentBuilder {
                 }
             }
         }
+        let places = texts
+            .iter()
+            .map(|paragraphs| paragraphs.iter().map(|placed| placed.given).collect())
+            .collect();
         // The stories have the first ids, as the builder gave them out.
         let mut ids = (kinds.len() as u64 + 1..).map(BlockId);
         let mut texts = texts.into_iter().map(|paragraphs| {
             let blocks = paragraphs.into_iter().zip(&mut ids);
-            let blocks = blocks.map(|(paragraph, id)| Block {
+            let blocks = blocks.map(|(placed, id)| Block {
                 id,
-                content: BlockContent::Paragraph(paragraph),
+                content: BlockContent::Paragraph(placed.paragraph),
             });
             blocks.collect::<Vec<Block>>()
         });
@@ -1009,20 +1056,37 @@ impl DocumentBuilder {
             tables,
             blocks: Blocks::new(blocks, stories),
             ids: Ids::default(),
+            source: None,
         };
         document.count_ids();
         document.repair_comments();
         document.resolve_colors();
-        document
+        (document, places)
+    }
+}
+
+/// A paragraph while the document is built.
+struct Placed {
+    paragraph: Paragraph,
+    /// Which one it is of those given for its text.
+    given: Option<usize>,
+}
+
+impl Placed {
+    fn added(paragraph: Paragraph) -> Self {
+        Placed {
+            paragraph,
+            given: None,
+        }
     }
 }
 
 /// Leaves each section named by one paragraph, the last of those of the body
 /// outside tables that named it, and drops those named by none.
-fn repair_sections(texts: &mut [Vec<Paragraph>], sections: &mut BTreeMap<SectionId, Section>) {
+fn repair_sections(texts: &mut [Vec<Placed>], sections: &mut BTreeMap<SectionId, Section>) {
     let mut named = BTreeSet::new();
     for (index, paragraphs) in texts.iter_mut().enumerate() {
-        for paragraph in paragraphs.iter_mut().rev() {
+        for Placed { paragraph, .. } in paragraphs.iter_mut().rev() {
             let stays = |id: &SectionId| {
                 index == 0 && paragraph.cell.is_none() && sections.contains_key(id)
             };
@@ -1038,11 +1102,11 @@ fn repair_sections(texts: &mut [Vec<Paragraph>], sections: &mut BTreeMap<Section
 /// table's paragraphs apart from its first ones leave it too. Each table's
 /// paragraphs are put in reading order, a cell without any gets an empty
 /// one, and tables without paragraphs or with an unusable grid are dropped.
-fn repair_tables(texts: &mut [Vec<Paragraph>], tables: &mut BTreeMap<TableId, TableDef>) {
+fn repair_tables(texts: &mut [Vec<Placed>], tables: &mut BTreeMap<TableId, TableDef>) {
     tables.retain(|_, table| table.is_valid());
     if tables.is_empty() {
-        for paragraph in texts.iter_mut().flatten() {
-            paragraph.cell = None;
+        for placed in texts.iter_mut().flatten() {
+            placed.paragraph.cell = None;
         }
         return;
     }
@@ -1055,7 +1119,7 @@ fn repair_tables(texts: &mut [Vec<Paragraph>], tables: &mut BTreeMap<TableId, Ta
     let mut seen = HashSet::new();
     for paragraphs in texts {
         let mut current = None;
-        for paragraph in paragraphs.iter_mut() {
+        for Placed { paragraph, .. } in paragraphs.iter_mut() {
             // A paragraph of a cell a merged cell covers goes into the merged
             // cell; one of a cell the grid lacks leaves the table.
             if let Some(cell) = paragraph.cell {
@@ -1075,26 +1139,27 @@ fn repair_tables(texts: &mut [Vec<Paragraph>], tables: &mut BTreeMap<TableId, Ta
         }
         let mut repaired = Vec::with_capacity(paragraphs.len());
         let mut rest = std::mem::take(paragraphs).into_iter().peekable();
-        while let Some(paragraph) = rest.next() {
-            let Some(id) = paragraph.cell.map(|cell| cell.table) else {
-                repaired.push(paragraph);
+        while let Some(placed) = rest.next() {
+            let Some(id) = placed.paragraph.cell.map(|cell| cell.table) else {
+                repaired.push(placed);
                 continue;
             };
             let table = &tables[&id];
             let grid = &grids[&id];
-            let mut run = vec![paragraph];
-            while let Some(next) = rest.next_if(|p| p.cell.is_some_and(|cell| cell.table == id)) {
+            let in_table = |p: &Placed| p.paragraph.cell.is_some_and(|cell| cell.table == id);
+            let mut run = vec![placed];
+            while let Some(next) = rest.next_if(in_table) {
                 run.push(next);
             }
-            run.sort_by_key(|p| p.cell.and_then(|cell| grid.cell_index(cell)));
+            run.sort_by_key(|p| p.paragraph.cell.and_then(|cell| grid.cell_index(cell)));
             let mut run = run.into_iter().peekable();
             for cell in table.cells(id) {
                 let before = repaired.len();
-                while let Some(p) = run.next_if(|p| p.cell == Some(cell)) {
+                while let Some(p) = run.next_if(|p| p.paragraph.cell == Some(cell)) {
                     repaired.push(p);
                 }
                 if repaired.len() == before {
-                    repaired.push(Paragraph::new().with_cell(cell));
+                    repaired.push(Placed::added(Paragraph::new().with_cell(cell)));
                 }
             }
         }
@@ -1181,6 +1246,7 @@ impl TryFrom<DocumentData> for Document {
             tables,
             blocks: Blocks::new(blocks, stories),
             ids: Ids::default(),
+            source: None,
         };
         document.count_ids();
         document.repair_comments();

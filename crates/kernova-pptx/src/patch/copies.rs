@@ -8,9 +8,9 @@
 use super::frames;
 use super::{Patch, replace_ids};
 use crate::PptxError;
-use crate::import::cards::Card;
 use crate::import::shapes::ShapeSource;
 use crate::import::{Read, import};
+use kernova_ooxml::cards::Card;
 use kernova_ooxml::edit::{Editor, key};
 use kernova_ooxml::tree::{Elem, Item, Tree};
 use kernova_slides::{FileOrigin, ImageData, ImageId, OtherEffect, Presentation, SourceFile};
