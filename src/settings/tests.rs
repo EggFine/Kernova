@@ -322,3 +322,44 @@ async fn about_shows_what_a_check_for_updates_found(cx: &mut TestAppContext) {
     assert!(!state(cx).updates.check_daily);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui_kit::test]
+async fn the_name_comments_are_signed_with_is_kept(cx: &mut TestAppContext) {
+    let dir = init(cx);
+    let window = open_settings(Some(SettingsPage::General), cx);
+    let account = crate::author::account_name();
+    let me = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let comment = crate::author::new_comment(cx);
+            (comment.by.author.name().to_owned(), comment.initials)
+        })
+    };
+    assert_eq!(me(cx).0, account, "the account's until one is given");
+    let form = settings(cx).1;
+    let form = cx
+        .update(|cx| form.read(cx).general.clone())
+        .expect("its page shows");
+    let write = |initials: bool, said: &str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            let field = form.read(cx).field(initials);
+            field.update(cx, |field, cx| field.focus(window, cx));
+            window.press("ctrl-a", cx);
+            match said {
+                "" => window.press("backspace", cx),
+                said => window.input(said, cx),
+            }
+        })
+        .expect("window is open");
+        settle(cx);
+    };
+    write(false, " 王小雨 ", cx);
+    assert_eq!(me(cx), ("王小雨".to_owned(), "小雨".to_owned()));
+    write(true, "WXY", cx);
+    assert_eq!(me(cx), ("王小雨".to_owned(), "WXY".to_owned()));
+    let kept = std::fs::read_to_string(dir.join("state.json")).expect("written");
+    assert!(kept.contains("王小雨"), "{kept}");
+    // Empty again, it is the account's.
+    write(false, "", cx);
+    assert_eq!(me(cx).0, account);
+    let _ = std::fs::remove_dir_all(&dir);
+}

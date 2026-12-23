@@ -11,10 +11,11 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_chart::combo::{PARTS, Part};
+use kernova_chart::model::Kind;
 use kernova_chart::recommend::recommend;
 use kernova_chart::{Chart, ChartKind, Family};
 use kernova_editor::chart_view::ChartSketch;
-use neo_ui::{Button, Checkbox, Dialog, DialogFooter, PageTab, PageTabs, Select, SelectOption};
+use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Segmented, Select, SelectOption};
 use std::rc::Rc;
 
 /// How wide the dialog is, and what its edges take of that, in pixels.
@@ -185,6 +186,14 @@ impl ChartForm {
     fn fitting(&self, choice: &Choice, cx: &App) -> Result<Choice, &'static str> {
         let make = |choice: &Choice| (self.make)(choice, cx);
         fitting(choice, self.can_turn, &make).unwrap_or(Err("这里没有能画的数据。"))
+    }
+
+    /// The kind of a family to begin with: what suits the data most.
+    fn best_of(&self, family: Family) -> ChartKind {
+        let mut advised = self.recommended.iter().copied();
+        advised
+            .find(|kind| kind.family() == family)
+            .unwrap_or(first_of(family))
     }
 
     /// How many points the longest series has.
@@ -410,7 +419,7 @@ impl ChartForm {
                 .on_click(cx.listener(move |form, _, _, cx| {
                     if form.family != family {
                         form.family = family;
-                        form.choice = Choice::of(first_of(family));
+                        form.choice = Choice::of(form.best_of(family));
                     }
                     cx.notify();
                 }))
@@ -692,6 +701,14 @@ fn series_said(chart: &Chart) -> SharedString {
         .enumerate()
         .map(|(at, (_, series))| series_name(&series.name.text, at))
         .collect();
+    let first_alone = chart.groups.iter().any(|group| match &group.kind {
+        Kind::Pie(pie) => pie.hole <= 0.0,
+        Kind::PieOfPie(_) => true,
+        kind => kind.shows_one(),
+    });
+    if first_alone && names.len() > 1 {
+        return format!("只画第一个系列：{}", names[0]).into();
+    }
     let names: Vec<&str> = names.iter().map(|name| name.as_ref()).collect();
     format!("{} 个系列：{}", names.len(), names.join("、")).into()
 }
@@ -750,24 +767,27 @@ impl Render for ChartForm {
         };
         let any = !self.recommended.is_empty();
         v_flex()
+            .pt_1()
             .gap_3()
-            .child(
-                PageTabs::new("chart-pages")
-                    .compact()
-                    .selected_index(match self.page {
-                        Page::Recommended => 0,
-                        Page::All => 1,
-                    })
-                    .tab(PageTab::new("chart-page-advised", "推荐的图表").disabled(!any))
-                    .tab(PageTab::new("chart-page-all", "所有图表"))
-                    .on_click(cx.listener(|form, at: &usize, _, cx| {
-                        form.page = match at {
-                            0 => Page::Recommended,
-                            _ => Page::All,
-                        };
-                        cx.notify();
-                    })),
-            )
+            .children(any.then(|| {
+                h_flex().child(
+                    Segmented::new("chart-pages")
+                        .trough()
+                        .child("推荐的图表")
+                        .child("所有图表")
+                        .selected_index(match self.page {
+                            Page::Recommended => 0,
+                            Page::All => 1,
+                        })
+                        .on_click(cx.listener(|form, at: &usize, _, cx| {
+                            form.page = match at {
+                                0 => Page::Recommended,
+                                _ => Page::All,
+                            };
+                            cx.notify();
+                        })),
+                )
+            }))
             .child(div().h(px(height)).child(page))
     }
 }

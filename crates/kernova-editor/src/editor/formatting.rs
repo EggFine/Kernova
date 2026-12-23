@@ -36,22 +36,36 @@ pub struct Formatting {
 }
 
 impl Editor {
+    /// Where in its paragraph, whose text is `text`, the character ends
+    /// whose formatting shows: the one typed text would continue at a
+    /// cursor, the first selected one otherwise.
+    fn sampled_offset(&self, text: &str) -> usize {
+        let (start, _) = self.ordered_selection();
+        match self.selection.is_collapsed() {
+            true => start.offset,
+            false => next_grapheme(text, start.offset),
+        }
+    }
+
+    /// What that character's formatting says beyond its paragraph's style.
+    pub(super) fn own_props(&self) -> RunProps {
+        if let Some(pending) = &self.pending {
+            return pending.clone();
+        }
+        let (start, _) = self.ordered_selection();
+        let Some(paragraph) = self.doc.paragraph(start.block) else {
+            return RunProps::default();
+        };
+        paragraph.props_at(self.sampled_offset(&paragraph.text()))
+    }
+
     /// The formatting at the cursor or at the start of the selection.
     pub fn formatting(&self) -> Formatting {
         let (start, _) = self.ordered_selection();
         let paragraph = self.doc.paragraph(start.block).cloned().unwrap_or_default();
         let text = paragraph.text();
-        // The character whose formatting shows: the one typed text would
-        // continue at a cursor, the first selected one otherwise.
-        let offset = if self.selection.is_collapsed() {
-            start.offset
-        } else {
-            next_grapheme(&text, start.offset)
-        };
-        let props = self
-            .pending
-            .clone()
-            .unwrap_or_else(|| paragraph.props_at(offset));
+        let offset = self.sampled_offset(&text);
+        let props = self.own_props();
         let shown = text[..offset]
             .chars()
             .next_back()

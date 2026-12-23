@@ -15,6 +15,7 @@
 
 pub mod actions;
 pub mod breaking;
+pub mod card_stack;
 pub mod chart_view;
 pub mod drawing;
 mod editor;
@@ -41,8 +42,9 @@ pub mod text_box;
 pub use editor::{
     CardColumn, CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, Editor, EditorEvent,
     Formatting, MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings,
-    PageTextPlace, SCROLLBAR_WIDTH, SearchStatus, Selection, TableCommand, TablePlace,
-    author_color, change_case, comment_text, count_words, next_case, next_font_size,
+    PageTextPlace, SCROLLBAR_WIDTH, SearchStatus, Selection, StyleLook, TableCommand, TablePlace,
+    author_color, change_case, comment_text, count_words, goes_round, new_style_id, next_case,
+    next_font_size, style_to_look,
 };
 
 /// Registers the editor's key bindings. Call once at startup.

@@ -4362,6 +4362,7 @@ version = "0.2.0"
 dependencies = [
  "async-channel",
  "interprocess",
+ "jiff 1.1.1",
  "kernova-document",
  "kernova-format",
  "kernova-markdown",

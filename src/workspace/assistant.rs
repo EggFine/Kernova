@@ -1,7 +1,7 @@
 //! The document window's file for the AI assistant and for AI tools that
 //! connect to Kernova.
 
-use super::Workspace;
+use super::{Workspace, export::document_pdf};
 use crate::assistant::{Assistant, DocumentSurface, Sidebar, SidebarHost, Surface};
 use crate::file_window::{By, FileWindow};
 use gpui_kit::{App, Context, Subscription, WeakEntity, Window};
@@ -63,8 +63,17 @@ impl FileWindow for Workspace {
     }
 
     fn pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<PdfFile, String> {
+        self.pdf_with_comments(None, window, cx)
+    }
+
+    fn pdf_with_comments(
+        &mut self,
+        comments: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<PdfFile, String> {
         self.editor
-            .update(cx, |editor, _| editor.export_pdf(window))
+            .update(cx, |editor, _| document_pdf(editor, comments, window))
             .map_err(|error| error.to_string())
     }
 

@@ -457,7 +457,7 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
             Some((made.names, made.binned))
         }
         Kind::Boxes(_) => {
-            let names = data::distinct(group).into_iter();
+            let names = data::shared(group).names.into_iter();
             Some((names.map(Option::unwrap_or_default).collect(), false))
         }
         _ => None,

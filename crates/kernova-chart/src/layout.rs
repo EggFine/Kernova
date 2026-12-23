@@ -4,7 +4,7 @@
 use crate::axes::{self, Rulers};
 use crate::legend;
 use crate::look::visible;
-use crate::model::{Chart, Kind, LegendSide, Place, TextLook, Title, Words, no_line};
+use crate::model::{Chart, LegendSide, Place, TextLook, Title, Words, no_line};
 use crate::numerals::Numerals;
 use crate::picture::{Ink, Mark, Part, Picture, kept};
 use crate::plot;
@@ -110,11 +110,11 @@ impl Chart {
         if self
             .groups
             .iter()
-            .any(|group| group.series.len() > 1 && shows_one(&group.kind))
+            .any(|group| group.series.len() > 1 && group.kind.shows_one())
         {
             let mut shown = self.clone();
             for group in &mut shown.groups {
-                if shows_one(&group.kind) {
+                if group.kind.shows_one() {
                     group.series.truncate(1);
                 }
             }
@@ -143,20 +143,6 @@ impl Chart {
             plot,
         }
     }
-}
-
-/// Whether a kind shows its first series alone, as Office does, whatever
-/// others the data has.
-fn shows_one(kind: &Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Waterfall { .. }
-            | Kind::Funnel { .. }
-            | Kind::Treemap { .. }
-            | Kind::Sunburst
-            | Kind::Histogram(_)
-            | Kind::Pareto(_)
-    )
 }
 
 impl<'a> Layout<'a> {
