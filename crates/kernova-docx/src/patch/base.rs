@@ -1,14 +1,16 @@
 //! The file as it was read, with the numbers that its parts have in the
 //! document.
 
+use super::changes::MoveNames;
 use super::names::{Names, paragraphs, texts};
-use super::props::{FileIds, Said};
+use super::props::{FileIds, Format, Said};
 use super::weave::At;
 use crate::import::Read;
 use crate::import::trace::{ParagraphTrace, Piece, TableTrace, TextTrace};
 use kernova_document::{
-    BlockId, Document, ImageData, ImageId, ListId, ListRef, PageEdge, PageKind, PageStories,
-    Paragraph, Section, SectionId, StoryId, StyleId, TableDef, TableId,
+    BlockId, Document, ImageData, ImageId, LineId, ListId, ListRef, PageEdge, PageKind,
+    PageStories, Paragraph, ParagraphFormat, ParagraphWas, Section, SectionId, StoryId, StyleId,
+    TableDef, TableId, TableRow, TrackedEdit,
 };
 use kernova_ooxml::tree::{Elem, Scope};
 use std::borrow::Cow;
@@ -294,6 +296,7 @@ impl<'t> Base<'t> {
                 && was.style == now.style
                 && was.props == now.props
                 && was.list == now.list
+                && was.tracked == now.tracked
                 && now.section.is_none()
         };
         let was = self.added.get(&id).filter(|was| is_same(was));
@@ -308,6 +311,79 @@ impl<'t> Base<'t> {
     pub fn stories_of(&self, text: &BaseText<'_>) -> Option<StoryId> {
         let id = StoryId::starting_at(BlockId(u64::try_from(text.index).ok()?));
         self.read.document.story(id).is_some().then_some(id)
+    }
+
+    /// The document as the file is to say it: text in rows that were put in
+    /// or taken out is marked as that too, but not where the file has that
+    /// row without saying so of the text, or has the paragraph as it is.
+    pub fn with_rows_marked<'d>(&self, now: &'d Document) -> Cow<'d, Document> {
+        // Whether the file has said it of the row yet.
+        let mut rows: HashMap<(TableId, LineId), bool> = HashMap::new();
+        for (id, table) in now.tables() {
+            for row in table.rows.iter().filter(|row| !row.tracked.is_empty()) {
+                let is_known = self.has_row(*id, row);
+                if !is_known || !self.says_only_of_row(*id, row) {
+                    rows.insert((*id, row.id), is_known);
+                }
+            }
+        }
+        if rows.is_empty() {
+            return Cow::Borrowed(now);
+        }
+        let paragraphs = self.texts.iter().flat_map(|text| &text.paragraphs);
+        let there: HashMap<BlockId, &Paragraph> = paragraphs
+            .map(|paragraph| (paragraph.id, &paragraph.paragraph))
+            .collect();
+        now.with_rows_marked(|id, paragraph, row| {
+            let place = paragraph.cell.map(|cell| (cell.table, row.id));
+            let is_known = place.and_then(|place| rows.get(&place));
+            is_known.is_some_and(|is_known| {
+                !is_known || there.get(&id).is_none_or(|was| *was != paragraph)
+            }) && !self.is_added(id, paragraph, false)
+        })
+    }
+
+    /// Whether the file has a row that was put in or taken out as this was.
+    fn has_row(&self, table: TableId, row: &TableRow) -> bool {
+        let mut tables = self.texts.iter().filter_map(|text| text.table(table));
+        let rows = tables.next().map(|table| &table.def.rows);
+        let mut rows = rows.into_iter().flatten();
+        rows.any(|was| was.id == row.id && was.tracked == row.tracked)
+    }
+
+    /// Whether the file says that a row that it has was put in or taken out,
+    /// but not of the text in it.
+    fn says_only_of_row(&self, table: TableId, row: &TableRow) -> bool {
+        let mut texts = self.texts.iter();
+        let Some(text) = texts.find(|text| text.table(table).is_some()) else {
+            return false;
+        };
+        let is_said = |put_in: Option<&TrackedEdit>, taken_out: Option<&TrackedEdit>| {
+            (put_in.is_some() || row.inserted().is_none())
+                && (taken_out.is_some() || row.deleted().is_none())
+        };
+        let is_unsaid = |paragraph: &&Paragraph| {
+            let mut runs = paragraph.runs.iter().map(|run| &run.props);
+            !is_said(paragraph.mark_inserted(), paragraph.mark_deleted())
+                || runs.any(|props| !is_said(props.inserted(), props.deleted()))
+        };
+        let paragraphs = text.in_table(table).iter();
+        let paragraphs = paragraphs.map(|b| &text.paragraphs[*b].paragraph);
+        // An empty paragraph may be one that a cell is only given here.
+        let (empty, others): (Vec<&Paragraph>, Vec<&Paragraph>) = paragraphs
+            .filter(|p| p.cell.is_some_and(|cell| cell.row == row.id))
+            .partition(|p| p.is_empty());
+        match others.is_empty() {
+            true => empty.iter().all(is_unsaid),
+            false => others.iter().any(is_unsaid),
+        }
+    }
+
+    /// The names that moves have in the file.
+    pub fn moves(&self) -> MoveNames {
+        let moves = self.read.moves.iter();
+        let moves = moves.map(|(id, name)| (self.names.moved(*id).0, name.clone()));
+        MoveNames(moves.collect())
     }
 
     /// The number that a picture of the document has in the file.
@@ -373,34 +449,67 @@ impl<'t> Base<'t> {
             false => &paragraph.paragraph.props,
         };
         let paragraph = &paragraph.paragraph;
+        let says_list = |style: &StyleId, list: Option<ListRef>| {
+            let is_by_style = is_by_style && paragraph.list == list && paragraph.style == *style;
+            (!is_by_style)
+                .then(|| self.says_list(style, list, ids))
+                .flatten()
+        };
         Said {
-            style: &paragraph.style,
-            props,
-            list: (!is_by_style)
-                .then(|| self.says_list(&paragraph.style, paragraph.list, ids))
-                .flatten(),
+            format: Format {
+                style: &paragraph.style,
+                props,
+                list: says_list(&paragraph.style, paragraph.list),
+            },
+            mark: [paragraph.mark_inserted(), paragraph.mark_deleted()],
+            before: formatted(paragraph).map(|was| {
+                let ParagraphFormat { style, props, list } = &was.format;
+                let list = says_list(style, *list);
+                (&was.by, Format { style, props, list })
+            }),
         }
     }
 
     /// What one that goes on from it has to say.
     pub fn says<'p>(
         &self,
-        from: Option<&BaseParagraph<'_>>,
+        from: Option<&'p BaseParagraph<'_>>,
         now: &'p Paragraph,
         ids: &FileIds,
     ) -> Said<'p> {
-        let is_by_style = from.is_some_and(|from| {
-            Self::is_listed_by_style(from)
-                && from.paragraph.list == now.list
-                && from.paragraph.style == now.style
-                && !ids.is_changed(now.list)
-        });
+        let says_list = |style: &StyleId, list: Option<ListRef>| {
+            let is_by_style = from.is_some_and(|from| {
+                Self::is_listed_by_style(from)
+                    && from.paragraph.list == list
+                    && from.paragraph.style == *style
+                    && !ids.is_changed(list)
+            });
+            (!is_by_style)
+                .then(|| self.says_list(style, list, &ids.lists))
+                .flatten()
+        };
         Said {
-            style: &now.style,
-            props: &now.props,
-            list: (!is_by_style)
-                .then(|| self.says_list(&now.style, now.list, &ids.lists))
-                .flatten(),
+            format: Format {
+                style: &now.style,
+                props: &now.props,
+                list: says_list(&now.style, now.list),
+            },
+            mark: [now.mark_inserted(), now.mark_deleted()],
+            before: formatted(now).map(|was| {
+                let ParagraphFormat { style, props, list } = &was.format;
+                // What its table said of it, it need not have said.
+                let from = from.filter(|from| {
+                    ids.is_unspaced(from, now)
+                        && !ids.is_unspaced_as(from, now, style)
+                        && from.paragraph.props == *props
+                });
+                let format = Format {
+                    style,
+                    props: from.map_or(props, |from| &from.trace.own),
+                    list: says_list(style, *list),
+                };
+                (&was.by, format)
+            }),
         }
     }
 
@@ -413,6 +522,12 @@ impl<'t> Base<'t> {
             Some((text, b, letter))
         })
     }
+}
+
+/// How a paragraph was formatted before, unless that is how it is formatted.
+pub(super) fn formatted(paragraph: &Paragraph) -> Option<&ParagraphWas> {
+    let was = paragraph.formatted()?;
+    (was.format != ParagraphFormat::of(paragraph)).then_some(was)
 }
 
 /// The headers and footers a section names.

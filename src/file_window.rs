@@ -5,7 +5,7 @@
 use gpui_kit::{App, Context, Window};
 use kernova_document::{Origin, RequestId, RequestState};
 use kernova_editor::pdf::PdfFile;
-use kernova_mcp::tools::{File, Open, PreparedEdit};
+use kernova_mcp::tools::{File, Open, PdfMarks, PreparedEdit};
 use serde_json::Value;
 
 /// Who makes an edit.
@@ -79,11 +79,11 @@ pub(crate) trait FileWindow: Sized + 'static {
     /// The file as a PDF, all of it, or why there is none.
     fn pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<PdfFile, String>;
 
-    /// The same with the comments beside its pages or without them, for a
-    /// file that has them there. `None` shows them if they show here.
-    fn pdf_with_comments(
+    /// The same with the comments and tracked changes that are asked for, for
+    /// a file that can have them.
+    fn pdf_with(
         &mut self,
-        _: Option<bool>,
+        _: PdfMarks,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<PdfFile, String> {

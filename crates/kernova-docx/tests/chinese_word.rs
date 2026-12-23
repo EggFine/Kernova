@@ -6,7 +6,7 @@ mod common;
 use common::Docx;
 use kernova_document::{
     Alignment, Color, Document, LineSpacing, ListDef, ListKind, Paragraph, StyleId, StyleKind,
-    VerticalAlign,
+    VerticalAlign, View,
 };
 
 /// `styles.xml` the way Chinese Word 2016 writes it: ids `a`, `1`, `2`,
@@ -218,7 +218,7 @@ fn text_in_reading_order() {
             "普通文字 加粗倾斜不加粗三号仿宋上标无",
             "链接：示例网站 和 目录断链",
             "中国政府网，日期：2024年1月1日，页码\u{fffc}",
-            "修订：新增",
+            "修订：新增删除移走",
             "姓名",
             "年龄",
             "张三",
@@ -409,8 +409,9 @@ fn hyperlinks_and_fields() {
     );
     assert!(!doc.plain_text().contains("HYPERLINK"));
     assert!(!doc.plain_text().contains("嵌套结果"));
-    assert!(!doc.plain_text().contains("删除"));
-    assert!(!doc.plain_text().contains("移走"));
+    let accepted = doc.shown(View::Final).plain_text();
+    assert!(accepted.contains("修订：新增\n"));
+    assert!(!accepted.contains("删除") && !accepted.contains("移走"));
 }
 
 #[test]

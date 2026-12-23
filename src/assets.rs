@@ -76,6 +76,12 @@ gpui_kit::assets::icon_assets!(
         MessageSquareX,
         MessageSquare,
         Check,
+        // And its tracked changes.
+        FilePenLine,
+        FileCheck,
+        FileX,
+        ListChecks,
+        X,
         FileArchive,
         FileUp,
         Globe,

@@ -207,6 +207,11 @@ impl Patch<'_, '_> {
             .map(|(was, elem, is_same)| Node { was, elem, is_same })
             .collect();
         *tree.root.items_mut() = arrange(&tree.root, &|place| places.contains(&place), nodes);
+        let was = own
+            .first()
+            .map(|text| &base.read.trace.texts[text.index].tree.root);
+        let nothing = Elem::new(&scope, "w:comments");
+        super::changes::finish_changes(&mut tree.root, was.unwrap_or(&nothing), &mut self.moves);
         let now_refs = Refs::of(&tree.root);
         self.shared.editor.put_tree(&part, &tree)?;
         self.drop_unnamed(&part, &was_refs, &now_refs)?;

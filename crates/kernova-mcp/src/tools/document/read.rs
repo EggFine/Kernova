@@ -16,7 +16,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "get_document",
         title: "Get document overview",
-        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines, which get_styles describes. With `track_changes`, what you change is marked for the user to accept or reject. The tools show the text as it is with all such changes accepted. Call this first.",
+        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines, which get_styles describes. With `track_changes`, what you change is marked for the user to accept or reject. The tools show the text as it is with all such changes accepted; get_changes lists them. Call this first.",
         properties: || json!({}),
         required: &[],
         hints: Hints::READ,
@@ -104,6 +104,16 @@ fn get_document(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     answer.insert("modified".into(), json!(open.modified));
     if doc.settings().track_changes {
         answer.insert("track_changes".into(), json!(true));
+    }
+    let changes = open.whole.tracked_changes();
+    if !changes.is_empty() {
+        let mut authors: Vec<&str> = changes.iter().map(|c| c.by.author.name()).collect();
+        authors.sort_unstable();
+        authors.dedup();
+        answer.insert(
+            "tracked_changes".into(),
+            json!({ "count": changes.len(), "authors": authors }),
+        );
     }
     let meta = doc.meta();
     for (key, value) in [

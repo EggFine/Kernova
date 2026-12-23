@@ -4,7 +4,7 @@
 
 use super::Kind;
 use super::args::{Args, ToolError};
-use super::registry::{File, Hints, Prepared, Reach, Run, Tool};
+use super::registry::{File, Hints, PdfMarks, Prepared, Reach, Run, Tool};
 use serde_json::{Value, json};
 use std::marker::PhantomData;
 
@@ -28,6 +28,7 @@ impl<F: File> Files<F> {
                 });
                 if F::KIND == Kind::Document {
                     properties["comments"] = json!({ "type": "boolean", "description": "Show the document's comments in a column beside its pages, which are made smaller for it. Defaults to whether they show in the Kernova window, and to false without one." });
+                    properties["changes"] = json!({ "type": "boolean", "description": "Mark the document's tracked changes on its pages, instead of showing the text as it is with all of them accepted. Defaults to how they show in the Kernova window, and to false without one." });
                 }
                 properties
             },
@@ -180,11 +181,14 @@ impl FileJob {
 fn export_pdf<F: File>(args: &Args<'_>) -> Result<Prepared<F>, ToolError> {
     let path = std::path::PathBuf::from(args.required_str("path")?.trim());
     check_pdf_target(&path, args.bool("overwrite")?.unwrap_or(false))?;
-    let comments = match F::KIND {
-        Kind::Document => args.bool("comments")?,
-        _ => None,
+    let marks = match F::KIND {
+        Kind::Document => PdfMarks {
+            comments: args.bool("comments")?,
+            changes: args.bool("changes")?,
+        },
+        _ => PdfMarks::default(),
     };
-    Ok(Prepared::ExportPdf { path, comments })
+    Ok(Prepared::ExportPdf { path, marks })
 }
 
 /// Refuses a PDF path that is not absolute, does not end in .pdf, or names a

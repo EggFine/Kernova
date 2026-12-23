@@ -23,7 +23,7 @@ pub use presentation::PresentationFormat;
 pub use stamp::FileStamp;
 pub use workbook::WorkbookFormat;
 
-use kernova_document::Document;
+use kernova_document::{Document, View};
 use kernova_markdown::ImageLink;
 use kernova_ooxml::OfficeKind;
 pub use kernova_ooxml::cards::Card;
@@ -302,9 +302,11 @@ pub fn export(format: Format, doc: &Document) -> Result<Vec<u8>, FormatError> {
     }
 }
 
-/// A document as Markdown. A card that stands for something of a Word file,
+/// A document as Markdown, with its tracked changes made: Markdown has no way
+/// to tell what was taken out from the rest. A card that stands for something of a Word file,
 /// such as a chart, is no picture of it, and would only be in the way there.
 fn markdown(doc: &Document) -> String {
+    let doc = &doc.shown(View::Final);
     kernova_markdown::export_with(doc, &|image| {
         let picture = doc.image(image.image);
         let picture = picture.filter(|picture| Card::of(&picture.bytes).is_none());
@@ -576,7 +578,7 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernova_document::{Origin, Paragraph};
+    use kernova_document::{Moment, Origin, Paragraph, Position, Range, Stamp, Tx};
 
     #[test]
     fn extensions() {
@@ -844,6 +846,24 @@ mod tests {
         assert!(matches!(error, FormatError::UnknownFormat(_)));
         assert!(error.to_string().contains("“binary.bin”"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn markdown_is_the_text_as_its_changes_leave_it() {
+        let mut builder = Document::builder();
+        builder.push(Paragraph::with_text("一二三"));
+        let mut doc = builder.build();
+        let block = doc.blocks()[0].id;
+        let track = |tx: &mut Tx<'_>| tx.update_settings(|settings| settings.track_changes = true);
+        doc.edit(Origin::User, track).unwrap();
+        let by = Stamp::new("甲", Moment::new(0, 0));
+        doc.edit_by(Origin::User, by, |tx| {
+            tx.delete(Range::new(Position::new(block, 0), Position::new(block, 3)))?;
+            tx.insert_text(Position::new(block, 9), "四")
+        })
+        .unwrap();
+        let text = export(Format::Markdown, &doc).unwrap();
+        assert_eq!(String::from_utf8(text).unwrap().trim(), "二三四");
     }
 
     #[test]

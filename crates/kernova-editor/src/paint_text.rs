@@ -3,6 +3,7 @@
 use crate::layout::TextPiece;
 use gpui_kit::{Bounds, Hsla, Pixels, Point, StrikethroughStyle, UnderlineStyle, Window};
 use gpui_kit::{fill, point, px, size};
+use std::ops::Range;
 
 /// Paints what is behind a piece of text: its highlights. `at` is where its
 /// baseline starts.
@@ -57,8 +58,10 @@ pub(crate) fn paint_piece(piece: &TextPiece, at: Point<Pixels>, zoom: f32, windo
             thickness: thickness(style.thickness),
             ..style
         };
-        let width = (x.end - x.start) * zoom;
-        window.paint_underline(point(at.x + x.start * zoom, y), width, &style);
+        for (x, down) in lines_along(piece, x) {
+            let start = point(at.x + x.start * zoom, y + down * zoom);
+            window.paint_underline(start, (x.end - x.start) * zoom, &style);
+        }
     }
     for (x, style) in piece.stretches(|run| run.strikethrough) {
         let y = at.y - piece.glyphs.ascent * zoom * 0.25;
@@ -66,10 +69,31 @@ pub(crate) fn paint_piece(piece: &TextPiece, at: Point<Pixels>, zoom: f32, windo
             thickness: thickness(style.thickness),
             ..style
         };
-        let width = (x.end - x.start) * zoom;
-        window.paint_strikethrough(point(at.x + x.start * zoom, y), width, &style);
+        for (x, down) in lines_along(piece, x) {
+            let start = point(at.x + x.start * zoom, y + down * zoom);
+            window.paint_strikethrough(start, (x.end - x.start) * zoom, &style);
+        }
     }
 }
+
+/// The lines under or through a stretch of a piece, and how far down each
+/// is: one, and another below it where text was moved.
+pub(crate) fn lines_along(
+    piece: &TextPiece,
+    x: Range<Pixels>,
+) -> impl Iterator<Item = (Range<Pixels>, Pixels)> {
+    let moved = piece.moved_stretches().filter_map({
+        let x = x.clone();
+        move |moved| {
+            let moved = moved.start.max(x.start)..moved.end.min(x.end);
+            (moved.start < moved.end).then_some((moved, SECOND_LINE))
+        }
+    });
+    std::iter::once((x, px(0.))).chain(moved)
+}
+
+/// How far below the first line of moved text its second one is.
+const SECOND_LINE: Pixels = px(2.5);
 
 /// The color of each glyph of a piece, asked for from its start to its end.
 struct Colors<'a> {

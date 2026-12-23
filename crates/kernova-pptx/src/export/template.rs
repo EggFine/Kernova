@@ -660,93 +660,9 @@ pub(crate) fn notes_placeholders(w: &mut Writer, master: bool, notes: Option<&st
     w.close("p:sp");
 }
 
-/// A theme part: the theme's colours and fonts, and the three entries each
-/// style list must have.
+/// The theme part of a master.
 pub(crate) fn theme(theme: &Theme, name: &str) -> String {
-    let mut w = Writer::new();
-    w.open("a:theme", &[("xmlns:a", NS_A), ("name", name)]);
-    w.open("a:themeElements", &[]);
-    w.open("a:clrScheme", &[("name", name)]);
-    for (slot, color) in theme.colors.slots() {
-        let element = format!("a:{slot}");
-        w.open(&element, &[]);
-        // Black and white are the system's, as in Office's own themes.
-        match (slot, color.to_hex().as_str()) {
-            ("dk1", "000000") => {
-                w.empty("a:sysClr", &[("val", "windowText"), ("lastClr", "000000")]);
-            }
-            ("lt1", "FFFFFF") => {
-                w.empty("a:sysClr", &[("val", "window"), ("lastClr", "FFFFFF")]);
-            }
-            (_, hex) => w.empty("a:srgbClr", &[("val", hex)]),
-        }
-        w.close(&element);
-    }
-    w.close("a:clrScheme");
-    w.open("a:fontScheme", &[("name", name)]);
-    for (element, fonts) in [
-        ("a:majorFont", &theme.fonts.heading),
-        ("a:minorFont", &theme.fonts.body),
-    ] {
-        w.open(element, &[]);
-        w.empty("a:latin", &[("typeface", &fonts.latin)]);
-        w.empty("a:ea", &[("typeface", &fonts.east_asian)]);
-        w.empty("a:cs", &[("typeface", "")]);
-        if !fonts.east_asian.is_empty() {
-            w.empty(
-                "a:font",
-                &[("script", "Hans"), ("typeface", &fonts.east_asian)],
-            );
-        }
-        w.close(element);
-    }
-    w.close("a:fontScheme");
-    w.open("a:fmtScheme", &[("name", "Office")]);
-    let solid = |w: &mut Writer| {
-        w.open("a:solidFill", &[]);
-        w.empty("a:schemeClr", &[("val", "phClr")]);
-        w.close("a:solidFill");
-    };
-    w.open("a:fillStyleLst", &[]);
-    for _ in 0..3 {
-        solid(&mut w);
-    }
-    w.close("a:fillStyleLst");
-    w.open("a:lnStyleLst", &[]);
-    for width in ["6350", "12700", "19050"] {
-        w.open(
-            "a:ln",
-            &[
-                ("w", width),
-                ("cap", "flat"),
-                ("cmpd", "sng"),
-                ("algn", "ctr"),
-            ],
-        );
-        solid(&mut w);
-        w.empty("a:prstDash", &[("val", "solid")]);
-        w.empty("a:miter", &[("lim", "800000")]);
-        w.close("a:ln");
-    }
-    w.close("a:lnStyleLst");
-    w.open("a:effectStyleLst", &[]);
-    for _ in 0..3 {
-        w.open("a:effectStyle", &[]);
-        w.empty("a:effectLst", &[]);
-        w.close("a:effectStyle");
-    }
-    w.close("a:effectStyleLst");
-    w.open("a:bgFillStyleLst", &[]);
-    for _ in 0..3 {
-        solid(&mut w);
-    }
-    w.close("a:bgFillStyleLst");
-    w.close("a:fmtScheme");
-    w.close("a:themeElements");
-    w.empty("a:objectDefaults", &[]);
-    w.empty("a:extraClrSchemeLst", &[]);
-    w.close("a:theme");
-    w.finish()
+    kernova_ooxml::theme::write(name, &theme.colors, &theme.fonts)
 }
 
 pub(crate) fn presentation_props() -> String {

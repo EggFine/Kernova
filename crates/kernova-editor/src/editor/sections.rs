@@ -46,7 +46,7 @@ impl Editor {
         if !self.can_insert_section_break() {
             return;
         }
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
+        self.edit(EditKind::Untracked, window, cx, |tx, selection| {
             let at = delete_selection(tx, selection)?;
             Ok(Selection::collapsed(tx.insert_section_break(at, start)?))
         });
@@ -151,7 +151,7 @@ impl Editor {
         };
         let here = self.section_here();
         let (from, to) = self.ordered_selection();
-        self.edit(EditKind::Other, window, cx, |tx, mut selection| {
+        self.edit(EditKind::Untracked, window, cx, |tx, mut selection| {
             let sections = match scope {
                 PageScope::Document => {
                     let spans = tx.doc().section_spans().into_iter();
@@ -196,7 +196,7 @@ impl Editor {
         if story == StoryId::BODY {
             return;
         }
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
+        self.edit(EditKind::Untracked, window, cx, |tx, selection| {
             let paragraph = text.to_paragraph(tx.page_text_style(edge)?);
             let len = paragraph.len();
             tx.replace_story(story, vec![paragraph])?;
@@ -223,7 +223,7 @@ impl Editor {
     /// has one that would show instead.
     pub fn remove_page_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let texts = page_texts(&self.doc, self.section_here());
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
+        self.edit(EditKind::Untracked, window, cx, |tx, selection| {
             for (story, owner) in texts {
                 let numbered: Vec<_> = paragraphs(tx.doc(), story)
                     .filter(|(_, p)| p.fields().any(|(_, field)| is_number(field.kind)))
@@ -257,7 +257,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let section = self.section_here();
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
+        self.edit(EditKind::Untracked, window, cx, |tx, selection| {
             tx.update_section(section, |section| {
                 section.first_page_number = first;
                 section.page_number_format = format;

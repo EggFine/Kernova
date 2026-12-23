@@ -1,25 +1,45 @@
 //! Exporting the document as PDF, and printing it by way of a PDF opened in
-//! the system's PDF viewer: with the comments beside its pages if they show
+//! the system's PDF viewer: with the comments and tracked changes that show
 //! here, or as the backstage's pages for it are told.
 
+use super::revisions::describe;
 use super::{ExportPdf, Workspace, default_directory};
 use gpui_kit::*;
 use kernova_editor::Editor;
-use kernova_editor::pdf::{PdfError, PdfFile, PdfOptions};
+use kernova_editor::layout::Markup;
+use kernova_editor::pdf::{PdfError, PdfFile, PdfOptions, PrintedComments};
+use kernova_mcp::tools::PdfMarks;
 use neo_ui::Toast;
 use std::path::{Path, PathBuf};
 
-/// The document as PDF, with its comments or without. `None` shows them if
-/// they show in the window.
+/// How the tracked changes show in a PDF, if they show as `shown` in the
+/// window.
+pub(super) fn printed_markup(marks: PdfMarks, shown: Markup) -> Markup {
+    match marks.changes {
+        None => shown,
+        Some(true) if shown.shows_bars() => shown,
+        Some(true) => Markup::All,
+        Some(false) => Markup::None,
+    }
+}
+
+/// The document as PDF, with its comments and changes or without them.
 pub(super) fn document_pdf(
     editor: &mut Editor,
-    comments: Option<bool>,
+    marks: PdfMarks,
     window: &mut Window,
 ) -> Result<PdfFile, PdfError> {
-    let comments = comments
-        .unwrap_or(editor.shows_comments())
-        .then(|| editor.printed_comments(crate::author::written_on_paper));
-    editor.export_pdf(PdfOptions { comments }, window)
+    let comments = marks.comments.unwrap_or(editor.shows_comments());
+    let mut look = editor.tracked_look().clone();
+    look.markup = printed_markup(marks, look.markup);
+    let options = PdfOptions {
+        comments: comments.then_some(PrintedComments {
+            say_when: crate::author::written_on_paper,
+        }),
+        look: Some(look),
+        say_change: editor.shows_formatting_changes().then_some(describe),
+    };
+    editor.export_pdf(options, window)
 }
 
 impl Workspace {
@@ -38,14 +58,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.export_pdf_with(None, window, cx);
+        self.export_pdf_with(PdfMarks::default(), window, cx);
     }
 
-    /// Asks where to, and writes the PDF there, with the comments or
-    /// without; see [`document_pdf`].
+    /// Asks where to, and writes the PDF there, with the comments and
+    /// changes or without; see [`document_pdf`].
     pub(super) fn export_pdf_with(
         &mut self,
-        comments: Option<bool>,
+        marks: PdfMarks,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -68,7 +88,7 @@ impl Workspace {
                 path.set_extension("pdf");
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.write_pdf(path, comments, false, window, cx)
+                this.write_pdf(path, marks, false, window, cx)
             });
         })
         .detach();
@@ -76,16 +96,11 @@ impl Workspace {
 
     /// Prints by writing a PDF to the temporary directory and opening it in
     /// the system's PDF viewer, whose print dialog chooses the printer.
-    pub(super) fn print(
-        &mut self,
-        comments: Option<bool>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn print(&mut self, marks: PdfMarks, window: &mut Window, cx: &mut Context<Self>) {
         let path = std::env::temp_dir()
             .join("Kernova")
             .join(format!("{}（打印）.pdf", self.pdf_stem()));
-        self.write_pdf(path, comments, true, window, cx);
+        self.write_pdf(path, marks, true, window, cx);
     }
 
     /// Lays the document out as PDF here, writes it in the background, and
@@ -93,14 +108,14 @@ impl Workspace {
     fn write_pdf(
         &mut self,
         path: PathBuf,
-        comments: Option<bool>,
+        marks: PdfMarks,
         open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let bytes = self
             .editor
-            .update(cx, |editor, _| document_pdf(editor, comments, window));
+            .update(cx, |editor, _| document_pdf(editor, marks, window));
         let bytes = match bytes {
             Ok(pdf) => pdf.bytes,
             Err(error) => {

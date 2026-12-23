@@ -103,6 +103,7 @@ pub(super) fn arrange(
                 {
                     let mut empty = elem.clone();
                     empty.items_mut().retain(|item| item.is("w:pPr"));
+                    super::weave::forget_changes(&mut empty);
                     leaves.push(Leaf {
                         chain: atom.chain.clone(),
                         item: empty.into(),
@@ -256,6 +257,7 @@ pub(super) fn last_paragraph(cell: &Elem) -> Option<Elem> {
     let last = cell.elements().next_back();
     let mut empty = last.filter(|last| last.is("w:p"))?.clone();
     empty.items_mut().retain(|item| item.is("w:pPr"));
+    super::weave::forget_changes(&mut empty);
     Some(empty)
 }
 

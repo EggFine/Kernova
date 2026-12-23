@@ -1,7 +1,8 @@
 //! What a card says and how it looks.
 
 use super::{BUBBLE, CommentCards, Which, Writing};
-use crate::author::{self, Written};
+use crate::author;
+use crate::workspace::byline::Byline;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -38,10 +39,7 @@ pub(super) struct Card {
 #[derive(Clone, PartialEq)]
 pub(super) struct Entry {
     id: StoryId,
-    name: SharedString,
-    initials: SharedString,
-    color: Hsla,
-    written: Option<Written>,
+    by: Byline,
     text: SharedString,
     looks: Vec<(Range<usize>, HighlightStyle)>,
     is_mine: bool,
@@ -108,7 +106,6 @@ impl CommentCards {
         let editor = self.editor.read(cx);
         let doc = editor.document();
         let me = author::me(cx);
-        let now = author::now();
         let link = cx.theme().link;
         let is_active = which.is_none() || editor.active_comment() == which;
         let is_rewritten = self.rewriting.as_ref().is_some_and(|(id, _)| {
@@ -137,26 +134,21 @@ impl CommentCards {
             let comment = doc.comment(id)?;
             let by = &comment.by.author;
             let (text, looks) = rich_text(doc, id, link);
-            let initials = match comment.initials.trim() {
-                "" => by.initials(),
-                own => own.chars().take(2).collect(),
-            };
+            let mut byline = Byline::new(&comment.by, editor.color_of(by));
+            let initials = comment.initials.trim();
+            if !initials.is_empty() {
+                byline.initials = initials.chars().take(2).collect::<String>().into();
+            }
             Some(Entry {
                 id,
-                name: match by.name().trim() {
-                    "" => "未署名".into(),
-                    name => name.to_owned().into(),
-                },
-                initials: initials.into(),
-                color: editor.color_of(by),
-                written: comment.by.at.map(|at| author::written(at, now)),
+                by: byline,
                 text: text.into(),
                 looks,
                 is_mine: *by == me,
             })
         };
         let first = entry(thread.id);
-        card.color = first.as_ref().map_or(card.color, |first| first.color);
+        card.color = first.as_ref().map_or(card.color, |first| first.by.color);
         card.done = doc.comment(thread.id).is_some_and(|comment| comment.done);
         card.replies = thread.replies.len();
         let hidden = match is_open {
@@ -221,21 +213,16 @@ impl CommentCards {
 
     /// A new comment's card.
     fn draw_draft(&self, card: &Card, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let me = author::me(cx);
-        let writer = Entry {
-            id: StoryId::BODY,
-            name: me.name().to_owned().into(),
-            initials: author::new_comment(cx).initials.into(),
-            color: card.color,
+        let mine = author::new_comment(cx);
+        let writer = Byline {
+            initials: mine.initials.into(),
             written: None,
-            text: SharedString::default(),
-            looks: Vec::new(),
-            is_mine: true,
+            ..Byline::new(&mine.by, card.color)
         };
         surface("new-comment", card, width, cx)
             .role(Role::Form)
             .aria_label("新批注")
-            .child(header(&writer, cx))
+            .child(writer.draw("new-comment-time", cx))
             .children(self.draft.as_ref().map(|draft| {
                 let can_post = !super::said(&draft.text, cx).is_empty();
                 self.writing_box(
@@ -269,7 +256,7 @@ impl CommentCards {
             .children(first.map(|first| {
                 div().min_w_0().truncate().child(format!(
                     "{}：{}",
-                    first.name,
+                    first.by.name,
                     first.text.replace('\n', " ")
                 ))
             }))
@@ -374,7 +361,10 @@ impl CommentCards {
         v_flex()
             .gap_1p5()
             .min_w_0()
-            .child(header(entry, cx).when(shows_commands, |header| header.child(commands)))
+            .child(
+                (entry.by.draw(element_id("comment-time", id), cx))
+                    .when(shows_commands, |header| header.child(commands)),
+            )
             .child(match rewriting {
                 Some((_, writing)) => self
                     .writing_box(
@@ -520,8 +510,8 @@ impl CommentCards {
             .role(Role::Button)
             .aria_label(card.said())
             .tooltip(tooltip(match (card.entries.first(), count) {
-                (Some(first), 1) => format!("{}的批注", first.name),
-                (Some(first), _) => format!("{}的批注，{} 条回复", first.name, card.replies),
+                (Some(first), 1) => format!("{}的批注", first.by.name),
+                (Some(first), _) => format!("{}的批注，{} 条回复", first.by.name, card.replies),
                 (None, _) => "新批注".to_owned(),
             }))
             .on_click(cx.listener(move |this, _, window, cx| match which {
@@ -547,8 +537,8 @@ impl Card {
         let Some(first) = self.entries.first() else {
             return "新批注".to_owned();
         };
-        let mut said = format!("{}的批注", first.name);
-        if let Some(written) = &first.written {
+        let mut said = format!("{}的批注", first.by.name);
+        if let Some(written) = &first.by.written {
             said += &format!("，{}", written.short);
         }
         if self.done {
@@ -607,57 +597,4 @@ fn surface(
         .when(card.is_open, |surface| surface.shadow_md())
         .block_mouse_except_scroll()
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover(which, *hovered, cx)))
-}
-
-/// Who wrote a comment and when.
-fn header(entry: &Entry, cx: &App) -> Div {
-    let theme = cx.theme();
-    let rim = match theme.is_dark() {
-        true => white().opacity(0.3),
-        false => transparent_black(),
-    };
-    h_flex()
-        .h_6()
-        .gap_2()
-        .min_w_0()
-        .child(
-            div()
-                .size_6()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(entry.color)
-                .border_1()
-                .border_color(rim)
-                .text_color(white())
-                .text_size(rems(0.625))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(entry.initials.clone()),
-        )
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .items_baseline()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(entry.name.clone()),
-                )
-                .children(entry.written.as_ref().map(|written| {
-                    div()
-                        .id(element_id("comment-time", entry.id))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(written.short.clone())
-                        .tooltip(tooltip(written.full.clone()))
-                })),
-        )
 }

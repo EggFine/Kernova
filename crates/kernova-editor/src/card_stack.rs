@@ -28,6 +28,42 @@ pub fn stack(wanted: &[f32], heights: &[f32], pinned: Option<usize>, room: Range
     tops
 }
 
+/// The furthest a note goes from where it wants to be.
+const FAR: f32 = 90.;
+
+/// The space between two notes.
+const NOTE_GAP: f32 = 4.;
+
+/// Where notes as high as `heights` go among cards that are at `cards` already,
+/// each from its top to its bottom: as near as they can to where they want
+/// to be, in order from the top. The cards stay where they are. A note that
+/// finds no room near where it belongs is left out.
+pub fn fit_between(
+    wanted: &[f32],
+    heights: &[f32],
+    cards: &[Range<f32>],
+    room: Range<f32>,
+) -> Vec<Option<f32>> {
+    let mut taken: Vec<_> = (cards.iter())
+        .map(|card| card.start - NOTE_GAP..card.end + NOTE_GAP)
+        .collect();
+    let mut places = Vec::with_capacity(wanted.len());
+    for (wanted, height) in wanted.iter().zip(heights) {
+        let is_free = |top: f32| {
+            let is_in = top >= room.start && top + height <= room.end;
+            is_in && (taken.iter()).all(|other| top >= other.end || top + height <= other.start)
+        };
+        let beside = (taken.iter()).flat_map(|other| [other.end, other.start - height]);
+        let nearest = std::iter::once(*wanted)
+            .chain(beside)
+            .filter(|top| (top - wanted).abs() <= FAR && is_free(*top))
+            .min_by(|a, b| (a - wanted).abs().total_cmp(&(b - wanted).abs()));
+        taken.extend(nearest.map(|top| top - NOTE_GAP..top + height + NOTE_GAP));
+        places.push(nearest);
+    }
+    places
+}
+
 /// Moves the cards from `first` on down off the ones above them.
 fn push_down(tops: &mut [f32], heights: &[f32], first: usize, start: f32) {
     for at in first..tops.len() {
@@ -81,6 +117,19 @@ mod tests {
         assert_eq!(tops, [892., 950.], "nor below the last one");
         let tops = stack(&[0., 0., 0.], &[400., 400., 400.], None, ROOM);
         assert_eq!(tops, [0., 408., 816.], "unless there are too many");
+    }
+
+    #[test]
+    fn notes_give_way_to_cards_and_keep_near_their_text() {
+        let cards = [100.0..200., 240.0..300.];
+        let fit = |wanted: &[f32]| fit_between(wanted, &[20.; 2], &cards, ROOM);
+        let at = |tops: &[f32]| tops.iter().map(|top| Some(*top)).collect::<Vec<_>>();
+        assert_eq!(fit(&[10., 40.]), at(&[10., 40.]), "nothing is in the way");
+        assert_eq!(fit(&[110.]), at(&[76.]), "above a card, which is nearer");
+        assert_eq!(fit(&[190.]), at(&[204.]), "or below it");
+        assert_eq!(fit(&[0., 0.]), at(&[0., 24.]), "and not over each other");
+        assert_eq!(fit(&[195., 196.]), [Some(204.), None], "none is far away");
+        assert_eq!(fit_between(&[500.], &[20.], &[0.0..1000.], ROOM), [None]);
     }
 
     #[test]

@@ -617,6 +617,34 @@ impl Change {
     }
 }
 
+#[test]
+fn a_table_in_a_comment_is_not_tracked() {
+    let mut doc = Document::new();
+    let at = doc.start();
+    let by = Stamp::new("张三", Moment::new(90, 0));
+    let tracked = |doc: &mut Document, f: &mut dyn FnMut(&mut Tx<'_>) -> Result<(), EditError>| {
+        doc.edit_tracked(Origin::User, by.clone(), |tx| f(tx))
+            .unwrap();
+    };
+    let mut comment = None;
+    doc.edit(Origin::User, |tx| {
+        let said = vec![Paragraph::with_text("意见")];
+        comment =
+            Some(tx.add_comment(Range::new(at, at), crate::Comment::new(by.clone()), said)?);
+        Ok(())
+    })
+    .unwrap();
+    let inside = doc.story(comment.unwrap()).unwrap()[0].id;
+    let mut table = None;
+    tracked(&mut doc, &mut |tx| {
+        let grid = TableDef::new(2, 2, 100.0);
+        table = Some(tx.insert_table(Position::new(inside, 0), grid)?.0);
+        tx.insert_rows(table.unwrap(), 1, 1).map(drop)
+    });
+    assert!(!doc.has_tracked_changes());
+    assert_eq!(doc.table(table.unwrap()).unwrap().rows.len(), 3);
+}
+
 /// A document without tracked changes, or comments, which are not tracked.
 fn plain_document(rng: &mut Rng) -> Document {
     let mut documents = std::iter::repeat_with(|| random_document(rng).shown(View::Final));

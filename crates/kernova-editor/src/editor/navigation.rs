@@ -4,7 +4,7 @@
 use super::{Editor, Selection};
 use crate::actions::*;
 use gpui_kit::{Context, Window, point, px};
-use kernova_document::{BlockId, Position};
+use kernova_document::{BlockId, Position, Range};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 impl Editor {
@@ -40,32 +40,67 @@ impl Editor {
         self.doc.story(story)?.get(next).map(|block| block.id)
     }
 
+    /// The position a character or a word after another, or before it, in
+    /// the text as it shows. Past a paragraph's end is the next one's start,
+    /// unless the two show as one.
     pub(super) fn step(&self, pos: Position, forward: bool, by_word: bool) -> Position {
-        let text = self.paragraph_text(pos.block);
-        if forward {
-            if pos.offset < text.len() {
-                let offset = if by_word {
-                    next_word(&text, pos.offset)
-                } else {
-                    next_grapheme(&text, pos.offset)
+        let mut at = pos;
+        loop {
+            let paragraph = self.shown_paragraph(at.block);
+            let text = &paragraph.text;
+            let offset = paragraph.shown_at(at.offset);
+            let is_at_end = offset == if forward { text.len() } else { 0 };
+            if !is_at_end {
+                let offset = match (forward, by_word) {
+                    (true, true) => next_word(text, offset),
+                    (true, false) => next_grapheme(text, offset),
+                    (false, true) => previous_word(text, offset),
+                    (false, false) => previous_grapheme(text, offset),
                 };
-                Position::new(pos.block, offset)
-            } else if let Some(next) = self.neighbour_block(pos.block, true) {
-                Position::new(next, 0)
-            } else {
-                pos
+                return Position::new(at.block, paragraph.offset_of(offset));
             }
-        } else if pos.offset > 0 {
-            let offset = if by_word {
-                previous_word(&text, pos.offset)
-            } else {
-                previous_grapheme(&text, pos.offset)
+            let Some(next) = self.neighbour_block(at.block, forward) else {
+                return pos;
             };
-            Position::new(pos.block, offset)
-        } else if let Some(previous) = self.neighbour_block(pos.block, false) {
-            Position::new(previous, self.paragraph_text(previous).len())
-        } else {
-            pos
+            let first = if forward { at.block } else { next };
+            let offset = match forward {
+                true => 0,
+                false => self
+                    .doc
+                    .paragraph(next)
+                    .map_or(0, |paragraph| paragraph.len()),
+            };
+            at = Position::new(next, offset);
+            if !self.shows_on(first) {
+                return at;
+            }
+        }
+    }
+
+    /// The word around a position, in the text as it shows.
+    pub(super) fn word_around(&self, pos: Position) -> (Position, Position) {
+        let paragraph = self.shown_paragraph(pos.block);
+        let (start, end) = word_at(&paragraph.text, paragraph.shown_at(pos.offset));
+        let at = |offset| Position::new(pos.block, paragraph.offset_of(offset));
+        // What is left out before the word is not in it.
+        let start = match paragraph.text[start..].chars().next() {
+            Some(first) if start < end => Position::new(
+                pos.block,
+                at(start + first.len_utf8()).offset - first.len_utf8(),
+            ),
+            _ => at(start),
+        };
+        (start, at(end))
+    }
+
+    /// The word the cursor is in, or nothing where it is in none.
+    pub(super) fn word_at_cursor(&self) -> Range {
+        let head = self.selection.head;
+        let (start, end) = self.word_around(head);
+        let text = self.paragraph_text(head.block);
+        match text[start.offset..end.offset].trim().is_empty() {
+            true => Range::collapsed(head),
+            false => Range::new(start, end),
         }
     }
 

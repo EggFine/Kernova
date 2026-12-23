@@ -7,10 +7,11 @@ use super::{
 };
 use crate::actions::*;
 use crate::element;
-use crate::layout::{self, DocumentLayout, PageStory, pt};
+use crate::layout::{self, DocumentLayout, Look, Markup, PageStory, pt};
 use gpui_kit::{Bounds, Context, Hsla, Pixels, Point, Window, point, px};
 use kernova_document::{
     BlockId, Document, ImageId, PageEdge, Paragraph, Position, Range, RunProps, SectionStart,
+    TrackedKind,
 };
 use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
@@ -52,6 +53,11 @@ pub(crate) struct Frame {
     pub column_cursor: bool,
     /// Whether the pointer is on a link with Ctrl held, which a click opens.
     pub link_cursor: bool,
+    /// Whether the pointer is on selected text or drags it, and if so whether
+    /// that is to be copied.
+    pub selected_cursor: Option<bool>,
+    /// Where selected text goes that is being dragged.
+    pub drops: Option<(Position, bool)>,
     /// Where a dragged column edge is: its page, its x from the page's left
     /// edge, and the table's top and bottom on the page.
     pub column_guide: Option<(usize, Pixels, Pixels, Pixels)>,
@@ -76,6 +82,9 @@ pub struct ParagraphMarks {
     /// for a paragraph of only a picture is the text's, not the picture's
     /// height.
     pub end: MarkLook,
+    /// Whether it was put in or taken out, in the colour of who did it,
+    /// where that is marked.
+    pub end_changed: Option<TrackedKind>,
     /// Where the next section starts, if one ends with the paragraph.
     pub section_break: Option<SectionStart>,
 }
@@ -278,14 +287,18 @@ impl Editor {
         let text_system = window.text_system();
         match &mut self.layout {
             Some(layout) => {
-                if !changes.is_empty() {
-                    Rc::make_mut(layout).update(&self.doc, &fonts, text_system, &changes);
+                if !changes.is_empty() || *layout.look() != self.look {
+                    let layout = Rc::make_mut(layout);
+                    layout.meet(&self.look.authors);
+                    layout.update(&self.doc, &fonts, text_system, &changes);
+                    layout.set_look(&self.doc, self.look.clone(), &fonts, text_system);
                 }
                 layout.clone()
             }
             None => {
-                let layout = Rc::new(DocumentLayout::new(&self.doc, &fonts, text_system));
-                self.layout.insert(layout).clone()
+                let look = self.look.clone();
+                let layout = DocumentLayout::with_look(&self.doc, look, &fonts, text_system);
+                self.layout.insert(Rc::new(layout)).clone()
             }
         }
     }
@@ -389,7 +402,18 @@ impl Editor {
             edge_marks,
             column_cursor: self.column_hover.is_some()
                 || matches!(self.drag, Some(Drag::Column { .. })),
-            link_cursor: self.hovered_link.as_ref().is_some_and(|link| link.ready),
+            selected_cursor: match self.drag {
+                Some(Drag::Selected { copies, .. }) => Some(copies),
+                Some(Drag::Held { .. }) => Some(false),
+                Some(_) => None,
+                None => self.selected_hover.then_some(false),
+            },
+            drops: match self.drag {
+                Some(Drag::Selected { to, upstream, .. }) => Some((to, upstream)),
+                _ => None,
+            },
+            link_cursor: self.bar_hover
+                || self.hovered_link.as_ref().is_some_and(|link| link.ready),
             column_guide: match self.drag {
                 Some(Drag::Column { border, x }) => {
                     Some((border.page, x, border.top, border.bottom))
@@ -414,9 +438,14 @@ impl Editor {
             let repeated = page.repeated.iter().flat_map(|rows| &rows.lines);
             for line in page.lines.iter().chain(repeated) {
                 if let Entry::Vacant(entry) = marks.entry(line.block)
-                    && let Some(paragraph) = self.doc.paragraph(line.block)
+                    && let Some(paragraph) = layout
+                        .shown_paragraph(line.block)
+                        .or_else(|| self.doc.paragraph(line.block))
                 {
                     let marks = entry.insert(paragraph_marks(&self.doc, paragraph));
+                    if self.look.markup == Markup::All {
+                        marks.show_change(paragraph, &self.look);
+                    }
                     marks.section_break = paragraph.section.and_then(|id| {
                         let mut spans = self.doc.section_spans().into_iter();
                         let next = spans.find(|span| span.id == id).and(spans.next())?;
@@ -535,7 +564,24 @@ pub(crate) fn paragraph_marks(doc: &Document, paragraph: &Paragraph) -> Paragrap
     ParagraphMarks {
         chars,
         end,
+        end_changed: None,
         section_break: None,
+    }
+}
+
+impl ParagraphMarks {
+    /// Shows what was done to the mark that ends a paragraph, as to text.
+    fn show_change(&mut self, paragraph: &Paragraph, look: &Look) {
+        let (inserted, deleted) = (paragraph.mark_inserted(), paragraph.mark_deleted());
+        let done = match (deleted, inserted) {
+            (Some(edit), _) => Some((TrackedKind::Deleted, edit)),
+            (None, Some(edit)) => Some((TrackedKind::Inserted, edit)),
+            (None, None) => None,
+        };
+        if let Some((kind, edit)) = done {
+            self.end_changed = Some(kind);
+            self.end.color = look.color_of(edit);
+        }
     }
 }
 

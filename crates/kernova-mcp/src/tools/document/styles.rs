@@ -106,7 +106,7 @@ fn style_info(doc: &Document, style: &Style, used: usize) -> Value {
 }
 
 /// The formatting of text, by the names [`look_properties`] has.
-fn text_info(run: &RunProps) -> Map<String, Value> {
+pub(super) fn text_info(run: &RunProps) -> Map<String, Value> {
     let mut info = Map::new();
     let mut put = |name: &str, value: Option<Value>| {
         info.extend(value.map(|value| (name.to_owned(), value)));

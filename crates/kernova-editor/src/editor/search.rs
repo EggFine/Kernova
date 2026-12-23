@@ -1,8 +1,13 @@
 //! Finding and replacing text.
 
-use super::{EditKind, Editor, Selection, navigation::next_grapheme, per_block::PerBlock};
+use super::{
+    EditKind, Editor, Selection, input::past_deleted, navigation::next_grapheme,
+    per_block::PerBlock,
+};
 use gpui_kit::{Context, Window};
-use kernova_document::{Block, Changes, Document, EditError, Position, Range, Tx, find_in_text};
+use kernova_document::{
+    Block, Changes, Document, EditError, Position, Range, Tx, View, find_in_text,
+};
 use std::{cmp::Ordering, rc::Rc};
 
 /// Where the selection is among the matches of the search a find bar set.
@@ -26,9 +31,10 @@ pub(super) struct Search {
 }
 
 impl Search {
-    fn new(doc: &Document, query: &str, case_sensitive: bool) -> Self {
+    fn new(doc: &Document, query: &str, case_sensitive: bool, view: Option<View>) -> Self {
+        let find = |block: &Block| find_in_block(block, query, case_sensitive, view);
         let mut search = Search {
-            by_block: PerBlock::new(doc, |block| find_in_block(block, query, case_sensitive)),
+            by_block: PerBlock::new(doc, find),
             query: query.to_owned(),
             case_sensitive,
             matches: Rc::default(),
@@ -52,9 +58,41 @@ impl Search {
     }
 }
 
-fn find_in_block(block: &Block, query: &str, case_sensitive: bool) -> Vec<std::ops::Range<usize>> {
-    block.as_paragraph().map_or_else(Vec::new, |paragraph| {
-        find_in_text(&paragraph.text(), query, case_sensitive)
+/// Where a block's text has something in it, as it shows.
+fn find_in_block(
+    block: &Block,
+    query: &str,
+    case_sensitive: bool,
+    view: Option<View>,
+) -> Vec<std::ops::Range<usize>> {
+    let Some(paragraph) = block.as_paragraph() else {
+        return Vec::new();
+    };
+    let Some(view) = view.filter(|_| paragraph.has_tracked()) else {
+        return find_in_text(&paragraph.text(), query, case_sensitive);
+    };
+    let shown = paragraph.shown(view);
+    let found = find_in_text(&shown.paragraph.text(), query, case_sensitive).into_iter();
+    let whole = found.map(|found| {
+        let pieces = shown.pieces_of(found);
+        let ends = pieces.first().zip(pieces.last());
+        ends.map_or(0..0, |(first, last)| first.start..last.end)
+    });
+    whole.collect()
+}
+
+/// Whether some of the text at a range was taken out, and is only there as a
+/// tracked change.
+fn has_deleted(doc: &Document, range: Range) -> bool {
+    let Some(paragraph) = doc.paragraph(range.start.block) else {
+        return false;
+    };
+    let mut start = 0;
+    paragraph.runs.iter().any(|run| {
+        let end = start + run.text.len();
+        let is_in = start < range.end.offset && end > range.start.offset;
+        start = end;
+        is_in && run.props.deleted().is_some()
     })
 }
 
@@ -62,24 +100,28 @@ impl Editor {
     /// Highlights where `query` occurs, as a find bar sets it; an empty
     /// query ends the search. Matches follow the document as it changes.
     pub fn set_search(&mut self, query: &str, case_sensitive: bool, cx: &mut Context<Self>) {
-        self.search = (!query.is_empty()).then(|| Search::new(&self.doc, query, case_sensitive));
+        let view = self.markup().view();
+        self.search =
+            (!query.is_empty()).then(|| Search::new(&self.doc, query, case_sensitive, view));
         cx.notify();
     }
 
     /// Looks for the search's text in a document that took the place of
     /// another.
     pub(super) fn find_matches(&mut self) {
+        let view = self.markup().view();
         if let Some(search) = &mut self.search {
-            *search = Search::new(&self.doc, &search.query, search.case_sensitive);
+            *search = Search::new(&self.doc, &search.query, search.case_sensitive, view);
         }
     }
 
     /// Looks for the search's text again where the document changed.
     pub(super) fn follow_matches(&mut self, changes: &Changes) {
+        let view = self.markup().view();
         if let Some(search) = &mut self.search {
             let (query, case_sensitive) = (&search.query, search.case_sensitive);
             search.by_block.update(&self.doc, changes, |block| {
-                find_in_block(block, query, case_sensitive)
+                find_in_block(block, query, case_sensitive, view)
             });
             search.line_up(&self.doc);
         }
@@ -145,7 +187,8 @@ impl Editor {
     /// Replaces the selected match and selects the next one, or, if the
     /// selection is no match, selects the next match. Returns whether text
     /// was replaced. The replacement takes the formatting of the first
-    /// character it replaces.
+    /// character it replaces. Text that was taken out already, and is only
+    /// there as a tracked change, stays as it is.
     pub fn replace_match(
         &mut self,
         replacement: &str,
@@ -161,12 +204,13 @@ impl Editor {
         };
         let found = matches[current];
         let replacement = replacement.to_owned();
-        self.edit(EditKind::Other, window, cx, |tx, _| {
-            let end = replace_range(tx, found, &replacement)?;
-            Ok(Selection::collapsed(end))
-        });
+        let replaced = !has_deleted(&self.doc, found)
+            && self.edit(EditKind::Other, window, cx, |tx, _| {
+                let end = replace_range(tx, found, &replacement)?;
+                Ok(Selection::collapsed(end))
+            });
         self.step_match(true, window, cx);
-        true
+        replaced
     }
 
     /// Replaces every match, as one step to undo, and returns how many were
@@ -180,6 +224,8 @@ impl Editor {
         let Some(matches) = self.search.as_ref().map(|search| search.matches.clone()) else {
             return 0;
         };
+        let is_there = |found: &&Range| !has_deleted(&self.doc, **found);
+        let matches: Vec<Range> = matches.iter().filter(is_there).copied().collect();
         if matches.is_empty() {
             return 0;
         }
@@ -207,5 +253,5 @@ fn replace_range(tx: &mut Tx<'_>, range: Range, replacement: &str) -> Result<Pos
     let first = next_grapheme(&paragraph.text(), range.start.offset);
     let props = paragraph.props_at(first);
     let at = tx.delete(range)?;
-    tx.insert_text_with(at, replacement, props)
+    tx.insert_text_with(past_deleted(tx, at), replacement, props)
 }

@@ -56,8 +56,9 @@ pub(super) fn on<'p>(
             }
             letter += count;
         }
+        // One on the paragraph is on all of the text that this has got since.
         for id in paragraph.comments.iter() {
-            note(id, (place, 0), (place, letter));
+            note(id, (place, 0), (place, letter.saturating_sub(1)));
         }
     }
     found
@@ -125,73 +126,5 @@ pub(super) fn clean(root: &mut Elem, gone: &HashSet<String>) {
         let mut elem = elem.clone();
         elem.remove_attr(NEW);
         Edit::Change(elem)
-    });
-}
-
-/// The marks of a tracked change, each of which has a number of its own.
-fn is_change(name: &str) -> bool {
-    matches!(
-        name,
-        "w:ins"
-            | "w:del"
-            | "w:moveFrom"
-            | "w:moveTo"
-            | "w:rPrChange"
-            | "w:pPrChange"
-            | "w:sectPrChange"
-            | "w:tblPrChange"
-            | "w:tblPrExChange"
-            | "w:trPrChange"
-            | "w:tcPrChange"
-            | "w:cellIns"
-            | "w:cellDel"
-            | "w:cellMerge"
-            | "w:numberingChange"
-    )
-}
-
-/// Numbers the changes anew that were cut in two or copied, where the file
-/// had them once.
-pub(super) fn number_changes(root: &mut Elem, was: &Elem) {
-    fn id_of(elem: &Elem) -> Option<String> {
-        is_change(elem.name()).then(|| elem.attr("w:id").map(|id| id.trim().to_owned()))?
-    }
-    let counts = |root: &Elem| {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        root.walk(&mut |elem| {
-            if let Some(id) = id_of(elem) {
-                *counts.entry(id).or_default() += 1;
-            }
-        });
-        counts
-    };
-    let (mut old, new) = (counts(was), counts(root));
-    if new
-        .iter()
-        .all(|(id, count)| *count <= old.get(id).copied().unwrap_or(1))
-    {
-        return;
-    }
-    let mut last: i64 = 0;
-    root.walk(&mut |elem| {
-        let id = elem.attr("w:id").and_then(|id| id.trim().parse().ok());
-        // Word has no more than these.
-        last = last.max(id.filter(|id| *id < 0x7fff_0000).unwrap_or(0));
-    });
-    root.edit(&mut |elem| {
-        let Some(id) = id_of(elem) else {
-            return Edit::Keep;
-        };
-        let left = old.entry(id).or_insert(1);
-        match left.checked_sub(1) {
-            Some(less) => {
-                *left = less;
-                Edit::Keep
-            }
-            None => {
-                last += 1;
-                Edit::Change(elem.clone().with("w:id", last.to_string()))
-            }
-        }
     });
 }

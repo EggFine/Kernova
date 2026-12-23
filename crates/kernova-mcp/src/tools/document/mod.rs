@@ -3,6 +3,7 @@
 //! Paragraphs are addressed by their stable [`BlockId`], written `b12`.
 //! Offsets shown to agents count characters, not bytes.
 
+mod changes;
 mod characters;
 mod comments;
 mod headers;
@@ -45,6 +46,7 @@ impl File for Document {
         page::TOOLS,
         headers::TOOLS,
         comments::TOOLS,
+        changes::TOOLS,
         Files::<Self>::TOOLS,
         Files::<Self>::HEADLESS,
     ];
@@ -57,6 +59,8 @@ impl File for Document {
         Ok(self.edit(Origin::Ai, |tx| edit.apply(tx))?.0)
     }
 }
+
+pub use changes::rows_of_change;
 
 type OpenDocument<'a> = Open<'a, Document>;
 type PreparedEdit = registry::PreparedEdit<Document>;
@@ -268,6 +272,8 @@ fn id_strings(ids: &[BlockId]) -> Vec<String> {
     ids.iter().map(BlockId::to_string).collect()
 }
 
+#[cfg(test)]
+mod change_tests;
 #[cfg(test)]
 mod part_tests;
 #[cfg(test)]

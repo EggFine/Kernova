@@ -45,6 +45,9 @@ pub trait File: Clone + 'static {
 /// what is known of the file it belongs to.
 pub struct Open<'a, F: File> {
     pub(super) content: &'a F,
+    /// The file as it is, where the tools see it [another
+    /// way](File::as_read).
+    pub(super) whole: &'a F,
     pub(super) selection: F::Selection,
     pub(super) file_name: Option<String>,
     pub(super) modified: bool,
@@ -58,6 +61,7 @@ impl<'a, F: File> Open<'a, F> {
     pub fn new(content: &'a F, selection: F::Selection) -> Self {
         Open {
             content,
+            whole: content,
             selection,
             file_name: None,
             modified: false,
@@ -165,10 +169,19 @@ pub enum Prepared<F: File> {
     /// write: [`super::check_pdf_target`] passed.
     ExportPdf {
         path: std::path::PathBuf,
-        /// Whether the comments show beside the pages. `None` leaves it to
-        /// whether they show in the window.
-        comments: Option<bool>,
+        marks: PdfMarks,
     },
+}
+
+/// What a PDF of a document shows besides its text. `None` leaves it to what
+/// shows in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PdfMarks {
+    /// The comments, beside the pages.
+    pub comments: Option<bool>,
+    /// What of the text the tracked changes put in, took out or formatted.
+    /// Without that it is as it is with all of them accepted.
+    pub changes: Option<bool>,
 }
 
 type Apply<F> = Box<dyn FnOnce(&mut <F as File>::Tx<'_>) -> Result<Value, <F as File>::EditError>>;
@@ -309,6 +322,7 @@ pub fn prepare<F: File>(
     let seen = open.content.as_read(&open.selection);
     let seen = seen.as_ref().map(|(content, selection)| Open {
         content,
+        whole: open.content,
         selection: selection.clone(),
         file_name: open.file_name.clone(),
         modified: open.modified,

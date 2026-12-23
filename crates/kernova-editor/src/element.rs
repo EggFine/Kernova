@@ -2,7 +2,7 @@
 //! input to it.
 
 use crate::editor::{EdgeMark, Editor, Frame, MarkLook, ParagraphMarks, SCROLLBAR_WIDTH, thumb};
-use crate::layout::{CellBox, Page, PlacedLine, TextPiece};
+use crate::layout::{CellBox, ImageMark, Markup, Page, PlacedLine, TextPiece};
 use crate::legible::{ink_on, legible};
 use crate::paint_text::{hairline, paint_highlights, paint_piece};
 use gpui_kit::accesskit::Action;
@@ -10,10 +10,11 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style,
-    TextAlign, TextRun, Window, fill, point, px, relative, rgb, rgba, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent,
+    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, fill,
+    point, px, relative, rgb, rgba, size,
 };
-use kernova_document::{PageEdge, SectionStart};
+use kernova_document::{PageEdge, SectionStart, TrackedKind};
 
 /// Paints an [`Editor`]'s document as pages.
 pub struct DocumentElement {
@@ -162,6 +163,11 @@ impl Element for DocumentElement {
             CursorStyle::ResizeLeftRight
         } else if state.frame.link_cursor {
             CursorStyle::PointingHand
+        } else if let Some(copies) = state.frame.selected_cursor {
+            match copies {
+                true => CursorStyle::DragCopy,
+                false => CursorStyle::Arrow,
+            }
         } else {
             CursorStyle::IBeam
         };
@@ -232,6 +238,41 @@ fn paint_image(
     }
 }
 
+/// Shows that a picture was put in or taken out: by a frame around it, and
+/// lines across it if it was taken out.
+fn paint_image_mark(mark: ImageMark, bounds: Bounds<Pixels>, zoom: f32, window: &mut Window) {
+    let width = hairline(zoom) * 1.5;
+    window
+        .paint_quad(gpui_kit::outline(bounds, mark.color, Default::default()).border_widths(width));
+    if !mark.is_deleted {
+        return;
+    }
+    let mut path = PathBuilder::stroke(width);
+    for (from, to) in [
+        (bounds.origin, bounds.bottom_right()),
+        (bounds.bottom_left(), bounds.top_right()),
+    ] {
+        path.move_to(from);
+        path.line_to(to);
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, mark.color);
+    }
+}
+
+/// The colour of the lines beside what changed: grey where the text says who
+/// did it, and red where they are all that shows.
+pub(crate) fn change_bar_color(markup: Markup) -> Hsla {
+    match markup {
+        Markup::All => rgb(0x767676).into(),
+        _ => rgb(0xC42B1C).into(),
+    }
+}
+
+fn change_bar_width(markup: Markup) -> f32 {
+    if markup == Markup::All { 1. } else { 2. }
+}
+
 fn placeholder_color() -> Hsla {
     rgba(0x0000000F).into()
 }
@@ -296,6 +337,10 @@ fn paint_pages(
             }
             caret
         });
+    let drops = frame
+        .drops
+        .and_then(|(to, upstream)| text.caret(to, upstream));
+    let caret = drops.or(caret);
 
     for (shown, index) in frame.pages.clone().enumerate() {
         let page = &frame.layout.pages[index];
@@ -427,14 +472,40 @@ impl<'a> Painted<'a> {
         }
     }
 
+    /// Paints the lines beside what tracked changes are on.
+    fn paint_change_bars(&self, markup: Markup, window: &mut Window) {
+        if !markup.shows_bars()
+            || !self
+                .lines
+                .iter()
+                .any(|line| line.placed.layout().is_changed)
+        {
+            return;
+        }
+        let (x, bars) = self.page.change_bars();
+        let width = hairline(self.view.zoom) * change_bar_width(markup);
+        for bar in bars {
+            let at = self.view.at(x, bar.start);
+            let height = (bar.end - bar.start) * self.view.zoom;
+            let bounds = Bounds::new(at, size(width, height));
+            window.paint_quad(fill(bounds, change_bar_color(markup)));
+        }
+    }
+
     /// Paints it from the back to the front: the lines of tables,
     /// highlights, pictures, what is found and selected, and the text over
     /// it all.
     fn paint(&self, frame: &Frame, page: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let repeated = self.page.repeated.iter().flat_map(|rows| &rows.cells);
+        for cell in self.page.cells.iter().chain(repeated.clone()) {
+            if let Some(tint) = cell.tint {
+                window.paint_quad(fill(self.view.bounds(cell.bounds), tint));
+            }
+        }
         for cell in self.page.cells.iter().chain(repeated) {
             paint_cell_edges(cell, self.view.bounds(cell.bounds), window);
         }
+        self.paint_change_bars(frame.layout.look().markup, window);
         for line in &self.lines {
             line.paint_highlights(window);
         }
@@ -527,6 +598,9 @@ impl<'a> Line<'a> {
             let at = point(self.left + image.x * self.zoom, self.baseline - height);
             let bounds = Bounds::new(at, size(width, height));
             paint_image(frame, image.image, bounds, window, cx);
+            if let Some(mark) = image.mark {
+                paint_image_mark(mark, bounds, self.zoom, window);
+            }
         }
     }
 
@@ -563,6 +637,7 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
                  look: MarkLook,
                  x: Pixels,
                  centred: bool,
+                 changed: Option<TrackedKind>,
                  window: &mut Window,
                  cx: &mut App| {
         let mark = SharedString::from(mark.to_owned());
@@ -571,8 +646,15 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
             font: window.text_style().font(),
             color: look.color,
             background_color: None,
-            underline: None,
-            strikethrough: None,
+            underline: (changed == Some(TrackedKind::Inserted)).then(|| UnderlineStyle {
+                thickness: px(1.),
+                color: Some(look.color),
+                wavy: false,
+            }),
+            strikethrough: (changed == Some(TrackedKind::Deleted)).then(|| StrikethroughStyle {
+                thickness: px(1.),
+                color: Some(look.color),
+            }),
         };
         let size = (look.size * shown.zoom).max(px(1.));
         let shaped = window.text_system().shape_line(mark, size, &[run], None);
@@ -589,18 +671,19 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
         let start = line.x_of(at);
         let middle = || (start + line.x_of(at + c.len_utf8())) / 2.;
         match c {
-            ' ' => paint("·", look, middle(), true, window, cx),
-            '\u{3000}' => paint("□", look, middle(), true, window, cx),
-            '\t' => paint("→", look, start, false, window, cx),
-            kernova_document::LINE_BREAK => paint("↵", look, start, false, window, cx),
+            ' ' => paint("·", look, middle(), true, None, window, cx),
+            '\u{3000}' => paint("□", look, middle(), true, None, window, cx),
+            '\t' => paint("→", look, start, false, None, window, cx),
+            kernova_document::LINE_BREAK => paint("↵", look, start, false, None, window, cx),
             kernova_document::PAGE_BREAK => {
-                paint("······分页符······", look, start, false, window, cx)
+                paint("······分页符······", look, start, false, None, window, cx)
             }
             _ => {}
         }
     }
     if shown.placed.ends_paragraph() {
-        paint("¶", marks.end, line.end_x(), false, window, cx);
+        let changed = marks.end_changed;
+        paint("¶", marks.end, line.end_x(), false, changed, window, cx);
     }
 }
 

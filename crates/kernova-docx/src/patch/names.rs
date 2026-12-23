@@ -7,8 +7,8 @@
 
 use crate::import::trace::Piece;
 use kernova_document::{
-    Block, BlockId, CellRef, CommentMarks, Document, ImageId, LineId, ListId, PageEdge, PageKind,
-    Paragraph, SectionId, StoryId, StoryKind, TableDef, TableId,
+    Block, BlockId, CellRef, CommentMarks, Document, ImageId, LineId, ListId, MoveId, PageEdge,
+    PageKind, Paragraph, RunProps, SectionId, StoryId, StoryKind, TableDef, TableId, TrackedEdit,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -24,6 +24,7 @@ enum Name {
     List(ListId),
     Image(ImageId),
     Section(SectionId),
+    Move(MoveId),
 }
 
 /// The texts of a document in the order its sections show them: the body,
@@ -121,8 +122,38 @@ fn named(doc: &Document) -> Vec<Group> {
                 }),
         );
     }
+    // What only tracked changes name, all over the document.
+    let mut moves = Vec::new();
+    let mut lists = Vec::new();
+    for text in texts(doc) {
+        for (_, paragraph) in paragraphs(doc.story(text).unwrap_or_default()) {
+            if !paragraph.has_tracked() {
+                continue;
+            }
+            for id in moves_in(paragraph) {
+                if seen.insert(Name::Move(id)) {
+                    moves.push(Name::Move(id));
+                }
+            }
+            let list = paragraph.formatted().and_then(|was| was.format.list);
+            if let Some(list) = list.map(|list| Name::List(list.list))
+                && seen.insert(list)
+            {
+                lists.push(list);
+            }
+        }
+    }
+    groups.extend([(56, moves), (57, lists)].map(|(code, names)| Group { code, names }));
     groups.retain(|group| !group.names.is_empty());
     groups
+}
+
+/// The moves that a paragraph has an end of, in order.
+fn moves_in(paragraph: &Paragraph) -> impl Iterator<Item = MoveId> + '_ {
+    let runs = paragraph.runs.iter().map(|run| &run.props);
+    let in_runs = runs.flat_map(|props| [props.deleted(), props.inserted()]);
+    let edits = in_runs.chain([paragraph.mark_deleted(), paragraph.mark_inserted()]);
+    edits.flatten().filter_map(|edit| edit.moved)
 }
 
 /// The number that a name has in its document.
@@ -136,6 +167,7 @@ fn own_number(name: Name) -> u64 {
         Name::List(id) => id.0,
         Name::Image(id) => id.0,
         Name::Section(id) => id.0,
+        Name::Move(id) => id.0,
     }
 }
 
@@ -188,6 +220,13 @@ pub(super) fn numbers_in(
         }
         for ((_, a), (_, b)) in old.images().zip(new.images()) {
             known.entry(Name::Image(a.image)).or_insert(b.image.0);
+        }
+        for (a, b) in moves_in(old).zip(moves_in(new)) {
+            known.entry(Name::Move(a)).or_insert(b.0);
+        }
+        let was = |paragraph: &Paragraph| paragraph.formatted()?.format.list;
+        if let (Some(a), Some(b)) = (was(old), was(new)) {
+            known.entry(Name::List(a.list)).or_insert(b.list.0);
         }
         if let (Some(a), Some(b)) = (old.section, new.section) {
             known.insert(Name::Section(a), b.0);
@@ -321,6 +360,27 @@ impl Names {
         }
     }
 
+    pub fn moved(&self, id: MoveId) -> MoveId {
+        MoveId(self.number(Name::Move(id), id.0))
+    }
+
+    fn moves(&self, props: &mut RunProps) {
+        let is_moved = |edit: Option<&TrackedEdit>| edit.is_some_and(|edit| edit.moved.is_some());
+        if is_moved(props.inserted()) || is_moved(props.deleted()) {
+            props.tracked.change(|tracked| {
+                for edit in [&mut tracked.inserted, &mut tracked.deleted] {
+                    self.moved_edit(edit);
+                }
+            });
+        }
+    }
+
+    fn moved_edit(&self, edit: &mut Option<Box<TrackedEdit>>) {
+        if let Some(id) = edit.as_mut().and_then(|edit| edit.moved.as_mut()) {
+            *id = self.moved(*id);
+        }
+    }
+
     pub fn paragraph(&self, paragraph: &Paragraph) -> Paragraph {
         let mut paragraph = paragraph.clone();
         if self.known.is_none() {
@@ -339,8 +399,23 @@ impl Names {
         }
         paragraph.section = paragraph.section.map(|section| self.section(section));
         self.comments(&mut paragraph.comments);
+        if !paragraph.tracked.is_empty() {
+            paragraph.tracked.change(|tracked| {
+                for edit in [&mut tracked.inserted, &mut tracked.deleted] {
+                    self.moved_edit(edit);
+                }
+                let list = tracked
+                    .was
+                    .as_mut()
+                    .and_then(|was| was.format.list.as_mut());
+                if let Some(list) = list {
+                    list.list = self.list(list.list);
+                }
+            });
+        }
         for run in &mut paragraph.runs {
             self.comments(&mut run.props.comments);
+            self.moves(&mut run.props);
             if let Some(image) = &mut run.props.image {
                 image.image = self.image(image.image);
             }
@@ -348,10 +423,12 @@ impl Names {
         paragraph
     }
 
-    /// The text of a paragraph with the document's numbers of its pictures.
+    /// The text of a paragraph with the document's numbers of its pictures
+    /// and moves.
     pub fn pieces<'t>(&self, pieces: &'t [Piece]) -> Cow<'t, [Piece]> {
-        let has_pictures = pieces.iter().any(|piece| piece.props.image.is_some());
-        if self.known.is_none() || !has_pictures {
+        let is_numbered =
+            |piece: &Piece| piece.props.image.is_some() || !piece.props.tracked.is_empty();
+        if self.known.is_none() || !pieces.iter().any(is_numbered) {
             return Cow::Borrowed(pieces);
         }
         let mut pieces = pieces.to_vec();
@@ -359,6 +436,7 @@ impl Names {
             if let Some(image) = &mut piece.props.image {
                 image.image = self.image(image.image);
             }
+            self.moves(&mut piece.props);
         }
         Cow::Owned(pieces)
     }

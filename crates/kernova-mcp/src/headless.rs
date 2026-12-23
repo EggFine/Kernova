@@ -12,7 +12,7 @@ mod on_disk;
 mod tests;
 
 use crate::agent;
-use crate::tools::{self, Args, FileJob, Kind, Open, Prepared, ToolError};
+use crate::tools::{self, Args, FileJob, Kind, Open, PdfMarks, Prepared, ToolError};
 use kernova_document::Document;
 use kernova_format::{FileKind, FileStamp};
 use kernova_history::{History, Revision, Undoable};
@@ -241,8 +241,8 @@ impl<F: OnDisk> Worked<F> {
                 }
                 Ok(Done { answer, did })
             }
-            Prepared::ExportPdf { path, comments } => Ok(Done {
-                answer: self.export_pdf(&path, comments.unwrap_or(false))?,
+            Prepared::ExportPdf { path, marks } => Ok(Done {
+                answer: self.export_pdf(&path, marks)?,
                 did: Did::Read,
             }),
             Prepared::Undo => match self.history.undo(&mut self.content) {
@@ -258,7 +258,7 @@ impl<F: OnDisk> Worked<F> {
 
     /// Writes the file as PDF with `kernova export-pdf`, since laying it out
     /// takes the text system of a window process.
-    fn export_pdf(&self, path: &Path, comments: bool) -> Result<Value, String> {
+    fn export_pdf(&self, path: &Path, marks: PdfMarks) -> Result<Value, String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Could not find Kernova to write the PDF: {error}"))?;
         let scratch = std::env::temp_dir().join(format!(
@@ -274,7 +274,8 @@ impl<F: OnDisk> Worked<F> {
             .map_err(|error| format!("Could not prepare the PDF: {error}"))?;
         let output = Command::new(program)
             .arg("export-pdf")
-            .args(comments.then_some("--comments"))
+            .args((marks.comments == Some(true)).then_some("--comments"))
+            .args((marks.changes == Some(true)).then_some("--changes"))
             .arg(&scratch)
             .arg(path)
             .stdin(Stdio::null())

@@ -4,7 +4,6 @@
 //! only. The rules came from driving Word itself.
 
 use super::input::props_at;
-use super::navigation::word_at;
 use super::{EditKind, Editor, EditorEvent, Selection};
 use crate::actions::*;
 use crate::layout::DEFAULT_FONT_SIZE_PT;
@@ -445,12 +444,10 @@ impl Editor {
         if !self.selection.is_collapsed() {
             return Some(self.selection);
         }
-        let head = self.selection.head;
-        let text = self.paragraph_text(head.block);
-        let (start, end) = word_at(&text, head.offset);
-        (start < end).then(|| Selection {
-            anchor: Position::new(head.block, start),
-            head: Position::new(head.block, end),
+        let (anchor, head) = self.word_around(self.selection.head);
+        (anchor != head).then_some(Selection {
+            anchor,
+            head,
             upstream: false,
         })
     }
@@ -681,7 +678,8 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.painter.is_some() {
+        if self.stop_dragging_text(cx) {
+        } else if self.painter.is_some() {
             self.stop_format_painter(cx);
         } else {
             cx.propagate();

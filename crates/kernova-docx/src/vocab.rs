@@ -35,6 +35,8 @@ pub(crate) const REL_SETTINGS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
 pub(crate) const REL_NUMBERING: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
+pub(crate) const REL_THEME: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
 pub(crate) const REL_HEADER: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
 pub(crate) const REL_FOOTER: &str =
@@ -358,6 +360,28 @@ pub(crate) fn field_kind(keyword: &str) -> Option<FieldKind> {
 pub(crate) fn field_keyword(kind: FieldKind) -> &'static str {
     let (_, name) = (FIELDS.iter().find(|(known, _)| *known == kind)).expect("every field has one");
     name
+}
+
+/// The marks of a tracked change, each of which has a number of its own.
+pub(crate) fn is_change(name: &str) -> bool {
+    matches!(
+        name,
+        "w:ins"
+            | "w:del"
+            | "w:moveFrom"
+            | "w:moveTo"
+            | "w:rPrChange"
+            | "w:pPrChange"
+            | "w:sectPrChange"
+            | "w:tblPrChange"
+            | "w:tblPrExChange"
+            | "w:trPrChange"
+            | "w:tcPrChange"
+            | "w:cellIns"
+            | "w:cellDel"
+            | "w:cellMerge"
+            | "w:numberingChange"
+    )
 }
 
 #[cfg(test)]

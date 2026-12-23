@@ -1,13 +1,15 @@
 //! A look at a file before it takes the place of the one it was made from:
 //! does it hold together, and does it say what the document says?
 
+use super::base;
 use super::names::{Numbered, numbers_in, texts};
-use crate::DocxError;
+use super::props::formatted;
 use crate::import::read;
 use crate::units::{half_points, unsigned_twips};
+use crate::{DocxError, theme};
 use kernova_document::{
-    BlockId, CommentThread, Document, IMAGE_CHAR, Paragraph, Position, RunProps, Section, StoryId,
-    StoryKind, StyleId, TableDef,
+    BlockId, CommentThread, Document, IMAGE_CHAR, Paragraph, ParagraphProps, Position, Range,
+    RunProps, Section, StoryId, StoryKind, StyleId, TableDef, TrackedEdit,
 };
 use kernova_ooxml::edit::new_faults;
 use std::collections::HashMap;
@@ -34,10 +36,13 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Document) -> Result<Check
     if let Some(found) = faults?.first() {
         return fault(found.clone());
     }
-    let back = match back {
+    let mut back = match back {
         Ok(read) => read,
         Err(error) => return fault(error.to_string()),
     };
+    if back.document.settings().remove_personal_information {
+        back.unname();
+    }
     // Headers and footers that no section shows are not written.
     let now = now.without_unused();
     let mut stories = Vec::new();
@@ -89,6 +94,9 @@ fn difference(
     }
     if read.settings() != now.settings() || read.meta() != now.meta() {
         look.get_or_insert_with(|| "settings".into());
+    }
+    if theme::is_needed(now) && read.theme() != now.theme() {
+        look.get_or_insert_with(|| "a:theme".into());
     }
     if let Some(found) = comment_difference(read, now, stories) {
         return Some(found);
@@ -167,7 +175,8 @@ fn comment_difference(
     };
     let of = |doc: &Document, threads: Vec<CommentThread>| -> Vec<(_, _, Vec<StoryId>)> {
         let found = threads.iter().map(|thread| {
-            let on = [thread.on.start, thread.on.end].map(|at| place(doc, at));
+            let on = without_empty_ends(doc, thread.on);
+            let on = [on.start, on.end].map(|at| place(doc, at));
             (on, said(doc, thread), thread.comments().collect())
         });
         found.collect()
@@ -344,6 +353,17 @@ fn paragraph_difference(
     } else if a.props.alignment != b.props.alignment {
         found.look = Some("jc");
     }
+    // What someone put in or took out is not to become text like any other.
+    let marks = |paragraph: &Paragraph| {
+        let edits = [paragraph.mark_inserted(), paragraph.mark_deleted()];
+        edits.map(|edit| edit.is_some())
+    };
+    if found.lost.is_none() && marks(a) != marks(b) {
+        found.lost = Some("w:pPr w:ins w:del");
+    }
+    if found.look.is_none() {
+        found.look = paragraph_change_difference(a, b);
+    }
     let (mut old, mut new) = (letters(a), letters(b));
     while found.lost.is_none() {
         match (old.next(), new.next()) {
@@ -353,6 +373,10 @@ fn paragraph_difference(
                     found.lost = Some("w:t");
                 } else if old.image.is_some() != new.image.is_some() || old.field != new.field {
                     found.lost = Some("w:drawing");
+                } else if old.inserted().is_some() != new.inserted().is_some() {
+                    found.lost = Some("w:ins");
+                } else if old.deleted().is_some() != new.deleted().is_some() {
+                    found.lost = Some("w:del");
                 } else if found.look.is_none() {
                     found.look = look_difference(old, new);
                 }
@@ -361,6 +385,36 @@ fn paragraph_difference(
         }
     }
     found
+}
+
+/// What a comment is on without the empty paragraphs at its ends, which are
+/// not commented on unless there is nothing else.
+fn without_empty_ends(doc: &Document, on: Range) -> Range {
+    let is_empty = |at: Position| doc.paragraph(at.block).is_some_and(Paragraph::is_empty);
+    let ends = [is_empty(on.start), is_empty(on.end)];
+    if on.start.block == on.end.block || ends == [false, false] {
+        return on;
+    }
+    let all = doc.paragraphs().skip_while(|(id, _)| *id != on.start.block);
+    let mut inside = Vec::new();
+    for (id, paragraph) in all {
+        if !paragraph.is_empty() {
+            inside.push(Range::new(
+                Position::new(id, 0),
+                Position::new(id, paragraph.len()),
+            ));
+        }
+        if id == on.end.block {
+            break;
+        }
+    }
+    let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
+        return on;
+    };
+    Range::new(
+        if ends[0] { first.start } else { on.start },
+        if ends[1] { last.end } else { on.end },
+    )
 }
 
 /// The letters of a paragraph that a file can hold, with their formatting.
@@ -381,6 +435,55 @@ fn letters(paragraph: &Paragraph) -> impl Iterator<Item = (char, &RunProps)> {
     })
 }
 
+/// Whether two say that the same person did something, by moving it or not.
+fn is_by_same(a: Option<&TrackedEdit>, b: Option<&TrackedEdit>) -> bool {
+    let says = |edit: Option<&TrackedEdit>| {
+        edit.map(|edit| {
+            let name = edit.by.author.name().trim().to_owned();
+            (name, edit.moved.is_some())
+        })
+    };
+    says(a) == says(b)
+}
+
+/// What the tracked changes of two paragraphs as wholes differ in.
+fn paragraph_change_difference(a: &Paragraph, b: &Paragraph) -> Option<&'static str> {
+    if !is_by_same(a.mark_inserted(), b.mark_inserted())
+        || !is_by_same(a.mark_deleted(), b.mark_deleted())
+    {
+        return Some("w:pPr w:author");
+    }
+    let is_same = match (base::formatted(a), base::formatted(b)) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let (x, y) = (&a.format, &b.format);
+            a.by.author.name().trim() == b.by.author.name().trim()
+                && x.props.alignment == y.props.alignment
+                && x.list.map(|list| list.level) == y.list.map(|list| list.level)
+        }
+        // What the file does not say is what a table's style says, so that
+        // it can be as it was once the file is read.
+        (None, Some(was)) => {
+            let (was, now) = (&was.format.props, &a.props);
+            let lengths = |props: &ParagraphProps| {
+                [
+                    props.indent_left,
+                    props.indent_right,
+                    props.first_line_indent,
+                    props.space_before,
+                    props.space_after,
+                ]
+            };
+            let mut lengths = lengths(was).into_iter().zip(lengths(now));
+            lengths.all(|(a, b)| a.zip(b).map_or(a == b, |(a, b)| (a - b).abs() < 0.1))
+                && was.alignment == now.alignment
+                && was.line_spacing == now.line_spacing
+        }
+        (Some(_), None) => false,
+    };
+    (!is_same).then_some("w:pPrChange")
+}
+
 /// What letters with these properties look different in.
 fn look_difference(a: &RunProps, b: &RunProps) -> Option<&'static str> {
     let size = |props: &RunProps| props.font_size.map(half_points);
@@ -396,6 +499,18 @@ fn look_difference(a: &RunProps, b: &RunProps) -> Option<&'static str> {
         ("w:color", color(a) == color(b)),
         ("w:sz", size(a) == size(b)),
         ("w:rFonts", name(&a.font_family) == name(&b.font_family)),
+        ("w:ins w:author", is_by_same(a.inserted(), b.inserted())),
+        ("w:del w:author", is_by_same(a.deleted(), b.deleted())),
+        ("w:rPrChange", {
+            match (formatted(a), formatted(b)) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    a.by.author.name().trim() == b.by.author.name().trim()
+                        && look_difference(&a.props, &b.props).is_none()
+                }
+                _ => false,
+            }
+        }),
     ];
     same.iter().find(|(_, same)| !same).map(|(name, _)| *name)
 }
@@ -408,7 +523,12 @@ fn has_same_cells(a: &TableDef, b: &TableDef) -> bool {
         areas.sort_unstable();
         areas
     };
-    a.rows.len() == b.rows.len() && a.columns.len() == b.columns.len() && areas(a) == areas(b)
+    let changed = |table: &TableDef| -> Vec<[bool; 2]> {
+        let rows = table.rows.iter();
+        rows.map(|row| [row.inserted(), row.deleted()].map(|edit| edit.is_some()))
+            .collect()
+    };
+    changed(a) == changed(b) && a.columns.len() == b.columns.len() && areas(a) == areas(b)
 }
 
 fn looks_the_same(a: &TableDef, b: &TableDef) -> bool {
@@ -423,6 +543,9 @@ fn looks_the_same(a: &TableDef, b: &TableDef) -> bool {
             .iter()
             .map(|row| row.header)
             .eq(b.rows.iter().map(|row| row.header))
+        && a.rows.iter().zip(&b.rows).all(|(a, b)| {
+            is_by_same(a.inserted(), b.inserted()) && is_by_same(a.deleted(), b.deleted())
+        })
         && (widths(a).iter().zip(widths(b))).all(|(a, b)| a.abs_diff(b) <= 1)
 }
 

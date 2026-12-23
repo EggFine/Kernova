@@ -29,7 +29,7 @@ pub(super) fn seen(doc: &Document) -> Cow<'_, Document> {
 
 /// Where a position is in the document as the tools see it. One in what was
 /// taken out is where that was.
-fn seen_at(doc: &Document, seen: &Document, at: Position) -> Position {
+pub(super) fn seen_at(doc: &Document, seen: &Document, at: Position) -> Position {
     let Some((story, place)) = doc.place_in_story(at.block) else {
         return seen.start();
     };

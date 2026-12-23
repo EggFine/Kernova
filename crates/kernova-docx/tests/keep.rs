@@ -8,9 +8,9 @@ mod common;
 
 use common::unzip;
 use kernova_document::{
-    BlockId, Comment, Document, Field, FieldKind, ImageData, InlineImage, ListDef, ListRef, Moment,
-    Origin, PageEdge, PageKind, Paragraph, Position, Range, RunProps, SectionId, Stamp, Style,
-    StyleId, StyleListing, Tx,
+    BlockId, Color, Comment, Document, Field, FieldKind, ImageData, InlineImage, ListDef, ListRef,
+    Moment, Origin, PageEdge, PageKind, Paragraph, Position, Range, RunProps, SectionId, Stamp,
+    Style, StyleId, StyleListing, ThemeColor, ThemeFonts, ThemeSlot, Tx,
 };
 use kernova_docx::{Exported, FileKind, export, export_as, export_source, has_macros, import};
 use std::collections::{BTreeMap, BTreeSet};
@@ -225,7 +225,6 @@ fn what_the_file_holds_is_told() {
     assert_eq!(
         imported.kept,
         [
-            "修订 3 处",
             "脚注 1 条",
             "尾注 1 条",
             "图表 1 个",
@@ -301,12 +300,115 @@ fn another_colour_is_no_longer_the_themes() {
     let range = file.range("，主题色");
     file.edit(|tx| {
         tx.format_text(range, |props| {
-            props.color = Some(kernova_document::Color::rgb(1, 2, 3));
+            props.color = Some(Color::rgb(1, 2, 3));
         })
     });
     let now = file.save();
     let own = paragraph(&now[BODY], "普通的字");
     assert!(own.contains(r#"<w:color w:val="010203"/>"#), "{own}");
+}
+
+const THEME: &str = "word/theme/theme1.xml";
+
+#[test]
+fn another_theme_changes_its_part_and_all_that_follows_it() {
+    let mut file = Changed::new();
+    let colour = |doc: &Document| {
+        let at = doc
+            .paragraphs()
+            .flat_map(|(_, paragraph)| &paragraph.runs)
+            .find(|run| run.text.contains("主题色"));
+        at.unwrap().props.color.unwrap()
+    };
+    assert_eq!(colour(&file.doc), Color::theme(ThemeSlot::Accent1));
+    file.edit(|tx| {
+        let mut theme = tx.doc().theme().clone();
+        theme.name = "夏天".into();
+        theme.colors.accents[0] = Color::rgb(0x11, 0x22, 0x33);
+        theme.fonts.body.latin = "Georgia".into();
+        theme.fonts.body.east_asian = "楷体".into();
+        tx.set_theme(theme)
+    });
+    let now = file.save();
+    assert_eq!(file.changed(&now), set(&[THEME]));
+    let (own, old) = (&now[THEME], &file.before[THEME]);
+    assert!(own.contains(r#"<a:accent1><a:srgbClr val="112233"/></a:accent1>"#));
+    // What did not change is as it was.
+    for (from, to) in [
+        ("<a:dk1>", "</a:lt2>"),
+        ("<a:accent2>", "</a:folHlink>"),
+        ("<a:majorFont>", "</a:majorFont>"),
+        ("<a:fmtScheme", "</a:fmtScheme>"),
+    ] {
+        assert_eq!(cut(own, from, to), cut(old, from, to));
+    }
+    let body = cut(own, "<a:minorFont>", "</a:minorFont>");
+    assert!(body.contains(r#"<a:latin typeface="Georgia"/><a:ea typeface="楷体"/>"#));
+    assert!(body.contains(r#"<a:font script="Hans" typeface="楷体"/>"#));
+    let back = import(&export(&file.doc).unwrap()).unwrap().document;
+    assert_eq!(back.theme(), file.doc.theme());
+    assert_eq!(colour(&back).to_hex(), "112233");
+}
+
+#[test]
+fn colours_and_fonts_of_the_theme_go_on_text() {
+    let mut file = Changed::new();
+    let range = file.range("普通的字");
+    file.edit(|tx| {
+        tx.format_text(range, |props| {
+            props.color = Some(Color::theme(ThemeColor::darker(ThemeSlot::Accent2, 0.25)));
+            props.highlight = Some(Color::theme(ThemeColor::lighter(ThemeSlot::Accent6, 0.8)));
+            props.font_family = Some(ThemeFonts::HEADING_LATIN.into());
+            props.font_family_east_asia = Some(ThemeFonts::HEADING_EAST_ASIAN.into());
+        })
+    });
+    let now = file.save();
+    assert_eq!(file.changed(&now), set(&[BODY]));
+    let own = paragraph(&now[BODY], "普通的字");
+    for markup in [
+        r#"<w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi" w:eastAsiaTheme="majorEastAsia"/>"#,
+        r#"<w:color w:val="C55A11" w:themeColor="accent2" w:themeShade="BF"/>"#,
+        r#"<w:shd w:val="clear" w:color="auto" w:fill="E2F0D9" w:themeFill="accent6" w:themeFillTint="33"/>"#,
+    ] {
+        assert!(own.contains(markup), "{markup}\n{own}");
+    }
+
+    // Another tint of the same colour, and then a colour of its own.
+    let range = file.range("，主题色");
+    file.edit(|tx| {
+        tx.format_text(range, |props| {
+            props.color = Some(Color::theme(ThemeColor::lighter(ThemeSlot::Accent1, 0.4)));
+        })
+    });
+    let now = file.save();
+    let own = paragraph(&now[BODY], "普通的字");
+    let lighter = r#"<w:color w:val="8FAADC" w:themeColor="accent1" w:themeTint="99"/>"#;
+    assert!(own.contains(lighter), "{own}");
+}
+
+/// A file that has no theme, as other programs write them, is given one with
+/// the first thing that follows it.
+#[test]
+fn a_file_without_a_theme_gets_one_when_it_needs_it() {
+    let mut builder = Document::builder();
+    builder.push(plain("一二三"));
+    let mut file = Changed::from(export(&builder.build()).unwrap());
+    assert!(!file.before.contains_key(THEME));
+    let range = file.range("二");
+    file.edit(|tx| tx.format_text(range, |props| props.bold = Some(true)));
+    assert!(!file.save().contains_key(THEME));
+    file.edit(|tx| {
+        tx.format_text(range, |props| {
+            props.color = Some(Color::theme(ThemeSlot::Accent3));
+        })
+    });
+    let now = file.save();
+    assert!(now[THEME].contains(r#"<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3>"#));
+    assert!(now["[Content_Types].xml"].contains(r#"PartName="/word/theme/theme1.xml""#));
+    assert!(now["word/_rels/document.xml.rels"].contains("theme/theme1.xml"));
+    let back = import(&export(&file.doc).unwrap()).unwrap().document;
+    assert_eq!(back.plain_text(), "一二三");
+    assert_eq!(back.format_version(), 2);
 }
 
 #[test]

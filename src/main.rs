@@ -22,6 +22,7 @@ mod workbook;
 mod workspace;
 
 use gpui_kit::*;
+use kernova_editor::layout::{Look, Markup};
 use kernova_editor::pdf::{PdfOptions, PrintedComments};
 use std::path::PathBuf;
 
@@ -283,13 +284,19 @@ fn tell(saved: &kernova_format::Saved, native: &str) {
 /// after saying on stderr what went wrong. The file may be a document, a
 /// presentation (one slide to a page) or a workbook (printed as Excel
 /// prints it), in any format Kernova opens. `--comments` puts a document's
-/// comments beside its pages.
+/// comments beside its pages, `--changes` marks its tracked changes, which
+/// show as if they were accepted without it.
 fn export_pdf(mut paths: Vec<PathBuf>) -> ! {
-    let count = paths.len();
-    paths.retain(|path| path.as_os_str() != "--comments");
-    let with_comments = paths.len() < count;
+    let mut takes = |flag: &str| {
+        let count = paths.len();
+        paths.retain(|path| path.as_os_str() != flag);
+        paths.len() < count
+    };
+    let (with_comments, with_changes) = (takes("--comments"), takes("--changes"));
     let [input, output] = paths.as_slice() else {
-        eprintln!("用法：kernova export-pdf [--comments] <文档、演示文稿或工作簿> <输出的 PDF>");
+        eprintln!(
+            "用法：kernova export-pdf [--comments] [--changes] <文档、演示文稿或工作簿> <输出的 PDF>"
+        );
         std::process::exit(2);
     };
     let printable = match open_printable(input) {
@@ -306,10 +313,14 @@ fn export_pdf(mut paths: Vec<PathBuf>) -> ! {
         let written = match &printable {
             Printable::Document(doc) => {
                 let comments = with_comments.then_some(PrintedComments {
-                    first_color: 0,
                     say_when: author::written_on_paper,
                 });
-                let options = PdfOptions { comments };
+                let look = with_changes.then(|| Look::of(doc, Markup::All));
+                let options = PdfOptions {
+                    comments,
+                    look,
+                    say_change: Some(workspace::describe_change),
+                };
                 kernova_editor::pdf::export_pdf(doc, options, &fonts, &text_system)
             }
             Printable::Presentation(presentation) => {

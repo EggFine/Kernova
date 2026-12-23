@@ -7,7 +7,7 @@
 //! that map. Other styles keep their ids.
 
 use super::props::{NumPr, RawParagraph, RawRun, on_off};
-use super::theme::ThemeFonts;
+use crate::theme::Themed;
 use crate::vocab::{builtin_for_name, usual_listing};
 use crate::xml::Element;
 use kernova_document::{
@@ -36,7 +36,7 @@ struct RawStyle {
 }
 
 impl RawStyle {
-    fn parse(element: &Element, theme: &ThemeFonts) -> Option<Self> {
+    fn parse(element: &Element, theme: &Themed) -> Option<Self> {
         let kind = match element.attr("w:type").map(str::trim) {
             None | Some("paragraph") => StyleKind::Paragraph,
             Some("character") => StyleKind::Character,
@@ -108,8 +108,8 @@ pub(crate) struct StyleSheet {
     tables: HashMap<String, TableStyle>,
     /// The table style of tables that name none.
     default_table: Option<String>,
-    /// The fonts of the document's theme.
-    pub theme: ThemeFonts,
+    /// The document's theme.
+    pub theme: Themed,
 }
 
 /// Which of a paragraph's spacing a style sets.
@@ -143,7 +143,7 @@ pub(crate) fn borders_drawn(borders: &Element) -> Option<bool> {
 
 impl StyleSheet {
     /// The style sheet of a document without `styles.xml`.
-    pub fn fallback(theme: ThemeFonts) -> Self {
+    pub fn fallback(theme: Themed) -> Self {
         StyleSheet::build(
             Vec::new(),
             RawParagraph::default(),
@@ -153,7 +153,7 @@ impl StyleSheet {
         )
     }
 
-    pub fn parse(root: &Element, line_pitch: f32, theme: ThemeFonts) -> Self {
+    pub fn parse(root: &Element, line_pitch: f32, theme: Themed) -> Self {
         let mut defaults_paragraph = RawParagraph::default();
         let mut defaults_run = RunProps::default();
         if let Some(defaults) = root.child("w:docDefaults") {
@@ -228,7 +228,7 @@ impl StyleSheet {
         defaults_paragraph: RawParagraph,
         defaults_run: RunProps,
         line_pitch: f32,
-        theme: ThemeFonts,
+        theme: Themed,
     ) -> Self {
         // Word's "Default Paragraph Font" means "no character style".
         let default_character = raw
@@ -615,7 +615,7 @@ mod tests {
         let xml = format!(
             "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{styles}</w:styles>"
         );
-        StyleSheet::parse(&parse(xml.as_bytes()).unwrap(), 15.6, ThemeFonts::default())
+        StyleSheet::parse(&parse(xml.as_bytes()).unwrap(), 15.6, Themed::default())
     }
 
     #[test]

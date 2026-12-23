@@ -3,10 +3,12 @@
 //! something on.
 
 use super::fields::FieldValues;
+use super::markup::{AuthorColors, Look, TrackedRows, is_tracked};
 use super::pages::{Flow, FlowPoint, PageGeometry, PageStart};
 use super::paragraph::Context;
 use super::places::LineRef;
 use super::sections::{Edges, PAGE_KINDS, SectionLayout, Sheet};
+use super::shown::{ShownText, Unit, changed_in, shown_table};
 use super::stories::Stories;
 use super::table::TableLayout;
 use super::{BlockLayout, CellPlace, DocumentLayout, ParagraphLayout, State};
@@ -15,8 +17,8 @@ use crate::fonts::FontBook;
 use crate::numbering::{Counter, marker};
 use gpui_kit::{Size, WindowTextSystem, px};
 use kernova_document::{
-    Block, BlockId, BlocksReplaced, Changes, Document, PageEdge, PageKind, Paragraph, StoryId,
-    StyleId, Styles, TableId,
+    Block, BlockId, BlocksReplaced, Changes, Document, PageEdge, PageKind, Paragraph, SectionId,
+    SectionSpan, StoryId, StyleId, Styles, TableId,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -39,18 +41,41 @@ pub(super) struct Source<'a> {
     pub doc: &'a Document,
     pub fonts: &'a FontBook,
     pub text_system: &'a WindowTextSystem,
+    pub look: &'a Look,
 }
 
 impl DocumentLayout {
-    /// Lays out a whole document.
+    /// Lays out a whole document, with everything there is to show of its
+    /// tracked changes.
     pub fn new(doc: &Document, fonts: &FontBook, text_system: &WindowTextSystem) -> Self {
-        let mut layout = DocumentLayout::empty(doc);
-        layout.update(doc, fonts, text_system, &all_new(doc.blocks()));
+        DocumentLayout::with_look(doc, Look::of(doc, Default::default()), fonts, text_system)
+    }
+
+    /// Lays out a whole document to look as `look` says.
+    pub fn with_look(
+        doc: &Document,
+        look: Look,
+        fonts: &FontBook,
+        text_system: &WindowTextSystem,
+    ) -> Self {
+        let mut layout = DocumentLayout::empty(doc, look.clone());
+        let source = Source {
+            doc,
+            fonts,
+            text_system,
+            look: &look,
+        };
+        let shown = (look.markup.view()).map(|view| ShownText::new(doc, doc.blocks(), view));
+        let len = shown.as_ref().map_or(doc.blocks(), |shown| &shown.blocks);
+        let changes = all_new(len.len());
+        layout.follow(source, shown, &changes);
         layout
     }
 
-    fn empty(doc: &Document) -> Self {
+    fn empty(doc: &Document, look: Look) -> Self {
         DocumentLayout {
+            look,
+            shown: None,
             pages: Vec::new(),
             tops: Vec::new(),
             widest: px(0.),
@@ -76,21 +101,112 @@ impl DocumentLayout {
         changes: &Changes,
     ) -> Relaid {
         self.stories.forget(changes);
+        let look = self.look.clone();
         let source = Source {
             doc,
             fonts,
             text_system,
+            look: &look,
         };
-        let mut update = Update::new(self, source, doc.blocks(), changes);
+        let mut shown = self.shown.take();
+        let followed = (shown.as_mut()).map(|shown| shown.follow(doc, doc.blocks(), changes));
+        self.follow(source, shown, followed.as_ref().unwrap_or(changes))
+    }
+
+    /// How it looks.
+    pub fn look(&self) -> &Look {
+        &self.look
+    }
+
+    /// Takes in who is new in the document, before an update that lays out
+    /// what they wrote. Nobody else's colour changes by it.
+    pub fn meet(&mut self, authors: &AuthorColors) {
+        if self.look.authors.is_within(authors) {
+            self.look.authors = authors.clone();
+        }
+    }
+
+    /// Makes this, the layout of `doc` as it is, look some other way.
+    pub fn set_look(
+        &mut self,
+        doc: &Document,
+        look: Look,
+        fonts: &FontBook,
+        text_system: &WindowTextSystem,
+    ) -> Relaid {
+        let old = std::mem::replace(&mut self.look, look.clone());
+        let mut changes = Changes::default();
+        let mut shown = self.shown.take();
+        let view = look.markup.view();
+        let rows = TrackedRows::new(doc);
+        if view != old.markup.view() {
+            let other = view.map(|view| ShownText::new(doc, doc.blocks(), view));
+            let whole = vec![Unit::BLOCK; doc.blocks().len()];
+            let units = |shown: &Option<ShownText>| -> Vec<Unit> {
+                let units = shown.as_ref().map(|shown| shown.units().to_vec());
+                units.unwrap_or_else(|| whole.clone())
+            };
+            let (from, to) = (units(&shown), units(&other));
+            changes.blocks = ShownText::compare(&rows, doc.blocks(), &from, &to);
+            changes.tables = rows.tables().collect();
+            // One can end where text is left out.
+            changes.sections = !doc.sections().is_empty();
+            shown = other;
+        } else if view.is_none() && old != look {
+            let has_new_colors = !old.authors.is_within(&look.authors);
+            let looks_other = |block: &Block| {
+                let is_tracked = || is_tracked(block) || rows.row(block).is_some();
+                has_new_colors && is_tracked() || look.moves.tell_apart(&old.moves, block)
+            };
+            let blocks = doc.blocks().iter().enumerate();
+            let changed = blocks.filter(|(_, block)| looks_other(block));
+            changes.blocks = changed
+                .map(|(index, _)| BlocksReplaced {
+                    index,
+                    removed: 1,
+                    inserted: 1,
+                })
+                .collect();
+        } else {
+            self.shown = shown;
+            return Relaid::default();
+        }
+        self.stories = Stories::default();
+        let source = Source {
+            doc,
+            fonts,
+            text_system,
+            look: &look,
+        };
+        self.follow(source, shown, &changes)
+    }
+
+    /// Follows changes to what is laid out: the document's body or, if
+    /// `shown`, that.
+    fn follow(
+        &mut self,
+        source: Source<'_>,
+        shown: Option<ShownText>,
+        changes: &Changes,
+    ) -> Relaid {
+        let Source {
+            doc,
+            fonts,
+            text_system,
+            look,
+        } = source;
+        let blocks = shown.as_ref().map_or(doc.blocks(), |shown| &shown.blocks);
+        let mut update = Update::new(self, source, blocks, changes);
+        update.shown = shown.as_ref();
         for replaced in &changes.blocks {
             update.replace_blocks(*replaced);
         }
-        if update.layout.blocks.len() != doc.blocks().len() {
+        if update.layout.blocks.len() != blocks.len() {
             // The changes are not those since the last layout. Showing old
             // text would be worse than being slow.
             debug_assert!(false, "changes that do not lead to the document");
             log::error!("laying out everything: changes that do not lead to the document");
-            *self = DocumentLayout::new(doc, fonts, text_system);
+            *self = DocumentLayout::with_look(doc, look.clone(), fonts, text_system);
             return Relaid {
                 paragraphs: self.blocks.len(),
                 pages: self.pages.len(),
@@ -101,7 +217,9 @@ impl DocumentLayout {
         }
         let sections = update.sections();
         update.change_sections(sections, changes);
-        update.lay_out(changes)
+        let relaid = update.lay_out(changes);
+        self.shown = shown;
+        relaid
     }
 }
 
@@ -113,9 +231,13 @@ impl Source<'_> {
         page: &PageGeometry,
         values: FieldValues,
     ) -> DocumentLayout {
-        let mut layout = DocumentLayout::empty(self.doc);
-        let changes = all_new(blocks);
+        let mut layout = DocumentLayout::empty(self.doc, self.look.clone());
+        let view = self.look.markup.view();
+        let shown = view.map(|view| ShownText::new(self.doc, blocks, view));
+        let blocks = shown.as_ref().map_or(blocks, |shown| &shown.blocks);
+        let changes = all_new(blocks.len());
         let mut update = Update::new(&mut layout, self, blocks, &changes);
+        update.shown = shown.as_ref();
         update.story = Some(values);
         for replaced in &changes.blocks {
             update.replace_blocks(*replaced);
@@ -124,17 +246,18 @@ impl Source<'_> {
         section.geometry.content_height = page.content_height;
         update.change_sections(vec![section], &changes);
         update.lay_out(&changes);
+        layout.shown = shown;
         layout
     }
 }
 
-/// The changes that make a text of nothing.
-fn all_new(blocks: &[Block]) -> Changes {
+/// The changes that make a text of nothing, of so many blocks.
+fn all_new(blocks: usize) -> Changes {
     let mut everything = Changes::default();
     everything.blocks.push(BlocksReplaced {
         index: 0,
         removed: 0,
-        inserted: blocks.len(),
+        inserted: blocks,
     });
     everything
 }
@@ -146,8 +269,10 @@ struct Update<'a> {
     layout: &'a mut DocumentLayout,
     source: Source<'a>,
     doc: &'a Document,
-    /// The text: the document's own or a story's.
+    /// The text: the document's own or a story's, or what shows of it.
     blocks: &'a [Block],
+    /// Set if they are what shows of it.
+    shown: Option<&'a ShownText>,
     /// For a story, what its fields show. Those of the body show what the
     /// page they are on says.
     story: Option<FieldValues>,
@@ -176,6 +301,7 @@ impl<'a> Update<'a> {
             source,
             doc: source.doc,
             blocks,
+            shown: None,
             story: None,
             lists: !changes.lists.is_empty(),
             tables: changes.tables.clone(),
@@ -188,6 +314,7 @@ impl<'a> Update<'a> {
     /// Lays out what is marked, places it, and says how much it was.
     fn lay_out(mut self, changes: &Changes) -> Relaid {
         self.take_in_blocks();
+        self.show_rows(&changes.tables);
         if self.lists {
             self.number(changes);
         }
@@ -302,7 +429,7 @@ impl<'a> Update<'a> {
     /// The document's sections, with the headers and footers they show.
     fn sections(&self) -> Vec<SectionLayout> {
         let doc = self.doc;
-        let spans = doc.section_spans();
+        let spans = self.section_spans();
         let sections = spans.iter().enumerate().filter_map(|(index, span)| {
             let section = doc.section(span.id)?;
             let geometry = PageGeometry::new(&section.page);
@@ -336,6 +463,26 @@ impl<'a> Update<'a> {
             Some(layout)
         });
         sections.collect()
+    }
+
+    fn section_spans(&self) -> Vec<SectionSpan> {
+        if self.shown.is_none() {
+            return self.doc.section_spans();
+        }
+        let mut spans = Vec::new();
+        let mut start = 0;
+        let mut end = |id: SectionId, end: usize| {
+            let blocks = std::mem::replace(&mut start, end)..end;
+            spans.push(SectionSpan { id, blocks });
+        };
+        for (index, block) in self.blocks.iter().enumerate() {
+            let id = block.as_paragraph().and_then(|paragraph| paragraph.section);
+            if let Some(id) = id.filter(|id| self.doc.sections().contains_key(id)) {
+                end(id, index + 1);
+            }
+        }
+        end(SectionId::LAST, self.blocks.len());
+        spans
     }
 
     /// Takes over the sections of the text, and marks what is to be laid out
@@ -401,6 +548,27 @@ impl<'a> Update<'a> {
         }
     }
 
+    /// Marks the text of tables that rows may have been put in or taken out
+    /// of, which shows on the text there.
+    fn show_rows(&mut self, tables: &BTreeSet<TableId>) {
+        if self.shown.is_some() || tables.is_empty() {
+            return;
+        }
+        let rows = TrackedRows::new(self.doc);
+        let has_tint = |id: &TableId| {
+            let old = self.layout.tables.get(id);
+            old.is_some_and(|old| old.rows.iter().any(|row| row.tint.is_some()))
+        };
+        let is_tracked = |id: &&TableId| rows.has_any(**id) || has_tint(id);
+        let tables: BTreeSet<TableId> = tables.iter().filter(is_tracked).copied().collect();
+        for (block, content) in self.layout.blocks.iter_mut().zip(self.blocks) {
+            let cell = content.as_paragraph().and_then(|paragraph| paragraph.cell);
+            if cell.is_some_and(|cell| tables.contains(&cell.table)) {
+                block.state = State::Stale;
+            }
+        }
+    }
+
     /// Counts the list items again, and marks those whose number changed.
     fn number(&mut self, changes: &Changes) {
         let mut counter = Counter::default();
@@ -455,10 +623,14 @@ impl<'a> Update<'a> {
             let cells = self.blocks[range.clone()]
                 .iter()
                 .filter_map(|block| block.as_paragraph()?.cell);
-            let table = self
-                .doc
-                .table(id)
-                .and_then(|grid| TableLayout::new(grid, cells, width));
+            let table = self.doc.table(id).and_then(|grid| {
+                let view = self.shown.map(|shown| shown.view);
+                let mut table = TableLayout::new(&shown_table(grid, view), cells, width)?;
+                if view.is_none() {
+                    table.tint(grid);
+                }
+                Some(table)
+            });
             let Some(table) = table else {
                 // No such table: its paragraphs are laid out as any others.
                 for block in &mut self.layout.blocks[range] {
@@ -496,6 +668,8 @@ impl<'a> Update<'a> {
     /// Lays out the marked paragraphs, and returns how many.
     fn lay_out_paragraphs(&mut self) -> usize {
         let empty = Paragraph::default();
+        let shown = self.shown;
+        let rows = TrackedRows::new(self.doc);
         let mut count = 0;
         for (block, content) in self.layout.blocks.iter_mut().zip(self.blocks) {
             if block.state != State::Stale {
@@ -513,10 +687,13 @@ impl<'a> Update<'a> {
                 let list = self.doc.list(item.list.list)?;
                 Some(marker(list, item))
             });
+            let row = rows.row(content);
             let context = Context {
                 doc: self.doc,
                 fonts: self.source.fonts,
                 text_system: self.source.text_system,
+                look: self.source.look,
+                row: row.filter(|_| shown.is_none()),
                 width: block.cell.map_or(block.room.width, |cell| cell.width),
                 height: block.room.height,
             };
@@ -525,6 +702,15 @@ impl<'a> Update<'a> {
                 block.fields = values.texts(paragraph);
             }
             let mut layout = context.layout_paragraph(paragraph, marker.as_deref(), &block.fields);
+            let mark_changed = |changed: &[Range<usize>], layout: &mut ParagraphLayout| {
+                changed
+                    .iter()
+                    .for_each(|changed| layout.mark_changed(changed));
+            };
+            match shown {
+                Some(shown) => mark_changed(shown.changed(content.id), &mut layout),
+                None => mark_changed(&changed_in(paragraph, row.is_some()), &mut layout),
+            }
             layout.shift(block.cell.map_or(px(0.), |cell| cell.left));
             if self.story.is_some() {
                 keep_on_one_page(&mut layout);

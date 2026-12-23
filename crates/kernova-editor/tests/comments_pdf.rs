@@ -28,11 +28,17 @@ fn commented(count: usize, says: impl Fn(usize) -> Vec<Paragraph>) -> Document {
 
 fn pdf(doc: &Document, comments: bool) -> (PdfFile, String) {
     let (text_system, fonts) = text_system();
-    let comments = comments.then_some(PrintedComments {
-        first_color: 0,
-        say_when,
-    });
-    let pdf = export_pdf(doc, PdfOptions { comments }, &fonts, &text_system).unwrap();
+    let comments = comments.then_some(PrintedComments { say_when });
+    let pdf = export_pdf(
+        doc,
+        PdfOptions {
+            comments,
+            ..PdfOptions::default()
+        },
+        &fonts,
+        &text_system,
+    )
+    .unwrap();
     let read = kernova_pdf::import(&pdf.bytes).expect("the PDF reads back");
     let text = read.document.plain_text();
     let text = text.chars().filter(|ch| !ch.is_whitespace()).collect();
@@ -148,4 +154,45 @@ fn cards_far_from_their_text_have_its_number() {
         let own = if number < 9 { 1 } else { 0 };
         assert_eq!(found.matches(digit).count(), own + 2, "{digit} in {found}");
     }
+}
+
+#[test]
+fn what_was_formatted_is_noted_beside_the_comments() {
+    use kernova_document::{Origin, Position, Range, TrackedChange, TrackedKind};
+    use kernova_editor::layout::{Look, Markup};
+    let mut doc = commented(2, |index| {
+        vec![Paragraph::with_text(format!("意见{index}"))]
+    });
+    doc.edit(Origin::User, |tx| {
+        tx.update_settings(|settings| settings.track_changes = true)
+    })
+    .unwrap();
+    let id = doc.blocks()[1].id;
+    let at: Moment = "2026-12-01T09:30:00+08:00".parse().unwrap();
+    doc.edit_by(Origin::User, Stamp::new("王五", at), |tx| {
+        let word = Range::new(Position::new(id, 0), Position::new(id, 6));
+        tx.format_text(word, |props| props.bold = Some(true))
+    })
+    .unwrap();
+    let said: fn(&Document, &TrackedChange) -> String = |_, change| {
+        assert_eq!(change.kind, TrackedKind::Formatted);
+        "改成加粗".to_owned()
+    };
+    let (text_system, fonts) = text_system();
+    let write = |markup: Markup, comments: bool| {
+        let options = PdfOptions {
+            comments: comments.then_some(PrintedComments { say_when }),
+            look: Some(Look::of(&doc, markup)),
+            say_change: Some(said),
+        };
+        let pdf = export_pdf(&doc, options, &fonts, &text_system).unwrap();
+        let read = kernova_pdf::import(&pdf.bytes).expect("the PDF reads back");
+        let text = read.document.plain_text();
+        let text: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        (text.contains("改成加粗"), text.contains("意见1"))
+    };
+    assert_eq!(write(Markup::All, true), (true, true));
+    assert_eq!(write(Markup::All, false), (true, false));
+    assert_eq!(write(Markup::Simple, true), (false, true));
+    assert_eq!(write(Markup::None, false), (false, false));
 }

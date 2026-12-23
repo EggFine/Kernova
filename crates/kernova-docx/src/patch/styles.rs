@@ -6,7 +6,7 @@ use crate::DocxError;
 use crate::export::comments::reference_style;
 use crate::export::{styles_part, write_style};
 use crate::vocab::{REL_STYLES, unsaid_listing};
-use kernova_document::{Document, StoryId, Style, StyleId};
+use kernova_document::{Document, StoryId, Style, StyleId, StyleListing};
 use kernova_ooxml::tree::{Elem, Scope, Tree};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -114,7 +114,14 @@ impl Patch<'_, '_> {
             .children_named("w:style")
             .filter(|style| !matches!(style.attr("w:type"), Some("table" | "numbering")))
             .any(|style| style.child("w:qFormat").is_some());
-        let is_unusual = |style: &Style| style.listing() != unsaid_listing(style);
+        // One that is hidden until it is used is no other for being used.
+        let is_unusual = |style: &Style| {
+            let seen = |listing: StyleListing| StyleListing {
+                hidden: listing.hidden || listing.until_used,
+                ..listing
+            };
+            seen(style.listing()) != seen(unsaid_listing(style))
+        };
         let is_to_list = lists || now.styles().iter().any(is_unusual);
         if is_to_list && !lists {
             changed = (now.styles().iter())
@@ -169,6 +176,10 @@ impl Patch<'_, '_> {
                     let old = self.style(&scope, was, old, &mut HashSet::new());
                     let new = self.style(&scope, now, style, &mut HashSet::new());
                     let (old, new) = (listed(old, lists), listed(new, is_to_list));
+                    if is_to_list && !lists {
+                        // What it said counted for nothing.
+                        *own = listed(own.clone(), false);
+                    }
                     WORD.merge(own, &old, &new, order_in("w:style"));
                 }
                 _ => {
@@ -287,9 +298,13 @@ fn uses(doc: &Document) -> HashMap<StyleId, usize> {
     };
     for (_, paragraph) in doc.all_paragraphs() {
         note(&paragraph.style);
-        let runs = paragraph.runs.iter();
-        runs.filter_map(|run| run.props.style.as_ref())
-            .for_each(&mut note);
+        if let Some(was) = paragraph.formatted() {
+            note(&was.format.style);
+        }
+        for props in paragraph.runs.iter().map(|run| &run.props) {
+            let was = props.formatted().and_then(|was| was.props.style.as_ref());
+            props.style.iter().chain(was).for_each(&mut note);
+        }
     }
     uses
 }

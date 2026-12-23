@@ -1,9 +1,10 @@
 //! Tables: the places of their cells across the page, and the heights of
 //! their rows down it.
 
+use super::markup::row_tint;
 use super::pages::PlacedLine;
 use super::{BlockLayout, ParagraphLayout, pt};
-use gpui_kit::{Bounds, Pixels, Point, point, px, size};
+use gpui_kit::{Bounds, Hsla, Pixels, Point, point, px, size};
 use kernova_document::{BlockId, CellRef, TableDef, TableId};
 use std::ops::Range;
 use std::rc::Rc;
@@ -36,6 +37,8 @@ pub struct CellBox {
     /// Whether the table has borders; without them the editor draws faint
     /// grid lines.
     pub borders: bool,
+    /// What is behind the cell, if its row was put in or taken out.
+    pub tint: Option<Hsla>,
     /// The cell's lines, as indices into the lines of its page.
     pub lines: Range<usize>,
 }
@@ -92,6 +95,8 @@ pub(super) struct TableRow {
     /// In a row whose cells are all part of cells above it, the block after
     /// theirs.
     pub first_block: usize,
+    /// What is behind it, if it was put in or taken out.
+    pub tint: Option<Hsla>,
 }
 
 impl TableLayout {
@@ -152,12 +157,20 @@ impl TableLayout {
                     first_block: cells
                         .get(cells.partition_point(|cell| cell.row < row))
                         .map_or(count, |cell| cell.blocks.start),
+                    tint: None,
                 })
                 .collect(),
             repeated: if apart { headings } else { 0 },
             cells,
             borders: grid.borders,
         })
+    }
+
+    /// Shows which rows were put in or taken out.
+    pub fn tint(&mut self, grid: &TableDef) {
+        for (row, tracked) in self.rows.iter_mut().zip(&grid.rows) {
+            row.tint = row_tint(tracked);
+        }
     }
 
     /// Works out the rows' heights from the table's blocks, laid out.
@@ -258,6 +271,7 @@ impl TableLayout {
                 right_edge: cell.last_column,
                 bottom_edge: false,
                 borders: self.borders,
+                tint: self.rows[cell.row].tint,
                 lines: first_line..lines.len(),
             });
         }

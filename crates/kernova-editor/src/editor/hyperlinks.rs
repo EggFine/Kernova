@@ -1,10 +1,6 @@
 //! Links: following them, and what the 插入链接 dialog reads and changes.
 
-use super::{
-    EditKind, Editor, Selection,
-    input::delete_selection,
-    navigation::{next_grapheme, previous_grapheme},
-};
+use super::{EditKind, Editor, Selection, input::delete_selection, navigation::next_grapheme};
 use crate::links::{self, LinkDraft};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -75,35 +71,33 @@ impl Editor {
     /// The address of the link under `at`, in window coordinates: of the
     /// character the pointer is on, not merely the nearest one.
     pub(super) fn link_at(&self, at: Point<Pixels>) -> Option<String> {
+        let (_, end) = self.character_at(at)?;
+        self.doc.paragraph(end.block)?.props_at(end.offset).link
+    }
+
+    /// Where the character starts and ends that a point in the window is on,
+    /// not merely the nearest one.
+    pub(super) fn character_at(&self, at: Point<Pixels>) -> Option<(Position, Position)> {
         if !self.viewport.contains(&at) {
             return None;
         }
         let (pos, _) = self.window_hit(at)?;
-        let paragraph = self.doc.paragraph(pos.block)?;
-        let text = paragraph.text();
         let around = [
-            (pos.offset, next_grapheme(&text, pos.offset)),
-            (previous_grapheme(&text, pos.offset), pos.offset),
+            (pos, self.step(pos, true, false)),
+            (self.step(pos, false, false), pos),
         ];
-        for (start, end) in around {
-            if start >= end {
-                continue;
-            }
-            let Some(address) = paragraph.props_at(end).link else {
-                continue;
-            };
-            let (Some(from), Some(to)) = (
-                self.window_caret_at(Position::new(pos.block, start), false),
-                self.window_caret_at(Position::new(pos.block, end), true),
-            ) else {
-                continue;
+        around.into_iter().find(|(start, end)| {
+            let is_one = start.block == end.block && start.offset < end.offset;
+            let places = (
+                self.window_caret_at(*start, false),
+                self.window_caret_at(*end, true),
+            );
+            let (Some(from), Some(to), true) = (places.0, places.1, is_one) else {
+                return false;
             };
             let (left, right) = (from.left().min(to.left()), from.left().max(to.left()));
-            if at.x >= left && at.x <= right && at.y >= from.top() && at.y <= from.bottom() {
-                return Some(address);
-            }
-        }
-        None
+            at.x >= left && at.x <= right && at.y >= from.top() && at.y <= from.bottom()
+        })
     }
 
     /// What the 插入链接 dialog starts with. A cursor in a link selects the
@@ -168,7 +162,7 @@ impl Editor {
         let (start, end) = self.ordered_selection();
         let Some(address) = address else {
             if start != end {
-                self.edit(EditKind::Other, window, cx, |tx, selection| {
+                self.edit(EditKind::Untracked, window, cx, |tx, selection| {
                     tx.format_text(Range::new(start, end), links::unlink)?;
                     Ok(selection)
                 });
@@ -208,7 +202,7 @@ impl Editor {
                 });
             }
             None => {
-                self.edit(EditKind::Other, window, cx, |tx, selection| {
+                self.edit(EditKind::Untracked, window, cx, |tx, selection| {
                     tx.format_text(Range::new(start, end), |props| links::link(props, &address))?;
                     Ok(selection)
                 });

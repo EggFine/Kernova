@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 flate2.workspace = true
 kernova-drawing.workspace = true
+kernova-theme.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
 zip.workspace = true

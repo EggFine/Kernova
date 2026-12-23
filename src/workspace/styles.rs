@@ -2,7 +2,7 @@
 //! the selection and leads to changing them, as Word's pane of that name
 //! does, and the dialog that makes and changes one.
 
-mod describe;
+pub(super) mod describe;
 mod dialog;
 mod list;
 #[cfg(test)]

@@ -8,6 +8,7 @@ mod insert;
 mod layout;
 mod page_text;
 mod review;
+mod revisions;
 mod table;
 mod view;
 

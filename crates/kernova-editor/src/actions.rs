@@ -84,6 +84,8 @@ actions!(
         SpaceOneAndHalf,
         HangingIndent,
         UnhangIndent,
+        MoveParagraphsUp,
+        MoveParagraphsDown,
     ]
 );
 
@@ -156,6 +158,16 @@ pub fn bind_keys(cx: &mut App) {
             context,
         ),
         KeyBinding::new(key("alt-delete", "ctrl-delete"), DeleteWordRight, context),
+        KeyBinding::new(
+            key("ctrl-shift-up", "alt-shift-up"),
+            MoveParagraphsUp,
+            context,
+        ),
+        KeyBinding::new(
+            key("ctrl-shift-down", "alt-shift-down"),
+            MoveParagraphsDown,
+            context,
+        ),
         KeyBinding::new("enter", Newline, context),
         KeyBinding::new("shift-enter", LineBreak, context),
         KeyBinding::new(key("cmd-enter", "ctrl-enter"), InsertPageBreak, context),

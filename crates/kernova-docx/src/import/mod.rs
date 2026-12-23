@@ -8,20 +8,20 @@ mod pictures;
 mod props;
 mod sections;
 pub(crate) mod styles;
-mod theme;
 pub(crate) mod trace;
+mod tracked;
 
 use crate::DocxError;
 use crate::package::{Package, rel_type};
+use crate::theme::Themed;
 use crate::units::parse_length;
 use crate::xml::Element;
-use body::BodyReader;
-use kernova_document::{Document, ImageId, Metadata, StyleId};
+use body::{BodyReader, Found};
+use kernova_document::{Document, ImageId, Metadata, MoveId, Settings, StyleId};
 use numbering::Numbering;
 use pictures::Pictures;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use styles::StyleSheet;
-use theme::ThemeFonts;
 use trace::Trace;
 
 /// How the type of the relationship to a document's macros ends.
@@ -94,7 +94,7 @@ pub(crate) enum Kept {
 impl Kept {
     fn describe(self, count: usize) -> String {
         let (name, unit) = match self {
-            Kept::Revisions => ("修订", "处"),
+            Kept::Revisions => ("表格结构、节设置等处的修订", "处"),
             Kept::Footnotes => ("脚注", "条"),
             Kept::Endnotes => ("尾注", "条"),
             Kept::Charts => ("图表", "个"),
@@ -152,19 +152,38 @@ pub(crate) struct Read {
     pub document: Document,
     pub warnings: Vec<String>,
     pub kept: Vec<String>,
+    /// How many tracked changes are among that.
+    pub kept_changes: usize,
     /// The part of the body.
     pub main: String,
     /// The file's styles by their ids in the document.
     pub styles: HashMap<StyleId, String>,
+    /// Whether it has a theme that can be read.
+    pub has_theme: bool,
     /// The paragraph styles that put a paragraph in a list.
     pub numbered: HashSet<StyleId>,
     /// The parts of the pictures.
     pub pictures: HashMap<ImageId, String>,
+    /// The names that moves of text have in the file.
+    pub moves: HashMap<MoveId, String>,
     /// Where it all stands, if that was asked for.
     pub trace: Trace,
     /// For the body and each story, which of the paragraphs that were read
     /// each block is; `None` for one that the file lacks.
     pub places: Vec<Vec<Option<usize>>>,
+}
+
+impl Read {
+    /// Takes out who changed something or commented on it, as is done with a
+    /// document that is to hold no personal information.
+    pub fn unname(&mut self) {
+        self.document = self.document.for_file().into_owned();
+        let texts = self.trace.texts.iter_mut();
+        let paragraphs = texts.flat_map(|text| &mut text.paragraphs);
+        for piece in paragraphs.flat_map(|paragraph| &mut paragraph.pieces) {
+            piece.props.unname();
+        }
+    }
 }
 
 /// Reads a document from a file, and where everything stands in the file if
@@ -218,13 +237,15 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         .filter(|pitch| *pitch > 0.0)
         .unwrap_or(DEFAULT_LINE_PITCH);
 
-    // An unreadable theme only loses the fonts it names; the typefaces
-    // written beside them stand in.
-    let theme = rels
-        .part_of_type(rel_type::THEME)
-        .and_then(|part| package.read_xml(part).ok().flatten())
-        .map(|root| ThemeFonts::parse(&root))
-        .unwrap_or_default();
+    // An unreadable theme only loses that the text follows it: how it looks
+    // is written beside.
+    let mut beside = |kind| {
+        let part = rels.part_of_type(kind)?;
+        package.read_xml(part).ok().flatten()
+    };
+    let (theme, settings) = (beside(rel_type::THEME), beside(rel_type::SETTINGS));
+    let theme = Themed::new(theme.as_ref(), settings.as_ref());
+    let own_theme = theme.file.clone();
     let styles = match rels.part_of_type(rel_type::STYLES) {
         Some(part) => match package.read_xml(part) {
             Ok(Some(root)) => StyleSheet::parse(&root, line_pitch, theme),
@@ -262,15 +283,19 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
 
     let mut builder = Document::builder();
     builder.meta = meta;
-    builder.settings.different_even_pages = rels
-        .part_of_type(rel_type::SETTINGS)
-        .and_then(|part| package.read_xml(part).ok().flatten())
-        .and_then(|settings| {
-            settings
-                .child("w:evenAndOddHeaders")
-                .and_then(props::on_off)
-        })
-        .unwrap_or(false);
+    let has_theme = own_theme.is_some();
+    if let Some(own) = own_theme {
+        builder.theme = own.theme;
+    }
+    let is_on = |name: &str| {
+        let setting = settings.as_ref().and_then(|settings| settings.child(name));
+        setting.and_then(props::on_off).unwrap_or(false)
+    };
+    builder.settings = Settings {
+        different_even_pages: is_on("w:evenAndOddHeaders"),
+        track_changes: is_on("w:trackRevisions"),
+        remove_personal_information: is_on("w:removePersonalInformation"),
+    };
     let mut reader = BodyReader::new(
         &mut builder,
         &styles,
@@ -281,7 +306,11 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         line_pitch,
     );
     reader.trace = trace;
-    let (trace, pictures) = reader.read(body, final_section);
+    let Found {
+        trace,
+        pictures,
+        moves,
+    } = reader.read(body, final_section);
     let ids = styles.file_ids();
     let numbered = (styles.styles.iter())
         .filter(|style| {
@@ -299,8 +328,11 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         document,
         warnings: warnings.messages(),
         kept: warnings.kept(),
+        kept_changes: warnings.kept.get(&Kept::Revisions).copied().unwrap_or(0),
+        moves,
         main,
         styles: ids,
+        has_theme,
         numbered,
         pictures,
         trace: trace.unwrap_or_default(),

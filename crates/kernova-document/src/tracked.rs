@@ -9,12 +9,13 @@
 //! request and edits made at once need nothing new.
 
 use crate::{
-    Block, Document, ListRef, Paragraph, ParagraphProps, RunProps, SectionId, Stamp, StyleId,
-    TableRow, View,
+    Block, BlockId, Document, LineId, ListRef, Paragraph, ParagraphProps, RunProps, SectionId,
+    Stamp, StyleId, TableId, TableRow, View,
 };
 use kernova_history::{Attribute, Change, attributes};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// Something nearly nothing has, so that not to have it takes next to no
 /// room: it is as its default then.
@@ -392,7 +393,32 @@ impl Paragraph {
 
 /// Who did something, in a file without personal information. Word writes it
 /// so in its own language.
-const NO_ONE: &str = "作者";
+pub const NO_ONE: &str = "作者";
+
+fn no_one() -> Stamp {
+    Stamp {
+        author: NO_ONE.into(),
+        at: None,
+    }
+}
+
+impl RunProps {
+    /// Takes out who changed the text, and when.
+    pub fn unname(&mut self) {
+        if self.tracked.is_empty() {
+            return;
+        }
+        self.tracked.change(|tracked| {
+            let edits = [&mut tracked.inserted, &mut tracked.deleted];
+            for edit in edits.into_iter().flatten() {
+                edit.by = no_one();
+            }
+            if let Some(was) = &mut tracked.was {
+                was.by = no_one();
+            }
+        });
+    }
+}
 
 impl Document {
     /// The document as a file is to say it. If it is to hold [no personal
@@ -403,10 +429,7 @@ impl Document {
         if !self.settings().remove_personal_information {
             return Cow::Borrowed(self);
         }
-        let no_one = Stamp {
-            author: NO_ONE.into(),
-            at: None,
-        };
+        let no_one = no_one();
         let unnamed = |edit: &mut Option<Box<TrackedEdit>>| {
             if let Some(edit) = edit {
                 edit.by = no_one.clone();
@@ -439,13 +462,57 @@ impl Document {
                 }
             });
             for run in &mut paragraph.runs {
-                run.props.tracked.change(|tracked| {
-                    unnamed(&mut tracked.inserted);
-                    unnamed(&mut tracked.deleted);
-                    if let Some(was) = &mut tracked.was {
-                        was.by = no_one.clone();
-                    }
-                });
+                run.props.unname();
+            }
+            paragraph.normalize();
+        }
+        Cow::Owned(doc)
+    }
+
+    /// The document with the text in rows of tables that were put in or taken
+    /// out marked as that too. Here a row says so for all that is in it, but
+    /// Word says it of the text as well. `is_picked` tells of a paragraph and
+    /// the row it is in whether to do so.
+    pub fn with_rows_marked(
+        &self,
+        is_picked: impl Fn(BlockId, &Paragraph, &TableRow) -> bool,
+    ) -> Cow<'_, Document> {
+        let tables = self.tables().iter();
+        let rows: HashMap<(TableId, LineId), &TableRow> = tables
+            .flat_map(|(id, table)| table.rows.iter().map(|row| ((*id, row.id), row)))
+            .filter(|(_, row)| !row.tracked.is_empty())
+            .collect();
+        if rows.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        let mut doc = self.clone();
+        for block in doc.all_blocks_mut() {
+            let id = block.id;
+            let Some(paragraph) = block.as_paragraph_mut() else {
+                continue;
+            };
+            let row = paragraph
+                .cell
+                .and_then(|cell| rows.get(&(cell.table, cell.row)));
+            let Some(row) = row.filter(|row| is_picked(id, paragraph, row)) else {
+                continue;
+            };
+            let says = row.tracked.get().cloned().unwrap_or_default();
+            let say = |inserted: &mut Option<Box<TrackedEdit>>,
+                       deleted: &mut Option<Box<TrackedEdit>>| {
+                if inserted.is_none() {
+                    inserted.clone_from(&says.inserted);
+                }
+                if deleted.is_none() {
+                    deleted.clone_from(&says.deleted);
+                }
+            };
+            paragraph
+                .tracked
+                .change(|mark| say(&mut mark.inserted, &mut mark.deleted));
+            for run in &mut paragraph.runs {
+                let tracked = &mut run.props.tracked;
+                tracked.change(|text| say(&mut text.inserted, &mut text.deleted));
             }
             paragraph.normalize();
         }

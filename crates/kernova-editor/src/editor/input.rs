@@ -6,7 +6,7 @@ use crate::links;
 use gpui_kit::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
 use kernova_document::{
     BlockId, Document, EditError, Origin, Paragraph, Position, Range, Run, RunProps, Transaction,
-    Tx,
+    Tx, View,
 };
 
 /// Text being composed with an input method: inserted into the document so
@@ -101,7 +101,7 @@ impl Editor {
     fn delete_backward(&mut self, by_word: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selection.is_collapsed() {
             self.edit(EditKind::Other, window, cx, |tx, selection| {
-                Ok(Selection::collapsed(delete_selection(tx, selection)?))
+                Ok(Selection::collapsed(tx.delete(selection.range())?))
             });
             return;
         }
@@ -110,7 +110,8 @@ impl Editor {
             .doc
             .paragraph(head.block)
             .is_some_and(|p| p.list.is_some());
-        if head.offset == 0 && in_list {
+        let at_start = self.shown_paragraph(head.block).shown_at(head.offset) == 0;
+        if at_start && in_list {
             self.edit(EditKind::Other, window, cx, |tx, selection| {
                 tx.set_list(head.block, None)?;
                 Ok(selection)
@@ -147,7 +148,8 @@ impl Editor {
             return;
         }
         self.edit(EditKind::Other, window, cx, |tx, _| {
-            Ok(Selection::collapsed(tx.delete(Range::new(head, to))?))
+            let at = tx.delete(Range::new(head, to))?;
+            Ok(Selection::collapsed(past_deleted(tx, at)))
         });
     }
 
@@ -182,7 +184,7 @@ impl Editor {
             let at = delete_selection(tx, selection)?;
             let paragraph = tx.doc().paragraph(at.block).cloned().unwrap_or_default();
             // Enter in an empty list item ends the list, as in Word.
-            if paragraph.list.is_some() && paragraph.is_empty() {
+            if paragraph.list.is_some() && paragraph.shows_nothing(View::Final) {
                 tx.set_list(at.block, None)?;
                 return Ok(Selection::collapsed(at));
             }
@@ -357,14 +359,17 @@ impl EntityInputHandler for Editor {
             cx.notify();
             return;
         }
+        if self.shows_original() {
+            cx.emit(EditorEvent::EditRefused);
+            return;
+        }
         let props = self
             .pending
             .clone()
             .unwrap_or_else(|| props_at(&self.doc, at));
-        match self
-            .doc
-            .edit(Origin::User, |tx| tx.insert_text_with(at, new_text, props))
-        {
+        let by = self.writer(cx);
+        let insert = |tx: &mut Tx<'_>| tx.insert_text_with(at, new_text, props);
+        match self.doc.edit_by(Origin::User, by, insert) {
             Ok((end, transaction)) => {
                 self.follow(transaction.changes(&self.doc));
                 self.composition = Some(Composition {
@@ -416,15 +421,24 @@ impl EntityInputHandler for Editor {
     }
 }
 
-/// Deletes the selection, if any, and returns where it was.
+/// Deletes the selection, if any, and returns where what replaces it goes.
 pub(super) fn delete_selection(
     tx: &mut Tx<'_>,
     selection: Selection,
 ) -> Result<Position, EditError> {
     if selection.is_collapsed() {
-        Ok(selection.head)
-    } else {
-        tx.delete(selection.range())
+        return Ok(selection.head);
+    }
+    let at = tx.delete(selection.range())?;
+    Ok(past_deleted(tx, at))
+}
+
+/// The position after what was just taken out at `at`, which is still there
+/// if changes are tracked.
+pub(super) fn past_deleted(tx: &Tx<'_>, at: Position) -> Position {
+    match tx.doc().settings().track_changes {
+        true => tx.doc().after_deleted(at),
+        false => at,
     }
 }
 

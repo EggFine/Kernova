@@ -2,9 +2,11 @@
 //! over them, behind a small bubble, where the window has no room for that.
 
 mod card;
+mod note;
 #[cfg(test)]
 mod tests;
 
+use super::revisions::ChangeCard;
 use super::{GoToComment, LeaveComment, NewComment, Workspace};
 use crate::author;
 use card::Card;
@@ -12,7 +14,7 @@ use gpui_kit::base::{Transition, TransitionState};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use kernova_document::{Paragraph, StoryId, StyleId};
-use kernova_editor::card_stack::stack;
+use kernova_editor::card_stack::{fit_between, stack};
 use kernova_editor::{CardColumn, CommentPlaces, Editor, EditorEvent};
 use neo_look::Motion;
 use std::collections::HashMap;
@@ -32,6 +34,8 @@ const EDGE: Pixels = px(12.);
 const BUBBLE: Pixels = px(26.);
 /// How far down a card its first line is, in the middle.
 const FIRST_LINE: Pixels = px(23.);
+/// How high a note is about what was formatted anew.
+const NOTE: Rems = Rems(1.625);
 
 /// The thread of a card, or none for the comment being written.
 type Which = Option<StoryId>;
@@ -53,6 +57,8 @@ struct Placed {
 
 pub(super) struct CommentCards {
     editor: Entity<Editor>,
+    /// Which shows by the text of a note that is clicked.
+    change_card: Entity<ChangeCard>,
     /// The new comment.
     draft: Option<Writing>,
     replies: HashMap<StoryId, Writing>,
@@ -75,6 +81,7 @@ pub(super) struct CommentCards {
 impl CommentCards {
     pub(super) fn new(
         editor: &Entity<Editor>,
+        change_card: &Entity<ChangeCard>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -114,6 +121,7 @@ impl CommentCards {
         });
         CommentCards {
             editor: editor.clone(),
+            change_card: change_card.clone(),
             draft: None,
             replies: HashMap::new(),
             rewriting: None,
@@ -556,11 +564,47 @@ impl CommentCards {
             }
             drawn.elements.push((element, point(left, top)));
         }
+        let cards: Vec<_> = (tops.iter().zip(&heights))
+            .map(|(top, height)| *top..top + height)
+            .collect();
+        let room = f32::from(places.top + EDGE)..f32::from(places.bottom - EDGE);
+        Self::notes(this, places, &cards, room, &mut drawn, window, cx);
         this.update(cx, |this, _| {
             let shown = |which: &Which| places.anchors.iter().any(|anchor| anchor.id == *which);
             this.placed.retain(|which, _| shown(which));
         });
         drawn
+    }
+
+    /// Puts the notes about what was formatted anew where the cards leave
+    /// room for them by their text.
+    fn notes(
+        this: &Entity<Self>,
+        places: &CommentPlaces,
+        cards: &[std::ops::Range<f32>],
+        room: std::ops::Range<f32>,
+        drawn: &mut Drawn,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let height = NOTE.to_pixels(window.rem_size());
+        let wanted: Vec<f32> = (places.notes.iter())
+            .map(|note| f32::from((note.top + note.bottom - height) / 2.))
+            .collect();
+        let tops = fit_between(&wanted, &vec![height.into(); wanted.len()], cards, room);
+        for (note, top) in places.notes.iter().zip(tops) {
+            let Some(top) = top.map(px) else {
+                continue;
+            };
+            if top > places.view.bottom() || top + height < places.view.top() {
+                continue;
+            }
+            let width = window.rem_size() * CARD;
+            let mut element = this.update(cx, |this, cx| this.draw_note(&note.change, cx));
+            measure(&mut element, width, window, cx);
+            let at = point(note.page_right + BESIDE, top);
+            drawn.elements.push((element, at));
+        }
     }
 
     /// Puts a bubble at the page's edge for each comment, and the card of
