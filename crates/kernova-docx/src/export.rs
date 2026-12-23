@@ -1,23 +1,23 @@
 //! Writing a document as a DOCX package.
 
-use crate::DocxError;
 use crate::package::PackageWriter;
 use crate::units::{MAX_TWIPS, half_points, line_240ths, twips, unsigned_twips};
 use crate::vocab::*;
 use crate::xml::Writer;
+use crate::{DocxError, FileKind};
 use comments::{Comments, ParagraphNames};
 use kernova_document::{
-    Alignment, BlockId, Document, Field, ImageId, InlineImage, LineSpacing, ListId, ListKind,
-    Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style, StyleId, StyleKind,
-    StyleListing, TableDef, VerticalAlign,
+    Alignment, BlockId, Document, Field, ImageId, InlineImage, LineSpacing, ListDef, ListId,
+    ListKind, Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style, StyleId,
+    StyleKind, StyleListing, TableDef, VerticalAlign,
 };
 use sections::{PageTexts, write_section};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-mod comments;
-mod sections;
+pub(crate) mod comments;
+pub(crate) mod sections;
 
-pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
+pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxError> {
     let numbering = NumberingIds::new(doc);
     let mut links = Links::default();
     let mut pictures = Pictures::new(doc);
@@ -35,7 +35,7 @@ pub(crate) fn export(doc: &Document) -> Result<Vec<u8>, DocxError> {
     let mut package = PackageWriter::new();
     package.add(
         "[Content_Types].xml",
-        &content_types(has_numbering, &pictures.formats(doc), &parts),
+        &content_types(kind, has_numbering, &pictures.formats(doc), &parts),
     )?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(doc))?;
@@ -180,6 +180,7 @@ impl NumberingIds {
 }
 
 fn content_types(
+    kind: FileKind,
     has_numbering: bool,
     pictures: &BTreeMap<&str, &str>,
     parts: &[&SidePart],
@@ -208,7 +209,7 @@ fn content_types(
         &[("Extension", "xml"), ("ContentType", "application/xml")],
     );
     let mut named = vec![
-        ("/word/document.xml", format!("{MAIN}.document.main+xml")),
+        ("/word/document.xml", kind.content_type().to_owned()),
         ("/word/styles.xml", format!("{MAIN}.styles+xml")),
         ("/word/settings.xml", format!("{MAIN}.settings+xml")),
     ];
@@ -289,7 +290,7 @@ fn document_rels(
 
 /// Escapes the characters that may not appear in a URI, which Word rejects
 /// in hyperlink targets. Everything else, including non-ASCII text, is kept.
-fn encode_uri(target: &str) -> String {
+pub(crate) fn encode_uri(target: &str) -> String {
     let mut out = String::with_capacity(target.len());
     for ch in target.trim().chars() {
         if ch.is_control()
@@ -345,7 +346,7 @@ fn app_properties() -> String {
     w.finish()
 }
 
-fn settings_part(doc: &Document) -> String {
+pub(crate) fn settings_part(doc: &Document) -> String {
     let mut w = Writer::new();
     w.open("w:settings", &[("xmlns:w", NS_W)]);
     w.empty("w:defaultTabStop", &[("w:val", "420")]);
@@ -476,18 +477,18 @@ fn open_paragraph(w: &mut Writer, context: &mut Context) {
     }
 }
 
-/// A table with its grid, borders and heading rows, and the paragraphs of
-/// its cells, which are in reading order.
-fn write_table(
-    w: &mut Writer,
-    table: &TableDef,
-    paragraphs: &[(BlockId, &Paragraph)],
-    context: &mut Context,
-) {
-    let border = if table.borders { "single" } else { "nil" };
-    w.open("w:tbl", &[]);
+/// How a table is as a whole.
+pub(crate) fn write_table_props(w: &mut Writer, table: &TableDef) {
     w.open("w:tblPr", &[]);
     w.empty("w:tblW", &[("w:w", "0"), ("w:type", "auto")]);
+    write_table_borders(w, table.borders);
+    w.empty("w:tblLayout", &[("w:type", "fixed")]);
+    w.close("w:tblPr");
+}
+
+/// The lines around all cells of a table, or that there are none.
+pub(crate) fn write_table_borders(w: &mut Writer, borders: bool) {
+    let border = if borders { "single" } else { "nil" };
     w.open("w:tblBorders", &[]);
     for side in [
         "w:top",
@@ -508,8 +509,18 @@ fn write_table(
         );
     }
     w.close("w:tblBorders");
-    w.empty("w:tblLayout", &[("w:type", "fixed")]);
-    w.close("w:tblPr");
+}
+
+/// A table with its grid, borders and heading rows, and the paragraphs of
+/// its cells, which are in reading order.
+fn write_table(
+    w: &mut Writer,
+    table: &TableDef,
+    paragraphs: &[(BlockId, &Paragraph)],
+    context: &mut Context,
+) {
+    w.open("w:tbl", &[]);
+    write_table_props(w, table);
     w.open("w:tblGrid", &[]);
     let widths: Vec<String> = table
         .columns
@@ -657,8 +668,8 @@ fn write_paragraph(w: &mut Writer, block: BlockId, paragraph: &Paragraph, contex
 
 /// A field as Word writes it: its instruction and its result between marks,
 /// each in a run that looks like the field. Word works out the result again
-/// when it lays out the pages.
-fn write_field(w: &mut Writer, field: Field, props: &RunProps) {
+/// when it lays out the pages. `look` writes how its runs look.
+pub(crate) fn write_field(w: &mut Writer, field: Field, look: &dyn Fn(&mut Writer)) {
     let format = field.format;
     let instruction = format!(
         " {}{} ",
@@ -668,7 +679,7 @@ fn write_field(w: &mut Writer, field: Field, props: &RunProps) {
     let result = format.unwrap_or_default().write(1);
     let mut run = |content: &dyn Fn(&mut Writer)| {
         w.open("w:r", &[]);
-        write_run_props(w, props, true);
+        look(w);
         content(w);
         w.close("w:r");
     };
@@ -685,7 +696,7 @@ fn write_field(w: &mut Writer, field: Field, props: &RunProps) {
 fn write_run(w: &mut Writer, run: &Run, pictures: &mut Pictures) {
     if let Some(field) = run.props.field {
         for _ in run.text.chars() {
-            write_field(w, field, &run.props);
+            write_field(w, field, &|w| write_run_props(w, &run.props, true));
         }
         return;
     }
@@ -729,14 +740,14 @@ fn write_run(w: &mut Writer, run: &Run, pictures: &mut Pictures) {
 
 /// Paragraph properties that live outside [`ParagraphProps`].
 #[derive(Default)]
-struct ParagraphExtras<'a> {
-    style: Option<&'a StyleId>,
+pub(crate) struct ParagraphExtras<'a> {
+    pub style: Option<&'a StyleId>,
     /// `w:numId` and level.
-    list: Option<(usize, u8)>,
-    bottom_border: bool,
-    outline_level: Option<u8>,
+    pub list: Option<(usize, u8)>,
+    pub bottom_border: bool,
+    pub outline_level: Option<u8>,
     /// The settings of the section it ends, written.
-    section: Option<Writer>,
+    pub section: Option<Writer>,
 }
 
 fn on_off(w: &mut Writer, name: &str, value: Option<bool>) {
@@ -749,7 +760,11 @@ fn on_off(w: &mut Writer, name: &str, value: Option<bool>) {
 
 /// Writes `w:pPr`, in the child order the schema demands, or nothing if
 /// there is nothing to say.
-fn write_paragraph_props(w: &mut Writer, props: &ParagraphProps, extras: ParagraphExtras<'_>) {
+pub(crate) fn write_paragraph_props(
+    w: &mut Writer,
+    props: &ParagraphProps,
+    extras: ParagraphExtras<'_>,
+) {
     let mut p = Writer::fragment();
     if let Some(style) = extras.style {
         p.empty("w:pStyle", &[("w:val", style.as_str())]);
@@ -854,8 +869,6 @@ fn highlight_name(color: kernova_document::Color) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// Writes `w:rPr`, in the child order the schema demands, or nothing if
-/// there is nothing to say.
 /// The largest extent DrawingML allows, in EMU.
 const MAX_EXTENT_EMU: u64 = 27_273_042_316_900;
 
@@ -866,7 +879,14 @@ fn write_drawing(w: &mut Writer, image: &InlineImage, pictures: &mut Pictures) {
         return;
     };
     pictures.last_drawing += 1;
-    let id = pictures.last_drawing.to_string();
+    let file = part.rsplit('/').next().unwrap_or_default();
+    write_picture(w, image, &rel, file, pictures.last_drawing);
+}
+
+/// The same for the picture related as `rel`, whose file is called `file`.
+/// `id` is the number of the drawing.
+pub(crate) fn write_picture(w: &mut Writer, image: &InlineImage, rel: &str, file: &str, id: u32) {
+    let id = id.to_string();
     // DrawingML extents run from 0 to 27 273 042 316 900; Word refuses the
     // file over anything else, NaN and infinity included.
     let emu = |points: f32| {
@@ -876,7 +896,6 @@ fn write_drawing(w: &mut Writer, image: &InlineImage, pictures: &mut Pictures) {
     };
     let (cx, cy) = (emu(image.width), emu(image.height));
     let name = format!("图片 {id}");
-    let file = part.rsplit('/').next().unwrap_or_default().to_owned();
     w.open("w:drawing", &[]);
     w.open(
         "wp:inline",
@@ -896,11 +915,11 @@ fn write_drawing(w: &mut Writer, image: &InlineImage, pictures: &mut Pictures) {
     w.open("a:graphicData", &[("uri", NS_PIC)]);
     w.open("pic:pic", &[]);
     w.open("pic:nvPicPr", &[]);
-    w.empty("pic:cNvPr", &[("id", "0"), ("name", &file)]);
+    w.empty("pic:cNvPr", &[("id", "0"), ("name", file)]);
     w.empty("pic:cNvPicPr", &[]);
     w.close("pic:nvPicPr");
     w.open("pic:blipFill", &[]);
-    w.empty("a:blip", &[("r:embed", &rel)]);
+    w.empty("a:blip", &[("r:embed", rel)]);
     w.open("a:stretch", &[]);
     w.empty("a:fillRect", &[]);
     w.close("a:stretch");
@@ -921,7 +940,9 @@ fn write_drawing(w: &mut Writer, image: &InlineImage, pictures: &mut Pictures) {
     w.close("w:drawing");
 }
 
-fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool) {
+/// Writes `w:rPr`, in the child order the schema demands, or nothing if
+/// there is nothing to say.
+pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool) {
     let mut r = Writer::fragment();
     if with_style && let Some(style) = &props.style {
         r.empty("w:rStyle", &[("w:val", style.as_str())]);
@@ -986,7 +1007,7 @@ fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool) {
     }
 }
 
-fn styles_part(doc: &Document, has_comments: bool) -> String {
+pub(crate) fn styles_part(doc: &Document, has_comments: bool) -> String {
     let mut w = Writer::new();
     w.open("w:styles", &[("xmlns:w", NS_W)]);
     w.open("w:docDefaults", &[]);
@@ -1027,7 +1048,13 @@ fn styles_part(doc: &Document, has_comments: bool) -> String {
     w.finish()
 }
 
-fn write_style(w: &mut Writer, doc: &Document, style: &Style, names: &mut HashSet<String>) {
+/// A style, under a name that is not among `names` yet.
+pub(crate) fn write_style(
+    w: &mut Writer,
+    doc: &Document,
+    style: &Style,
+    names: &mut HashSet<String>,
+) {
     let builtin_name = word_builtin_name(&style.id);
     let is_builtin = builtin_name.is_some();
     let mut name = builtin_name.unwrap_or_else(|| style.name.trim().to_owned());
@@ -1106,42 +1133,13 @@ fn write_style(w: &mut Writer, doc: &Document, style: &Style, names: &mut HashSe
 }
 
 fn numbering_part(doc: &Document, numbering: &NumberingIds) -> String {
-    const BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
-    const FORMATS: [&str; 3] = ["decimal", "lowerLetter", "lowerRoman"];
     let mut w = Writer::new();
     w.open("w:numbering", &[("xmlns:w", NS_W)]);
     for (list_id, num_id) in &numbering.ids {
         let Some(list) = doc.list(*list_id) else {
             continue;
         };
-        let abstract_id = (num_id - 1).to_string();
-        w.open("w:abstractNum", &[("w:abstractNumId", &abstract_id)]);
-        w.empty(
-            "w:nsid",
-            &[("w:val", &format!("{:08X}", 0x4B4E_0000 + num_id))],
-        );
-        w.empty("w:multiLevelType", &[("w:val", "hybridMultilevel")]);
-        for level in 0..9usize {
-            let ilvl = level.to_string();
-            w.open("w:lvl", &[("w:ilvl", &ilvl)]);
-            // The list's start number is that of its top level; nested
-            // levels count from 1, as nested Markdown and HTML lists do.
-            let start = if level == 0 { list.start } else { 1 };
-            w.empty("w:start", &[("w:val", &start.to_string())]);
-            let (format, text) = match list.kind {
-                ListKind::Bullet => ("bullet", BULLETS[level % 3].to_owned()),
-                ListKind::Ordered => (FORMATS[level % 3], format!("%{}.", level + 1)),
-            };
-            w.empty("w:numFmt", &[("w:val", format)]);
-            w.empty("w:lvlText", &[("w:val", &text)]);
-            w.empty("w:lvlJc", &[("w:val", "left")]);
-            w.open("w:pPr", &[]);
-            let left = (420 * (level + 1)).to_string();
-            w.empty("w:ind", &[("w:left", &left), ("w:hanging", "420")]);
-            w.close("w:pPr");
-            w.close("w:lvl");
-        }
-        w.close("w:abstractNum");
+        write_list(&mut w, list, num_id - 1, 0x4B4E_0000 + num_id);
     }
     for num_id in numbering.ids.values() {
         w.open("w:num", &[("w:numId", &num_id.to_string())]);
@@ -1150,6 +1148,36 @@ fn numbering_part(doc: &Document, numbering: &NumberingIds) -> String {
     }
     w.close("w:numbering");
     w.finish()
+}
+
+/// The `w:abstractNum` of a list. `nsid` tells it from those of others.
+pub(crate) fn write_list(w: &mut Writer, list: &ListDef, id: usize, nsid: usize) {
+    const BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
+    const FORMATS: [&str; 3] = ["decimal", "lowerLetter", "lowerRoman"];
+    w.open("w:abstractNum", &[("w:abstractNumId", &id.to_string())]);
+    w.empty("w:nsid", &[("w:val", &format!("{nsid:08X}"))]);
+    w.empty("w:multiLevelType", &[("w:val", "hybridMultilevel")]);
+    for level in 0..9usize {
+        let ilvl = level.to_string();
+        w.open("w:lvl", &[("w:ilvl", &ilvl)]);
+        // The list's start number is that of its top level; nested
+        // levels count from 1, as nested Markdown and HTML lists do.
+        let start = if level == 0 { list.start } else { 1 };
+        w.empty("w:start", &[("w:val", &start.to_string())]);
+        let (format, text) = match list.kind {
+            ListKind::Bullet => ("bullet", BULLETS[level % 3].to_owned()),
+            ListKind::Ordered => (FORMATS[level % 3], format!("%{}.", level + 1)),
+        };
+        w.empty("w:numFmt", &[("w:val", format)]);
+        w.empty("w:lvlText", &[("w:val", &text)]);
+        w.empty("w:lvlJc", &[("w:val", "left")]);
+        w.open("w:pPr", &[]);
+        let left = (420 * (level + 1)).to_string();
+        w.empty("w:ind", &[("w:left", &left), ("w:hanging", "420")]);
+        w.close("w:pPr");
+        w.close("w:lvl");
+    }
+    w.close("w:abstractNum");
 }
 
 #[cfg(test)]

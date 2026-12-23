@@ -30,8 +30,6 @@ pub(crate) struct Pictures<'p, 'b> {
     /// The bytes read so far.
     total: u64,
     limit: u64,
-    /// Whether a picture was left out for the limit.
-    over_limit: bool,
 }
 
 impl<'p, 'b> Pictures<'p, 'b> {
@@ -45,7 +43,6 @@ impl<'p, 'b> Pictures<'p, 'b> {
             parts: HashMap::new(),
             total: 0,
             limit,
-            over_limit: false,
         }
     }
 
@@ -58,7 +55,6 @@ impl<'p, 'b> Pictures<'p, 'b> {
         id: &str,
         warnings: &mut Warnings,
     ) -> Option<ImageData> {
-        self.over_limit = false;
         let part = picture_part(rels, id)?;
         if let Some(read) = self.parts.get(part) {
             return read.clone();
@@ -68,22 +64,14 @@ impl<'p, 'b> Pictures<'p, 'b> {
         read
     }
 
-    /// Whether the last picture asked for was left out for the limit,
-    /// which its own warning reports.
-    pub fn over_limit(&self) -> bool {
-        self.over_limit
-    }
-
     fn read(&mut self, part: &str, warnings: &mut Warnings) -> Option<ImageData> {
-        self.over_limit = self.total >= self.limit;
-        if self.over_limit {
+        if self.total >= self.limit {
             warnings.add(Warning::PictureLimit);
             return None;
         }
         let bytes = self.package.read(part).ok()??;
         let size = bytes.len() as u64;
-        self.over_limit = self.total + size > self.limit;
-        if self.over_limit {
+        if self.total + size > self.limit {
             warnings.add(Warning::PictureLimit);
             return None;
         }
@@ -129,14 +117,13 @@ mod tests {
         assert!(pictures.get(&rels, "rId2", &mut warnings).is_some());
         assert_eq!(pictures.total, 89);
         assert_eq!(picture_part(&rels, "rId1"), picture_part(&rels, "rId2"));
-        assert!(warnings.into_messages().is_empty());
+        assert!(warnings.messages().is_empty());
 
         let mut warnings = Warnings::default();
         assert!(pictures.get(&rels, "rId3", &mut warnings).is_none());
-        assert!(pictures.over_limit());
         assert_eq!(pictures.total, 89);
         assert_eq!(
-            warnings.into_messages(),
+            warnings.messages(),
             [Warning::PictureLimit.message().to_owned()]
         );
         // Neither a missing relationship nor one that is not a picture
@@ -144,7 +131,6 @@ mod tests {
         let mut warnings = Warnings::default();
         assert!(pictures.get(&rels, "rId4", &mut warnings).is_none());
         assert!(pictures.get(&rels, "rId9", &mut warnings).is_none());
-        assert!(!pictures.over_limit());
-        assert!(warnings.into_messages().is_empty());
+        assert!(warnings.messages().is_empty());
     }
 }

@@ -183,6 +183,7 @@ pub fn save(
         }
         let file = kernova_pptx::export_as(presentation, kind_of(path))?;
         saved.signature_removed = file.signature_removed;
+        saved.look_lost = file.look_lost;
         Ok(file.bytes)
     })?;
     Ok(saved)

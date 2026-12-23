@@ -17,6 +17,8 @@ mod page_numbers;
 mod page_setup;
 mod paragraph;
 mod ribbon;
+#[cfg(test)]
+mod saving_tests;
 mod style_names;
 mod styles;
 mod title_bar;
@@ -33,7 +35,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_document::{Document, Origin};
 use kernova_editor::{Editor, EditorEvent};
-use kernova_format::Format;
+use kernova_format::{FileStamp, Format};
 use neo_ui::{Toast, ZoomControl};
 use ribbon::{FormatControls, RibbonState, ToggleRibbon};
 use std::path::{Path, PathBuf};
@@ -186,7 +188,10 @@ struct FileInfo {
     format: Format,
     /// What could not be imported from the file, which saving over it
     /// would lose; empty once the person agreed to that or saved elsewhere.
+    /// A Word file has none: a document takes what it does not show along.
     dropped: Vec<String>,
+    /// The file as it was when it was opened or saved here.
+    stamp: Option<FileStamp>,
 }
 
 /// What to do once unsaved changes are dealt with.
@@ -203,6 +208,8 @@ pub struct Workspace {
     /// Set once the user agreed to close, so the next close goes through.
     closing: bool,
     busy: bool,
+    /// The file whose macros the person agreed to leave out.
+    macros_agreed: Option<PathBuf>,
     /// The document's right-click menu, while it is open.
     context_menu: Option<neo_ui::PointMenu>,
     /// 文件's backstage view and its page, while it is open.
@@ -290,6 +297,7 @@ impl Workspace {
             file: None,
             closing: false,
             busy: false,
+            macros_agreed: None,
             context_menu: None,
             backstage: None,
             backstage_focus: cx.focus_handle(),
@@ -447,6 +455,7 @@ impl Workspace {
     /// Another document is about to take the place of the open one: agents
     /// and the assistant know only the old one.
     fn document_replaced(&mut self, cx: &mut Context<Self>) {
+        self.macros_agreed = None;
         crate::agents::file_replaced(cx);
         self.sidebar.file_replaced(cx);
     }
@@ -495,32 +504,38 @@ impl Workspace {
         cx.notify();
         let task = cx.background_spawn({
             let path = path.clone();
-            async move { kernova_format::open(&path) }
+            async move {
+                let stamp = FileStamp::of(&path);
+                kernova_format::open(&path).map(|(format, imported)| (format, imported, stamp))
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok((format, imported)) => {
+                    Ok((format, imported, stamp)) => {
                         this.remember_recent(&path, cx);
                         this.file = Some(FileInfo {
                             path,
                             format,
-                            dropped: imported.warnings.clone(),
+                            dropped: format.lost_on_saving(&imported.warnings),
+                            stamp,
                         });
                         this.document_replaced(cx);
                         this.editor
                             .update(cx, |editor, cx| editor.set_document(imported.document, cx));
                         this.update_title(window, cx);
                         this.focus_editor(window, cx);
-                        if !imported.warnings.is_empty() {
+                        let told = if format == Format::Docx {
+                            told_on_opening(&imported.kept, &imported.warnings)
+                        } else {
                             let message = imported.warnings.join("\n");
-                            this.notify(
-                                Toast::warning(message).title("部分内容未能完整导入"),
-                                window,
-                                cx,
-                            );
+                            (!message.is_empty())
+                                .then(|| Toast::warning(message).title("部分内容未能完整导入"))
+                        };
+                        if let Some(told) = told {
+                            this.notify(told, window, cx);
                         }
                     }
                     Err(error) => this.notify(
@@ -564,20 +579,29 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (directory, name) = match &self.file {
-            Some(file) => (
-                file.path
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(default_directory),
-                file.path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "未命名文档.knd".to_owned()),
-            ),
-            None => (default_directory(), "未命名文档.knd".to_owned()),
-        };
-        let path = cx.prompt_for_new_path(&directory, Some(&name));
+        let name = self
+            .file
+            .as_ref()
+            .and_then(|file| file.path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未命名文档.knd".to_owned());
+        self.choose_save_path_as(&name, next, window, cx);
+    }
+
+    /// Asks where to save, with a name to start from.
+    fn choose_save_path_as(
+        &mut self,
+        name: &str,
+        next: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self
+            .file
+            .as_ref()
+            .and_then(|file| file.path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(default_directory);
+        let path = cx.prompt_for_new_path(&directory, Some(name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut path))) = path.await else {
                 return;
@@ -591,6 +615,7 @@ impl Workspace {
                     path,
                     format,
                     dropped: Vec::new(),
+                    stamp: None,
                 };
                 this.write(file, next, window, cx)
             });
@@ -598,8 +623,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Saves to `file`, first asking whether to, if it is the file the
-    /// document came from and saving would lose what could not be imported.
+    /// Saves to `file`, first asking whether to where saving loses
+    /// something: what could not be imported from the file it came from, or
+    /// macros that a file of this kind cannot hold.
     fn write(
         &mut self,
         file: FileInfo,
@@ -612,15 +638,31 @@ impl Workspace {
             .as_ref()
             .filter(|current| !current.dropped.is_empty() && same_file(&current.path, &file.path))
             .map(|current| current.dropped.clone());
-        let Some(lost) = lost else {
-            self.write_now(file, next, window, cx);
-            return;
-        };
         let name = file
             .path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let Some(lost) = lost else {
+            let macros_go = self.macros_agreed.as_ref() != Some(&file.path)
+                && kernova_format::loses_macros(
+                    &file.path,
+                    file.format,
+                    self.editor.read(cx).document(),
+                );
+            if macros_go {
+                self.ask_about_macros(name, file, next, window, cx);
+                return;
+            }
+            // The stamp of the file as this window last knew it.
+            let known = self
+                .file
+                .as_ref()
+                .filter(|current| same_file(&current.path, &file.path))
+                .and_then(|current| current.stamp.clone());
+            self.write_now(file, known, next, window, cx);
+            return;
+        };
         let mut detail = vec!["打开这个文件时，以下内容没有导入 Kernova：".to_owned()];
         detail.extend(lost.iter().map(|line| format!("· {line}")));
         detail.push("保存到原文件后，这些内容将永久丢失。建议另存为新文件，保留原文件。".into());
@@ -640,15 +682,102 @@ impl Workspace {
             cx,
             move |this, answer, window, cx| match answer {
                 0 => this.choose_save_path(next.clone(), window, cx),
-                1 => this.write_now(file.clone(), next.clone(), window, cx),
+                1 => {
+                    let mut file = file.clone();
+                    file.dropped.clear();
+                    if let Some(current) = this.file.as_mut() {
+                        current.dropped.clear();
+                    }
+                    this.write(file, next.clone(), window, cx)
+                }
                 _ => {}
             },
         );
     }
 
+    fn ask_about_macros(
+        &mut self,
+        name: String,
+        file: FileInfo,
+        next: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let question = confirm::Question {
+            title: format!("“{name}”里不能有宏"),
+            detail: vec![
+                "这个文档带着宏。Kernova 不运行宏，只替你留着；这种格式的文件放不下它们。".into(),
+                "要留着宏，请存成 .docm。".into(),
+            ],
+            choices: vec![
+                confirm::Choice::primary("存成 .docm…"),
+                confirm::Choice::danger("去掉宏再保存"),
+                confirm::Choice::normal("取消"),
+            ],
+            escape: Some(2),
+        };
+        self.ask(
+            question,
+            window,
+            cx,
+            move |this, answer, window, cx| match answer {
+                0 => {
+                    let name = file.path.with_extension("docm");
+                    let name = name.file_name().unwrap_or_default().to_string_lossy();
+                    this.choose_save_path_as(&name, next.clone(), window, cx)
+                }
+                1 => {
+                    this.macros_agreed = Some(file.path.clone());
+                    this.write(file.clone(), next.clone(), window, cx)
+                }
+                _ => {}
+            },
+        );
+    }
+
+    /// Another program changed the file since: saving would undo that.
+    fn ask_about_other_changes(
+        &mut self,
+        file: FileInfo,
+        next: Option<AfterSave>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = file
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let question = confirm::Question {
+            title: format!("“{name}”在别处改过了"),
+            detail: vec![
+                "在这里打开以后，别的程序又改了这个文件。现在保存会盖掉那边的改动。".into(),
+            ],
+            choices: vec![
+                confirm::Choice::primary("另存为…"),
+                confirm::Choice::danger("仍然覆盖"),
+                confirm::Choice::normal("取消"),
+            ],
+            escape: Some(2),
+        };
+        self.ask(
+            question,
+            window,
+            cx,
+            move |this, answer, window, cx| match answer {
+                0 => this.choose_save_path(next.clone(), window, cx),
+                1 => this.write_now(file.clone(), None, next.clone(), window, cx),
+                _ => {}
+            },
+        );
+    }
+
+    /// Saves without asking, unless the file is not what `known` says any
+    /// more.
     fn write_now(
         &mut self,
         mut file: FileInfo,
+        known: Option<FileStamp>,
         next: Option<AfterSave>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -661,15 +790,23 @@ impl Workspace {
         cx.notify();
         let task = cx.background_spawn({
             let path = file.path.clone();
-            async move { kernova_format::save(&path, file.format, &doc) }
+            async move {
+                if known.is_some_and(|known| known.is_outdated(&path)) {
+                    return Ok(None);
+                }
+                let saved = kernova_format::save(&path, file.format, &doc)?;
+                Ok(Some((saved, FileStamp::of(&path))))
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let result: Result<_, kernova_format::FormatError> = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => {
+                    Ok(None) => this.ask_about_other_changes(file, next, window, cx),
+                    Ok(Some((saved, stamp))) => {
                         this.remember_recent(&file.path, cx);
+                        file.stamp = stamp;
                         let lossy = !file.format.is_lossless();
                         let format = file.format;
                         this.file = Some(file.clone());
@@ -679,7 +816,8 @@ impl Workspace {
                         // Changed meanwhile, as by the assistant: that is to
                         // be saved too before the document goes.
                         if next.is_some() && this.editor.read(cx).is_modified() {
-                            return this.write_now(file, next, window, cx);
+                            let known = file.stamp.clone();
+                            return this.write_now(file, known, next, window, cx);
                         }
                         if lossy {
                             this.notify(
@@ -691,15 +829,32 @@ impl Workspace {
                                 cx,
                             );
                         }
-                        if let Some(next) = next {
+                        if saved.signature_removed {
+                            this.notify(
+                                Toast::info(
+                                    "这个文件有过数字签名。签名是给改动以前的内容签的，改了就不再有效，已经去掉。",
+                                ),
+                                window,
+                                cx,
+                            );
+                        }
+                        // The document stays open for them to decide.
+                        if let Some(message) = saved.look_message("knd") {
+                            this.notify(Toast::warning(message), window, cx);
+                        } else if let Some(next) = next {
                             this.carry_on(next, window, cx);
                         }
                     }
-                    Err(error) => this.notify(
-                        Toast::error(error.to_string()).title("保存失败"),
-                        window,
-                        cx,
-                    ),
+                    Err(error) => {
+                        this.notify(
+                            Toast::error(error.to_string()).title("保存失败"),
+                            window,
+                            cx,
+                        );
+                        // What could not be saved is not to wait for a copy.
+                        this.unsaved_edits = true;
+                        this.autosave(cx);
+                    }
                 }
                 cx.notify();
             });
