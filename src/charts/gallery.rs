@@ -6,12 +6,13 @@ use super::names::{kind_name, kind_use};
 use super::tiles::ChartTiles;
 use super::{ChartHost, Choice, MOST_TRIED, Purpose, REST, Start, fitting, put, size_of};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use kernova_chart::ChartKind::{self, *};
 use kernova_chart::Family;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
-use neo_ui::{Button, Popover};
+use neo_ui::{Button, HoverRow, Popover, RowSurface};
 
 /// A button of the ribbon and the kinds its gallery offers.
 struct Sort {
@@ -238,6 +239,16 @@ fn button<H: ChartHost>(
         .children(panel)
 }
 
+/// The fill of a tile under the pointer. In the dark the look's own is hardly
+/// to be told from the menu.
+fn under_the_pointer(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match theme.is_dark() {
+        true => theme.foreground.opacity(0.12),
+        false => theme.list_hover,
+    }
+}
+
 /// A gallery: the kinds in their groups, and the way to all the others.
 fn panel<H: ChartHost>(
     host: &mut H,
@@ -248,33 +259,36 @@ fn panel<H: ChartHost>(
     let colors = host.chart_look(Purpose::Insert, cx).colors;
     let tiles = host.chart_menus().tiles.clone();
     let muted = cx.theme().muted_foreground;
-    let groups = sort.kinds.iter().map(|(name, kinds)| {
+    let mut groups = Vec::new();
+    for (name, kinds) in sort.kinds {
         let kinds = kinds.iter().map(|kind| {
             let kind = *kind;
-            let button = Button::new(("chart-kind", kind as usize))
-                .ghost()
-                .h_auto()
+            let said = format!("{}\n{}", kind_name(kind), kind_use(kind));
+            HoverRow::new(("chart-kind", kind as usize), window, cx)
+                .surface(RowSurface::Page)
+                .hover_fill(under_the_pointer(cx))
+                .focusable()
+                .w_auto()
                 .p_1()
-                .accessibility_label(kind_name(kind))
-                .tooltip(format!("{}\n{}", kind_name(kind), kind_use(kind)))
+                .aria_label(kind_name(kind))
+                .tooltip(move |window, cx| Tooltip::new(said.clone()).build(window, cx))
                 .child(tiles.tile(kind, &colors, window, cx))
-                .on_click(cx.listener(move |host, _, window, cx| {
-                    close(host, cx);
-                    put(host, Purpose::Insert, &Choice::of(kind), window, cx);
-                }));
-            // The button hears of the pointer itself, for its look.
-            div()
-                .id(("chart-kind-around", kind as usize))
                 .on_hover(cx.listener(move |host, on: &bool, window, cx| {
                     point_at(host, kind, *on, window, cx)
                 }))
-                .child(button)
+                .on_click(cx.listener(move |host, _, window, cx| {
+                    close(host, cx);
+                    put(host, Purpose::Insert, &Choice::of(kind), window, cx);
+                }))
         });
-        v_flex()
-            .gap_1()
-            .child(div().text_xs().text_color(muted).child(*name))
-            .child(div().flex().flex_wrap().gap_1().children(kinds))
-    });
+        let kinds: Vec<_> = kinds.collect();
+        groups.push(
+            v_flex()
+                .gap_1()
+                .child(div().text_xs().text_color(muted).child(*name))
+                .child(div().flex().flex_wrap().gap_1().children(kinds)),
+        );
+    }
     let more = Button::new("chart-more")
         .ghost()
         .small()
@@ -291,7 +305,7 @@ fn panel<H: ChartHost>(
         .max_h((window.viewport_size().height - px(220.0)).max(px(200.0)))
         .overflow_y_scroll()
         .gap_2()
-        .children(groups.collect::<Vec<_>>())
+        .children(groups)
         .child(div().h(px(1.0)).flex_none().bg(cx.theme().border))
         .child(div().flex().child(more))
 }

@@ -15,7 +15,9 @@ use kernova_chart::model::Kind;
 use kernova_chart::recommend::recommend;
 use kernova_chart::{Chart, ChartKind, Family};
 use kernova_editor::chart_view::ChartSketch;
-use neo_ui::{Button, Checkbox, Dialog, DialogFooter, Segmented, Select, SelectOption};
+use neo_ui::{
+    Button, Checkbox, Dialog, DialogFooter, HoverRow, RowSurface, Segmented, Select, SelectOption,
+};
 use std::rc::Rc;
 
 /// How wide the dialog is, and what its edges take of that, in pixels.
@@ -409,19 +411,19 @@ impl ChartForm {
         let families = Family::ALL.iter().map(|family| {
             let family = *family;
             let chosen = self.family == family;
-            Button::new(("chart-family", family as usize))
-                .ghost()
-                .xsmall()
-                .w_full()
-                .accessibility_label(family_name(family))
-                .justify_start()
+            HoverRow::new(("chart-family", family as usize), window, cx)
+                .surface(RowSurface::Page)
+                .focusable()
+                .h(px(28.0))
+                .px_2()
+                .gap_2()
+                .aria_label(family_name(family))
                 .child(
                     self.tiles
                         .small(first_of(family), &self.look.colors, window, cx),
                 )
                 .child(family_name(family))
                 .selected(chosen)
-                .aria_selected(chosen)
                 .on_click(cx.listener(move |form, _, _, cx| {
                     if form.family != family {
                         form.family = family;
