@@ -775,6 +775,39 @@ pub(super) fn command(
     settle(window, cx);
 }
 
+#[gpui_kit::test]
+async fn a_standard_fill_stays_when_the_theme_changes(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    let fill = |a1: &str, cx: &mut TestAppContext| style_at(&book, a1, cx).fill.expect("a fill");
+    let pick = |part: &'static str, place: usize, cx: &mut TestAppContext| {
+        click_id(window, "fill-color-arrow".into(), cx);
+        let grid = gpui_kit::ElementId::from((gpui_kit::ElementId::from("fill-color-menu"), part));
+        let swatch = gpui_kit::SharedString::from(format!("swatch-{place}"));
+        click_id(window, (grid, swatch).into(), cx);
+    };
+    go_to(window, &book, "A1", cx);
+    pick("standard", 2, cx);
+    go_to(window, &book, "B1", cx);
+    pick("theme", 7, cx);
+    // They look the same until the theme changes.
+    let orange = Color::rgb(0xFF, 0xC0, 0);
+    assert_eq!(fill("A1", cx), orange);
+    assert_eq!(fill("B1", cx).to_hex(), orange.to_hex());
+    let green = Color::rgb(0x1F, 0x8A, 0x70);
+    command(window, &book, cx, |book, _, cx| {
+        let edited = book.grid.update(cx, |grid, _| {
+            grid.delegate_mut().edit(|tx| {
+                let mut theme = tx.workbook().theme().clone();
+                theme.colors.accents[3] = green;
+                tx.set_theme(theme)
+            })
+        });
+        edited.expect("the theme changes");
+    });
+    assert_eq!(fill("A1", cx), orange);
+    assert_eq!(fill("B1", cx).to_hex(), green.to_hex());
+}
+
 /// What the options of the open list read.
 fn listed(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<String> {
     cx.update_window(window, |_, window, _| {

@@ -30,7 +30,7 @@ pub(crate) use line::{LineMenu, some_line};
 use gpui_kit::{App, ElementId, Global, Window};
 use kernova_slides::{Color, Palette};
 use neo_look::Hex;
-use neo_ui::ColourMenu;
+use neo_ui::{ColourMenu, ColourPick};
 use std::rc::Rc;
 
 /// The theme a menu picks colours from and draws its pictures in.
@@ -45,10 +45,10 @@ pub(crate) struct LooksTheme {
 }
 
 impl LooksTheme {
-    /// A colour a menu gave back: the theme's that it shows there, so that
-    /// it changes with the theme, or else that colour as it is.
-    pub(crate) fn picked(&self, hex: Hex) -> Color {
-        crate::colours::picked(&self.palette, hex)
+    /// The colour picked in a menu: the theme's if it was picked among the
+    /// theme's, so that it changes with the theme, or else as it is.
+    pub(crate) fn picked(&self, pick: &ColourPick) -> Option<Color> {
+        crate::colours::picked(&self.palette, pick)
     }
 
     /// The text colour that reads best on the page.
@@ -124,8 +124,8 @@ pub(crate) fn recent_colours(cx: &App) -> Vec<Hex> {
         .unwrap_or_default()
 }
 
-pub(crate) fn remember_colour(colour: Hex, cx: &mut App) {
-    ColourMenu::remember(&mut cx.default_global::<Recent>().0, colour);
+pub(crate) fn remember_colour(color: Color, cx: &mut App) {
+    crate::colours::remember(&mut cx.default_global::<Recent>().0, color);
 }
 
 /// A colour menu as the documents' are: 主题颜色 named as Office names
@@ -139,16 +139,8 @@ pub(crate) fn colour_menu(
     cx: &App,
 ) -> ColourMenu {
     let palette = theme.palette;
-    let to_hex = crate::colours::to_hex;
-    let row = |row: &[Color; 10]| row.iter().copied().map(to_hex).collect();
-    ColourMenu::new(id)
-        .theme(palette.rows().iter().map(row).collect())
-        .standard(neo_look::standard_colours())
-        .recent(recent_colours(cx))
-        .more("其他颜色…")
-        .selected(now.map(|color| to_hex(color.resolved(&palette))))
-        .named(move |hex| crate::colours::name(crate::colours::picked(&palette, hex)))
-        .accessibility_label(label)
+    let now = now.map(|color| color.resolved(&palette));
+    crate::colours::menu(id, label, palette, now, &recent_colours(cx))
 }
 
 /// An id made of a menu's id and the name of one of its parts.

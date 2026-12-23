@@ -9,7 +9,8 @@ use super::super::scope::{Alone, Scope, Untold};
 use super::address;
 use kernova_sheet::formula::{Addr, Area, Expr, Reference, is_known, parse};
 use kernova_sheet::{
-    Cell, CellContent, CellRange, CellRef, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
+    Cell, CellContent, CellRange, CellRef, Object, Sheet, SheetId, SheetProps, StyleId, Value,
+    Workbook,
 };
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -134,6 +135,7 @@ impl WorkbookPart {
         sheets.into_iter().all(|(was, now)| match self {
             _ if was.id() != own => {
                 was.props() == now.props()
+                    && was.objects() == now.objects()
                     && was.cell_count() == now.cell_count()
                     && was
                         .cells()
@@ -399,6 +401,15 @@ impl Cells {
         self.ranges.iter().any(|range| range.contains(at)) || self.added.contains(&at)
     }
 
+    /// Whether they are all of a range, as far as that is quick to tell.
+    fn contains_range(&self, range: CellRange) -> bool {
+        let size = |from: u32, to: u32| u64::from(to - from) + 1;
+        let cells = size(range.start.row, range.end.row) * size(range.start.col, range.end.col);
+        let within = |own: &CellRange| own.contains(range.start) && own.contains(range.end);
+        self.ranges.iter().any(within)
+            || cells <= 10_000 && range.iter().all(|at| self.contains(at))
+    }
+
     /// Whether the sheet is as it was apart from these cells, the ones that
     /// were empty, and the sizes of the rows and columns these are in.
     fn rest_kept(&self, was: &Sheet, now: &Sheet) -> bool {
@@ -436,6 +447,33 @@ impl Cells {
             && merges_kept
             && others(old) == others(new)
             && was.cells().all(|(at, _)| kept(at))
+            && self.objects_kept(was, now)
+    }
+
+    /// Whether the charts, shapes and pictures are as they were. Those that
+    /// lie on these cells alone go with them, and are copied with them.
+    fn objects_kept(&self, was: &Sheet, now: &Sheet) -> bool {
+        let own = |object: &Object| {
+            let under = was.cells_under(&object.anchor);
+            under.is_some_and(|under| self.contains_range(under))
+        };
+        let but_place = |object: &Object, of: &Object| Object {
+            anchor: of.anchor,
+            ..object.clone()
+        };
+        let there = was
+            .objects()
+            .into_iter()
+            .all(|old| match now.object(old.id) {
+                Some(new) => old == new || own(old) && *old == but_place(new, old),
+                None => false,
+            });
+        let mut added = now.objects().into_iter();
+        there
+            && added.all(|new| {
+                let copied = |old: &&Object| own(old) && old.kind == new.kind;
+                was.object(new.id).is_some() || was.objects().iter().any(copied)
+            })
     }
 
     /// Whether some of these cells are in a row or a column.

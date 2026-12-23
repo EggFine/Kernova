@@ -8,6 +8,7 @@ use super::charts::{CHART_DESIGN, INSERT};
 use super::find::FindMode;
 use super::grid::{MOST_CELLS, to_cell_range, to_ref};
 use super::paste::Fill;
+use crate::colours;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use kernova_editor::fonts::{self, FontBook};
@@ -18,10 +19,7 @@ use kernova_sheet::{
 use neo_look::Hex;
 use neo_ui::grid::{GridRange, PasteCells};
 use neo_ui::ribbon::{Ribbon, RibbonGroup, RibbonSplitButton, RibbonTab, ribbon_row, ribbon_rows};
-use neo_ui::{
-    Button, ColourMenu, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize,
-    theme_shades,
-};
+use neo_ui::{Button, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize};
 use std::rc::Rc;
 
 actions!(
@@ -140,8 +138,8 @@ pub(super) struct HomeTab {
     /// What the fill and font colour buttons apply: those used last,
     /// Excel's yellow and red to begin with. `None` is no fill, or the
     /// automatic colour.
-    last_fill: Option<Hex>,
-    last_color: Option<Hex>,
+    last_fill: Option<Color>,
+    last_color: Option<Color>,
     last_border: BorderPreset,
     pub(super) painter: Option<Painter>,
 }
@@ -167,8 +165,8 @@ impl HomeTab {
             color_open: false,
             fill_recent: Vec::new(),
             color_recent: Vec::new(),
-            last_fill: Some(Hex::new(0xFF, 0xFF, 0x00)),
-            last_color: Some(Hex::new(0xFF, 0x00, 0x00)),
+            last_fill: Some(Color::rgb(0xFF, 0xFF, 0x00)),
+            last_color: Some(Color::rgb(0xFF, 0x00, 0x00)),
             last_border: BorderPreset::Bottom,
             painter: None,
         }
@@ -207,16 +205,6 @@ pub(super) fn step_size(points: f32, up: bool) -> f32 {
             .find(|size| *size < points - 0.01)
             .unwrap_or(1f32.max(points - 1.))
     }
-}
-
-fn to_hex(color: Color) -> Hex {
-    Hex::new(color.r, color.g, color.b)
-}
-
-fn to_color(hex: Hex) -> Color {
-    let [r, g, b] = hex.parts();
-    let part = |value: f32| (value * 255.).round() as u8;
-    Color::rgb(part(r), part(g), part(b))
 }
 
 /// A format code with one decimal place more (`more`) or less: 0.00 to
@@ -1063,20 +1051,16 @@ impl WorkbookWindow {
                 style.color,
             ),
         };
-        let recent = match what {
-            Colouring::Fill => self.home.fill_recent.clone(),
-            Colouring::Text => self.home.color_recent.clone(),
+        let (menu_id, recent) = match what {
+            Colouring::Fill => ("fill-color-menu", &self.home.fill_recent),
+            Colouring::Text => ("font-color-menu", &self.home.color_recent),
         };
+        let palette = self.sheet_grid(cx).workbook.theme().palette();
         let book = cx.entity().downgrade();
-        let menu = ColourMenu::new(SharedString::from(format!("{id}-menu")))
-            .theme(theme_shades(&neo_look::theme_colours()))
-            .standard(neo_look::standard_colours())
-            .recent(recent)
-            .more("其他颜色…")
-            .selected(now.map(to_hex))
-            .accessibility_label(label)
-            .on_pick(move |colour, _, window, cx| {
-                let _ = book.update(cx, |this, cx| this.apply_colour(what, colour, window, cx));
+        let menu =
+            colours::menu(menu_id, label, palette, now, recent).on_pick(move |pick, window, cx| {
+                let color = colours::picked(&palette, pick);
+                let _ = book.update(cx, |this, cx| this.apply_colour(what, color, window, cx));
             });
         let menu = match what {
             Colouring::Fill => menu.none("无填充"),
@@ -1109,27 +1093,26 @@ impl WorkbookWindow {
     fn apply_colour(
         &mut self,
         what: Colouring,
-        colour: Option<Hex>,
+        color: Option<Color>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let picked = colour.map(to_color);
         match what {
             Colouring::Fill => {
                 self.home.fill_open = false;
-                self.home.last_fill = colour;
-                if let Some(colour) = colour {
-                    ColourMenu::remember(&mut self.home.fill_recent, colour);
+                self.home.last_fill = color;
+                if let Some(color) = color {
+                    colours::remember(&mut self.home.fill_recent, color);
                 }
-                self.restyle(window, cx, |style| style.fill = picked);
+                self.restyle(window, cx, |style| style.fill = color);
             }
             Colouring::Text => {
                 self.home.color_open = false;
-                self.home.last_color = colour;
-                if let Some(colour) = colour {
-                    ColourMenu::remember(&mut self.home.color_recent, colour);
+                self.home.last_color = color;
+                if let Some(color) = color {
+                    colours::remember(&mut self.home.color_recent, color);
                 }
-                self.restyle(window, cx, |style| style.color = picked);
+                self.restyle(window, cx, |style| style.color = color);
             }
         }
     }
