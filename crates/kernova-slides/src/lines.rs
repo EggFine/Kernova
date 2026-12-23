@@ -332,14 +332,6 @@ fn turned(met: Met<Step>) -> Met<Step> {
     }
 }
 
-fn turned_clash(clash: Clash) -> Clash {
-    match clash {
-        Clash::Loses(Side::A) => Clash::Loses(Side::B),
-        Clash::Loses(Side::B) => Clash::Loses(Side::A),
-        Clash::Loser => Clash::Loser,
-    }
-}
-
 /// Two changes to the lines of one table.
 pub(crate) fn lines_meet(
     place: Place,
@@ -669,8 +661,8 @@ fn left_over(long: &[TableLine], short: &[TableLine]) -> Vec<usize> {
     // The best there is for the lines from `at` on once `skipped` are left
     // out: how alike, and whether the next one is.
     let mut best = vec![vec![(0u32, false); more + 1]; short.len() + 1];
-    for skipped in 0..more {
-        best[short.len()][skipped].1 = true;
+    for (_, is_left_out) in best[short.len()].iter_mut().take(more) {
+        *is_left_out = true;
     }
     for at in (0..short.len()).rev() {
         for skipped in (0..=more).rev() {
