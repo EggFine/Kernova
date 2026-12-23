@@ -44,6 +44,8 @@ pub(super) struct Arguments {
     /// is nothing to say.
     gives: Vec<String>,
     result: String,
+    /// Why there is no result yet.
+    lacks: String,
     /// Where cells were picked last: the argument, the place of their
     /// reference in it and its text since, for the next ones to replace.
     picked: Option<(usize, Range<usize>, String)>,
@@ -181,7 +183,8 @@ impl Arguments {
     #[cfg(test)]
     pub(super) fn so_far(&self, workbook: &Workbook, cx: &App) -> (String, Vec<String>, String) {
         let formula = self.formula(workbook, cx);
-        (formula, self.gives.clone(), self.result.clone())
+        let result = format!("{}{}", self.result, self.lacks);
+        (formula, self.gives.clone(), result)
     }
 
     /// How many boxes there are: one for each argument, and of those that
@@ -219,7 +222,7 @@ impl WorkbookWindow {
             // An array's formula is put in with keys of its own.
             let text = match book.array_formula(at) {
                 Some(_) => String::new(),
-                None => book.edit_text(to_cell(at), cx).to_string(),
+                None => book.own_text(at).to_string(),
             };
             let caret = first_call(&text);
             (text, caret)
@@ -328,6 +331,7 @@ impl WorkbookWindow {
             current: Cell::new(call.at),
             gives: Vec::new(),
             result: String::new(),
+            lacks: String::new(),
             picked: None,
             shown: self.sheet_grid(cx).sheet,
             scroll: ScrollHandle::new(),
@@ -412,26 +416,43 @@ impl WorkbookWindow {
             })
             .collect();
         let required = |name: &str| !name.starts_with('[') && name != "...";
-        let missing = arguments
+        let missing: Vec<&str> = arguments
             .help
             .args
             .iter()
             .enumerate()
-            .any(|(at, arg)| required(arg.name) && texts.get(at).is_none_or(String::is_empty));
-        let result = if missing {
-            String::new()
-        } else {
-            let formula = arguments.formula(workbook, cx);
-            workbook
-                .evaluate(sheet, at, formula.trim_start_matches('='))
-                .map(|rows| said(&rows))
-                .unwrap_or_default()
+            .filter(|(at, arg)| required(arg.name) && texts.get(*at).is_none_or(String::is_empty))
+            .map(|(_, arg)| arg.name)
+            .collect();
+        let formula = arguments.formula(workbook, cx);
+        let result = match missing.is_empty() {
+            true => workbook.evaluate(sheet, at, formula.trim_start_matches('=')),
+            false => None,
+        };
+        let lacks = match (&result, &missing[..]) {
+            (Some(_), _) => String::new(),
+            (None, []) => match parse(formula.trim_start_matches('=')) {
+                Err(error) => error.to_string(),
+                Ok(_) => "Kernova 算不出这个公式".into(),
+            },
+            (None, missing) => format!("还要填 {}", missing.join("、")),
         };
         if let Some(arguments) = &mut self.arguments {
             arguments.gives = each;
-            arguments.result = result;
+            arguments.result = result.map(|rows| said(&rows)).unwrap_or_default();
+            arguments.lacks = lacks;
         }
+        self.show_in_bar(Some(formula), cx);
         cx.notify();
+    }
+
+    /// Has the formula bar show the formula so far, or the active cell's
+    /// again.
+    pub(super) fn show_in_bar(&mut self, formula: Option<String>, cx: &mut Context<Self>) {
+        self.grid.update(cx, |grid, cx| {
+            grid.delegate_mut().writing = formula.map(SharedString::from);
+            grid.refresh(cx);
+        });
     }
 
     /// Cells were selected in the sheet while the arguments are filled in:
@@ -543,6 +564,7 @@ impl WorkbookWindow {
             return;
         };
         let formula = arguments.formula(&self.sheet_grid(cx).workbook, cx);
+        self.show_in_bar(None, cx);
         let (sheet, at) = (arguments.sheet, arguments.at);
         let prefs = crate::state::current(cx).typing;
         let result = self.grid.update(cx, |grid, cx| {
@@ -554,6 +576,7 @@ impl WorkbookWindow {
         });
         if let Err(error) = result {
             self.arguments = Some(arguments);
+            self.show_in_bar(Some(formula), cx);
             self.notify(Toast::error(error.to_string()), window, cx);
             return;
         }
@@ -566,6 +589,7 @@ impl WorkbookWindow {
         let Some(arguments) = self.arguments.take() else {
             return;
         };
+        self.show_in_bar(None, cx);
         self.back_to_target(&arguments, window, cx);
         if let Some(typed) = arguments.typed {
             self.grid.update(cx, |grid, cx| {
@@ -701,7 +725,9 @@ impl WorkbookWindow {
                         .gap_2()
                         .border_t_1()
                         .border_color(theme.border)
-                        .child(div().text_xs().text_color(quiet).child(formula))
+                        .when(!self.formula_bar_shown, |foot| {
+                            foot.child(div().text_xs().text_color(quiet).child(formula))
+                        })
                         .child(
                             h_flex()
                                 .gap_1()
@@ -709,6 +735,10 @@ impl WorkbookWindow {
                                 .child("计算结果")
                                 .child(equals(&arguments.result).flex_1().text_sm()),
                         )
+                        .when(!arguments.lacks.is_empty(), |foot| {
+                            let lacks = arguments.lacks.clone();
+                            foot.child(div().text_xs().text_color(quiet).child(lacks))
+                        })
                         .child(
                             h_flex()
                                 .justify_end()

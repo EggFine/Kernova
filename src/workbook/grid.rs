@@ -71,6 +71,8 @@ pub(crate) struct SheetGrid {
     /// The cells that what is being typed is entered into as an array
     /// formula.
     pub(super) entering: Option<CellRange>,
+    /// The formula that 函数参数 has made so far, for the formula bar.
+    pub(super) writing: Option<SharedString>,
     /// What was last selected and its [`Summary`], until something changes:
     /// the status bar asks each time the window is drawn.
     summed: RefCell<Option<(SheetId, GridSelection, Summary)>>,
@@ -104,6 +106,7 @@ impl SheetGrid {
             spill: None,
             spill_colour: Hsla::default(),
             entering: None,
+            writing: None,
             summed: RefCell::default(),
             widened: Widened::default(),
             letters: Rc::default(),
@@ -881,6 +884,25 @@ fn too_many(range: GridRange) -> bool {
         > MOST_CELLS
 }
 
+impl SheetGrid {
+    /// What editing a cell starts from: a formula with its `=`; a value as
+    /// Excel's General format writes it, whatever format it is shown in. A
+    /// cell that a formula has spilled over shows that formula.
+    pub(super) fn own_text(&self, at: CellRef) -> SharedString {
+        if let Some(formula) = self.array_formula(at) {
+            return formula.into();
+        }
+        let filled = self
+            .current_sheet()
+            .cell(at)
+            .is_some_and(|cell| cell.content != CellContent::Value(Value::Empty));
+        if filled {
+            return self.workbook.typed(self.sheet, at).into();
+        }
+        self.spilled_formula(at).unwrap_or_default().into()
+    }
+}
+
 impl GridDelegate for SheetGrid {
     fn cell(&self, at: GridCell, cx: &App) -> Option<CellView> {
         let place = to_ref(at);
@@ -925,22 +947,18 @@ impl GridDelegate for SheetGrid {
         Some(view)
     }
 
-    /// A formula with its `=`; a value as Excel's General format writes it,
-    /// whatever format it is shown in. A cell that a formula has spilled
-    /// over shows that formula.
     fn edit_text(&self, at: GridCell, _: &App) -> SharedString {
-        let at = to_ref(at);
-        if let Some(formula) = self.array_formula(at) {
-            return formula.into();
+        // While 函数参数 is filled in the bar shows its formula, whatever
+        // cells are being picked.
+        match &self.writing {
+            Some(formula) => formula.clone(),
+            None => self.own_text(to_ref(at)),
         }
-        let filled = self
-            .current_sheet()
-            .cell(at)
-            .is_some_and(|cell| cell.content != CellContent::Value(Value::Empty));
-        if filled {
-            return self.workbook.typed(self.sheet, at).into();
-        }
-        self.spilled_formula(at).unwrap_or_default().into()
+    }
+
+    /// Then the formula is made in 函数参数 alone.
+    fn is_editable(&self, _: GridCell, _: &App) -> bool {
+        self.writing.is_none()
     }
 
     fn commit(
@@ -1034,7 +1052,7 @@ impl GridDelegate for SheetGrid {
                         // as itself.
                         match self.current_sheet().cell(to_ref(at)) {
                             Some(cell) if cell.formula_text().is_some() => {
-                                self.edit_text(at, cx).to_string()
+                                self.own_text(to_ref(at)).to_string()
                             }
                             _ => self.workbook.display(self.sheet, to_ref(at)),
                         }
