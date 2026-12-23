@@ -3,7 +3,7 @@
 use super::{EditKind, Editor, Selection, input::delete_selection};
 use crate::layout;
 use gpui_kit::{Context, Pixels, Point, Window, px};
-use kernova_document::{CellRef, Paragraph, Position, TableDef, TableId, Tx};
+use kernova_document::{CellRef, Paragraph, Position, TableDef, TableId, Tx, View};
 
 /// The cell the cursor is in, and its table's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +127,7 @@ impl Editor {
             widths[column] = (widths[column] + points).max(MIN_COLUMN_PT);
         }
         let id = border.table;
-        self.edit(EditKind::Other, window, cx, move |tx, selection| {
+        self.edit(EditKind::Untracked, window, cx, move |tx, selection| {
             tx.update_table(id, |grid| {
                 for (column, width) in grid.columns.iter_mut().zip(&widths) {
                     column.width = *width;
@@ -293,7 +293,24 @@ impl Editor {
                 None => tx.doc().start(),
             }
         };
-        self.edit(EditKind::Other, window, cx, move |tx, selection| {
+        let is_tracked = match command {
+            TableCommand::InsertRowAbove
+            | TableCommand::InsertRowBelow
+            | TableCommand::DeleteRows
+            | TableCommand::DeleteTable => true,
+            TableCommand::DeleteColumns => column_ids.len() == table.columns.len(),
+            TableCommand::InsertColumnLeft
+            | TableCommand::InsertColumnRight
+            | TableCommand::ToggleHeaderRows
+            | TableCommand::ToggleBorders
+            | TableCommand::MergeCells
+            | TableCommand::SplitCell => false,
+        };
+        let kind = match is_tracked {
+            true => EditKind::Other,
+            false => EditKind::Untracked,
+        };
+        self.edit(kind, window, cx, move |tx, selection| {
             Ok(match command {
                 TableCommand::InsertRowAbove => {
                     tx.insert_rows(id, rows.start, rows.len())?;
@@ -316,7 +333,15 @@ impl Editor {
                 }
                 TableCommand::DeleteRows => {
                     tx.remove_rows(id, &row_ids)?;
-                    Selection::collapsed(start_of(tx, rows.start, column0))
+                    // Rows that are only marked as taken out are still there.
+                    let grid = tx.doc().table(id);
+                    let left = grid.and_then(|grid| {
+                        let is_left = |row: &usize| grid.rows[*row].is_shown(View::Final);
+                        let mut below = rows.start.min(grid.rows.len())..grid.rows.len();
+                        let above = || (0..rows.start.min(grid.rows.len())).rfind(is_left);
+                        below.find(is_left).or_else(above)
+                    });
+                    Selection::collapsed(start_of(tx, left.unwrap_or(rows.start), column0))
                 }
                 TableCommand::DeleteColumns if column_ids.len() == table.columns.len() => {
                     Selection::collapsed(tx.remove_table(id)?)

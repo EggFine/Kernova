@@ -142,6 +142,9 @@ pub enum EditorEvent {
     /// Something was to be changed while the text shows as it was
     /// [before the changes](Editor::shows_original), where nothing can be.
     EditRefused,
+    /// Something was changed that is not a tracked change though changes are
+    /// tracked: the document has none of that kind.
+    LeftUntracked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +155,8 @@ enum EditKind {
     /// dragged, are undone together.
     Formatting,
     Other,
+    /// Something that the document has no tracked changes for.
+    Untracked,
 }
 
 /// A paginated document editor.
@@ -457,6 +462,9 @@ impl Editor {
                 self.history.record(transaction);
             }
             self.changed(changes, window, cx);
+            if kind == EditKind::Untracked && self.tracks_changes() {
+                cx.emit(EditorEvent::LeftUntracked);
+            }
         }
         self.selection = after;
         self.last_typing = (kind == EditKind::Typing).then(|| (after.head, Instant::now()));

@@ -376,7 +376,7 @@ impl Editor {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<(), EditError>,
     ) {
-        self.edit(EditKind::Other, window, cx, |tx, selection| {
+        self.edit(EditKind::Untracked, window, cx, |tx, selection| {
             f(tx)?;
             Ok(selection)
         });

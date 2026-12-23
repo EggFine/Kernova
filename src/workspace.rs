@@ -242,6 +242,8 @@ pub struct Workspace {
     sidebar: Sidebar,
     comments: Entity<comments::CommentCards>,
     change_card: Entity<revisions::ChangeCard>,
+    /// Set while the status bar says that the last step is no tracked change.
+    untracked: Option<Task<()>>,
     /// Where the unsaved document is copied for after a crash.
     recovery: Option<Arc<crate::recovery::RecoverySession>>,
     /// Whether the document changed since the last copy.
@@ -276,6 +278,7 @@ impl Workspace {
                     this.update_title(window, cx);
                 }
                 EditorEvent::EditRefused => this.tell_original(window, cx),
+                EditorEvent::LeftUntracked => this.tell_untracked(cx),
                 // Nothing here shows what the pointer is on.
                 EditorEvent::ChangeHovered => return,
                 _ => {}
@@ -335,6 +338,7 @@ impl Workspace {
             sidebar: Sidebar::new(cx),
             comments,
             change_card,
+            untracked: None,
             recovery: live
                 .then(crate::recovery::RecoveryDir::for_user)
                 .flatten()
@@ -1016,6 +1020,7 @@ impl Workspace {
                     .child(format!("{} 个字", editor.word_count())),
             )
             .children(tracking)
+            .children(self.untracked_status(cx))
             .when(roomy && editor.undo_origin() == Some(Origin::Mcp), |row| {
                 row.child(
                     div()

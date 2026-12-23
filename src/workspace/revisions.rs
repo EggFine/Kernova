@@ -11,11 +11,16 @@ pub(crate) use describe::describe;
 
 use super::{TrackChanges, Workspace};
 use crate::author;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use kernova_document::{Stamp, TrackedKind};
 use kernova_editor::layout::Markup;
 use kernova_editor::{Editor, Resolved};
 use neo_ui::{Button, Toast};
+use std::time::Duration;
+
+/// How long the status bar says that a step is no tracked change.
+const UNTRACKED_TOLD: Duration = Duration::from_secs(6);
 
 /// Signs what is changed in `editor` with the name of the person here.
 pub(super) fn sign(editor: &mut Editor) {
@@ -164,6 +169,33 @@ impl Workspace {
                 let _ = workspace.update(cx, |this, cx| this.set_markup(Markup::All, window, cx));
             });
         self.notify(toast, window, cx);
+    }
+
+    /// Says for a while on the status bar that the last step is no tracked
+    /// change. Asking about each would only be in the way.
+    pub(super) fn tell_untracked(&mut self, cx: &mut Context<Self>) {
+        self.untracked = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNTRACKED_TOLD).await;
+            let _ = this.update(cx, |this, cx| {
+                this.untracked = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn untracked_status(&self, cx: &App) -> Option<AnyElement> {
+        self.untracked.as_ref()?;
+        Some(
+            div()
+                .id("untracked-status")
+                .role(Role::Status)
+                .min_w_0()
+                .truncate()
+                .text_color(cx.theme().foreground)
+                .child("这一步不会记成修订")
+                .test_support()
+                .into_any_element(),
+        )
     }
 
     /// `修订：打开` on the status bar while changes are tracked, and which

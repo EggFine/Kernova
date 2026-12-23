@@ -10,10 +10,10 @@ use gpui_kit::{
 };
 use kernova_document::{
     BlockId, Comment, Document, Moment, Origin, Paragraph, Position, Range, Stamp, StyleId,
-    TrackedKind,
+    TableDef, TrackedKind,
 };
-use kernova_editor::Editor;
 use kernova_editor::layout::Markup;
+use kernova_editor::{Editor, TableCommand};
 use std::time::Duration;
 
 /// Wide enough for the notes beside a page, and not.
@@ -372,4 +372,120 @@ async fn the_menu_of_a_change_accepts_it_and_no_card_opens_under_it(cx: &mut Tes
         text(&workspace, cx),
         ["新第一行", "的第二行", "第三行", "第四行"]
     );
+}
+
+/// 甲 moved the first line behind the second, and 乙 took the first row out
+/// of a table after them and put one in at its end.
+fn moved_and_rows() -> Document {
+    let mut builder = Document::builder();
+    for line in ["第一行", "第二行", "第三行"] {
+        builder.push(Paragraph::with_text(line));
+    }
+    let mut doc = builder.build();
+    let blocks: Vec<_> = doc.paragraphs().map(|(id, _)| id).collect();
+    let mut table = None;
+    doc.edit(Origin::User, |tx| {
+        tx.insert_table(Position::new(blocks[2], 9), TableDef::new(3, 2, 300.))?;
+        table = tx.doc().tables().keys().next().copied();
+        tx.update_settings(|settings| settings.track_changes = true)
+    })
+    .unwrap();
+    let table = table.unwrap();
+    doc.edit_by(Origin::User, by("甲"), |tx| {
+        tx.move_blocks(blocks[0], blocks[0], Some(blocks[1]))
+    })
+    .unwrap();
+    doc.edit_by(Origin::User, by("乙"), |tx| {
+        let first = tx.doc().table(table).unwrap().rows[0].id;
+        tx.remove_rows(table, &[first])?;
+        tx.insert_rows(table, 3, 1).map(drop)
+    })
+    .unwrap();
+    doc
+}
+
+#[gpui_kit::test]
+async fn a_card_leads_from_one_end_of_a_move_to_the_other(cx: &mut TestAppContext) {
+    let (window, workspace) = show(moved_and_rows(), WIDE, cx).await;
+    let told = |cx: &TestAppContext| {
+        read(&workspace, cx, |editor| {
+            let change = editor.change_here().unwrap();
+            super::describe(editor.document(), &change)
+        })
+    };
+    click("next-change", window, cx);
+    assert_eq!(told(cx), "已移动“第一行”，原来在这里");
+    click("go-to-other-end", window, cx);
+    assert_eq!(told(cx), "已移动“第一行”到这里");
+    assert!(bounds("change-card", window, cx).is_some());
+    click("go-to-other-end", window, cx);
+    assert_eq!(told(cx), "已移动“第一行”，原来在这里");
+    // Accepting one end is accepting both.
+    click("accept-change", window, cx);
+    assert_eq!(text(&workspace, cx)[..3], ["第二行", "第一行", "第三行"]);
+    let left = kinds(&workspace, cx);
+    assert_eq!(left, [TrackedKind::Deleted, TrackedKind::Inserted]);
+}
+
+#[gpui_kit::test]
+async fn rows_have_cards_though_they_have_no_text(cx: &mut TestAppContext) {
+    let (window, workspace) = show(moved_and_rows(), WIDE, cx).await;
+    let told = read(&workspace, cx, |editor| {
+        let changes = editor.tracked_changes();
+        let told = changes[2..].iter();
+        let told = told.map(|change| super::describe(editor.document(), change));
+        told.collect::<Vec<_>>()
+    });
+    assert_eq!(told, ["删除了表格的 1 行", "插入了表格的 1 行"]);
+    // Anywhere in the row.
+    let first = read(&workspace, cx, |editor| {
+        let change = &editor.tracked_changes()[2];
+        editor.place_of_change(change, point(px(0.), px(0.)))
+    });
+    let at = first.expect("it shows");
+    move_to(point(at.left() + px(60.), at.center().y), 400, window, cx);
+    assert!(bounds("change-card", window, cx).is_some());
+    click("reject-change", window, cx);
+    assert_eq!(kinds(&workspace, cx).len(), 3);
+    let rows = read(&workspace, cx, |editor| {
+        let doc = editor.document();
+        let table = doc.tables().values().next().unwrap();
+        let rows = table.rows.iter();
+        rows.map(|row| (row.inserted().is_some(), row.deleted().is_some()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        rows,
+        [
+            (false, false),
+            (false, false),
+            (false, false),
+            (true, false)
+        ]
+    );
+}
+
+#[gpui_kit::test]
+async fn a_step_that_is_no_tracked_change_is_said_for_a_while(cx: &mut TestAppContext) {
+    let (window, workspace) = show(moved_and_rows(), WIDE, cx).await;
+    press(window, "ctrl-end", cx);
+    press(window, "up", cx);
+    let command = |command: TableCommand, cx: &mut TestAppContext| {
+        act(window, cx, |window, cx| {
+            editor(&workspace, cx)
+                .update(cx, |editor, cx| editor.table_command(command, window, cx))
+        })
+    };
+    command(TableCommand::InsertRowBelow, cx);
+    assert_eq!(kinds(&workspace, cx).len(), 5, "the cursor is in the table");
+    assert!(bounds("untracked-status", window, cx).is_none());
+    command(TableCommand::InsertColumnRight, cx);
+    assert!(bounds("untracked-status", window, cx).is_some());
+    cx.executor().advance_clock(Duration::from_secs(7));
+    settle(window, cx);
+    assert!(bounds("untracked-status", window, cx).is_none());
+    // While changes are not tracked there is nothing to say.
+    press(window, "ctrl-shift-e", cx);
+    command(TableCommand::ToggleBorders, cx);
+    assert!(bounds("untracked-status", window, cx).is_none());
 }

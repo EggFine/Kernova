@@ -162,7 +162,7 @@ impl Editor {
         let (start, end) = self.ordered_selection();
         let Some(address) = address else {
             if start != end {
-                self.edit(EditKind::Other, window, cx, |tx, selection| {
+                self.edit(EditKind::Untracked, window, cx, |tx, selection| {
                     tx.format_text(Range::new(start, end), links::unlink)?;
                     Ok(selection)
                 });
@@ -202,7 +202,7 @@ impl Editor {
                 });
             }
             None => {
-                self.edit(EditKind::Other, window, cx, |tx, selection| {
+                self.edit(EditKind::Untracked, window, cx, |tx, selection| {
                     tx.format_text(Range::new(start, end), |props| links::link(props, &address))?;
                     Ok(selection)
                 });
