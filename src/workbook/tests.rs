@@ -15,6 +15,12 @@ use neo_look::{Look, Motion};
 use neo_ui::grid::{GridCell, GridDelegate as _};
 use std::path::{Path, PathBuf};
 
+mod arguments;
+mod editing;
+mod keys;
+mod marks;
+mod sheets;
+
 thread_local! {
     /// The workbook windows opened on this thread, newest last.
     pub(super) static OPENED: std::cell::RefCell<Vec<gpui_kit::WeakEntity<WorkbookWindow>>> =
@@ -111,10 +117,13 @@ pub(super) fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
     }
 }
 
+/// Presses keys one after another, such as `f2 enter`.
 pub(super) fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
-    cx.update_window(window, |_, window, cx| window.press(keys, cx))
-        .expect("window is open");
-    settle(window, cx);
+    for key in keys.split_whitespace() {
+        cx.update_window(window, |_, window, cx| window.press(key, cx))
+            .expect("window is open");
+        settle(window, cx);
+    }
 }
 
 pub(super) fn click_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) {
@@ -1314,16 +1323,16 @@ async fn columns_fit_their_text_and_number_formats_widen_them(cx: &mut TestAppCo
     // A number that fits as it is, made currency, widens its column
     // instead of turning into #s, in the same step.
     go_to(window, &book, "B2", cx);
-    type_cell(window, "1234567", cx);
+    type_cell(window, "123456", cx);
     go_to(window, &book, "B2", cx);
     assert_eq!(column_width(&book, 1, cx), None);
     click_label(window, "货币格式", cx);
-    assert_eq!(shown(&book, "B2", cx), "¥1,234,567.00");
+    assert_eq!(shown(&book, "B2", cx), "¥123,456.00");
     let widened = column_width(&book, 1, cx).expect("widened");
     assert!(widened > kernova_sheet::DEFAULT_COLUMN_WIDTH, "{widened}");
     press(window, "ctrl-z", cx);
     assert_eq!(column_width(&book, 1, cx), None);
-    assert_eq!(shown(&book, "B2", cx), "1234567");
+    assert_eq!(shown(&book, "B2", cx), "123456");
     // A format that still fits leaves the width alone.
     go_to(window, &book, "D2", cx);
     type_cell(window, "0.5", cx);
@@ -1998,8 +2007,8 @@ async fn a_filter_hides_rows_by_value_and_by_condition(cx: &mut TestAppContext) 
     go_to(window, &book, "A1", cx);
     press(window, "alt-down", cx);
     click_id(window, gpui_kit::ElementId::from("filter-all"), cx);
-    // The list in order: 总计, 橙子, 苹果, 葡萄, 香蕉.
-    for at in [2, 3] {
+    // The list in order, by pinyin: 橙子, 苹果, 葡萄, 香蕉, 总计.
+    for at in [1, 2] {
         click_id(
             window,
             gpui_kit::ElementId::NamedInteger("filter-item".into(), at),
@@ -2129,17 +2138,22 @@ async fn insert_function_finds_a_function_by_what_it_does(cx: &mut TestAppContex
     click_label(window, "搜索函数", cx);
     type_text(window, "四舍五入", cx);
     click_id(window, gpui_kit::ElementId::from("apply-function"), cx);
-    assert_eq!(typed(&book, cx).as_deref(), Some("=ROUND("));
-    type_text(window, "B8,2)", cx);
+    // Its arguments are asked for, one in each box.
+    type_text(window, "B8", cx);
+    press(window, "tab", cx);
+    type_text(window, "2", cx);
     press(window, "enter", cx);
+    assert_eq!(formula_at(&book, "B10", cx), "ROUND(B8,2)");
     assert_eq!(shown(&book, "B10", cx), "0.13");
     // The 公式 tab's menus start a function too.
     go_to(window, &book, "C10", cx);
     click_label(window, "公式", cx);
     click_id(window, gpui_kit::ElementId::from("functions-text"), cx);
     click_menu_item(window, "CLEAN", cx);
-    assert_eq!(typed(&book, cx).as_deref(), Some("=CLEAN("));
+    assert!(has_label(window, "函数参数", cx));
     press(window, "escape", cx);
+    assert!(!has_label(window, "函数参数", cx));
+    assert_eq!(shown(&book, "C10", cx), "");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -2400,4 +2414,513 @@ fn act_book(
     })
     .expect("window is open");
     settle(window, cx);
+}
+
+/// The text the formula bar has for the active cell.
+fn bar_text(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> String {
+    cx.update(|cx| {
+        let grid = book.read(cx).grid.read(cx);
+        grid.edit().read(cx).text(cx).to_string()
+    })
+}
+
+fn has_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) -> bool {
+    cx.update_window(window, |_, window: &mut Window, _| {
+        !window.find_all_by_label(label).is_empty()
+    })
+    .expect("window is open")
+}
+
+fn select_range(
+    window: AnyWindowHandle,
+    book: &Entity<WorkbookWindow>,
+    a1: &str,
+    cx: &mut TestAppContext,
+) {
+    let range = range(a1);
+    select_lines(
+        window,
+        book,
+        Some((range.start.row, range.end.row)),
+        Some((range.start.col, range.end.col)),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+async fn ctrl_shift_enter_fills_the_cells_selected_with_one_formula(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    for (at, text) in [("A1", "1"), ("A2", "2"), ("A3", "3")] {
+        go_to(window, &book, at, cx);
+        type_cell(window, text, cx);
+    }
+    select_range(window, &book, "C1:C4", cx);
+    begin_typing(window, &book, "=A1:A3*10", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(typed(&book, cx), None);
+    let column = |cx: &mut TestAppContext| {
+        ["C1", "C2", "C3", "C4"]
+            .map(|at| shown(&book, at, cx))
+            .join(" ")
+    };
+    assert_eq!(column(cx), "10 20 30 #N/A");
+    assert_eq!(selected(&book, cx), range("C1:C4"));
+    // Each of its cells shows it, in braces.
+    for at in ["C1", "C3", "C4"] {
+        go_to(window, &book, at, cx);
+        assert_eq!(bar_text(&book, cx), "{=A1:A3*10}", "{at}");
+    }
+    // Looked at and left, it stays as it is.
+    press(window, "f2 enter", cx);
+    assert_eq!(column(cx), "10 20 30 #N/A");
+
+    // A part of it cannot be typed over, cleared, or cut out of its rows.
+    go_to(window, &book, "C2", cx);
+    begin_typing(window, &book, "5", cx);
+    press(window, "enter", cx);
+    assert_eq!(
+        typed(&book, cx).as_deref(),
+        Some("5"),
+        "still open, saying why"
+    );
+    press(window, "escape", cx);
+    select_range(window, &book, "C2:D3", cx);
+    press(window, "delete", cx);
+    let told = cx.update_window(window, |_, window, cx| {
+        gpui_kit::component::WindowExt::notifications(window, cx).len()
+    });
+    assert_eq!(told.expect("window is open"), 1, "says why not");
+    assert_eq!(column(cx), "10 20 30 #N/A");
+    assert!(!cx.update(|cx| book.read(cx).grid.read(cx).delegate().can_redo()));
+
+    // Entered anew from any of its cells, with or without the braces.
+    go_to(window, &book, "C3", cx);
+    begin_typing(window, &book, "=A1:A3+1", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(column(cx), "2 3 4 #N/A");
+    begin_typing(window, &book, "{=SUM(A1:A3)}", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(column(cx), "6 6 6 6");
+    press(window, "ctrl-z", cx);
+    assert_eq!(column(cx), "2 3 4 #N/A");
+
+    // Nothing else takes a part of it either: a paste, a fill, a row put in
+    // or taken out, a sort.
+    let steps =
+        |cx: &mut TestAppContext| cx.update(|cx| book.read(cx).grid.read(cx).delegate().revision());
+    let made = steps(cx);
+    select_range(window, &book, "A1:B2", cx);
+    press(window, "ctrl-c", cx);
+    go_to(window, &book, "B3", cx);
+    press(window, "ctrl-v", cx);
+    select_range(window, &book, "C2:C6", cx);
+    press(window, "ctrl-d", cx);
+    select_lines(window, &book, Some((2, 2)), None, cx);
+    act_book(window, &book, cx, |book, window, cx| {
+        book.shift_lines(super::lines::Axis::Rows, true, window, cx);
+        book.shift_lines(super::lines::Axis::Rows, false, window, cx);
+        book.sort_with(range("A1:D4"), Default::default(), window, cx);
+    });
+    assert_eq!(column(cx), "2 3 4 #N/A");
+    assert_eq!(steps(cx), made);
+
+    // Neither does an AI tool.
+    let refused = cx.update(|cx| {
+        book.read(cx).grid.clone().update(cx, |grid, _| {
+            let grid = grid.delegate_mut();
+            let sheet = grid.sheet;
+            let by = crate::file_window::By::Agent("AI".into());
+            grid.edit_by(by, |tx| tx.set_input(sheet, "C2".parse().unwrap(), "5"))
+        })
+    });
+    assert!(refused.is_err());
+    assert_eq!(column(cx), "2 3 4 #N/A");
+    assert_eq!(steps(cx), made);
+
+    // All of it at once can go, and come back.
+    select_range(window, &book, "C1:C4", cx);
+    press(window, "delete", cx);
+    assert_eq!(column(cx), "   ");
+    press(window, "ctrl-z", cx);
+    assert_eq!(column(cx), "2 3 4 #N/A");
+
+    // Text typed with Ctrl+Shift+Enter is text.
+    go_to(window, &book, "E1", cx);
+    begin_typing(window, &book, "一", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(shown(&book, "E1", cx), "一");
+    // One cell: an array formula of one value.
+    go_to(window, &book, "E2", cx);
+    begin_typing(window, &book, "=SUM(A1:A3*A1:A3)", cx);
+    press(window, "ctrl-shift-enter", cx);
+    assert_eq!(shown(&book, "E2", cx), "14");
+    assert_eq!(bar_text(&book, cx), "{=SUM(A1:A3*A1:A3)}");
+    // Typed without them, it is an ordinary formula again.
+    begin_typing(window, &book, "=SUM(A1:A3)", cx);
+    press(window, "enter", cx);
+    go_to(window, &book, "E2", cx);
+    assert_eq!(bar_text(&book, cx), "=SUM(A1:A3)");
+}
+
+#[gpui_kit::test]
+async fn arrays_spill_over_the_cells_around_their_formula(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "=SEQUENCE(3,2)", cx);
+    assert_eq!(shown(&book, "B2", cx), "1");
+    assert_eq!(shown(&book, "C4", cx), "6");
+    // Its cells show where the array ends while one of them is active, and
+    // the formula it is from.
+    let edges = |a1: &str, cx: &mut TestAppContext| {
+        let at = super::grid::to_cell(a1.parse().unwrap());
+        cx.update(|cx| {
+            let grid = book.read(cx).grid.read(cx);
+            let look = grid.delegate().cell(at, cx).and_then(|view| view.look);
+            look.map_or([false; 4], |look| {
+                let borders = &look.borders;
+                [borders.left, borders.top, borders.right, borders.bottom]
+                    .map(|line| line.is_some())
+            })
+        })
+    };
+    go_to(window, &book, "C3", cx);
+    assert_eq!(edges("C3", cx), [false, false, true, false]);
+    assert_eq!(edges("B2", cx), [true, true, false, false]);
+    assert_eq!(bar_text(&book, cx), "=SEQUENCE(3,2)");
+    // Looking at that formula there does not put it there.
+    press(window, "f2 enter", cx);
+    assert_eq!(shown(&book, "B2", cx), "1");
+    go_to(window, &book, "A1", cx);
+    assert_eq!(edges("C3", cx), [false; 4]);
+    // Something typed in the way.
+    go_to(window, &book, "C3", cx);
+    type_cell(window, "x", cx);
+    assert_eq!(shown(&book, "B2", cx), "#SPILL!");
+    assert_eq!(shown(&book, "C4", cx), "");
+    press(window, "ctrl-z", cx);
+    assert_eq!(shown(&book, "C4", cx), "6");
+    // The status bar counts what was spilled too.
+    cx.update(|cx| {
+        let grid = book.read(cx).grid.read(cx);
+        let all = super::grid::to_range(range("B2:C4"));
+        let all = neo_ui::grid::GridSelection::range(all.start, all.end);
+        let summary = grid.delegate().summary(&all);
+        assert_eq!((summary.count, summary.sum), (6, 21.));
+    });
+}
+
+#[gpui_kit::test]
+async fn formulas_wait_for_f9_if_told_to(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "1", cx);
+    go_to(window, &book, "B1", cx);
+    type_cell(window, "=A1*2", cx);
+    click_label(window, "公式", cx);
+    click_label(window, "计算选项", cx);
+    click_menu_item(window, "手动", cx);
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "5", cx);
+    assert_eq!(shown(&book, "B1", cx), "2");
+    assert!(cx.update(|cx| book.read(cx).sheet_grid(cx).workbook.is_stale()));
+    press(window, "f9", cx);
+    assert_eq!(shown(&book, "B1", cx), "10");
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "6", cx);
+    // The status bar says so, and calculates too.
+    click_id(window, "status-stale".into(), cx);
+    assert_eq!(shown(&book, "B1", cx), "12");
+    // What is saved has been calculated.
+    go_to(window, &book, "A1", cx);
+    type_cell(window, "7", cx);
+    act_book(window, &book, cx, |this, _, cx| {
+        this.calculate_before_saving(cx)
+    });
+    assert_eq!(shown(&book, "B1", cx), "14");
+    let saved = cx.update(|cx| book.read(cx).sheet_grid(cx).workbook_to_save());
+    assert!(saved.calculation().manual);
+}
+
+#[gpui_kit::test]
+async fn a_file_that_comes_out_wrong_leaves_a_copy_and_says_where(cx: &mut TestAppContext) {
+    use crate::recovery::{Autosave, RecoveryDir};
+    let dir = folder("wrong", cx);
+    let path = write_sample(&dir, "报表.xlsx", WorkbookFormat::Xlsx);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path.clone(), cx);
+    let recovery = dir.join("recovery");
+    let kept = recovery.clone();
+    act_book(window, &book, cx, move |this, _, _| {
+        this.autosave = Autosave::start(Some(RecoveryDir::at(kept)));
+    });
+    go_to(window, &book, "A2", cx);
+    type_cell(window, "香蕉", cx);
+    go_to(window, &book, "D9", cx);
+    act_book(window, &book, cx, |this, window, cx| {
+        let fault = kernova_format::XlsxFault {
+            sheet: Some(this.sheet_grid(cx).current_sheet().name().to_owned()),
+            cell: Some("A2".parse().unwrap()),
+            detail: "cell".into(),
+        };
+        let error = kernova_format::XlsxError::Check(fault).into();
+        let file = this.file.clone().unwrap();
+        this.could_not_save(error, &file, false, window, cx);
+    });
+    assert!(has_label(
+        window,
+        "“报表.xlsx”没有存上，原来的文件没有动",
+        cx
+    ));
+    click_label(window, "去看这一格", cx);
+    assert_eq!(bar_text(&book, cx), "香蕉");
+    act_book(window, &book, cx, |this, _, _| {
+        if let Some(autosave) = this.autosave.take() {
+            autosave.abandon();
+        }
+    });
+    let orphans = RecoveryDir::at(recovery).orphans();
+    let sheet = |book: &Workbook| book.sheets()[0].id();
+    let copy = orphans[0].load_workbook().unwrap();
+    assert_eq!(copy.display(sheet(&copy), "A2".parse().unwrap()), "香蕉");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn a_circle_is_said_and_can_be_iterated(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "C3", cx);
+    type_cell(window, "=C3+1", cx);
+    assert_eq!(shown(&book, "C3", cx), "#CIRC!");
+    assert!(has_label(window, "循环引用：C3", cx));
+    go_to(window, &book, "A1", cx);
+    click_id(window, "status-circle".into(), cx);
+    assert_eq!(cx.update(|cx| book.read(cx).active_cell(cx)), "C3");
+    click_label(window, "公式", cx);
+    click_label(window, "计算选项", cx);
+    click_menu_item(window, "迭代计算…", cx);
+    click_id(window, "iterate".into(), cx);
+    click_id(window, "apply-iteration".into(), cx);
+    assert_eq!(shown(&book, "C3", cx), "100");
+    assert!(!has_label(window, "循环引用：C3", cx));
+    press(window, "f9", cx);
+    assert_eq!(shown(&book, "C3", cx), "200");
+    assert!(modified(&book, cx));
+}
+
+#[gpui_kit::test]
+async fn colours_picked_from_the_theme_change_with_it(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "字", cx);
+    go_to(window, &book, "B2", cx);
+    click_label(window, "填充颜色选项", cx);
+    click_label(window, "着色 1，淡色 80%", cx);
+    let fill = |cx: &mut TestAppContext| style_at(&book, "B2", cx).fill.expect("a fill");
+    let first = fill(cx);
+    let theme = first.theme_color().expect("a colour of the theme");
+    assert_eq!(theme.slot, kernova_sheet::ThemeSlot::Accent1);
+    // The button does the same again, and says so.
+    go_to(window, &book, "B3", cx);
+    click_label(window, "填充颜色", cx);
+    assert_eq!(style_at(&book, "B3", cx).fill, Some(first));
+    // With another theme it is another colour, in the grid too.
+    let looked = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let grid = book.read(cx).grid.read(cx);
+            let at = super::grid::to_cell("B2".parse().unwrap());
+            grid.delegate()
+                .cell(at, cx)
+                .and_then(|view| view.look.as_ref()?.fill)
+        })
+    };
+    let before = looked(cx);
+    act_book(window, &book, cx, |book, _, cx| {
+        book.grid.update(cx, |grid, cx| {
+            // Whatever fonts this computer has.
+            grid.delegate_mut().set_letters(std::rc::Rc::default());
+            let mut theme = kernova_sheet::Theme::default();
+            theme.colors.accents[0] = kernova_sheet::Color::rgb(0xC0, 0x10, 0x10);
+            theme.fonts.body.latin = "Georgia".to_owned();
+            theme.fonts.body.east_asian = "宋体".to_owned();
+            let sheet = grid.delegate().sheet;
+            grid.delegate_mut()
+                .edit(|tx| {
+                    tx.set_theme(theme)?;
+                    tx.update_style(sheet, range("B2:B3"), |style| {
+                        style.font = Some(kernova_sheet::ThemeFonts::BODY_LATIN.to_owned());
+                    })
+                })
+                .unwrap();
+            cx.notify();
+        })
+    });
+    assert_ne!(fill(cx).to_hex(), first.to_hex());
+    assert_ne!(looked(cx), before);
+    // One of the theme's fonts is two: Chinese has its own.
+    let font = |a1: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let grid = book.read(cx).grid.read(cx);
+            let at = super::grid::to_cell(a1.parse().unwrap());
+            let look = grid.delegate().cell(at, cx).and_then(|view| view.look);
+            look.and_then(|look| look.font.clone())
+                .map(|name| name.to_string())
+        })
+    };
+    assert_eq!(font("B2", cx).as_deref(), Some("宋体"));
+    assert_eq!(font("B3", cx).as_deref(), Some("Georgia"));
+}
+
+#[gpui_kit::test]
+async fn the_grid_has_the_keys_again_after_a_dialog_from_a_menu(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    go_to(window, &book, "B2", cx);
+    click_label(window, "公式", cx);
+    click_label(window, "计算选项", cx);
+    click_menu_item(window, "迭代计算…", cx);
+    assert!(has_label(window, "最多迭代次数", cx));
+    press(window, "escape", cx);
+    assert!(!has_label(window, "最多迭代次数", cx));
+    press(window, "down right", cx);
+    assert_eq!(active(&book, cx), "C3".parse().unwrap());
+}
+
+// ----- A big sheet -------------------------------------------------------------
+
+/// How long things take in a sheet of a million cells: run in release with
+/// `cargo test --release --bin kernova a_million -- --ignored --nocapture`.
+#[ignore = "for reading how long it takes"]
+#[gpui_kit::test]
+async fn a_million_cells_in_the_window(cx: &mut TestAppContext) {
+    use std::time::Instant;
+    let (window, book) = open_book(cx).await;
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1000.;
+    let start = Instant::now();
+    act_book(window, &book, cx, |book, _, cx| {
+        book.grid.update(cx, |grid, cx| {
+            let grid = grid.delegate_mut();
+            let sheet = grid.sheet;
+            grid.edit(|tx| {
+                for row in 0..100_000u32 {
+                    let mixed = row.wrapping_mul(2_654_435_761) >> 7;
+                    let words = ["北京", "上海", "广州", "深圳", "成都", "杭州", "武汉"];
+                    let texts = [
+                        row.to_string(),
+                        words[(mixed % 7) as usize].to_owned(),
+                        (mixed % 100_000).to_string(),
+                        format!("{}.{:02}", mixed % 900, mixed % 97),
+                        format!("2026-{:02}-{:02}", mixed % 12 + 1, mixed % 28 + 1),
+                        format!("客户 {}", mixed % 5000),
+                        format!("=C{0}*D{0}", row + 1),
+                        (mixed % 3).to_string(),
+                        "x".to_owned(),
+                        (row % 50).to_string(),
+                    ];
+                    for (col, text) in texts.iter().enumerate() {
+                        tx.set_input(sheet, CellRef::new(row, col as u32), text)?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            cx.notify();
+        })
+    });
+    println!("filled in {:.0} ms", ms(start));
+    let draw = |cx: &mut TestAppContext| {
+        let start = Instant::now();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .expect("window is open");
+        ms(start)
+    };
+    let mut frames = Vec::new();
+    for step in 0..40u32 {
+        cx.update(|cx| {
+            book.read(cx).grid.clone().update(cx, |grid, cx| {
+                grid.scroll_to(GridCell::new(step * 2_477, 0), cx);
+            })
+        });
+        frames.push(draw(cx));
+    }
+    frames.sort_by(f64::total_cmp);
+    println!(
+        "a frame while scrolling: {:.1} ms, the slowest {:.1}",
+        frames[20], frames[39]
+    );
+    select_range(window, &book, "A1:J100000", cx);
+    println!(
+        "a frame with all selected: {:.1} ms",
+        draw(cx).min(draw(cx))
+    );
+    go_to(window, &book, "C5", cx);
+    let timed = |what: &str,
+                 cx: &mut TestAppContext,
+                 f: &dyn Fn(
+        &mut WorkbookWindow,
+        &mut Window,
+        &mut gpui_kit::Context<WorkbookWindow>,
+    )| {
+        let start = Instant::now();
+        cx.update_window(window, |_, window, cx| {
+            book.update(cx, |this, cx| f(this, window, cx))
+        })
+        .expect("window is open");
+        let done = ms(start);
+        cx.run_until_parked();
+        let settled = ms(start);
+        println!(
+            "{what}: {done:.1} ms, with what follows {settled:.1}, then a frame {:.1}",
+            draw(cx)
+        );
+    };
+    let key = |line, descending| kernova_sheet::SortOptions {
+        keys: vec![kernova_sheet::SortKey { line, descending }],
+        ..Default::default()
+    };
+    timed("sorting by numbers", cx, &|book, window, cx| {
+        book.sort_with(range("A1:J100000"), key(2, false), window, cx)
+    });
+    timed("sorting by text", cx, &|book, window, cx| {
+        book.sort_with(range("A1:J100000"), key(5, true), window, cx)
+    });
+    timed("taking it back", cx, &|book, window, cx| {
+        book.undo(&super::UndoEdit, window, cx)
+    });
+    go_to(window, &book, "B5", cx);
+    timed("filtering by a value", cx, &|book, window, cx| {
+        book.filter_by_active_value(window, cx)
+    });
+    timed("the list of a column", cx, &|book, window, cx| {
+        book.ask_column_filter(window, cx)
+    });
+    press(window, "escape", cx);
+    timed("all of it again", cx, &|book, window, cx| {
+        book.toggle_filter(window, cx)
+    });
+    select_lines(window, &book, Some((50, 50)), None, cx);
+    timed("a row in", cx, &|book, window, cx| {
+        book.shift_lines(super::lines::Axis::Rows, true, window, cx)
+    });
+    timed("a row out", cx, &|book, window, cx| {
+        book.shift_lines(super::lines::Axis::Rows, false, window, cx)
+    });
+    select_range(window, &book, "A1:J20000", cx);
+    timed("bold", cx, &|book, window, cx| {
+        book.restyle(window, cx, |style| style.bold = true)
+    });
+    go_to(window, &book, "C5", cx);
+    timed("one number", cx, &|book, _, cx| {
+        book.grid.update(cx, |grid, cx| {
+            let sheet = grid.delegate().sheet;
+            let at = CellRef::new(4, 2);
+            let grid = grid.delegate_mut();
+            grid.edit(|tx| tx.set_input(sheet, at, "77")).unwrap();
+            cx.notify();
+        })
+    });
+    let start = Instant::now();
+    type_cell(window, "12345", cx);
+    println!("typing a number: {:.1} ms", ms(start));
 }

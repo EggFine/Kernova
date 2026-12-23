@@ -17,7 +17,7 @@ pub fn fix_clock(serial: Option<f64>) {
 }
 
 /// The local date and time as a serial number.
-pub(crate) fn now() -> f64 {
+pub fn now() -> f64 {
     if let Some(fixed) = FIXED.get() {
         return fixed;
     }

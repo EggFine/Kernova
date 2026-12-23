@@ -173,6 +173,36 @@ pub fn general(x: f64) -> String {
     out
 }
 
+/// The same in a column with room for `most` characters: with as many
+/// decimals as fit, and with powers of ten where the whole part does not or
+/// the number is very small. `None` if there is no room even for that.
+pub fn general_in(x: f64, most: usize) -> Option<String> {
+    let full = general(x);
+    if full.len() <= most {
+        return Some(full);
+    }
+    let sign = usize::from(x < 0.0);
+    let mut digits = Decimal::new(x);
+    let whole = sign + digits.point.max(1) as usize;
+    let small = digits.point <= -4;
+    let mut plain = None;
+    if !full.contains('E') && whole <= most {
+        digits.round((most - whole).saturating_sub(1) as i32);
+        let mut out = String::with_capacity(most);
+        if x < 0.0 && !digits.is_zero() {
+            out.push('-');
+        }
+        digits.write(&mut out);
+        // Rounding can make a digit more of it.
+        plain = Some(out).filter(|out| out.len() <= most);
+    }
+    if plain.is_some() && !small && !digits.is_zero() {
+        return plain;
+    }
+    let mut powers = (0..=5).rev().map(|decimals| scientific(x, decimals));
+    powers.find(|text| text.len() <= most).or(plain)
+}
+
 /// `1.23457E+11`, with at most `decimals` digits after the point.
 pub fn scientific(x: f64, decimals: usize) -> String {
     let mut digits = Decimal::new(x);
@@ -280,5 +310,23 @@ mod tests {
         assert_eq!(general(0.000123456789), "0.000123457");
         assert_eq!(general(0.000012345), "0.000012345");
         assert_eq!(general(0.0000123456), "1.23456E-05");
+        // In a standard column of a sheet there is room for eight.
+        for (x, shown) in [
+            (1.0 / 3.0, "0.333333"),
+            (-1.0 / 3.0, "-0.33333"),
+            (1234567.891, "1234568"),
+            (12345.6789, "12345.68"),
+            (99999999.6, "1E+08"),
+            (123456789.0, "1.23E+08"),
+            (-123456789.0, "-1.2E+08"),
+            (0.000012345, "1.23E-05"),
+            (0.5, "0.5"),
+        ] {
+            assert_eq!(general_in(x, 8).as_deref(), Some(shown), "{x}");
+        }
+        assert_eq!(general_in(0.0123, 4).as_deref(), Some("0.01"));
+        assert_eq!(general_in(0.4, 1).as_deref(), Some("0"));
+        assert_eq!(general_in(123456.0, 5).as_deref(), Some("1E+05"));
+        assert_eq!(general_in(123456.0, 4), None);
     }
 }

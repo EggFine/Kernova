@@ -102,23 +102,6 @@ pub fn indexed_color(index: u32) -> Option<Color> {
     Some(Color::rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
 }
 
-/// The default Office theme's colours, in SpreadsheetML's theme order:
-/// lt1, dk1, lt2, dk2, accent1–6, hlink, folHlink.
-pub const DEFAULT_THEME: [Color; 12] = [
-    Color::rgb(0xFF, 0xFF, 0xFF),
-    Color::rgb(0x00, 0x00, 0x00),
-    Color::rgb(0xE7, 0xE6, 0xE6),
-    Color::rgb(0x44, 0x54, 0x6A),
-    Color::rgb(0x44, 0x72, 0xC4),
-    Color::rgb(0xED, 0x7D, 0x31),
-    Color::rgb(0xA5, 0xA5, 0xA5),
-    Color::rgb(0xFF, 0xC0, 0x00),
-    Color::rgb(0x5B, 0x9B, 0xD5),
-    Color::rgb(0x70, 0xAD, 0x47),
-    Color::rgb(0x05, 0x63, 0xC1),
-    Color::rgb(0x95, 0x4F, 0x72),
-];
-
 pub fn border_kind(style: &str) -> Option<BorderKind> {
     Some(match style {
         "thin" | "hair" => BorderKind::Thin,

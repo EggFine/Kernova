@@ -7,9 +7,10 @@
 //! things do not touch each other.
 
 use crate::attribute::{MetaAttribute, ShapeAttribute, SlideAttribute, ThemeAttribute};
+use crate::lines::Place;
 use crate::{
-    EditError, ImageData, ImageId, Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId,
-    SlideSize, TextBody, TextParagraph, TextRun,
+    CommentChange, CommentPlace, EditError, ImageData, ImageId, LineChange, Presentation, Shape,
+    ShapeId, ShapeKind, Slide, SlideId, SlideSize, TextBody, TextParagraph, TextRun,
 };
 use kernova_history::{Attribute, Change, make};
 use kernova_shapes::TextDelta;
@@ -83,6 +84,17 @@ pub enum Step {
         slide: SlideId,
         place: TextPlace,
         delta: TextDelta,
+    },
+    /// Puts a row or a column in a table, or takes one out.
+    Line {
+        slide: SlideId,
+        shape: ShapeId,
+        change: Box<LineChange>,
+    },
+    /// Puts a comment on a slide, changes it or takes it off.
+    Comment {
+        slide: SlideId,
+        change: CommentChange<CommentPlace>,
     },
     SetSlideSize(Change<SlideSize>),
     SetMeta(Box<Change<MetaAttribute>>),
@@ -209,6 +221,19 @@ impl Step {
                 place: *place,
                 delta: delta.inverted(),
             },
+            Step::Line {
+                slide,
+                shape,
+                change,
+            } => Step::Line {
+                slide: *slide,
+                shape: *shape,
+                change: Box::new(change.inverted()),
+            },
+            Step::Comment { slide, change } => Step::Comment {
+                slide: *slide,
+                change: change.inverted(),
+            },
             Step::SetSlideSize(change) => Step::SetSlideSize(change.clone().inverted()),
             Step::SetMeta(change) => Step::SetMeta(back(change)),
             Step::SetTheme(change) => Step::SetTheme(back(change)),
@@ -227,6 +252,10 @@ impl Step {
             Step::Slides(list) => list.added.iter().flat_map(Slide::images).collect(),
             Step::Shapes { list, .. } => list.added.iter().flat_map(Shape::images).collect(),
             Step::SetShape { change, .. } => change.new.images(),
+            Step::Line { change, .. } if change.put_in => {
+                let cells = change.line.cells.iter();
+                cells.filter_map(|cell| fill(&cell.fill)).collect()
+            }
             Step::SetSlide { change, .. } => match &change.new {
                 SlideAttribute::Background(background) => fill(background).into_iter().collect(),
                 _ => Vec::new(),
@@ -310,9 +339,14 @@ impl Slide {
         match step {
             Step::Shapes { slide, list } => *slide == self.id && list.make(&mut self.shapes),
             Step::SetSlide { slide, change } => *slide == self.id && make(change, self),
+            Step::Comment { slide, change } => *slide == self.id && self.make_comment(change),
             Step::SetShape { shape, change, .. } => {
                 let shape = self.shapes.iter_mut().find(|one| one.id == *shape);
                 shape.is_some_and(|shape| shape.make(change))
+            }
+            Step::Line { shape, change, .. } => {
+                let shape = self.shapes.iter_mut().find(|one| one.id == *shape);
+                shape.is_some_and(|shape| shape.make_line(change))
             }
             Step::Text { place, delta, .. } => match place {
                 TextPlace::Notes => {
@@ -341,6 +375,13 @@ impl Shape {
         make(change, self)
     }
 
+    pub(crate) fn make_line(&mut self, change: &LineChange) -> bool {
+        match &mut self.kind {
+            ShapeKind::Table(table) => table.make_line(change),
+            _ => false,
+        }
+    }
+
     fn text_at(&mut self, place: TextPlace) -> Option<&mut TextBody> {
         match (&mut self.kind, place) {
             (ShapeKind::Geometry(geometry), TextPlace::Shape(_)) => Some(&mut geometry.text),
@@ -365,6 +406,19 @@ impl Shape {
     /// The steps that turn the shape into another version of it.
     pub(crate) fn steps_to(&self, slide: SlideId, new: &Shape) -> Vec<Step> {
         let id = self.id;
+        if let (ShapeKind::Table(old), ShapeKind::Table(to)) = (&self.kind, &new.kind) {
+            // Its rows or columns first, and then what else changes.
+            let mut table = old.clone();
+            let lines = table.line_steps_to(Place { slide, shape: id }, to);
+            if let Some(mut steps) = lines {
+                let between = Shape {
+                    kind: ShapeKind::Table(table),
+                    ..self.clone()
+                };
+                steps.extend(between.steps_to(slide, new));
+                return steps;
+            }
+        }
         let changes = ShapeAttribute::changes(self, new);
         let is_other = |change: &Change<_>| matches!(change.new, ShapeAttribute::Kind(_));
         let other = changes.iter().any(is_other);
@@ -453,6 +507,8 @@ impl Presentation {
             }
             Step::SetSlide { slide, .. }
             | Step::SetShape { slide, .. }
+            | Step::Line { slide, .. }
+            | Step::Comment { slide, .. }
             | Step::Text { slide, .. } => {
                 let slide = self.slide_mut(*slide).ok_or(EditError::Mismatch)?;
                 fits(slide.make(step))?;

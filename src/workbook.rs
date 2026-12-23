@@ -6,22 +6,30 @@
 //! and are saved in the format they came in, or as `.kns`, `.xlsx` or
 //! `.csv`.
 
+mod arguments;
+mod arrays;
 mod assistant;
 mod autosave;
+mod calculation;
 mod charts;
 mod find;
 mod formulas;
 mod functions;
 mod grid;
+mod keys;
+mod letters;
 mod lines;
+mod marks;
 mod names;
 mod objects;
 mod paste;
 mod print;
 mod ribbon;
+mod sheets;
 mod sort;
 #[cfg(test)]
 mod tests;
+mod unsaved;
 mod view;
 
 use crate::assistant::{Sidebar, SidebarHost as _};
@@ -36,7 +44,7 @@ use grid::SheetGrid;
 use kernova_format::{FileKind, FileStamp, WorkbookFormat};
 #[cfg(test)]
 use kernova_sheet::{CellRange, CellRef};
-use kernova_sheet::{Revision, SheetId, Workbook};
+use kernova_sheet::{CellStyle, Revision, SheetId, Workbook};
 use neo_ui::chrome::Titlebar;
 use neo_ui::grid::{DataGrid, EditMode, FormulaBar, GridEvent, GridSelection, GridViewState};
 use neo_ui::{Button, SheetTab, SheetTabs, Toast, ZoomControl};
@@ -91,8 +99,11 @@ pub fn bind_keys(cx: &mut App) {
     find::bind_keys(cx);
     print::bind_keys(cx);
     sort::bind_keys(cx);
+    arrays::bind_keys(cx);
+    calculation::bind_keys(cx);
     formulas::bind_keys(cx);
     names::bind_keys(cx);
+    keys::bind_keys(cx);
     objects::bind_keys(cx);
     charts::bind_keys(cx);
     crate::assistant::bind_keys(CONTEXT, cx);
@@ -183,6 +194,8 @@ pub struct WorkbookWindow {
     /// The tab being renamed.
     renaming: Option<u64>,
     bar_expanded: bool,
+    /// The formula found going round in a circle, to say so once.
+    circle: Option<(SheetId, kernova_sheet::CellRef)>,
     /// A CSV file the user agreed to keep only one sheet's values in.
     csv_agreed: Option<PathBuf>,
     /// A file the user agreed to save without macros.
@@ -192,6 +205,9 @@ pub struct WorkbookWindow {
     /// The right-click menu, while it is open.
     context_menu: Option<neo_ui::PointMenu>,
     find: find::FindBar,
+    repeating: keys::Repeating,
+    /// 函数参数, while a function's are filled in.
+    arguments: Option<arguments::Arguments>,
     /// The charts, shapes and pictures over the sheet shown.
     objects: objects::Objects,
     /// The galleries of 插入 → 图表.
@@ -210,8 +226,13 @@ pub struct WorkbookWindow {
 
 impl WorkbookWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let letters = Rc::new(letters::Letters::of(window));
         let grid = cx.new(|cx| {
-            let mut grid = DataGrid::new(SheetGrid::new(Workbook::new()), window, cx);
+            let usual = letters.usual();
+            let book = SheetGrid::new(Workbook::new()).with_letters(letters);
+            let mut grid = DataGrid::new(book, window, cx);
+            let size = letters::text_size(&CellStyle::default());
+            grid.set_default_font(usual, px(size), cx);
             SheetGrid::push_shape(&mut grid, cx);
             grid
         });
@@ -241,11 +262,18 @@ impl WorkbookWindow {
             if let Some(problem) = problem {
                 this.notify(Toast::error(problem), window, cx);
             }
+            this.warn_of_circles(window, cx);
             this.update_title(window, cx);
             cx.notify();
         });
         let edit = grid.read(cx).edit();
-        let typed = cx.observe(&edit, |_, _, cx| cx.notify());
+        let typed = cx.observe(&edit, |this, edit, cx| {
+            // Typing into a cell leaves the pane for it.
+            if edit.read(cx).is_editing() {
+                this.arguments = None;
+            }
+            cx.notify();
+        });
         // The look follows the system from light to dark and back, unless
         // light or dark was picked in 设置.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
@@ -267,11 +295,14 @@ impl WorkbookWindow {
             views: HashMap::new(),
             renaming: None,
             bar_expanded: false,
+            circle: None,
             csv_agreed: None,
             macros_agreed: None,
             home: ribbon::HomeTab::new(window),
             context_menu: None,
             find: find::FindBar::new(window, cx),
+            repeating: Default::default(),
+            arguments: None,
             objects: objects::Objects::new(window, cx),
             chart_menus: Default::default(),
             print: print::PrintState::new(cx),
@@ -366,13 +397,19 @@ impl WorkbookWindow {
         self.after_history(window, cx);
     }
 
+    /// Ctrl+Y: with nothing to redo, it repeats, as in Excel.
     fn redo(&mut self, _: &RedoEdit, window: &mut Window, cx: &mut Context<Self>) {
-        self.grid.update(cx, |grid, cx| {
+        let redone = self.grid.update(cx, |grid, cx| {
             grid.cancel_edit(window, cx);
-            if grid.delegate_mut().redo() {
+            let redone = grid.delegate_mut().redo();
+            if redone {
                 cx.notify();
             }
+            redone
         });
+        if !redone && self.repeat(window, cx) {
+            return;
+        }
         self.after_history(window, cx);
     }
 
@@ -439,6 +476,10 @@ impl WorkbookWindow {
                 let percent = ((now + notches * 15.) / 5.).round() * 5.;
                 self.set_zoom(percent, cx);
             }
+            GridEvent::SelectionChanged => {
+                cx.defer_in(window, |this, window, cx| this.cells_picked(window, cx));
+                cx.notify();
+            }
             _ => cx.notify(),
         }
     }
@@ -455,11 +496,22 @@ impl WorkbookWindow {
     // ----- Sheets ----------------------------------------------------------
 
     /// Shows another sheet, with the selection and the scroll it had, and
-    /// goes to it.
-    fn select_sheet(&mut self, sheet: SheetId, window: &mut Window, cx: &mut Context<Self>) {
+    /// goes to it. What was being typed is kept; a formula that is not
+    /// finished keeps its own sheet shown. Whether `sheet` is shown now.
+    fn select_sheet(
+        &mut self,
+        sheet: SheetId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.commit_typing(window, cx);
+        if self.grid.read(cx).edit().read(cx).is_editing() {
+            return self.sheet_grid(cx).sheet == sheet;
+        }
         if self.show_sheet(sheet, window, cx) {
             self.focus_grid(window, cx);
         }
+        self.sheet_grid(cx).sheet == sheet
     }
 
     /// Shows another sheet; whether it was another.
@@ -489,11 +541,18 @@ impl WorkbookWindow {
     }
 
     fn add_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_sheet_at(None, window, cx);
+    }
+
+    /// Adds a sheet before the one at `index`, or after them all.
+    fn add_sheet_at(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let added = self.grid.update(cx, |grid, _| {
-            grid.delegate_mut().edit(|tx| tx.add_sheet(None, None))
+            grid.delegate_mut().edit(|tx| tx.add_sheet(None, index))
         });
         match added {
-            Ok(sheet) => self.select_sheet(sheet, window, cx),
+            Ok(sheet) => {
+                self.select_sheet(sheet, window, cx);
+            }
             Err(error) => self.notify(Toast::error(error.to_string()), window, cx),
         }
     }
@@ -601,7 +660,9 @@ impl WorkbookWindow {
                         this.views.clear();
                         this.objects.reset();
                         this.grid.update(cx, |grid, cx| {
-                            *grid.delegate_mut() = SheetGrid::new(imported.workbook);
+                            let letters = grid.delegate().letters.clone();
+                            let book = SheetGrid::new(imported.workbook);
+                            *grid.delegate_mut() = book.with_letters(letters);
                             SheetGrid::push_shape(grid, cx);
                             grid.set_selection(GridSelection::cell(Default::default()), cx);
                             grid.refresh(cx);
@@ -649,6 +710,14 @@ impl WorkbookWindow {
                 let _ = grid.commit_edit(neo_ui::grid::CommitMove::Stay, window, cx);
             }
         });
+    }
+
+    /// Before a dialog opens: what is being typed is kept, and the grid has
+    /// the focus, which comes back to it when the dialog closes. A menu
+    /// that the dialog was asked from is gone by then.
+    fn before_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_typing(window, cx);
+        self.focus_grid(window, cx);
     }
 
     /// Saves to the workbook's file, or asks for one; `then_close` closes
@@ -890,6 +959,7 @@ impl WorkbookWindow {
         cx: &mut Context<Self>,
     ) {
         file.dropped.clear();
+        self.calculate_before_saving(cx);
         let book = self.sheet_grid(cx);
         // What is changed after the save is not in it.
         let (workbook, revision) = (book.workbook_to_save(), book.revision());
@@ -938,11 +1008,7 @@ impl WorkbookWindow {
                             window.remove_window();
                         }
                     }
-                    Err(error) => this.notify(
-                        Toast::error(error.to_string()).title("保存失败"),
-                        window,
-                        cx,
-                    ),
+                    Err(error) => this.could_not_save(error, &file, then_close, window, cx),
                 }
                 cx.notify();
             });
@@ -1118,7 +1184,8 @@ impl WorkbookWindow {
                             .unwrap_or(Ok(()))
                     })
                     .on_insert_function(move |window, cx| {
-                        let _ = insert.update(cx, |this, cx| this.ask_insert_function(window, cx));
+                        let _ =
+                            insert.update(cx, |this, cx| this.function_or_arguments(window, cx));
                     })
                     .expanded(self.bar_expanded)
                     .on_expand_change(move |expanded, _, cx| {
@@ -1153,8 +1220,14 @@ impl WorkbookWindow {
             .collect();
         let active = book.sheet.0;
         let view = cx.entity().downgrade();
-        let (select, renaming, rename, reorder, add) =
-            (view.clone(), view.clone(), view.clone(), view.clone(), view);
+        let (select, renaming, rename, reorder, add) = (
+            view.clone(),
+            view.clone(),
+            view.clone(),
+            view.clone(),
+            view.clone(),
+        );
+        let (delete, menu) = (view.clone(), view);
         div()
             .id("sheet-tab-row")
             .flex_shrink_0()
@@ -1187,6 +1260,13 @@ impl WorkbookWindow {
                     })
                     .on_add(move |window, cx| {
                         let _ = add.update(cx, |this, cx| this.add_sheet(window, cx));
+                    })
+                    .on_delete(move |key, window, cx| {
+                        let _ = delete
+                            .update(cx, |this, cx| this.delete_sheet(SheetId(key), window, cx));
+                    })
+                    .context_menu(move |key, tab, _, cx| {
+                        WorkbookWindow::sheet_menu(&menu, SheetId(key), tab, cx)
                     }),
             )
             .into_any_element()
@@ -1230,6 +1310,7 @@ impl WorkbookWindow {
                     .child(mode)
                     .test_support(),
             )
+            .children(self.calculation_status(cx))
             .child(div().flex_1())
             .when(self.busy, |row| {
                 row.child(div().flex_shrink_0().child("正在处理…"))
@@ -1286,6 +1367,7 @@ impl WorkbookWindow {
 
 impl Render for WorkbookWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.outline_spill(cx);
         let title_bar = self.title_bar(cx);
         let ribbon = self.ribbon(window, cx);
         let formula_bar = self.formula_bar(cx);
@@ -1319,10 +1401,13 @@ impl Render for WorkbookWindow {
             ),
             cx,
         );
+        let root = Self::calculation_actions(root, cx);
+        let root = Self::key_actions(root, cx);
         root.key_context(CONTEXT)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_action(cx.listener(Self::enter_array))
             .on_action(cx.listener(Self::new_workbook))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save_workbook))
@@ -1353,7 +1438,14 @@ impl Render for WorkbookWindow {
                                     .min_w_0()
                                     .when(self.formula_bar_shown, |sheet| sheet.child(formula_bar))
                                     .children(find_bar)
-                                    .child(sheet)
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .items_stretch()
+                                            .child(sheet)
+                                            .children(self.arguments_pane(window, cx)),
+                                    )
                                     .child(tabs)
                                     .into_any_element(),
                             ),
@@ -1373,11 +1465,18 @@ impl WorkbookWindow {
         div()
             .id("sheet-area")
             .flex_1()
-            .min_h_0()
+            .min_w_0()
+            .h_full()
             // With the format painter on, the selection made with
             // the mouse takes the formats once the button is let
             // go.
-            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, window, cx| {
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                if this.arguments.is_some() {
+                    let at = event.position;
+                    cx.defer_in(window, move |this, window, cx| {
+                        this.picking_ended(at, window, cx)
+                    });
+                }
                 if this.home.painter.is_some() {
                     cx.defer_in(window, |this, window, cx| this.paint_formats(window, cx));
                 }
@@ -1392,6 +1491,7 @@ impl WorkbookWindow {
                     .left_0()
                     .size_full()
             })
+            .children(self.digits_button(cx))
             .test_support()
             .into_any_element()
     }

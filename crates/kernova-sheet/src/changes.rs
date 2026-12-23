@@ -28,6 +28,8 @@ pub struct Changes {
     pub names: bool,
     /// The sheets with a row that is hidden or shown now and was not.
     pub rows_shown: Vec<SheetId>,
+    /// The sheets with other merged cells, which arrays cannot spill over.
+    pub merged: Vec<SheetId>,
 }
 
 /// What became of the sheets themselves. One both removed and added was
@@ -81,6 +83,9 @@ impl Changes {
         if shown {
             note(&mut self.rows_shown, sheet);
         }
+        if matches!(new, SheetSetting::Merged(..)) {
+            note(&mut self.merged, sheet);
+        }
     }
 
     pub(crate) fn set_sheets(&mut self, list: &SheetList) {
@@ -88,6 +93,7 @@ impl Changes {
             let id = sheet.id();
             self.cells.retain(|(sheet, _)| *sheet != id);
             self.rows_shown.retain(|sheet| *sheet != id);
+            self.merged.retain(|sheet| *sheet != id);
             self.sheets.renamed.retain(|sheet| *sheet != id);
             match self.sheets.added.iter().position(|sheet| *sheet == id) {
                 Some(new) => drop(self.sheets.added.remove(new)),
@@ -120,6 +126,7 @@ impl Changes {
         let added = std::mem::take(&mut self.sheets.added);
         self.cells.retain(|(sheet, _)| !added.contains(sheet));
         self.rows_shown.retain(|sheet| !added.contains(sheet));
+        self.merged.retain(|sheet| !added.contains(sheet));
         self.sheets.added = added;
         self.settle();
         self

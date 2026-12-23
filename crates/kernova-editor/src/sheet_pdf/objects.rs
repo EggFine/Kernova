@@ -32,7 +32,7 @@ fn prints(object: &Object) -> bool {
 
 /// What a sheet prints when nothing says so: the cells it uses, and those
 /// its objects reach.
-pub(super) fn used_with_objects(sheet: &Sheet) -> Option<CellRange> {
+pub(super) fn used_with_objects(workbook: &Workbook, sheet: &Sheet) -> Option<CellRange> {
     let objects = sheet.objects().into_iter().filter(|object| prints(object));
     let under = objects.filter_map(|object| match &object.anchor {
         Anchor::Page {
@@ -50,17 +50,19 @@ pub(super) fn used_with_objects(sheet: &Sheet) -> Option<CellRange> {
         }
         anchor => sheet.cells_under(anchor),
     });
-    under.chain(sheet.used_range()).reduce(|all, range| {
-        let start = CellRef::new(
-            all.start.row.min(range.start.row),
-            all.start.col.min(range.start.col),
-        );
-        let end = CellRef::new(
-            all.end.row.max(range.end.row),
-            all.end.col.max(range.end.col),
-        );
-        CellRange::new(start, end)
-    })
+    under
+        .chain(workbook.used_range(sheet.id()))
+        .reduce(|all, range| {
+            let start = CellRef::new(
+                all.start.row.min(range.start.row),
+                all.start.col.min(range.start.col),
+            );
+            let end = CellRef::new(
+                all.end.row.max(range.end.row),
+                all.end.col.max(range.end.col),
+            );
+            CellRange::new(start, end)
+        })
 }
 
 impl SheetLayout<'_> {

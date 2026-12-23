@@ -1,6 +1,7 @@
 //! A part of a presentation by itself, for whoever may see only that part.
 
 use crate::{Metadata, Presentation, ShapeId, Slide, SlideId};
+use std::collections::BTreeMap;
 
 impl Presentation {
     /// The presentation with only the slides `kept` picks, which keep their
@@ -13,8 +14,8 @@ impl Presentation {
     }
 
     /// [`Presentation::only_slides`] with one slide, and of that only the
-    /// shapes `kept` picks: no others, and no notes. `None` when there is no
-    /// such slide.
+    /// shapes `kept` picks: no others, and neither notes nor comments. `None`
+    /// when there is no such slide.
     pub fn only_shapes(
         &self,
         slide: SlideId,
@@ -31,6 +32,7 @@ impl Presentation {
             hidden: slide.hidden,
             transition: slide.transition,
             advance: slide.advance,
+            comments: BTreeMap::new(),
             origin: slide.origin.clone(),
         }]))
     }

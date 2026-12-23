@@ -2,19 +2,23 @@
 //! their looks, read from `kernova_sheet`, and every change the grid asks
 //! for made through `Workbook::edit`, so that it can be undone.
 
+use super::arrays::PART_OF_ARRAY;
+use super::letters::{Letters, has_chinese, text_size};
 use crate::file_window::By;
 use gpui_kit::*;
 use kernova_sheet::{
-    BorderKind, BorderLine, CellContent, CellRange, CellRef, CellStyle, Color, EditError, HAlign,
-    History, Origin, PasteOptions, PasteWhat, RequestId, RequestState, Revision, Sheet, SheetId,
-    SheetSetting, Step, Transaction, Tx, VAlign, Value, Workbook,
+    BorderKind, BorderLine, Calculation, CellContent, CellRange, CellRef, CellStyle, Color,
+    EditError, HAlign, History, Origin, PasteOptions, PasteWhat, RequestId, RequestState, Revision,
+    Sheet, SheetId, SheetSetting, Step, Theme, Transaction, Tx, VAlign, Value, Workbook,
 };
 use neo_ui::grid::{
     AxisSizes, BorderStroke, BorderStyle, CellAlign, CellBorders, CellCommit, CellKind, CellLook,
     CellVAlign, CellView, DataGrid, FormulaReference, GridCell, GridDelegate, GridRange,
     GridSelection, tsv,
 };
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The most cells one copy, paste, fill or Ctrl+Enter takes, so that a
@@ -31,7 +35,9 @@ pub(crate) struct SheetGrid {
     /// The sheet the grid shows.
     pub(super) sheet: SheetId,
     /// Each style's look, by `StyleId`; `None` for the default style.
-    looks: Vec<Option<Arc<CellLook>>>,
+    looks: Vec<Option<Looks>>,
+    /// The theme they were made for.
+    themed: Theme,
     /// The state of the workbook last saved, as the history names it;
     /// `None` when none of its states was, as for a recovered copy.
     saved: Option<Revision>,
@@ -58,6 +64,19 @@ pub(crate) struct SheetGrid {
     /// How often anything has changed, for what is kept of its looks.
     changes: u64,
     functions: Vec<SharedString>,
+    /// The array that the active cell is part of, outlined in this colour.
+    pub(super) spill: Option<CellRange>,
+    pub(super) spill_colour: Hsla,
+    /// The cells that what is being typed is entered into as an array
+    /// formula.
+    pub(super) entering: Option<CellRange>,
+    /// What was last selected and its [`Summary`], until something changes:
+    /// the status bar asks each time the window is drawn.
+    summed: RefCell<Option<(SheetId, GridSelection, Summary)>>,
+    /// The columns that were made wider for a number typed into them.
+    widened: Widened,
+    /// How wide letters are, and what stands in for fonts there are not.
+    pub(super) letters: Rc<Letters>,
 }
 
 impl SheetGrid {
@@ -70,6 +89,7 @@ impl SheetGrid {
             history,
             sheet,
             looks: Vec::new(),
+            themed: Theme::default(),
             saved,
             zooms: HashMap::new(),
             show_formulas: false,
@@ -80,10 +100,56 @@ impl SheetGrid {
             changed: false,
             changes: 0,
             functions: Vec::new(),
+            spill: None,
+            spill_colour: Hsla::default(),
+            entering: None,
+            summed: RefCell::default(),
+            widened: Widened::default(),
+            letters: Rc::default(),
         };
         grid.rebuild_looks();
         grid.rebuild_completions();
         grid
+    }
+
+    /// The same, drawn in the fonts there are.
+    pub(super) fn with_letters(mut self, letters: Rc<Letters>) -> Self {
+        self.set_letters(letters);
+        self
+    }
+
+    pub(super) fn set_letters(&mut self, letters: Rc<Letters>) {
+        self.letters = letters;
+        self.rebuild_looks();
+    }
+
+    /// A number in 常规 as its column has room for it: Excel shows fewer
+    /// decimals before it shows #s.
+    fn narrowed(&self, at: CellRef, number: f64, full: &str, cx: &App) -> Option<String> {
+        let style = self.workbook.cell_style(self.sheet, at);
+        if !kernova_sheet::format::is_general(style.format_code()) {
+            return None;
+        }
+        let sheet = self.current_sheet();
+        let cols = sheet
+            .merge_at(at)
+            .map_or(at.col..=at.col, |merge| merge.start.col..=merge.end.col);
+        let width: f32 = cols.map(|col| column_pixels(sheet.column_width(col))).sum();
+        // The line beside the cell takes a pixel.
+        let room = width - 2. * CELL_PAD - 1.;
+        self.letters
+            .narrowed(&self.workbook, (number, full), style, room, cx)
+    }
+
+    /// The formula, with its `=`, whose value spilled over a cell shows
+    /// there; `None` for its own cell and for cells of their own.
+    pub(super) fn spilled_formula(&self, at: CellRef) -> Option<String> {
+        let spill = self.workbook.spill_at(self.sheet, at)?;
+        if spill.start == at {
+            return None;
+        }
+        let from = self.current_sheet().cell(spill.start)?;
+        Some(format!("={}", from.formula_text()?))
     }
 
     pub(super) fn current_sheet(&self) -> &Sheet {
@@ -98,12 +164,24 @@ impl SheetGrid {
         &mut self,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
+        let broken = self.workbook.broken_arrays();
         let (value, transaction) = self.workbook.edit(Origin::User, f)?;
+        self.keep_arrays(broken, &transaction)?;
         if !transaction.is_empty() {
             self.history.record(transaction);
             self.after_change();
         }
         Ok(value)
+    }
+
+    /// Takes an edit back at once, saying why, if it changed a part of an
+    /// array formula: there were `broken` ones before.
+    fn keep_arrays(&mut self, broken: usize, transaction: &Transaction) -> Result<(), EditError> {
+        if self.workbook.broken_arrays() > broken {
+            self.workbook.apply(&transaction.inverted())?;
+            return Err(EditError::Invalid(PART_OF_ARRAY));
+        }
+        Ok(())
     }
 
     /// Makes an edit for the assistant or an AI tool, and gives the sheet it
@@ -116,6 +194,7 @@ impl SheetGrid {
         // Going to another sheet is no edit, so the workbook may still name
         // another as the one shown.
         let shown = self.sheet;
+        let broken = self.workbook.broken_arrays();
         let mut behind = false;
         let (value, transaction) = self.workbook.edit(by.origin(), |tx| {
             behind = tx.workbook().active() != shown;
@@ -124,6 +203,7 @@ impl SheetGrid {
             }
             f(tx)
         })?;
+        self.keep_arrays(broken, &transaction)?;
         if transaction.steps.len() <= usize::from(behind) {
             // Nothing but that. Neither is worth a step to undo.
             let _ = self.workbook.apply(&transaction.inverted());
@@ -212,6 +292,15 @@ impl SheetGrid {
         self.saved = Some(revision);
     }
 
+    /// Changes 计算选项, which is no edit to undo but goes into the file.
+    pub(super) fn set_calculation(&mut self, options: Calculation) {
+        if options != self.workbook.calculation() {
+            self.workbook.set_calculation(options);
+            self.values_changed();
+            self.mark_modified();
+        }
+    }
+
     /// Marks the workbook unsaved, as a recovered one is, until it is
     /// saved.
     pub(super) fn mark_modified(&mut self) {
@@ -224,10 +313,17 @@ impl SheetGrid {
         self.history.revision()
     }
 
+    /// To be told of anything that gives formulas other values.
+    pub(super) fn values_changed(&mut self) {
+        *self.summed.get_mut() = None;
+    }
+
     /// After any change: the looks again if the styles changed, and the
     /// sheet shown kept to one the workbook still has.
     fn after_change(&mut self) {
-        if self.looks.len() != self.workbook.styles().len() {
+        self.values_changed();
+        if self.looks.len() != self.workbook.styles().len() || self.themed != *self.workbook.theme()
+        {
             self.rebuild_looks();
         }
         self.rebuild_completions();
@@ -267,8 +363,11 @@ impl SheetGrid {
             .workbook
             .styles()
             .iter()
-            .map(|style| (!style.is_default()).then(|| Arc::new(look_of(style))))
+            .map(|style| {
+                (!style.is_default()).then(|| Looks::of(&self.letters, &self.workbook, style))
+            })
             .collect();
+        self.themed = self.workbook.theme().clone();
     }
 
     /// The workbook to save: as it is, with the sheet shown as the one that
@@ -344,25 +443,36 @@ impl SheetGrid {
     /// The values of `ranges`' cells, for the status bar: how many hold
     /// something, and the sum and count of the numbers.
     pub(super) fn summary(&self, selection: &GridSelection) -> Summary {
+        let mut summed = self.summed.borrow_mut();
+        if let Some((sheet, of, summary)) = &*summed
+            && (*sheet, of) == (self.sheet, selection)
+        {
+            return *summary;
+        }
         let mut summary = Summary::default();
-        for (at, cell) in self.current_sheet().cells() {
-            if !selection.contains(to_cell(at)) {
-                continue;
-            }
-            match cell.computed() {
-                Value::Empty => {}
-                Value::Number(n) => {
-                    summary.count += 1;
-                    summary.numbers += 1;
-                    summary.sum += n;
+        let ranges = selection.ranges();
+        for (i, range) in ranges.iter().enumerate() {
+            let range = to_cell_range(*range);
+            for (at, value) in self.workbook.filled_in(self.sheet, range) {
+                // A cell selected twice counts once.
+                if ranges[..i].iter().any(|range| range.contains(to_cell(at))) {
+                    continue;
                 }
-                _ => summary.count += 1,
+                match &*value {
+                    Value::Empty => {}
+                    Value::Number(n) => {
+                        summary.count += 1;
+                        summary.numbers += 1;
+                        summary.sum += n;
+                    }
+                    _ => summary.count += 1,
+                }
             }
         }
+        *summed = Some((self.sheet, selection.clone(), summary));
         summary
     }
 
-    /// Keeps `rows` of typed text from `start`, in one edit.
     /// Pastes the clipboard's `text` into `target` as `options` asks. What
     /// was copied here pastes as Excel's paste does, with its styles,
     /// formulas and merges, and what was cut moves; other text is typed
@@ -395,7 +505,11 @@ impl SheetGrid {
                         target.start.col.saturating_add(copied.range.cols() - 1),
                     ),
                 );
-                self.edit(|tx| tx.move_range(copied.sheet, copied.range, sheet, target.start))?;
+                self.keeps_arrays(copied.sheet, &[copied.range])?;
+                self.edit_range(|tx| {
+                    tx.move_range(copied.sheet, copied.range, sheet, target.start)?;
+                    Ok(moved)
+                })?;
                 self.copied = Some(Copied {
                     spent: true,
                     ..copied
@@ -403,7 +517,7 @@ impl SheetGrid {
                 Ok(Some(moved))
             }
             Some(copied) => self
-                .edit(|tx| tx.paste(copied.sheet, copied.range, sheet, target, options))
+                .edit_range(|tx| tx.paste(copied.sheet, copied.range, sheet, target, options))
                 .map(Some),
             None => {
                 if matches!(options.what, PasteWhat::Formats | PasteWhat::ColumnWidths) {
@@ -418,14 +532,18 @@ impl SheetGrid {
                 let tall = rows.len().max(1) as u32;
                 let wide = rows.iter().map(Vec::len).max().unwrap_or(0).max(1) as u32;
                 let skip = options.skip_blanks;
-                self.edit(|tx| Self::put_rows(tx, sheet, target.start, &rows, skip))?;
-                Ok(Some(CellRange::new(
+                let pasted = CellRange::new(
                     target.start,
                     CellRef::new(
                         (target.start.row + tall - 1).min(kernova_sheet::MAX_ROWS - 1),
                         (target.start.col + wide - 1).min(kernova_sheet::MAX_COLS - 1),
                     ),
-                )))
+                );
+                self.edit_range(|tx| {
+                    Self::put_rows(tx, sheet, target.start, &rows, skip)?;
+                    Ok(pasted)
+                })
+                .map(Some)
             }
         }
     }
@@ -524,8 +642,6 @@ pub(super) fn row_points(pixels: f32) -> f64 {
     (f64::from(pixels) * 72.0 / 96.0 * 4.0).round() / 4.0
 }
 
-/// The grid's own text size where a style names none, as neo-ui draws it.
-const GRID_TEXT: f32 = 14.;
 /// The padding either side of a cell's text, and the line height, as
 /// neo-ui's grid lays them out.
 const CELL_PAD: f32 = 2.;
@@ -534,74 +650,8 @@ const LINE_HEIGHT: f32 = 1.25;
 /// and a pixel or so, so that a number never turns into #s.
 pub(super) const FIT_ROOM: f32 = 2. * CELL_PAD + 3.;
 
-/// A style's text size in logical pixels.
-fn text_size(style: &CellStyle) -> f32 {
-    style
-        .font_size
-        .map_or(GRID_TEXT, |points| points * 96. / 72.)
-}
-
-/// The run a style's text is drawn in: its font, or the window's.
-fn text_run(window: &Window, len: usize, style: &CellStyle) -> TextRun {
-    let family: SharedString = style.font.clone().map_or_else(
-        || window.text_style().font_family.clone(),
-        SharedString::from,
-    );
-    let mut font = gpui_kit::font(family);
-    if style.bold {
-        font.weight = FontWeight::BOLD;
-    }
-    if style.italic {
-        font.style = FontStyle::Italic;
-    }
-    TextRun {
-        len,
-        font,
-        color: Hsla::default(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    }
-}
-
-/// How wide `text` is on one line in a style's font, in logical pixels at
-/// 100%.
-pub(super) fn text_width(window: &mut Window, text: &str, style: &CellStyle) -> f32 {
-    let line = text.replace(['\n', '\r'], " ");
-    let run = text_run(window, line.len(), style);
-    f32::from(
-        window
-            .text_system()
-            .layout_line(&line, px(text_size(style)), &[run], None)
-            .width,
-    )
-}
-
-/// How many lines `text` takes wrapped to `room` pixels.
-pub(super) fn wrapped_lines(
-    window: &mut Window,
-    text: &str,
-    style: &CellStyle,
-    room: f32,
-) -> usize {
-    let run = text_run(window, text.len(), style);
-    window
-        .text_system()
-        .shape_text(
-            SharedString::from(text.to_owned()),
-            px(text_size(style)),
-            &[run],
-            Some(px(room)),
-            None,
-        )
-        .map_or(1, |lines| {
-            lines
-                .iter()
-                .map(|line| line.wrap_boundaries().len() + 1)
-                .sum::<usize>()
-                .max(1)
-        })
-}
+/// How many of the texts that look widest are laid out to fit a column.
+const MEASURED: usize = 12;
 
 impl SheetGrid {
     /// The widest text in column `col` of the sheet shown, among the rows
@@ -611,33 +661,79 @@ impl SheetGrid {
         col: u32,
         rows: Option<std::ops::RangeInclusive<u32>>,
         window: &mut Window,
+        cx: &App,
     ) -> Option<f32> {
-        let sheet = self.current_sheet();
-        let merges = &sheet.props().merges;
-        let mut widest: Option<f32> = None;
-        for (at, cell) in sheet.cells() {
-            if at.col != col || cell.is_blank() {
-                continue;
-            }
-            if rows.as_ref().is_some_and(|rows| !rows.contains(&at.row)) {
-                continue;
-            }
+        let merges = &self.current_sheet().props().merges;
+        let (first, last) = rows.map_or((0, kernova_sheet::MAX_ROWS - 1), |rows| {
+            (*rows.start(), *rows.end())
+        });
+        let range = CellRange::new(CellRef::new(first, col), CellRef::new(last, col));
+        // The few that look widest are laid out to find out.
+        let mut wide: Vec<(f32, CellRef, String)> = Vec::new();
+        for (at, _) in self.workbook.filled_in(self.sheet, range) {
             if merges
                 .iter()
                 .any(|merge| merge.contains(at) && merge.start.col != merge.end.col)
             {
                 continue;
             }
-            let style = self.workbook.style(cell.style);
-            let text = self.workbook.display(self.sheet, at);
-            let width = text
-                .split('\n')
-                .map(|line| text_width(window, line, style))
-                .fold(0., f32::max);
-            widest = Some(widest.map_or(width, |widest| widest.max(width)));
+            let style = self.workbook.cell_style(self.sheet, at);
+            for line in self.workbook.display(self.sheet, at).split('\n') {
+                let about = self.letters.about(&self.workbook, line, style, cx);
+                let about = about.unwrap_or(line.len() as f32);
+                if wide.len() == MEASURED && wide[MEASURED - 1].0 >= about {
+                    continue;
+                }
+                let place = wide.partition_point(|(width, ..)| *width >= about);
+                wide.insert(place, (about, at, line.to_owned()));
+                wide.truncate(MEASURED);
+            }
         }
-        widest
+        wide.iter()
+            .map(|(_, at, line)| {
+                let style = self.workbook.cell_style(self.sheet, *at);
+                self.letters.width(window, &self.workbook, line, style)
+            })
+            .reduce(f32::max)
     }
+}
+
+/// Columns that nobody chose a width for, though they have one: they were
+/// made wider for what was typed into them.
+#[derive(Clone, Default)]
+struct Widened(HashMap<(SheetId, u32), f64>);
+
+impl Widened {
+    /// Whether a column's width may be changed for what is typed into it:
+    /// not if someone has chosen it.
+    fn takes(&self, workbook: &Workbook, sheet: SheetId, col: u32) -> bool {
+        let own = workbook
+            .sheet(sheet)
+            .and_then(|sheet| sheet.props().columns.get(&col).copied());
+        own.is_none_or(|width| self.0.get(&(sheet, col)) == Some(&width))
+    }
+}
+
+/// The width a column needs, in characters, to show the number just typed
+/// into a cell, if it is too narrow for that.
+fn room_for(
+    workbook: &Workbook,
+    letters: &Letters,
+    sheet: SheetId,
+    at: CellRef,
+    window: &mut Window,
+) -> Option<f64> {
+    let there = workbook.sheet(sheet)?;
+    let cell = there.cell(at)?;
+    if !matches!(cell.content, CellContent::Value(Value::Number(_))) || there.merge_at(at).is_some()
+    {
+        return None;
+    }
+    let style = workbook.style(cell.style);
+    let text = workbook.display(sheet, at);
+    let needed = (letters.width(window, workbook, &text, style) + FIT_ROOM).ceil();
+    let now = column_pixels(there.column_width(at.col));
+    (needed > now).then(|| column_chars(needed).min(kernova_sheet::MAX_COLUMN_WIDTH))
 }
 
 pub(super) fn to_ref(at: GridCell) -> CellRef {
@@ -680,11 +776,62 @@ fn stroke(line: Option<BorderLine>) -> Option<BorderStroke> {
     })
 }
 
+/// Draws a thin line round an array, on the edges `at` has of it.
+fn outline(borders: &mut CellBorders, spill: CellRange, at: CellRef, colour: Hsla) {
+    let line = Some(BorderStroke {
+        style: BorderStyle::Thin,
+        color: Some(colour),
+    });
+    for (side, on) in [
+        (&mut borders.top, at.row == spill.start.row),
+        (&mut borders.bottom, at.row == spill.end.row),
+        (&mut borders.left, at.col == spill.start.col),
+        (&mut borders.right, at.col == spill.end.col),
+    ] {
+        if on {
+            *side = line;
+        }
+    }
+}
+
 /// How the grid draws a style. The font is named only where the style
 /// names one, so that cells without fall back on the grid's.
+/// How the cells of a style look.
+struct Looks {
+    look: Arc<CellLook>,
+    /// Text with Chinese in it, where its font is another.
+    chinese: Option<Arc<CellLook>>,
+}
+
+impl Looks {
+    fn of(letters: &Letters, workbook: &Workbook, style: &CellStyle) -> Looks {
+        let font = letters.family(workbook, style, false);
+        let other = letters
+            .family(workbook, style, true)
+            .filter(|other| Some(other) != font.as_ref());
+        let look = |font| {
+            Arc::new(CellLook {
+                font,
+                ..look_of(style)
+            })
+        };
+        Looks {
+            chinese: other.map(|other| look(Some(other))),
+            look: look(font),
+        }
+    }
+
+    fn for_text(&self, text: &str) -> Arc<CellLook> {
+        match &self.chinese {
+            Some(chinese) if has_chinese(text) => chinese.clone(),
+            _ => self.look.clone(),
+        }
+    }
+}
+
 fn look_of(style: &CellStyle) -> CellLook {
     CellLook {
-        font: style.font.clone().map(SharedString::from),
+        font: None,
         size: style.font_size.map(|points| px(points * 96. / 72.)),
         bold: style.bold,
         italic: style.italic,
@@ -734,62 +881,134 @@ fn too_many(range: GridRange) -> bool {
 }
 
 impl GridDelegate for SheetGrid {
-    fn cell(&self, at: GridCell, _: &App) -> Option<CellView> {
-        let cell = self.current_sheet().cell(to_ref(at))?;
-        let kind = match cell.computed() {
+    fn cell(&self, at: GridCell, cx: &App) -> Option<CellView> {
+        let place = to_ref(at);
+        let cell = self.current_sheet().cell(place);
+        let value = self.workbook.value(self.sheet, place);
+        let outlined = self.spill.filter(|spill| spill.contains(place));
+        if cell.is_none() && value.is_empty() && outlined.is_none() {
+            return None;
+        }
+        let kind = match &value {
             Value::Number(_) => CellKind::Number,
             Value::Bool(_) => CellKind::Logical,
             Value::Error(_) => CellKind::Error,
             Value::Empty | Value::Text(_) => CellKind::Text,
         };
         // 显示公式: formulas as they were typed, values unformatted.
-        let (text, kind) = match &cell.content {
-            CellContent::Formula { text, .. } if self.show_formulas => {
-                (format!("={text}"), CellKind::Text)
+        let (text, kind) = match cell.map(|cell| &cell.content) {
+            Some(CellContent::Formula { text, .. }) if self.show_formulas => {
+                let text = format!("={text}");
+                (self.array_formula(place).unwrap_or(text), CellKind::Text)
             }
-            CellContent::Value(value) if self.show_formulas => (value.display(), kind),
-            _ => (self.workbook.display(self.sheet, to_ref(at)), kind),
+            _ if self.show_formulas => match &value {
+                Value::Number(n) => (kernova_sheet::formula::ast::number_text(*n), kind),
+                other => (other.display(), kind),
+            },
+            _ => (self.workbook.display(self.sheet, place), kind),
         };
+        let narrowed = match &value {
+            Value::Number(n) if !self.show_formulas => self.narrowed(place, *n, &text, cx),
+            _ => None,
+        };
+        let text = narrowed.unwrap_or(text);
+        let looks = cell.and_then(|cell| self.looks.get(cell.style.0 as usize)?.as_ref());
+        let look = looks.map(|looks| looks.for_text(&text));
         let mut view = CellView::text(text).kind(kind);
-        view.look = self.looks.get(cell.style.0 as usize).cloned().flatten();
+        view.look = look;
+        if let Some(spill) = outlined {
+            let mut look = view.look.as_deref().cloned().unwrap_or_default();
+            outline(&mut look.borders, spill, place, self.spill_colour);
+            view.look = Some(Arc::new(look));
+        }
         Some(view)
     }
 
     /// A formula with its `=`; a value as Excel's General format writes it,
-    /// whatever format it is shown in.
+    /// whatever format it is shown in. A cell that a formula has spilled
+    /// over shows that formula.
     fn edit_text(&self, at: GridCell, _: &App) -> SharedString {
-        let Some(cell) = self.current_sheet().cell(to_ref(at)) else {
-            return SharedString::default();
-        };
-        match &cell.content {
-            CellContent::Formula { text, .. } => format!("={text}").into(),
-            CellContent::Value(value) => value.display().into(),
+        let at = to_ref(at);
+        if let Some(formula) = self.array_formula(at) {
+            return formula.into();
         }
+        let filled = self
+            .current_sheet()
+            .cell(at)
+            .is_some_and(|cell| cell.content != CellContent::Value(Value::Empty));
+        if filled {
+            return self.workbook.typed(self.sheet, at).into();
+        }
+        self.spilled_formula(at).unwrap_or_default().into()
     }
 
     fn commit(
         &mut self,
         commit: CellCommit,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut Context<DataGrid<Self>>,
     ) -> Result<(), SharedString> {
+        if let Some(done) = self.commit_array(&commit) {
+            return done;
+        }
+        // The formula that a cell's value is spilled from is shown there but
+        // is not its own: left as it is, nothing changes.
+        if !commit.to_selection
+            && self
+                .spilled_formula(to_ref(commit.cell))
+                .is_some_and(|formula| formula == *commit.text)
+        {
+            return Ok(());
+        }
+        // Nor does a value left as it is, which may have more to it than
+        // its text says: digits past the 15th, parts of a second.
+        let at = to_ref(commit.cell);
+        if !commit.to_selection
+            && let Some(cell) = self.current_sheet().cell(at)
+            && matches!(&cell.content, CellContent::Value(value) if !value.is_empty())
+            && self.workbook.typed(self.sheet, at) == *commit.text
+        {
+            return Ok(());
+        }
         let sheet = self.sheet;
         let cells: Vec<GridCell> = if commit.to_selection {
             cells_of(&commit.ranges).collect()
         } else {
             vec![commit.cell]
         };
-        self.edit(|tx| {
-            for at in cells {
-                tx.set_input(sheet, to_ref(at), &commit.text)?;
-            }
-            Ok(())
-        })
-        .map_err(|error| SharedString::from(error.to_string()))
+        let ranges: Vec<CellRange> = match commit.to_selection {
+            true => commit.ranges.iter().map(|r| to_cell_range(*r)).collect(),
+            false => Vec::new(),
+        };
+        let letters = self.letters.clone();
+        let mut widened = self.widened.clone();
+        let done = self.keeps_arrays(sheet, &ranges).and_then(|()| {
+            self.edit(|tx| {
+                for at in &cells {
+                    tx.set_input(sheet, to_ref(*at), &commit.text)?;
+                }
+                let cols: BTreeSet<u32> = cells.iter().map(|at| at.col).collect();
+                for col in cols {
+                    let at = cells.iter().find(|at| at.col == col).copied();
+                    let at = to_ref(at.unwrap_or(commit.cell));
+                    if let Some(width) = room_for(tx.workbook(), &letters, sheet, at, window)
+                        && widened.takes(tx.workbook(), sheet, col)
+                    {
+                        tx.set_column_width(sheet, col, Some(width))?;
+                        widened.0.insert((sheet, col), width);
+                    }
+                }
+                Ok(())
+            })
+        });
+        if done.is_ok() {
+            self.widened = widened;
+        }
+        done.map_err(|error| SharedString::from(error.to_string()))
     }
 
     fn used_range(&self, _: &App) -> Option<GridRange> {
-        self.current_sheet().used_range().map(to_range)
+        self.workbook.used_range(self.sheet).map(to_range)
     }
 
     fn copy(
@@ -816,8 +1035,7 @@ impl GridDelegate for SheetGrid {
                             Some(cell) if cell.formula_text().is_some() => {
                                 self.edit_text(at, cx).to_string()
                             }
-                            Some(_) => self.workbook.display(self.sheet, to_ref(at)),
-                            None => String::new(),
+                            _ => self.workbook.display(self.sheet, to_ref(at)),
                         }
                     })
                     .collect()
@@ -867,12 +1085,16 @@ impl GridDelegate for SheetGrid {
             .iter()
             .map(|range| to_cell_range(*range))
             .collect();
-        let _ = self.edit(|tx| {
-            for range in ranges {
-                tx.clear_contents(sheet, range)?;
-            }
-            Ok(())
+        let whole = self.keeps_arrays(sheet, &ranges);
+        let cleared = whole.and_then(|()| {
+            self.edit(|tx| {
+                for range in ranges {
+                    tx.clear_contents(sheet, range)?;
+                }
+                Ok(())
+            })
         });
+        self.problem = cleared.err().map(|error| error.to_string());
         cx.notify();
     }
 
@@ -884,9 +1106,9 @@ impl GridDelegate for SheetGrid {
         &mut self,
         col: u32,
         window: &mut Window,
-        _: &mut Context<DataGrid<Self>>,
+        cx: &mut Context<DataGrid<Self>>,
     ) -> Option<Pixels> {
-        let widest = self.widest_in(col, None, window);
+        let widest = self.widest_in(col, None, window, cx);
         Some(px(widest.map_or_else(
             || column_pixels(kernova_sheet::DEFAULT_COLUMN_WIDTH),
             |width| (width + FIT_ROOM).ceil(),
@@ -904,10 +1126,9 @@ impl GridDelegate for SheetGrid {
         let sheet = self.current_sheet();
         let props = sheet.props();
         let mut tallest = row_pixels(kernova_sheet::DEFAULT_ROW_HEIGHT);
-        for (at, cell) in sheet.cells() {
-            if at.row != row || cell.is_blank() {
-                continue;
-            }
+        let last = CellRef::new(row, kernova_sheet::MAX_COLS - 1);
+        let whole = CellRange::new(CellRef::new(row, 0), last);
+        for (at, _) in self.workbook.filled_in(self.sheet, whole) {
             if props
                 .merges
                 .iter()
@@ -915,7 +1136,7 @@ impl GridDelegate for SheetGrid {
             {
                 continue;
             }
-            let style = self.workbook.style(cell.style);
+            let style = self.workbook.cell_style(self.sheet, at);
             let size = text_size(style);
             let text = self.workbook.display(self.sheet, at);
             let lines = if style.wrap {
@@ -926,7 +1147,8 @@ impl GridDelegate for SheetGrid {
                         .copied()
                         .unwrap_or(kernova_sheet::DEFAULT_COLUMN_WIDTH),
                 ) - 2. * CELL_PAD;
-                wrapped_lines(window, &text, style, room.max(1.))
+                self.letters
+                    .lines(window, &self.workbook, &text, style, room.max(1.))
             } else {
                 1
             };

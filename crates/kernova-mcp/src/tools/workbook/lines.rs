@@ -289,10 +289,5 @@ fn edit_rows_columns(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, T
 
 /// The range a sheet uses, for an answer.
 fn used(workbook: &Workbook, sheet: SheetId) -> Value {
-    json!(
-        workbook
-            .sheet(sheet)
-            .and_then(Sheet::used_range)
-            .map(|range| range.to_string())
-    )
+    json!(workbook.used_range(sheet).map(|range| range.to_string()))
 }

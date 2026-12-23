@@ -27,6 +27,8 @@ pub enum EditError {
     UnknownStyle(StyleId),
     #[error("图形 {0} 不存在")]
     ObjectNotFound(ObjectId),
+    #[error("这条批注不存在")]
+    CommentNotFound,
     #[error("图片 {0} 不存在")]
     UnknownImage(ImageId),
     #[error("图形的位置、大小或样式不在允许的范围内")]

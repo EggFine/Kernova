@@ -309,7 +309,7 @@ impl Anchor {
         }
     }
 
-    fn check(&self) -> Result<(), ShapeError> {
+    pub(crate) fn check(&self) -> Result<(), ShapeError> {
         let length = |v: i64| (0..=MAX_COORDINATE).contains(&v);
         let corner =
             |corner: &Corner| corner.cell.is_valid() && length(corner.x) && length(corner.y);
@@ -339,7 +339,7 @@ impl Anchor {
         }
     }
 
-    fn repair(&mut self) {
+    pub(crate) fn repair(&mut self) {
         let length = |v: &mut i64| *v = (*v).clamp(0, MAX_COORDINATE);
         let corner = |corner: &mut Corner| {
             corner.cell.row = corner.cell.row.min(MAX_ROWS - 1);

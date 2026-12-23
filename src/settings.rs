@@ -4,7 +4,7 @@
 //! for the next run. 关于 is neo-ui's About page: the version, the licence,
 //! feedback, the data folder, and 检查更新. 常规 has the name comments are
 //! signed with. AI 助手 is the assistant's own
-//! form. It opens from the start page, from
+//! form, and 外接工具 the servers it may use tools of. It opens from the start page, from
 //! 文件 in each window, and by Ctrl+, anywhere; open already, it comes to the
 //! front.
 
@@ -16,7 +16,7 @@ mod update;
 pub(crate) use update::Version;
 
 use crate::agents::AgentSettings;
-use crate::assistant::ServiceForm;
+use crate::assistant::{OutsideSettings, ServiceForm};
 use crate::state;
 use general::GeneralForm;
 use gpui_kit::assets::IconName;
@@ -284,14 +284,17 @@ pub(crate) enum SettingsPage {
     General,
     Appearance,
     Assistant,
+    /// The servers whose tools the assistant may use.
+    Outside,
     About,
 }
 
 impl SettingsPage {
-    const ALL: [SettingsPage; 4] = [
+    const ALL: [SettingsPage; 5] = [
         Self::General,
         Self::Appearance,
         Self::Assistant,
+        Self::Outside,
         Self::About,
     ];
 
@@ -300,6 +303,7 @@ impl SettingsPage {
             Self::General => "general",
             Self::Appearance => "appearance",
             Self::Assistant => "assistant",
+            Self::Outside => "outside",
             Self::About => "about",
         }
     }
@@ -309,6 +313,7 @@ impl SettingsPage {
             Self::General => "常规",
             Self::Appearance => "外观",
             Self::Assistant => "AI 助手",
+            Self::Outside => "外接工具",
             Self::About => "关于",
         }
     }
@@ -318,6 +323,7 @@ impl SettingsPage {
             Self::General => IconName::SlidersHorizontal,
             Self::Appearance => IconName::Palette,
             Self::Assistant => IconName::Sparkles,
+            Self::Outside => IconName::Plug,
             Self::About => IconName::Info,
         }
     }
@@ -385,6 +391,7 @@ pub(crate) struct SettingsWindow {
     /// AI 助手's form, made when the page is first shown.
     assistant: Option<Entity<ServiceForm>>,
     agents: Option<Entity<AgentSettings>>,
+    outside: Option<Entity<OutsideSettings>>,
     checking: Checking,
     _subscriptions: Vec<Subscription>,
 }
@@ -404,6 +411,7 @@ impl SettingsWindow {
             general: None,
             assistant: None,
             agents: None,
+            outside: None,
             checking: Checking::Not,
             _subscriptions: vec![appearance],
         }
@@ -412,6 +420,11 @@ impl SettingsWindow {
     #[cfg(test)]
     pub(crate) fn assistant(&self) -> Option<Entity<ServiceForm>> {
         self.assistant.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn outside(&self) -> Option<Entity<OutsideSettings>> {
+        self.outside.clone()
     }
 
     fn show(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
@@ -777,6 +790,11 @@ impl Render for SettingsWindow {
                     .child(agents.clone())
                     .into_any_element()
             }
+            SettingsPage::Outside => self
+                .outside
+                .get_or_insert_with(|| cx.new(OutsideSettings::new))
+                .clone()
+                .into_any_element(),
             SettingsPage::About => self.about_page(cx),
         };
         v_flex()

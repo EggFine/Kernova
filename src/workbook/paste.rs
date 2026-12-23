@@ -122,7 +122,7 @@ impl WorkbookWindow {
     /// 选择性粘贴: what to paste, and whether to skip empty cells and swap
     /// rows and columns.
     pub(super) fn ask_paste_special(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let form = cx.new(|_| PasteForm {
             options: PasteOptions::default(),
         });
@@ -187,14 +187,18 @@ impl WorkbookWindow {
         let result = self.grid.update(cx, |grid, cx| {
             let book = grid.delegate_mut();
             let sheet = book.sheet;
-            let result = book.edit(|tx| {
-                for (from, to) in &plans {
-                    if to.len() > super::grid::MOST_CELLS {
-                        return Err(EditError::Invalid("要填充的区域太大。"));
+            let filled: Vec<CellRange> = plans.iter().map(|(_, to)| *to).collect();
+            let whole = book.keeps_arrays(sheet, &filled);
+            let result = whole.and_then(|()| {
+                book.edit(|tx| {
+                    for (from, to) in &plans {
+                        if to.len() > super::grid::MOST_CELLS {
+                            return Err(EditError::Invalid("要填充的区域太大。"));
+                        }
+                        tx.fill(sheet, *from, *to)?;
                     }
-                    tx.fill(sheet, *from, *to)?;
-                }
-                Ok(())
+                    Ok(())
+                })
             });
             cx.notify();
             result
@@ -224,21 +228,18 @@ impl WorkbookWindow {
         let result = self.grid.update(cx, |grid, cx| {
             let book = grid.delegate_mut();
             let sheet = book.sheet;
-            let result = book.edit(|tx| {
+            let result = book.edit_range(|tx| {
                 if to.len() > super::grid::MOST_CELLS {
                     return Err(EditError::Invalid("要填充的区域太大。"));
                 }
                 if shrunk {
-                    // What the handle let go of: the rows below `to`, or the
-                    // columns right of it.
-                    let cut = if to.end.row < from.end.row {
-                        CellRange::new(CellRef::new(to.end.row + 1, from.start.col), from.end)
-                    } else {
-                        CellRange::new(CellRef::new(from.start.row, to.end.col + 1), from.end)
-                    };
-                    tx.clear_contents(sheet, cut)
+                    // What the handle let go of.
+                    let cut = beyond(to, from);
+                    tx.clear_contents(sheet, cut)?;
+                    Ok(cut)
                 } else {
-                    tx.auto_fill(sheet, from, to)
+                    tx.auto_fill(sheet, from, to)?;
+                    Ok(beyond(from, to))
                 }
             });
             cx.notify();
@@ -264,7 +265,7 @@ impl WorkbookWindow {
     /// 序列: fills the selection from the first cell of each row or column,
     /// as Excel's dialog does.
     pub(super) fn ask_series(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let range = to_cell_range(self.grid.read(cx).selection().last());
         let form = cx.new(|cx| SeriesForm {
             // A selection wider than it is tall is filled along its rows.
@@ -322,7 +323,8 @@ impl WorkbookWindow {
         let result = self.grid.update(cx, |grid, cx| {
             let book = grid.delegate_mut();
             let sheet = book.sheet;
-            let result = book.edit(|tx| tx.fill_series(sheet, range, series));
+            let whole = book.keeps_arrays(sheet, &[range]);
+            let result = whole.and_then(|()| book.edit(|tx| tx.fill_series(sheet, range, series)));
             cx.notify();
             result
         });
@@ -554,6 +556,22 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-d", "ctrl-d"), FillDown, context),
         KeyBinding::new(key("cmd-r", "ctrl-r"), FillRight, context),
     ]);
+}
+
+/// The rows or columns that a range has beyond another inside it, on one of
+/// its sides.
+fn beyond(inner: CellRange, outer: CellRange) -> CellRange {
+    let mut rest = outer;
+    if outer.end.row > inner.end.row {
+        rest.start.row = inner.end.row + 1;
+    } else if outer.start.row < inner.start.row {
+        rest.end.row = inner.start.row - 1;
+    } else if outer.end.col > inner.end.col {
+        rest.start.col = inner.end.col + 1;
+    } else if outer.start.col < inner.start.col {
+        rest.end.col = inner.start.col - 1;
+    }
+    rest
 }
 
 #[cfg(test)]

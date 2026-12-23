@@ -1,8 +1,9 @@
 //! `kernova mcp`: an MCP server on standard input and output, for the files
 //! in Kernova's windows or, without one, headless files.
 //!
-//! Messages are JSON-RPC 2.0, one per line. The server answers
-//! `initialize`, `ping` and `tools/list` itself. A session decides where its
+//! Messages are JSON-RPC 2.0, one per line. The server speaks MCP with its
+//! `initialize` handshake and, since 2026-07-28, without one: see
+//! [`revision`]. It answers all but `tools/call` itself. A session decides where its
 //! tool calls go at its first call that finds a window or changes a file,
 //! and keeps to it:
 //!
@@ -13,15 +14,16 @@
 //! - `kernova mcp --headless` works headless from the start and never looks
 //!   for a window.
 
+mod revision;
+
 use crate::headless::HeadlessFiles;
 use crate::relay::{self, CallError, RelayClient};
 use crate::tools::{self, Kind, Reach};
+use revision::{Refused, Revision};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::time::Duration;
 
-/// MCP versions this server speaks, newest first.
-const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 const INSTRUCTIONS: &str = "Kernova is an office app for documents, workbooks and presentations. These tools read and edit the files open in its windows: edits show there at once, the user can undo each tool call with Ctrl+Z, and the user opens and saves files. \
@@ -142,11 +144,10 @@ impl Server {
             let reply = match serde_json::from_str::<Value>(&line) {
                 Ok(Value::Array(batch)) => self.handle_batch(&batch),
                 Ok(message) => self.handle(&message),
-                Err(error) => Some(error_response(
-                    Value::Null,
-                    -32700,
-                    &format!("Parse error: {error}"),
-                )),
+                Err(error) => {
+                    let refused = Refused::new(-32700, format!("Parse error: {error}"));
+                    Some(error_response(Value::Null, refused))
+                }
             };
             if let Some(reply) = reply {
                 let mut line = serde_json::to_vec(&reply).map_err(io::Error::other)?;
@@ -163,7 +164,7 @@ impl Server {
     /// if all are.
     fn handle_batch(&mut self, batch: &[Value]) -> Option<Value> {
         if batch.is_empty() {
-            return Some(error_response(Value::Null, -32600, "Invalid request"));
+            return Some(error_response(Value::Null, invalid("Invalid request")));
         }
         let replies: Vec<Value> = batch
             .iter()
@@ -175,7 +176,7 @@ impl Server {
     /// The answer to one message, or `None` for a notification.
     fn handle(&mut self, message: &Value) -> Option<Value> {
         let Some(message) = message.as_object() else {
-            return Some(error_response(Value::Null, -32600, "Invalid request"));
+            return Some(error_response(Value::Null, invalid("Invalid request")));
         };
         let id = message.get("id").cloned();
         let method = match message.get("method") {
@@ -187,55 +188,64 @@ impl Server {
             _ => {
                 return Some(error_response(
                     id.unwrap_or(Value::Null),
-                    -32600,
-                    "Invalid request: `method` must be a string.",
+                    invalid("Invalid request: `method` must be a string."),
                 ));
             }
         };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
-        let result = match method {
-            "initialize" => Ok(self.initialize(&params)),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools::definitions() })),
-            "tools/call" => self.call_tool(&params),
-            _ => Err((-32601, format!("Method not found: {method}"))),
-        };
+        let result = self.answer_method(method, &params);
         // Notifications, such as `notifications/initialized`, get no answer.
         let id = id?;
         Some(match result {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err((code, message)) => error_response(id, code, &message),
+            Err(refused) => error_response(id, refused),
         })
+    }
+
+    fn answer_method(&mut self, method: &str, params: &Value) -> Result<Value, Refused> {
+        let revision = Revision::of(method, params)?;
+        if let Some(name) = revision::client_of(params) {
+            self.work_for(name);
+        }
+        let result = match (method, revision) {
+            ("initialize", _) => self.initialize(params),
+            ("ping", Revision::WithHandshake) => json!({}),
+            ("server/discover", Revision::Modern) => json!({
+                "supportedVersions": revision::supported(),
+                "capabilities": { "tools": {} },
+                "instructions": INSTRUCTIONS,
+            }),
+            ("tools/list", _) => json!({ "tools": tools::definitions() }),
+            ("tools/call", _) => self.call_tool(params)?,
+            _ => return Err(Refused::unknown_method(method)),
+        };
+        Ok(revision.result(method, result))
+    }
+
+    /// Takes the client's name, which its work is signed with.
+    fn work_for(&mut self, name: &str) {
+        name.clone_into(&mut self.client);
+        self.headless.work_for(name);
     }
 
     fn initialize(&mut self, params: &Value) -> Value {
         if let Some(name) = params["clientInfo"]["name"].as_str() {
-            self.client = name.to_owned();
-            self.headless.work_for(name);
+            self.work_for(name);
         }
-        let requested = params["protocolVersion"].as_str().unwrap_or_default();
-        let version = PROTOCOL_VERSIONS
-            .into_iter()
-            .find(|version| *version == requested)
-            .unwrap_or(PROTOCOL_VERSIONS[0]);
         json!({
-            "protocolVersion": version,
+            "protocolVersion": revision::agreed(params["protocolVersion"].as_str()),
             "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": {
-                "name": "kernova",
-                "title": "Kernova",
-                "version": env!("CARGO_PKG_VERSION"),
-            },
+            "serverInfo": revision::server_info(),
             "instructions": INSTRUCTIONS,
         })
     }
 
-    fn call_tool(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+    fn call_tool(&mut self, params: &Value) -> Result<Value, Refused> {
         let name = params["name"]
             .as_str()
-            .ok_or((-32602, "The tool name is missing.".to_owned()))?;
+            .ok_or_else(|| Refused::new(-32602, "The tool name is missing."))?;
         if !tools::is_tool(name) {
-            return Err((-32602, format!("Unknown tool: {name}")));
+            return Err(Refused::new(-32602, format!("Unknown tool: {name}")));
         }
         let mut arguments = params
             .get("arguments")
@@ -348,8 +358,16 @@ fn read_file(arguments: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-fn error_response(id: Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+fn invalid(message: &str) -> Refused {
+    Refused::new(-32600, message)
+}
+
+fn error_response(id: Value, refused: Refused) -> Value {
+    let mut error = json!({ "code": refused.code, "message": refused.message });
+    if let Some(data) = refused.data {
+        error["data"] = data;
+    }
+    json!({ "jsonrpc": "2.0", "id": id, "error": error })
 }
 
 #[cfg(test)]
@@ -448,6 +466,72 @@ mod tests {
         // A read does not settle where the session works.
         assert_eq!(server.mode, Mode::Undecided);
         assert_eq!(answers[5]["error"]["code"], -32602);
+    }
+
+    /// A request that says its revision itself.
+    fn modern(id: u64, method: &str, version: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": { "name": "codex", "version": "9" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    }
+
+    #[test]
+    fn a_client_needs_no_handshake() {
+        const NEW: &str = "2026-07-28";
+        let mut server = Server::new(test_address("modern"));
+        let read = json!({ "name": "get_document", "arguments": {} });
+        let answers = exchange(
+            &mut server,
+            &[
+                modern(1, "server/discover", NEW, json!({})),
+                modern(2, "tools/list", NEW, json!({})),
+                modern(3, "tools/call", NEW, read.clone()),
+                modern(4, "ping", NEW, json!({})),
+                modern(5, "tools/list", "2099-01-01", json!({})),
+            ],
+        );
+        for answer in &answers[..3] {
+            let result = &answer["result"];
+            assert_eq!(result["resultType"], "complete");
+            let server = &result["_meta"]["io.modelcontextprotocol/serverInfo"];
+            assert_eq!(server["name"], "kernova");
+        }
+        for answer in &answers[..2] {
+            assert!(answer["result"]["ttlMs"].is_u64());
+            assert_eq!(answer["result"]["cacheScope"], "public");
+        }
+        let found = &answers[0]["result"];
+        assert_eq!(found["supportedVersions"][0], NEW);
+        assert_eq!(found["capabilities"], json!({ "tools": {} }));
+        assert!(found["instructions"].is_string());
+        assert_eq!(answers[2]["result"]["isError"], false);
+        assert_eq!(server.client, "codex");
+        assert_eq!(answers[3]["error"]["code"], -32601, "ping is no more");
+        // Told what there is, an older client goes on with the handshake.
+        let error = &answers[4]["error"];
+        assert_eq!(error["code"], -32022);
+        assert_eq!(error["data"]["requested"], "2099-01-01");
+        assert_eq!(error["data"]["supported"][1], "2025-11-25");
+
+        // What must be said and is not.
+        let mut bare = modern(6, "tools/list", NEW, json!({}));
+        let meta = bare["params"]["_meta"].as_object_mut().unwrap();
+        meta.remove("io.modelcontextprotocol/clientCapabilities");
+        let asked = json!({ "jsonrpc": "2.0", "id": 7, "method": "server/discover" });
+        for answer in exchange(&mut server, &[bare, asked]) {
+            assert_eq!(answer["error"]["code"], -32602, "{answer}");
+        }
+
+        // Both kinds of client may share a process, and one that began with
+        // the handshake gets no fields it does not know.
+        let old = json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list" });
+        let answers = exchange(&mut server, &[old, modern(9, "tools/call", NEW, read)]);
+        let fields = answers[0]["result"].as_object().unwrap();
+        assert_eq!(fields.keys().collect::<Vec<_>>(), ["tools"]);
+        assert_eq!(answers[1]["result"]["resultType"], "complete");
     }
 
     #[test]
@@ -608,10 +692,7 @@ mod tests {
             &[json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
                       "params": { "protocolVersion": "2099-01-01" } })],
         );
-        assert_eq!(
-            answers[0]["result"]["protocolVersion"],
-            PROTOCOL_VERSIONS[0]
-        );
+        assert_eq!(answers[0]["result"]["protocolVersion"], "2025-11-25");
     }
 
     #[test]

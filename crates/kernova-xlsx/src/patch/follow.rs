@@ -1,7 +1,7 @@
 //! Following the cells of the source file to where they are now.
 
 use crate::import::Read;
-use kernova_sheet::formula::Template;
+use kernova_sheet::formula::{FileFormula, Names, Template};
 use kernova_sheet::{CellRange, CellRef, Change, Placed, Sheet, SheetId, Workbook};
 use std::collections::HashMap;
 
@@ -49,6 +49,29 @@ impl<'a> Follow<'a> {
     pub fn base_sheet(&self, id: SheetId) -> Option<&'a Sheet> {
         let index = self.ids.iter().position(|known| *known == id)?;
         self.base.workbook.sheets().get(index)
+    }
+
+    /// The formula of a cell of the source, for its file.
+    pub fn base_formula(&self, id: SheetId, at: CellRef) -> Option<FileFormula> {
+        let sheet = self.base_sheet(id)?.id();
+        self.base.workbook.file_formula(sheet, at)
+    }
+
+    /// The names the source defines.
+    pub fn names(&self) -> &'a Names {
+        self.base.workbook.defined_names()
+    }
+
+    /// Whether names are defined otherwise than in the source.
+    pub fn redefines(&self) -> bool {
+        self.names() != self.now.defined_names()
+    }
+
+    /// Whether what formulas show in other cells of a sheet is what they
+    /// showed in the source.
+    pub fn shows_the_same(&self, id: SheetId) -> bool {
+        self.base_sheet(id)
+            .is_some_and(|base| self.base.workbook.spills_alike(base.id(), self.now, id))
     }
 
     /// Whether cells of the sheet moved, or others came to it.

@@ -5,9 +5,11 @@ use super::{of_numbers, single};
 use crate::CellError;
 use crate::Value;
 use crate::format::round15;
+use crate::formula::again::InOrder;
 use crate::formula::eval::Calc;
 use crate::formula::value::{Array, Res, Val, number};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(in crate::formula::functions) const FUNCS: &[Func] = &[
     func(
@@ -177,6 +179,25 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
     ),
 ];
 
+/// The numbers of an argument in order.
+fn ordered(calc: &mut Calc, val: &Val) -> Res<Arc<InOrder>> {
+    let found = match calc.in_order(val) {
+        Some(found) => found,
+        None => {
+            let mut numbers = calc.numbers(std::slice::from_ref(val))?;
+            numbers.sort_unstable_by(f64::total_cmp);
+            Arc::new(InOrder {
+                numbers,
+                error: None,
+            })
+        }
+    };
+    match found.error {
+        Some(error) => Err(error),
+        None => Ok(found),
+    }
+}
+
 /// The numbers in order, `#NUM!` if there are none.
 fn sorted(numbers: &[f64]) -> Res<Vec<f64>> {
     if numbers.is_empty() {
@@ -191,9 +212,12 @@ fn sorted(numbers: &[f64]) -> Res<Vec<f64>> {
 /// second argument.
 fn picked(calc: &mut Calc, args: &[Val], f: fn(&[f64], f64) -> Res<f64>) -> Val {
     let pick = |calc: &mut Calc| {
-        let numbers = calc.numbers(&args[..1])?;
+        let found = ordered(calc, &args[0])?;
         let by = single(&args[1])?;
-        f(&sorted(&numbers)?, by).map(number)
+        if found.numbers.is_empty() {
+            return Err(CellError::Num);
+        }
+        f(&found.numbers, by).map(number)
     };
     Val::from(pick(calc))
 }
@@ -243,7 +267,7 @@ pub(in crate::formula::functions) fn quartile(calc: &mut Calc, args: &[Val]) -> 
 /// PERCENTRANK and its kin: `share` makes the answer of the place among
 /// the numbers in order, counted from 0, and their count.
 fn ranked(calc: &mut Calc, args: &[Val], share: fn(f64, f64) -> f64) -> Res<Value> {
-    let numbers = calc.numbers(&args[..1])?;
+    let found = ordered(calc, &args[0])?;
     let x = single(&args[1])?;
     let digits = match args.get(2) {
         None | Some(Val::Missing) => 3.0,
@@ -252,7 +276,10 @@ fn ranked(calc: &mut Calc, args: &[Val], share: fn(f64, f64) -> f64) -> Res<Valu
     if digits < 1.0 {
         return Err(CellError::Num);
     }
-    let sorted = sorted(&numbers)?;
+    let sorted = &found.numbers;
+    if sorted.is_empty() {
+        return Err(CellError::Num);
+    }
     let below = sorted.partition_point(|n| *n < x);
     let at = match sorted.get(below) {
         None => return Err(CellError::Na),
@@ -294,16 +321,15 @@ fn rank(calc: &mut Calc, args: &[Val]) -> Res<(usize, usize)> {
         // Excel takes only cells here.
         other => return Err(other.error().unwrap_or(CellError::Value)),
     }
-    let numbers = calc.numbers(&args[1..2])?;
-    let same = numbers.iter().filter(|n| **n == x).count();
-    if same == 0 {
+    let found = ordered(calc, &args[1])?;
+    let numbers = &found.numbers;
+    let less = numbers.partition_point(|n| *n < x);
+    let not_more = numbers.partition_point(|n| *n <= x);
+    if less == not_more {
         return Err(CellError::Na);
     }
-    let before = numbers
-        .iter()
-        .filter(|n| if up { **n < x } else { **n > x })
-        .count();
-    Ok((before, same))
+    let before = if up { less } else { numbers.len() - not_more };
+    Ok((before, not_more - less))
 }
 
 pub(in crate::formula::functions) fn rank_equal(calc: &mut Calc, args: &[Val]) -> Val {

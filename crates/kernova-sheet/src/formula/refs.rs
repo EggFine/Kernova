@@ -2,7 +2,7 @@
 //! formula is copied.
 
 use super::ast::{Addr, Area, Expr, Line, Reference, write_sheet};
-use super::tokens::{Named, references};
+
 use crate::cell::{MAX_COLS, MAX_ROWS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,65 +113,6 @@ impl Shift {
     }
 }
 
-/// Applies `f` to the references found in any formula text, giving the new
-/// text if anything changed. A reference to a run of sheets
-/// (`一月:三月!A1`) keeps its cells, as in Excel, and follows the names of
-/// its first and last sheet.
-pub(crate) fn rewrite_tokens(
-    text: &str,
-    mut f: impl FnMut(&Reference) -> Option<Reference>,
-) -> Option<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut from = 0;
-    let mut changed = false;
-    for found in references(text) {
-        let area = found.area;
-        let mut written = String::new();
-        let same = match &found.sheet {
-            Named::Own | Named::One(_) => {
-                let sheet = match &found.sheet {
-                    Named::One(name) => Some(name.clone()),
-                    _ => None,
-                };
-                let old = Reference::new(sheet, area);
-                let new = f(&old);
-                match &new {
-                    Some(new) => new.write(&mut written),
-                    None => written.push_str("#REF!"),
-                }
-                new.as_ref() == Some(&old)
-            }
-            Named::Run(first, last) => {
-                // Asked with the whole sheet, which only a change to the
-                // sheet itself changes.
-                let line = |index| Line { index, abs: true };
-                let mut end = |name: &str| {
-                    f(&Reference::new(
-                        Some(name.to_owned()),
-                        Area::Cols(line(0), line(MAX_COLS - 1)),
-                    ))
-                    .and_then(|new| new.sheet)
-                };
-                let ends = (end(first), end(last));
-                let same = ends.0.as_ref() == Some(first) && ends.1.as_ref() == Some(last);
-                match ends {
-                    (Some(a), Some(b)) => write_run(&mut written, &a, &b, area),
-                    _ => written.push_str("#REF!"),
-                }
-                same
-            }
-        };
-        if !same {
-            out.push_str(&text[from..found.span.start]);
-            out.push_str(&written);
-            from = found.span.end;
-            changed = true;
-        }
-    }
-    out.push_str(&text[from..]);
-    changed.then_some(out)
-}
-
 /// Writes a reference to a run of sheets.
 pub(crate) fn write_run(out: &mut String, first: &str, last: &str, area: Area) {
     if super::ast::needs_quotes(first) || super::ast::needs_quotes(last) {
@@ -222,17 +163,6 @@ pub(crate) fn offset_area(area: Area, rows: i64, cols: i64) -> Option<Area> {
                 ..b
             },
         ),
-    })
-}
-
-/// A formula copied `rows` down and `cols` right: relative references move
-/// with it, and those that would leave the sheet become `#REF!`.
-pub(crate) fn offset_formula(expr: &mut Expr, rows: i64, cols: i64) -> bool {
-    expr.map_refs(&mut |reference| {
-        Some(Reference {
-            area: offset_area(reference.area, rows, cols)?,
-            ..reference.clone()
-        })
     })
 }
 

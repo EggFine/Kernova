@@ -3,7 +3,8 @@
 
 use kernova_ooxml::PackageWriter;
 use kernova_sheet::{
-    Borders, CellError, CellRange, CellRef, CellStyle, Color, HAlign, Origin, Value, Workbook,
+    Borders, CellError, CellRange, CellRef, CellStyle, Color, HAlign, Origin, ThemeColor,
+    ThemeSlot, Value, Workbook,
 };
 use std::process::Command;
 
@@ -182,13 +183,17 @@ fn shared_formulas_and_missing_addresses() {
     assert_eq!(wb.value(s, at("B3")), Value::Number(7.0));
     assert_eq!(wb.value(s, at("C3")), Value::Text("inline".into()));
     // Formulas Kernova cannot evaluate keep the file's values.
-    // A function Kernova does not have keeps the prefix files give it.
-    assert_eq!(formula("A5").as_deref(), Some("_xlfn.STOCKHISTORY(A1:A3)"));
+    // A function Kernova does not have keeps the prefix files give it, and
+    // Excel takes one value of it where it is not marked as an array.
+    assert_eq!(formula("A5").as_deref(), Some("@_xlfn.STOCKHISTORY(A1:A3)"));
     assert_eq!(wb.value(s, at("A5")), Value::Number(1.0));
     assert_eq!(formula("B5").as_deref(), Some("SUM(Table1[Qty])"));
     assert_eq!(wb.value(s, at("B5")), Value::Number(9.0));
     let text = imported.warnings.join("\n");
-    assert!(text.contains("数组公式"), "{text}");
+    // An array formula fills its cells, whatever else is in the file.
+    assert_eq!(wb.array_at(s, at("C6")), Some("C5:C6".parse().unwrap()));
+    assert_eq!(wb.value(s, at("C6")), Value::Number(12.0));
+    assert!(!text.contains("数组公式"), "{text}");
     assert!(text.contains("还不支持"), "{text}");
     assert_eq!(imported.kept, ["条件格式 1 条"]);
     // Each kind is reported once.
@@ -335,11 +340,12 @@ fn dates_in_1904_and_theme_and_indexed_colours() {
     let imported = kernova_xlsx::import(&bytes).unwrap();
     let wb = &imported.workbook;
     let s = wb.sheets()[0].id();
-    // 1904-01-01 is day 0 in the 1904 system and day 1462 in 1900's.
-    assert_eq!(wb.value(s, at("A1")), Value::Number(1462.0));
+    assert!(wb.calculation().from_1904);
+    assert_eq!(wb.value(s, at("A1")), Value::Number(0.0));
     assert_eq!(wb.display(s, at("A1")), "1904/1/1");
     let date = wb.cell_style(s, at("A1"));
-    assert_eq!(date.fill, Some(Color::rgb(0x44, 0x72, 0xC4)));
+    assert_eq!(date.fill, Some(Color::theme(ThemeSlot::Accent1)));
+    assert_eq!(date.fill.unwrap().to_hex(), "4472C4");
     assert_eq!(date.color, Some(Color::rgb(0xFF, 0, 0)));
     assert!(date.bold);
     assert_eq!(date.font.as_deref(), Some("宋体"));
@@ -353,12 +359,12 @@ fn dates_in_1904_and_theme_and_indexed_colours() {
         Some(kernova_sheet::BorderKind::Dashed)
     );
     let tinted = wb.cell_style(s, at("B1"));
-    assert_eq!(tinted.fill, Some(Color::rgb(0xA2, 0xB9, 0xE2)));
+    let half = ThemeColor::lighter(ThemeSlot::Accent1, 0.5);
+    assert_eq!(tinted.fill, Some(Color::theme(half)));
     assert_eq!(tinted.h_align, HAlign::Right);
     assert!(tinted.wrap);
     assert_eq!(tinted.number_format, None);
     let text = imported.warnings.join("\n");
-    assert!(text.contains("1904"), "{text}");
     assert!(text.contains("数字格式"), "{text}");
 }
 

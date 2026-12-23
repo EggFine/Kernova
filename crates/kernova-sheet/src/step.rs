@@ -362,7 +362,14 @@ pub(crate) fn push_joined(steps: &mut Vec<Step>, step: Step) {
 /// gave.
 pub(crate) fn same_content(a: &CellContent, b: &CellContent) -> bool {
     match (a, b) {
-        (CellContent::Formula { text: x, .. }, CellContent::Formula { text: y, .. }) => x == y,
+        (
+            CellContent::Formula {
+                text: x, fills: a, ..
+            },
+            CellContent::Formula {
+                text: y, fills: b, ..
+            },
+        ) => x == y && a == b,
         (x, y) => x == y,
     }
 }
@@ -635,7 +642,7 @@ impl Workbook {
         Ok(())
     }
 
-    /// Takes the merged ranges of a cut along.
+    /// Takes the merged ranges, comments and notes of a cut along.
     fn move_merges(&mut self, change: &Change, fi: usize, ti: usize) {
         let from = self.sheets[fi].id;
         let merges = std::mem::take(&mut self.sheets[fi].props.merges);
@@ -644,6 +651,10 @@ impl Workbook {
             let (sheet, range) = gone.unwrap_or((from, range));
             let index = if sheet == from { fi } else { ti };
             SheetSetting::Merged(range, true).put(&mut self.sheets[index].props);
+        }
+        // Those of the other sheet that the cut lands on are off already.
+        for (_, setting) in self.sheets[fi].props.take_comments(from, change) {
+            setting.put(&mut self.sheets[ti].props);
         }
     }
 
@@ -719,12 +730,19 @@ impl Sheet {
             false => self.cells.shift_columns(at, count),
         }
         self.props.follow(self.id, &step.change);
+        self.props.take_comments(self.id, &step.change);
         self.objects.follow(self.id, &step.change);
         Ok(())
     }
 
     fn sort(&mut self, step: &Rearrange) -> Result<(), EditError> {
-        let Change::Sort { range, .. } = &step.change else {
+        let Change::Sort {
+            range,
+            rows,
+            places,
+            ..
+        } = &step.change
+        else {
             return Err(EditError::Mismatch);
         };
         let fits = step.reworded.iter().all(|formula| {
@@ -741,12 +759,8 @@ impl Sheet {
                 }
             });
         }
-        let moved = self.cells.take(*range);
-        self.cells
-            .extend(moved.into_iter().filter_map(|(at, cell)| {
-                let (_, at) = step.change.cell(self.id, at)?;
-                Some((at, cell))
-            }));
+        self.props.take_comments(self.id, &step.change);
+        self.cells.reorder(*range, *rows, places);
         Ok(())
     }
 

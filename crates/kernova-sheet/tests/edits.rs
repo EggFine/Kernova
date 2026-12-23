@@ -1,10 +1,12 @@
 //! Undoable edits: reference adjustment, sheets, undo and redo, CSV and
 //! Kernova's JSON.
 
+use kernova_chart::ChartKind;
 use kernova_sheet::csv::{export_csv, import_csv};
 use kernova_sheet::{
-    CellError, CellRange, CellRef, CellStyle, DateUnit, EditError, History, Origin, PasteOptions,
-    PasteWhat, Series, SeriesType, SheetId, Value, Workbook,
+    Anchor, CellError, CellRange, CellRef, CellStyle, DateUnit, EditError, History, Object,
+    ObjectId, ObjectKind, Origin, PasteOptions, PasteWhat, Series, SeriesType, SheetId, Value,
+    Workbook,
 };
 
 fn at(text: &str) -> CellRef {
@@ -150,6 +152,85 @@ fn renaming_a_sheet_rewrites_references() {
     assert!(matches!(result, Err(EditError::DuplicateSheetName(_))));
     // Only the case changes: allowed.
     edit_and_check(&mut wb, |tx| tx.rename_sheet(second, "OTHER"));
+}
+
+#[test]
+fn copying_a_sheet() {
+    let (mut wb, first, second) = sample();
+    let name = wb.sheet(first).unwrap().name().to_owned();
+    edit_and_check(&mut wb, |tx| {
+        tx.set_input(first, at("D8"), "=D9*2")?;
+        tx.set_input(first, at("D9"), "4")?;
+        tx.set_input(first, at("F8"), "=SEQUENCE(2)")?;
+        tx.set_column_width(first, 3, Some(20.0))?;
+        tx.set_sheet_hidden(first, true)
+    });
+    edit_and_check(&mut wb, |tx| tx.copy_sheet(first, Some(1)).map(|_| ()));
+    let copy = wb.sheets()[1].id();
+    assert!(copy != first && copy != second);
+    let sheet = wb.sheet(copy).unwrap();
+    assert_eq!(sheet.name(), format!("{name} (2)"));
+    assert!(!sheet.hidden());
+    assert_eq!(sheet.props().columns.get(&3), Some(&20.0));
+    // It reads its own cells, and spills.
+    edit_and_check(&mut wb, |tx| tx.set_input(copy, at("D9"), "5"));
+    assert_eq!(wb.value(copy, at("D8")), Value::Number(10.0));
+    assert_eq!(wb.value(first, at("D8")), Value::Number(8.0));
+    assert_eq!(wb.value(copy, at("F9")), Value::Number(2.0));
+    // A copy of the copy counts on.
+    edit_and_check(&mut wb, |tx| tx.copy_sheet(copy, None).map(|_| ()));
+    assert_eq!(wb.sheets().last().unwrap().name(), format!("{name} (3)"));
+    // A long name is cut for the number to fit.
+    let long = "表".repeat(31);
+    edit_and_check(&mut wb, |tx| tx.rename_sheet(second, &long));
+    edit_and_check(&mut wb, |tx| tx.copy_sheet(second, None).map(|_| ()));
+    let cut = "表".repeat(27) + " (2)";
+    assert_eq!(wb.sheets().last().unwrap().name(), cut);
+}
+
+#[test]
+fn copying_a_sheet_with_a_chart() {
+    let mut wb = Workbook::new();
+    let first = wb.active();
+    edit_and_check(&mut wb, |tx| {
+        tx.set_input(first, at("A1"), "=SEQUENCE(4)")?;
+        tx.set_input(first, at("B1"), "7")
+    });
+    // Its numbers are spilled ones, which no cell holds.
+    let kind = ChartKind::ColumnClustered;
+    let of = wb.chart_range(first, range("A1:A9"), kind).unwrap();
+    assert_eq!(of.range, range("A1:A4"));
+    let chart = wb.new_chart(&of, kind, 9.0).unwrap();
+    let anchor = Anchor::Page {
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+    };
+    let mut id = None;
+    edit_and_check(&mut wb, |tx| {
+        let chart = ObjectKind::Chart(Box::new(chart.clone()));
+        id = Some(tx.add_object(first, Object::new("", anchor, chart))?);
+        Ok(())
+    });
+    let id = id.unwrap();
+    let shown = |wb: &Workbook, id: ObjectId| {
+        let chart = wb.chart(id).unwrap();
+        let numbers = &chart.groups[0].series[0].values.values;
+        numbers.iter().flatten().copied().collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&wb, id), [1.0, 2.0, 3.0, 4.0]);
+    edit_and_check(&mut wb, |tx| tx.copy_sheet(first, None).map(|_| ()));
+    let copy = wb.sheets()[1].id();
+    let copied = wb.sheets()[1].objects()[0].clone();
+    assert_ne!(copied.id, id);
+    assert_eq!(copied.name, wb.object(id).unwrap().1.name);
+    // Each shows the cells of its own sheet.
+    edit_and_check(&mut wb, |tx| {
+        tx.set_input(copy, at("A1"), "=SEQUENCE(4)*10")
+    });
+    assert_eq!(shown(&wb, copied.id), [10.0, 20.0, 30.0, 40.0]);
+    assert_eq!(shown(&wb, id), [1.0, 2.0, 3.0, 4.0]);
 }
 
 #[test]

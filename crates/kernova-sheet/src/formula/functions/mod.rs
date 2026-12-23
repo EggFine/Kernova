@@ -23,7 +23,7 @@
 
 mod args;
 mod compat;
-mod criteria;
+pub(crate) mod criteria;
 mod database;
 mod date;
 mod engineering;
@@ -32,7 +32,7 @@ mod info;
 mod logical;
 mod lookup;
 mod math;
-mod search;
+pub(super) mod search;
 mod special;
 mod stats;
 mod text;
@@ -120,6 +120,20 @@ pub(crate) enum Call {
     Lazy(fn(&mut Calc, &[Node]) -> Val),
 }
 
+/// How a function takes its argument at `i`: `v` for one value, `r` for
+/// whatever is given. The part of the pattern after `|` repeats.
+pub(crate) fn pattern_at(pattern: &str, i: usize) -> u8 {
+    let (fixed, repeated) = pattern.split_once('|').unwrap_or((pattern, ""));
+    let (fixed, repeated) = (fixed.as_bytes(), repeated.as_bytes());
+    if i < fixed.len() {
+        fixed[i]
+    } else if repeated.is_empty() {
+        fixed.last().copied().unwrap_or(b'r')
+    } else {
+        repeated[(i - fixed.len()) % repeated.len()]
+    }
+}
+
 /// Calculated again at every recalculation, whatever it refers to.
 pub(crate) const VOLATILE: u16 = 1;
 /// Newer than Excel 2007: files write it with `_xlfn.` in front.
@@ -134,6 +148,14 @@ pub(crate) const NO_RANGES: u16 = 8;
 pub(crate) const HIDDEN: u16 = 16;
 /// Changes when rows are hidden or filtered.
 pub(crate) const BY_ROWS_SHOWN: u16 = 32;
+/// Asks where references are, or gives others from them, without reading
+/// all their cells: it may stand in one of them, as `=ROWS(A$1:A1)` does.
+pub(crate) const PLACES: u16 = 64;
+/// Fetches something from outside the workbook, or sends something there,
+/// when a program works it out or it is clicked, whether or not Kernova does;
+/// or tells of the computer. An assistant that may only see a part of a
+/// workbook may not write it.
+pub(crate) const GOES_OUT: u16 = 128;
 
 /// A worksheet function.
 pub(crate) struct Func {
@@ -302,6 +324,13 @@ pub fn is_known(name: &str) -> bool {
     BY_NAME.contains_key(name)
 }
 
+/// The functions that fetch or send something when they are worked out or
+/// followed, or tell of the computer, in upper case.
+pub fn going_out() -> impl Iterator<Item = &'static str> {
+    let out = BY_NAME.values().filter(|func| func.traits & GOES_OUT != 0);
+    out.map(|func| func.name)
+}
+
 /// What files write before a function's name.
 pub(crate) fn file_prefix(name: &str) -> &'static str {
     match find(name) {
@@ -324,6 +353,7 @@ pub(crate) fn file_name(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CellError, CellRef, Value};
 
     #[test]
     fn arguments_are_counted_from_their_help() {
@@ -342,6 +372,32 @@ mod tests {
             in_file("NETWORKDAYS.INTL(A1,A2)"),
             "NETWORKDAYS.INTL(A1,A2)"
         );
+    }
+
+    /// Whatever Kernova does not go online for would, in Excel.
+    #[test]
+    fn functions_that_go_online_are_marked() {
+        let url = "\"https://example.com/a.png\"";
+        let book = crate::Workbook::new();
+        let mut blocked = Vec::new();
+        for func in BY_NAME.values() {
+            for count in 1..=3 {
+                let args = vec![url; count].join(",");
+                for text in [
+                    format!("{}({args})", func.name),
+                    format!("{}(1,{args})", func.name),
+                ] {
+                    let value = book.evaluate(book.active(), CellRef::new(0, 0), &text);
+                    let error = Value::Error(CellError::Blocked);
+                    if value.is_some_and(|rows| rows.concat().contains(&error)) {
+                        blocked.push(func.name);
+                    }
+                }
+            }
+        }
+        assert!(blocked.contains(&"WEBSERVICE") && blocked.contains(&"IMAGE"));
+        let out: Vec<&str> = going_out().collect();
+        assert!(blocked.iter().all(|name| out.contains(name)), "{blocked:?}");
     }
 
     #[test]

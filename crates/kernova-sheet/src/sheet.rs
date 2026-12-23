@@ -1,7 +1,7 @@
 //! Worksheets.
 
 use crate::objects::Objects;
-use crate::{AutoFilter, Cell, CellRange, CellRef, Cells};
+use crate::{AutoFilter, Cell, CellRange, CellRef, Cells, Comment, CommentId, Note};
 use kernova_theme::Color;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -200,6 +200,12 @@ pub struct SheetProps {
     /// and the rows they hide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<AutoFilter>,
+    /// 批注: what people say about cells and reply to that.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub comments: BTreeMap<CommentId, Comment<CellRef>>,
+    /// 备注, by their cells.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<CellRef, Note>,
 }
 
 /// A worksheet: its id, name and layout, and its cells, kept sparsely.
@@ -239,6 +245,11 @@ impl Sheet {
     /// The cells that hold something or have a style, row by row.
     pub fn cells(&self) -> impl Iterator<Item = (CellRef, &Cell)> {
         self.cells.iter()
+    }
+
+    /// Those of a range, row by row.
+    pub fn cells_in(&self, range: CellRange) -> impl Iterator<Item = (CellRef, &Cell)> {
+        self.cells.range(range)
     }
 
     pub fn cell_count(&self) -> usize {
@@ -286,34 +297,23 @@ impl Sheet {
     /// The smallest range holding every cell with content or a style, and
     /// every merge; `None` for an empty sheet.
     pub fn used_range(&self) -> Option<CellRange> {
-        let mut bounds: Option<CellRange> = None;
-        let mut add = |range: CellRange| {
-            bounds = Some(match bounds {
-                None => range,
-                Some(b) => CellRange::new(
-                    CellRef::new(
-                        b.start.row.min(range.start.row),
-                        b.start.col.min(range.start.col),
-                    ),
-                    CellRef::new(b.end.row.max(range.end.row), b.end.col.max(range.end.col)),
-                ),
-            });
-        };
-        for at in self.cells.keys() {
-            add(CellRange::cell(at));
-        }
-        for merge in &self.props.merges {
-            add(*merge);
-        }
-        bounds
+        let merges = self.props.merges.iter().copied();
+        self.cells
+            .bounds()
+            .into_iter()
+            .chain(merges)
+            .reduce(CellRange::around)
     }
 }
+
+/// The most characters a sheet's name has.
+pub(crate) const MOST_SHEET_NAME: usize = 31;
 
 /// Whether a sheet name is one Excel accepts: 1 to 31 characters, none of
 /// `: \ / ? * [ ]`, not starting or ending with an apostrophe.
 pub fn is_valid_sheet_name(name: &str) -> bool {
     let count = name.chars().count();
-    (1..=31).contains(&count)
+    (1..=MOST_SHEET_NAME).contains(&count)
         && !name.contains([':', '\\', '/', '?', '*', '[', ']'])
         && !name.starts_with('\'')
         && !name.ends_with('\'')

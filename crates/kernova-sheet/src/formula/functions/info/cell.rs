@@ -21,7 +21,7 @@ pub(super) fn cell(calc: &mut Calc, args: &[Val]) -> Res<Val> {
     let sheet = calc.sheets.get(index).ok_or(CellError::Ref)?;
     let style = sheet
         .cell(at)
-        .and_then(|cell| calc.book.styles.get(cell.style.0 as usize));
+        .and_then(|cell| calc.styles.get(cell.style.0 as usize));
     let looks = || Looks::of(style.and_then(|style| style.number_format.as_deref()));
     let flag = |on: bool| Value::Number(f64::from(u8::from(on)));
     let value = match kind.trim() {

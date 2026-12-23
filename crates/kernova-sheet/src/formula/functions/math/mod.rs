@@ -566,7 +566,12 @@ pub(super) const FUNCS: &[Func] = &[
         Math,
         "number1 要相加的数或区域|[number2] 更多要相加的数或区域|...",
         "计算单元格区域中所有数值的和。",
-        Call::Mixed("r", |calc, a| of_all(calc, a, order::sum)),
+        Call::Mixed("r", |calc, a| {
+            match calc.totals(a) {
+                Some(total) => total.error.map_or(Ok(number(total.sum)), Err).into(),
+                None => of_all(calc, a, order::sum),
+            }
+        }),
     ),
     func(
         "SUMIF",

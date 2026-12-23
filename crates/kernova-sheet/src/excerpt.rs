@@ -2,7 +2,9 @@
 
 use crate::formula::parse;
 use crate::objects::Objects;
-use crate::{CellRef, DefinedName, Object, Sheet, SheetId, SheetProps, Workbook, same_sheet_name};
+use crate::{
+    CellRange, CellRef, DefinedName, Object, Sheet, SheetId, SheetProps, Workbook, same_sheet_name,
+};
 use kernova_document::Metadata;
 
 impl Workbook {
@@ -12,28 +14,33 @@ impl Workbook {
     /// its value until an edit works it out anew. `None` when there is no
     /// such sheet.
     pub fn only_sheet(&self, id: SheetId) -> Option<Workbook> {
-        self.sheet(id).cloned().map(|sheet| self.with_only(sheet))
+        let sheet = self.sheet(id)?.clone();
+        Some(self.with_only(sheet, |_| true))
     }
 
     /// [`Workbook::only_sheet`] with only the cells `kept` picks: the others
-    /// are empty, and there is no filter, whose conditions say what is in
-    /// them, nor the objects over them.
+    /// are empty, without comments and notes, and there is no filter, whose
+    /// conditions say what is in them, nor the objects over them.
     pub fn excerpt(&self, id: SheetId, kept: impl Fn(CellRef) -> bool) -> Option<Workbook> {
         let sheet = self.sheet(id)?;
-        let props = SheetProps {
+        let mut props = SheetProps {
             filter: None,
             ..sheet.props.clone()
         };
+        props.comments.retain(|_, comment| kept(comment.on));
+        props.notes.retain(|at, _| kept(*at));
         let cells = sheet.cells.iter().filter(|(at, _)| kept(*at));
-        Some(self.with_only(Sheet {
+        let sheet = Sheet {
             id,
             props,
             cells: cells.map(|(at, cell)| (at, cell.clone())).collect(),
             objects: Objects::default(),
-        }))
+        };
+        // An array is there whole or not at all.
+        Some(self.with_only(sheet, |range| range.iter().all(&kept)))
     }
 
-    fn with_only(&self, mut sheet: Sheet) -> Workbook {
+    fn with_only(&self, mut sheet: Sheet, spilled: impl Fn(CellRange) -> bool) -> Workbook {
         // A workbook shows at least one of its sheets.
         sheet.props.hidden = false;
         let names = self
@@ -53,9 +60,11 @@ impl Workbook {
                 .collect(),
             next_sheet_id: self.next_sheet_id,
             theme: self.theme.clone(),
+            calculation: self.calculation,
             // The file it came from holds all the rest.
             source: None,
             trail: crate::trail::Trail::default(),
+            engine: self.engine.only(sheet.id, spilled),
             sheets: vec![sheet],
         }
     }
@@ -125,6 +134,23 @@ mod tests {
         assert_eq!(only.meta(), &Metadata::default());
         assert!(only.sheet(pay).is_none());
         assert!(book.only_sheet(SheetId(99)).is_none());
+    }
+
+    #[test]
+    fn arrays_are_there_if_all_of_their_cells_are() {
+        let (mut book, sales, pay) = book();
+        book.edit(Origin::User, |tx| {
+            tx.set_input(sales, at("E1"), "=SEQUENCE(3)")?;
+            tx.set_input(pay, at("E1"), "=SEQUENCE(3,2)")
+        })
+        .unwrap();
+        let only = book.only_sheet(sales).unwrap();
+        assert_eq!(only.value(sales, at("E3")), Value::Number(3.));
+        assert_eq!(only.value(sales, at("F1")), Value::Empty);
+        let whole = book.excerpt(sales, |cell| cell.col > 1).unwrap();
+        assert_eq!(whole.value(sales, at("E3")), Value::Number(3.));
+        let cut = book.excerpt(sales, |cell| cell.row < 2).unwrap();
+        assert_eq!(cut.value(sales, at("E2")), Value::Empty);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 use crate::format::date_kind;
 use crate::formula::Template;
 use crate::object::{Object, ObjectId, ObjectKind};
-use crate::{CellError, CellRange, CellRef, Sheet, SheetId, Value, Workbook, same_sheet_name};
+use crate::{CellError, CellRange, CellRef, SheetId, Value, Workbook, same_sheet_name};
 use kernova_chart::model::{Categories, Name, Numbers, Sourced};
 use kernova_chart::{Chart, ChartKind, Family, Table};
 use kernova_shapes::Geometry;
@@ -94,8 +94,10 @@ impl Workbook {
     }
 
     /// Reads what a chart shows from the cells its formulas name, those
-    /// that name no sheet being of the sheet `on`.
+    /// that name no sheet being of the sheet `on`, and the day its dates
+    /// count from.
     pub fn fill_chart(&self, chart: &mut Chart, on: SheetId) {
+        chart.date1904 = self.calculation().from_1904;
         let hidden = chart.hidden_cells;
         chart.each_source(&mut |sourced| {
             if let Some(read) = self.read(sourced.formula(), on, hidden) {
@@ -136,6 +138,7 @@ impl Workbook {
     /// What a source gives, or `None` if it is not of this workbook.
     /// Hidden rows and columns are left out unless `hidden`.
     fn read(&self, formula: &str, on: SheetId, hidden: bool) -> Option<Read> {
+        let _dates = self.dates();
         let sheet = |name: &str| {
             let mut sheets = self.sheets.iter();
             Some(sheets.find(|s| same_sheet_name(s.name(), name))?.id)
@@ -162,7 +165,7 @@ impl Workbook {
         let mut blocks = Vec::new();
         for (id, range) in ranges {
             let sheet = self.sheet(id)?;
-            let range = used_part(sheet, range);
+            let range = self.used_part(id, range);
             if range.len() > MAX_POINTS {
                 return None;
             }
@@ -173,13 +176,18 @@ impl Workbook {
                 .filter(|col| hidden || sheet.column_width(*col) > 0.0)
                 .collect();
             let point = |at: CellRef| {
+                let value = self.value(id, at);
                 let Some(cell) = sheet.cell(at) else {
-                    return Point::default();
+                    return Point {
+                        shown: crate::format::format_value(&value, "General"),
+                        value,
+                        format: String::new(),
+                    };
                 };
                 let format = self.style(cell.style).format_code();
                 Point {
-                    value: cell.computed().clone(),
-                    shown: crate::format::format_value(cell.computed(), format),
+                    shown: crate::format::format_value(&value, format),
+                    value,
                     format: format.to_owned(),
                 }
             };
@@ -193,6 +201,22 @@ impl Workbook {
         Some(Read { blocks })
     }
 
+    /// A range that takes whole rows or columns, cut to the part with
+    /// cells in it.
+    fn used_part(&self, sheet: SheetId, range: CellRange) -> CellRange {
+        if range.len() <= MAX_POINTS / 16 {
+            return range;
+        }
+        let Some(used) = self.used_range(sheet) else {
+            return CellRange::cell(range.start);
+        };
+        let end = CellRef::new(
+            range.end.row.min(used.end.row).max(range.start.row),
+            range.end.col.min(used.end.col).max(range.start.col),
+        );
+        CellRange::new(range.start, end)
+    }
+
     /// Empties what an object of the sheet `on` keeps of cells that the
     /// workbook has itself.
     pub(crate) fn forget_shown(&self, object: &mut Object, on: SheetId) {
@@ -204,22 +228,6 @@ impl Workbook {
             });
         }
     }
-}
-
-/// A range that takes whole rows or columns, cut to the part with cells in
-/// it.
-fn used_part(sheet: &Sheet, range: CellRange) -> CellRange {
-    if range.len() <= MAX_POINTS / 16 {
-        return range;
-    }
-    let Some(used) = sheet.used_range() else {
-        return CellRange::cell(range.start);
-    };
-    let end = CellRef::new(
-        range.end.row.min(used.end.row).max(range.start.row),
-        range.end.col.min(used.end.col).max(range.start.col),
-    );
-    CellRange::new(range.start, end)
 }
 
 fn number(point: &Point) -> Option<f64> {
@@ -328,7 +336,7 @@ impl Workbook {
         kind: ChartKind,
     ) -> Option<ChartRange> {
         let on = self.sheet(sheet)?;
-        let used = on.used_range()?;
+        let used = self.used_range(sheet)?;
         let range = CellRange::new(
             range.start,
             CellRef::new(
@@ -341,14 +349,13 @@ impl Workbook {
         }
         let value = |row: u32, col: u32| {
             let at = CellRef::new(range.start.row + row, range.start.col + col);
-            let cell = on.cell(at);
-            (
-                cell.map_or(&Value::Empty, |cell| cell.computed()),
-                cell.map_or("", |cell| self.style(cell.style).format_code()),
-            )
+            let format = on
+                .cell(at)
+                .map_or("", |cell| self.style(cell.style).format_code());
+            (self.value(sheet, at), format)
         };
         let (rows, cols) = (range.rows(), range.cols());
-        let blank_corner = *value(0, 0).0 == Value::Empty;
+        let blank_corner = value(0, 0).0 == Value::Empty;
         // What stands in a line of names: words, nothing, and dates; and any
         // number, where the corner between two such lines is left empty.
         let names = |any: bool, cells: &mut dyn Iterator<Item = (u32, u32)>| {
@@ -368,7 +375,7 @@ impl Workbook {
         // though Excel draws them as one more series.
         let counts = |col: u32| {
             let numbers = (1..rows).map(|row| match value(row, col).0 {
-                Value::Number(number) => Some(*number),
+                Value::Number(number) => Some(number),
                 _ => None,
             });
             let numbers: Option<Vec<f64>> = numbers.collect();

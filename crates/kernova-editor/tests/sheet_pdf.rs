@@ -87,6 +87,40 @@ fn prints_values_as_shown() {
 }
 
 #[test]
+fn numbers_print_as_far_as_their_column_has_room() {
+    let (text_system, fonts) = text_system();
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    wb.edit(Origin::User, |tx| {
+        tx.set_column_width(sheet, 0, Some(6.0))?;
+        tx.set_input(sheet, at("A1"), "=1/3")?;
+        tx.set_input(sheet, at("A2"), "¥1,234,567.00")
+    })
+    .unwrap();
+    let pdf = export_workbook_pdf(&wb, &fonts, &text_system).unwrap();
+    let text = pdf_text(&pdf.bytes);
+    assert!(text.contains("0.33"), "{text}");
+    assert!(!text.contains("0.33333333"), "{text}");
+    assert!(text.contains("###") && !text.contains('¥'), "{text}");
+}
+
+#[test]
+fn prints_what_formulas_spill() {
+    let (text_system, fonts) = text_system();
+    let mut wb = Workbook::new();
+    let sheet = wb.sheets()[0].id();
+    wb.edit(Origin::User, |tx| {
+        tx.set_input(sheet, at("A1"), "=SEQUENCE(2,2)*111")
+    })
+    .unwrap();
+    let pdf = export_workbook_pdf(&wb, &fonts, &text_system).unwrap();
+    let text = pdf_text(&pdf.bytes);
+    for expected in ["111", "222", "333", "444"] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
+}
+
+#[test]
 fn pages_go_down_then_over() {
     let (text_system, fonts) = text_system();
     let mut wb = Workbook::new();
