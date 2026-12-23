@@ -473,23 +473,22 @@ mod tests {
     /// whichever is made first.
     #[test]
     fn two_edits_meet_in_either_order() {
-        edits_meet(random_edit);
+        edits_meet(random_edit, 0);
     }
 
     #[test]
     fn two_who_comment_meet_in_either_order() {
-        edits_meet(random_comment_edit);
+        edits_meet(random_comment_edit, 4);
     }
 
-    fn edits_meet(edit: Edit) {
+    /// So do two edits after a random presentation and `first` more of them.
+    fn edits_meet(edit: Edit, first: u32) {
         let (mut met, mut empty) = ([0u32; 2], 0);
         for seed in seeds(1_500) {
             let mut rng = Rng::new(seed);
             let mut start = random_presentation(&mut rng);
             // Now and then one of them takes back what was done before.
-            if edit != random_edit as Edit {
-                (0..4).for_each(|_| drop(edit(&mut start, &mut rng, 0)));
-            }
+            (0..first).for_each(|_| drop(edit(&mut start, &mut rng, 0)));
             let earlier = edit(&mut start, &mut rng, 0);
             let (mut one, mut two) = (start.clone(), start.clone());
             let a = if rng.below(3) == 0 {
