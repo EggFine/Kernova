@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 /// The space between two cards.
-pub(super) const GAP: f32 = 8.;
+pub const GAP: f32 = 8.;
 
 /// The tops of cards whose heights are `heights` and which each want to be
 /// at `wanted`, in order from the top.
@@ -11,12 +11,7 @@ pub(super) const GAP: f32 = 8.;
 /// The one at `pinned` is where it wants to be, and the others make way for
 /// it. All keep within `room`; if they are too many for that they reach past
 /// its end, never past its start.
-pub(super) fn stack(
-    wanted: &[f32],
-    heights: &[f32],
-    pinned: Option<usize>,
-    room: Range<f32>,
-) -> Vec<f32> {
+pub fn stack(wanted: &[f32], heights: &[f32], pinned: Option<usize>, room: Range<f32>) -> Vec<f32> {
     let mut tops = wanted.to_vec();
     push_down(&mut tops, heights, 0, room.start);
     if let Some(pinned) = pinned {

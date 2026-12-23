@@ -91,6 +91,26 @@ impl Stories {
 }
 
 impl DocumentLayout {
+    /// A text beside the body on its own, in lines `width` wide at most.
+    pub fn of_story(
+        doc: &Document,
+        story: StoryId,
+        width: Pixels,
+        fonts: &FontBook,
+        text_system: &WindowTextSystem,
+    ) -> Option<DocumentLayout> {
+        let source = Source {
+            doc,
+            fonts,
+            text_system,
+        };
+        let page = PageGeometry {
+            content_width: width,
+            ..PageGeometry::new(doc.page())
+        };
+        Some(source.story(doc.story(story)?, &page, FieldValues::SAMPLE))
+    }
+
     /// The header and the footer of a page. `doc` is the document this is
     /// the layout of.
     pub fn page_stories(
