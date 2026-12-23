@@ -275,6 +275,28 @@ pub(super) fn server_key(server: &OutsideServer, name: &str, cx: &App) -> Option
     key_for(&what, Some(&server.place.bound_to()), cx)
 }
 
+/// Keeps a key of a server from outside, for the place it has now.
+pub(super) fn keep_server(server: &OutsideServer, name: &str, key: Key, cx: &mut App) -> Task<()> {
+    let address = server.place.bound_to();
+    let what = For::Server(server.id.clone(), name.to_owned());
+    keep_for(what, Held { key, address }, cx)
+}
+
+/// Takes the keys of a server from outside away. False if the store still
+/// has one.
+pub(super) fn forget_server(server: &OutsideServer, cx: &mut App) -> Task<bool> {
+    let names = server.place.key_names().into_iter();
+    let keys = names.map(|name| For::Server(server.id.clone(), name.to_owned()));
+    let gone: Vec<Task<bool>> = keys.map(|what| forget_for(what, cx)).collect();
+    cx.spawn(async move |_| {
+        let mut all = true;
+        for gone in gone {
+            all &= gone.await;
+        }
+        all
+    })
+}
+
 /// Whether the key lasts for this run only.
 pub(super) fn only_this_run(service: Service, cx: &App) -> bool {
     matches!(known(&For::Service(service), cx), Known::ThisRun(_))

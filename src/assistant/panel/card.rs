@@ -19,14 +19,13 @@ use std::rc::Rc;
 
 /// How tall what is sent may be before it scrolls: who gets it and the
 /// buttons are to be in sight together.
-const TALLEST: Rems = Rems(8.5);
+const TALLEST: Rems = Rems(7.5);
 
 /// The most shown of an answer, in characters: it is there to be glanced at,
 /// and all of it went to the model.
 const MOST_OF_ANSWER: usize = 4000;
 
-/// More characters than this are said to be so many, as the box may hide
-/// some.
+/// More characters than this are said to be so many.
 const COUNTED_FROM: usize = 200;
 
 impl Assistant {
@@ -38,11 +37,18 @@ impl Assistant {
                 .icon(IconName::Plug)
                 .status(status)
         };
+        // The line opens on a box of its own.
         let sent = |cx: &App| {
             v_flex()
-                .gap_1()
-                .child(said(call.offered.sent_to(), cx))
-                .child(sent_box(("assistant-sent", id).into(), &call.sent, cx))
+                .w_full()
+                .min_w_0()
+                .gap_0p5()
+                .child(said(sent_to(call), cx))
+                .child(parts(
+                    &call.sent,
+                    plain_box(("assistant-sent", id).into()),
+                    cx,
+                ))
         };
         match &call.state {
             State::Asking { is_armed, .. } => self.asking(call, *is_armed, cx),
@@ -117,7 +123,11 @@ impl Assistant {
             .w_full()
             .min_w_0()
             .gap_2()
-            .child(sent_box(("assistant-ask-sent", id).into(), &call.sent, cx))
+            .child(parts(
+                &call.sent,
+                words_box(("assistant-ask-sent", id).into(), cx),
+                cx,
+            ))
             .children(cautions);
         // The focus stays where it is: a key meant for the message or the
         // file is no answer.
@@ -127,7 +137,7 @@ impl Assistant {
         let card = match call.offered.tool.destroys {
             true => every_time_card(call, body, decide, cx),
             false => ApprovalCard::new(("assistant-ask", id), call.offered.question())
-                .description(call.offered.sent_to())
+                .description(sent_to(call))
                 .child(body)
                 .on_decide(decide)
                 .into_any_element(),
@@ -198,7 +208,7 @@ impl Assistant {
                 });
                 menu.separator()
                     .item(MenuItem::new("管理外接工具…").on_click(|_, _, cx| {
-                        open_settings(Some(SettingsPage::Assistant), cx);
+                        open_settings(Some(SettingsPage::Outside), cx);
                     }))
             })
             .anchor(Anchor::BottomLeft);
@@ -275,7 +285,7 @@ fn every_time_card(
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(question),
                         )
-                        .child(said(call.offered.sent_to(), cx))
+                        .child(said(sent_to(call), cx))
                         .child(body),
                 ),
         )
@@ -319,8 +329,17 @@ fn said(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// All that a call sends, which scrolls once it is long.
-fn sent_box(id: ElementId, sent: &Shown, cx: &App) -> AnyElement {
+/// Who gets what a call sends, and how much it is, as the box may hide some.
+fn sent_to(call: &OutsideCall) -> String {
+    let to = call.offered.sent_to();
+    match call.sent.count {
+        count if count > COUNTED_FROM => format!("{to}，共 {} 个字", grouped(count)),
+        _ => to,
+    }
+}
+
+/// All that a call sends, in a box that scrolls once it is long.
+fn parts(sent: &Shown, words: Stateful<Div>, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     if sent.parts.is_empty() {
         return said("不带任何内容。", cx).into_any_element();
@@ -342,15 +361,7 @@ fn sent_box(id: ElementId, sent: &Shown, cx: &App) -> AnyElement {
                 .child(value.flex_1()),
         }
     });
-    let count =
-        (sent.count > COUNTED_FROM).then(|| said(format!("一共 {} 个字", grouped(sent.count)), cx));
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_1()
-        .child(words_box(id, cx).children(parts))
-        .children(count)
-        .into_any_element()
+    words.children(parts).into_any_element()
 }
 
 /// What came back.
@@ -362,35 +373,42 @@ fn answer_box(id: u64, text: &SharedString, cx: &App) -> AnyElement {
     let shown: String = text.chars().take(MOST_OF_ANSWER).collect();
     let title = match count > MOST_OF_ANSWER {
         true => format!(
-            "它回了 {} 个字，这里是前 {} 个：",
+            "它回了 {} 个字，这里是前 {} 个",
             grouped(count),
             grouped(MOST_OF_ANSWER)
         ),
-        false => "它回的：".to_owned(),
+        false => "它回的内容".to_owned(),
     };
     v_flex()
         .w_full()
         .min_w_0()
-        .gap_1()
+        .gap_0p5()
         .child(said(title, cx))
-        .child(words_box(("assistant-answered", id).into(), cx).child(shown))
+        .child(plain_box(("assistant-answered", id).into()).child(shown))
         .into_any_element()
 }
 
-/// The box for either.
+/// The box on the card.
 fn words_box(id: ElementId, cx: &App) -> Stateful<Div> {
-    inset(cx)
+    scrolls(inset(cx).px_2().py_1p5(), id)
+        .gap_1()
+        .text_color(cx.theme().foreground)
+}
+
+/// What is inside a box already.
+fn plain_box(id: ElementId) -> Stateful<Div> {
+    scrolls(div(), id)
+}
+
+fn scrolls(words: Div, id: ElementId) -> Stateful<Div> {
+    words
         .id(id)
         .w_full()
         .min_w_0()
-        .px_2()
-        .py_1p5()
         .flex()
         .flex_col()
-        .gap_1()
         .max_h(TALLEST)
         .overflow_y_scroll()
         .text_size(CAPTION)
         .line_height(relative(1.5))
-        .text_color(cx.theme().foreground)
 }

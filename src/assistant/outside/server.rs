@@ -116,6 +116,14 @@ impl Place {
         }
     }
 
+    /// Leaves out the names of the keys that `keep` does not want.
+    pub fn retain_keys(&mut self, keep: impl Fn(&str) -> bool) {
+        match self {
+            Place::Web { has_key, .. } => *has_key &= keep(""),
+            Place::Program { keys, .. } => keys.retain(|name| keep(name)),
+        }
+    }
+
     /// What its keys were given for. They are not used for anything else: a
     /// service at another address, or another program.
     pub fn bound_to(&self) -> String {

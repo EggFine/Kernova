@@ -7,9 +7,19 @@
 //! who gets what before each call, all of it, and the rest is there to help
 //! them see: [`Caution`] says what is worth a second look.
 
+mod advice;
+mod editor;
 pub(crate) mod links;
+mod page;
+mod paste;
 pub(crate) mod seen;
 pub(crate) mod server;
+#[cfg(test)]
+pub(crate) mod stand_in;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use page::OutsideSettings;
 
 use super::prefs;
 use gpui_kit::App;
@@ -169,8 +179,8 @@ impl Offered {
     /// Who gets what is under it.
     pub fn sent_to(&self) -> String {
         match self.is_program {
-            true => format!("交给这台电脑上的程序 {}：", self.who),
-            false => format!("发给 {}：", self.who),
+            true => format!("交给这台电脑上的程序 {}", self.who),
+            false => format!("发给 {}", self.who),
         }
     }
 
@@ -227,7 +237,7 @@ impl Caution {
             Caution::OfServer(id, count) => {
                 format!("里面有从“{}”拿来的 {} 个字。", name(id), grouped(*count))
             }
-            Caution::Hidden => "里面有看不见的字符，都用〔〕标出来了。".into(),
+            Caution::Hidden => "看不见的字符用〔〕标出来了。".into(),
             Caution::Long(count) => format!("内容很长，一共 {} 个字。", grouped(*count)),
             Caution::Many(count) => format!("这次提问已经用了 {count} 次外接工具。"),
         }
@@ -359,7 +369,7 @@ pub(crate) fn grouped(number: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod offer_tests {
     use super::*;
     use server::Place;
 
@@ -493,7 +503,7 @@ mod tests {
         assert!(text.contains("上\n〔空了 59 行〕\n下"), "{text}");
         assert_eq!(Shown::new(&json!({})), Shown::default());
         let spaces = Shown::new(&json!({ "a": format!("上{}下", " ".repeat(300)) }));
-        assert_eq!(super::tests::text(&spaces), "a：上〔300 个空格〕下");
+        assert_eq!(super::offer_tests::text(&spaces), "a：上〔300 个空格〕下");
         assert_eq!(spaces.count, 302);
     }
 

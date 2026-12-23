@@ -30,6 +30,7 @@ mod workbook;
 pub(crate) use document::DocumentSurface;
 pub(crate) use form::ServiceForm;
 pub(crate) use keys::Keys;
+pub(crate) use outside::OutsideSettings;
 pub(crate) use panel::{Assistant, Closed};
 pub use prefs::AiPrefs;
 pub(crate) use sidebar::{Sidebar, SidebarHost, bind_keys};

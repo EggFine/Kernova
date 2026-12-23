@@ -313,7 +313,7 @@ impl Assistant {
             Err(NotCalled::Gone) => failed("它已经关掉了。".into(), TURNED_OFF.into()),
             Err(NotCalled::Changed) => {
                 cx.update(|_, cx| set_changed(&offered, cx)).ok()?;
-                let said = "它的说明和你当初选它的时候不一样了，先停用。到设置里看一下再开。";
+                let said = "它的说明跟你选的时候不一样了，已经停用。到设置里看过再开。";
                 failed(said.into(), CHANGED.into())
             }
             Err(NotCalled::Problem(problem)) => {
