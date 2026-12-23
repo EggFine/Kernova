@@ -501,6 +501,13 @@ impl PresentationWindow {
                 .checked(hidden)
                 .disabled(!any),
             )
+            .separator()
+            .item(
+                command("设置背景格式…", |this, _, cx| {
+                    this.open_background_pane(cx)
+                })
+                .disabled(!any),
+            )
         };
         self.context_menu = Some(PointMenu::open(
             at,

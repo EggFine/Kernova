@@ -1119,6 +1119,7 @@ impl Render for FooterForm {
                     field().child(
                         Segmented::new("footer-date-kind")
                             .small()
+                            .trough()
                             .child("自动更新")
                             .child("固定")
                             .selected_index(usize::from(self.fixed_date))

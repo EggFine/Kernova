@@ -312,9 +312,10 @@ impl PresentationWindow {
             .child(
                 RANGES
                     .iter()
-                    .fold(Segmented::new("print-range"), |choices, (_, label)| {
-                        choices.child(*label)
-                    })
+                    .fold(
+                        Segmented::new("print-range").trough(),
+                        |choices, (_, label)| choices.child(*label),
+                    )
                     .selected_index(range)
                     .on_click(cx.listener(|this, at: &usize, window, cx| {
                         this.print.range = RANGES[*at].0;
@@ -389,6 +390,7 @@ impl PresentationWindow {
                 settings_group("方向", muted)
                     .child(
                         Segmented::new("print-orientation")
+                            .joined()
                             .child("纵向")
                             .child("横向")
                             .selected_index(usize::from(self.print.landscape))

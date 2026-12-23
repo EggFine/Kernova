@@ -5,10 +5,10 @@
 
 use super::PresentationWindow;
 use super::ribbon::arrange_menu;
-use crate::looks::{Change, EffectsMenu, FillMenu, LineMenu, LooksTheme};
+use crate::looks::{Change, DASHES, EffectsMenu, FillMenu, LineMenu, LooksTheme};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
-use kernova_slides::{Dash, Effects, Fill, LineEndKind, Outline, Shape, ShapeId, ShapeKind};
+use kernova_slides::{Effects, Fill, LineEndKind, Outline, Shape, ShapeId, ShapeKind};
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
 use neo_ui::{Button, DropdownMenu as _, MenuItem, Popover};
 use std::rc::Rc;
@@ -18,18 +18,6 @@ pub(super) const SHAPE_FORMAT: &str = "shape-format";
 
 /// The line weights 粗细 offers, in points, as PowerPoint's.
 const WEIGHTS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0];
-
-/// The dashes 虚线 offers, as PowerPoint names them.
-pub(super) const DASHES: [(Dash, &str); 8] = [
-    (Dash::Solid, "实线"),
-    (Dash::SystemDot, "圆点"),
-    (Dash::SystemDash, "方点"),
-    (Dash::Dash, "短划线"),
-    (Dash::DashDot, "划线-点"),
-    (Dash::LongDash, "长划线"),
-    (Dash::LongDashDot, "长划线-点"),
-    (Dash::LongDashDotDot, "长划线-点-点"),
-];
 
 /// The ends 箭头 offers a line: what its start and its end look like.
 pub(super) const ARROWS: [(LineEndKind, LineEndKind, &str); 8] = [
@@ -413,6 +401,12 @@ impl PresentationWindow {
                     });
                 })
             })
+            .more("其他填充选项…", {
+                let shown = shown.clone();
+                Rc::new(move |_, cx| {
+                    let _ = shown.update(cx, |this, cx| this.open_format_pane("填充与线条", cx));
+                })
+            })
             .on_change({
                 let shown = shown.clone();
                 Rc::new(move |change, window, cx| {
@@ -435,12 +429,19 @@ impl PresentationWindow {
             .p_2()
             .child(fill_menu);
         let open = self.home.shape.outline_open;
-        let line_menu = LineMenu::new("shape-outline", outline.clone(), theme).on_change({
-            let shown = shown.clone();
-            Rc::new(move |change, window, cx| {
-                let _ = shown.update(cx, |this, cx| this.change_outlines(change, window, cx));
+        let line_menu = LineMenu::new("shape-outline", outline.clone(), theme)
+            .more("其他线条选项…", {
+                let shown = shown.clone();
+                Rc::new(move |_, cx| {
+                    let _ = shown.update(cx, |this, cx| this.open_format_pane("填充与线条", cx));
+                })
             })
-        });
+            .on_change({
+                let shown = shown.clone();
+                Rc::new(move |change, window, cx| {
+                    let _ = shown.update(cx, |this, cx| this.change_outlines(change, window, cx));
+                })
+            });
         let outline_button = Popover::new("shape-outline-popover")
             .open(open)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
@@ -457,12 +458,20 @@ impl PresentationWindow {
             .p_2()
             .child(line_menu);
         let open = self.home.shape.effects_open;
-        let effects_menu = EffectsMenu::new("shape", self.effects_shown(), theme).on_change({
-            let shown = shown.clone();
-            Rc::new(move |change, window, cx| {
-                let _ = shown.update(cx, |this, cx| this.change_shape_effects(change, window, cx));
+        let effects_menu = EffectsMenu::new("shape", self.effects_shown(), theme)
+            .more("效果选项…", {
+                let shown = shown.clone();
+                move |_, _, cx| {
+                    let _ = shown.update(cx, |this, cx| this.open_format_pane("效果", cx));
+                }
             })
-        });
+            .on_change({
+                let shown = shown.clone();
+                Rc::new(move |change, window, cx| {
+                    let _ =
+                        shown.update(cx, |this, cx| this.change_shape_effects(change, window, cx));
+                })
+            });
         let effects_button = Popover::new("shape-effects-popover")
             .open(open)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {

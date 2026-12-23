@@ -793,6 +793,16 @@ impl PresentationWindow {
     fn open_object_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let shown = cx.entity().downgrade();
         let can_paste = self.can_paste_objects(cx) || self.can_paste_slides(cx);
+        // 设置形状格式 or, for pictures alone, 设置图片格式.
+        let format = if self
+            .selected_on_slide()
+            .iter()
+            .all(|shape| matches!(shape.kind, kernova_slides::ShapeKind::Picture(_)))
+        {
+            "设置图片格式…"
+        } else {
+            "设置形状格式…"
+        };
         let builder = move |menu: neo_ui::Menu, _: &mut Window, _: &mut App| {
             let front = {
                 let shown = shown.clone();
@@ -835,6 +845,10 @@ impl PresentationWindow {
             .separator()
             .submenu("置于顶层", front)
             .submenu("置于底层", back)
+            .separator()
+            .item(command(&shown, format, |this, _, cx| {
+                this.open_format_pane("", cx)
+            }))
         };
         self.context_menu = Some(PointMenu::open(
             at,

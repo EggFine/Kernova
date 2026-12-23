@@ -444,7 +444,9 @@ impl RenderOnce for EffectsMenu {
         let kinds = EFFECT_KINDS
             .into_iter()
             .fold(
-                Segmented::new(part(&self.id, "effects-kind")).small(),
+                Segmented::new(part(&self.id, "effects-kind"))
+                    .small()
+                    .trough(),
                 |all, name| all.child(name),
             )
             .selected_index(kind)

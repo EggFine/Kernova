@@ -405,6 +405,12 @@ impl PresentationWindow {
                         shown.update(cx, |this, cx| this.set_background_picture(read, window, cx));
                 })
             })
+            .more("其他背景选项…", {
+                let shown = shown.clone();
+                Rc::new(move |_, cx| {
+                    let _ = shown.update(cx, |this, cx| this.open_background_pane(cx));
+                })
+            })
             .on_change(Rc::new(move |change, window, cx| {
                 let _ = shown.update(cx, |this, cx| this.change_backgrounds(change, window, cx));
             }));
@@ -686,6 +692,7 @@ impl Render for SizeForm {
                 field().label("方向").child(
                     Segmented::new("slide-orientation")
                         .small()
+                        .joined()
                         .child("横向")
                         .child("纵向")
                         .selected_index(usize::from(portrait))

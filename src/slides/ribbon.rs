@@ -122,6 +122,8 @@ pub(super) struct TextTools {
     pub(super) background_open: bool,
     /// 形状格式's menus.
     pub(super) shape: super::shape_format::ShapeTools,
+    /// 设置形状格式 down the right side.
+    pub(super) pane: super::format_pane::PaneState,
 }
 
 impl TextTools {
@@ -142,6 +144,7 @@ impl TextTools {
             table_hover: None,
             background_open: false,
             shape: Default::default(),
+            pane: Default::default(),
         }
     }
 }

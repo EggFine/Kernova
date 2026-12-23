@@ -11,6 +11,7 @@ mod autosave;
 mod backstage;
 mod design;
 mod find;
+mod format_pane;
 mod insert;
 mod notes;
 mod objects;
@@ -296,7 +297,7 @@ enum EditKind {
     Cell(kernova_slides::ShapeId, usize, usize),
     /// Moving one of 设置形状格式's sliders, for the shapes selected
     /// (named by the first) or the slides' backgrounds.
-    Setting(&'static str, Option<kernova_slides::ShapeId>),
+    Setting(crate::looks::Setting, Option<kernova_slides::ShapeId>),
 }
 
 pub struct PresentationWindow {
@@ -510,7 +511,7 @@ impl PresentationWindow {
     /// Marks the next edit as made by the menus' or the pane's control
     /// `setting`, if any, so that a slider dragged along is one step to
     /// undo for the shapes selected, or for the slides' backgrounds.
-    fn mark_setting(&mut self, setting: Option<&'static str>) {
+    fn mark_setting(&mut self, setting: Option<crate::looks::Setting>) {
         if let Some(setting) = setting {
             let first = self.selected_shapes().first().copied();
             self.edit_kind = Some(EditKind::Setting(setting, first));
@@ -1364,7 +1365,10 @@ impl PresentationWindow {
                     move |bounds, (measured, hitbox), window, _| {
                         if area.get() != measured {
                             area.set(measured);
-                            window.refresh();
+                            // A refresh asked for while the window is
+                            // drawn is lost: the slide is fitted again on
+                            // the next frame, as when 设置形状格式 opens.
+                            window.request_animation_frame();
                         }
                         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                             // Not under a menu or a gallery open over the
@@ -1590,6 +1594,8 @@ impl Render for PresentationWindow {
                 let pane = self.slide_pane(cx);
                 let area = self.slide_area(window, cx);
                 let notes = self.notes_pane(cx);
+                // 设置形状格式, between the slides and the assistant.
+                let format = self.format_pane_view(cx);
                 h_flex()
                     .flex_1()
                     .min_h_0()
@@ -1603,6 +1609,7 @@ impl Render for PresentationWindow {
                             .child(area)
                             .children(notes),
                     )
+                    .children(format)
                     .into_any_element()
             }
             view::ViewMode::Sorter => h_flex()
@@ -1627,7 +1634,7 @@ impl Render for PresentationWindow {
                             move |bounds, _, window, _| {
                                 if area.get() != bounds {
                                     area.set(bounds);
-                                    window.refresh();
+                                    window.request_animation_frame();
                                 }
                             },
                         )

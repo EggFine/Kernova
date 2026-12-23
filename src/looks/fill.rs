@@ -265,7 +265,7 @@ impl RenderOnce for FillMenu {
         let kinds = shown
             .iter()
             .fold(
-                Segmented::new(part(&self.id, "kind")).small(),
+                Segmented::new(part(&self.id, "kind")).small().trough(),
                 |all, kind| all.child(KINDS[*kind]),
             )
             .selected_index(tab)
@@ -445,6 +445,7 @@ impl FillMenu {
         let end = state.read(cx).gradient_end;
         let ends = Segmented::new(part(&self.id, "gradient-end"))
             .small()
+            .trough()
             .child("起始颜色")
             .child("结束颜色")
             .selected_index(usize::from(end))
@@ -512,6 +513,7 @@ impl FillMenu {
         let on_change = self.on_change.clone();
         let fit = Segmented::new(part(&self.id, "picture-fit"))
             .small()
+            .joined()
             .child("拉伸")
             .child("平铺")
             .selected_index(usize::from(tiled.unwrap_or(false)))
@@ -586,6 +588,7 @@ impl FillMenu {
         let side = state.read(cx).pattern_paper;
         let sides = Segmented::new(part(&self.id, "pattern-side"))
             .small()
+            .trough()
             .child("前景")
             .child("背景")
             .selected_index(usize::from(side))
@@ -636,7 +639,7 @@ impl FillMenu {
 }
 
 /// 选择图片…: asks for a picture file and hands what it reads on.
-fn choose_picture(on_picture: OnPicture, window: &mut Window, cx: &mut App) {
+pub(super) fn choose_picture(on_picture: OnPicture, window: &mut Window, cx: &mut App) {
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,

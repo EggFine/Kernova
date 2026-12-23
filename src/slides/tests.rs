@@ -4253,3 +4253,227 @@ async fn the_presenter_view_pages_the_show_shows_the_notes_and_ends_with_it(
     assert_eq!(cx.update(|cx| shown.read(cx).current), 2);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Whether the window shows something called `label`.
+fn shows(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) -> bool {
+    cx.update_window(window, |_, window: &mut Window, _| {
+        window.try_find_by_label(label).is_some()
+    })
+    .expect("window is open")
+}
+
+/// The field of the number box `id`, to click and type in.
+fn field(id: &'static str) -> gpui_kit::ElementId {
+    (gpui_kit::ElementId::Name(id.into()), "combobox-root").into()
+}
+
+/// Whether the window shows the element `id`.
+fn has(window: AnyWindowHandle, id: &'static str, cx: &mut TestAppContext) -> bool {
+    cx.update_window(window, |_, window: &mut Window, _| {
+        window.try_find(id).is_some()
+    })
+    .expect("window is open")
+}
+
+#[gpui_kit::test]
+async fn the_format_pane_sets_fills_lines_effects_and_sizes(cx: &mut TestAppContext) {
+    use crate::looks::{Change, Setting};
+    use kernova_slides::Shadow;
+    let (_dir, window, shown) = sample_window("format-pane", cx).await;
+    focus_slide(window, &shown, cx);
+    press(window, "ctrl-m", cx);
+    let rect = cx
+        .update_window(window, |_, window, cx| {
+            shown.update(cx, |this, cx| {
+                let slide = this.presentation.slides()[this.current].id;
+                let made = this.try_edit(window, cx, |tx| {
+                    tx.add_geometry(slide, "rect", inches(1.0, 1.0, 2.0, 1.0))
+                });
+                made.expect("the shape is added")
+            })
+        })
+        .expect("window is open");
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![rect], cx)
+    });
+    let geometry = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            match shown
+                .read(cx)
+                .presentation
+                .shape(rect)
+                .map(|s| (&s.kind, s.frame))
+            {
+                Some((ShapeKind::Geometry(geometry), frame)) => (geometry.clone(), frame),
+                _ => panic!("not a geometry"),
+            }
+        })
+    };
+    // 形状填充's 其他填充选项… opens the pane, which is the shape's.
+    click_label(window, "形状格式", cx);
+    click_id(window, "shape-fill", cx);
+    click_label(window, "其他填充选项…", cx);
+    assert!(has(window, "pane-fill-section-header", cx));
+    // 渐变 there gives the shape a gradient, and 实线 a line.
+    click_label(window, "渐变", cx);
+    assert!(matches!(geometry(cx).0.fill, Fill::Gradient(_)));
+    click_label(window, "实线", cx);
+    assert!(geometry(cx).0.outline.is_some());
+
+    // A slider dragged is one step to undo however far it goes, and the
+    // next drag is a step of its own.
+    let first_alpha = |cx: &mut TestAppContext| match geometry(cx).0.fill {
+        Fill::Gradient(gradient) => gradient.stops[0].color.alpha().fraction(),
+        fill => panic!("not a gradient: {fill:?}"),
+    };
+    let alpha = |percent: f32, drag: u64| {
+        move |this: &mut PresentationWindow,
+              window: &mut Window,
+              cx: &mut gpui_kit::Context<PresentationWindow>| {
+            let change = Change {
+                edit: std::rc::Rc::new(move |fill: &mut Fill| {
+                    if let Fill::Gradient(gradient) = fill {
+                        let first = &mut gradient.stops[0].color;
+                        let opacity = f64::from(1.0 - percent / 100.0);
+                        *first = first.with_alpha(kernova_slides::Share::of(opacity));
+                    }
+                }),
+                done: false,
+                setting: Some(Setting {
+                    name: "gradient-stop-alpha",
+                    drag,
+                }),
+            };
+            this.change_fills(change, window, cx);
+        }
+    };
+    let opaque = first_alpha(cx);
+    act(window, &shown, cx, alpha(20.0, 7));
+    act(window, &shown, cx, alpha(40.0, 7));
+    act(window, &shown, cx, alpha(60.0, 7));
+    act(window, &shown, cx, alpha(10.0, 8));
+    let undo = |this: &mut PresentationWindow,
+                window: &mut Window,
+                cx: &mut gpui_kit::Context<PresentationWindow>| {
+        this.undo(&super::UndoEdit, window, cx)
+    };
+    act(window, &shown, cx, undo);
+    assert!((first_alpha(cx) - 0.4).abs() < 0.01);
+    act(window, &shown, cx, undo);
+    assert!((first_alpha(cx) - opaque).abs() < 0.01);
+
+    // 效果: a shadow from its presets, then its distance typed.
+    click_label(window, "效果", cx);
+    click_id(window, "pane-effects-shadow-header", cx);
+    click_id(window, "pane-effects-presets-0", cx);
+    click_id(
+        window,
+        ("pane-effects-presets-0-gallery-shadow", 1usize),
+        cx,
+    );
+    assert_eq!(geometry(cx).0.effects.shadow, Some(Shadow::default()));
+    click_id(window, field("pane-effects-shadow-distance-field"), cx);
+    press(window, "ctrl-a", cx);
+    type_in(window, "10 磅", cx);
+    press(window, "enter", cx);
+    assert_eq!(
+        geometry(cx).0.effects.shadow.map(|shadow| shadow.distance),
+        Some(10 * 12_700)
+    );
+    // What it cannot be is not taken, and it says what it can be.
+    click_id(window, field("pane-effects-shadow-distance-field"), cx);
+    press(window, "ctrl-a", cx);
+    type_in(window, "三百", cx);
+    press(window, "enter", cx);
+    assert!(shows(window, "请填 0 磅 到 200 磅 之间的数", cx));
+    assert_eq!(
+        geometry(cx).0.effects.shadow.map(|shadow| shadow.distance),
+        Some(10 * 12_700)
+    );
+    press(window, "escape", cx);
+
+    // 大小与属性: a width typed keeps the height until 锁定纵横比 is ticked.
+    click_label(window, "大小与属性", cx);
+    let before = geometry(cx).1;
+    click_id(window, field("pane-width"), cx);
+    press(window, "ctrl-a", cx);
+    type_in(window, "10.16", cx);
+    press(window, "enter", cx);
+    let after = geometry(cx).1;
+    assert_eq!(after.width, 3_657_600);
+    assert_eq!(after.height, before.height);
+    click_id(window, "pane-lock-ratio", cx);
+    click_id(window, field("pane-width"), cx);
+    press(window, "ctrl-a", cx);
+    type_in(window, "5.08", cx);
+    press(window, "enter", cx);
+    let locked = geometry(cx).1;
+    assert_eq!(locked.width, 1_828_800);
+    assert_eq!(locked.height, before.height / 2);
+
+    // With nothing selected it is the slide's background.
+    act(window, &shown, cx, |this, _, cx| {
+        this.select_shapes(Vec::new(), cx)
+    });
+    assert!(has(window, "pane-background-fill-header", cx));
+    click_label(window, "渐变", cx);
+    let background = cx.update(|cx| {
+        let this = shown.read(cx);
+        this.presentation.slides()[this.current].background.clone()
+    });
+    assert!(
+        matches!(background, Some(Fill::Gradient(_))),
+        "{background:?}"
+    );
+    // 关闭 closes it.
+    click_id(window, "slides-format-pane-close", cx);
+    assert!(!has(window, "slides-format-pane", cx));
+}
+
+#[gpui_kit::test]
+async fn a_picture_is_cropped_in_the_pane_and_keeps_its_size(cx: &mut TestAppContext) {
+    let (_dir, window, shown) = sample_window("format-pane-picture", cx).await;
+    focus_slide(window, &shown, cx);
+    let picture = cx
+        .update_window(window, |_, window, cx| {
+            shown.update(cx, |this, cx| {
+                let slide = this.presentation.slides()[this.current].id;
+                this.try_edit(window, cx, move |tx| {
+                    let image = tx.add_image(gradient())?;
+                    tx.add_shape(
+                        slide,
+                        Shape::new(
+                            ShapeId(0),
+                            "Picture",
+                            inches(1.0, 1.0, 4.0, 2.0),
+                            ShapeKind::Picture(Picture {
+                                image,
+                                crop: Crop::default(),
+                            }),
+                        ),
+                    )
+                })
+                .expect("the picture is added")
+            })
+        })
+        .expect("window is open");
+    act(window, &shown, cx, move |this, _, cx| {
+        this.select_shapes(vec![picture], cx);
+        this.open_format_pane("图片", cx);
+    });
+    assert!(has(window, "pane-crop-header", cx));
+    click_id(window, field("pane-crop-left"), cx);
+    press(window, "ctrl-a", cx);
+    type_in(window, "25%", cx);
+    press(window, "enter", cx);
+    let (frame, crop) = cx.update(|cx| match shown.read(cx).presentation.shape(picture) {
+        Some(shape) => match &shape.kind {
+            ShapeKind::Picture(picture) => (shape.frame, picture.crop),
+            _ => panic!("not a picture"),
+        },
+        None => panic!("no picture"),
+    });
+    assert_eq!(crop.left, 0.25);
+    assert_eq!(frame.width, inches(0.0, 0.0, 3.0, 0.0).width);
+    assert_eq!(frame.x, inches(2.0, 0.0, 0.0, 0.0).x);
+}

@@ -19,13 +19,19 @@
 mod effects;
 mod fill;
 mod line;
+mod pane;
 mod previews;
 
 #[allow(unused_imports)] // The 设置形状格式 pane and the charts' take them next.
 pub(crate) use effects::{EFFECT_KINDS, EffectsGallery, EffectsMenu};
 #[allow(unused_imports)]
 pub(crate) use fill::{FillMenu, kind_of, light_variation, page_presets};
-pub(crate) use line::{LineMenu, some_line};
+pub(crate) use line::{DASHES, LineMenu, some_line};
+#[allow(unused_imports)]
+pub(crate) use pane::{
+    ColourButton, EffectsPane, FillPane, FormatPane, LinePane, NumberField, PANE_WIDTH, Section,
+    SliderRow, row,
+};
 
 use gpui_kit::{App, ElementId, Global, Window};
 use kernova_slides::{Color, Palette};
@@ -66,7 +72,36 @@ pub(crate) struct Change<T: ?Sized> {
     pub(crate) done: bool,
     /// The control a slider's moves come from, for each move of one drag
     /// to be the same step to undo; `None` for anything else.
-    pub(crate) setting: Option<&'static str>,
+    pub(crate) setting: Option<Setting>,
+}
+
+/// A slider of the pane and the drag it is in: the moves of one drag are
+/// one step to undo, and the next drag is a step of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Setting {
+    pub(crate) name: &'static str,
+    pub(crate) drag: u64,
+}
+
+/// How many times a slider has been taken hold of.
+#[derive(Default)]
+struct Drags(u64);
+
+impl Global for Drags {}
+
+impl Setting {
+    /// The slider `name`, in the drag now.
+    pub(crate) fn now(name: &'static str, cx: &App) -> Self {
+        Setting {
+            name,
+            drag: cx.try_global::<Drags>().map_or(0, |drags| drags.0),
+        }
+    }
+
+    /// A slider taken hold of: what it does from now on is a new step.
+    pub(crate) fn grabbed(cx: &mut App) {
+        cx.default_global::<Drags>().0 += 1;
+    }
 }
 
 impl<T: ?Sized> Change<T> {
@@ -75,15 +110,6 @@ impl<T: ?Sized> Change<T> {
             edit: Rc::new(edit),
             done,
             setting: None,
-        }
-    }
-
-    #[allow(dead_code)] // The pane's sliders hand these.
-    pub(crate) fn of_setting(setting: &'static str, edit: impl Fn(&mut T) + 'static) -> Self {
-        Change {
-            edit: Rc::new(edit),
-            done: false,
-            setting: Some(setting),
         }
     }
 }

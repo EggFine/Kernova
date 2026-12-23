@@ -8,12 +8,24 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use kernova_slides::{
-    Cap, Color, Compound, Fill, Gradient, Join, Outline, Share, ThemeColor, ThemeSlot,
+    Cap, Color, Compound, Dash, Fill, Gradient, Join, Outline, Share, ThemeColor, ThemeSlot,
 };
 use neo_ui::{Button, Segmented};
 
 /// EMU in a point.
 const PT: i64 = 12_700;
+
+/// The dashes 虚线 offers, as PowerPoint names them.
+pub(crate) const DASHES: [(Dash, &str); 8] = [
+    (Dash::Solid, "实线"),
+    (Dash::SystemDot, "圆点"),
+    (Dash::SystemDash, "方点"),
+    (Dash::Dash, "短划线"),
+    (Dash::DashDot, "划线-点"),
+    (Dash::LongDash, "长划线"),
+    (Dash::LongDashDot, "长划线-点"),
+    (Dash::LongDashDotDot, "长划线-点-点"),
+];
 
 /// 复合类型, as PowerPoint names them.
 pub(crate) const COMPOUNDS: [(Compound, &str); 5] = [
@@ -137,6 +149,7 @@ impl RenderOnce for LineMenu {
         let tab = usize::from(state.read(cx).gradient);
         let kinds = Segmented::new(part(&self.id, "kind"))
             .small()
+            .trough()
             .child("实线")
             .child("渐变线")
             .selected_index(tab)
@@ -197,7 +210,7 @@ impl RenderOnce for LineMenu {
         let caps = CAPS
             .into_iter()
             .fold(
-                Segmented::new(part(&self.id, "cap")).small(),
+                Segmented::new(part(&self.id, "cap")).small().joined(),
                 |all, (_, name)| all.child(name),
             )
             .selected_index(CAPS.iter().position(|(each, _)| *each == cap).unwrap_or(0))
@@ -212,7 +225,7 @@ impl RenderOnce for LineMenu {
         let joins = JOINS
             .into_iter()
             .fold(
-                Segmented::new(part(&self.id, "join")).small(),
+                Segmented::new(part(&self.id, "join")).small().joined(),
                 |all, (_, name)| all.child(name),
             )
             .selected_index(join_index(join))
