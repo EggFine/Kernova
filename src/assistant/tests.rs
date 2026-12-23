@@ -17,13 +17,12 @@ use std::sync::mpsc;
 const KEY: &str = "sk-test-0123456789abcdef";
 
 pub(crate) fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
-    // Counted, for two tests can start in the same tick of the clock.
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let tag = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    let dir = std::env::temp_dir().join(format!("kernova-ai-{}-{tag}-{count}", std::process::id()));
+    // Counted, since tests that start together can read the same time.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tag = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("kernova-ai-{}-{tag}", std::process::id()));
+    // What an earlier process with the same number left.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("make the folder");
     let store = StateStore::at(Some(dir.join("state.json")));
     cx.update(|cx| {

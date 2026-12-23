@@ -146,7 +146,12 @@ pub enum Prepared<F: File> {
     Undo,
     /// Write the file as PDF to `path`, which is absolute and free to
     /// write: [`super::check_pdf_target`] passed.
-    ExportPdf { path: std::path::PathBuf },
+    ExportPdf {
+        path: std::path::PathBuf,
+        /// Whether the comments show beside the pages. `None` leaves it to
+        /// whether they show in the window.
+        comments: Option<bool>,
+    },
 }
 
 type Apply<F> = Box<dyn FnOnce(&mut <F as File>::Tx<'_>) -> Result<Value, <F as File>::EditError>>;

@@ -99,7 +99,7 @@ fn range(a1: &str) -> CellRange {
 
 /// A folder of its own for a test's files, with a list of recent files of
 /// its own, so that the user's is never touched.
-fn folder(tag: &str, cx: &mut TestAppContext) -> PathBuf {
+pub(super) fn folder(tag: &str, cx: &mut TestAppContext) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("kernova-workbook-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("make the folder");
@@ -108,7 +108,7 @@ fn folder(tag: &str, cx: &mut TestAppContext) -> PathBuf {
     dir
 }
 
-fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
+pub(super) fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
     for _ in 0..6 {
         cx.update_window(window, |_, window, cx| window.render_frame(cx))
             .expect("window is open");
@@ -117,7 +117,7 @@ fn settle(window: AnyWindowHandle, cx: &mut TestAppContext) {
 }
 
 /// Presses keys one after another, such as `f2 enter`.
-fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
+pub(super) fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
     for key in keys.split_whitespace() {
         cx.update_window(window, |_, window, cx| window.press(key, cx))
             .expect("window is open");
@@ -125,7 +125,7 @@ fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
     }
 }
 
-fn click_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) {
+pub(super) fn click_label(window: AnyWindowHandle, label: &str, cx: &mut TestAppContext) {
     cx.update_window(window, |_, window: &mut Window, cx| {
         let at = window.find_by_label(label).bounds().center();
         window.pointer_down(at, MouseButton::Left, cx);
@@ -150,7 +150,7 @@ fn click_id(window: AnyWindowHandle, id: gpui_kit::ElementId, cx: &mut TestAppCo
     settle(window, cx);
 }
 
-fn init(cx: &mut TestAppContext) {
+pub(super) fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         neo_i18n::set_locale("zh-CN");
@@ -172,7 +172,9 @@ fn options() -> WindowOptions {
 }
 
 /// A workbook window, set up as the app sets one up.
-async fn open_book(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<WorkbookWindow>) {
+pub(super) async fn open_book(
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<WorkbookWindow>) {
     init(cx);
     let (window, book) = cx
         .update(|cx| {
@@ -187,7 +189,7 @@ async fn open_book(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workbook
 }
 
 /// Opens `path` into the window and waits for it.
-fn load(
+pub(super) fn load(
     window: AnyWindowHandle,
     book: &Entity<WorkbookWindow>,
     path: PathBuf,
@@ -201,7 +203,7 @@ fn load(
 }
 
 /// What a cell of the sheet shown shows.
-fn shown(book: &Entity<WorkbookWindow>, a1: &str, cx: &mut TestAppContext) -> String {
+pub(super) fn shown(book: &Entity<WorkbookWindow>, a1: &str, cx: &mut TestAppContext) -> String {
     let at: CellRef = a1.parse().expect("address");
     cx.update(|cx| {
         let grid = book.read(cx).grid.read(cx);
@@ -227,7 +229,7 @@ fn modified(book: &Entity<WorkbookWindow>, cx: &mut TestAppContext) -> bool {
 }
 
 /// Selects cells as the name box does, then gives the grid the focus.
-fn go_to(
+pub(super) fn go_to(
     window: AnyWindowHandle,
     book: &Entity<WorkbookWindow>,
     a1: &str,
@@ -244,7 +246,7 @@ fn go_to(
 }
 
 /// Types into the active cell and presses Enter.
-fn type_cell(window: AnyWindowHandle, text: &str, cx: &mut TestAppContext) {
+pub(super) fn type_cell(window: AnyWindowHandle, text: &str, cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| window.input(text, cx))
         .expect("window is open");
     settle(window, cx);
@@ -768,7 +770,7 @@ fn style_at(book: &Entity<WorkbookWindow>, a1: &str, cx: &mut TestAppContext) ->
 }
 
 /// Runs one of the window's own commands, as a click on its button does.
-fn command(
+pub(super) fn command(
     window: AnyWindowHandle,
     book: &Entity<WorkbookWindow>,
     cx: &mut TestAppContext,

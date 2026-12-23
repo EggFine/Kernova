@@ -837,7 +837,8 @@ fn undress(elem: &mut Elem, shape: &Shape, placeholder: Placeholder, layout: &La
         props.remove("a:xfrm");
     }
     if let ShapeKind::Geometry(geometry) = &shape.kind {
-        if geometry.preset == "rect" && geometry.adjustments.is_empty() {
+        if geometry.preset == "rect" && geometry.adjustments.is_empty() && geometry.custom.is_none()
+        {
             props.remove("a:prstGeom");
         }
         if geometry.fill.is_none() {

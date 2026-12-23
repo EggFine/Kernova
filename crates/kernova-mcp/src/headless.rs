@@ -131,7 +131,9 @@ impl HeadlessDocument {
                     false,
                 ),
             },
-            Ok(Prepared::ExportPdf { path }) => (self.export_pdf(&path), false),
+            Ok(Prepared::ExportPdf { path, comments }) => {
+                (self.export_pdf(&path, comments.unwrap_or(false)), false)
+            }
             Ok(Prepared::Undo) => match self.history.undo(&mut self.doc) {
                 Ok(Some(_)) => {
                     self.modified = true;
@@ -148,7 +150,7 @@ impl HeadlessDocument {
 
     /// Writes the document as PDF with `kernova export-pdf`, since laying
     /// it out takes the text system of a window process.
-    fn export_pdf(&self, path: &std::path::Path) -> Result<Value, String> {
+    fn export_pdf(&self, path: &std::path::Path, comments: bool) -> Result<Value, String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Could not find Kernova to write the PDF: {error}"))?;
         let scratch = std::env::temp_dir().join(format!(
@@ -162,6 +164,7 @@ impl HeadlessDocument {
             .map_err(|error| format!("Could not prepare the PDF: {error}"))?;
         let output = std::process::Command::new(program)
             .arg("export-pdf")
+            .args(comments.then_some("--comments"))
             .arg(&scratch)
             .arg(path)
             .stdin(std::process::Stdio::null())

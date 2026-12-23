@@ -8,6 +8,7 @@ use crate::formula::{Expr, FormulaError, Names, degrees, drawingml_formula, draw
 use crate::geometry::{Command, Definition, Drawn, HandleAt, PathAt, Shade, SiteAt};
 use crate::path::{Path, Rect, Segment};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 const EMU: f64 = 12_700.0;
 
@@ -326,6 +327,70 @@ impl CustomGeometry {
     }
 }
 
+/// A geometry of a shape's own as shapes hold it: its formulas read once,
+/// and as quick to copy as a number.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "CustomGeometry", into = "CustomGeometry")]
+pub struct Freeform(Arc<(CustomGeometry, Definition)>);
+
+impl Freeform {
+    /// Reads the formulas. A mistake in one says which.
+    pub fn new(custom: CustomGeometry) -> Result<Self, FormulaError> {
+        let definition = custom.definition()?;
+        Ok(Freeform(Arc::new((custom, definition))))
+    }
+
+    /// As a file writes it.
+    pub fn custom(&self) -> &CustomGeometry {
+        &self.0.0
+    }
+
+    /// What draws it.
+    pub fn definition(&self) -> &Definition {
+        &self.0.1
+    }
+
+    /// The same shape with one of its adjustments at another value, as
+    /// dragging its handle leaves it.
+    pub fn adjusted(&self, name: &str, value: i32) -> Result<Self, FormulaError> {
+        let mut custom = self.custom().clone();
+        for guide in &mut custom.adjustments {
+            if guide.name == name {
+                guide.formula = format!("val {value}");
+            }
+        }
+        Freeform::new(custom)
+    }
+}
+
+impl PartialEq for Freeform {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.custom() == other.custom()
+    }
+}
+
+impl Eq for Freeform {}
+
+impl std::fmt::Debug for Freeform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.custom().fmt(f)
+    }
+}
+
+impl TryFrom<CustomGeometry> for Freeform {
+    type Error = FormulaError;
+
+    fn try_from(custom: CustomGeometry) -> Result<Self, FormulaError> {
+        Freeform::new(custom)
+    }
+}
+
+impl From<Freeform> for CustomGeometry {
+    fn from(freeform: Freeform) -> Self {
+        Arc::unwrap_or_clone(freeform.0).0
+    }
+}
+
 fn all<const N: usize>(
     values: &[Value; N],
     read: impl Fn(&Value) -> Result<Expr, FormulaError>,
@@ -405,6 +470,24 @@ mod tests {
         assert_eq!(definition.handles(200.0, 100.0, [])[0].x, 175.0);
         let dragged = definition.drag_handle(200.0, 100.0, [], 0, (160.0, 0.0));
         assert_eq!(dragged[0].value, 40_000);
+    }
+
+    #[test]
+    fn a_shape_holds_only_formulas_that_can_be_read() {
+        let freeform = Freeform::new(cut()).unwrap();
+        let json = serde_json::to_string(&freeform).unwrap();
+        assert_eq!(json, serde_json::to_string(&cut()).unwrap());
+        assert_eq!(serde_json::from_str::<Freeform>(&json).unwrap(), freeform);
+
+        let dragged = freeform.adjusted("adj", 40_000).unwrap();
+        assert_ne!(dragged, freeform);
+        assert_eq!(dragged.definition().draw(200.0, 100.0, []).text.y, 40.0);
+
+        let mut wrong = cut();
+        wrong.guides[1].formula = "*/ ss nobody 100000".into();
+        let json = serde_json::to_string(&wrong).unwrap();
+        let error = serde_json::from_str::<Freeform>(&json).unwrap_err();
+        assert!(error.to_string().contains("cut"), "{error}");
     }
 
     #[test]

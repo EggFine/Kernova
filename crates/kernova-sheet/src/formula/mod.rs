@@ -32,6 +32,19 @@ pub use scan::{CallAt, FoundReference, call_around, call_at_end, first_call, ref
 pub use template::Template;
 
 use std::ops::Range;
+/// Cells of a sheet as a formula names them wherever it stands:
+/// `Sheet1!$A$1:$B$5`.
+pub fn fixed(sheet: &str, range: crate::CellRange) -> String {
+    let mut text = String::new();
+    ast::write_sheet(&mut text, sheet);
+    let cell = |at: crate::CellRef| format!("${}${}", crate::column_name(at.col), at.row + 1);
+    text.push_str(&cell(range.start));
+    if range.start != range.end {
+        text.push(':');
+        text.push_str(&cell(range.end));
+    }
+    text
+}
 
 /// A formula's text as it would read copied `rows` down and `cols` right,
 /// relative references moved. References that would leave the sheet become

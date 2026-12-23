@@ -1,6 +1,7 @@
 //! The tools every kind of file has: undoing and writing a PDF. Documents
 //! have opening and saving too, which only `kernova mcp --headless` does.
 
+use super::Kind;
 use super::args::{Args, ToolError};
 use super::registry::{File, Hints, Prepared, Reach, Run, Tool};
 use serde_json::{Value, json};
@@ -20,10 +21,14 @@ impl<F: File> Files<F> {
             title: "Export as PDF",
             description: "Writes the open file as a PDF, its pages as Kernova lays them out to print: a document's with their header and footer, a workbook's sheets, a presentation's slides. The open file itself does not change. Refuses to replace an existing file unless overwrite is true. Returns the PDF's path and page count.",
             properties: || {
-                json!({
+                let mut properties = json!({
                     "path": { "type": "string", "description": "The PDF file to write, ending in .pdf. A relative path is taken from the directory kernova mcp runs in." },
                     "overwrite": { "type": "boolean", "description": "Replace the file if it exists. Defaults to false." },
-                })
+                });
+                if F::KIND == Kind::Document {
+                    properties["comments"] = json!({ "type": "boolean", "description": "Show the document's comments in a column beside its pages, which are made smaller for it. Defaults to whether they show in the Kernova window, and to false without one." });
+                }
+                properties
             },
             required: &["path"],
             hints: Hints::IDEMPOTENT,
@@ -95,7 +100,11 @@ impl<F: File> Files<F> {
 fn export_pdf<F: File>(args: &Args<'_>) -> Result<Prepared<F>, ToolError> {
     let path = std::path::PathBuf::from(args.required_str("path")?.trim());
     check_pdf_target(&path, args.bool("overwrite")?.unwrap_or(false))?;
-    Ok(Prepared::ExportPdf { path })
+    let comments = match F::KIND {
+        Kind::Document => args.bool("comments")?,
+        _ => None,
+    };
+    Ok(Prepared::ExportPdf { path, comments })
 }
 
 /// Refuses a PDF path that is not absolute, does not end in .pdf, or names a

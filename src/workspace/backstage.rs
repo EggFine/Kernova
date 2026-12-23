@@ -9,8 +9,8 @@
 //! Ctrl+F12 opens a document from a folder at once.
 
 use super::{
-    BrowseDocument, CloseDocument, ExportPdf, NewDocument, OpenDocument, Print, SaveDocument,
-    SaveDocumentAs, Workspace, confirm,
+    BrowseDocument, CloseDocument, NewDocument, OpenDocument, Print, SaveDocument, SaveDocumentAs,
+    Workspace, confirm,
 };
 use crate::start::NewKind;
 use crate::state;
@@ -20,8 +20,8 @@ use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use neo_look::HEADING;
-use neo_ui::Button;
 use neo_ui::ribbon::{Backstage, BackstageItem};
+use neo_ui::{Button, Checkbox};
 use std::path::{Path, PathBuf};
 
 /// The backstage's pages: those of its items that are not commands.
@@ -88,6 +88,7 @@ impl Workspace {
     ) {
         self.context_menu = None;
         self.backstage = Some(page);
+        self.pdf_comments = None;
         window.focus(&self.backstage_focus, cx);
         self.refresh_recent(cx);
         cx.notify();
@@ -181,7 +182,7 @@ impl Workspace {
     /// Runs a command from the backstage, going back to the document first.
     fn run_from_backstage(
         &mut self,
-        command: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+        command: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -364,12 +365,37 @@ impl Workspace {
     }
 
     /// 打印: by way of a PDF, in the system's PDF viewer.
+    /// Whether the PDF shows the comments, if there are any: as the window
+    /// does unless it is said here.
+    fn comments_choice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let editor = self.editor.read(cx);
+        if editor.document().comments().is_empty() {
+            return None;
+        }
+        let shown = self.pdf_comments.unwrap_or(editor.shows_comments());
+        let choice = Checkbox::new("pdf-comments")
+            .label("带上批注")
+            .checked(shown)
+            .on_click(cx.listener(|this, shown: &bool, _, cx| {
+                this.pdf_comments = Some(*shown);
+                cx.notify();
+            }));
+        let muted = cx.theme().muted_foreground;
+        let what_it_does = div()
+            .pl(rems(1.5))
+            .text_sm()
+            .text_color(muted)
+            .child("页面会缩小一些，批注排在每页的右边。");
+        Some(v_flex().gap_1().child(choice).child(what_it_does))
+    }
+
     fn print_page(&self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_4()
             .max_w(rems(36.))
             .items_start()
+            .children(self.comments_choice(cx))
             .child(
                 Button::new("print-now")
                     .primary()
@@ -377,7 +403,12 @@ impl Workspace {
                     .label("打印")
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.run_from_backstage(|this, window, cx| this.print(window, cx), window, cx)
+                        let comments = this.pdf_comments;
+                        this.run_from_backstage(
+                            |this, window, cx| this.print(comments, window, cx),
+                            window,
+                            cx,
+                        )
                     })),
             )
             .child(div().text_color(muted).child(
@@ -405,6 +436,7 @@ impl Workspace {
                         muted,
                     )),
             )
+            .children(self.comments_choice(cx))
             .child(
                 Button::new("export-pdf")
                     .primary()
@@ -412,8 +444,9 @@ impl Workspace {
                     .label("创建 PDF")
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
+                        let comments = this.pdf_comments;
                         this.run_from_backstage(
-                            |this, window, cx| this.export_pdf(&ExportPdf, window, cx),
+                            |this, window, cx| this.export_pdf_with(comments, window, cx),
                             window,
                             cx,
                         )

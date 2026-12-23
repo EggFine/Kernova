@@ -13,7 +13,7 @@ pub const MAX_COLS: u32 = 16_384;
 
 /// A cell's place, zero-based. Shown and parsed as `A1`; `$A$1` parses
 /// too. Ordered by row, then column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CellRef {
     pub row: u32,
     pub col: u32,

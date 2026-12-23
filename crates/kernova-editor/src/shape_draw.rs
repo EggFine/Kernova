@@ -77,9 +77,12 @@ pub(crate) fn place(frame: &Frame) -> kernova_drawing::Frame {
     }
 }
 
-/// What a shape's preset draws at a size, with its adjustments; a preset
-/// Kernova does not know is drawn as its rectangle.
+/// What a freeform, or a shape's preset with its adjustments, draws at a
+/// size; a preset Kernova does not know is drawn as its rectangle.
 pub(crate) fn drawn(geometry: &Geometry, (width, height): (f32, f32)) -> Drawn {
+    if let Some(custom) = &geometry.custom {
+        return custom.definition().draw(width, height, []);
+    }
     let adjustments = geometry
         .adjustments
         .iter()
@@ -710,6 +713,7 @@ fn chinese_number(n: u32) -> String {
 pub(crate) mod tests {
     use super::*;
     use kernova_drawing::canvas::Stroke;
+    use kernova_drawing::custom::{CustomGeometry, Freeform};
     use kernova_drawing::style::{Join, LineEndKind};
     use kernova_drawing::{NoPictures, Paint, Path, Rgba};
     use kernova_slides::{Dash, Outline};
@@ -828,6 +832,28 @@ pub(crate) mod tests {
         assert_eq!(canvas.fills.len(), 1);
         assert_eq!((stroke.width, stroke.join), (2.0, Join::default()));
         assert_eq!(stroke.dashes, [2.0, 6.0]);
+    }
+
+    #[test]
+    fn a_freeform_is_drawn_as_the_shape_it_was_made_from() {
+        let mut geometry = Geometry::default();
+        geometry.set_preset("star5");
+        let star = drawn(&geometry, (40.0, 20.0));
+        let custom = CustomGeometry::from_drawn(&star, 40.0, 20.0);
+        geometry.set_custom(Freeform::new(custom).unwrap());
+        for (width, height) in [(40.0, 20.0), (80.0, 60.0)] {
+            let (look, grown) = (
+                drawn(&geometry, (width, height)),
+                (width / 40.0, height / 20.0),
+            );
+            for (x, y) in [(20.0, 2.0), (20.0, 10.0), (3.0, 3.0), (20.0, 19.0)] {
+                assert_eq!(
+                    look.paths[0].path.contains(x * grown.0, y * grown.1),
+                    star.paths[0].path.contains(x, y),
+                    "{x} {y}"
+                );
+            }
+        }
     }
 
     #[test]

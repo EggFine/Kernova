@@ -45,6 +45,10 @@ pub struct Chart {
     pub colors: Vec<Color>,
     #[serde(skip_serializing_if = "is_default")]
     pub blanks: Blanks,
+    /// Whether rows and columns hidden in the workbook are drawn all the
+    /// same (显示隐藏行列中的数据).
+    #[serde(skip_serializing_if = "is_default")]
+    pub hidden_cells: bool,
     /// How the plot is turned, for charts in three dimensions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<View>,
@@ -66,8 +70,96 @@ impl Chart {
             .flat_map(|group| group.series.iter().map(move |series| (group, series)))
     }
 
+    pub fn series_mut(&mut self) -> impl Iterator<Item = &mut Series> {
+        self.groups.iter_mut().flat_map(|group| &mut group.series)
+    }
+
     pub fn axis(&self, id: u32) -> Option<&Axis> {
         self.axes.iter().find(|axis| axis.id == id)
+    }
+
+    /// Goes through everything that comes from cells: what a formula such
+    /// as `Sheet1!$B$2:$B$5` gives. What was typed in is left out.
+    pub fn each_source(&mut self, f: &mut dyn FnMut(Sourced<'_>)) {
+        let mut found = |sourced: Sourced<'_>| {
+            if !sourced.formula().is_empty() {
+                f(sourced);
+            }
+        };
+        for series in self.groups.iter_mut().flat_map(|group| &mut group.series) {
+            found(Sourced::Name(&mut series.name));
+            found(Sourced::Categories(&mut series.categories));
+            found(Sourced::Numbers(&mut series.values));
+            found(Sourced::Numbers(&mut series.sizes));
+            for bars in &mut series.errors {
+                if let ErrorAmount::Custom { plus, minus } = &mut bars.amount {
+                    found(Sourced::Numbers(plus));
+                    found(Sourced::Numbers(minus));
+                }
+            }
+            if let Some(labels) = &mut series.labels {
+                found(Sourced::Labels(labels));
+            }
+        }
+        let axes = self.axes.iter_mut().filter_map(|axis| axis.title.as_mut());
+        for title in self.title.iter_mut().chain(axes) {
+            if let Words::Linked { source, text } = &mut title.words {
+                found(Sourced::Words { source, text });
+            }
+        }
+    }
+}
+
+/// A part of a chart that shows what cells hold.
+#[derive(Debug)]
+pub enum Sourced<'a> {
+    Name(&'a mut Name),
+    Categories(&'a mut Categories),
+    Numbers(&'a mut Numbers),
+    /// The words of data labels taken from cells.
+    Labels(&'a mut DataLabels),
+    Words {
+        source: &'a mut String,
+        text: &'a mut String,
+    },
+}
+
+impl Sourced<'_> {
+    /// The formula that says where the cells are; empty where there is
+    /// none.
+    pub fn formula(&self) -> &str {
+        match self {
+            Sourced::Name(name) => &name.source,
+            Sourced::Categories(Categories::Names { source, .. }) => source,
+            Sourced::Categories(Categories::Numbers(numbers)) => &numbers.source,
+            Sourced::Numbers(numbers) => &numbers.source,
+            Sourced::Labels(labels) => &labels.source,
+            Sourced::Words { source, .. } => source,
+        }
+    }
+
+    pub fn formula_mut(&mut self) -> &mut String {
+        match self {
+            Sourced::Name(name) => &mut name.source,
+            Sourced::Categories(Categories::Names { source, .. }) => source,
+            Sourced::Categories(Categories::Numbers(numbers)) => &mut numbers.source,
+            Sourced::Numbers(numbers) => &mut numbers.source,
+            Sourced::Labels(labels) => &mut labels.source,
+            Sourced::Words { source, .. } => source,
+        }
+    }
+
+    /// Forgets what the cells held, which whoever draws the chart reads
+    /// anew.
+    pub fn clear(&mut self) {
+        match self {
+            Sourced::Name(name) => name.text.clear(),
+            Sourced::Categories(Categories::Names { levels, .. }) => levels.clear(),
+            Sourced::Categories(Categories::Numbers(numbers)) => numbers.values.clear(),
+            Sourced::Numbers(numbers) => numbers.values.clear(),
+            Sourced::Labels(labels) => labels.from_cells.clear(),
+            Sourced::Words { text, .. } => text.clear(),
+        }
     }
 }
 
@@ -1239,9 +1331,12 @@ pub struct DataLabels {
     /// Lines from labels moved away to their points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leader_lines: Option<Look>,
-    /// Words from cells, one to a point (`c15:datalabelsRange`).
+    /// Words from cells, one to a point (`c15:datalabelsRange`), and the
+    /// formula that gives them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub from_cells: Vec<Option<String>>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

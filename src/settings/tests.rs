@@ -9,12 +9,13 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, SharedString, TestAppContext};
 use neo_look::{Accent, Hex, Look, Mode, Motion, Roundness, Scale, Tone};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn init(cx: &mut TestAppContext) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "kernova-settings-{}-{}",
         std::process::id(),
-        rand_tag()
+        own_tag()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("make the folder");
@@ -35,14 +36,10 @@ fn init(cx: &mut TestAppContext) -> PathBuf {
 }
 
 /// A tag of the test's own for its folder.
-fn rand_tag() -> String {
-    // Counted, for two tests can start in the same tick of the clock.
-    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    format!("{nanos}-{count}")
+fn own_tag() -> u64 {
+    // Counted, since tests that start together can read the same time.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn settle(cx: &mut TestAppContext) {
@@ -324,4 +321,45 @@ async fn about_shows_what_a_check_for_updates_found(cx: &mut TestAppContext) {
     click(window, "check-daily", cx);
     assert!(!state(cx).updates.check_daily);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn the_name_comments_are_signed_with_is_kept(cx: &mut TestAppContext) {
+    let dir = init(cx);
+    let window = open_settings(Some(SettingsPage::General), cx);
+    let account = crate::author::account_name();
+    let me = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let comment = crate::author::new_comment(cx);
+            (comment.by.author.name().to_owned(), comment.initials)
+        })
+    };
+    assert_eq!(me(cx).0, account, "the account's until one is given");
+    let form = settings(cx).1;
+    let form = cx
+        .update(|cx| form.read(cx).general.clone())
+        .expect("its page shows");
+    let write = |initials: bool, said: &str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            let field = form.read(cx).field(initials);
+            field.update(cx, |field, cx| field.focus(window, cx));
+            window.press("ctrl-a", cx);
+            match said {
+                "" => window.press("backspace", cx),
+                said => window.input(said, cx),
+            }
+        })
+        .expect("window is open");
+        settle(cx);
+    };
+    write(false, " 王小雨 ", cx);
+    assert_eq!(me(cx), ("王小雨".to_owned(), "小雨".to_owned()));
+    write(true, "WXY", cx);
+    assert_eq!(me(cx), ("王小雨".to_owned(), "WXY".to_owned()));
+    let kept = std::fs::read_to_string(dir.join("state.json")).expect("written");
+    assert!(kept.contains("王小雨"), "{kept}");
+    // Empty again, it is the account's.
+    write(false, "", cx);
+    assert_eq!(me(cx).0, account);
+    let _ = std::fs::remove_dir_all(&dir);
 }

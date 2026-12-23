@@ -1,5 +1,6 @@
 //! Worksheets.
 
+use crate::objects::Objects;
 use crate::{AutoFilter, Cell, CellRange, CellRef, Cells};
 use kernova_theme::Color;
 use serde::{Deserialize, Serialize};
@@ -209,6 +210,9 @@ pub struct Sheet {
     pub(crate) props: SheetProps,
     #[serde(default, skip_serializing_if = "Cells::is_empty")]
     pub(crate) cells: Cells,
+    /// What lies over the cells.
+    #[serde(default, skip_serializing_if = "Objects::is_empty")]
+    pub(crate) objects: Objects,
 }
 
 impl Sheet {

@@ -62,7 +62,7 @@ impl FileWindow for WorkbookWindow {
         let (answer, activated) = self.grid.update(cx, |grid, cx| {
             let made = grid.delegate_mut().edit_by(by, |tx| edit.apply(tx))?;
             cx.notify();
-            Ok(made)
+            Ok::<_, EditError>(made)
         })?;
         if let Some(sheet) = activated {
             self.show_sheet(sheet, window, cx);

@@ -12,3 +12,6 @@ kernova-ooxml.workspace = true
 kernova-slides.workspace = true
 thiserror.workspace = true
 zip.workspace = true
+
+[dev-dependencies]
+kernova-drawing.workspace = true

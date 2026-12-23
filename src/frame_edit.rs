@@ -193,11 +193,14 @@ impl FrameBox {
     }
 }
 
-/// How a box is handled: by its frame, or, for a line, by its two ends.
+/// How a box is handled: by its frame, with or without the handle that
+/// turns it, or, for a line, by its two ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     #[default]
     Box,
+    /// A box that does not turn, as a chart.
+    Upright,
     /// A line from the box's top left corner to its bottom right, as the
     /// mirroring has them: PowerPoint's lines and connectors.
     Line,
@@ -355,8 +358,10 @@ pub fn handles(item: &Item, view: &View) -> Vec<(Handle, Pt)> {
         let local = Pt::new(f64::from(x + 1) / 2.0 * w, f64::from(y + 1) / 2.0 * h);
         shown.push((handle, f.page_point(local)));
     }
-    let above = Pt::new(w / 2.0, -view.units(ROTATE_GAP));
-    shown.push((Handle::Rotate, f.page_point(above)));
+    if item.kind == Kind::Box {
+        let above = Pt::new(w / 2.0, -view.units(ROTATE_GAP));
+        shown.push((Handle::Rotate, f.page_point(above)));
+    }
     shown
 }
 
@@ -645,7 +650,7 @@ impl Gesture {
             frames: self
                 .items
                 .iter()
-                .filter(|item| item.kind == Kind::Box || item.key == key)
+                .filter(|item| item.kind != Kind::Line || item.key == key)
                 .map(|item| {
                     (
                         item.key,
@@ -859,7 +864,7 @@ pub fn paint_selection(
     window: &mut Window,
 ) {
     for item in items {
-        if item.kind == Kind::Box {
+        if item.kind != Kind::Line {
             let corners = item.frame.corners().map(|corner| view.screen(corner));
             let mut frame = PathBuilder::stroke(px(1.0));
             frame.move_to(corners[0]);

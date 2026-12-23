@@ -10,9 +10,12 @@
 //! - [`drawing`] draws shapes in windows and in PDFs.
 //! - [`pdf`] writes documents as PDF, and [`slides_pdf`] presentations,
 //!   with [`text_box`] laying out the text of their shapes and cells.
+//! - [`slide_view`] draws slides in a window, and [`sheet_view`] what lies
+//!   over a sheet's cells.
 
 pub mod actions;
 pub mod breaking;
+pub mod card_stack;
 pub mod drawing;
 mod editor;
 mod element;
@@ -24,7 +27,9 @@ pub mod numbering;
 mod paint_text;
 pub mod pdf;
 mod shape_draw;
+mod sheet_draw;
 pub mod sheet_pdf;
+pub mod sheet_view;
 mod slide_draw;
 pub mod slide_view;
 pub mod slides_pdf;
@@ -36,8 +41,9 @@ pub mod text_box;
 pub use editor::{
     CardColumn, CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, Editor, EditorEvent,
     Formatting, MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings,
-    PageTextPlace, SCROLLBAR_WIDTH, SearchStatus, Selection, TableCommand, TablePlace,
-    author_color, change_case, comment_text, count_words, next_case, next_font_size,
+    PageTextPlace, SCROLLBAR_WIDTH, SearchStatus, Selection, StyleLook, TableCommand, TablePlace,
+    author_color, change_case, comment_text, count_words, goes_round, new_style_id, next_case,
+    next_font_size, style_to_look,
 };
 
 /// Registers the editor's key bindings. Call once at startup.

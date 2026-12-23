@@ -110,11 +110,14 @@ pub fn import(
     name: &str,
 ) -> Result<ImportedWorkbook, FormatError> {
     match format {
-        WorkbookFormat::Native => Ok(ImportedWorkbook {
-            workbook: native::import_workbook(bytes)?,
-            warnings: Vec::new(),
-            kept: Vec::new(),
-        }),
+        WorkbookFormat::Native => {
+            let (workbook, warnings) = native::import_workbook(bytes)?;
+            Ok(ImportedWorkbook {
+                workbook,
+                warnings,
+                kept: Vec::new(),
+            })
+        }
         WorkbookFormat::Xlsx => Ok(kernova_xlsx::import(bytes)?),
         WorkbookFormat::Csv => Ok(ImportedWorkbook {
             workbook: import_csv(bytes, name)?,

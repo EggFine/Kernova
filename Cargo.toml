@@ -29,6 +29,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+# Charts put into the sheets of the tests.
+kernova-chart.workspace = true
 # Puts parts into Office files that Kernova itself does not write.
 kernova-ooxml.workspace = true
 
@@ -58,6 +60,7 @@ gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-fast
 hayro-interpret = "0.10"
 interprocess = "2.4"
 kernova-ai = { path = "crates/kernova-ai" }
+kernova-chart = { path = "crates/kernova-chart" }
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-drawing = { path = "crates/kernova-drawing" }

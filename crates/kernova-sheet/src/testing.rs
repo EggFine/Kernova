@@ -128,7 +128,7 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditE
     let sheet = some_sheet(tx.workbook(), rng);
     let (at, range) = (rng.cell(), rng.range());
     let count = 1 + rng.below(3);
-    match rng.below(38) {
+    match rng.below(46) {
         0..=7 => {
             for _ in 0..=rng.below(4) {
                 let at = rng.cell();
@@ -217,6 +217,7 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditE
             let index = rng.below(tx.workbook().sheets().len() as u32);
             tx.move_sheet(sheet, index as usize)
         }
+        37..=44 => random_object(tx, sheet, rng),
         36 => {
             let name = format!("改 {mark}{}", rng.below(4));
             tx.rename_sheet(sheet, &name)
@@ -226,6 +227,269 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditE
             1 => tx.set_sheet_hidden(sheet, rng.below(2) == 0),
             _ => tx.freeze(sheet, Some(at)),
         },
+    }
+}
+
+fn anchor(rng: &mut Rng) -> Anchor {
+    let mut length = || i64::from(rng.below(4)) * 100_000;
+    let (x, y, width, height) = (length(), length(), length(), length());
+    let from = Corner {
+        cell: rng.cell(),
+        x,
+        y,
+    };
+    let to = rng.range().end;
+    let to = Corner {
+        cell: CellRef::new(from.cell.row + to.row / 2, from.cell.col + to.col / 2),
+        x: width,
+        y: height,
+    };
+    match rng.below(6) {
+        0 => Anchor::Page {
+            x,
+            y,
+            width,
+            height,
+        },
+        1 => Anchor::Cell {
+            from,
+            width,
+            height,
+        },
+        _ => Anchor::Cells { from, to },
+    }
+}
+
+/// A chart of cells as a file or a person might say where they are.
+fn chart(book: &Workbook, rng: &mut Rng) -> Chart {
+    use kernova_chart::model::{Group, Name, Numbers, Series};
+    let source = |rng: &mut Rng| match rng.below(5) {
+        0 => format!("({},{})", reference(book, rng), reference(book, rng)),
+        1 => "[1]别处!$A$1:$A$3".to_owned(),
+        _ => reference(book, rng),
+    };
+    let series = (0..=rng.below(2)).map(|id| Series {
+        id,
+        name: Name {
+            source: source(rng),
+            text: "旧名".into(),
+        },
+        values: Numbers {
+            source: source(rng),
+            ..Numbers::new([1.0, 2.0])
+        },
+        ..Series::default()
+    });
+    let group = Group {
+        series: series.collect(),
+        ..Group::default()
+    };
+    Chart {
+        groups: vec![group],
+        ..Chart::default()
+    }
+}
+
+/// Puts a chart, a shape or a picture over the cells, or changes one.
+fn random_object(tx: &mut Tx<'_>, sheet: SheetId, rng: &mut Rng) -> Result<(), EditError> {
+    let there: Vec<ObjectId> = (tx.workbook().sheets().iter())
+        .flat_map(|sheet| sheet.objects().into_iter().map(|object| object.id))
+        .collect();
+    if there.is_empty() || rng.below(6) == 0 {
+        let kind = match rng.below(4) {
+            0 => {
+                let data = vec![rng.below(3) as u8; 9];
+                let image = ImageData {
+                    format: ImageFormat::Png,
+                    width: 1,
+                    height: 1,
+                    bytes: data.into(),
+                };
+                let image = tx.add_image(image)?;
+                ObjectKind::Picture(Box::new(Picture {
+                    image,
+                    crop: Crop::default(),
+                }))
+            }
+            1 => ObjectKind::Shape(Box::new(SheetShape {
+                text_from: reference(tx.workbook(), rng),
+                ..SheetShape::default()
+            })),
+            _ => ObjectKind::Chart(Box::new(chart(tx.workbook(), rng))),
+        };
+        return tx
+            .add_object(sheet, Object::new("", anchor(rng), kind))
+            .map(|_| ());
+    }
+    let id = *rng.one(&there);
+    match rng.below(10) {
+        0 => tx.remove_object(id),
+        1 => {
+            let to = [
+                Arrange::ToFront,
+                Arrange::Forward,
+                Arrange::Backward,
+                Arrange::ToBack,
+            ];
+            tx.arrange_object(id, *rng.one(&to))
+        }
+        2 => {
+            let new = chart(tx.workbook(), rng);
+            tx.update_object(id, |object| {
+                if let ObjectKind::Chart(chart) = &mut object.kind {
+                    **chart = new;
+                }
+                Ok(())
+            })
+        }
+        3 => {
+            let anchor = anchor(rng);
+            tx.update_object(id, |object| {
+                object.anchor = anchor;
+                Ok(())
+            })
+        }
+        _ => {
+            let from = reference(tx.workbook(), rng);
+            tx.update_object(id, |object| {
+                random_setting(object, &from, rng);
+                Ok(())
+            })
+        }
+    }
+}
+
+/// Changes one or two of an object's own settings.
+fn random_setting(object: &mut Object, from: &str, rng: &mut Rng) {
+    use kernova_chart::model::{Axis, Group, Kind, Look, Numbers, Series, Title, Words};
+    let color = match rng.below(3) {
+        0 => Color::theme(ThemeSlot::Accent2),
+        n => Color::rgb(n as u8, 0, 9),
+    };
+    let word = *rng.one(&["甲", "乙", "ab"]);
+    let paragraph = |text: &str| {
+        let body = kernova_shapes::text::TextBody::from_text(text);
+        body.paragraphs.into_iter().next().unwrap_or_default()
+    };
+    match rng.below(8) {
+        0 => object.name = word.to_owned(),
+        1 => object.hidden = !object.hidden,
+        _ => {}
+    }
+    let which = rng.below(9);
+    match &mut object.kind {
+        ObjectKind::Picture(picture) => {
+            picture.crop.left = f64::from(which) / 20.0;
+            object.rotation = f64::from(rng.below(3)) * 90.0;
+        }
+        ObjectKind::Shape(shape) => {
+            let paragraphs = &mut shape.geometry.text.paragraphs;
+            match which {
+                0..=3 => {
+                    let at = rng.below(paragraphs.len() as u32) as usize;
+                    let mut text = paragraphs[at].text();
+                    text.insert_str(0, word);
+                    paragraphs[at] = paragraph(&text);
+                }
+                4 => paragraphs.push(paragraph(word)),
+                5 => shape.geometry.fill = color.into(),
+                6 => shape.geometry.preset = "ellipse".into(),
+                _ => shape.text_from = from.to_owned(),
+            }
+        }
+        ObjectKind::Chart(chart) => {
+            let ids = chart.series().map(|(_, series)| series.id);
+            let next = ids.max().map_or(0, |id| id + 1);
+            let count = chart.series().count() as u32;
+            let any = rng.below(count.max(1)) as usize;
+            match which {
+                0 => {
+                    chart.title = match chart.title {
+                        Some(_) if rng.below(2) == 0 => None,
+                        _ => Some(Title::typed(word)),
+                    }
+                }
+                1 => {
+                    let title = chart.title.get_or_insert_default();
+                    title.words = Words::Linked {
+                        source: from.to_owned(),
+                        text: String::new(),
+                    };
+                    title.overlay = rng.below(2) == 0;
+                }
+                2 => {
+                    if let Some(series) = chart.series_mut().nth(any) {
+                        series.look = Look::filled(color);
+                        series.name = word.into();
+                    }
+                }
+                3 => {
+                    if let Some(series) = chart.series_mut().nth(any) {
+                        series.values.source = from.to_owned();
+                    }
+                }
+                4 if !chart.groups.is_empty() => {
+                    let series = Series {
+                        id: next,
+                        values: Numbers {
+                            source: from.to_owned(),
+                            ..Numbers::default()
+                        },
+                        ..Series::default()
+                    };
+                    let group = rng.below(chart.groups.len() as u32) as usize;
+                    let list = &mut chart.groups[group].series;
+                    list.insert(rng.below(list.len() as u32 + 1) as usize, series);
+                }
+                5 => {
+                    let mut left = any;
+                    for group in &mut chart.groups {
+                        if left < group.series.len() {
+                            group.series.remove(left);
+                            break;
+                        }
+                        left -= group.series.len();
+                    }
+                }
+                6 if chart.groups.len() > 1 => {
+                    let last = chart.groups.pop().expect("more than one");
+                    chart.groups[0].series.extend(last.series);
+                }
+                6 => {
+                    let series = chart
+                        .groups
+                        .first_mut()
+                        .and_then(|group| group.series.pop());
+                    chart.groups.push(Group {
+                        kind: Kind::Line(Default::default()),
+                        series: series.into_iter().collect(),
+                        ..Group::default()
+                    });
+                }
+                7 => {
+                    let id = rng.below(3);
+                    match chart.axes.iter().position(|axis| axis.id == id) {
+                        Some(at) => drop(chart.axes.remove(at)),
+                        None => chart.axes.push(Axis {
+                            id,
+                            title: (rng.below(2) == 0).then(|| Title::typed(word)),
+                            ..Axis::default()
+                        }),
+                    }
+                }
+                _ => {
+                    for axis in &mut chart.axes {
+                        axis.max = Some(f64::from(rng.below(3)));
+                        if let Some(title) = &mut axis.title {
+                            title.overlay = !title.overlay;
+                        }
+                    }
+                    if let Some(group) = chart.groups.first_mut() {
+                        group.vary_colors = !group.vary_colors;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -240,11 +504,42 @@ pub(crate) fn seeds(count: u64) -> std::ops::Range<u64> {
 /// Makes a random edit of up to three changes, or none where the workbook
 /// refuses it.
 pub(crate) fn random_edit(book: &mut Workbook, rng: &mut Rng, mark: &str) -> Transaction {
+    edit_of(book, rng, |tx, rng| random_change(tx, rng, mark))
+}
+
+/// The same, mostly of the objects.
+pub(crate) fn random_object_edit(book: &mut Workbook, rng: &mut Rng, mark: &str) -> Transaction {
+    edit_of(book, rng, |tx, rng| match rng.below(5) {
+        0 => random_change(tx, rng, mark),
+        _ => {
+            let sheet = SheetId(1 + u64::from(rng.below(3)));
+            match tx.workbook().sheet(sheet) {
+                Some(_) => random_object(tx, sheet, rng),
+                None => Ok(()),
+            }
+        }
+    })
+}
+
+/// A workbook with an object or two.
+pub(crate) fn random_objects(rng: &mut Rng) -> Workbook {
+    let mut book = random_workbook(rng);
+    for _ in 0..2 {
+        random_object_edit(&mut book, rng, "");
+    }
+    book
+}
+
+fn edit_of(
+    book: &mut Workbook,
+    rng: &mut Rng,
+    change: impl Fn(&mut Tx<'_>, &mut Rng) -> Result<(), EditError>,
+) -> Transaction {
     let changes = 1 + rng.below(3);
     let before = book.clone();
     let made = book.edit(Origin::User, |tx| {
         for _ in 0..changes {
-            random_change(tx, rng, mark)?;
+            change(tx, rng)?;
         }
         Ok(())
     });
@@ -284,7 +579,12 @@ pub(crate) fn random_workbook(rng: &mut Rng) -> Workbook {
 /// the same.
 pub(crate) fn is_sound(book: &Workbook) -> bool {
     let json = serde_json::to_string(book).expect("a workbook is saved");
-    serde_json::from_str::<Workbook>(&json).is_ok_and(|back| back == *book)
+    serde_json::from_str::<Workbook>(&json).is_ok_and(|mut back| {
+        for (id, image) in book.images() {
+            back.set_image_bytes(*id, image.bytes.clone());
+        }
+        back == *book
+    })
 }
 
 /// Fails if a formula gives something else than when everything is

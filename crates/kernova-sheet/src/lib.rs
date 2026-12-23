@@ -26,11 +26,13 @@
 //! formats; [`csv`] reads and writes CSV.
 
 mod arrays;
+mod attribute;
 mod beside;
 mod calc;
 mod cell;
 mod cells;
 mod changes;
+mod chart;
 pub mod csv;
 mod error;
 mod excerpt;
@@ -38,7 +40,10 @@ pub mod format;
 pub mod formula;
 mod history;
 mod input;
+mod lay;
 mod meet;
+mod object;
+mod objects;
 mod rearrange;
 mod series;
 mod settings;
@@ -53,6 +58,7 @@ mod trail;
 mod transaction;
 mod workbook;
 
+pub use attribute::{KindAttribute, ObjectAttribute};
 pub use calc::Calculation;
 pub use cell::{
     BadAddress, Cell, CellContent, CellError, CellRange, CellRef, Extent, MAX_COLS, MAX_ROWS,
@@ -60,9 +66,13 @@ pub use cell::{
 };
 pub use cells::Cells;
 pub use changes::{Changes, SheetChanges};
+pub use chart::{ChartRange, SeriesIn};
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
 pub use input::{Input, parse_input, parse_input_in, parse_number, typed_text};
+pub use lay::{EMU_PER_PIXEL, column_pixels, row_pixels};
+pub use object::{Anchor, Corner, Object, ObjectId, ObjectKind, SheetShape};
+pub use objects::Arrange;
 pub use rearrange::{Rearrange, Reworded};
 pub use series::{DateUnit, FillDirection, PasteOptions, PasteWhat, Series, SeriesType};
 pub use settings::SheetSetting;
@@ -83,7 +93,9 @@ pub use transaction::{Transaction, Tx, is_evaluable, normalize_formula};
 pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 
 // The types the model shares with Kernova's documents.
-pub use kernova_document::{Metadata, Origin, SourceFile};
+pub use kernova_chart::Chart;
+pub use kernova_document::{ImageData, ImageFormat, ImageId, Metadata, Origin, SourceFile};
+pub use kernova_shapes::{Crop, Frame, Geometry, Picture, ShapeError};
 pub use kernova_theme::{
     Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };

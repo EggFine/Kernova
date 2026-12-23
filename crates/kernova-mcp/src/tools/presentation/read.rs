@@ -374,7 +374,9 @@ fn describe(presentation: &Presentation, shape: &Shape, how: &Reading) -> Value 
     }
     match &shape.kind {
         ShapeKind::Geometry(geometry) => {
-            if geometry.preset != "rect" {
+            if geometry.custom.is_some() {
+                entry.insert("shape".into(), json!("freeform"));
+            } else if geometry.preset != "rect" {
                 entry.insert("shape".into(), json!(geometry.preset));
             }
             if how.formatting {

@@ -4,15 +4,16 @@ use crate::calc::{Calculation, Engine, Parts};
 use crate::changes::Changes;
 use crate::error::InvalidWorkbook;
 use crate::formula::{FileArray, FileFormula, Names};
+use crate::objects::Objects;
 use crate::sheet::{
     MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, MOST_SHEET_NAME, is_valid_sheet_name, same_sheet_name,
 };
 use crate::trail::Trail;
 use crate::{
-    Cell, CellContent, CellRange, CellRef, CellStyle, Cells, Change, Sheet, SheetId, SheetProps,
-    StyleId, Value,
+    Cell, CellContent, CellRange, CellRef, CellStyle, Cells, Change, Object, ObjectId, Sheet,
+    SheetId, SheetProps, StyleId, Value,
 };
-use kernova_document::{Metadata, SourceFile};
+use kernova_document::{ImageData, ImageId, Metadata, SourceFile};
 use kernova_theme::Theme;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -40,8 +41,13 @@ pub struct Workbook {
     pub(crate) names: BTreeMap<String, DefinedName>,
     #[serde(default, skip_serializing_if = "Calculation::is_default")]
     pub(crate) calculation: Calculation,
+    /// The pictures objects show.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) images: BTreeMap<ImageId, ImageData>,
     #[serde(skip)]
     pub(crate) next_sheet_id: u64,
+    #[serde(skip)]
+    pub(crate) next_object_id: u64,
     /// The file the workbook came from, and how its cells have moved since.
     #[serde(skip)]
     pub(crate) source: Option<SourceFile>,
@@ -106,6 +112,7 @@ impl PartialEq for Workbook {
             && self.active == other.active
             && self.names == other.names
             && self.calculation == other.calculation
+            && self.images == other.images
     }
 }
 
@@ -556,10 +563,11 @@ pub struct WorkbookBuilder {
     meta: Metadata,
     theme: Theme,
     styles: Vec<CellStyle>,
-    sheets: Vec<(SheetProps, Cells)>,
+    sheets: Vec<(SheetProps, Cells, Vec<Object>)>,
     active: usize,
     names: BTreeMap<String, DefinedName>,
     calculation: Calculation,
+    images: BTreeMap<ImageId, ImageData>,
 }
 
 impl WorkbookBuilder {
@@ -634,8 +642,29 @@ impl WorkbookBuilder {
         props: SheetProps,
         cells: impl IntoIterator<Item = (CellRef, Cell)>,
     ) -> usize {
-        self.sheets.push((props, cells.into_iter().collect()));
+        self.sheets
+            .push((props, cells.into_iter().collect(), Vec::new()));
         self.sheets.len() - 1
+    }
+
+    /// Keeps a picture for objects to show, each once, and gives its id.
+    pub fn image(&mut self, image: ImageData) -> ImageId {
+        let mut there = self.images.iter();
+        if let Some((id, _)) = there.find(|(_, there)| **there == image) {
+            return *id;
+        }
+        let id = ImageId(self.images.len() as u64 + 1);
+        self.images.insert(id, image);
+        id
+    }
+
+    /// Puts an object over the cells of a sheet added so far, by its place,
+    /// in front of those it has.
+    pub fn object(&mut self, sheet: usize, object: Object) -> &mut Self {
+        if let Some((_, _, objects)) = self.sheets.get_mut(sheet) {
+            objects.push(object);
+        }
+        self
     }
 
     /// Which sheet is active, by place.
@@ -662,9 +691,10 @@ impl WorkbookBuilder {
         let mut sheets: Vec<Sheet> = Vec::new();
         let mut parts = self.sheets;
         if parts.is_empty() {
-            parts.push((SheetProps::default(), Cells::default()));
+            parts.push((SheetProps::default(), Cells::default(), Vec::new()));
         }
-        for (index, (mut props, cells)) in parts.into_iter().enumerate() {
+        let mut ids = (1..).map(ObjectId);
+        for (index, (mut props, cells, objects)) in parts.into_iter().enumerate() {
             let mut name = sanitize_name(&props.name);
             if name.is_empty() {
                 name = format!("Sheet{}", index + 1);
@@ -691,10 +721,20 @@ impl WorkbookBuilder {
                 })
                 .filter(|(_, cell)| !cell.is_blank())
                 .collect();
+            let objects = ids.by_ref().zip(objects).zip(0..);
+            let objects = objects.map(|((id, object), layer)| {
+                let object = Object {
+                    id,
+                    layer,
+                    ..object
+                };
+                (id, object)
+            });
             sheets.push(Sheet {
                 id: SheetId(index as u64 + 1),
                 props,
                 cells,
+                objects: Objects(objects.collect()),
             });
         }
         if sheets.iter().all(|s| s.props.hidden) {
@@ -709,7 +749,9 @@ impl WorkbookBuilder {
         let mut workbook = Workbook {
             meta: self.meta,
             theme: self.theme,
+            images: self.images,
             next_sheet_id: sheets.len() as u64 + 1,
+            next_object_id: 1,
             sheets,
             styles: self.styles,
             active,
@@ -719,6 +761,7 @@ impl WorkbookBuilder {
             trail: Trail::default(),
             engine: Engine::default(),
         };
+        workbook.repair_objects();
         workbook.resolve_colors();
         workbook.recalculate();
         workbook
@@ -787,6 +830,8 @@ struct WorkbookData {
     names: BTreeMap<String, DefinedName>,
     #[serde(default)]
     calculation: Calculation,
+    #[serde(default)]
+    images: BTreeMap<ImageId, ImageData>,
 }
 
 impl TryFrom<WorkbookData> for Workbook {
@@ -849,11 +894,14 @@ impl TryFrom<WorkbookData> for Workbook {
             active,
             names,
             calculation: data.calculation.sound(),
+            images: data.images,
             next_sheet_id,
+            next_object_id: 1,
             source: None,
             trail: Trail::default(),
             engine: Engine::default(),
         };
+        workbook.repair_objects();
         workbook.resolve_colors();
         workbook.recalculate();
         Ok(workbook)
