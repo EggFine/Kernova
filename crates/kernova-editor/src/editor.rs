@@ -56,7 +56,7 @@ use search::Search;
 use tables::ColumnBorder;
 use tracking::Tracking;
 
-pub use comments::{CardColumn, CommentAnchor, CommentPlaces, comment_text};
+pub use comments::{CardColumn, CommentAnchor, CommentPlaces, NoteAnchor, comment_text};
 pub(crate) use comments::{CommentTint, text_beside};
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
@@ -169,6 +169,8 @@ pub struct Editor {
     drag: Option<Drag>,
     /// The column edge under the pointer, which a press would drag.
     column_hover: Option<ColumnBorder>,
+    /// Whether the pointer is on a line beside what changed.
+    bar_hover: bool,
     /// The link under the pointer, whose address shows beside it.
     hovered_link: Option<HoveredLink>,
     /// The header or footer being edited on the page.
@@ -234,6 +236,7 @@ impl Editor {
             autoscroll: true,
             drag: None,
             column_hover: None,
+            bar_hover: false,
             hovered_link: None,
             page_text: None,
             last_typing: None,

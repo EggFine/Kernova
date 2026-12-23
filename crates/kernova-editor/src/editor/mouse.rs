@@ -3,6 +3,7 @@
 use super::{
     Editor, EditorEvent, SCROLLBAR_WIDTH, Selection, hyperlinks::HoveredLink, tables::ColumnBorder,
 };
+use crate::layout::Markup;
 use crate::links;
 use gpui_kit::{
     Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
@@ -92,6 +93,15 @@ impl Editor {
             }
             return;
         }
+        if self.is_on_change_bar(event.position) {
+            let markup = match self.markup() {
+                Markup::All => Markup::Simple,
+                _ => Markup::All,
+            };
+            self.set_markup(markup, window, cx);
+            self.autoscroll = false;
+            return;
+        }
         if let Some(border) = self.column_border_at(event.position) {
             self.drag = Some(Drag::Column {
                 border,
@@ -169,6 +179,11 @@ impl Editor {
                 cx.notify();
             }
             self.hover_change(Some(event.position), cx);
+            let on_bar = self.is_on_change_bar(event.position);
+            if on_bar != self.bar_hover {
+                self.bar_hover = on_bar;
+                cx.notify();
+            }
             let ready = event.modifiers.secondary(cx);
             let link = self.link_at(event.position);
             let same = match (&self.hovered_link, &link) {

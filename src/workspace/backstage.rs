@@ -8,6 +8,7 @@
 //! As in Word, Ctrl+O opens the backstage at 打开 and Ctrl+P at 打印;
 //! Ctrl+F12 opens a document from a folder at once.
 
+use super::export::printed_markup;
 use super::{
     BrowseDocument, CloseDocument, NewDocument, OpenDocument, Print, SaveDocument, SaveDocumentAs,
     Workspace, confirm,
@@ -19,6 +20,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kernova_editor::layout::Markup;
+use kernova_mcp::tools::PdfMarks;
 use neo_look::HEADING;
 use neo_ui::ribbon::{Backstage, BackstageItem};
 use neo_ui::{Button, Checkbox};
@@ -87,8 +90,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
+        self.change_card.update(cx, |card, cx| card.hold(false, cx));
         self.backstage = Some(page);
-        self.pdf_comments = None;
+        self.pdf_marks = PdfMarks::default();
         window.focus(&self.backstage_focus, cx);
         self.refresh_recent(cx);
         cx.notify();
@@ -364,38 +368,61 @@ impl Workspace {
         )
     }
 
-    /// 打印: by way of a PDF, in the system's PDF viewer.
-    /// Whether the PDF shows the comments, if there are any: as the window
-    /// does unless it is said here.
-    fn comments_choice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// Whether the PDF shows the comments and the tracked changes, if there
+    /// are any: as the window does unless it is said here.
+    fn marks_choice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let editor = self.editor.read(cx);
-        if editor.document().comments().is_empty() {
+        let has_comments = !editor.document().comments().is_empty();
+        let has_changes = !editor.tracked_changes().is_empty();
+        if !has_comments && !has_changes {
             return None;
         }
-        let shown = self.pdf_comments.unwrap_or(editor.shows_comments());
-        let choice = Checkbox::new("pdf-comments")
-            .label("带上批注")
-            .checked(shown)
-            .on_click(cx.listener(|this, shown: &bool, _, cx| {
-                this.pdf_comments = Some(*shown);
-                cx.notify();
-            }));
+        let markup = printed_markup(self.pdf_marks, editor.markup());
+        let shows_comments = self.pdf_marks.comments.unwrap_or(editor.shows_comments());
         let muted = cx.theme().muted_foreground;
-        let what_it_does = div()
-            .pl(rems(1.5))
-            .text_sm()
-            .text_color(muted)
-            .child("页面会缩小一些，批注排在每页的右边。");
-        Some(v_flex().gap_1().child(choice).child(what_it_does))
+        let choice = |choice: Checkbox, told: &'static str| {
+            let told = div().pl(rems(1.5)).text_sm().text_color(muted).child(told);
+            v_flex().gap_1().child(choice).child(told)
+        };
+        let comments = has_comments.then(|| {
+            let with_them = Checkbox::new("pdf-comments")
+                .label("带上批注")
+                .checked(shows_comments)
+                .on_click(cx.listener(|this, shown: &bool, _, cx| {
+                    this.pdf_marks.comments = Some(*shown);
+                    cx.notify();
+                }));
+            choice(with_them, "页面会缩小一些，批注排在每页的右边。")
+        });
+        let changes = has_changes.then(|| {
+            let with_them = Checkbox::new("pdf-changes")
+                .label("带上修订标记")
+                .checked(markup.shows_bars())
+                .on_click(cx.listener(|this, shown: &bool, _, cx| {
+                    this.pdf_marks.changes = Some(*shown);
+                    cx.notify();
+                }));
+            choice(
+                with_them,
+                match markup {
+                    Markup::All => "插入和删除的文字都标出来，改过的行旁边有竖线。",
+                    Markup::Simple => "文字是改完的样子，改过的行旁边有竖线。",
+                    Markup::None => "文档里还有没处理的修订，导出的是改完的样子，看不出改过哪里。",
+                    Markup::Original => "文档里还有没处理的修订，导出的是改动之前的样子。",
+                },
+            )
+        });
+        Some(v_flex().gap_3().children(comments).children(changes))
     }
 
+    /// 打印: by way of a PDF, in the system's PDF viewer.
     fn print_page(&self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_4()
             .max_w(rems(36.))
             .items_start()
-            .children(self.comments_choice(cx))
+            .children(self.marks_choice(cx))
             .child(
                 Button::new("print-now")
                     .primary()
@@ -403,9 +430,9 @@ impl Workspace {
                     .label("打印")
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let comments = this.pdf_comments;
+                        let marks = this.pdf_marks;
                         this.run_from_backstage(
-                            |this, window, cx| this.print(comments, window, cx),
+                            |this, window, cx| this.print(marks, window, cx),
                             window,
                             cx,
                         )
@@ -436,7 +463,7 @@ impl Workspace {
                         muted,
                     )),
             )
-            .children(self.comments_choice(cx))
+            .children(self.marks_choice(cx))
             .child(
                 Button::new("export-pdf")
                     .primary()
@@ -444,9 +471,9 @@ impl Workspace {
                     .label("创建 PDF")
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let comments = this.pdf_comments;
+                        let marks = this.pdf_marks;
                         this.run_from_backstage(
-                            |this, window, cx| this.export_pdf_with(comments, window, cx),
+                            |this, window, cx| this.export_pdf_with(marks, window, cx),
                             window,
                             cx,
                         )

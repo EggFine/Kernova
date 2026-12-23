@@ -7,7 +7,7 @@ use crate::file_window::{By, FileWindow};
 use gpui_kit::{App, Context, Subscription, WeakEntity, Window};
 use kernova_document::{Document, EditError, Origin, RequestId, RequestState};
 use kernova_editor::pdf::PdfFile;
-use kernova_mcp::tools::{Open, PreparedEdit};
+use kernova_mcp::tools::{Open, PdfMarks, PreparedEdit};
 use serde_json::Value;
 
 impl FileWindow for Workspace {
@@ -63,17 +63,17 @@ impl FileWindow for Workspace {
     }
 
     fn pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<PdfFile, String> {
-        self.pdf_with_comments(None, window, cx)
+        self.pdf_with(PdfMarks::default(), window, cx)
     }
 
-    fn pdf_with_comments(
+    fn pdf_with(
         &mut self,
-        comments: Option<bool>,
+        marks: PdfMarks,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<PdfFile, String> {
         self.editor
-            .update(cx, |editor, _| document_pdf(editor, comments, window))
+            .update(cx, |editor, _| document_pdf(editor, marks, window))
             .map_err(|error| error.to_string())
     }
 

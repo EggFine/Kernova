@@ -6,14 +6,15 @@
 //!
 //! A right-click away from the selection first puts the cursor there; on
 //! it, the selection stays. Shift+F10 or the menu key opens it at the
-//! cursor.
+//! cursor. Tracked changes there can be accepted and rejected.
 
+use super::revisions::kind_name;
 use super::{
     EditFont, EditParagraph, GoToComment, InsertLink, NewComment, ShowContextMenu, Workspace,
 };
 use gpui_kit::*;
 use kernova_editor::actions as editor_actions;
-use kernova_editor::{Editor, TableCommand};
+use kernova_editor::{Editor, Resolved, TableCommand};
 use neo_ui::{MenuItem, PointMenu};
 
 /// What a menu item does to the editor.
@@ -59,6 +60,11 @@ impl Workspace {
         let link = editor.link_here();
         let can_comment = editor.can_comment();
         let commented = editor.active_comment();
+        // Of what is selected, all; else what the cursor is at.
+        let changed = match collapsed {
+            true => editor.change_here().map(|change| kind_name(change.kind)),
+            false => editor.has_changes_selected().then_some("修订"),
+        };
         let editor = self.editor.downgrade();
         let workspace = cx.entity().downgrade();
         let builder = move |menu: neo_ui::Menu, _: &mut Window, _: &mut App| {
@@ -160,7 +166,7 @@ impl Workspace {
                     |this, window, cx| this.new_comment(&NewComment, window, cx),
                 ));
             }
-            match commented {
+            menu = match commented {
                 Some(_) => menu
                     .item(on_workspace(
                         "转到批注 (Alt+F12)",
@@ -170,10 +176,25 @@ impl Workspace {
                         this.delete_comment(window, cx)
                     })),
                 None => menu,
-            }
+            };
+            let Some(changed) = changed else {
+                return menu;
+            };
+            let resolve = |label: String, accept: bool| {
+                let workspace = workspace.clone();
+                MenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.resolve(Resolved::Selected, accept, window, cx)
+                    });
+                })
+            };
+            menu.separator()
+                .item(resolve(format!("接受{changed}"), true))
+                .item(resolve(format!("拒绝{changed}"), false))
         };
         // Where the cursor is, not under the document's corner: neo-ui's
         // menu at a point, which the workspace keeps while it is open.
+        self.change_card.update(cx, |card, cx| card.hold(true, cx));
         self.context_menu = Some(PointMenu::open(
             at,
             window,
@@ -181,6 +202,7 @@ impl Workspace {
             builder,
             |this, window, cx| {
                 this.context_menu = None;
+                this.change_card.update(cx, |card, cx| card.hold(false, cx));
                 this.focus_editor(window, cx);
                 cx.notify();
             },

@@ -5,7 +5,7 @@
 //! them, `open_document`, `new_document` and `save_document` handle files,
 //! which in the window the person does.
 
-use crate::tools::{self, Args, Open, Prepared, ToolError};
+use crate::tools::{self, Args, Open, PdfMarks, Prepared, ToolError};
 use kernova_document::{Document, History, Origin, Range};
 use kernova_format::Format;
 use serde_json::{Value, json};
@@ -131,9 +131,7 @@ impl HeadlessDocument {
                     false,
                 ),
             },
-            Ok(Prepared::ExportPdf { path, comments }) => {
-                (self.export_pdf(&path, comments.unwrap_or(false)), false)
-            }
+            Ok(Prepared::ExportPdf { path, marks }) => (self.export_pdf(&path, marks), false),
             Ok(Prepared::Undo) => match self.history.undo(&mut self.doc) {
                 Ok(Some(_)) => {
                     self.modified = true;
@@ -150,7 +148,7 @@ impl HeadlessDocument {
 
     /// Writes the document as PDF with `kernova export-pdf`, since laying
     /// it out takes the text system of a window process.
-    fn export_pdf(&self, path: &std::path::Path, comments: bool) -> Result<Value, String> {
+    fn export_pdf(&self, path: &std::path::Path, marks: PdfMarks) -> Result<Value, String> {
         let program = std::env::current_exe()
             .map_err(|error| format!("Could not find Kernova to write the PDF: {error}"))?;
         let scratch = std::env::temp_dir().join(format!(
@@ -164,7 +162,8 @@ impl HeadlessDocument {
             .map_err(|error| format!("Could not prepare the PDF: {error}"))?;
         let output = std::process::Command::new(program)
             .arg("export-pdf")
-            .args(comments.then_some("--comments"))
+            .args((marks.comments == Some(true)).then_some("--comments"))
+            .args((marks.changes == Some(true)).then_some("--changes"))
             .arg(&scratch)
             .arg(path)
             .stdin(std::process::Stdio::null())

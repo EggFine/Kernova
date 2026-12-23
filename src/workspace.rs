@@ -6,6 +6,7 @@ mod autosave;
 mod backstage;
 #[cfg(test)]
 mod backstage_tests;
+mod byline;
 mod comments;
 mod confirm;
 mod context_menu;
@@ -16,6 +17,7 @@ mod link_dialog;
 mod page_numbers;
 mod page_setup;
 mod paragraph;
+mod revisions;
 mod ribbon;
 mod style_names;
 mod styles;
@@ -34,6 +36,7 @@ use gpui_kit::*;
 use kernova_document::{Document, Origin};
 use kernova_editor::{Editor, EditorEvent};
 use kernova_format::Format;
+use kernova_mcp::tools::PdfMarks;
 use neo_ui::{Toast, ZoomControl};
 use ribbon::{FormatControls, RibbonState, ToggleRibbon};
 use std::path::{Path, PathBuf};
@@ -66,7 +69,8 @@ actions!(
         ShowContextMenu,
         NewComment,
         GoToComment,
-        LeaveComment
+        LeaveComment,
+        TrackChanges
     ]
 );
 
@@ -154,6 +158,12 @@ pub fn bind_keys(cx: &mut App) {
         // comment on it.
         KeyBinding::new(key("cmd-alt-a", "ctrl-alt-m"), NewComment, Some(CONTEXT)),
         KeyBinding::new("alt-f12", GoToComment, Some(CONTEXT)),
+        // Word's 修订.
+        KeyBinding::new(
+            key("cmd-shift-e", "ctrl-shift-e"),
+            TrackChanges,
+            Some(CONTEXT),
+        ),
         // Word's 样式 pane.
         KeyBinding::new(
             key("cmd-alt-shift-s", "ctrl-alt-shift-s"),
@@ -210,8 +220,8 @@ pub struct Workspace {
     backstage_focus: FocusHandle,
     /// The pane of the document's styles, while it is open.
     style_pane: Option<Entity<styles::StylePane>>,
-    /// Whether the PDF its pages make shows the comments, once it is said.
-    pdf_comments: Option<bool>,
+    /// What the PDF its pages make shows of comments and tracked changes.
+    pdf_marks: PdfMarks,
     /// The 打开 page's list of the documents used lately.
     recent: Vec<backstage::RecentShown>,
     /// Remembers where the window is, a moment after it last moved.
@@ -223,6 +233,7 @@ pub struct Workspace {
     find_bar: FindBar,
     sidebar: Sidebar,
     comments: Entity<comments::CommentCards>,
+    change_card: Entity<revisions::ChangeCard>,
     /// Where the unsaved document is copied for after a crash.
     recovery: Option<Arc<crate::recovery::RecoverySession>>,
     /// Whether the document changed since the last copy.
@@ -245,17 +256,28 @@ impl Workspace {
 
     /// `live` keeps recovery copies, offers to recover, and listens for agents.
     fn build(live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| Editor::new(Document::new(), cx));
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(Document::new(), cx);
+            revisions::sign(&mut editor);
+            editor
+        });
         let subscription = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
-            if *event == EditorEvent::Edited {
-                this.unsaved_edits = true;
-                this.update_title(window, cx);
+            match event {
+                EditorEvent::Edited => {
+                    this.unsaved_edits = true;
+                    this.update_title(window, cx);
+                }
+                EditorEvent::EditRefused => this.tell_original(window, cx),
+                // Nothing here shows what the pointer is on.
+                EditorEvent::ChangeHovered => return,
+                _ => {}
             }
             this.sync_format_controls(cx);
             this.sync_ribbon(cx);
             cx.notify();
         });
-        let comments = cx.new(|cx| comments::CommentCards::new(&editor, window, cx));
+        let change_card = cx.new(|cx| revisions::ChangeCard::new(&editor, window, cx));
+        let comments = cx.new(|cx| comments::CommentCards::new(&editor, &change_card, window, cx));
         let format = FormatControls::new(window);
         let find_bar = FindBar::new(window, cx);
         // The look follows the system from light to dark and back, unless
@@ -293,7 +315,7 @@ impl Workspace {
             context_menu: None,
             backstage: None,
             backstage_focus: cx.focus_handle(),
-            pdf_comments: None,
+            pdf_marks: PdfMarks::default(),
             style_pane: None,
             recent: Vec::new(),
             window_save: None,
@@ -303,6 +325,7 @@ impl Workspace {
             find_bar,
             sidebar: Sidebar::new(cx),
             comments,
+            change_card,
             recovery: live
                 .then(crate::recovery::RecoveryDir::for_user)
                 .flatten()
@@ -803,6 +826,7 @@ impl Workspace {
     /// the AI tools connected, zoom and the file's format at the right.
     /// What only informs gives way first when the window narrows.
     fn status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tracking = self.tracking_status(cx);
         let editor = self.editor.read(cx);
         let format = self
             .file
@@ -835,6 +859,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .child(format!("{} 个字", editor.word_count())),
             )
+            .children(tracking)
             .when(roomy && editor.undo_origin() == Some(Origin::Mcp), |row| {
                 row.child(
                     div()
@@ -887,6 +912,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_assistant))
             .on_action(cx.listener(Self::new_comment))
             .on_action(cx.listener(Self::go_to_comment))
+            .on_action(cx.listener(Self::track_changes))
             .on_drop(cx.listener(Self::on_drop))
             .child(title_bar)
             .map(|this| match self.backstage {
@@ -915,6 +941,7 @@ impl Render for Workspace {
                                         )
                                         .child(self.editor.clone())
                                         .child(self.comments.clone())
+                                        .child(self.change_card.clone())
                                         .test_support()
                                         .into_any_element(),
                                     cx,

@@ -24,7 +24,7 @@ pub use document::part::{DocumentPart, GONE, OUTSIDE};
 pub use files::{check_pdf_target, pdf_exported};
 pub use presentation::PresentationSelection;
 pub use presentation::part::PresentationPart;
-pub use registry::{File, Open, Prepared, PreparedEdit, Reach, Tool, prepare, tools_for};
+pub use registry::{File, Open, PdfMarks, Prepared, PreparedEdit, Reach, Tool, prepare, tools_for};
 pub use scope::{Alone, Scope, Untold, prepare_within};
 pub use workbook::WorkbookSelection;
 pub use workbook::part::WorkbookPart;

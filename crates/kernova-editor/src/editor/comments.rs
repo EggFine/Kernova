@@ -9,7 +9,7 @@ use gpui_kit::base::{ReducedMotion, Transition, TransitionState};
 use gpui_kit::{App, Bounds, Context, Hsla, Pixels, Point, Window, point, px};
 use kernova_document::{
     Author, Block, Changes, Comment, CommentThread, Document, Paragraph, Position, Range, StoryId,
-    Transaction,
+    TrackedChange, Transaction,
 };
 use std::rc::Rc;
 
@@ -78,11 +78,25 @@ pub struct CommentAnchor {
     pub page_right: Pixels,
 }
 
+/// Where a tracked change is in the window that only a note beside the page
+/// can tell of: that something was formatted anew.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteAnchor {
+    pub change: TrackedChange,
+    /// The top and the bottom of the line its text starts on.
+    pub top: Pixels,
+    pub bottom: Pixels,
+    /// The right edge of the page it is on.
+    pub page_right: Pixels,
+}
+
 /// Where the comments on the pages in view are, and the room for their
 /// cards.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommentPlaces {
     pub anchors: Vec<CommentAnchor>,
+    /// What the notes among the cards are about.
+    pub notes: Vec<NoteAnchor>,
     /// The view the pages scroll in.
     pub view: Bounds<Pixels>,
     /// Where what scrolls in it starts and ends, but for how far the cards
@@ -277,11 +291,12 @@ impl Editor {
     /// if there are no cards, or if it is not there.
     fn comment_room_wanted(&self, layout: &DocumentLayout) -> Pixels {
         let comments = &self.comments;
-        let has_any = !comments.threads.is_empty() || comments.draft.is_some();
+        let has_cards = !comments.threads.is_empty() || comments.draft.is_some();
+        let has_any = has_cards && !comments.are_hidden || self.has_notes();
         let width = comments.cards.width;
         let pages = layout.width() * self.zoom() + PAGE_GAP * 2.;
         let fits = self.viewport.size.width >= pages + width;
-        match has_any && !comments.are_hidden && fits {
+        match has_any && fits {
             true => width,
             false => px(0.),
         }
@@ -314,13 +329,11 @@ impl Editor {
     pub fn comment_places(&self) -> Option<CommentPlaces> {
         let layout = self.layout.as_ref()?;
         let comments = &self.comments;
-        if comments.are_hidden {
-            return None;
-        }
         // Cards that have no room by their text reach over to other pages.
         let pages = self.visible_pages(layout);
         let near = pages.start.saturating_sub(1)..(pages.end + 1).min(layout.page_count());
         let threads = comments.threads.iter();
+        let threads = threads.filter(|_| !comments.are_hidden);
         let mut anchors: Vec<CommentAnchor> = threads
             .filter_map(|thread| self.comment_anchor(layout, Some(thread.id), thread.on, &near))
             .collect();
@@ -329,12 +342,24 @@ impl Editor {
             let place = anchors.partition_point(|anchor| anchor.top <= on.top);
             anchors.insert(place, on);
         }
-        if anchors.is_empty() {
+        let notes: Vec<NoteAnchor> = (self.noted_changes())
+            .filter_map(|change| {
+                let at = self.comment_anchor(layout, None, change.range, &near)?;
+                Some(NoteAnchor {
+                    change: change.clone(),
+                    top: at.top,
+                    bottom: at.bottom,
+                    page_right: at.page_right,
+                })
+            })
+            .collect();
+        if anchors.is_empty() && notes.is_empty() {
             return None;
         }
         let top = self.viewport.top() - self.scroll.y;
         Some(CommentPlaces {
             anchors,
+            notes,
             view: self.viewport,
             top,
             bottom: top + self.pages_height(layout),

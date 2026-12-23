@@ -148,10 +148,19 @@ pub enum Prepared<F: File> {
     /// write: [`super::check_pdf_target`] passed.
     ExportPdf {
         path: std::path::PathBuf,
-        /// Whether the comments show beside the pages. `None` leaves it to
-        /// whether they show in the window.
-        comments: Option<bool>,
+        marks: PdfMarks,
     },
+}
+
+/// What a PDF of a document shows besides its text. `None` leaves it to what
+/// shows in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PdfMarks {
+    /// The comments, beside the pages.
+    pub comments: Option<bool>,
+    /// What of the text the tracked changes put in, took out or formatted.
+    /// Without that it is as it is with all of them accepted.
+    pub changes: Option<bool>,
 }
 
 type Apply<F> = Box<dyn FnOnce(&mut <F as File>::Tx<'_>) -> Result<Value, <F as File>::EditError>>;

@@ -2,8 +2,8 @@
 //! which there are, and going through them to accept or reject them.
 
 use super::{Editor, EditorEvent, Selection, per_block::PerBlock};
-use crate::layout::Markup;
-use gpui_kit::{App, Bounds, Context, Pixels, Point, Window};
+use crate::layout::{Look, Markup};
+use gpui_kit::{App, Bounds, Context, Pixels, Point, Window, px};
 use kernova_document::{
     Author, Block, Changes, EditError, Origin, Paragraph, Position, Range, Shown, Stamp, StoryId,
     TrackedChange, TrackedKind, TrackedRange, Tx,
@@ -21,6 +21,8 @@ pub(super) struct Tracking {
     changes: Rc<[TrackedChange]>,
     /// The one the pointer is on.
     hovered: Option<TrackedChange>,
+    /// Whether the notes about what was formatted anew are off.
+    hides_formatting: bool,
 }
 
 impl Default for Tracking {
@@ -34,6 +36,7 @@ impl Default for Tracking {
             by_block: None,
             changes: Rc::default(),
             hovered: None,
+            hides_formatting: false,
         }
     }
 }
@@ -130,6 +133,11 @@ impl Editor {
         }
     }
 
+    /// How tracked changes show, and in whose colours.
+    pub fn tracked_look(&self) -> &Look {
+        &self.look
+    }
+
     /// How tracked changes show.
     pub fn markup(&self) -> Markup {
         self.look.markup
@@ -152,6 +160,53 @@ impl Editor {
         }
         cx.emit(EditorEvent::SelectionChanged);
         cx.notify();
+    }
+
+    /// Whether notes beside the pages say what was formatted anew, while all
+    /// of the tracked changes show.
+    pub fn shows_formatting_changes(&self) -> bool {
+        !self.tracking.hides_formatting
+    }
+
+    pub fn show_formatting_changes(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.tracking.hides_formatting = !shown;
+        cx.notify();
+    }
+
+    /// The changes of the body that notes beside the pages are about.
+    pub(super) fn noted_changes(&self) -> impl Iterator<Item = &TrackedChange> {
+        let are_shown = self.look.markup == Markup::All && self.shows_formatting_changes();
+        self.tracking.changes.iter().filter(move |change| {
+            let is_formatting = matches!(
+                change.kind,
+                TrackedKind::Formatted | TrackedKind::ParagraphFormatted
+            );
+            are_shown
+                && is_formatting
+                && self.doc.story_of(change.range.start.block) == Some(StoryId::BODY)
+        })
+    }
+
+    pub(super) fn has_notes(&self) -> bool {
+        self.noted_changes().next().is_some()
+    }
+
+    /// Whether a point in the window is on a line beside what changed, which
+    /// a click on turns all of the markup on and off.
+    pub(super) fn is_on_change_bar(&self, at: Point<Pixels>) -> bool {
+        if !self.look.markup.shows_bars()
+            || self.tracking.changes.is_empty()
+            || !self.viewport.contains(&at)
+        {
+            return false;
+        }
+        let Some(layout) = self.layout.as_ref() else {
+            return false;
+        };
+        let (page, at) = self.on_page(layout, self.to_content(at));
+        let (x, bars) = layout.pages[page].change_bars();
+        let near = px(5.) / self.zoom();
+        at.x > x - near && at.x < x + near && bars.iter().any(|bar| bar.contains(&at.y))
     }
 
     /// Whether the text shows as it was before the changes, which nothing
@@ -271,6 +326,17 @@ impl Editor {
     pub fn change_here(&self) -> Option<TrackedChange> {
         let (start, end) = self.ordered_selection();
         self.change_between(start, end, false)
+    }
+
+    /// Whether there are any on what is selected.
+    pub fn has_changes_selected(&self) -> bool {
+        let (start, end) = self.ordered_selection();
+        let is_before = |a: Position, b: Position| self.doc.compare(a, b) == Some(Ordering::Less);
+        let mut changes = self.tracking.changes.iter();
+        !self.selection.is_collapsed()
+            && changes.any(|change| {
+                is_before(change.range.start, end) && is_before(start, change.range.end)
+            })
     }
 
     /// The one on top of those on all the text between two positions; with

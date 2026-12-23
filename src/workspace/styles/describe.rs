@@ -43,7 +43,8 @@ pub(super) fn next_title(doc: &Document, style: &Style) -> Option<String> {
     Some(style_title(next).to_string())
 }
 
-fn of_text(doc: &Document, run: &RunProps) -> Vec<String> {
+/// The settings of text, one by one.
+pub(in crate::workspace) fn of_text(doc: &Document, run: &RunProps) -> Vec<String> {
     let mut said = Vec::new();
     let font = |font: &Option<String>| {
         let font = font.as_deref()?;
@@ -77,7 +78,8 @@ fn of_text(doc: &Document, run: &RunProps) -> Vec<String> {
     said
 }
 
-fn of_paragraphs(props: &ParagraphProps, width: f32) -> Vec<String> {
+/// The settings of a paragraph, whose characters are `width` points wide.
+pub(in crate::workspace) fn of_paragraphs(props: &ParagraphProps, width: f32) -> Vec<String> {
     let mut said = Vec::new();
     let align = props.alignment.map(|align| match align {
         Alignment::Left => "左对齐",

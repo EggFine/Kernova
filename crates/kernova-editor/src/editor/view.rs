@@ -393,7 +393,8 @@ impl Editor {
             edge_marks,
             column_cursor: self.column_hover.is_some()
                 || matches!(self.drag, Some(Drag::Column { .. })),
-            link_cursor: self.hovered_link.as_ref().is_some_and(|link| link.ready),
+            link_cursor: self.bar_hover
+                || self.hovered_link.as_ref().is_some_and(|link| link.ready),
             column_guide: match self.drag {
                 Some(Drag::Column { border, x }) => {
                     Some((border.page, x, border.top, border.bottom))

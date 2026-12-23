@@ -1,4 +1,4 @@
-//! 审阅: 批注, as Word has it. 修订 and 更改 come with tracked changes.
+//! 审阅: 批注, as Word has it, and then 修订 and 更改.
 
 use super::home::workspace_button;
 use super::{Small, group};
@@ -116,6 +116,8 @@ impl Workspace {
                     )
                     .selected(shows),
                 ),
+            self.tracking_group(cx),
+            self.changes_group(cx),
         ]
     }
 
