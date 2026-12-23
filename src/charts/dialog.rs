@@ -45,6 +45,9 @@ enum Page {
 }
 
 type Make = Rc<dyn Fn(&Choice, &App) -> Option<Chart>>;
+/// Puts in what is chosen, and says whether the dialog is done with.
+type Accept = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+type EditPart = Rc<dyn Fn(&PartEdit, &mut Window, &mut App)>;
 
 /// The dialog's content.
 pub(super) struct ChartForm {
@@ -65,7 +68,7 @@ pub(super) struct ChartForm {
     /// The charts laid out so far.
     sketches: Vec<(Choice, Option<ChartSketch>)>,
     /// What 插入 does, for a double click.
-    accept: Option<Rc<dyn Fn(&mut Window, &mut App) -> bool>>,
+    accept: Option<Accept>,
 }
 
 /// Opens the dialog, or says why there is nothing to draw.
@@ -132,7 +135,7 @@ pub(crate) fn open<H: ChartHost>(
             true
         }
     };
-    let accept: Rc<dyn Fn(&mut Window, &mut App) -> bool> = Rc::new(accept);
+    let accept: Accept = Rc::new(accept);
     form.update(cx, |form, _| form.accept_with(accept.clone()));
     Dialog::open(window, cx, move |dialog, _, cx| {
         let ready = {
@@ -248,7 +251,7 @@ impl ChartForm {
         )
     }
 
-    fn accept_with(&mut self, accept: Rc<dyn Fn(&mut Window, &mut App) -> bool>) {
+    fn accept_with(&mut self, accept: Accept) {
         self.accept = Some(accept);
     }
 
@@ -671,11 +674,7 @@ enum PartEdit {
 }
 
 /// Changes one series of a combination, the others staying as they are.
-fn part_edit(
-    parts: Vec<Part>,
-    at: usize,
-    cx: &Context<ChartForm>,
-) -> Rc<dyn Fn(&PartEdit, &mut Window, &mut App)> {
+fn part_edit(parts: Vec<Part>, at: usize, cx: &Context<ChartForm>) -> EditPart {
     Rc::new(cx.listener(move |form, edit: &PartEdit, _, cx| {
         let mut parts = parts.clone();
         if let Some(part) = parts.get_mut(at) {
