@@ -155,6 +155,8 @@ pub(crate) fn open<H: ChartHost>(
                     Button::new("chart-ok")
                         .primary()
                         .label(label)
+                        // Enter takes what is chosen at once.
+                        .autofocus(true)
                         .disabled(!ready)
                         .on_click(move |_, window, cx| {
                             if button(window, cx) {
@@ -408,6 +410,7 @@ impl ChartForm {
                 .ghost()
                 .xsmall()
                 .w_full()
+                .accessibility_label(family_name(family))
                 .justify_start()
                 .child(
                     self.tiles

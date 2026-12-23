@@ -419,14 +419,31 @@ impl Workbook {
                 shares.all(|share| Some(share) == first)
             })
         };
+        // Days follow each other along the category axis, however few.
+        let days = |cells: &mut dyn Iterator<Item = (u32, u32)>| {
+            let mut some = false;
+            let all = cells.take(LOOKED as usize).all(|(row, col)| {
+                let (value, format) = value(row, col);
+                some = true;
+                matches!(value, Value::Number(_)) && date_kind(format).is_some()
+            });
+            some && all
+        };
+        let days_down = left > 0 && days(&mut (top..rows).map(|row| (row, left - 1)));
+        let days_along = top > 0 && days(&mut (left..cols).map(|col| (top - 1, col)));
         let by_columns = alike(left..cols, top..rows, true);
         let by_rows = alike(top..rows, left..cols, false);
         let series_in = if one_series {
             SeriesIn::Columns
         } else if by_columns != by_rows {
-            // Amounts and percentages in one series would say nothing,
-            // though Excel goes by the shape of the table alone.
+            // Amounts and percentages in one series would say nothing. Excel
+            // goes by the shape of the table alone.
             match by_columns {
+                true => SeriesIn::Columns,
+                false => SeriesIn::Rows,
+            }
+        } else if days_down != days_along {
+            match days_down {
                 true => SeriesIn::Columns,
                 false => SeriesIn::Rows,
             }

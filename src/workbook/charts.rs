@@ -5,6 +5,9 @@
 //! A new chart shows the cells selected, or the block of filled cells round
 //! the one selected.
 
+#[cfg(test)]
+mod tests;
+
 use super::objects::Trial;
 use super::{WorkbookWindow, find, grid};
 use crate::charts::{self, ChartHost, ChartLook, ChartMenus, Choice, Purpose, Start};

@@ -36,6 +36,9 @@ struct Facts {
     /// evenly.
     in_order: bool,
     named: bool,
+    /// Whether the names follow each other: months, days of the week, 第 1
+    /// 周 and so on.
+    sequence: bool,
     levels: usize,
     /// How wide the names are on average, a Chinese character being one.
     name_width: f64,
@@ -46,6 +49,12 @@ struct Facts {
     /// Whether the first series says where the points of the others are.
     first_is_x: bool,
     running: bool,
+    /// Whether an only series is the shares of one whole.
+    shares: bool,
+    /// Whether an only series gets smaller from each step to the next.
+    falling: bool,
+    /// The stock chart the names of the series ask for.
+    stock: Option<ChartKind>,
 }
 
 fn numbers(of: &Numbers) -> impl Iterator<Item = f64> + '_ {
@@ -104,21 +113,148 @@ fn are_apart(series: &[&Numbers]) -> bool {
     most > least * SCALES_APART || (share > 0 && share < series.len())
 }
 
+/// Whether an only series is all of something: percentages that make 100%.
+fn is_shares(of: &Numbers) -> bool {
+    let sum: f64 = numbers(of).sum();
+    of.format.contains('%') && (sum - 1.0).abs() < 0.005
+}
+
+/// A number written in Arabic or Chinese digits up to 十二, with what is
+/// before and after it.
+fn counted(name: &str) -> Option<(&str, u32, &str)> {
+    let digit = |ch: char| ch.is_ascii_digit();
+    if let Some(start) = name.find(digit) {
+        let digits = name[start..].chars().take_while(|ch| digit(*ch)).count();
+        let (number, after) = name[start..].split_at(digits);
+        return Some((&name[..start], number.parse().ok()?, after));
+    }
+    const DIGITS: [&str; 12] = [
+        "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二",
+    ];
+    let among = |ch: char| "一二三四五六七八九十日天末".contains(ch);
+    let start = name.find(among)?;
+    let run = name[start..].chars().take_while(|ch| among(*ch));
+    let long: usize = run.map(char::len_utf8).sum();
+    let (number, after) = name[start..].split_at(long);
+    let number = match number {
+        // 星期日 and 周日 come after 六.
+        "日" | "天" => 7,
+        _ => DIGITS.iter().position(|digit| *digit == number)? as u32 + 1,
+    };
+    Some((&name[..start], number, after))
+}
+
+/// Whether names follow each other: 一月, 二月 …, 周一 …, 第 1 季度 …, Jan,
+/// Feb …, also from December on to January.
+fn follow(names: &[&str]) -> bool {
+    const WORDS: [&[&str]; 2] = [
+        &[
+            "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        ],
+        &["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+    ];
+    if names.len() < 3 {
+        return false;
+    }
+    for words in WORDS {
+        let at = |name: &&str| {
+            let start = name.get(..3)?.to_ascii_lowercase();
+            words.iter().position(|word| *word == start)
+        };
+        let places: Option<Vec<usize>> = names.iter().map(at).collect();
+        if let Some(places) = places {
+            return places
+                .windows(2)
+                .all(|two| (two[0] + 1) % words.len() == two[1]);
+        }
+    }
+    let Some(all) = names
+        .iter()
+        .map(|name| counted(name))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let (before, _, after) = all[0];
+    let alike = all
+        .iter()
+        .all(|(own, _, end)| *own == before && *end == after);
+    // Where they begin again: after December, Sunday or the fourth quarter.
+    let round = match (before, after) {
+        (_, "月" | "月份") => 12,
+        ("周" | "星期" | "礼拜", _) => 7,
+        (_, "季度" | "季") | ("Q", "") => 4,
+        _ => u32::MAX,
+    };
+    // Things that are only numbered, such as 产品 1, are no sequence.
+    let of_time = [
+        "月", "月份", "季度", "季", "周", "天", "日", "号", "年", "年度", "点", "时", "小时", "期",
+    ]
+    .contains(&after)
+        || ["周", "星期", "礼拜", "Q", "W"].contains(&before);
+    alike
+        && of_time
+        && all
+            .windows(2)
+            .all(|two| two[1].1 == two[0].1 + 1 || (two[0].1 == round && two[1].1 == 1))
+}
+
+/// The stock chart that shows the series as they are named, one after the
+/// other: 开盘, 盘高, 盘低, 收盘, and the volume before them.
+fn stock(table: &Table) -> Option<ChartKind> {
+    let role = |name: &str| {
+        let name = name.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+        if has(&["成交量", "volume"]) {
+            Some('v')
+        } else if has(&["开盘", "open"]) {
+            Some('o')
+        } else if has(&["最高", "盘高", "high"]) {
+            Some('h')
+        } else if has(&["最低", "盘低", "low"]) {
+            Some('l')
+        } else if has(&["收盘", "close"]) {
+            Some('c')
+        } else {
+            None
+        }
+    };
+    let roles: Option<String> = table
+        .series
+        .iter()
+        .map(|(name, _)| role(&name.text))
+        .collect();
+    match roles?.as_str() {
+        "hlc" => Some(StockHighLowClose),
+        "ohlc" => Some(StockOpenHighLowClose),
+        "vhlc" => Some(StockVolumeHighLowClose),
+        "vohlc" => Some(StockVolumeOpenHighLowClose),
+        _ => None,
+    }
+}
+
 impl Facts {
     fn of(table: &Table) -> Self {
         let series: Vec<&Numbers> = table.series.iter().map(|(_, values)| values).collect();
         let longest = series.iter().map(|of| of.values.len()).max().unwrap_or(0);
-        let (in_order, named, levels, name_width) = match &table.categories {
+        let (mut in_order, mut named, mut levels, mut name_width) = (false, false, 0, 0.0);
+        let mut sequence = false;
+        match &table.categories {
             Categories::Numbers(own) if !own.is_empty() => {
-                (is_date_format(&own.format) || even(own), true, 1, 0.0)
+                in_order = is_date_format(&own.format) || even(own);
+                (named, levels) = (true, 1);
             }
-            Categories::Names { levels, .. } if !levels.is_empty() => {
-                let names: Vec<f64> = levels[0].iter().flatten().map(|name| width(name)).collect();
-                let mean = names.iter().sum::<f64>() / names.len().max(1) as f64;
-                (false, true, levels.len(), mean)
+            Categories::Names { levels: all, .. } if !all.is_empty() => {
+                let names: Vec<&str> = all[0].iter().flatten().map(String::as_str).collect();
+                let widths: f64 = names.iter().map(|name| width(name)).sum();
+                name_width = widths / names.len().max(1) as f64;
+                (named, levels) = (true, all.len());
+                sequence = all.len() == 1 && names.len() == all[0].len() && follow(&names);
+                // Of a few of them each is looked at, of many how they go on.
+                in_order = sequence && names.len() > SLICES;
             }
-            _ => (false, false, 0, 0.0),
-        };
+            _ => {}
+        }
         let all = || series.iter().flat_map(|of| numbers(of));
         let negative = all().any(|x| x < 0.0);
         Facts {
@@ -126,6 +262,7 @@ impl Facts {
             series: series.len(),
             in_order,
             named,
+            sequence,
             levels,
             name_width,
             apart: series.len() > 1 && are_apart(&series),
@@ -135,6 +272,13 @@ impl Facts {
                 && !even(series[0])
                 && numbers(series[0]).count() == series[0].values.len(),
             running: series.len() == 1 && named && is_running(series[0]),
+            shares: series.len() == 1 && named && !negative && is_shares(series[0]),
+            falling: series.len() == 1
+                && named
+                && longest > 2
+                && numbers(series[0]).count() == longest
+                && series[0].values.windows(2).all(|two| two[1] < two[0]),
+            stock: stock(table),
         }
     }
 
@@ -160,10 +304,15 @@ pub fn recommend(table: &Table) -> Vec<ChartKind> {
     if facts.series == 0 || facts.points == 0 {
         return Vec::new();
     }
-    let long = facts.name_width > NAME_WIDTH || (facts.named && facts.points > NAMES_ACROSS);
+    let long = !facts.sequence
+        && (facts.name_width > NAME_WIDTH || (facts.named && facts.points > NAMES_ACROSS));
     let mut kinds: Vec<ChartKind> = Vec::new();
+    kinds.extend(facts.stock);
     if facts.running {
         kinds.extend([Waterfall]);
+    }
+    if facts.shares {
+        kinds.extend([Pie, Doughnut]);
     }
     if facts.levels > 1 {
         kinds.extend([Treemap, Sunburst]);
@@ -191,6 +340,9 @@ pub fn recommend(table: &Table) -> Vec<ChartKind> {
         match long {
             true => kinds.extend([BarClustered, ColumnClustered]),
             false => kinds.extend([ColumnClustered, BarClustered]),
+        }
+        if facts.falling && !facts.sequence && facts.points <= NAMES_ACROSS {
+            kinds.extend([Funnel]);
         }
         match facts.series {
             1 => kinds.extend([Pie, Doughnut, Line, Treemap]),
