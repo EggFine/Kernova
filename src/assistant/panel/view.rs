@@ -348,7 +348,8 @@ impl Assistant {
         let words = answer.words(cx);
         let (take_back, became) = self.changes(answer, cx);
         let mut message = ChatMessage::new(("assistant-answer", id), ChatRole::Assistant)
-            .streaming(running)
+            // The card, or the line of the call, says what it waits for.
+            .streaming(running && !answer.is_outside())
             // 撤销这次修改 stays in sight for as long as it can be done, and
             // not only under the pointer.
             .latest(last || take_back.is_some());
@@ -367,6 +368,7 @@ impl Assistant {
                             let writing = running && index + 1 == answer.parts.len();
                             self.steps(id, index, steps, *open, writing, cx)
                         }
+                        Part::Outside(call) => self.outside_part(call, cx),
                     }),
             );
         }
@@ -571,7 +573,10 @@ impl Assistant {
         div().flex_shrink_0().w_full().min_w_0().p_3().pt_2().child(
             PromptInput::new(&self.prompt)
                 .accessibility_label("给 AI 助手的话")
-                .context(self.bring_button(cx)),
+                .context(self.bring_button(cx))
+                .when_some(self.outside_button(cx), |input, button| {
+                    input.context(button)
+                }),
         )
     }
 

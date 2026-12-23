@@ -1,7 +1,8 @@
 //! What is kept of the assistant in `state.json`: the service, its models,
-//! and the address of a server of one's own. Never a key, nor anything said
-//! to a model.
+//! the address of a server of one's own, and the servers whose tools it may
+//! use. Never a key, nor anything said to a model.
 
+use super::outside::server::OutsideServer;
 use crate::state;
 use gpui_kit::App;
 use kernova_ai::{Address, Model, Service};
@@ -24,6 +25,9 @@ pub struct AiPrefs {
     /// Whether the models at that address are given tools to change the
     /// document with; those that cannot take tools answer with an error.
     custom_edits: bool,
+    /// The servers whose tools it may use, as the user allows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    outside: Vec<OutsideServer>,
     /// How wide the sidebar was left, in logical pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     width: Option<f32>,
@@ -58,6 +62,7 @@ impl Default for AiPrefs {
             custom: ServicePrefs::default(),
             address: String::new(),
             custom_edits: true,
+            outside: Vec::new(),
             width: None,
         }
     }
@@ -164,6 +169,14 @@ impl AiPrefs {
 
     pub(super) fn set_custom_edits(&mut self, on: bool) {
         self.custom_edits = on;
+    }
+
+    pub(super) fn outside(&self) -> &[OutsideServer] {
+        &self.outside
+    }
+
+    pub(super) fn outside_mut(&mut self) -> &mut Vec<OutsideServer> {
+        &mut self.outside
     }
 
     pub(super) fn width(&self) -> Option<f32> {

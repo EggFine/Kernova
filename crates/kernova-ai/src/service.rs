@@ -231,6 +231,12 @@ impl Address {
         &self.0
     }
 
+    /// The server alone, such as `api.example.com` or `localhost:8080`.
+    pub fn server(&self) -> &str {
+        let rest = self.0.split_once("://").map_or("", |(_, rest)| rest);
+        rest.split(['/', '?']).next().unwrap_or(rest)
+    }
+
     /// The same server with `/v1` after it, where most of them answer; none
     /// if the address goes on to a path already.
     pub(crate) fn with_v1(&self) -> Option<Self> {
@@ -241,11 +247,7 @@ impl Address {
     /// Whether it is on this computer or the local network, which a proxy
     /// does not reach.
     pub fn is_near(&self) -> bool {
-        self.0
-            .split_once("://")
-            .map(|(_, rest)| rest.split(['/', '?']).next().unwrap_or(rest))
-            .and_then(host_of)
-            .is_some_and(|host| is_near(&host))
+        host_of(self.server()).is_some_and(|host| is_near(&host))
     }
 }
 

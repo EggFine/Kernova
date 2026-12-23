@@ -28,5 +28,5 @@ pub mod words;
 pub use connection::{Connected, Connection, Server, Waiting, connect};
 pub use problem::{Problem, ProblemKind};
 pub use program::{Program, command_line};
-pub use tool::{Answer, LeftOut, MAX_ANSWER, Tool};
+pub use tool::{Answer, LeftOut, MAX_ANSWER, Tool, fingerprint};
 pub use web::Web;

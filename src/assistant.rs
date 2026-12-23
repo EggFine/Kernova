@@ -9,10 +9,14 @@
 //! needs of the window's file is a [`surface::Surface`], of which each kind of
 //! window has its own ([`document`], [`workbook`], [`slides`]). [`sidebar`]
 //! puts it into the window.
+//!
+//! Beside the file it may use the tools of servers the user added
+//! ([`outside`]), one call at a time, as the user allows.
 
 mod document;
 mod form;
 mod keys;
+mod outside;
 mod panel;
 mod prefs;
 mod side;
@@ -38,4 +42,5 @@ use gpui_kit::App;
 /// Before any window: where the keys are kept.
 pub(crate) fn init(keys: Keys, cx: &mut App) {
     cx.set_global(keys);
+    outside::links::init(cx);
 }

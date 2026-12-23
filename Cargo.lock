@@ -4216,10 +4216,12 @@ name = "kernova"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui-kit",
  "jiff 1.1.1",
  "kernova-ai",
  "kernova-chart",
+ "kernova-connect",
  "kernova-document",
  "kernova-editor",
  "kernova-format",

@@ -117,6 +117,11 @@ fn mark_of(listed: &Value) -> String {
         write_sorted(&listed[field], &mut text);
         text.push('\n');
     }
+    fingerprint(&text)
+}
+
+/// SHA-256 of a text, in hexadecimal, to know it by.
+pub fn fingerprint(text: &str) -> String {
     let digest = digest(&SHA256, text.as_bytes());
     digest
         .as_ref()

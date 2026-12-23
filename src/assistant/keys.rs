@@ -4,22 +4,52 @@
 //! store, as some Linux desktops, a key lasts for this run only and the form
 //! says so; it is never written to a file instead.
 
+use super::outside::server::OutsideServer;
 use super::prefs;
 use gpui_kit::{App, AsyncApp, BorrowAppContext as _, Global, Task};
 use kernova_ai::{Address, Key, Service};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// A key and the address it was given for, which only a server of one's own
-/// has: a key goes to no other address than the one it was typed in for.
+/// What a key is for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum For {
+    /// A service that answers questions.
+    Service(Service),
+    /// A server whose tools the assistant may use, by its id, and the name a
+    /// program finds the key under, which is empty for one on the web.
+    Server(String, String),
+}
+
+impl For {
+    /// The name it is kept under.
+    fn name(&self) -> String {
+        match self {
+            For::Service(service) => format!("kernova://ai/{}", service.id()),
+            For::Server(id, name) if name.is_empty() => format!("kernova://tools/{id}"),
+            For::Server(id, name) => format!("kernova://tools/{id}/{name}"),
+        }
+    }
+
+    /// Whether it goes only where it was given for: the services that have
+    /// one address have it for good.
+    fn is_bound(&self) -> bool {
+        !matches!(self, For::Service(Service::Claude | Service::OpenAi))
+    }
+}
+
+/// A key and what it was given for, where that can change, such as the
+/// address of a server of one's own: it goes to no other address than the
+/// one it was typed in for.
 #[derive(Clone, Debug, PartialEq)]
 struct Held {
     key: Key,
+    /// The address, or what else a server is known by.
     address: String,
 }
 
-/// What is known of a service's key.
+/// What is known of a key.
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Known {
     /// The store has not answered yet.
@@ -34,11 +64,12 @@ enum Known {
     ThisRun(Held),
 }
 
-/// The keys, one a service.
+/// The keys there are.
 pub(crate) struct Keys {
     store: Store,
-    known: HashMap<Service, Known>,
-    read: bool,
+    known: HashMap<For, Known>,
+    /// Those the store was asked for.
+    read: HashSet<For>,
 }
 
 impl Global for Keys {}
@@ -79,14 +110,9 @@ impl Keys {
         Keys {
             store,
             known: HashMap::new(),
-            read: false,
+            read: HashSet::new(),
         }
     }
-}
-
-/// The name a key is kept under.
-fn name_of(service: Service) -> String {
-    format!("kernova://ai/{}", service.id())
 }
 
 /// What the store is called on this system.
@@ -145,50 +171,64 @@ impl Store {
 }
 
 /// What an entry of the store holds.
-fn held(service: Service, entry: Option<Entry>) -> Option<Held> {
+fn held(what: &For, entry: Option<Entry>) -> Option<Held> {
     let (account, secret) = entry?;
     let key = Key::parse(std::str::from_utf8(&secret).ok()?)?;
-    let address = match service {
-        Service::Custom => account,
-        _ => String::new(),
+    let address = match what.is_bound() {
+        true => account,
+        false => String::new(),
     };
     Some(Held { key, address })
 }
 
-fn known(service: Service, cx: &App) -> Known {
+fn known(what: &For, cx: &App) -> Known {
     cx.try_global::<Keys>()
-        .and_then(|keys| keys.known.get(&service).cloned())
+        .and_then(|keys| keys.known.get(what).cloned())
         .unwrap_or_default()
 }
 
-fn set_known(service: Service, known: Known, cx: &mut App) {
+fn set_known(what: &For, known: Known, cx: &mut App) {
     if cx.has_global::<Keys>() {
-        cx.update_global::<Keys, _>(|keys, _| keys.known.insert(service, known));
+        cx.update_global::<Keys, _>(|keys, _| keys.known.insert(what.clone(), known));
         cx.refresh_windows();
     }
+}
+
+/// The keys there may be: those of the services, and of the servers added.
+fn wanted(cx: &App) -> Vec<For> {
+    let prefs = prefs::current(cx);
+    let servers = prefs.outside().iter().flat_map(|server| {
+        let names = server.place.key_names().into_iter();
+        names.map(|name| For::Server(server.id.clone(), name.to_owned()))
+    });
+    let services = Service::ALL.into_iter().map(For::Service);
+    services.chain(servers).collect()
 }
 
 /// Reads the keys, the first time something needs them. Not at start: a
 /// locked store asks the user to unlock it, which nobody expects who only
 /// opened a document.
 pub(super) fn read(cx: &mut App) {
-    let Some(keys) = cx.try_global::<Keys>().filter(|keys| !keys.read) else {
+    if !cx.has_global::<Keys>() {
         return;
-    };
-    let store = keys.store.clone();
-    cx.global_mut::<Keys>().read = true;
-    for service in Service::ALL {
-        let reading = store.read(&name_of(service), cx);
+    }
+    let mut wanted = wanted(cx);
+    let store = cx.update_global::<Keys, _>(|keys, _| {
+        wanted.retain(|what| keys.read.insert(what.clone()));
+        keys.store.clone()
+    });
+    for what in wanted {
+        let reading = store.read(&what.name(), cx);
         cx.spawn(async move |cx: &mut AsyncApp| {
             let entry = reading.await.unwrap_or_else(|error| {
-                log::warn!("could not read the key of {}: {error}", service.id());
+                log::warn!("could not read {}: {error}", what.name());
                 None
             });
             cx.update(|cx| {
                 // One typed in while the store was thinking is newer.
-                if known(service, cx) == Known::NotRead {
-                    let found = held(service, entry).map_or(Known::None, Known::Kept);
-                    set_known(service, found, cx);
+                if known(&what, cx) == Known::NotRead {
+                    let found = held(&what, entry).map_or(Known::None, Known::Kept);
+                    set_known(&what, found, cx);
                 }
             });
         })
@@ -198,26 +238,46 @@ pub(super) fn read(cx: &mut App) {
 
 /// Whether the store is still to answer.
 pub(super) fn reading(service: Service, cx: &App) -> bool {
-    cx.has_global::<Keys>() && known(service, cx) == Known::NotRead
+    cx.has_global::<Keys>() && known(&For::Service(service), cx) == Known::NotRead
+}
+
+/// The same of any key of a server from outside.
+pub(super) fn reading_server(server: &OutsideServer, cx: &App) -> bool {
+    let names = server.place.key_names().into_iter();
+    let mut keys = names.map(|name| For::Server(server.id.clone(), name.to_owned()));
+    cx.has_global::<Keys>() && keys.any(|key| known(&key, cx) == Known::NotRead)
+}
+
+/// The key for something, if it was given for `address`.
+fn key_for(what: &For, address: Option<&str>, cx: &App) -> Option<Key> {
+    let (Known::Keeping(held) | Known::Kept(held) | Known::ThisRun(held)) = known(what, cx) else {
+        return None;
+    };
+    let fits = !what.is_bound() || address == Some(held.address.as_str());
+    fits.then_some(held.key)
 }
 
 /// The key to ask `service` with; for a server of one's own only the one
 /// given for the address it has now.
 pub(super) fn key(service: Service, cx: &App) -> Option<Key> {
-    let (Known::Keeping(held) | Known::Kept(held) | Known::ThisRun(held)) = known(service, cx)
-    else {
-        return None;
+    let address = match service {
+        Service::Custom => prefs::current(cx).address(),
+        _ => None,
     };
-    let fits = service != Service::Custom
-        || prefs::current(cx)
-            .address()
-            .is_some_and(|address| address.as_str() == held.address);
-    fits.then_some(held.key)
+    let address = address.as_ref().map(Address::as_str);
+    key_for(&For::Service(service), address, cx)
+}
+
+/// A key of a server from outside, if it was given for the place the server
+/// has now.
+pub(super) fn server_key(server: &OutsideServer, name: &str, cx: &App) -> Option<Key> {
+    let what = For::Server(server.id.clone(), name.to_owned());
+    key_for(&what, Some(&server.place.bound_to()), cx)
 }
 
 /// Whether the key lasts for this run only.
 pub(super) fn only_this_run(service: Service, cx: &App) -> bool {
-    matches!(known(service, cx), Known::ThisRun(_))
+    matches!(known(&For::Service(service), cx), Known::ThisRun(_))
 }
 
 /// Keeps `key`, given for `address` with a server of one's own.
@@ -227,30 +287,31 @@ pub(super) fn keep(
     address: Option<&Address>,
     cx: &mut App,
 ) -> Task<()> {
-    let held = Held {
-        key,
-        address: address.map_or_else(String::new, |address| address.as_str().to_owned()),
-    };
+    let address = address.map_or_else(String::new, |address| address.as_str().to_owned());
+    keep_for(For::Service(service), Held { key, address }, cx)
+}
+
+fn keep_for(what: For, held: Held, cx: &mut App) -> Task<()> {
     let Some(store) = cx.try_global::<Keys>().map(|keys| keys.store.clone()) else {
         return Task::ready(());
     };
     // It works from now on, whatever the store says.
-    set_known(service, Known::Keeping(held.clone()), cx);
-    let writing = store.write(&name_of(service), &held, cx);
+    set_known(&what, Known::Keeping(held.clone()), cx);
+    let writing = store.write(&what.name(), &held, cx);
     cx.spawn(async move |cx: &mut AsyncApp| {
         let written = writing.await;
         if let Err(error) = &written {
             let error = held.key.scrub(&error.to_string());
-            log::warn!("could not keep the key of {}: {error}", service.id());
+            log::warn!("could not keep {}: {error}", what.name());
         }
         cx.update(|cx| {
             // Unless it was taken away or changed again meanwhile.
-            if known(service, cx) == Known::Keeping(held.clone()) {
+            if known(&what, cx) == Known::Keeping(held.clone()) {
                 let now = match written {
                     Ok(()) => Known::Kept(held),
                     Err(_) => Known::ThisRun(held),
                 };
-                set_known(service, now, cx);
+                set_known(&what, now, cx);
             }
         });
     })
@@ -259,17 +320,21 @@ pub(super) fn keep(
 /// Takes the key away, from memory and from the store. False if the store
 /// still has it.
 pub(super) fn forget(service: Service, cx: &mut App) -> Task<bool> {
+    forget_for(For::Service(service), cx)
+}
+
+fn forget_for(what: For, cx: &mut App) -> Task<bool> {
     let Some(store) = cx.try_global::<Keys>().map(|keys| keys.store.clone()) else {
         return Task::ready(true);
     };
-    set_known(service, Known::None, cx);
-    let deleting = store.delete(&name_of(service), cx);
+    set_known(&what, Known::None, cx);
+    let deleting = store.delete(&what.name(), cx);
     cx.spawn(async move |cx: &mut AsyncApp| {
         if deleting.await.is_ok() {
             return true;
         }
         // Every store calls it an error when there was nothing to take away.
-        let still = cx.update(|cx| store.read(&name_of(service), cx)).await;
+        let still = cx.update(|cx| store.read(&what.name(), cx)).await;
         !matches!(still, Ok(Some(_)))
     })
 }
@@ -304,7 +369,9 @@ mod tests {
                     ("written", written.is_ok()),
                     (
                         "there",
-                        there.is_ok_and(|entry| super::held(Service::Custom, entry) == Some(held)),
+                        there.is_ok_and(|entry| {
+                            super::held(&For::Service(Service::Custom), entry) == Some(held)
+                        }),
                     ),
                     ("deleted", deleted.is_ok()),
                     ("gone", matches!(gone, Ok(None))),
