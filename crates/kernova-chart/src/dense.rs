@@ -225,11 +225,15 @@ mod tests {
     use kernova_drawing::raster::RasterCanvas;
     use kernova_drawing::{Affine, NoPictures, Palette, Scene};
 
-    struct NoText;
+    struct Even;
 
-    impl Fonts for NoText {
-        fn measure(&self, _: &str, _: &Font) -> TextSize {
-            TextSize::default()
+    impl Fonts for Even {
+        fn measure(&self, text: &str, font: &Font) -> TextSize {
+            TextSize {
+                width: text.chars().count() as f32 * font.size * 0.5,
+                ascent: font.size * 0.8,
+                descent: font.size * 0.2,
+            }
         }
     }
 
@@ -252,7 +256,7 @@ mod tests {
         };
         let palette = Palette::default();
         let env = Env {
-            fonts: &NoText,
+            fonts: &Even,
             numerals: &PlainNumerals,
             family: "",
             east_asian: "",

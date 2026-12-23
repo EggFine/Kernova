@@ -48,6 +48,8 @@ struct Facts {
     whole: bool,
     /// Whether the first series says where the points of the others are.
     first_is_x: bool,
+    /// Whether those go one way, so that a line through the points does too.
+    x_in_order: bool,
     running: bool,
     /// Whether an only series is the shares of one whole.
     shares: bool,
@@ -271,6 +273,10 @@ impl Facts {
                 && series.len() > 1
                 && !even(series[0])
                 && numbers(series[0]).count() == series[0].values.len(),
+            x_in_order: series.first().is_some_and(|first| {
+                let x: Vec<f64> = numbers(first).collect();
+                x.windows(2).all(|two| two[0] < two[1]) || x.windows(2).all(|two| two[0] > two[1])
+            }),
             running: series.len() == 1 && named && is_running(series[0]),
             shares: series.len() == 1 && named && !negative && is_shares(series[0]),
             falling: series.len() == 1
@@ -322,7 +328,10 @@ pub fn recommend(table: &Table) -> Vec<ChartKind> {
         if facts.series == 3 {
             kinds.extend([Bubble]);
         }
-        kinds.extend([ScatterSmoothMarkers, ScatterLinesMarkers]);
+        if facts.x_in_order {
+            kinds.extend([ScatterSmoothMarkers, ScatterLinesMarkers]);
+        }
+        kinds.extend([ColumnClustered, BarClustered]);
     } else if !facts.named && facts.series == 1 && facts.points >= SAMPLE {
         kinds.extend([Histogram, BoxWhisker, Line, ColumnClustered]);
     }
@@ -422,7 +431,13 @@ mod tests {
         assert_eq!(first(&named(&quarters, &mixed)), ColumnLineSecondary);
         // One measured thing against another.
         let heights: [&[f64]; 2] = [&[158.0, 171.0, 165.0, 180.0], &[50.0, 66.0, 58.0, 79.0]];
-        assert_eq!(first(&table(Categories::default(), &heights)), Scatter);
+        let heights = table(Categories::default(), &heights);
+        assert_eq!(first(&heights), Scatter);
+        // A line through them would go to and fro.
+        assert!(!recommend(&heights).contains(&ScatterSmoothMarkers));
+        let cooling: [&[f64]; 2] = [&[0.0, 1.0, 3.0, 8.0], &[90.0, 81.0, 66.0, 40.0]];
+        let cooling = recommend(&table(Categories::default(), &cooling));
+        assert_eq!(cooling[..2], [Scatter, ScatterSmoothMarkers]);
         // Many numbers of one thing.
         assert_eq!(first(&table(Categories::default(), &[&spread])), Histogram);
         // What comes in, what goes out, and what is left.

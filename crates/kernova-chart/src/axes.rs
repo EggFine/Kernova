@@ -5,7 +5,8 @@ use crate::dates;
 use crate::layout::{GAP, Layout, push_look, push_shape};
 use crate::look;
 use crate::model::{
-    Axis, AxisKind, AxisLabels, Categories, Crosses, Group, Kind, Side, Ticks, TimeUnit, Title,
+    Axis, AxisKind, AxisLabels, Categories, Crosses, Group, Kind, Numbers, Side, Ticks, TimeUnit,
+    Title,
 };
 use crate::picture::{Mark, Part};
 use crate::plot::{self, Layer};
@@ -15,11 +16,14 @@ use crate::table;
 use crate::text::{Block, Flush, Hand, shortened};
 use kernova_drawing::style::{Effects, Fill};
 use kernova_drawing::{Path, Rect};
+use std::borrow::Cow;
 
 /// How long an axis's ticks are on each side of it, in points.
 const TICK: f32 = 3.5;
-/// The most labels that are looked at one by one.
+/// The most labels there are of a level that groups others, or in a table.
 const MOST_LABELS: usize = 4000;
+/// How many labels are measured to see how far apart they have to be.
+const LOOKED_AT: usize = 400;
 
 /// What is measured along an axis.
 #[derive(Clone, Debug)]
@@ -219,7 +223,7 @@ impl Frame for Flat {
 }
 
 /// What an axis measures, before how large the plot is is known.
-enum Source {
+enum Source<'a> {
     Values {
         data: Option<(f64, f64)>,
         whole: bool,
@@ -227,23 +231,87 @@ enum Source {
     },
     Bands {
         bands: Bands,
-        names: Names,
+        names: Names<'a>,
     },
 }
 
 /// What is written along a category axis.
-struct Names {
-    /// The names next to the axis, by place.
-    first: Vec<String>,
+struct Names<'a> {
+    /// The names next to the axis.
+    first: Naming<'a>,
+    /// How many places have one.
+    count: usize,
     /// Those that group them, each with the places it is from and to.
     groups: Vec<Vec<(usize, usize, String)>>,
     /// Numbers or dates, which can be left out between others.
     ordered: bool,
 }
 
-pub(crate) struct Rulers {
+/// How the places along an axis are named. There can be a great many of them,
+/// of which few are written, so each is only worked out when it is.
+enum Naming<'a> {
+    Listed(Vec<String>),
+    Names(&'a [Option<String>]),
+    Numbers(&'a Numbers, String),
+    Dates {
+        first: i64,
+        unit: TimeUnit,
+        format: String,
+    },
+    /// 1, 2, 3.
+    Counted,
+}
+
+impl Names<'_> {
+    fn listed(first: Vec<String>, ordered: bool) -> Self {
+        Names {
+            count: first.len(),
+            first: Naming::Listed(first),
+            groups: Vec::new(),
+            ordered,
+        }
+    }
+
+    fn at(&self, layout: &Layout, place: usize) -> Option<Cow<'_, str>> {
+        if place >= self.count {
+            return None;
+        }
+        let numerals = layout.env.numerals;
+        Some(match &self.first {
+            Naming::Listed(names) => Cow::Borrowed(names.get(place)?.as_str()),
+            Naming::Names(names) => match names.get(place) {
+                Some(Some(name)) => Cow::Borrowed(name.as_str()),
+                _ => Cow::Borrowed(""),
+            },
+            Naming::Numbers(numbers, format) => match numbers.get(place) {
+                Some(value) => Cow::Owned(numerals.format(value, format)),
+                None => Cow::Borrowed(""),
+            },
+            Naming::Dates {
+                first,
+                unit,
+                format,
+            } => {
+                let serial = dates::of_step(first + place as i64, *unit, layout.chart.date1904);
+                Cow::Owned(numerals.format(serial, format))
+            }
+            Naming::Counted => Cow::Owned((place + 1).to_string()),
+        })
+    }
+
+    /// How wide the widest is of those at the places.
+    fn widest(&self, layout: &Layout, hand: &Hand, places: impl IntoIterator<Item = usize>) -> f32 {
+        places
+            .into_iter()
+            .filter_map(|place| self.at(layout, place))
+            .map(|name| layout.env.fonts.measure(&name, &hand.font).width)
+            .fold(0.0, f32::max)
+    }
+}
+
+pub(crate) struct Rulers<'a> {
     pub axes: Vec<Axis>,
-    sources: Vec<Option<Source>>,
+    sources: Vec<Option<Source<'a>>>,
 }
 
 /// Whether a kind of chart is drawn between axes.
@@ -264,11 +332,11 @@ fn has_axes(kind: &Kind) -> bool {
     )
 }
 
-impl Rulers {
-    pub fn of(layout: &Layout) -> Rulers {
+impl<'a> Rulers<'a> {
+    pub fn of(layout: &Layout<'a>) -> Rulers<'a> {
         let chart = layout.chart;
         let mut axes = chart.axes.clone();
-        let used: Vec<&Group> = chart
+        let used: Vec<&'a Group> = chart
             .groups
             .iter()
             .filter(|group| has_axes(&group.kind))
@@ -379,7 +447,7 @@ pub(crate) fn is_date_format(code: &str) -> bool {
     !bare.contains("general") && bare.contains(['y', 'd', 'm'])
 }
 
-fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
+fn source<'a>(layout: &Layout<'a>, axis: &Axis, groups: &[&'a Group]) -> Option<Source<'a>> {
     let chart = layout.chart;
     let is_value = groups.iter().any(|group| {
         group.axes.get(1) == Some(&axis.id)
@@ -433,15 +501,12 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
             .map(|series| layout.series_name(&series.name.text, series.id as usize));
         return Some(Source::Bands {
             bands: Bands::new(group.series.len(), between, axis.reversed),
-            names: Names {
-                first: names.collect(),
-                groups: Vec::new(),
-                ordered: false,
-            },
+            names: Names::listed(names.collect(), false),
         });
     }
-    let on_it: Vec<&&Group> = groups
+    let on_it: Vec<&'a Group> = groups
         .iter()
+        .copied()
         .filter(|group| {
             group.axes.first() == Some(&axis.id)
                 || (matches!(group.kind, Kind::Pareto(_)) && group.axes.get(2) == Some(&axis.id))
@@ -465,11 +530,7 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
     if let Some((first, ordered)) = made {
         return Some(Source::Bands {
             bands: Bands::new(first.len(), true, axis.reversed),
-            names: Names {
-                first,
-                groups: Vec::new(),
-                ordered,
-            },
+            names: Names::listed(first, ordered),
         });
     }
     let count = on_it
@@ -482,12 +543,9 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
         .find(|series| !series.categories.is_empty())
         .map(|series| &series.categories);
     // A surface goes from the first category to the last, whatever is said.
-    let sheet = |group: &&&Group| matches!(group.kind, Kind::Surface(_));
+    let sheet = |group: &&Group| matches!(group.kind, Kind::Surface(_));
     let between = axis.between && !on_it.iter().any(sheet);
-    let numeral = |value: f64, own: &str| {
-        let code = axis.format.as_deref().unwrap_or(own);
-        layout.env.numerals.format(value, code)
-    };
+    let format = |own: &str| axis.format.clone().unwrap_or_else(|| own.to_owned());
     if let Some(Categories::Numbers(numbers)) = categories {
         let dated = match axis.kind {
             AxisKind::Date => true,
@@ -504,79 +562,76 @@ fn source(layout: &Layout, axis: &Axis, groups: &[&Group]) -> Option<Source> {
                 chart.date1904,
             )
         {
-            let first = (0..bands.count.min(MOST_LABELS))
-                .filter_map(|place| {
-                    let dates = bands.dates.as_ref()?;
-                    let serial =
-                        dates::of_step(dates.first + place as i64, dates.unit, chart.date1904);
-                    Some(numeral(serial, &numbers.format))
-                })
-                .collect();
+            let dates = bands.dates.as_ref()?;
+            let first = Naming::Dates {
+                first: dates.first,
+                unit: dates.unit,
+                format: format(&numbers.format),
+            };
             return Some(Source::Bands {
-                bands,
                 names: Names {
                     first,
+                    count: bands.count,
                     groups: Vec::new(),
                     ordered: true,
                 },
+                bands,
             });
         }
     }
     let bands = Bands::new(count, between, axis.reversed);
-    let shown = bands.count.min(MOST_LABELS);
-    let number = |i: usize| (i + 1).to_string();
-    let mut groups = Vec::new();
-    let mut ordered = false;
-    let first = match categories {
+    let mut names = Names {
+        first: Naming::Counted,
+        count: bands.count,
+        groups: Vec::new(),
+        ordered: true,
+    };
+    match categories {
         Some(Categories::Numbers(numbers)) => {
-            ordered = true;
-            (0..shown)
-                .map(|i| match numbers.get(i) {
-                    Some(value) => numeral(value, &numbers.format),
-                    None => String::new(),
-                })
-                .collect()
+            names.first = Naming::Numbers(numbers, format(&numbers.format));
         }
         Some(Categories::Names { levels, .. }) => {
-            let name = |level: &[Option<String>], i: usize| {
-                level.get(i).cloned().flatten().unwrap_or_default()
-            };
-            let first = levels.first().map_or(&[][..], Vec::as_slice);
-            let mut first: Vec<String> = (0..shown).map(|i| name(first, i)).collect();
-            for level in levels.iter().skip(1) {
-                let starts: Vec<usize> = (0..shown)
-                    .filter(|i| *i == 0 || level.get(*i).is_some_and(Option::is_some))
-                    .collect();
-                let ends = starts.iter().skip(1).copied().chain([shown]);
-                let spans = starts
-                    .iter()
-                    .zip(ends)
-                    .map(|(from, to)| (*from, to, name(level, *from)));
+            names.ordered = false;
+            let own = levels.first().map_or(&[][..], Vec::as_slice);
+            names.first = Naming::Names(own);
+            if levels.len() > 1 {
+                let mut flat: Vec<String> = Vec::new();
                 if axis.flat_levels {
-                    for (from, to, outer) in spans {
-                        for own in &mut first[from..to] {
-                            *own = format!("{outer} {own}").trim().to_owned();
+                    let name = |i: usize| own.get(i).cloned().flatten().unwrap_or_default();
+                    flat = (0..bands.count).map(name).collect();
+                }
+                for level in &levels[1..] {
+                    let starts: Vec<usize> = (0..bands.count)
+                        .filter(|i| *i == 0 || level.get(*i).is_some_and(Option::is_some))
+                        .take(if axis.flat_levels {
+                            usize::MAX
+                        } else {
+                            MOST_LABELS
+                        })
+                        .collect();
+                    let ends = starts.iter().skip(1).copied().chain([bands.count]);
+                    let spans = starts.iter().zip(ends).map(|(from, to)| {
+                        let name = level.get(*from).cloned().flatten();
+                        (*from, to, name.unwrap_or_default())
+                    });
+                    if axis.flat_levels {
+                        for (from, to, outer) in spans {
+                            for own in &mut flat[from..to] {
+                                *own = format!("{outer} {own}").trim().to_owned();
+                            }
                         }
+                    } else {
+                        names.groups.push(spans.collect());
                     }
-                } else {
-                    groups.push(spans.collect());
+                }
+                if axis.flat_levels {
+                    names.first = Naming::Listed(flat);
                 }
             }
-            first
         }
-        None => {
-            ordered = true;
-            (0..shown).map(number).collect()
-        }
-    };
-    Some(Source::Bands {
-        bands,
-        names: Names {
-            first,
-            groups,
-            ordered,
-        },
-    })
+        None => {}
+    }
+    Some(Source::Bands { bands, names })
 }
 
 pub(crate) fn label_of(layout: &Layout, axis: &Axis, format: &str, value: f64) -> String {
@@ -660,7 +715,7 @@ pub(crate) fn fit<F: Frame>(
     }
 }
 
-impl Rulers {
+impl Rulers<'_> {
     /// The axes a group is drawn by.
     pub fn plane<'a>(
         &self,
@@ -883,7 +938,7 @@ fn dress(
         }
     }
     if let (Some(table), Some((ruler, names))) = (table, tabled) {
-        let count = names.first.len();
+        let count = names.count.min(MOST_LABELS);
         // Under its own categories, or, where those go upwards, in columns
         // of its own.
         let (top, centers): (f32, Vec<f32>) =
@@ -895,7 +950,10 @@ fn dress(
                 let center = |place| plot.x + column * (place as f32 + 0.5);
                 (bounds.bottom() + GAP, (0..count).map(center).collect())
             };
-        let at = table::draw(layout, table, plot, top, &names.first, &centers, &mut marks);
+        let heads: Vec<_> = (0..count)
+            .filter_map(|place| names.at(layout, place))
+            .collect();
+        let at = table::draw(layout, table, plot, top, &heads, &centers, &mut marks);
         bounds = bounds.union(at);
     }
     let mut titles = Vec::new();
@@ -1118,18 +1176,36 @@ impl Every {
 fn date_step(unit: TimeUnit, least: usize) -> Every {
     let first = |steps: &[usize]| {
         let known = steps.iter().copied().find(|step| *step >= least);
-        known.unwrap_or(least.next_multiple_of(12))
+        known.unwrap_or(least.next_multiple_of(120))
     };
     match unit {
         TimeUnit::Days if least <= 14 => Every::Places(first(&[1, 2, 7, 14])),
         TimeUnit::Days => {
             let months = least.div_ceil(28);
-            let known = [1, 2, 3, 6, 12, 24, 60];
+            let known = [1, 2, 3, 6, 12, 24, 60, 120, 240, 600];
             let step = known.into_iter().find(|step| *step >= months);
-            Every::Months(step.unwrap_or(months))
+            Every::Months(step.unwrap_or(months.next_multiple_of(1200)))
         }
         TimeUnit::Months => Every::Places(first(&[1, 2, 3, 6, 12, 24, 36, 60, 120])),
         TimeUnit::Years => Every::Places(first(&[1, 2, 5, 10, 20, 50, 100])),
+    }
+}
+
+/// How far apart labels are that need this many places each.
+fn step_of(need: f32, bands: &Bands, ordered: bool) -> Every {
+    let least = need.ceil().max(1.0) as usize;
+    match &bands.dates {
+        Some(dates) => date_step(dates.unit, least),
+        None if ordered && least > 2 => {
+            // Every 5th or 10th reads better than every 7th.
+            let power = 10usize.pow(least.ilog10());
+            let step = [1, 2, 5, 10]
+                .into_iter()
+                .map(|step| step * power)
+                .find(|step| *step >= least);
+            Every::Places(step.unwrap_or(least))
+        }
+        None => Every::Places(least),
     }
 }
 
@@ -1156,29 +1232,29 @@ fn fit_across(
     let fonts = layout.env.fonts;
     let width = length * bands.width() as f32;
     let line = fonts.measure("0", &hand.font).height();
-    let longest = names
-        .first
-        .iter()
-        .map(|name| fonts.measure(name, &hand.font).width)
-        .fold(0.0, f32::max);
-    let steps = |need: f32| -> Every {
-        // The least step that leaves each label `need` of room.
-        let least = (need / width.max(1e-3)).ceil().max(1.0) as usize;
-        match &bands.dates {
-            Some(dates) => date_step(dates.unit, least),
-            None if names.ordered && least > 2 => {
-                // Every 5th or 10th reads better than every 7th.
-                let power = 10usize.pow(least.ilog10());
-                let step = [1, 2, 5, 10]
-                    .into_iter()
-                    .map(|step| step * power)
-                    .find(|step| *step >= least);
-                Every::Places(step.unwrap_or(least))
+    let space = hand.font.size * 0.5;
+    let some = names.count.div_ceil(LOOKED_AT).max(1);
+    let longest = names.widest(layout, hand, (0..names.count).step_by(some));
+    // The least step that leaves each label `need` of room.
+    let steps = |need: f32| -> Every { step_of(need / width.max(1e-3), bands, names.ordered) };
+    // The same for as much room as the labels written need, which can be
+    // wider than those looked at.
+    let apart = || {
+        let mut widest = longest;
+        loop {
+            let every = steps(widest + space);
+            let places = every.on(bands, layout.chart.date1904);
+            let wider = if some > 1 {
+                names.widest(layout, hand, places)
+            } else {
+                widest
+            };
+            if wider <= widest {
+                return every;
             }
-            None => Every::Places(least),
+            widest = wider;
         }
     };
-    let space = hand.font.size * 0.5;
     let fixed = axis
         .label_every
         .map(|every| Every::Places(every.max(1) as usize))
@@ -1203,7 +1279,7 @@ fn fit_across(
         if angle.abs() < 1.0 {
             let every = fixed.unwrap_or_else(|| {
                 if names.ordered {
-                    steps(longest + space)
+                    apart()
                 } else {
                     steps(hand.font.size * 2.0)
                 }
@@ -1225,15 +1301,18 @@ fn fit_across(
         return upright(fixed.unwrap_or(one), false);
     }
     if names.ordered {
-        return upright(fixed.unwrap_or_else(|| steps(longest + space)), false);
+        return upright(fixed.unwrap_or_else(apart), false);
     }
     // Broken into lines, where whole words fit and it stays short.
     let every = fixed.unwrap_or(one);
     let room = width * every.places() as f32 - space / 2.0;
     if room >= hand.font.size * 3.0 {
         let mut most = 0.0f32;
-        let fits = names.first.iter().step_by(every.places()).all(|name| {
-            let block = Block::of(name, hand, room, fonts);
+        let fits = (0..names.count).step_by(every.places()).all(|place| {
+            let Some(name) = names.at(layout, place) else {
+                return true;
+            };
+            let block = Block::of(&name, hand, room, fonts);
             most = most.max(block.height);
             block.fits(room) && block.line_count() <= 4
         });
@@ -1270,13 +1349,13 @@ fn band_labels(
         let rise = labels.length(false);
         let fitted = fit_across(layout, axis, bands, names, &hand, (length, rise));
         for place in fitted.every.on(bands, layout.chart.date1904) {
-            let Some(name) = names.first.get(place) else {
+            let Some(name) = names.at(layout, place) else {
                 break;
             };
             let block = if fitted.broken {
-                Block::of(name, &hand, fitted.room, fonts)
+                Block::of(&name, &hand, fitted.room, fonts)
             } else {
-                let name = shortened(name, &hand.font, fitted.room, fonts);
+                let name = shortened(&name, &hand.font, fitted.room, fonts);
                 Block::of(&name, &hand, f32::INFINITY, fonts)
             };
             let share = bands.center(place as f64);
@@ -1286,15 +1365,20 @@ fn band_labels(
         let line = fonts.measure("0", &hand.font).height();
         let high = length * bands.width() as f32;
         let every = match axis.label_every {
-            Some(every) => every.max(1) as usize,
-            None => ((line / high.max(1e-3)).ceil().max(1.0)) as usize,
+            Some(every) => Every::Places(every.max(1) as usize),
+            None => set_step(axis, bands)
+                .unwrap_or_else(|| step_of(line / high.max(1e-3), bands, names.ordered)),
         };
         let angle = axis.text.rotation.unwrap_or(0.0);
         let room = layout.width * 0.3;
-        for (place, name) in names.first.iter().enumerate().step_by(every) {
-            let mut block = Block::of(name, &hand, room, fonts);
-            if block.height > (high * every as f32).max(line * 1.01) || !block.fits(room) {
-                let name = shortened(name, &hand.font, room, fonts);
+        for place in every.on(bands, layout.chart.date1904) {
+            let Some(name) = names.at(layout, place) else {
+                break;
+            };
+            let mut block = Block::of(&name, &hand, room, fonts);
+            let free = high * every.places() as f32;
+            if block.height > free.max(line * 1.01) || !block.fits(room) {
+                let name = shortened(&name, &hand.font, room, fonts);
                 block = Block::of(&name, &hand, f32::INFINITY, fonts);
             }
             let share = bands.center(place as f64);
