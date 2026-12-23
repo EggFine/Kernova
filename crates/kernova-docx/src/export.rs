@@ -9,7 +9,7 @@ use comments::{Comments, ParagraphNames};
 use kernova_document::{
     Alignment, BlockId, Document, Field, ImageId, InlineImage, LineSpacing, ListId, ListKind,
     Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style, StyleId, StyleKind,
-    TableDef, VerticalAlign,
+    StyleListing, TableDef, VerticalAlign,
 };
 use sections::{PageTexts, write_section};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1077,7 +1077,8 @@ fn write_style(w: &mut Writer, doc: &Document, style: &Style, names: &mut HashSe
         w.empty("w:next", &[("w:val", next.id.as_str())]);
     }
     let listing = style.listing();
-    if listing.priority > 0 {
+    let usual = usual_listing(&name).unwrap_or_else(|| StyleListing::usual(&style.id));
+    if listing.priority > 0 || usual.priority > 0 {
         w.empty("w:uiPriority", &[("w:val", &listing.priority.to_string())]);
     }
     for (name, is_on) in [

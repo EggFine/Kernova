@@ -16,7 +16,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "get_document",
         title: "Get document overview",
-        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines. With `track_changes`, what you change is marked for the user to accept or reject. The tools show the text as it is with all such changes accepted. Call this first.",
+        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines, which get_styles describes. With `track_changes`, what you change is marked for the user to accept or reject. The tools show the text as it is with all such changes accepted. Call this first.",
         properties: || json!({}),
         required: &[],
         hints: Hints::READ,
@@ -210,11 +210,19 @@ fn read_paragraphs(args: &Args, open: &OpenDocument) -> Result<Value, ToolError>
 /// The formatting a paragraph has of its own, beyond its style's, by the
 /// names `set_paragraph_format` takes; `None` when it has none.
 fn own_format(doc: &Document, paragraph: &Paragraph) -> Option<Value> {
-    let props = &paragraph.props;
-    if props.is_empty() {
+    if paragraph.props.is_empty() {
         return None;
     }
-    let width = character_width(doc, paragraph);
+    let format = paragraph_info(&paragraph.props, character_width(doc, paragraph));
+    (!format.is_empty()).then_some(Value::Object(format))
+}
+
+/// Paragraph formatting by the names `set_paragraph_format` takes, indents
+/// in characters of `width` points.
+pub(super) fn paragraph_info(
+    props: &kernova_document::ParagraphProps,
+    width: f32,
+) -> Map<String, Value> {
     let chars = |points: f32| round2(points / width);
     let mut format = Map::new();
     if let Some(alignment) = props.alignment {
@@ -259,7 +267,13 @@ fn own_format(doc: &Document, paragraph: &Paragraph) -> Option<Value> {
     if let Some(keep) = props.keep_with_next {
         format.insert("keep_with_next".into(), json!(keep));
     }
-    (!format.is_empty()).then_some(Value::Object(format))
+    if let Some(keep) = props.keep_lines {
+        format.insert("keep_lines".into(), json!(keep));
+    }
+    if let Some(control) = props.widow_control {
+        format.insert("widow_control".into(), json!(control));
+    }
+    format
 }
 
 /// A paragraph as `read_paragraphs` and `get_selection` show it.

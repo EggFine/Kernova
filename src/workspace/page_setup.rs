@@ -247,6 +247,7 @@ impl Render for PageSetupForm {
                     .child(
                         field().label("纸张方向").child(
                             Segmented::new("orientation")
+                                .joined()
                                 .small()
                                 .child("纵向")
                                 .child("横向")

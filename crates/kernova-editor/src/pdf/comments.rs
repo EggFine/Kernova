@@ -2,8 +2,11 @@
 //! smaller to leave room for it, as Word prints them. The sheets stay the
 //! size they are.
 //!
-//! Cards that find no room beside their page follow on a sheet of their own
-//! after it, so none is left out.
+//! A line leads from a text to its card. Where the card is far from its text
+//! a number says which it belongs to instead, for lines that run far over the
+//! page cross what they pass and are hard to follow. Cards that find no room
+//! beside their page follow on a sheet of their own after it, so none is left
+//! out, and have numbers as well.
 
 use super::{Writer, fill, pt, rect};
 use crate::card_stack::{GAP, stack};
@@ -16,6 +19,7 @@ use kernova_document::{Author, Color, Document, IMAGE_CHAR, Moment, Range, Story
 use krilla::geom::{Path, PathBuilder, Transform};
 use krilla::paint::Stroke;
 use krilla::surface::Surface;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -43,6 +47,12 @@ const CORNER: f32 = 3.;
 const OFF_TEXT: f32 = 4.5;
 /// How far from the page's edge the line to a card turns towards it.
 const TURN: f32 = 30.;
+/// The furthest up or down that a line leads to a card.
+const FAR: f32 = 54.;
+/// How high the number is that a card far from its text has, and what its
+/// place on the card takes of the width.
+const NUMBER: f32 = 11.;
+const NUMBER_ROOM: f32 = 24.;
 /// How strong the tint of commented text is.
 const TINT: f32 = 0.18;
 /// The least room to start a card in that no column has room for.
@@ -61,6 +71,8 @@ pub(super) struct Cards<'a> {
     text_system: &'a WindowTextSystem,
     /// Those of each page.
     pages: Vec<OnPage>,
+    /// How many cards have a number so far.
+    numbered: Cell<usize>,
 }
 
 #[derive(Default)]
@@ -85,6 +97,8 @@ struct Card {
     on: Range,
     /// Where the line to it starts, on its page.
     from: (f32, f32),
+    /// The number it has in place of a line, here and at its text.
+    number: Option<usize>,
     rows: Vec<Row>,
 }
 
@@ -214,6 +228,7 @@ impl<'a> Cards<'a> {
             fonts,
             text_system,
             pages: Vec::new(),
+            numbered: Cell::new(0),
         };
         let page_count = layout.pages.len();
         cards.pages.resize_with(page_count, OnPage::default);
@@ -254,6 +269,7 @@ impl<'a> Cards<'a> {
                     pt(beside.right) + OFF_TEXT,
                     pt(beside.top + beside.height / 2.),
                 ),
+                number: None,
                 rows,
             });
         }
@@ -288,7 +304,7 @@ impl<'a> Cards<'a> {
         }
         rows.push(Row {
             leads: true,
-            ..self.words(head, INSIDE, 3.)
+            ..self.words(head, INSIDE - NUMBER_ROOM, 3.)
         });
         let width = px(INSIDE / pt(px(1.)));
         let Some(text) =
@@ -372,7 +388,7 @@ impl<'a> Cards<'a> {
         });
         let end = room.end - more.as_ref().map_or(0., |more| more.height + GAP);
         let count = waiting.len();
-        let cards = take_column(&mut waiting, end - room.start, whole);
+        let mut cards = take_column(&mut waiting, end - room.start, whole);
         let is_cut = cards.len() + waiting.len() > count;
         let heights: Vec<f32> = cards.iter().map(Card::height).collect();
         // The name on the card is level with the line the text starts on.
@@ -381,22 +397,60 @@ impl<'a> Cards<'a> {
             .map(|card| fit.page_top + card.from.1 - head(card))
             .collect();
         let tops = stack(&wanted, &heights, None, room.start..end);
+        let count = cards.len();
+        let apart = |at: usize| {
+            let is_far = (tops[at] - wanted[at]).abs() > FAR;
+            is_far || (is_cut && at + 1 == count)
+        };
+        // Where most have a number, a line here and there would only disturb.
+        let parted = usize::from(is_cut);
+        let numbered = (0..count).filter(|at| apart(*at)).count() + waiting.len() - parted;
+        let all = numbered * 2 > count + waiting.len() - parted;
+        for (at, card) in cards.iter_mut().enumerate() {
+            if all || apart(at) {
+                card.number = Some(self.next_number());
+            }
+        }
+        for (at, card) in waiting.iter_mut().enumerate() {
+            card.number = match at == 0 && is_cut {
+                true => cards.last().and_then(|card| card.number),
+                false => Some(self.next_number()),
+            };
+        }
         let left = fit.page_width + (COLUMN - CARD) / 2.;
+        // Of the texts on one line the numbers come first, beside each other,
+        // and then the lines.
+        let mut beside: Vec<(f32, f32)> = Vec::new();
+        for card in cards.iter().chain(waiting.iter().skip(parted)) {
+            let (x, y) = card.from;
+            let at = beside.iter().position(|(known, _)| *known == y);
+            let at = at.unwrap_or_else(|| {
+                beside.push((y, x));
+                beside.len() - 1
+            });
+            if let Some(number) = card.number {
+                let number = self.number(number, card.color);
+                let top = fit.page_top + y - NUMBER / 2.;
+                self.pill(writer, surface, &number, card.color, beside[at].1, top);
+                beside[at].1 += pill_width(&number) + 2.;
+            }
+        }
         let mut last = None;
         for (card, top) in cards.iter().zip(&tops) {
-            let (x, y) = (card.from.0, fit.page_top + card.from.1);
+            if card.number.is_some() {
+                continue;
+            }
+            let from = beside.iter().find(|(y, _)| *y == card.from.1);
+            let x = from.map_or(card.from.0, |(_, x)| *x);
+            let y = fit.page_top + card.from.1;
             // Lines from the same line of text run beside each other.
-            let beside = match last {
-                Some((at, beside)) if at == y => beside + 1.5,
+            let lower = match last {
+                Some((at, lower)) if at == y => lower + 1.5,
                 _ => 0.,
             };
-            last = Some((y, beside));
+            last = Some((y, lower));
             let turn = (fit.page_width - TURN).max(x);
-            let line = [
-                (x, y + beside),
-                (turn, y + beside),
-                (left, top + head(card)),
-            ];
+            let line = [(x, y + lower), (turn, y + lower), (left, top + head(card))];
             stroke(surface, polyline(&line), 0.6, card.color.opacity(0.7));
         }
         for (card, top) in cards.iter().zip(&tops) {
@@ -414,7 +468,7 @@ impl<'a> Cards<'a> {
                 false => self.quoted(card.on),
             };
             if !on.is_empty() {
-                let row = self.words(vec![(on, small(7.5))], INSIDE, 4.);
+                let row = self.words(vec![(on, small(7.5))], INSIDE - NUMBER_ROOM, 4.);
                 card.rows.insert(0, Row { leads: true, ..row });
             }
         }
@@ -458,6 +512,48 @@ impl<'a> Cards<'a> {
         surface.pop();
     }
 
+    fn next_number(&self) -> usize {
+        self.numbered.set(self.numbered.get() + 1);
+        self.numbered.get()
+    }
+
+    /// The digits of a number.
+    fn number(&self, number: usize, on: Hsla) -> Rc<TextBox> {
+        let look = BoxStyle {
+            bold: true,
+            color: color(on),
+            ..small(8.)
+        };
+        let row = self.words(vec![(number.to_string(), look)], INSIDE, 0.);
+        match row.shows {
+            Shows::Words(text) => text,
+            _ => unreachable!("words are words"),
+        }
+    }
+
+    /// Draws a number on a tint of its author's colour.
+    fn pill(
+        &self,
+        writer: &mut Writer<'_>,
+        surface: &mut Surface<'_>,
+        number: &TextBox,
+        color: Hsla,
+        x: f32,
+        y: f32,
+    ) {
+        let width = pill_width(number);
+        if let Some(ground) = rounded(x, y, width, NUMBER, NUMBER / 2.) {
+            surface.set_stroke(None);
+            surface.set_fill(Some(fill(color.opacity(TINT))));
+            surface.draw_path(&ground);
+        }
+        let (x, y) = (
+            x + (width - number.width) / 2.,
+            y + (NUMBER - number.height) / 2.,
+        );
+        draw_text_box(&mut writer.glyphs, surface, number, x, y);
+    }
+
     /// The start of the text a comment is on.
     fn quoted(&self, on: Range) -> String {
         let paragraph = self.doc.paragraph(on.start.block);
@@ -495,6 +591,11 @@ impl<'a> Cards<'a> {
         stroke(surface, paper, 0.5, rgb(BORDER).into());
         let side = height - CORNER * 2.;
         rect(surface, x, y + CORNER, 2., side, fill(card.color));
+        if let Some(number) = card.number {
+            let number = self.number(number, card.color);
+            let x = x + CARD - INSET - pill_width(&number);
+            self.pill(writer, surface, &number, card.color, x, y + INSET);
+        }
         let mut top = y + INSET;
         for row in &card.rows {
             self.row(writer, surface, row, x + INSET, top);
@@ -523,6 +624,11 @@ impl<'a> Cards<'a> {
             }
         }
     }
+}
+
+/// How wide the tint is that a number is on.
+fn pill_width(number: &TextBox) -> f32 {
+    (number.width + 6.).max(NUMBER)
 }
 
 /// How our own words on the cards look.

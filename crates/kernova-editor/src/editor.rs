@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     Block, BlockId, Changes, Document, EditError, History, ImageId, Origin, Paragraph, Position,
-    Range, RequestId, Revision, RunProps, StyleId, Transaction, Tx,
+    Range, RequestId, Revision, RunProps, StoryId, StyleId, Transaction, Tx,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -132,6 +132,8 @@ pub enum EditorEvent {
     SelectionChanged,
     /// The page count or the cursor's page changed.
     PagesChanged,
+    /// The text a comment is on was clicked.
+    CommentClicked(StoryId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

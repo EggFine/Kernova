@@ -103,6 +103,11 @@ fn chinese_name(name: &str) -> Option<String> {
     Some(format!("{shown} {number}"))
 }
 
+/// Whether it is one of Word's own styles, or Kernova's, whose names stay.
+pub(in crate::workspace) fn is_built_in(style: &Style) -> bool {
+    chinese_name(style.name.trim()).is_some()
+}
+
 /// What a style is called on screen.
 pub(in crate::workspace) fn style_title(style: &Style) -> SharedString {
     chinese_name(style.name.trim()).map_or_else(|| style.name.clone().into(), Into::into)

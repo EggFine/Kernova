@@ -12,6 +12,7 @@ mod paragraphs;
 pub(super) mod part;
 mod pictures;
 mod read;
+mod styles;
 mod tables;
 mod tracked;
 
@@ -38,6 +39,7 @@ impl File for Document {
         read::TOOLS,
         paragraphs::TOOLS,
         characters::TOOLS,
+        styles::TOOLS,
         tables::TOOLS,
         pictures::TOOLS,
         page::TOOLS,
@@ -74,6 +76,13 @@ fn ids(description: &str) -> Value {
         "minItems": 1,
         "description": description,
     })
+}
+
+/// Adds arguments that several tools take to those of one.
+fn add_properties(properties: &mut Value, more: Value) {
+    if let (Value::Object(properties), Value::Object(more)) = (properties, more) {
+        properties.extend(more);
+    }
 }
 
 /// Text written in Markdown.
