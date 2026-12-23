@@ -1,5 +1,5 @@
-//! The ribbon, as Word's: 文件, 开始, 插入, 布局 and 视图, 页眉和页脚 while
-//! a header is edited, and 表布局 while the cursor is in a table, each tab's commands in Word's groups. Ctrl+F1
+//! The ribbon, as Word's: 文件, 开始, 插入, 布局, 审阅 and 视图, 页眉和页脚
+//! while a header is edited, and 表布局 while the cursor is in a table, each tab's commands in Word's groups. Ctrl+F1
 //! or a double-click on a tab folds it to the tabs alone. The tabs' names
 //! and groups are the ones the local Chinese Word shows.
 
@@ -7,6 +7,7 @@ mod home;
 mod insert;
 mod layout;
 mod page_text;
+mod review;
 mod table;
 mod view;
 
@@ -32,6 +33,7 @@ pub(super) enum RibbonTabId {
     Home,
     Insert,
     Layout,
+    Review,
     View,
     /// Word's 页眉和页脚, shown while a header or footer is edited.
     PageText,
@@ -40,10 +42,11 @@ pub(super) enum RibbonTabId {
 }
 
 impl RibbonTabId {
-    const ALL: [RibbonTabId; 6] = [
+    const ALL: [RibbonTabId; 7] = [
         RibbonTabId::Home,
         RibbonTabId::Insert,
         RibbonTabId::Layout,
+        RibbonTabId::Review,
         RibbonTabId::View,
         RibbonTabId::PageText,
         RibbonTabId::TableLayout,
@@ -54,6 +57,7 @@ impl RibbonTabId {
             RibbonTabId::Home => "home",
             RibbonTabId::Insert => "insert",
             RibbonTabId::Layout => "layout",
+            RibbonTabId::Review => "review",
             RibbonTabId::View => "view",
             RibbonTabId::PageText => "page-text",
             RibbonTabId::TableLayout => "table-layout",
@@ -65,6 +69,7 @@ impl RibbonTabId {
             RibbonTabId::Home => "开始",
             RibbonTabId::Insert => "插入",
             RibbonTabId::Layout => "布局",
+            RibbonTabId::Review => "审阅",
             RibbonTabId::View => "视图",
             RibbonTabId::PageText => "页眉和页脚",
             RibbonTabId::TableLayout => "表布局",
@@ -136,6 +141,7 @@ impl Workspace {
             RibbonTabId::Home => self.home_groups(&formatting, window, cx),
             RibbonTabId::Insert => self.insert_groups(&formatting, cx),
             RibbonTabId::Layout => self.layout_groups(cx),
+            RibbonTabId::Review => self.review_groups(cx),
             RibbonTabId::View => self.view_groups(cx),
             RibbonTabId::PageText => self.page_text_groups(window, cx),
             RibbonTabId::TableLayout => self.table_groups(&formatting, cx),

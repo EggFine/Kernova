@@ -344,3 +344,11 @@ fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), Edit
         }
     }
 }
+
+/// The seeds a random test runs with: `count` of them, or as many as
+/// `KERNOVA_SEEDS` says, from `KERNOVA_FIRST_SEED` on.
+pub(crate) fn seeds(count: u64) -> std::ops::Range<u64> {
+    let number = |name: &str| std::env::var(name).ok()?.parse::<u64>().ok();
+    let first = number("KERNOVA_FIRST_SEED").unwrap_or(0);
+    first..first + number("KERNOVA_SEEDS").unwrap_or(count)
+}

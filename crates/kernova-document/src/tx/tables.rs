@@ -97,7 +97,7 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let template = old.rows[index.saturating_sub(1).min(old.rows.len() - 1)].id;
-        let ids = self.doc.line_ids(old.rows.iter().map(|row| row.id), count);
+        let ids = self.doc.alloc_row_ids(id, count);
         let grid = old.with_rows_inserted(index, &ids);
         self.rebuild_table(id, grid, |doc, cell| {
             let like = CellRef {
@@ -140,9 +140,7 @@ impl Tx<'_> {
             return Ok(Vec::new());
         }
         let template = old.columns[index.saturating_sub(1).min(old.columns.len() - 1)].id;
-        let ids = self
-            .doc
-            .line_ids(old.columns.iter().map(|column| column.id), count);
+        let ids = self.doc.alloc_column_ids(id, count);
         let width = old.width();
         let added = width / old.columns.len() as f32;
         let mut grid = old.with_columns_inserted(index, &ids, added);

@@ -4,7 +4,7 @@
 use kernova_slides::{
     Color, Fill, FontPair, Frame, Gradient, GradientShape, History, LINE_SHADE, Layout, Origin,
     PictureFill, PictureMode, Presentation, ShapeKind, Stop, Theme, ThemeColors, ThemeFonts,
-    picture_fill, shade,
+    ThemeSlot, picture_fill, shade,
 };
 
 fn png(width: u32, height: u32) -> Vec<u8> {
@@ -49,7 +49,7 @@ fn ocean() -> Theme {
 }
 
 #[test]
-fn a_new_theme_recolours_what_followed_the_old_one_and_undoes_in_one_step() {
+fn a_new_theme_recolours_what_is_in_the_themes_colours_and_undoes_in_one_step() {
     let mut pres = Presentation::new();
     let mut history = History::default();
     let old = pres.theme().clone();
@@ -66,10 +66,10 @@ fn a_new_theme_recolours_what_followed_the_old_one_and_undoes_in_one_step() {
                 })?;
                 let text = tx.add_text_box(slide, Frame::new(0, 0, 900_000, 300_000), "标题")?;
                 tx.format_text(text, |format| {
-                    format.color = Some(old.colors.accents[1]);
+                    format.color = Some(Color::theme(ThemeSlot::Accent2));
                     format.font = Some(old.fonts.heading.latin.clone());
                 })?;
-                tx.set_background(slide, Some(old.colors.light2.into()))?;
+                tx.set_background(slide, Some(Color::theme(ThemeSlot::Light2).into()))?;
                 Ok((slide, shape, own, text))
             })
             .unwrap();
@@ -80,7 +80,7 @@ fn a_new_theme_recolours_what_followed_the_old_one_and_undoes_in_one_step() {
 
     let next = ocean();
     let ((), tx) = pres
-        .edit(Origin::User, |tx| tx.apply_theme(next.clone(), &[]))
+        .edit(Origin::User, |tx| tx.apply_theme(next.clone()))
         .unwrap();
     history.record(tx);
 
@@ -89,29 +89,33 @@ fn a_new_theme_recolours_what_followed_the_old_one_and_undoes_in_one_step() {
         ShapeKind::Geometry(geometry) => geometry.clone(),
         _ => panic!("not a geometry"),
     };
-    // The inserted shape's accent fill and its darker outline follow the
-    // new accent; a colour of one's own stays.
+    // The inserted shape keeps its theme colours, so its accent fill and
+    // its darker outline show the new accent; a colour of one's own stays.
+    let palette = next.palette();
+    let shown = |color: Color| color.resolved(&palette).fixed();
     let recoloured = geometry(&pres, shape);
     assert_eq!(recoloured.fill, geometry(&before, shape).fill);
+    assert_eq!(recoloured.fill.color().map(shown), Some(next.accent1()));
     assert_eq!(
-        recoloured.fill.color().map(Color::fixed),
-        Some(next.accent1())
-    );
-    assert_eq!(
-        recoloured
-            .outline
-            .and_then(|line| line.color())
-            .map(Color::fixed),
+        recoloured.outline.and_then(|line| line.color()).map(shown),
         Some(shade(next.accent1(), LINE_SHADE))
     );
     assert_eq!(geometry(&pres, own).fill, Fill::Solid(hex(0x12_3456)));
-    // Text in the second accent and the heading font takes the new ones.
+    // Text in the second accent shows the new one, and the heading font
+    // takes the new theme's.
     let run = &geometry(&pres, text).text.paragraphs[0].runs[0];
-    assert_eq!(run.format.color, Some(next.colors.accents[1]));
+    assert_eq!(run.format.color.map(shown), Some(next.colors.accents[1]));
     assert_eq!(run.format.font.as_deref(), Some("Georgia"));
-    // The slide's background in the old second light colour moves too.
+    // So does the slide's background in the second light colour.
     let background = pres.slides().iter().find(|s| s.id == slide).unwrap();
-    assert_eq!(background.background, Some(Fill::Solid(next.colors.light2)));
+    assert_eq!(
+        background
+            .background
+            .as_ref()
+            .and_then(Fill::color)
+            .map(shown),
+        Some(next.colors.light2)
+    );
 
     history.undo(&mut pres).unwrap().unwrap();
     assert_eq!(pres, before);
@@ -235,31 +239,40 @@ fn themes_and_backgrounds_survive_saving() {
 }
 
 #[test]
-fn a_dark_theme_keeps_white_on_shapes_and_lights_text_over_the_slide() {
+fn a_dark_theme_keeps_light_text_on_shapes_and_lights_text_over_the_slide() {
     let mut pres = Presentation::new();
-    let white = Color::rgb(0xFF, 0xFF, 0xFF);
-    let ((boxed, loose), _) = pres
+    let ((boxed, loose, own), _) = pres
         .edit(Origin::User, |tx| {
             let slide = tx.add_slide(0, Layout::Blank)?;
             let boxed = tx.add_geometry(slide, "rect", Frame::new(0, 0, 900_000, 600_000))?;
             tx.set_text(boxed, "文档")?;
-            tx.format_text(boxed, |format| format.color = Some(white))?;
+            tx.format_text(boxed, |format| {
+                format.color = Some(Color::theme(ThemeSlot::Light1));
+            })?;
             let loose = tx.add_text_box(slide, Frame::new(0, 0, 900_000, 300_000), "说明")?;
-            tx.format_text(loose, |format| format.color = Some(Color::BLACK))?;
-            Ok((boxed, loose))
+            tx.format_text(loose, |format| {
+                format.color = Some(Color::theme(ThemeSlot::Text1));
+            })?;
+            let own = tx.add_text_box(slide, Frame::new(0, 0, 900_000, 300_000), "黑字")?;
+            tx.format_text(own, |format| format.color = Some(Color::BLACK))?;
+            Ok((boxed, loose, own))
         })
         .unwrap();
     let night = Theme {
         dark: true,
         ..ocean()
     };
-    pres.edit(Origin::User, |tx| tx.apply_theme(night.clone(), &[]))
+    pres.edit(Origin::User, |tx| tx.apply_theme(night.clone()))
         .unwrap();
+    let palette = night.palette();
     let color = |id| {
         pres.shape(id).unwrap().text().unwrap().paragraphs[0].runs[0]
             .format
             .color
+            .map(|color| color.resolved(&palette).fixed())
     };
     assert_eq!(color(boxed), Some(night.colors.light1));
     assert_eq!(color(loose), Some(night.colors.light1));
+    // A colour of one's own is the user's, as in PowerPoint.
+    assert_eq!(color(own), Some(Color::BLACK));
 }

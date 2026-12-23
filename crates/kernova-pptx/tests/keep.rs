@@ -1137,7 +1137,7 @@ fn what_the_theme_colours_follows_another_theme() {
     theme.colors.accents[1] = Color::rgb(200, 30, 90);
     theme.dark = true;
     theme.fonts.body.latin = "Verdana".into();
-    deck.edit(|tx| tx.apply_theme(theme, &[]).unwrap());
+    deck.edit(|tx| tx.apply_theme(theme).unwrap());
     let parts = deck.save();
     let theme = text(&parts, "ppt/theme/theme1.xml");
     assert!(theme.contains("name=\"夜里\""));
@@ -1403,7 +1403,7 @@ fn colours_of_the_theme_stay_its_colours() {
     // Another theme changes their looks and not the slide.
     let mut theme = read.pres.theme().clone();
     theme.colors.accents[1] = Color::rgb(0, 128, 128);
-    read.edit(|tx| tx.apply_theme(theme, &[]).unwrap());
+    read.edit(|tx| tx.apply_theme(theme).unwrap());
     assert!(!read.changed().contains(SLIDE_2));
     // Changing one that is there writes the theme's as well.
     let button = read.shape(2, "按钮 6").id;
@@ -1438,7 +1438,7 @@ fn fonts_of_the_theme_stay_its_fonts() {
     // Other fonts for the theme leave the slide alone.
     let mut theme = read.pres.theme().clone();
     theme.fonts.heading.latin = "Verdana".into();
-    read.edit(|tx| tx.apply_theme(theme, &[]).unwrap());
+    read.edit(|tx| tx.apply_theme(theme).unwrap());
     assert!(!read.changed().contains(SLIDE_2));
 }
 

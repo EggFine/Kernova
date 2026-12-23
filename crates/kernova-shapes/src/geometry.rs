@@ -347,6 +347,13 @@ impl Geometry {
         std::iter::once(&mut self.fill).chain(self.outline.as_mut().map(|outline| &mut outline.ink))
     }
 
+    /// Whether it is a line or a connector, which goes from one end to the
+    /// other rather than around anything.
+    pub fn is_line(&self) -> bool {
+        let connectors = ["straightConnector", "bentConnector", "curvedConnector"];
+        self.preset == "line" || connectors.iter().any(|kind| self.preset.starts_with(kind))
+    }
+
     /// Goes through every colour of the shape and its text.
     pub fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
         for fill in self.fills_mut() {

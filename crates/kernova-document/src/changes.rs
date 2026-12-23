@@ -246,7 +246,7 @@ impl Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Rng, random_document, random_edit};
+    use crate::testing::{Rng, random_document, random_edit, seeds};
     use crate::{Origin, PageSetup, Paragraph, Position, TableDef};
     use kernova_history::Undoable;
 
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn whatever_changes_is_said() {
-        for seed in 0..3000 {
+        for seed in seeds(3000) {
             let mut rng = Rng::new(seed);
             let before = random_document(&mut rng);
             let mut doc = before.clone();

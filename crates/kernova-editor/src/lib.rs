@@ -23,18 +23,21 @@ pub mod links;
 pub mod numbering;
 mod paint_text;
 pub mod pdf;
+mod shape_draw;
 pub mod sheet_pdf;
 mod slide_draw;
 pub mod slide_view;
 pub mod slides_pdf;
 pub mod slides_print;
+pub mod style_preview;
+mod table_style;
 pub mod text_box;
 
 pub use editor::{
-    CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, Editor, EditorEvent, Formatting,
-    MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings, PageTextPlace,
-    SearchStatus, Selection, TableCommand, TablePlace, author_color, change_case, comment_text,
-    count_words, next_case, next_font_size,
+    CardColumn, CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, Editor, EditorEvent,
+    Formatting, MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings,
+    PageTextPlace, SCROLLBAR_WIDTH, SearchStatus, Selection, TableCommand, TablePlace,
+    author_color, change_case, comment_text, count_words, next_case, next_font_size,
 };
 
 /// Registers the editor's key bindings. Call once at startup.
