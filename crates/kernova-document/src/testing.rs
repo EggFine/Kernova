@@ -109,7 +109,7 @@ fn random_position(doc: &Document, rng: &mut Rng) -> Position {
     Position::new(block.id, offset)
 }
 
-fn random_range(doc: &Document, rng: &mut Rng) -> Range {
+pub(crate) fn random_range(doc: &Document, rng: &mut Rng) -> Range {
     let start = random_position(doc, rng);
     let end = match rng.chance(70) {
         true => {
@@ -128,11 +128,20 @@ fn random_range(doc: &Document, rng: &mut Rng) -> Range {
 /// Makes some edit an editor can make, and returns it. An edit the document
 /// refuses, as one that would break a table, comes out empty.
 pub(crate) fn random_edit(doc: &mut Document, rng: &mut Rng) -> Transaction {
-    let kind = rng.below(40);
-    let edited = doc.edit(Origin::User, |tx| random_change(tx, kind, rng));
+    let kind = rng.below(44);
+    let by = rng.chance(30).then(|| random_stamp(rng));
+    let edited = match by {
+        Some(by) => doc.edit_tracked(Origin::User, by, |tx| random_change(tx, kind, rng)),
+        None => doc.edit(Origin::User, |tx| random_change(tx, kind, rng)),
+    };
     edited
         .map(|(_, transaction)| transaction)
         .unwrap_or_default()
+}
+
+pub(crate) fn random_stamp(rng: &mut Rng) -> Stamp {
+    let name = ["Ada", "Ben"][rng.below(2)];
+    Stamp::new(name, Moment::new(20 * rng.below(9) as i64, 0))
 }
 
 fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), EditError> {
@@ -267,6 +276,17 @@ fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), Edit
                     let range = random_range(tx.doc(), rng);
                     tx.add_comment(range, comment, text).map(drop)
                 }
+            }
+        }
+        (40..=43, ..) => {
+            let range = random_range(tx.doc(), rng);
+            let changes = tx.doc().tracked_changes();
+            let change = changes.get(rng.below(changes.len().max(1))).cloned();
+            match (rng.below(4), change) {
+                (0, Some(change)) => tx.accept(&change),
+                (1, Some(change)) => tx.reject(&change),
+                (2, _) => tx.accept_in(range),
+                _ => tx.reject_in(range),
             }
         }
         (39, ..) => {

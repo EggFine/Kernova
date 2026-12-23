@@ -1,6 +1,12 @@
 use crate::join::push_joined;
-use crate::{Document, EditError, Origin, Transaction};
+use crate::step::{Setting, Step};
+use crate::{
+    BlockId, Document, EditError, Origin, Paragraph, ParagraphAttribute, Position, RareAttribute,
+    RequestId, RunAttribute, Stamp, TrackedKind, TrackedParagraphAttribute, TrackedTextAttribute,
+    Transaction,
+};
 use kernova_history::Undoable;
+use std::collections::HashSet;
 
 /// Undo and redo stacks of a document's transactions.
 pub type History = kernova_history::History<Transaction>;
@@ -48,6 +54,100 @@ impl Undoable for Transaction {
             }
         }
         Ok(self)
+    }
+}
+
+impl Transaction {
+    /// Who it marks text or marks that end paragraphs as taken out by.
+    fn takes_out_as(&self) -> HashSet<Stamp> {
+        let mut all = HashSet::new();
+        for step in &self.steps {
+            match step {
+                Step::FormatText { stretches, .. } => {
+                    let changes = stretches.iter().flat_map(|stretch| &stretch.changes);
+                    all.extend(changes.filter_map(|change| match &change.new {
+                        RunAttribute::Tracked(RareAttribute(TrackedTextAttribute::Deleted(
+                            edit,
+                        ))) => Some(edit.as_ref()?.by.clone()),
+                        _ => None,
+                    }));
+                }
+                Step::Set(Setting::Paragraph(_, change)) => {
+                    if let ParagraphAttribute::Tracked(RareAttribute(
+                        TrackedParagraphAttribute::Deleted(Some(edit)),
+                    )) = &change.new
+                    {
+                        all.insert(edit.by.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        all
+    }
+
+    /// Whether it removes text or paragraphs.
+    fn removes_any(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::DeleteText { .. } | Step::DeleteBlocks { .. } | Step::Join { .. }
+            )
+        })
+    }
+}
+
+impl Document {
+    /// In how many places something that was taken out for a request, as a
+    /// tracked change, is really gone, as whoever accepted that wanted. It
+    /// stays gone if the request is [taken back](History::take_back), so say
+    /// so. The document must be as the last change left it.
+    pub fn accepted_of(&self, history: &History, request: RequestId) -> usize {
+        let changes: Vec<(&Transaction, bool)> = history.changes_since(request).collect();
+        let made = changes.iter().filter(|(_, is_for_it)| *is_for_it);
+        let by: HashSet<Stamp> = made.flat_map(|(change, _)| change.takes_out_as()).collect();
+        if by.is_empty() {
+            return 0;
+        }
+        let mut count = 0;
+        let mut after = self.clone();
+        for (change, is_for_it) in changes.into_iter().rev() {
+            let mut before = after.clone();
+            if before.apply(&change.inverted()).is_err() {
+                break;
+            }
+            if !is_for_it && change.removes_any() {
+                count += before.gone_after(change, &after, &by);
+            }
+            after = before;
+        }
+        count
+    }
+
+    /// How many of the places taken out by some have less in them after a
+    /// change.
+    fn gone_after(&self, change: &Transaction, after: &Document, by: &HashSet<Stamp>) -> usize {
+        // The length of what is from one position to another, with one for
+        // each paragraph that ends on the way.
+        let size = |doc: &Document, start: Position, end: Position| {
+            let place = |id: BlockId| doc.place_of(id).unwrap_or(0);
+            let blocks = doc.all_blocks().get(place(start.block)..place(end.block));
+            let paragraphs = blocks.unwrap_or_default().iter();
+            let lens = paragraphs.map(|block| block.as_paragraph().map_or(0, Paragraph::len) + 1);
+            (lens.sum::<usize>() + end.offset).saturating_sub(start.offset)
+        };
+        let places = self.tracked_changes().into_iter();
+        let places = places.filter(|place| {
+            place.kind == TrackedKind::Deleted && by.contains(&place.by) && {
+                let (start, end) = (place.range.start, place.range.end);
+                let (now_start, now_end) = (
+                    change.map_position(after, start),
+                    change.map_position(after, end),
+                );
+                size(after, now_start, now_end) < size(self, start, end)
+            }
+        });
+        places.count()
     }
 }
 
@@ -210,6 +310,59 @@ mod tests {
         let before = doc.clone();
         assert_eq!(history.take_back(request, &mut doc), Ok(None));
         assert_eq!(doc, before);
+    }
+
+    /// What was accepted of a request stays, and it is said in how many
+    /// places.
+    #[test]
+    fn a_tracked_request_is_taken_back_but_for_what_was_accepted() {
+        let mut builder = Document::builder();
+        for line in ["First paragraph", "Second one", "Third one", "Fourth one"] {
+            builder.push(Paragraph::with_text(line));
+        }
+        let mut doc = builder.build();
+        let ids: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+        let mut history = History::default();
+        let request = RequestId::new();
+        let assistant = Stamp::new("AI 助手", crate::Moment::new(90, 0));
+        let (_, tx) = doc
+            .edit_tracked(Origin::Ai, assistant, |tx| {
+                // Across three paragraphs, within one, and something new.
+                let from = Position::new(ids[0], 5);
+                tx.delete(Range::new(from, Position::new(ids[2], 5)))?;
+                let last = |offset| Position::new(ids[3], offset);
+                tx.delete(Range::new(last(6), last(10)))?;
+                tx.insert_text(last(0), "The ").map(drop)
+            })
+            .unwrap();
+        history.record_for(request, tx);
+        assert_eq!(doc.accepted_of(&history, request), 0);
+        let end = doc.end();
+        history.record(
+            doc.edit(Origin::User, |tx| tx.insert_text(end, "!"))
+                .unwrap()
+                .1,
+        );
+
+        let changes = doc.tracked_changes();
+        let kinds: Vec<TrackedKind> = changes.iter().map(|change| change.kind).collect();
+        use TrackedKind::{Deleted, Inserted};
+        assert_eq!(kinds, [Deleted, Inserted, Deleted]);
+        let (_, tx) = doc.edit(Origin::User, |tx| tx.accept(&changes[0])).unwrap();
+        history.record(tx);
+        assert_eq!(doc.plain_text(), "First one\nThe Fourth one!");
+        assert_eq!(doc.accepted_of(&history, request), 1);
+
+        history.take_back(request, &mut doc).unwrap().unwrap();
+        assert_eq!(doc.plain_text(), "First one\nFourth one!");
+        assert!(!doc.has_tracked_changes());
+        history.undo(&mut doc).unwrap();
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc.accepted_of(&history, request), 0);
+        // Rejecting is no accepting.
+        let (_, tx) = doc.edit(Origin::User, |tx| tx.reject(&changes[0])).unwrap();
+        history.record(tx);
+        assert_eq!(doc.accepted_of(&history, request), 0);
     }
 
     #[test]

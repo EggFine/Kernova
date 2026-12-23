@@ -107,8 +107,9 @@ impl Transaction {
                 Step::InsertLines { table, .. } | Step::DeleteLines { table, .. } => {
                     changes.tables.insert(*table);
                 }
-                Step::Split { format, .. } | Step::Join { format, .. } => {
-                    changes.sections |= format.section.is_some();
+                Step::Split { format, mark, .. } | Step::Join { format, mark, .. } => {
+                    let mark_ends_one = mark.get().is_some_and(|mark| mark.section.is_some());
+                    changes.sections |= format.section.is_some() || mark_ends_one;
                 }
                 Step::InsertBlocks { blocks, .. } | Step::DeleteBlocks { blocks, .. } => {
                     changes.sections |= blocks.iter().any(ends_section);
