@@ -117,7 +117,7 @@ const MAX_KEYS: usize = 64;
 
 fn sort_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolError> {
     let (sheet, range) = range_of(args, open, "sheet", "range")?;
-    let range = workable(sheet, range)?;
+    let range = workable(open.content, sheet, range)?;
     let by_row = args.bool("by_row")?.unwrap_or(false);
     let header = args.bool("header")?.ok_or_else(|| {
         ToolError::new(
@@ -286,7 +286,7 @@ fn set_filter(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolErro
     }
     let (sheet, range) = if has_range {
         let (sheet, range) = range_of(args, open, "sheet", "range")?;
-        (sheet, Some(workable(sheet, range)?))
+        (sheet, Some(workable(open.content, sheet, range)?))
     } else {
         (sheet_of(args, open, "sheet")?, None)
     };

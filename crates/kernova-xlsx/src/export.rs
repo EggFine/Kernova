@@ -1,6 +1,8 @@
 //! Writing a workbook as an XLSX package.
 
 use crate::XlsxError;
+use crate::arrays::{METADATA, METADATA_CT};
+use crate::colors::attributes;
 use crate::vocab::{
     BUILTIN_FORMATS, CT_NS, MAIN_NS, PKG_REL_NS, PORTABLE_FORMATS, REL_NS, REL_TYPE,
     border_style_name,
@@ -11,11 +13,11 @@ use kernova_ooxml::tree::{Elem, Item, Scope, fragment};
 use kernova_ooxml::xml::Writer;
 use kernova_sheet::formula::parse;
 use kernova_sheet::{
-    AutoFilter, BorderLine, Borders, CellContent, CellError, CellRange, CellStyle, Color,
-    ColumnFilter, Condition, FilterOp, HAlign, PageScale, Sheet, VAlign, Value, Workbook,
-    column_name,
+    AutoFilter, BorderLine, Borders, Calculation, Cell, CellContent, CellError, CellRange, CellRef,
+    CellStyle, Color, ColumnFilter, Condition, FilterOp, HAlign, PageScale, Sheet, VAlign, Value,
+    Workbook, column_name,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 pub(crate) const SHEET_CT: &str =
@@ -36,19 +38,40 @@ pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>
     } else {
         WORKBOOK_CT
     };
-    package.add("[Content_Types].xml", &content_types(sheets.len(), main))?;
+    let mut strings = SharedStrings::default();
+    let active = workbook.sheet_index(workbook.active()).unwrap_or(0);
+    let mut parts = Vec::new();
+    let mut spills = false;
+    for (index, sheet) in sheets.iter().enumerate() {
+        let mut cells = CellWriter {
+            workbook,
+            strings: &mut strings,
+            spills: false,
+        };
+        parts.push(worksheet(
+            workbook,
+            sheet,
+            index == active,
+            Some(&mut cells),
+        ));
+        spills |= cells.spills;
+    }
+    package.add(
+        "[Content_Types].xml",
+        &content_types(sheets.len(), main, spills),
+    )?;
     package.add("_rels/.rels", &root_rels())?;
     package.add("docProps/core.xml", &core(workbook))?;
     package.add("docProps/app.xml", &app(workbook))?;
     package.add("xl/workbook.xml", &workbook_part(workbook))?;
-    package.add("xl/_rels/workbook.xml.rels", &workbook_rels(sheets.len()))?;
+    package.add(
+        "xl/_rels/workbook.xml.rels",
+        &workbook_rels(sheets.len(), spills),
+    )?;
     let styles = Styles::new(workbook.styles());
     package.add("xl/styles.xml", &styles.write())?;
-    let mut strings = SharedStrings::default();
-    let active = workbook.sheet_index(workbook.active()).unwrap_or(0);
-    let mut parts = Vec::new();
-    for (index, sheet) in sheets.iter().enumerate() {
-        parts.push(worksheet(sheet, index == active, Some(&mut strings)));
+    if spills {
+        package.add("xl/metadata.xml", METADATA)?;
     }
     package.add("xl/sharedStrings.xml", &strings.write())?;
     for (index, part) in parts.iter().enumerate() {
@@ -57,7 +80,7 @@ pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>
     Ok(package.finish()?)
 }
 
-fn content_types(sheets: usize, main: &str) -> String {
+fn content_types(sheets: usize, main: &str, spills: bool) -> String {
     let mut w = Writer::new();
     w.open("Types", &[("xmlns", CT_NS)]);
     w.empty(
@@ -107,6 +130,15 @@ fn content_types(sheets: usize, main: &str) -> String {
             ),
         ],
     );
+    if spills {
+        w.empty(
+            "Override",
+            &[
+                ("PartName", "/xl/metadata.xml"),
+                ("ContentType", METADATA_CT),
+            ],
+        );
+    }
     w.empty(
         "Override",
         &[
@@ -308,7 +340,10 @@ fn sheet_reference_name(name: &str) -> String {
 fn workbook_part(workbook: &Workbook) -> String {
     let mut w = Writer::new();
     w.open("workbook", &[("xmlns", MAIN_NS), ("xmlns:r", REL_NS)]);
-    w.empty("workbookPr", &[]);
+    match workbook.calculation().from_1904 {
+        true => w.empty("workbookPr", &[("date1904", "1")]),
+        false => w.empty("workbookPr", &[]),
+    }
     let active = workbook
         .sheet_index(workbook.active())
         .unwrap_or(0)
@@ -402,12 +437,18 @@ fn workbook_part(workbook: &Workbook) -> String {
         }
         w.close("definedNames");
     }
-    w.empty("calcPr", &[("calcId", "191029"), ("fullCalcOnLoad", "1")]);
+    let options = calculation(&workbook.calculation());
+    let mut attrs = vec![("calcId", "191029")];
+    attrs.extend(options.iter().filter_map(|(name, value)| {
+        let value = value.as_deref()?;
+        Some((*name, value))
+    }));
+    w.empty("calcPr", &attrs);
     w.close("workbook");
     w.finish()
 }
 
-fn workbook_rels(sheets: usize) -> String {
+fn workbook_rels(sheets: usize, spills: bool) -> String {
     let mut w = Writer::new();
     w.open("Relationships", &[("xmlns", PKG_REL_NS)]);
     for i in 1..=sheets {
@@ -436,12 +477,32 @@ fn workbook_rels(sheets: usize) -> String {
             ("Target", "sharedStrings.xml"),
         ],
     );
+    if spills {
+        w.empty(
+            "Relationship",
+            &[
+                ("Id", &format!("rId{}", sheets + 3)),
+                ("Type", &format!("{REL_TYPE}/sheetMetadata")),
+                ("Target", "metadata.xml"),
+            ],
+        );
+    }
     w.close("Relationships");
     w.finish()
 }
 
-fn argb(color: Color) -> String {
-    format!("FF{}", color.to_hex())
+/// Whether the files written here have a theme. Without one Excel takes a
+/// place in it for another colour, so that every colour is written as it
+/// looks.
+const HAS_THEME: bool = false;
+
+/// An element that gives a colour.
+fn colored(w: &mut Writer, name: &str, color: Color) {
+    let attributes = attributes(color, HAS_THEME);
+    let attributes = attributes
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()));
+    w.empty(name, &attributes.collect::<Vec<_>>());
 }
 
 /// A font as styles.xml keeps it.
@@ -572,7 +633,7 @@ impl Styles {
             }
             w.empty("sz", &[("val", &number(f64::from(font.size)))]);
             match font.color {
-                Some(color) => w.empty("color", &[("rgb", &argb(color))]),
+                Some(color) => colored(&mut w, "color", color),
                 None => w.empty("color", &[("theme", "1")]),
             }
             w.empty("name", &[("val", &font.name)]);
@@ -588,7 +649,7 @@ impl Styles {
                 (1, _) => w.empty("patternFill", &[("patternType", "gray125")]),
                 (_, Some(color)) => {
                     w.open("patternFill", &[("patternType", "solid")]);
-                    w.empty("fgColor", &[("rgb", &argb(*color))]);
+                    colored(&mut w, "fgColor", *color);
                     w.empty("bgColor", &[("indexed", "64")]);
                     w.close("patternFill");
                 }
@@ -711,7 +772,7 @@ fn border_side(w: &mut Writer, name: &str, side: Option<BorderLine>) {
         Some(line) => {
             w.open(name, &[("style", border_style_name(line.kind))]);
             match line.color {
-                Some(color) => w.empty("color", &[("rgb", &argb(color))]),
+                Some(color) => colored(w, "color", color),
                 None => w.empty("color", &[("indexed", "64")]),
             }
             w.close(name);
@@ -769,7 +830,12 @@ pub(crate) fn number(n: f64) -> String {
 
 /// A sheet's part. Without `strings`, its cells and rows are left out, for
 /// one that is put into a file with others.
-fn worksheet(sheet: &Sheet, active: bool, strings: Option<&mut SharedStrings>) -> String {
+fn worksheet(
+    workbook: &Workbook,
+    sheet: &Sheet,
+    active: bool,
+    cells: Option<&mut CellWriter<'_>>,
+) -> String {
     let props = sheet.props();
     let mut w = Writer::new();
     w.open("worksheet", &[("xmlns", MAIN_NS), ("xmlns:r", REL_NS)]);
@@ -777,17 +843,15 @@ fn worksheet(sheet: &Sheet, active: bool, strings: Option<&mut SharedStrings>) -
     if props.tab_color.is_some() || fit {
         w.open("sheetPr", &[]);
         if let Some(color) = props.tab_color {
-            w.empty("tabColor", &[("rgb", &argb(color))]);
+            colored(&mut w, "tabColor", color);
         }
         if fit {
             w.empty("pageSetUpPr", &[("fitToPage", "1")]);
         }
         w.close("sheetPr");
     }
-    let dimension = sheet.used_range().map_or_else(
-        || "A1".to_owned(),
-        |range| CellRange::new(range.start, range.end).to_string(),
-    );
+    let used = workbook.used_range(sheet.id());
+    let dimension = used.map_or_else(|| "A1".to_owned(), array_range);
     w.empty("dimension", &[("ref", &dimension)]);
     w.open("sheetViews", &[]);
     let mut view = vec![("workbookViewId", "0")];
@@ -861,8 +925,8 @@ fn worksheet(sheet: &Sheet, active: bool, strings: Option<&mut SharedStrings>) -
         }
         w.close("cols");
     }
-    match strings {
-        Some(strings) => write_cells(&mut w, sheet, strings),
+    match cells {
+        Some(cells) => write_cells(&mut w, sheet, cells),
         None => w.empty("sheetData", &[]),
     }
     if let Some(filter) = &props.filter {
@@ -918,8 +982,8 @@ fn worksheet(sheet: &Sheet, active: bool, strings: Option<&mut SharedStrings>) -
 }
 
 /// The part of a new sheet for a file that has others, with no cells yet.
-pub(crate) fn blank_sheet(sheet: &Sheet) -> String {
-    worksheet(sheet, false, None)
+pub(crate) fn blank_sheet(workbook: &Workbook, sheet: &Sheet) -> String {
+    worksheet(workbook, sheet, false, None)
 }
 
 /// The part with the formats of a workbook that has none.
@@ -927,17 +991,45 @@ pub(crate) fn blank_styles() -> String {
     Styles::new(&[CellStyle::default()]).write()
 }
 
-fn write_cells(w: &mut Writer, sheet: &Sheet, strings: &mut SharedStrings) {
+/// Writes the cells of a sheet.
+struct CellWriter<'a> {
+    workbook: &'a Workbook,
+    strings: &'a mut SharedStrings,
+    /// Whether one of them has a formula marked as one that may spill.
+    spills: bool,
+}
+
+fn write_cells(w: &mut Writer, sheet: &Sheet, cells: &mut CellWriter<'_>) {
     let props = sheet.props();
     w.open("sheetData", &[]);
-    let mut rows: Vec<u32> = sheet.cells().map(|(at, _)| at.row).collect();
-    rows.extend(props.rows.keys().copied());
+    let mut spilled = spilled(cells.workbook, sheet).into_iter().peekable();
+    let mut held = sheet.cells().peekable();
+    // Everything there is to write, row by row.
+    let all = std::iter::from_fn(|| {
+        let first = held.peek().map(|(at, _)| *at);
+        let other = spilled.peek().map(|(at, _)| *at);
+        let at = first.into_iter().chain(other).min()?;
+        let cell = held.next_if(|(there, _)| *there == at);
+        let value = spilled.next_if(|(there, _)| *there == at);
+        Some((
+            at,
+            cell.map(|(_, cell)| cell),
+            value.map(|(_, value)| value),
+        ))
+    });
+    let mut all = all.peekable();
+    let mut others: Vec<u32> = props.rows.keys().copied().collect();
     let filtered = props.filter.as_ref().map(|filter| &filter.hidden);
-    rows.extend(filtered.into_iter().flatten().copied());
-    rows.sort_unstable();
-    rows.dedup();
-    let mut cells = sheet.cells().peekable();
-    for row in rows {
+    others.extend(filtered.into_iter().flatten().copied());
+    others.sort_unstable();
+    others.dedup();
+    let mut others = others.into_iter().peekable();
+    loop {
+        let next = all.peek().map(|(at, ..)| at.row);
+        let Some(row) = next.into_iter().chain(others.peek().copied()).min() else {
+            break;
+        };
+        others.next_if_eq(&row);
         let r = (row + 1).to_string();
         let height = props.rows.get(&row).map(|h| number(*h));
         let mut attrs = vec![("r", r.as_str())];
@@ -951,71 +1043,134 @@ fn write_cells(w: &mut Writer, sheet: &Sheet, strings: &mut SharedStrings) {
         if sheet.filtered_out(row) && height.as_deref() != Some("0") {
             attrs.push(("hidden", "1"));
         }
-        let has_cells = cells.peek().is_some_and(|(at, _)| at.row == row);
-        if !has_cells {
+        if next != Some(row) {
             w.empty("row", &attrs);
             continue;
         }
         w.open("row", &attrs);
-        while let Some((at, cell)) = cells.next_if(|(at, _)| at.row == row) {
-            let place = format!("{}{}", column_name(at.col), at.row + 1);
-            let style = cell.style.0.to_string();
-            let mut attrs = vec![("r", place.as_str())];
-            if !cell.style.is_default() {
-                attrs.push(("s", style.as_str()));
-            }
-            match &cell.content {
-                CellContent::Value(value) => match value {
-                    Value::Empty => w.empty("c", &attrs),
-                    Value::Number(n) => {
-                        w.open("c", &attrs);
-                        w.text_element("v", &[], &number(*n));
-                        w.close("c");
-                    }
-                    Value::Text(text) => {
-                        attrs.push(("t", "s"));
-                        w.open("c", &attrs);
-                        w.text_element("v", &[], &strings.add(text).to_string());
-                        w.close("c");
-                    }
-                    Value::Bool(b) => {
-                        attrs.push(("t", "b"));
-                        w.open("c", &attrs);
-                        w.text_element("v", &[], if *b { "1" } else { "0" });
-                        w.close("c");
-                    }
-                    Value::Error(error) => {
-                        attrs.push(("t", "e"));
-                        w.open("c", &attrs);
-                        w.text_element("v", &[], error_text(*error));
-                        w.close("c");
-                    }
-                },
-                CellContent::Formula { text, cached } => {
-                    let file_text =
-                        parse(text).map_or_else(|_| text.clone(), |expr| expr.to_file_text());
-                    let (kind, value) = match cached {
-                        Value::Number(n) => (None, Some(number(*n))),
-                        Value::Text(t) => (Some("str"), Some(encode(t).into_owned())),
-                        Value::Bool(b) => (Some("b"), Some(if *b { "1" } else { "0" }.to_owned())),
-                        Value::Error(CellError::Circular) | Value::Empty => (None, None),
-                        Value::Error(error) => (Some("e"), Some(error_text(*error).to_owned())),
-                    };
-                    if let Some(kind) = kind {
-                        attrs.push(("t", kind));
-                    }
-                    w.open("c", &attrs);
-                    w.text_element("f", &[], &file_text);
-                    if let Some(value) = value {
-                        w.text_element("v", &[], &value);
-                    }
-                    w.close("c");
-                }
-            }
+        while let Some((at, cell, spilled)) = all.next_if(|(at, ..)| at.row == row) {
+            cells.write(w, sheet, at, cell, spilled);
         }
         w.close("row");
     }
     w.close("sheetData");
+}
+
+/// What the formulas of a sheet show in other cells than their own.
+pub(crate) fn spilled(workbook: &Workbook, sheet: &Sheet) -> BTreeMap<CellRef, Value> {
+    let mut found = BTreeMap::new();
+    for range in workbook.spills(sheet.id()) {
+        for at in range.iter().skip(1) {
+            found.insert(at, workbook.value(sheet.id(), at));
+        }
+    }
+    found
+}
+
+impl CellWriter<'_> {
+    fn write(
+        &mut self,
+        w: &mut Writer,
+        sheet: &Sheet,
+        at: CellRef,
+        cell: Option<&Cell>,
+        spilled: Option<Value>,
+    ) {
+        let blank = Cell::default();
+        let cell = cell.unwrap_or(&blank);
+        let place = format!("{}{}", column_name(at.col), at.row + 1);
+        let style = cell.style.0.to_string();
+        let mut attrs = vec![("r", place.as_str())];
+        if !cell.style.is_default() {
+            attrs.push(("s", style.as_str()));
+        }
+        let (formula, value) = match (&cell.content, &spilled) {
+            (CellContent::Formula { cached, .. }, _) => {
+                (self.workbook.file_formula(sheet.id(), at), cached)
+            }
+            (CellContent::Value(Value::Empty), Some(value)) => (None, value),
+            (CellContent::Value(Value::Text(text)), _) => {
+                attrs.push(("t", "s"));
+                w.open("c", &attrs);
+                w.text_element("v", &[], &self.strings.add(text).to_string());
+                w.close("c");
+                return;
+            }
+            (CellContent::Value(value), _) => (None, value),
+        };
+        let (kind, value) = file_value(value, formula.is_some());
+        if let Some(kind) = kind {
+            attrs.push(("t", kind));
+        }
+        if formula.is_none() && value.is_none() {
+            w.empty("c", &attrs);
+            return;
+        }
+        let array = formula.as_ref().and_then(|formula| formula.array);
+        if array.is_some_and(|array| array.dynamic) {
+            self.spills = true;
+            attrs.push(("cm", "1"));
+        }
+        w.open("c", &attrs);
+        if let Some(formula) = formula {
+            let range = array.map(|array| array_range(array.range));
+            let attrs = match &range {
+                Some(range) => vec![("t", "array"), ("ref", range.as_str())],
+                None => Vec::new(),
+            };
+            w.text_element("f", &attrs, &formula.text);
+        }
+        if let Some(value) = value {
+            w.text_element("v", &[], &value);
+        }
+        w.close("c");
+    }
+}
+
+/// The cells an array formula fills, as its `ref`.
+pub(crate) fn array_range(range: CellRange) -> String {
+    if range.len() == 1 {
+        range.start.to_string()
+    } else {
+        format!("{}:{}", range.start, range.end)
+    }
+}
+
+/// The type of a value that is not in the list of strings, and the value.
+pub(crate) fn file_value(value: &Value, formula: bool) -> (Option<&'static str>, Option<String>) {
+    match value {
+        Value::Number(n) => (None, Some(number(*n))),
+        Value::Text(text) => (Some("str"), Some(encode(text).into_owned())),
+        Value::Bool(b) => (Some("b"), Some(if *b { "1" } else { "0" }.to_owned())),
+        Value::Empty => (None, None),
+        Value::Error(CellError::Circular) if formula => (None, None),
+        Value::Error(error) => (Some("e"), Some(error_text(*error).to_owned())),
+    }
+}
+
+/// The attributes of `calcPr` that say how a workbook is calculated; those
+/// that say nothing special are left out.
+pub(crate) fn calculation(options: &Calculation) -> [(&'static str, Option<String>); 6] {
+    let usual = Calculation::default();
+    let on = |on: bool| on.then(|| "1".to_owned());
+    [
+        ("calcMode", options.manual.then(|| "manual".to_owned())),
+        // By hand, Excel is not to do it on opening either.
+        ("fullCalcOnLoad", on(!options.manual)),
+        (
+            "iterateCount",
+            (options.iterations != usual.iterations).then(|| options.iterations.to_string()),
+        ),
+        ("iterate", on(options.iterate)),
+        (
+            "iterateDelta",
+            (options.least_change != usual.least_change).then(|| number(options.least_change)),
+        ),
+        (
+            "calcOnSave",
+            (!options.before_saving).then(|| "0".to_owned()),
+        ),
+    ]
 }
 
 pub(crate) fn error_text(error: CellError) -> &'static str {

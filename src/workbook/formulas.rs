@@ -153,7 +153,9 @@ impl WorkbookWindow {
         if !text.starts_with('=') {
             return None;
         }
-        let (name, arg) = call_at_end(&text)?;
+        // Of the function the caret is in, which need not be the last.
+        let caret = edit.caret(cx).map_or(text.len(), |caret| caret.offset);
+        let (name, arg) = call_at_end(text.get(..caret)?)?;
         let help = function_help(&name)?;
         let current = help.arg_at(arg);
         let mut parts = vec![div().child(format!("{}(", help.name)).into_any_element()];
@@ -177,12 +179,14 @@ impl WorkbookWindow {
         // down: the hint goes under the lines it takes, about.
         let zoom = grid.zoom();
         let style = self.active_style(cx);
+        let workbook = &grid.delegate().workbook;
+        let letters = &grid.delegate().letters;
         let lines = |cell: Bounds<Pixels>, window: &mut Window| -> f32 {
             let at_100 = f32::from(cell.size.width) / zoom;
-            let widest = super::grid::text_width(window, &text, &style);
+            let widest = letters.width(window, workbook, &text, &style);
             let room = (f32::from(sheet.right() - cell.left()) / zoom).max(at_100);
             let width = (widest + 10.).max(at_100).min(room) - 14.;
-            super::grid::wrapped_lines(window, &text, &style, width.max(1.)).max(1) as f32
+            letters.lines(window, workbook, &text, &style, width.max(1.)) as f32
         };
         let at = match (edit.surface(), cell) {
             (Some(neo_ui::grid::EditSurface::Cell), Some(cell)) => {
@@ -226,7 +230,7 @@ impl WorkbookWindow {
         )
     }
 
-    /// 公式's groups: 函数库 and 公式审核.
+    /// 公式's groups: 函数库, 定义的名称, 公式审核 and 计算.
     pub(super) fn formula_groups(&self, cx: &mut Context<Self>) -> Vec<RibbonGroup> {
         let shown = self.sheet_grid(cx).show_formulas;
         let book = cx.entity().downgrade();
@@ -250,7 +254,7 @@ impl WorkbookWindow {
             .icon(IconName::SquareFunction)
             .label("插入函数")
             .tooltip("插入函数 (Shift+F3)：按说明或类别找函数")
-            .on_click(cx.listener(|this, _, window, cx| this.ask_insert_function(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.function_or_arguments(window, cx)));
         let functions = RibbonGroup::new("function-library", "函数库")
             .icon(IconName::SquareFunction)
             .fold_order(1)
@@ -363,7 +367,7 @@ impl WorkbookWindow {
                     ),
                 ),
             );
-        vec![functions, names, auditing]
+        vec![functions, names, auditing, self.calculation_group(cx)]
     }
 
     fn insert_function_action(
@@ -372,7 +376,7 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ask_insert_function(window, cx);
+        self.function_or_arguments(window, cx);
     }
 
     fn auto_sum_action(&mut self, _: &AutoSum, window: &mut Window, cx: &mut Context<Self>) {

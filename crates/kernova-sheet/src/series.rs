@@ -284,6 +284,10 @@ fn months_between(a: f64, b: f64) -> Option<i64> {
 /// A date moved by whole months, its day kept where the month has it and
 /// otherwise the month's last day, as EDATE does.
 pub(crate) fn add_months(serial: f64, months: i64) -> Option<f64> {
+    // No two dates are further apart.
+    if months.unsigned_abs() > 12 * 10_000 {
+        return None;
+    }
     let (y, m, d) = serial_to_date(serial)?;
     let total = y * 12 + i64::from(m) - 1 + months;
     let (year, month) = (total.div_euclid(12), (total.rem_euclid(12) + 1) as u32);
@@ -295,7 +299,16 @@ pub(crate) fn add_months(serial: f64, months: i64) -> Option<f64> {
 pub(crate) fn add_weekdays(serial: f64, days: i64) -> Option<f64> {
     let mut at = serial;
     let step = days.signum() as f64;
-    let mut left = days.abs();
+    // From a weekend it goes as from the last weekday passed.
+    if days != 0 {
+        while matches!(weekday(at)?, 0 | 6) {
+            at -= step;
+        }
+    }
+    // Five of them make a week, wherever they start.
+    at += (days / 5) as f64 * 7.0;
+    weekday(at)?;
+    let mut left = days.abs() % 5;
     while left > 0 {
         at += step;
         if !matches!(weekday(at)?, 0 | 6) {
@@ -467,7 +480,8 @@ impl Plan {
                 Some(Value::Number(if *whole { y.round() } else { y }))
             }
             Plan::Months { last, step } => {
-                add_months(*last, step * (k as i64 + 1)).map(Value::Number)
+                let months = step.checked_mul(k as i64 + 1)?;
+                add_months(*last, months).map(Value::Number)
             }
             Plan::Text {
                 before,
@@ -505,12 +519,13 @@ impl Plan {
 impl Series {
     /// The `k`th value after `start`, if it does not go past the stop.
     pub(crate) fn value(&self, start: f64, k: usize) -> Option<f64> {
+        let count = k as i64;
         let k = k as f64;
         let value = match self.kind {
             SeriesType::Linear => round15(start + self.step * k),
             SeriesType::Growth => round15(start * self.step.powf(k)),
             SeriesType::Date(unit) => {
-                let step = self.step.round() as i64 * k as i64;
+                let step = (self.step.round() as i64).checked_mul(count)?;
                 match unit {
                     DateUnit::Day => start + step as f64,
                     DateUnit::Weekday => add_weekdays(start, step)?,
@@ -663,5 +678,65 @@ mod tests {
         };
         let leap = date_to_serial(2024, 2, 29).unwrap();
         assert_eq!(years.value(leap, 1), date_to_serial(2025, 2, 28));
+    }
+
+    #[test]
+    fn weekdays_a_week_at_a_time_as_one_by_one() {
+        let one_by_one = |serial: f64, days: i64| {
+            let mut at = serial;
+            let mut left = days.abs();
+            while left > 0 {
+                at += days.signum() as f64;
+                left -= i64::from(!matches!(weekday(at).unwrap(), 0 | 6));
+            }
+            at
+        };
+        let start = date_to_serial(2026, 12, 21).unwrap() + 0.25;
+        for from in (0..7).map(|day| start + f64::from(day)) {
+            for days in -40..=40 {
+                assert_eq!(add_weekdays(from, days), Some(one_by_one(from, days)));
+            }
+        }
+    }
+
+    /// Numbers no date can hold, as a file or an agent may give them, end
+    /// the series: they neither overflow nor take an age.
+    #[test]
+    fn steps_beyond_reason() {
+        let start = date_to_serial(2026, 12, 21).unwrap();
+        for unit in [
+            DateUnit::Day,
+            DateUnit::Weekday,
+            DateUnit::Month,
+            DateUnit::Year,
+        ] {
+            for step in [1e18, -1e18, f64::MAX, f64::INFINITY, f64::NAN] {
+                let series = Series {
+                    rows: false,
+                    kind: SeriesType::Date(unit),
+                    step,
+                    stop: None,
+                };
+                for k in [1, 2, 100, 1_048_575] {
+                    if unit != DateUnit::Day && !step.is_nan() {
+                        assert_eq!(series.value(start, k), None, "{unit:?} {step} {k}");
+                    }
+                    let _ = series.value(f64::MAX, k);
+                }
+            }
+        }
+        // A whole column of weekdays takes no time either.
+        let all = (1..1_048_576).map(|k| add_weekdays(start, k));
+        assert_eq!(all.flatten().count(), 1_048_575);
+        let far = Plan::of(
+            &[
+                Item::Date(1.0),
+                Item::Date(date_to_serial(9999, 1, 1).unwrap()),
+            ],
+            false,
+        );
+        for k in [0, 1_000, 1_048_575] {
+            let _ = far.value(k);
+        }
     }
 }

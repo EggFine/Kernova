@@ -8,7 +8,7 @@ mod refs;
 mod shape;
 mod sort;
 
-use super::{Call, Category::*, Func, NEW, NEW_SHEET, VOLATILE, func};
+use super::{Call, Category::*, Func, GOES_OUT, NEW, NEW_SHEET, PLACES, VOLATILE, func};
 use crate::formula::eval::Calc;
 use crate::formula::value::{Array, MAX_ARRAY, Res, Val, to_bool, to_number};
 use crate::{CellError, CellRange, CellRef, Value};
@@ -29,7 +29,8 @@ pub(super) const FUNCS: &[Func] = &[
         "reference 单元格引用；几块区域要用括号括起来，如 (A1:B2,D4)",
         "返回引用里有几块区域。",
         Call::Mixed("r", |_, a| refs::areas(a).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "CHOOSE",
         Lookup,
@@ -59,14 +60,16 @@ pub(super) const FUNCS: &[Func] = &[
         "[reference] 单元格或区域，省略为公式所在的单元格",
         "返回引用的列号；区域有几列就返回几个列号。",
         Call::Mixed("r", |calc, a| refs::places(calc, a, false).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "COLUMNS",
         Lookup,
         "array 区域或数组",
         "返回区域或数组有几列。",
         Call::Mixed("r", |calc, a| refs::count_lines(calc, a, false).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "DROP",
         Lookup,
@@ -98,7 +101,7 @@ pub(super) const FUNCS: &[Func] = &[
         "以文本返回单元格里的公式；没有公式时返回 #N/A。",
         Call::Mixed("r", |calc, a| refs::formula_text(calc, a).into()),
     )
-    .with(NEW),
+    .with(NEW | PLACES),
     func(
         "GETPIVOTDATA",
         Lookup,
@@ -135,7 +138,8 @@ pub(super) const FUNCS: &[Func] = &[
         "link_location 要打开的网址、文件，或以 # 开头的工作簿内位置|[friendly_name] 单元格里显示的内容，省略则显示地址",
         "生成一个可以点击的链接。",
         Call::Each(refs::hyperlink),
-    ),
+    )
+    .with(GOES_OUT),
     func(
         "IMAGE",
         Lookup,
@@ -143,14 +147,15 @@ pub(super) const FUNCS: &[Func] = &[
         "从网址取一张图片放进单元格。Kernova 不会自己为公式上网，目前总是返回 #BLOCKED!。",
         Call::Each(refs::image),
     )
-    .with(NEW),
+    .with(NEW | GOES_OUT),
     func(
         "INDEX",
         Lookup,
         "array 区域或数组|row_num 第几行，0 表示整列|[column_num] 第几列，0 表示整行|[area_num] 引用有几块时用第几块",
         "返回区域中指定行和列交叉处的值。",
         Call::Mixed("rvvv", |calc, a| refs::index(calc, a).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "INDIRECT",
         Lookup,
@@ -180,7 +185,7 @@ pub(super) const FUNCS: &[Func] = &[
         "从一个引用移动若干行和列，返回那里的引用。",
         Call::Mixed("rv", |_, a| refs::offset(a).into()),
     )
-    .with(VOLATILE),
+    .with(VOLATILE | PLACES),
     func(
         "PIVOTBY",
         Lookup,
@@ -195,14 +200,16 @@ pub(super) const FUNCS: &[Func] = &[
         "[reference] 单元格或区域，省略为公式所在的单元格",
         "返回引用的行号；区域有几行就返回几个行号。",
         Call::Mixed("r", |calc, a| refs::places(calc, a, true).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "ROWS",
         Lookup,
         "array 区域或数组",
         "返回区域或数组有几行。",
         Call::Mixed("r", |calc, a| refs::count_lines(calc, a, true).into()),
-    ),
+    )
+    .with(PLACES),
     func(
         "SORT",
         Lookup,

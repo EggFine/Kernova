@@ -13,8 +13,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use kernova_editor::fonts::{self, FontBook};
 use kernova_sheet::{
-    BorderKind, BorderLine, Borders, CellRange, CellStyle, Color, DEFAULT_FONT, DEFAULT_FONT_SIZE,
-    HAlign, PasteOptions, PasteWhat, StyleId, VAlign,
+    BorderKind, BorderLine, Borders, CellRange, CellStyle, Color, DEFAULT_FONT_SIZE, HAlign,
+    PasteOptions, PasteWhat, StyleId, VAlign,
 };
 use neo_look::Hex;
 use neo_ui::grid::{GridRange, PasteCells};
@@ -55,9 +55,9 @@ pub(super) const NUMBER_FORMATS: [(&str, Option<&str>); 9] = [
 /// Chinese Excel's currency format, as 货币 and the currency button set it.
 const CURRENCY: &str = "¥#,##0.00;¥-#,##0.00";
 /// 百分比样式: Excel's button shows whole percents.
-const PERCENT: &str = "0%";
+pub(super) const PERCENT: &str = "0%";
 /// 千位分隔样式.
-const THOUSANDS: &str = "#,##0.00";
+pub(super) const THOUSANDS: &str = "#,##0.00";
 
 /// What a border command draws, as the border menu of Excel's 开始 offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +321,9 @@ fn step_section(section: &str, more: bool) -> String {
     out.into_iter().collect()
 }
 
+/// A change to a cell's look, kept for F4 to make again.
+pub(super) type Restyle = Rc<dyn Fn(&mut CellStyle)>;
+
 impl WorkbookWindow {
     /// The style of the active cell, which the buttons show.
     pub(super) fn active_style(&self, cx: &App) -> CellStyle {
@@ -351,8 +354,12 @@ impl WorkbookWindow {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        f: impl Fn(&mut CellStyle),
+        f: impl Fn(&mut CellStyle) + 'static,
     ) {
+        self.restyle_with(&(Rc::new(f) as Restyle), window, cx);
+    }
+
+    fn restyle_with(&mut self, f: &Restyle, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_typing(window, cx);
         let ranges = self.selected_ranges(cx);
         self.grid.update(cx, |grid, cx| {
@@ -360,11 +367,15 @@ impl WorkbookWindow {
             let sheet = book.sheet;
             let _ = book.edit(|tx| {
                 for range in &ranges {
-                    tx.update_style(sheet, *range, &f)?;
+                    tx.update_style(sheet, *range, |style| f(style))?;
                 }
                 Ok(())
             });
             cx.notify();
+        });
+        let again = f.clone();
+        self.done(cx, move |this, window, cx| {
+            this.restyle_with(&again, window, cx)
         });
         self.focus_grid(window, cx);
         cx.notify();
@@ -372,12 +383,12 @@ impl WorkbookWindow {
 
     fn toggle_bold(&mut self, _: &ToggleBold, window: &mut Window, cx: &mut Context<Self>) {
         let on = !self.active_style(cx).bold;
-        self.restyle(window, cx, |style| style.bold = on);
+        self.restyle(window, cx, move |style| style.bold = on);
     }
 
     fn toggle_italic(&mut self, _: &ToggleItalic, window: &mut Window, cx: &mut Context<Self>) {
         let on = !self.active_style(cx).italic;
-        self.restyle(window, cx, |style| style.italic = on);
+        self.restyle(window, cx, move |style| style.italic = on);
     }
 
     fn toggle_underline(
@@ -387,12 +398,12 @@ impl WorkbookWindow {
         cx: &mut Context<Self>,
     ) {
         let on = !self.active_style(cx).underline;
-        self.restyle(window, cx, |style| style.underline = on);
+        self.restyle(window, cx, move |style| style.underline = on);
     }
 
     fn toggle_strike(&mut self, _: &ToggleStrike, window: &mut Window, cx: &mut Context<Self>) {
         let on = !self.active_style(cx).strike;
-        self.restyle(window, cx, |style| style.strike = on);
+        self.restyle(window, cx, move |style| style.strike = on);
     }
 
     fn toggle_ribbon(&mut self, _: &ToggleRibbon, _: &mut Window, cx: &mut Context<Self>) {
@@ -547,6 +558,9 @@ impl WorkbookWindow {
             });
             cx.notify();
         });
+        self.done(cx, move |this, window, cx| {
+            this.apply_border(preset, window, cx)
+        });
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -593,8 +607,8 @@ impl WorkbookWindow {
         }
         let loses = areas.iter().any(|area| {
             sheet
-                .cells()
-                .filter(|(at, cell)| area.contains(*at) && !cell.is_blank())
+                .cells_in(*area)
+                .filter(|(_, cell)| !cell.is_blank())
                 .nth(1)
                 .is_some()
         });
@@ -614,6 +628,9 @@ impl WorkbookWindow {
                     Ok(())
                 });
                 cx.notify();
+            });
+            this.done(cx, move |this, window, cx| {
+                this.merge_cells(kind, window, cx)
             });
             this.focus_grid(window, cx);
             cx.notify();
@@ -656,6 +673,7 @@ impl WorkbookWindow {
             });
             cx.notify();
         });
+        self.done(cx, |this, window, cx| this.unmerge_cells(window, cx));
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -682,6 +700,9 @@ impl WorkbookWindow {
             });
             cx.notify();
         });
+        self.done(cx, move |this, window, cx| {
+            this.clear_cells(what, window, cx)
+        });
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -702,7 +723,7 @@ impl WorkbookWindow {
         let Some(code) = step_decimals(style.number_format.as_deref(), value, more) else {
             return;
         };
-        self.restyle_numbers(window, cx, |style| {
+        self.restyle_numbers(window, cx, move |style| {
             style.number_format = Some(code.clone());
         });
     }
@@ -888,7 +909,9 @@ impl WorkbookWindow {
     }
 
     fn font_group(&self, style: &CellStyle, _: &mut Window, cx: &mut Context<Self>) -> RibbonGroup {
-        let family: SharedString = style.font.clone().unwrap_or(DEFAULT_FONT.into()).into();
+        // One of the theme's fonts by the name it has now.
+        let family = self.sheet_grid(cx).workbook.fonts_of(style).0;
+        let family = SharedString::from(family.to_owned());
         let points = style.font_size.unwrap_or(DEFAULT_FONT_SIZE);
         let size_at = SIZES.iter().position(|size| (size - points).abs() < 0.01);
         let first_row = ribbon_row()
@@ -903,7 +926,9 @@ impl WorkbookWindow {
                         .accessibility_label("字体")
                         .on_change(cx.listener(|this, family: &SharedString, window, cx| {
                             let family = family.to_string();
-                            this.restyle(window, cx, |style| style.font = Some(family.clone()));
+                            this.restyle(window, cx, move |style| {
+                                style.font = Some(family.clone())
+                            });
                         })),
                 ),
             )
@@ -916,7 +941,7 @@ impl WorkbookWindow {
                         .accessibility_label("字号")
                         .on_change(cx.listener(|this, at: &usize, window, cx| {
                             let points = SIZES[*at];
-                            this.restyle(window, cx, |style| style.font_size = Some(points));
+                            this.restyle(window, cx, move |style| style.font_size = Some(points));
                         })),
                 ),
             )
@@ -930,7 +955,7 @@ impl WorkbookWindow {
                 false,
                 cx,
                 |this, window, cx| {
-                    this.restyle(window, cx, |style| {
+                    this.restyle(window, cx, move |style| {
                         let now = style.font_size.unwrap_or(DEFAULT_FONT_SIZE);
                         style.font_size = Some(step_size(now, true));
                     })
@@ -946,7 +971,7 @@ impl WorkbookWindow {
                 false,
                 cx,
                 |this, window, cx| {
-                    this.restyle(window, cx, |style| {
+                    this.restyle(window, cx, move |style| {
                         let now = style.font_size.unwrap_or(DEFAULT_FONT_SIZE);
                         style.font_size = Some(step_size(now, false));
                     })
@@ -1073,8 +1098,13 @@ impl WorkbookWindow {
             }
             cx.notify();
         });
+        let last_name = match (last, what) {
+            (Some(colour), _) => colours::name(colour),
+            (None, Colouring::Fill) => "无填充".into(),
+            (None, Colouring::Text) => "自动".into(),
+        };
         RibbonSplitButton::new(id, icon, label)
-            .tooltip(label)
+            .tooltip(format!("{label}：{last_name}"))
             .arrow_label(format!("{label}选项"))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.apply_colour(what, last, window, cx)),
@@ -1104,7 +1134,7 @@ impl WorkbookWindow {
                 if let Some(color) = color {
                     colours::remember(&mut self.home.fill_recent, color);
                 }
-                self.restyle(window, cx, |style| style.fill = color);
+                self.restyle(window, cx, move |style| style.fill = color);
             }
             Colouring::Text => {
                 self.home.color_open = false;
@@ -1112,14 +1142,14 @@ impl WorkbookWindow {
                 if let Some(color) = color {
                     colours::remember(&mut self.home.color_recent, color);
                 }
-                self.restyle(window, cx, |style| style.color = color);
+                self.restyle(window, cx, move |style| style.color = color);
             }
         }
     }
 
     fn alignment_group(&self, style: &CellStyle, cx: &mut Context<Self>) -> RibbonGroup {
         let v = |this: &mut Self, align: VAlign, window: &mut Window, cx: &mut Context<Self>| {
-            this.restyle(window, cx, |style| style.v_align = align)
+            this.restyle(window, cx, move |style| style.v_align = align)
         };
         // A second click on the alignment shown goes back to 常规, as in
         // Excel.
@@ -1129,7 +1159,7 @@ impl WorkbookWindow {
             } else {
                 align
             };
-            this.restyle(window, cx, |style| style.h_align = align)
+            this.restyle(window, cx, move |style| style.h_align = align)
         };
         let wrap = Button::new("wrap-text")
             .ghost()
@@ -1140,7 +1170,7 @@ impl WorkbookWindow {
             .selected(style.wrap)
             .on_click(cx.listener(|this, _, window, cx| {
                 let on = !this.active_style(cx).wrap;
-                this.restyle(window, cx, |style| style.wrap = on);
+                this.restyle(window, cx, move |style| style.wrap = on);
             }));
         let book = cx.entity().downgrade();
         let merge = RibbonSplitButton::new("merge-center", IconName::TableCellsMerge, "合并后居中")
@@ -1259,12 +1289,16 @@ impl WorkbookWindow {
                 .accessibility_label("数字格式")
                 .on_change(cx.listener(|this, at: &usize, window, cx| {
                     let code = NUMBER_FORMATS[*at].1.map(str::to_owned);
-                    this.restyle_numbers(window, cx, |style| style.number_format = code.clone());
+                    this.restyle_numbers(window, cx, move |style| {
+                        style.number_format = code.clone()
+                    });
                 })),
         );
         let set = |code: &'static str| {
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.restyle_numbers(window, cx, |style| style.number_format = Some(code.into()))
+                this.restyle_numbers(window, cx, move |style| {
+                    style.number_format = Some(code.into())
+                })
             }
         };
         let second_row = ribbon_row()
@@ -1477,6 +1511,9 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-b", "ctrl-b"), ToggleBold, context),
         KeyBinding::new(key("cmd-i", "ctrl-i"), ToggleItalic, context),
         KeyBinding::new(key("cmd-u", "ctrl-u"), ToggleUnderline, context),
+        KeyBinding::new("ctrl-2", ToggleBold, context),
+        KeyBinding::new("ctrl-3", ToggleItalic, context),
+        KeyBinding::new("ctrl-4", ToggleUnderline, context),
         // Excel's strikethrough is Ctrl+5.
         KeyBinding::new(key("cmd-shift-x", "ctrl-5"), ToggleStrike, context),
         KeyBinding::new("ctrl-f1", ToggleRibbon, context),

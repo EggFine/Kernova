@@ -1,7 +1,9 @@
 //! 定义的名称: names formulas can use, kept as their sheets and rows
 //! move.
 
-use kernova_sheet::{CellRef, History, Origin, Value, Workbook, is_valid_name};
+use kernova_sheet::{
+    Cell, CellContent, CellRef, History, Origin, SheetProps, Value, Workbook, is_valid_name,
+};
 
 fn at(text: &str) -> CellRef {
     text.parse().unwrap()
@@ -106,4 +108,51 @@ fn names_go_into_kernovas_json_and_back() {
     let back: Workbook = serde_json::from_str(&json).unwrap();
     assert_eq!(back, wb);
     assert_eq!(back.value(sheet, at("D1")), Value::Number(4230.));
+}
+
+/// A name may refer to the column of a table, which Kernova cannot read yet:
+/// what uses it keeps the value the file has, as what uses the column by
+/// itself does.
+#[test]
+fn names_kernova_cannot_read_keep_what_the_file_has() {
+    let mut builder = Workbook::builder();
+    assert!(builder.name("支出", "SUM(表1[金额])"));
+    assert!(builder.name("加一成", "支出*1.1"));
+    let formula = |text: &str, cached: f64| Cell {
+        content: CellContent::Formula {
+            text: text.into(),
+            cached: Value::Number(cached),
+            fills: None,
+        },
+        ..Cell::default()
+    };
+    let cells = [
+        (at("A1"), formula("支出", 2336.0)),
+        (at("A2"), formula("加一成/2", 1284.8)),
+        (at("A3"), formula("A1+1", 0.0)),
+        (at("A4"), formula("IF(FALSE,支出,7)", 0.0)),
+    ];
+    let props = SheetProps {
+        name: "表".into(),
+        ..SheetProps::default()
+    };
+    builder.sheet(props, cells);
+    let mut wb = builder.build();
+    let sheet = wb.active();
+    wb.recalculate();
+    let shown = |wb: &Workbook| ["A1", "A2", "A3", "A4"].map(|cell| wb.display(sheet, at(cell)));
+    assert_eq!(shown(&wb), ["2336", "1284.8", "2337", "7"]);
+    // One typed has nothing to keep.
+    wb.edit(Origin::User, |tx| tx.set_input(sheet, at("B1"), "=加一成"))
+        .unwrap();
+    assert_eq!(wb.display(sheet, at("B1")), "#NAME?");
+    assert_eq!(shown(&wb), ["2336", "1284.8", "2337", "7"]);
+    // Once the name refers to cells, all of them are worked out.
+    wb.edit(Origin::User, |tx| {
+        tx.set_input(sheet, at("C1"), "10")?;
+        tx.define_name("支出", Some("=$C$1"), sheet)
+    })
+    .unwrap();
+    assert_eq!(shown(&wb), ["10", "5.5", "11", "7"]);
+    assert_eq!(wb.display(sheet, at("B1")), "11");
 }

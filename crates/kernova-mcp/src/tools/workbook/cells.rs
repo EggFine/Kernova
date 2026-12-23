@@ -382,7 +382,7 @@ fn clear_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolErr
     // Only cells that hold something or have a format are there to clear.
     let ranges: Vec<CellRange> = ranges
         .into_iter()
-        .filter_map(|range| used_part(sheet, range))
+        .filter_map(|range| used_part(open.content, sheet, range))
         .collect();
     let cells: Vec<CellRef> = sheet
         .cells()

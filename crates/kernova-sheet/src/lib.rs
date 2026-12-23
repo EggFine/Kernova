@@ -8,11 +8,13 @@
 //!
 //! Formulas are read by [`formula::parse`] into a tree that prints back as
 //! text, and evaluated with Excel's rules for the functions in
-//! [`formula::FUNCTIONS`]. The workbook recalculates every formula after
-//! each edit; a formula that refers to itself, directly or through other
-//! cells, gives [`CellError::Circular`]. Formulas Kernova cannot evaluate
-//! (unknown functions, array constants, table references) keep the value
-//! they had, as read from a file.
+//! [`formula::FUNCTIONS`]. After each edit the workbook recalculates the
+//! formulas that depend on what changed; a formula that refers to itself,
+//! directly or through other cells, gives [`CellError::Circular`]. One that
+//! gives an array spills it over the empty cells around it
+//! ([`Workbook::spill_at`]). Formulas Kernova cannot evaluate (unknown
+//! functions, table references) keep the value they had, as read from a
+//! file.
 //!
 //! Every change goes through [`Workbook::edit`], which records a
 //! [`Transaction`]; [`History`] undoes and redoes them exactly, and a
@@ -23,8 +25,10 @@
 //! [`format`] shows values in Excel's General format and in common number
 //! formats; [`csv`] reads and writes CSV.
 
+mod arrays;
 mod attribute;
 mod beside;
+mod calc;
 mod cell;
 mod cells;
 mod changes;
@@ -56,9 +60,10 @@ mod transaction;
 mod workbook;
 
 pub use attribute::{KindAttribute, ObjectAttribute};
+pub use calc::Calculation;
 pub use cell::{
-    BadAddress, Cell, CellContent, CellError, CellRange, CellRef, MAX_COLS, MAX_ROWS, Value,
-    column_name, parse_column,
+    BadAddress, Cell, CellContent, CellError, CellRange, CellRef, Extent, MAX_COLS, MAX_ROWS,
+    Value, column_name, parse_column,
 };
 pub use cells::Cells;
 pub use changes::{Changes, SheetChanges};
@@ -66,7 +71,7 @@ pub use chart::{ChartRange, SeriesIn};
 pub use comments::Note;
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
-pub use input::{Input, parse_input, parse_number};
+pub use input::{Input, long_digits, parse_input, parse_input_in, parse_number, typed_text};
 pub use lay::{EMU_PER_PIXEL, column_pixels, row_pixels};
 pub use object::{Anchor, Corner, Object, ObjectId, ObjectKind, SheetShape};
 pub use objects::Arrange;

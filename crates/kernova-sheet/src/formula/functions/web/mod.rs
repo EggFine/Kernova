@@ -3,7 +3,7 @@
 mod xml;
 mod xpath;
 
-use super::{Args, Call, Category::*, Func, NEW, func};
+use super::{Args, Call, Category::*, Func, GOES_OUT, NEW, func};
 use crate::formula::text_value::number_in;
 use crate::formula::value::{Array, Res, Val, to_text};
 use crate::{CellError, Value};
@@ -33,7 +33,7 @@ pub(super) const FUNCS: &[Func] = &[
         "从网址读取数据。Kernova 不会自己为公式上网，目前总是返回 #BLOCKED!。",
         Call::Each(web_service),
     )
-    .with(NEW),
+    .with(NEW | GOES_OUT),
 ];
 
 /// Text as it may stand in an address: everything but the characters RFC

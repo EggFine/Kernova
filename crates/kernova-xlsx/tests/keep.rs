@@ -6,8 +6,8 @@
 
 use kernova_ooxml::xml::{Element, parse};
 use kernova_sheet::{
-    CellRange, CellRef, CellStyle, Color, History, Origin, SheetId, SortKey, SortOptions, Tx,
-    Workbook,
+    BorderKind, BorderLine, Calculation, CellRange, CellRef, CellStyle, Color, History, Origin,
+    SheetId, SortKey, SortOptions, ThemeColor, ThemeSlot, Tx, Workbook,
 };
 use kernova_xlsx::{Exported, FileKind, XlsxError, export, export_as, import};
 use std::collections::{BTreeMap, BTreeSet};
@@ -692,6 +692,16 @@ fn a_tables_columns_follow_with_the_formulas_that_name_them() {
 }
 
 #[test]
+fn an_array_formula_in_a_tables_heading_is_text_in_the_file() {
+    let mut book = Book::rich();
+    let sheet = book.sheet("明细");
+    book.edit(|tx| tx.set_array_formula(sheet, area("A1"), "\"品\"&\"名\""));
+    let parts = book.save();
+    let table = xml(&parts, "xl/tables/table1.xml");
+    assert_eq!(attrs(&table, "x:tableColumn", "name")[0], "品名");
+}
+
+#[test]
 fn a_slicer_goes_with_the_column_it_filters() {
     let mut book = Book::rich();
     let sheet = book.sheet("明细");
@@ -952,6 +962,94 @@ fn formats_in_a_choice_have_their_place() {
     assert!(style.italic && style.font_size == Some(12.0), "{style:?}");
 }
 
+/// The theme's colours stay the theme's: on the way in, in what is made of
+/// them here, and on the way out.
+#[test]
+fn colours_go_on_following_the_theme() {
+    let accent = |slot: ThemeSlot| Some(Color::theme(slot));
+    let mut book = Book::rich();
+    let sheet = book.sheet("销售");
+    let looks = |book: &Book| book.wb.cell_style(sheet, at("A1")).clone();
+    // As the file's own theme has it, not Office's.
+    assert_eq!(looks(&book).fill, accent(ThemeSlot::Accent1));
+    assert_eq!(looks(&book).fill.unwrap().to_hex(), "156082");
+    assert_eq!(looks(&book).color, accent(ThemeSlot::Background1));
+    let tab = book.wb.sheet(sheet).unwrap().props().tab_color;
+    assert_eq!(tab, accent(ThemeSlot::Accent1));
+
+    let lighter = Color::theme(ThemeColor::lighter(ThemeSlot::Accent6, 0.4));
+    book.edit(|tx| {
+        tx.set_tab_color(sheet, Some(lighter))?;
+        tx.update_style(sheet, area("H9"), |style| {
+            style.fill = Some(lighter);
+            style.color = accent(ThemeSlot::Text2);
+            style.borders.top = Some(BorderLine {
+                kind: BorderKind::Thin,
+                color: Some(Color::theme(ThemeColor::darker(ThemeSlot::Accent2, 0.25))),
+            });
+        })
+    });
+    let parts = book.save();
+    let styles = text(&parts, "xl/styles.xml");
+    for written in [
+        r#"<fgColor theme="9" tint="0.3999755851924192"/>"#,
+        r#"<color theme="3"/>"#,
+        r#"<color theme="5" tint="-0.249977111117893"/>"#,
+    ] {
+        assert!(styles.contains(written), "{written}: {styles}");
+    }
+    let sheet1 = text(&parts, "xl/worksheets/sheet1.xml");
+    let tab = r#"<tabColor theme="9" tint="0.3999755851924192"/>"#;
+    assert!(sheet1.contains(tab), "{sheet1}");
+    let again = import(&export(&book.wb).unwrap()).unwrap().workbook;
+    let first = again.sheets()[0].id();
+    let looks_of = |style: &CellStyle| (style.fill, style.color, style.borders);
+    assert_eq!(
+        looks_of(again.cell_style(first, at("H9"))),
+        looks_of(book.wb.cell_style(sheet, at("H9")))
+    );
+
+    // Another theme changes them all.
+    let mut theme = book.wb.theme().clone();
+    theme.colors.accents[0] = Color::rgb(1, 2, 3);
+    book.edit(|tx| tx.set_theme(theme));
+    assert_eq!(looks(&book).fill.unwrap(), Color::theme(ThemeSlot::Accent1));
+    assert_eq!(looks(&book).fill.unwrap().to_hex(), "010203");
+}
+
+/// A file with no theme has its colours written as they look, and one with
+/// its own list of old colours has those.
+#[test]
+fn colours_without_a_theme() {
+    let mut book = Book::open(rich_with(&[
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>"#,
+            "",
+        ),
+        (
+            "xl/styles.xml",
+            r#"<fgColor theme="4"/>"#,
+            r#"<fgColor indexed="9"/>"#,
+        ),
+        (
+            "xl/styles.xml",
+            "<mruColors>",
+            r#"<indexedColors><rgbColor rgb="00000000"/><rgbColor rgb="00FFFFFF"/><rgbColor rgb="00FF0000"/><rgbColor rgb="0000FF00"/><rgbColor rgb="000000FF"/><rgbColor rgb="00FFFF00"/><rgbColor rgb="00FF00FF"/><rgbColor rgb="0000FFFF"/><rgbColor rgb="00000000"/><rgbColor rgb="00123456"/></indexedColors><mruColors>"#,
+        ),
+    ]));
+    let sheet = book.sheet("销售");
+    let fill = book.wb.cell_style(sheet, at("A1")).fill;
+    assert_eq!(fill, Color::from_hex("123456"));
+    book.edit(|tx| {
+        tx.update_style(sheet, area("H9"), |style| {
+            style.fill = Some(Color::theme(ThemeSlot::Accent2));
+        })
+    });
+    let styles = text(&unpack(&export(&book.wb).unwrap()), "xl/styles.xml").to_owned();
+    assert!(styles.contains(r#"<fgColor rgb="FFED7D31"/>"#), "{styles}");
+}
+
 /// Rows and cells may leave out where they are.
 #[test]
 fn cells_without_places_get_them_when_one_goes() {
@@ -1124,6 +1222,37 @@ fn a_file_that_counts_from_1904_stays_one() {
     // As old as the date in B8, which is written as it was.
     assert!(cells.contains(r#"<c r="B8" s="8"><v>46378</v></c>"#));
     assert!(cells.contains("<v>44916</v>"), "{cells}");
+    let workbook = text(&parts, "xl/workbook.xml");
+    assert!(workbook.contains(r#"date1904="1""#), "{workbook}");
+    // A number is the same day whatever it looks like, and days before the
+    // first have a minus.
+    book.edit(|tx| {
+        tx.set_input(
+            sheet,
+            at("B10"),
+            "=TEXT(B9*1,\"yyyy-mm-dd\")&TEXT(-0.5,\"h:mm\")",
+        )
+    });
+    assert_eq!(book.wb.display(sheet, at("B10")), "2026-12-22-12:00");
+    // As a new file, and with the days counted from 1900.
+    let options = book.wb.calculation();
+    let mut new = book.wb.clone();
+    new.set_source(None);
+    let read = import(&export(&new).unwrap()).unwrap().workbook;
+    assert_eq!(read.calculation(), options);
+    let first = read.sheets()[0].id();
+    assert_eq!(
+        read.display(first, at("B9")),
+        book.wb.display(sheet, at("B9"))
+    );
+    book.wb.set_calculation(Calculation {
+        from_1904: false,
+        ..options
+    });
+    assert_eq!(book.wb.display(sheet, at("B10")), "#VALUE!");
+    assert!(book.wb.display(sheet, at("B9")).contains("2022"));
+    let workbook = text(&book.save(), "xl/workbook.xml").to_owned();
+    assert!(!workbook.contains("date1904"), "{workbook}");
 }
 
 // ----- Files that are not what they should be ---------------------------------------------------------

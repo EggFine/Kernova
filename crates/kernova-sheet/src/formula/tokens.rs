@@ -6,7 +6,8 @@
 //! and names. Their references still have to follow the cells. This finds
 //! them and leaves every other character alone.
 
-use super::ast::{Addr, Area, Line};
+use super::ast::{Addr, Area, Line, write_sheet};
+use super::refs::write_run;
 use crate::cell::{MAX_COLS, MAX_ROWS, parse_column};
 use std::ops::Range;
 
@@ -18,6 +19,18 @@ pub(crate) enum Named {
     One(String),
     /// `一月:三月!A1`, the same cells of a run of sheets.
     Run(String, String),
+}
+
+impl Named {
+    /// Writes a reference to cells there.
+    pub fn write(&self, out: &mut String, area: Area) {
+        match self {
+            Named::Own => {}
+            Named::One(name) => write_sheet(out, name),
+            Named::Run(a, b) => return write_run(out, a, b, area),
+        }
+        area.write(out);
+    }
 }
 
 /// A reference found in formula text.

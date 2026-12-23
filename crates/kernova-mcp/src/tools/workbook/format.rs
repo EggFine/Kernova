@@ -289,7 +289,7 @@ fn format_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolEr
         });
     let ranges = ranges
         .into_iter()
-        .map(|range| workable(sheet, range))
+        .map(|range| workable(open.content, sheet, range))
         .collect::<Result<Vec<_>, _>>()?;
     check_count(ranges.iter().map(CellRange::len).sum())?;
     let id = sheet.id();
@@ -406,7 +406,7 @@ fn merge_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolErr
     }
     let mut areas = Vec::new();
     for range in ranges {
-        let range = workable(sheet, range)?;
+        let range = workable(open.content, sheet, range)?;
         if action == Action::EachRow {
             if range.rows() > MAX_LINES {
                 return Err(ToolError::new(format!(
@@ -441,7 +441,7 @@ fn merge_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolErr
     let around = areas
         .iter()
         .copied()
-        .reduce(both)
+        .reduce(CellRange::around)
         .expect("there is a range to merge");
     let lost: Vec<String> = sheet
         .cells()

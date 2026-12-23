@@ -3,6 +3,7 @@
 use crate::StyleId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 /// Rows a sheet may have, as in Excel.
@@ -177,6 +178,29 @@ impl CellRange {
             && other.start.col <= self.end.col
     }
 
+    /// The smallest range that takes in this one and another.
+    pub fn around(self, other: CellRange) -> CellRange {
+        let (a, b) = (self, other);
+        CellRange {
+            start: CellRef::new(a.start.row.min(b.start.row), a.start.col.min(b.start.col)),
+            end: CellRef::new(a.end.row.max(b.end.row), a.end.col.max(b.end.col)),
+        }
+    }
+
+    /// The cells it shares with another range.
+    pub fn shared(&self, other: CellRange) -> Option<CellRange> {
+        self.intersects(&other).then(|| CellRange {
+            start: CellRef::new(
+                self.start.row.max(other.start.row),
+                self.start.col.max(other.start.col),
+            ),
+            end: CellRef::new(
+                self.end.row.min(other.end.row),
+                self.end.col.min(other.end.col),
+            ),
+        })
+    }
+
     pub fn is_valid(&self) -> bool {
         self.start.is_valid()
             && self.end.is_valid()
@@ -185,7 +209,7 @@ impl CellRange {
     }
 
     /// Every cell, row by row.
-    pub fn iter(&self) -> impl Iterator<Item = CellRef> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = CellRef> + use<> {
         let (r0, r1, c0, c1) = (self.start.row, self.end.row, self.start.col, self.end.col);
         (r0..=r1).flat_map(move |row| (c0..=c1).map(move |col| CellRef::new(row, col)))
     }
@@ -392,7 +416,51 @@ pub enum CellContent {
         /// The value the formula gave when last calculated (or, for a
         /// formula Kernova cannot evaluate, the value the file had).
         cached: Value,
+        /// The cells it fills, if it was entered with Ctrl+Shift+Enter;
+        /// any other formula spills over as many as it gives values for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fills: Option<Extent>,
     },
+}
+
+/// How many rows and columns an array formula of the old kind fills,
+/// however many values it gives: one value goes into all of them, and those
+/// there is no value for show `#N/A`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Extent {
+    rows: NonZeroU32,
+    cols: NonZeroU32,
+}
+
+impl CellContent {
+    pub fn is_formula(&self) -> bool {
+        matches!(self, CellContent::Formula { .. })
+    }
+}
+
+impl Extent {
+    /// That of a range.
+    pub fn of(range: CellRange) -> Self {
+        let one = NonZeroU32::MIN;
+        Extent {
+            rows: one.saturating_add(range.rows() - 1),
+            cols: one.saturating_add(range.cols() - 1),
+        }
+    }
+
+    pub fn rows(self) -> u32 {
+        self.rows.get()
+    }
+
+    pub fn cols(self) -> u32 {
+        self.cols.get()
+    }
+
+    /// The cells filled from a cell on; `None` where the sheet ends before.
+    pub fn from(self, start: CellRef) -> Option<CellRange> {
+        let end = start.offset(i64::from(self.rows()) - 1, i64::from(self.cols()) - 1)?;
+        Some(CellRange { start, end })
+    }
 }
 
 impl Default for CellContent {
@@ -423,8 +491,18 @@ impl Cell {
             content: CellContent::Formula {
                 text: text.into(),
                 cached: Value::Empty,
+                fills: None,
             },
             style: StyleId::DEFAULT,
+        }
+    }
+
+    /// The cells the formula here fills, if it was entered with
+    /// Ctrl+Shift+Enter.
+    pub fn fills(&self) -> Option<Extent> {
+        match &self.content {
+            CellContent::Formula { fills, .. } => *fills,
+            CellContent::Value(_) => None,
         }
     }
 

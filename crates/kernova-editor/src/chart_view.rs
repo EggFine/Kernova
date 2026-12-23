@@ -31,7 +31,9 @@ pub(crate) fn lay_out(
 ) -> Picture {
     let env = Env {
         fonts: &TextSystemFonts { fonts, text_system },
-        numerals: &SheetNumerals,
+        numerals: &SheetNumerals {
+            from_1904: chart.date1904,
+        },
         family: family.0,
         east_asian: family.1,
         phrases: &Phrases::chinese(),
@@ -127,7 +129,9 @@ pub fn chart_tile(
     let chart = tile_chart(kind);
     let env = Env {
         fonts: &NoFonts,
-        numerals: &SheetNumerals,
+        numerals: &SheetNumerals {
+            from_1904: chart.date1904,
+        },
         family: "",
         east_asian: "",
         phrases: &Phrases::chinese(),

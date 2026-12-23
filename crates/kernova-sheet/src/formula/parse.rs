@@ -17,9 +17,18 @@ pub enum ParseError {
 
 /// Formulas longer than Excel allows are refused.
 const MAX_FORMULA_CHARS: usize = 8192;
-/// Nesting deeper than this is refused, which keeps parsing and
-/// evaluation well within the stack.
-const MAX_NESTING: usize = 64;
+/// Functions within functions, as Excel counts them: 64 levels in the
+/// outermost one.
+const MAX_CALLS: usize = 65;
+/// Nesting of any kind deeper than this is refused, parentheses and signs
+/// included.
+const MAX_NESTING: usize = 256;
+/// As is more than this after a single value.
+const MAX_RUN: usize = 16;
+/// And a tree higher than this, operators included. What goes through one
+/// goes a call deeper for each level, and has to do with a small stack: half
+/// a megabyte in the threads of a pool.
+const MAX_HEIGHT: usize = 512;
 
 /// Parses a formula, with or without its leading `=`.
 pub fn parse(text: &str) -> Result<Expr, ParseError> {
@@ -31,6 +40,7 @@ pub fn parse(text: &str) -> Result<Expr, ParseError> {
         chars: text.chars().collect(),
         pos: 0,
         depth: 0,
+        calls: 0,
     };
     parser.skip_spaces();
     if parser.at_end() {
@@ -41,13 +51,33 @@ pub fn parse(text: &str) -> Result<Expr, ParseError> {
     if !parser.at_end() {
         return Err(parser.unexpected());
     }
-    Ok(expr)
+    // Every level takes a character.
+    match parser.chars.len() <= MAX_HEIGHT || height(&expr) <= MAX_HEIGHT {
+        true => Ok(expr),
+        false => Err(too_deep()),
+    }
+}
+
+fn too_deep() -> ParseError {
+    ParseError::Syntax("公式嵌套太深".into())
+}
+
+/// How many levels a tree has.
+fn height(expr: &Expr) -> usize {
+    let mut most = 0;
+    let mut left = vec![(expr, 1)];
+    while let Some((expr, level)) = left.pop() {
+        most = most.max(level);
+        left.extend(expr.parts().into_iter().map(|part| (part, level + 1)));
+    }
+    most
 }
 
 struct Parser {
     chars: Vec<char>,
     pos: usize,
     depth: usize,
+    calls: usize,
 }
 
 fn is_word_char(c: char) -> bool {
@@ -70,11 +100,26 @@ fn may_be_reference(expr: &Expr) -> bool {
         | Expr::Apply(..)
         | Expr::Spilled(_)
         | Expr::Error(CellError::Ref) => true,
-        Expr::Binary(op, ..) => {
-            matches!(op, BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersect)
-        }
+        Expr::Chain(_, rest) => rest.first().is_some_and(|(op, _)| op.joins_references()),
         Expr::Paren(inner) => may_be_reference(inner),
         _ => false,
+    }
+}
+
+/// Counts what follows one value, as the signs in `5%%` and the calls in
+/// `f(1)(2)` do: each is a level of its own.
+fn longer(run: usize) -> Result<usize, ParseError> {
+    match run < MAX_RUN {
+        true => Ok(run + 1),
+        false => Err(too_deep()),
+    }
+}
+
+/// Values with operators of one precedence between them.
+fn chain(first: Expr, rest: Vec<(BinaryOp, Expr)>) -> Expr {
+    match rest.is_empty() {
+        true => first,
+        false => Expr::Chain(Box::new(first), rest),
     }
 }
 
@@ -129,20 +174,21 @@ impl Parser {
     fn nest(&mut self) -> Result<(), ParseError> {
         self.depth += 1;
         if self.depth > MAX_NESTING {
-            return Err(ParseError::Syntax("公式嵌套太深".into()));
+            return Err(too_deep());
         }
         Ok(())
     }
 
     fn expression(&mut self) -> Result<Expr, ParseError> {
         self.nest()?;
-        let result = self.comparison();
+        let result = super::with_stack(|| self.comparison());
         self.depth -= 1;
         result
     }
 
     fn comparison(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.concat()?;
+        let first = self.concat()?;
+        let mut rest = Vec::new();
         loop {
             self.skip_spaces();
             let op = match (self.peek(), self.peek_at(1)) {
@@ -152,66 +198,72 @@ impl Parser {
                 (Some('<'), _) => (BinaryOp::Lt, 1),
                 (Some('>'), _) => (BinaryOp::Gt, 1),
                 (Some('='), _) => (BinaryOp::Eq, 1),
-                _ => return Ok(left),
+                _ => return Ok(chain(first, rest)),
             };
             self.pos += op.1;
             let right = self.concat()?;
-            left = Expr::Binary(op.0, Box::new(left), Box::new(right));
+            rest.push((op.0, right));
         }
     }
 
     fn concat(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.additive()?;
+        let first = self.additive()?;
+        let mut rest = Vec::new();
         while self.eat('&') {
             let right = self.additive()?;
-            left = Expr::Binary(BinaryOp::Concat, Box::new(left), Box::new(right));
+            rest.push((BinaryOp::Concat, right));
         }
-        Ok(left)
+        Ok(chain(first, rest))
     }
 
     fn additive(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.multiplicative()?;
+        let first = self.multiplicative()?;
+        let mut rest = Vec::new();
         loop {
             let op = if self.eat('+') {
                 BinaryOp::Add
             } else if self.eat('-') {
                 BinaryOp::Sub
             } else {
-                return Ok(left);
+                return Ok(chain(first, rest));
             };
             let right = self.multiplicative()?;
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
+            rest.push((op, right));
         }
     }
 
     fn multiplicative(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.power()?;
+        let first = self.power()?;
+        let mut rest = Vec::new();
         loop {
             let op = if self.eat('*') {
                 BinaryOp::Mul
             } else if self.eat('/') {
                 BinaryOp::Div
             } else {
-                return Ok(left);
+                return Ok(chain(first, rest));
             };
             let right = self.power()?;
-            left = Expr::Binary(op, Box::new(left), Box::new(right));
+            rest.push((op, right));
         }
     }
 
     fn power(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.percent()?;
+        let first = self.percent()?;
+        let mut rest = Vec::new();
         while self.eat('^') {
             let right = self.percent()?;
-            left = Expr::Binary(BinaryOp::Pow, Box::new(left), Box::new(right));
+            rest.push((BinaryOp::Pow, right));
         }
-        Ok(left)
+        Ok(chain(first, rest))
     }
 
     fn percent(&mut self) -> Result<Expr, ParseError> {
         let mut expr = self.unary()?;
+        let mut run = 0;
         while self.eat('%') {
             expr = Expr::Percent(Box::new(expr));
+            run = longer(run)?;
         }
         Ok(expr)
     }
@@ -234,43 +286,47 @@ impl Parser {
     /// References put together with the operators that bind closest: a
     /// space, for the cells two of them share.
     fn reference(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.range()?;
+        let first = self.range()?;
+        let mut rest = Vec::new();
         loop {
             let before = self.pos;
             self.skip_spaces();
             let joined = self.pos > before
-                && may_be_reference(&left)
+                && may_be_reference(&first)
                 && self
                     .peek()
                     .is_some_and(|c| is_word_start(c) || c == '\'' || c == '(');
             if !joined {
                 self.pos = before;
-                return Ok(left);
+                return Ok(chain(first, rest));
             }
             let right = self.range()?;
-            left = Expr::Binary(BinaryOp::Intersect, Box::new(left), Box::new(right));
+            rest.push((BinaryOp::Intersect, right));
         }
     }
 
     /// A `:` between references that are not both plain cells.
     fn range(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.postfix()?;
-        while self.peek() == Some(':') && may_be_reference(&left) {
+        let first = self.postfix()?;
+        let mut rest = Vec::new();
+        while self.peek() == Some(':') && may_be_reference(&first) {
             self.pos += 1;
             let right = self.postfix()?;
             if !may_be_reference(&right) {
                 return Err(self.unexpected());
             }
-            left = Expr::Binary(BinaryOp::Range, Box::new(left), Box::new(right));
+            rest.push((BinaryOp::Range, right));
         }
-        Ok(left)
+        Ok(chain(first, rest))
     }
 
     /// `#` after a reference, and parentheses after something that gives a
     /// function.
     fn postfix(&mut self) -> Result<Expr, ParseError> {
         let mut expr = self.primary()?;
+        let mut run = 0;
         loop {
+            run = longer(run)?;
             match self.peek() {
                 Some('#') if may_be_reference(&expr) => {
                     self.pos += 1;
@@ -296,20 +352,21 @@ impl Parser {
             '#' => self.error_literal(),
             '(' => {
                 self.pos += 1;
-                let mut inner = self.expression()?;
+                let first = self.expression()?;
+                let mut rest = Vec::new();
                 // References in parentheses with commas between them are
                 // one reference to all of them.
-                while may_be_reference(&inner) && self.eat(',') {
+                while may_be_reference(&first) && self.eat(',') {
                     let next = self.expression()?;
                     if !may_be_reference(&next) {
                         return Err(self.unexpected());
                     }
-                    inner = Expr::Binary(BinaryOp::Union, Box::new(inner), Box::new(next));
+                    rest.push((BinaryOp::Union, next));
                 }
                 if !self.eat(')') {
                     return Err(self.unexpected());
                 }
-                Ok(Expr::Paren(Box::new(inner)))
+                Ok(Expr::Paren(Box::new(chain(first, rest))))
             }
             '{' => self.array(),
             '[' => Err(ParseError::Unsupported("外部工作簿或表格引用")),
@@ -615,12 +672,15 @@ impl Parser {
     /// Arguments up to the closing parenthesis. LAMBDA's may be names in
     /// brackets.
     fn arguments(&mut self, lambda: bool) -> Result<Vec<Expr>, ParseError> {
-        self.nest()?;
+        self.calls += 1;
+        if self.calls > MAX_CALLS {
+            return Err(too_deep());
+        }
         let mut args = Vec::new();
         self.skip_spaces();
         if self.peek() == Some(')') {
             self.pos += 1;
-            self.depth -= 1;
+            self.calls -= 1;
             return Ok(args);
         }
         loop {
@@ -653,7 +713,7 @@ impl Parser {
             }
             return Err(self.unexpected());
         }
-        self.depth -= 1;
+        self.calls -= 1;
         Ok(args)
     }
 

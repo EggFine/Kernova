@@ -15,6 +15,9 @@ pub(crate) struct Reading {
     pub time: Option<f64>,
     /// The number format Excel gives a cell this is typed into, if any.
     pub format: Option<&'static str>,
+    /// Whether it is a date without a year, which might as well be
+    /// something else: `1-2`, `MARCH1`.
+    pub no_year: bool,
 }
 
 /// The number a piece of text stands for where a number is needed.
@@ -162,6 +165,8 @@ struct Digits {
     decimals: bool,
     /// Whole digits only, so that a fraction may follow.
     whole: bool,
+    /// With `E` and a power of ten.
+    scientific: bool,
 }
 
 /// A number with what may stand around it: `-1,234.5`, `¥5`, `(12)`,
@@ -221,6 +226,7 @@ fn number(chars: &[char]) -> Option<Reading> {
         (_, Some(_), false) => Some("[$€-2]\\ #,##0;[Red]\\-[$€-2]\\ #,##0"),
         (_, Some(_), true) => Some("[$€-2]\\ #,##0.00;[Red]\\-[$€-2]\\ #,##0.00"),
         (_, None, decimals) if digits.grouped => Some(if decimals { "#,##0.00" } else { "#,##0" }),
+        _ if digits.scientific => Some("0.00E+00"),
         _ => under.map(|(_, under)| match under {
             ..10 => "# ?/?",
             10..100 => "# ??/??",
@@ -231,6 +237,7 @@ fn number(chars: &[char]) -> Option<Reading> {
         value: x,
         time: None,
         format,
+        no_year: false,
     })
 }
 
@@ -238,7 +245,7 @@ fn number(chars: &[char]) -> Option<Reading> {
 pub(super) const PRECISION: usize = 15;
 
 /// Digits as Excel reads them, those past the fifteenth taken as zeros.
-pub(super) fn cut(digits: &str) -> String {
+pub(crate) fn cut(digits: &str) -> String {
     let mut kept = 0;
     digits
         .chars()
@@ -305,6 +312,7 @@ fn digits(scan: &mut Scan) -> Option<Digits> {
         grouped,
         decimals,
         whole: !point && exponent.is_none() && !first.is_empty(),
+        scientific: exponent.is_some(),
     })
 }
 

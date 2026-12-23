@@ -16,9 +16,8 @@
 //! formulas that move point as far from their row as they did, as if they
 //! were copied there. What each becomes is written down with the sort.
 
-use crate::formula::refs::write_run;
+use crate::formula::Area;
 use crate::formula::tokens::{Found, Named, references};
-use crate::formula::{Area, ast};
 use crate::trail::{Change, Followed, MoveId};
 use crate::{CellRef, SheetId, same_sheet_name};
 use std::borrow::Cow;
@@ -103,15 +102,6 @@ type Pointed = (Named, Area);
 
 fn same(a: &str, b: &str) -> bool {
     a == b || same_sheet_name(a, b)
-}
-
-fn write(out: &mut String, sheet: &Named, area: Area) {
-    match sheet {
-        Named::Own => {}
-        Named::One(name) => ast::write_sheet(out, name),
-        Named::Run(a, b) => return write_run(out, a, b, area),
-    }
-    area.write(out);
 }
 
 impl<'a> Follow<'a> {
@@ -244,7 +234,7 @@ impl<'a> Follow<'a> {
                     }
                     if changed || returned != (sheet.clone(), *area) {
                         written.clear();
-                        write(&mut written, &returned.0, returned.1);
+                        returned.0.write(&mut written, returned.1);
                         first = (written != raw).then_some(written.as_str());
                     }
                 }
@@ -258,7 +248,7 @@ impl<'a> Follow<'a> {
                 after.reserve(text.len() + 8);
                 after.push_str(&text[told_after..span.start]);
                 match &next {
-                    Some((sheet, area)) => write(&mut after, sheet, *area),
+                    Some((sheet, area)) => sheet.write(&mut after, *area),
                     None => after.push_str("#REF!"),
                 }
                 told_after = span.end;
@@ -290,7 +280,7 @@ impl<'a> Follow<'a> {
             after.reserve(text.len() + 8);
             after.push_str(&text[told..span.start]);
             match &next {
-                Some((sheet, area)) => write(&mut after, sheet, *area),
+                Some((sheet, area)) => sheet.write(&mut after, *area),
                 None => after.push_str("#REF!"),
             }
             told = span.end;
