@@ -26,9 +26,10 @@ use list::{Listed, Row, rows};
 use neo_ui::split::{Split, SplitAxis, SplitEvent, SplitPane, SplitState};
 use neo_ui::{
     Button, Checkbox, ContextMenuExt as _, DropdownMenu as _, HoverRow, Menu, MenuItem, RowSurface,
-    SmoothScroll, SmoothScrollExt as _, more_button, track_open_row,
+    SmoothUniformListExt as _, SmoothUniformScroll, more_button, track_open_row,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops;
 use std::rc::Rc;
 
 actions!(kernova_styles, [ToggleStylePane]);
@@ -60,7 +61,9 @@ pub(super) struct StylePane {
     stop: Option<StyleId>,
     /// The row whose menu is open.
     open_menu: Option<StyleId>,
-    scroll: SmoothScroll,
+    scroll: SmoothUniformScroll,
+    /// The rows drawn last: only those in sight are.
+    drawn: ops::Range<usize>,
     split: Entity<SplitState>,
     _subscriptions: [Subscription; 2],
 }
@@ -103,7 +106,8 @@ impl StylePane {
             focus: BTreeMap::new(),
             stop: None,
             open_menu: None,
-            scroll: SmoothScroll::new(),
+            scroll: SmoothUniformScroll::new(),
+            drawn: 0..0,
             split,
             _subscriptions: [resized, changed],
         };
@@ -161,17 +165,25 @@ impl StylePane {
         stop.or(self.rows.first().map(|row| &row.id))
     }
 
+    /// The row that has the focus.
+    fn focused(&self, window: &Window) -> Option<usize> {
+        self.rows.iter().position(|row| {
+            let focus = self.focus.get(&row.id);
+            focus.is_some_and(|focus| focus.is_focused(window))
+        })
+    }
+
     /// Puts the focus on the row `steps` from the one that has it, or on the
     /// first or the last.
     fn step(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
-        let focused = self.rows.iter().position(|row| {
-            let focus = self.focus.get(&row.id);
-            focus.is_some_and(|focus| focus.is_focused(window))
-        });
-        let at = focused.unwrap_or(0).saturating_add_signed(steps).min(last);
+        let at = self
+            .focused(window)
+            .unwrap_or(0)
+            .saturating_add_signed(steps)
+            .min(last);
         self.focus_row(at, window, cx);
     }
 
@@ -183,13 +195,8 @@ impl StylePane {
         let focus = self.focus.entry(row.id.clone());
         let focus = focus.or_insert_with(|| cx.focus_handle()).clone();
         window.focus(&focus, cx);
-        self.scroll.scroll_to_item(at);
+        self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         cx.notify();
-    }
-
-    /// Whether one of its rows has the focus.
-    fn has_focus(&self, window: &Window) -> bool {
-        self.focus.values().any(|focus| focus.is_focused(window))
     }
 
     /// Puts the focus on the row that Tab goes to.
@@ -299,7 +306,9 @@ impl StylePane {
             .surface(RowSurface::Page)
             .selected(is_current)
             .track_focus(&focus.tab_stop(is_stop))
-            .role(Role::ListItem);
+            .role(Role::ListItem)
+            .aria_position_in_set(at + 1)
+            .aria_size_of_set(self.rows.len());
         let hover = element.hover_state();
         let menu_is_open = self.open_menu.as_ref() == Some(&id);
         let theme = cx.theme();
@@ -496,9 +505,19 @@ impl StylePane {
 
 impl Render for StylePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: Vec<AnyElement> = (0..self.rows.len())
-            .map(|at| self.row(at, window, cx))
-            .collect();
+        let rows = uniform_list(
+            "style-rows",
+            self.rows.len(),
+            cx.processor(|this: &mut Self, range: ops::Range<usize>, window, cx| {
+                this.drawn = range.clone();
+                range.map(|at| this.row(at, window, cx)).collect::<Vec<_>>()
+            }),
+        );
+        // The row with the focus may be scrolled out of sight, and then this
+        // hears the keys for it.
+        let unseen = self.focused(window).filter(|at| !self.drawn.contains(at));
+        let unseen = unseen.and_then(|at| self.focus.get(&self.rows[at].id));
+        let unseen = unseen.map(|focus| div().size_0().track_focus(focus));
         let theme = cx.theme();
         let (border, background) = (theme.border, theme.background);
         let clear = HoverRow::new("clear-all-formatting", window, cx)
@@ -538,8 +557,11 @@ impl Render for StylePane {
                     .px_1p5()
                     .pb_1p5()
                     .on_key_down(cx.listener(Self::pressed))
-                    .children(rows)
-                    .smooth_y_scrollbar_with(&self.scroll),
+                    .children(unseen)
+                    .child(
+                        rows.size_full()
+                            .smooth_scrollbar("style-scroll", &self.scroll),
+                    ),
             )
             .child(
                 h_flex()
@@ -572,7 +594,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let is_in_it =
-            (self.style_pane.as_ref()).is_some_and(|pane| pane.read(cx).has_focus(window));
+            (self.style_pane.as_ref()).is_some_and(|pane| pane.read(cx).focused(window).is_some());
         self.show_styles(!is_in_it, window, cx);
         if let Some(pane) = self.style_pane.clone() {
             pane.update(cx, |pane, cx| pane.enter(window, cx));

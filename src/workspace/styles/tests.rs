@@ -272,3 +272,55 @@ fn the_pane_lists_what_it_is_asked_for() {
         .collect();
     assert_eq!(kinds.len(), 2, "both kinds are listed");
 }
+
+#[gpui_kit::test]
+async fn of_a_long_list_only_the_rows_in_sight_are_drawn(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1300., cx).await;
+    let mut builder = Document::builder();
+    for n in 0..200 {
+        let id = StyleId::new(format!("S{n}"));
+        builder
+            .styles
+            .insert(Style::paragraph(id.clone(), format!("样式 {n}")));
+        builder.push(Paragraph::with_text("正文").with_style(id));
+    }
+    let doc = builder.build();
+    editor(&workspace, cx).update(cx, |editor, cx| editor.set_document(doc, cx));
+    act(window, cx, |window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_styles(true, window, cx);
+        });
+    });
+    let pane = cx.read(|cx| workspace.read(cx).style_pane.clone()).unwrap();
+    act(window, cx, |_, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.change_look(|look| look.listed = Listed::InUse, cx)
+        })
+    });
+    let shows = |name: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, _| window.try_find(name).is_some())
+            .unwrap()
+    };
+    assert!(shows("style-S0", cx) && !shows("style-S199", cx));
+    // The keys go through all of it.
+    press(window, "ctrl-alt-shift-s", cx);
+    press(window, "end", cx);
+    let scrolled = |last: bool, cx: &mut TestAppContext| {
+        (0..60).any(|_| {
+            settle(window, cx);
+            shows("style-S199", cx) == last && shows("style-S0", cx) != last
+        })
+    };
+    assert!(scrolled(true, cx));
+    // They still do once their row is scrolled out of sight.
+    act(window, cx, |_, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.scroll.scroll_to_top();
+            cx.notify();
+        })
+    });
+    assert!(scrolled(false, cx));
+    press(window, "up", cx);
+    press(window, "enter", cx);
+    assert_eq!(styles(&workspace, cx)[0], "S198");
+}
