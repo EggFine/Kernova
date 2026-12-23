@@ -40,11 +40,11 @@ mod table_style;
 pub mod text_box;
 
 pub use editor::{
-    CardColumn, CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, Editor, EditorEvent,
-    Formatting, MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings,
-    PageTextPlace, SCROLLBAR_WIDTH, SearchStatus, Selection, StyleLook, TableCommand, TablePlace,
-    author_color, change_case, comment_text, count_words, goes_round, new_style_id, next_case,
-    next_font_size, style_to_look,
+    CardColumn, CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, EditBy, Editor,
+    EditorEvent, Formatting, MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, PageScope,
+    PageSettings, PageTextPlace, SCROLLBAR_WIDTH, SearchStatus, Selection, StyleLook, TableCommand,
+    TablePlace, author_color, change_case, comment_text, count_words, goes_round, new_style_id,
+    next_case, next_font_size, style_to_look,
 };
 pub use style_sample::style_sample;
 

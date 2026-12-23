@@ -178,13 +178,19 @@ pub(crate) trait Surface {
         cx: &mut App,
     ) -> Ran;
 
-    /// Whether what was changed for `request` can be taken back.
     /// As [`FileWindow::settle`](crate::file_window::FileWindow::settle).
     fn settle(&mut self, _: &mut Window, _: &mut App) -> bool {
         true
     }
 
+    /// Whether what was changed for `request` can be taken back.
     fn request_state(&self, request: RequestId, cx: &App) -> RequestState;
+
+    /// How many of the things taken out for `request` the user has accepted
+    /// since, as tracked changes. Those stay gone when it is taken back.
+    fn accepted_of(&self, _: RequestId, _: &App) -> usize {
+        0
+    }
 
     /// Takes it back, if it can.
     fn take_back(&mut self, request: RequestId, window: &mut Window, cx: &mut App) -> bool;

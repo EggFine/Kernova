@@ -2529,7 +2529,7 @@ async fn ctrl_shift_enter_fills_the_cells_selected_with_one_formula(cx: &mut Tes
         book.read(cx).grid.clone().update(cx, |grid, _| {
             let grid = grid.delegate_mut();
             let sheet = grid.sheet;
-            let by = crate::file_window::By::Agent;
+            let by = crate::file_window::By::Agent("AI".into());
             grid.edit_by(by, |tx| tx.set_input(sheet, "C2".parse().unwrap(), "5"))
         })
     });

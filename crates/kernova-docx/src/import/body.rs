@@ -363,8 +363,8 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 .iter()
                 .enumerate()
                 .map(|(index, row)| TableRow {
-                    id: index as u64,
                     header: row.header,
+                    ..TableRow::new(index as u64)
                 })
                 .collect(),
             borders,

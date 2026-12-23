@@ -3,10 +3,10 @@
 
 use gpui_kit::{Entity, EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
 use kernova_document::{
-    Alignment, Document, FieldKind, IMAGE_CHAR, ListDef, ListRef, NumberFormat, Origin, PageEdge,
-    PageKind, PageText, Paragraph, Position, SectionStart, StyleId,
+    Alignment, Document, FieldKind, IMAGE_CHAR, ListDef, ListRef, Moment, NumberFormat, Origin,
+    PageEdge, PageKind, PageText, Paragraph, Position, Range, SectionStart, Stamp, StyleId, View,
 };
-use kernova_editor::{Editor, PageScope};
+use kernova_editor::{EditBy, Editor, PageScope};
 
 fn open(cx: &mut TestAppContext, doc: Document) -> (Entity<Editor>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -17,6 +17,14 @@ fn open(cx: &mut TestAppContext, doc: Document) -> (Entity<Editor>, &mut VisualT
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
     cx.run_until_parked();
     (editor, cx)
+}
+
+/// The assistant's edits, tracked only if the document says so.
+fn by_ai() -> EditBy {
+    EditBy {
+        stamp: Stamp::new("AI 助手", Moment::new(0, 0)),
+        always: false,
+    }
 }
 
 fn text(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
@@ -308,7 +316,7 @@ fn what_the_assistant_edits_for_a_request_is_one_step(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             editor.update(cx, |editor, cx| {
                 editor
-                    .edit_document_for(request, window, cx, |tx| {
+                    .edit_document_for(request, by_ai(), window, cx, |tx| {
                         let start = tx.doc().start();
                         tx.insert_text(start, new)
                     })
@@ -395,8 +403,9 @@ fn undone_to_what_is_in_the_file_nothing_is_left_to_save(cx: &mut TestAppContext
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
             let start = editor.document().start();
-            let edit =
-                editor.edit_document_for(request, window, cx, |tx| tx.insert_text(start, "二"));
+            let edit = editor.edit_document_for(request, by_ai(), window, cx, |tx| {
+                tx.insert_text(start, "二")
+            });
             edit.unwrap();
             assert!(editor.is_modified());
             assert!(editor.take_back(request, window, cx));
@@ -418,7 +427,7 @@ fn what_the_assistant_wrote_and_was_typed_into_stays(cx: &mut TestAppContext) {
     let request = RequestId::new();
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            let written = editor.edit_document_for(request, window, cx, |tx| {
+            let written = editor.edit_document_for(request, by_ai(), window, cx, |tx| {
                 let first = tx.doc().start().block;
                 tx.insert_paragraphs(Some(first), vec![Paragraph::with_text("写好的")])
             });
@@ -1250,4 +1259,40 @@ fn a_link_put_in_at_the_cursor_shows_its_address(cx: &mut TestAppContext) {
     // The cursor is after the link, out of it.
     type_text(&editor, cx, "。");
     assert_eq!(links_of(&editor, cx).last(), Some(&("。".into(), None)));
+}
+
+#[gpui_kit::test]
+fn edits_of_an_ai_are_tracked_where_that_is_wanted(cx: &mut TestAppContext) {
+    for (says_so, always) in [(false, false), (true, false), (false, true)] {
+        let mut doc = Document::new();
+        doc.edit(Origin::User, |tx| {
+            tx.update_settings(|settings| settings.track_changes = says_so)?;
+            tx.insert_text(tx.doc().start(), "一二三")
+        })
+        .unwrap();
+        let (editor, cx) = open(cx, doc);
+        let request = kernova_document::RequestId::new();
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let start = editor.document().start();
+                let first = Range::new(start, Position::new(start.block, 3));
+                let by = EditBy { always, ..by_ai() };
+                editor
+                    .edit_document_for(request, by, window, cx, |tx| tx.delete(first))
+                    .unwrap();
+            });
+        });
+        editor.update(cx, |editor, _| {
+            let tracked = editor.document().tracked_changes();
+            let by: Vec<_> = tracked.iter().map(|it| it.by.author.name()).collect();
+            let wanted: &[&str] = if says_so || always {
+                &["AI 助手"]
+            } else {
+                &[]
+            };
+            assert_eq!(by, wanted);
+            let seen = editor.document().shown(View::Final);
+            assert_eq!(seen.plain_text(), "二三");
+        });
+    }
 }

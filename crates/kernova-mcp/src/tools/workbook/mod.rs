@@ -43,6 +43,7 @@ impl File for Workbook {
         sheets::TOOLS,
         data::TOOLS,
         Files::<Self>::TOOLS,
+        Files::<Self>::HEADLESS,
     ];
 
     fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {

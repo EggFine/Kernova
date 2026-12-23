@@ -826,7 +826,7 @@ impl WorkbookWindow {
         }
         let csv_loses = file.format == WorkbookFormat::Csv
             && self.csv_agreed.as_ref() != Some(&file.path)
-            && loses_in_csv(&self.sheet_grid(cx).workbook);
+            && kernova_format::workbook::loses_in_csv(&self.sheet_grid(cx).workbook);
         if csv_loses {
             let sheet = self.sheet_grid(cx).current_sheet().name().to_owned();
             self.ask(
@@ -1065,17 +1065,6 @@ enum Answer {
     Primary,
     Danger,
     Normal,
-}
-
-/// Whether saving the workbook as CSV loses anything but the shown sheet's
-/// plain values: other sheets, formulas, or formatting.
-fn loses_in_csv(workbook: &Workbook) -> bool {
-    workbook.sheets().len() > 1
-        || workbook.sheets().iter().any(|sheet| {
-            sheet
-                .cells()
-                .any(|(_, cell)| cell.formula_text().is_some() || !cell.style.is_default())
-        })
 }
 
 /// A number as Excel's status bar shows it.

@@ -212,7 +212,7 @@ impl SheetGrid {
         self.let_go_of_zooms(&transaction);
         match by {
             By::Assistant(request) => self.history.record_for(request, transaction),
-            By::Agent => self.history.record(transaction),
+            By::Agent(_) => self.history.record(transaction),
         }
         self.after_change();
         let active = self.workbook.active();
