@@ -12,6 +12,8 @@ fontdb = "0.24"
 gpui-kit.workspace = true
 # Turns BMP and TIFF pictures into pixels for PDFs, which cannot hold them.
 image = { version = "0.25", default-features = false, features = ["bmp", "tiff"] }
+# Charts, for laying them out.
+kernova-chart.workspace = true
 kernova-document.workspace = true
 # Shapes and charts: their geometry, fills, outlines and effects.
 kernova-drawing = { workspace = true, features = ["fonts"] }
@@ -35,6 +37,7 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 # Read back the PDFs the tests write, and the presentations they print.
 kernova-pdf.workspace = true
 kernova-pptx.workspace = true
+kernova-shapes.workspace = true
 kernova-xlsx.workspace = true
 
 # Prints how fast a long document opens and takes keys.

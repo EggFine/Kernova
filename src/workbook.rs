@@ -14,6 +14,7 @@ mod functions;
 mod grid;
 mod lines;
 mod names;
+mod objects;
 mod paste;
 mod print;
 mod ribbon;
@@ -91,6 +92,7 @@ pub fn bind_keys(cx: &mut App) {
     sort::bind_keys(cx);
     formulas::bind_keys(cx);
     names::bind_keys(cx);
+    objects::bind_keys(cx);
     crate::assistant::bind_keys(CONTEXT, cx);
 }
 
@@ -188,6 +190,8 @@ pub struct WorkbookWindow {
     /// The right-click menu, while it is open.
     context_menu: Option<neo_ui::PointMenu>,
     find: find::FindBar,
+    /// The charts, shapes and pictures over the sheet shown.
+    objects: objects::Objects,
     print: print::PrintState,
     /// 视图 → 编辑栏.
     formula_bar_shown: bool,
@@ -219,10 +223,14 @@ impl WorkbookWindow {
                     this.refresh_found(cx);
                 }
             }
-            let (pasted, problem) = grid.update(cx, |grid, _| {
+            let (pasted, problem, objects) = grid.update(cx, |grid, _| {
                 let book = grid.delegate_mut();
-                (book.pasted.take(), book.problem.take())
+                let objects = std::mem::take(&mut book.objects_pasted);
+                (book.pasted.take(), book.problem.take(), objects)
             });
+            if objects {
+                this.paste_objects(&objects::PasteObjects, window, cx);
+            }
             if let Some(range) = pasted {
                 this.select_pasted(range, cx);
             }
@@ -260,6 +268,7 @@ impl WorkbookWindow {
             home: ribbon::HomeTab::new(window),
             context_menu: None,
             find: find::FindBar::new(window, cx),
+            objects: objects::Objects::new(window, cx),
             print: print::PrintState::new(cx),
             formula_bar_shown: true,
             sheet_bounds: Rc::default(),
@@ -294,8 +303,10 @@ impl WorkbookWindow {
         window.set_window_title(&format!("{}{} - Kernova", self.display_name(), modified));
     }
 
+    /// Gives the keys back to the sheet: to the objects selected over it,
+    /// or to its cells.
     fn focus_grid(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.grid.focus_handle(cx), cx);
+        self.focus_sheet(window, cx);
     }
 
     fn notify(&self, toast: Toast, window: &mut Window, cx: &mut App) {
@@ -456,6 +467,7 @@ impl WorkbookWindow {
             return false;
         }
         self.views.insert(now, state);
+        self.objects.leave();
         let restored = self.views.get(&sheet).cloned();
         self.grid.update(cx, |grid, cx| {
             grid.cancel_edit(window, cx);
@@ -582,6 +594,7 @@ impl WorkbookWindow {
                         });
                         let told = workspace::told_on_opening(&imported.kept, &imported.warnings);
                         this.views.clear();
+                        this.objects.reset();
                         this.grid.update(cx, |grid, cx| {
                             *grid.delegate_mut() = SheetGrid::new(imported.workbook);
                             SheetGrid::push_shape(grid, cx);
@@ -1285,6 +1298,7 @@ impl Render for WorkbookWindow {
         let tabs = self.sheet_tabs(cx);
         let status = self.status_bar(window, cx);
         let find_bar = self.find_bar(cx);
+        let sheet = self.sheet_area(cx);
         let backstage = self
             .print
             .backstage
@@ -1342,7 +1356,7 @@ impl Render for WorkbookWindow {
                                     .min_w_0()
                                     .when(self.formula_bar_shown, |sheet| sheet.child(formula_bar))
                                     .children(find_bar)
-                                    .child(self.sheet_area(cx))
+                                    .child(sheet)
                                     .child(tabs)
                                     .into_any_element(),
                             ),
@@ -1358,7 +1372,7 @@ impl Render for WorkbookWindow {
 impl WorkbookWindow {
     /// The grid, where the format painter takes its formats once the mouse
     /// is let go.
-    fn sheet_area(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn sheet_area(&mut self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("sheet-area")
             .flex_1()
@@ -1372,6 +1386,7 @@ impl WorkbookWindow {
                 }
             }))
             .child(self.grid.clone())
+            .child(self.object_layer(cx))
             .child({
                 let bounds = self.sheet_bounds.clone();
                 canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
