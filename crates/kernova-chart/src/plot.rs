@@ -9,6 +9,7 @@ mod radar;
 mod trees;
 
 use crate::axes::{Plane, Ruler, Rulers};
+use crate::dense;
 use crate::labels::{self, Anchor, Spot};
 use crate::layout::Layout;
 use crate::look;
@@ -189,6 +190,7 @@ pub(crate) fn draw_on_axes(
             _ => continue,
         }
         extras::draw(layout, &mut drawing, &plane);
+        dense::thin(&mut drawing.marks);
         layout.taken.add(&drawing.marks);
         layout.marks.append(&mut drawing.marks);
         anchored.push((group, drawing.spots));
@@ -215,6 +217,7 @@ pub(crate) fn draw(layout: &mut Layout, _: &Rulers, plot: Rect) {
             Kind::Radar { filled } => radar::draw(layout, &mut drawing, *filled, plot),
             _ => continue,
         }
+        dense::thin(&mut drawing.marks);
         layout.taken.add(&drawing.marks);
         layout.marks.append(&mut drawing.marks);
         labels::draw(layout, group, &drawing.spots, plot);
