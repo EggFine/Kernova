@@ -9,12 +9,13 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, SharedString, TestAppContext};
 use neo_look::{Accent, Hex, Look, Mode, Motion, Roundness, Scale, Tone};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn init(cx: &mut TestAppContext) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "kernova-settings-{}-{}",
         std::process::id(),
-        rand_tag()
+        own_tag()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("make the folder");
@@ -35,10 +36,10 @@ fn init(cx: &mut TestAppContext) -> PathBuf {
 }
 
 /// A tag of the test's own for its folder.
-fn rand_tag() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos() as u64)
+fn own_tag() -> u64 {
+    // Counted, since tests that start together can read the same time.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn settle(cx: &mut TestAppContext) {

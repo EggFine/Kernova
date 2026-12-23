@@ -7,7 +7,7 @@
 //! edit goes through only if [`DocumentPart::holds`] finds everything else
 //! as it was, whatever the tool meant to do.
 
-use kernova_document::{Block, BlockId, Document, Range, Section, SectionId};
+use kernova_document::{Block, BlockId, Document, Range, Section, SectionId, StoryId};
 use std::collections::BTreeSet;
 
 /// The paragraphs of a document the assistant may work on.
@@ -85,7 +85,9 @@ impl DocumentPart {
     /// Whether everything outside the part is in `after` as it was in
     /// `before`: the other paragraphs, their order and their tables, the
     /// texts beside the body, the sections with their pages and headers, and
-    /// the styles; and whether whatever is new is where the part is.
+    /// the styles; and whether whatever is new is where the part is. Only the
+    /// comments on nothing but the part may be gone, with the text they were
+    /// on.
     pub fn holds(&self, before: &Document, after: &Document) -> bool {
         // The places between the paragraphs outside, counted from the
         // start, that something of the part is in.
@@ -125,10 +127,20 @@ impl DocumentPart {
             .styles()
             .iter()
             .all(|style| after.styles().get(&style.id) == Some(style));
-        let beside_kept = before.stories().eq(after.stories())
-            && before
+        let gone = self.own_comments(before, &outside);
+        let stays = |id: StoryId| after.story(id).is_some() || !gone.contains(&id);
+        let beside_kept = before
+            .stories()
+            .filter(|(id, _)| stays(*id))
+            .eq(after.stories())
+            && after
                 .stories()
-                .all(|(id, _)| before.story(id) == after.story(id));
+                .all(|(id, _)| before.story(id) == after.story(id))
+            && before
+                .comments()
+                .iter()
+                .filter(|(id, _)| stays(**id))
+                .eq(after.comments());
         seen == outside.len()
             && beside_kept
             && tables_kept
@@ -137,6 +149,20 @@ impl DocumentPart {
             && sections(before) == sections(after)
             && before.settings() == after.settings()
             && before.meta() == after.meta()
+    }
+
+    /// The comments, with their replies, that are on none of the paragraphs
+    /// `outside`.
+    fn own_comments(&self, doc: &Document, outside: &[&Block]) -> BTreeSet<StoryId> {
+        let others = outside.iter().filter_map(|block| block.as_paragraph());
+        let others: BTreeSet<StoryId> = others
+            .flat_map(|paragraph| paragraph.comment_ranges())
+            .map(|(id, _)| id)
+            .collect();
+        let threads = doc.comment_threads().into_iter();
+        let own = threads.filter(|thread| !others.contains(&thread.id));
+        own.flat_map(|thread| thread.comments().collect::<Vec<_>>())
+            .collect()
     }
 
     /// Takes in the paragraphs an edit added.

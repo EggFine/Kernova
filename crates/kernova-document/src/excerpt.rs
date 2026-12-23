@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 impl Document {
     /// The document with only the paragraphs of the body `kept` picks, which keep their
     /// ids, their order and their formatting, and with nothing the rest of
-    /// it says: no title, author, header, footer or other text beside the
-    /// body, nor a picture none of them shows. `None` when none is picked.
+    /// it says: no title, author, header, footer, comment or other text
+    /// beside the body, nor a picture none of them shows. `None` when none is picked.
     ///
     /// A table with a cell among them keeps its grid, and the paragraphs of
     /// its other cells stay without their text.
@@ -30,6 +30,9 @@ impl Document {
                     continue;
                 };
                 paragraph.runs.clear();
+            }
+            if let Some(paragraph) = block.as_paragraph_mut() {
+                paragraph.retain_comments(|_| false);
             }
             picked.push(block);
         }
