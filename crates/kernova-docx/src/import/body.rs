@@ -420,6 +420,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             list,
             cell: self.cell,
             section: None,
+            tracked: Default::default(),
             comments: Default::default(),
             runs: Vec::new(),
         };

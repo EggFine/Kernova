@@ -348,6 +348,14 @@ impl<T: Undoable> History<T> {
         }
     }
 
+    /// What was changed from the first change made for `request` on, and
+    /// whether each was made for it. Empty if none was, or if it is undone.
+    pub fn changes_since(&self, request: RequestId) -> impl Iterator<Item = (&T, bool)> {
+        let made = move |entry: &Step<T>| entry.purpose == Purpose::Request(request);
+        let steps = self.undo.iter().skip_while(move |entry| !made(entry));
+        steps.map(move |entry| (&entry.change, made(entry)))
+    }
+
     /// Who made the change [`History::undo`] would undo next.
     pub fn undo_origin(&self) -> Option<Origin> {
         self.undo.back().map(|entry| entry.change.origin())

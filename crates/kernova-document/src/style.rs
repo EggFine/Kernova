@@ -1,4 +1,4 @@
-use crate::{CommentMarks, StyleId};
+use crate::{CommentMarks, Rare, StyleId, TrackedText};
 use kernova_theme::{Color, Palette, ThemeFonts};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -85,6 +85,10 @@ pub struct RunProps {
     /// leaves them, and a style has none.
     #[serde(skip_serializing_if = "CommentMarks::is_empty")]
     pub comments: CommentMarks,
+    /// Who put the text in, took it out or formatted it anew while changes
+    /// were tracked. No formatting either.
+    #[serde(skip_serializing_if = "Rare::is_empty")]
+    pub tracked: Rare<TrackedText>,
 }
 
 impl RunProps {
@@ -104,9 +108,12 @@ impl RunProps {
         self
     }
 
-    /// The colors it sets.
+    /// The colors it sets, or set before the text was formatted anew.
     pub(crate) fn colors(&self) -> impl Iterator<Item = &Color> {
-        [&self.color, &self.highlight].into_iter().flatten()
+        let was = self.formatted().map(|was| &was.props);
+        let all = std::iter::once(self).chain(was);
+        all.flat_map(|props| [&props.color, &props.highlight])
+            .flatten()
     }
 
     /// The fonts it sets.
@@ -120,6 +127,13 @@ impl RunProps {
     pub(crate) fn resolve_colors(&mut self, palette: &Palette) {
         for color in [&mut self.color, &mut self.highlight] {
             *color = color.map(|color| color.resolved(palette));
+        }
+        if self.formatted().is_some() {
+            self.tracked.change(|tracked| {
+                if let Some(was) = &mut tracked.was {
+                    was.props.resolve_colors(palette);
+                }
+            });
         }
     }
 

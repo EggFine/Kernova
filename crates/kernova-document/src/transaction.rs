@@ -2,7 +2,7 @@
 
 use crate::step::{Step, runs_len};
 use crate::transform::holds;
-use crate::{Block, BlockId, Document, EditError, Origin, Position, Range, Tx};
+use crate::{Block, BlockId, Document, EditError, Origin, Position, Range, Stamp, Tx};
 
 /// The steps of one edit, applied together and undone together.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -180,7 +180,44 @@ impl Document {
         origin: Origin,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<(T, Transaction), EditError> {
+        self.edit_with(origin, None, f)
+    }
+
+    /// Makes an [edit](Self::edit) by someone, which is tracked if the
+    /// document [says so](crate::Settings::track_changes). What they and an
+    /// assistant working for them write goes through this; accepting and
+    /// rejecting changes does not.
+    pub fn edit_by<T>(
+        &mut self,
+        origin: Origin,
+        by: Stamp,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<(T, Transaction), EditError> {
+        let by = self.settings().track_changes.then_some(by);
+        self.edit_with(origin, by, f)
+    }
+
+    /// Makes an [edit](Self::edit) that is tracked as made by someone,
+    /// whatever the document says.
+    pub fn edit_tracked<T>(
+        &mut self,
+        origin: Origin,
+        by: Stamp,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<(T, Transaction), EditError> {
+        self.edit_with(origin, Some(by), f)
+    }
+
+    fn edit_with<T>(
+        &mut self,
+        origin: Origin,
+        by: Option<Stamp>,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<(T, Transaction), EditError> {
         let mut tx = Tx::new(self);
+        if let Some(by) = by {
+            tx = tx.tracked_by(by.to_the_minute());
+        }
         let result = f(&mut tx).and_then(|value| {
             tx.finish()?;
             Ok(value)

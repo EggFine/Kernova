@@ -11,8 +11,8 @@ use crate::attributes::{
 };
 use crate::{
     Block, BlockContent, BlockId, Comment, Document, EditError, ImageData, ImageId, LineId,
-    ListDef, ListId, Paragraph, Position, Run, Section, SectionId, StoryId, Style, StyleId,
-    TableColumn, TableDef, TableId, TableRow,
+    ListDef, ListId, Paragraph, ParagraphMark, Position, Rare, Run, Section, SectionId, StoryId,
+    Style, StyleId, TableColumn, TableDef, TableId, TableRow,
 };
 use kernova_history::{Attribute, Change, make};
 
@@ -32,18 +32,23 @@ pub enum Step {
     },
     /// Cuts a paragraph in two. The text after `at` stays as it is and
     /// becomes the text of the new block `tail`, right after the first,
-    /// whose settings are those of `format`, a paragraph without text.
+    /// whose settings are those of `format`, a paragraph without text. The
+    /// mark that ends the paragraph ends that one, and the first gets the
+    /// new one, `mark`.
     Split {
         at: Position,
         tail: BlockId,
         format: Box<Paragraph>,
+        mark: Rare<ParagraphMark>,
     },
     /// Undoes a split: joins the block `tail` to the end of the one before
-    /// it, at `at`. `format` is what the settings of `tail` were.
+    /// it, at `at`. `format` is what the settings of `tail` were, and `mark`
+    /// the mark between the two, which goes.
     Join {
         at: Position,
         tail: BlockId,
         format: Box<Paragraph>,
+        mark: Rare<ParagraphMark>,
     },
     /// Adds blocks after the block `after`, or before the first.
     InsertBlocks {
@@ -147,8 +152,28 @@ impl Step {
                     })
                     .collect(),
             },
-            Step::Split { at, tail, format } => Step::Join { at, tail, format },
-            Step::Join { at, tail, format } => Step::Split { at, tail, format },
+            Step::Split {
+                at,
+                tail,
+                format,
+                mark,
+            } => Step::Join {
+                at,
+                tail,
+                format,
+                mark,
+            },
+            Step::Join {
+                at,
+                tail,
+                format,
+                mark,
+            } => Step::Split {
+                at,
+                tail,
+                format,
+                mark,
+            },
             Step::InsertBlocks { after, blocks } => Step::DeleteBlocks { after, blocks },
             Step::DeleteBlocks { after, blocks } => Step::InsertBlocks { after, blocks },
             Step::MoveBlocks { blocks, from, to } => Step::MoveBlocks {
@@ -223,6 +248,7 @@ pub(crate) fn format_of(paragraph: &Paragraph) -> Box<Paragraph> {
         cell: paragraph.cell,
         section: paragraph.section,
         comments: paragraph.comments.clone(),
+        tracked: paragraph.tracked.clone(),
         runs: Vec::new(),
     })
 }
@@ -250,11 +276,20 @@ impl Document {
                 let paragraph = self.text_at(*at, len)?;
                 paragraph.change_format(at.offset, stretches)?;
             }
-            Step::Split { at, tail, format } => {
+            Step::Split {
+                at,
+                tail,
+                format,
+                mark,
+            } => {
                 if self.place_of(*tail).is_some() || !format.runs.is_empty() {
                     return Err(EditError::Mismatch);
                 }
                 let paragraph = self.text_at(*at, 0)?;
+                if paragraph.mark() != format.mark() {
+                    return Err(EditError::Mismatch);
+                }
+                paragraph.put_mark(mark);
                 let runs = paragraph.split_off(at.offset);
                 let block = Block {
                     id: *tail,
@@ -265,13 +300,18 @@ impl Document {
                 };
                 self.insert_blocks(Some(at.block), vec![block])?;
             }
-            Step::Join { at, tail, format } => {
+            Step::Join {
+                at,
+                tail,
+                format,
+                mark,
+            } => {
                 let index = self.place_of(at.block).ok_or(EditError::Mismatch)?;
                 let fits = self.all_blocks().get(index + 1).is_some_and(|block| {
                     block.id == *tail && block.as_paragraph().is_some_and(|p| p.is_like(format))
                 });
-                let len = self.all_blocks()[index].as_paragraph().map(Paragraph::len);
-                if !fits || len != Some(at.offset) {
+                let first = self.all_blocks()[index].as_paragraph();
+                if !fits || !first.is_some_and(|p| p.len() == at.offset && p.mark() == *mark) {
                     return Err(EditError::Mismatch);
                 }
                 let removed = self.remove_blocks(index + 1..index + 2);
@@ -280,7 +320,9 @@ impl Document {
                     BlockContent::Story(_) | BlockContent::End => Vec::new(),
                 });
                 let runs: Vec<Run> = runs.flatten().collect();
-                self.text_at(*at, 0)?.append(runs);
+                let paragraph = self.text_at(*at, 0)?;
+                paragraph.append(runs);
+                paragraph.put_mark(&format.mark());
             }
             Step::InsertBlocks { after, blocks } => {
                 self.insert_blocks(*after, blocks.clone())?;
