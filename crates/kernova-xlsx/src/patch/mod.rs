@@ -19,7 +19,8 @@ mod strings;
 mod styles;
 mod tables;
 
-use crate::export::{MACRO_WORKBOOK_CT, SHEET_CT, WORKBOOK_CT, blank_sheet, blank_styles};
+use crate::arrays::{self, METADATA, METADATA_CT};
+use crate::export::{MACRO_WORKBOOK_CT, SHEET_CT, WORKBOOK_CT, blank_sheet, blank_styles, spilled};
 use crate::import::{Read, import};
 use crate::vocab::{MAIN_NS, REL_NS};
 use crate::{Exported, FileKind, XlsxError};
@@ -82,9 +83,12 @@ pub(crate) fn patch(
         headings = Some(tables);
     }
     let edited = editor.finish()?;
-    let checked = match headings {
-        Some(headings) => Some(check::check(source.bytes(), &edited.bytes, now, &headings)?),
-        None => None,
+    let (checked, unsettled) = match headings {
+        Some(headings) => {
+            let checked = check::check(source.bytes(), &edited.bytes, now, &headings)?;
+            (Some(checked.read), checked.unsettled)
+        }
+        None => (None, Vec::new()),
     };
     let cells = checked
         .as_ref()
@@ -95,6 +99,7 @@ pub(crate) fn patch(
         formats: special_formats(now, checked.as_ref().unwrap_or(&base), &formats),
         cells,
         signature_removed: edited.signature_removed,
+        unsettled,
     })
 }
 
@@ -146,6 +151,7 @@ fn is_same(follow: &Follow<'_>) -> bool {
     if !now.trail().is_empty()
         || base.meta() != now.meta()
         || !base.names().eq(now.names())
+        || base.calculation() != now.calculation()
         || base.sheets().len() != now.sheets().len()
     {
         return false;
@@ -168,9 +174,13 @@ fn is_same(follow: &Follow<'_>) -> bool {
                         && styles.are_same(a.style, b.style)
                         && match (&a.content, &b.content) {
                             (
-                                CellContent::Formula { text: a, .. },
-                                CellContent::Formula { text: b, .. },
-                            ) => a == b,
+                                CellContent::Formula { text: a, fills, .. },
+                                CellContent::Formula {
+                                    text: b,
+                                    fills: now,
+                                    ..
+                                },
+                            ) => a == b && fills == now,
                             (a, b) => a == b,
                         }
                 })
@@ -321,7 +331,7 @@ impl Patch<'_, '_> {
             if works.iter().any(|work| work.id == sheet.id()) {
                 continue;
             }
-            let markup = self.dialect(blank_sheet(sheet))?;
+            let markup = self.dialect(blank_sheet(now, sheet))?;
             let tree = Tree::parse(markup.as_bytes(), &["x:sheetData"])
                 .expect("Kernova's own part is well formed");
             let part =
@@ -492,7 +502,7 @@ impl Patch<'_, '_> {
             .iter()
             .map(|id| self.base.workbook.style(*id).clone())
             .collect();
-        let mut styles = Styles::new(styles_tree, now, looks);
+        let mut styles = Styles::new(styles_tree, now, self.base.has_theme, looks);
         let strings_part = self.base.strings.clone();
         let bytes = match &strings_part {
             Some(part) => self.editor.read(part)?,
@@ -508,6 +518,19 @@ impl Patch<'_, '_> {
             })?;
         let same_styles = SameStyles::new(&self.base.workbook, now);
         let tables = |text: &str| tables::rename_columns(text, renamed);
+        let metadata_part = self.base.metadata.clone();
+        let metadata = match &metadata_part {
+            Some(part) => self.tree(part, &[])?,
+            None => None,
+        };
+        let mut metadata = match metadata {
+            Some(tree) => tree,
+            None => {
+                let markup = self.dialect(METADATA.to_owned())?;
+                Tree::parse(markup.as_bytes(), &[]).expect("Kernova's own part is well formed")
+            }
+        };
+        let mark = arrays::mark(&mut metadata);
 
         let prefixes: Vec<String> = works.iter().map(|work| prefix(&work.tree.root)).collect();
         let mut lines = Vec::new();
@@ -532,6 +555,7 @@ impl Patch<'_, '_> {
         let mut formulas_changed = !follow.trail().is_empty();
         let mut values_changed = formulas_changed;
         let mut done: Vec<Option<String>> = vec![None; works.len()];
+        let marked;
         {
             // The cells of the sheets that have to be written again, and of
             // those that cells came from.
@@ -549,12 +573,10 @@ impl Patch<'_, '_> {
                     write.push(index);
                 }
                 if !unchanged || follow.touches(work.id) || !work.alive {
-                    let grid =
-                        Grid::read(raw(&work.cells), &prefixes[index]).map_err(|message| {
-                            XlsxError::Xml {
-                                part: work.part.clone(),
-                                message,
-                            }
+                    let grid = Grid::read(raw(&work.cells), &prefixes[index], &self.base.marks)
+                        .map_err(|message| XlsxError::Xml {
+                            part: work.part.clone(),
+                            message,
                         })?;
                     if !work.alive {
                         dropped.extend(grid.strings());
@@ -562,6 +584,13 @@ impl Patch<'_, '_> {
                     grids.insert(work.id, grid);
                 }
             }
+            let results = grids
+                .keys()
+                .filter_map(|id| {
+                    let base = follow.base_sheet(*id)?;
+                    Some((*id, spilled(&self.base.workbook, base)))
+                })
+                .collect();
             let mut writer = Writer {
                 follow,
                 grids: &grids,
@@ -569,10 +598,12 @@ impl Patch<'_, '_> {
                 strings: &mut strings,
                 same_styles: &same_styles,
                 headings,
-                date1904: self.base.date1904,
                 tables: &tables,
                 dropped,
                 formulas_changed: false,
+                mark,
+                marked: false,
+                results,
             };
             for index in write {
                 values_changed = true;
@@ -586,6 +617,7 @@ impl Patch<'_, '_> {
                 ));
             }
             formulas_changed |= writer.formulas_changed;
+            marked = writer.marked;
             dropped = writer.dropped;
         }
         let alive: Vec<bool> = works.iter().map(|work| work.alive).collect();
@@ -615,6 +647,17 @@ impl Patch<'_, '_> {
         let formats = styles.found().clone();
         if let Some(tree) = styles.finish() {
             self.editor.put_tree(&styles_part, &tree)?;
+        }
+        if marked {
+            match metadata_part {
+                Some(part) => self.editor.put_tree(&part, &metadata)?,
+                None => {
+                    let bytes = metadata.write().into_bytes();
+                    let part = self.editor.add("xl/metadata.xml", METADATA_CT, bytes)?;
+                    let kind = self.kind("sheetMetadata")?;
+                    self.editor.relate(&main, &kind, &part, false)?;
+                }
+            }
         }
         if let Some(bytes) = strings.finish() {
             match strings_part {
@@ -684,10 +727,18 @@ impl Patch<'_, '_> {
         }
         sheet::follow_links(root, follow, id, &address, arrived);
         if let Some(now) = now {
-            sheet::update_props(root, follow, id, base.props(), now.props());
-            if let Some(range) = now.used_range()
+            sheet::update_props(
+                root,
+                follow,
+                id,
+                base.props(),
+                now.props(),
+                self.base.has_theme,
+            );
+            let used = follow.now.used_range(id);
+            if let Some(range) = used
                 && let Some(dimension) = root.child_mut("x:dimension")
-                && base.used_range() != now.used_range()
+                && self.base.workbook.used_range(base.id()) != used
             {
                 dimension.set_attr("ref", sheet::a1(range));
             }
@@ -1152,9 +1203,8 @@ impl Patch<'_, '_> {
                 root.remove("x:pivotCaches");
             }
         }
-        if values_changed {
-            book::recalculate(root);
-        }
+        let options = (follow.base.workbook.calculation(), follow.now.calculation());
+        book::update_calculation(root, options.0, options.1, values_changed);
         self.editor.put_tree(&main, &tree)?;
         let sheets_changed = !new.is_empty()
             || places

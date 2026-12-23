@@ -30,8 +30,8 @@ use crate::settings::SheetSetting;
 use crate::step::{CellChange, ContentChange, SheetList, Step, push_joined, same_content};
 use crate::trail::{Change, intersection};
 use crate::{
-    Cell, CellContent, CellRange, CellRef, CellStyle, DefinedName, Object, ObjectId, Sheet,
-    SheetId, StyleId, Transaction, same_sheet_name,
+    CellContent, CellRange, CellRef, CellStyle, DefinedName, Object, ObjectId, Sheet, SheetId,
+    StyleId, Transaction, same_sheet_name,
 };
 use kernova_document::Metadata;
 use kernova_history::{Attribute, Clash, Meets, Priority, Side, meet_or_drop, merged_order};
@@ -599,24 +599,27 @@ fn compact(cells: &[CellChange]) -> Vec<CellChange> {
     }
     for change in &mut all {
         change.style = change.style.filter(|(old, new)| old != new);
-        change.content = change.content.take().filter(|content| match content {
-            ContentChange::Set { old, new } => !same_content(old, new),
-            ContentChange::Text { old, new } => old != new,
-        });
+        let content = change.content.take();
+        change.content = content.filter(|content| !content.changes_nothing());
     }
     all.retain(|change| change.content.is_some() || change.style.is_some());
     all
 }
 
+/// The same formula with another text.
+fn reworded(content: &CellContent, text: &str) -> CellContent {
+    match content {
+        CellContent::Formula { cached, fills, .. } => CellContent::Formula {
+            text: text.to_owned(),
+            cached: cached.clone(),
+            fills: *fills,
+        },
+        other => other.clone(),
+    }
+}
+
 impl ContentChange {
     fn then(self, next: &ContentChange) -> ContentChange {
-        let reworded = |content: &CellContent, text: &str| match content {
-            CellContent::Formula { cached, .. } => CellContent::Formula {
-                text: text.to_owned(),
-                cached: cached.clone(),
-            },
-            other => other.clone(),
-        };
         match (self, next) {
             (ContentChange::Set { old, .. }, ContentChange::Set { new, .. }) => {
                 ContentChange::Set {
@@ -680,11 +683,40 @@ impl ContentChange {
         }
     }
 
-    /// What is there after the change, as a change to it starts from.
-    fn after(&self) -> CellContent {
+    /// The change that is made over another one of the same cell.
+    fn over(&self, other: &ContentChange) -> ContentChange {
+        match (self, other) {
+            (ContentChange::Text { new, .. }, ContentChange::Text { new: old, .. }) => {
+                ContentChange::Text {
+                    old: old.clone(),
+                    new: new.clone(),
+                }
+            }
+            (ContentChange::Set { old: was, new }, ContentChange::Text { new: text, .. }) => {
+                ContentChange::Set {
+                    old: reworded(was, text),
+                    new: new.clone(),
+                }
+            }
+            (ContentChange::Text { new: text, .. }, ContentChange::Set { old: was, new: old }) => {
+                ContentChange::Set {
+                    old: old.clone(),
+                    new: reworded(was, text),
+                }
+            }
+            (ContentChange::Set { new, .. }, ContentChange::Set { new: old, .. }) => {
+                ContentChange::Set {
+                    old: old.clone(),
+                    new: new.clone(),
+                }
+            }
+        }
+    }
+
+    fn changes_nothing(&self) -> bool {
         match self {
-            ContentChange::Set { new, .. } => new.clone(),
-            ContentChange::Text { new, .. } => Cell::formula(new.clone()).content,
+            ContentChange::Set { old, new } => same_content(old, new),
+            ContentChange::Text { old, new } => old == new,
         }
     }
 }
@@ -736,18 +768,11 @@ fn cells_meet_cells(a: &[CellChange], b: &[CellChange], priority: Priority) -> M
             lost.1 |= wins;
         }
         if let (Some(x), Some(y)) = (&one.content, &two.content) {
-            let (x, y) = (x.clone(), y.clone());
-            let (to_x, to_y) = (x.after(), y.after());
-            let equal = same_content(&to_x, &to_y);
+            let (x_over_y, y_over_x) = (x.over(y), y.over(x));
+            let equal = x_over_y.changes_nothing();
             let wins = !equal && priority.wins == Side::A;
-            one.content = wins.then(|| ContentChange::Set {
-                old: to_y.clone(),
-                new: to_x.clone(),
-            });
-            two.content = (!equal && !wins).then_some(ContentChange::Set {
-                old: to_x,
-                new: to_y,
-            });
+            one.content = wins.then_some(x_over_y);
+            two.content = (!equal && !wins).then_some(y_over_x);
             lost.0 |= !equal && !wins;
             lost.1 |= wins;
         }

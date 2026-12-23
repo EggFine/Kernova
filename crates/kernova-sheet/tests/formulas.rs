@@ -148,7 +148,7 @@ fn bad_and_unsupported_formulas_are_refused() {
     ] {
         assert!(parse(text).is_err(), "{text}");
     }
-    let deep = "(".repeat(200) + "1" + &")".repeat(200);
+    let deep = "(".repeat(300) + "1" + &")".repeat(300);
     assert!(parse(&deep).is_err());
 }
 

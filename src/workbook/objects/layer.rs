@@ -1,7 +1,9 @@
-//! The layer over the grid that draws a sheet's objects.
+//! The layer over the grid that draws a sheet's objects, and the corners
+//! of cells.
 
 use super::super::WorkbookWindow;
 use super::super::grid::SheetGrid;
+use super::super::marks::paint_corners;
 use super::pane::{Pane, ScrollBars, panes_of};
 use super::{
     CopyObjects, CutObjects, NUDGE, NudgeDown, NudgeDownLittle, NudgeLeft, NudgeLeftLittle,
@@ -209,8 +211,12 @@ impl Layer {
     fn paint(&self, laid: Laid, window: &mut Window, cx: &mut App) {
         for (pane, handles) in &laid.panes {
             window.with_content_mask(Some(ContentMask { bounds: pane.clip }), |window| {
+                paint_corners(pane, &self.grid, window, cx);
                 self.paint_pane(pane, handles, window, cx)
             });
+        }
+        if self.shown.is_empty() {
+            return;
         }
         let (book, area) = (self.book.clone(), laid.area);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {

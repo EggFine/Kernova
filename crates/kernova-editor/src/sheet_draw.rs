@@ -20,11 +20,15 @@ use std::rc::Rc;
 /// The size of a shape's text where it says none, in points.
 const TEXT_SIZE: f32 = 11.0;
 
-/// A workbook's number formats, for the charts in it.
-pub(crate) struct SheetNumerals;
+/// A workbook's number formats, for the charts in it, with the day it
+/// counts dates from.
+pub(crate) struct SheetNumerals {
+    pub(crate) from_1904: bool,
+}
 
 impl Numerals for SheetNumerals {
     fn format(&self, value: f64, code: &str) -> String {
+        let _dates = kernova_sheet::format::Dates::from_1904(self.from_1904);
         kernova_sheet::format::format_number(value, code)
     }
 }

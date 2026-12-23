@@ -463,3 +463,42 @@ fn what_lies_on_the_cells_goes_with_them_and_the_rest_stays() {
         Ok(())
     })));
 }
+
+/// The cells beside a formula that gives several values hold nothing
+/// themselves, but what they show is the formula's.
+#[test]
+fn what_formulas_spill_is_theirs() {
+    let mut workbook = shop();
+    let sheet = workbook.sheets()[0].id();
+    workbook
+        .edit(Origin::User, |tx| {
+            tx.set_input(sheet, "H1".parse().unwrap(), "=工资!A1:A1+SEQUENCE(3)")
+        })
+        .unwrap();
+    assert_eq!(shown(&workbook, "H3"), "8891");
+    let whole = workbook.clone();
+    let mut part = cells(&workbook, "A2:B3");
+    // They are neither read nor written, nor merged into others.
+    for (tool, args) in [
+        ("set_cells", json!({ "cell": "D9", "rows": [["=H3"]] })),
+        (
+            "set_cells",
+            json!({ "cell": "D9", "rows": [["=SUM(H:H)"]] }),
+        ),
+        ("set_cells", json!({ "cell": "H2", "rows": [["1"]] })),
+        ("format_cells", json!({ "range": "H2:I3", "merge": true })),
+    ] {
+        let edit = run(&mut workbook, &mut part.clone(), tool, args.clone());
+        assert!(edit.is_err(), "{args}: {edit:?}");
+        assert_eq!(workbook, whole);
+    }
+    // Those of a formula put there now are the assistant's own.
+    let mut run = |tool, args| {
+        run(&mut workbook, &mut part, tool, args).unwrap_or_else(|error| panic!("{tool}: {error}"))
+    };
+    run("set_cells", json!({ "cell": "D9", "rows": [["=B2:B3*2"]] }));
+    run("set_cells", json!({ "cell": "E9", "rows": [["=D10+1"]] }));
+    let read = run("read_cells", json!({ "range": "D9:E10" }));
+    assert!(read.to_string().contains("24"), "{read}");
+    assert!(read.to_string().contains("25"), "{read}");
+}

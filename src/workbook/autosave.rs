@@ -43,35 +43,42 @@ impl WorkbookWindow {
     pub(super) fn autosave(&mut self, cx: &mut Context<Self>) {
         let modified = self.is_modified(cx);
         let version = self.sheet_grid(cx).revision();
-        let info = RecoveryInfo {
-            kind: CopyKind::Workbook,
-            name: self.display_name(),
-            file: self.file.as_ref().map(|file| file.path.clone()),
-            dropped: self
-                .file
-                .as_ref()
-                .map(|file| file.dropped.clone())
-                .unwrap_or_default(),
-            saved_at: recovery::now(),
-        };
         let Some(autosave) = &mut self.autosave else {
             return;
         };
         if !autosave.changed(version, modified) {
             return;
         }
-        let session = autosave.session();
-        if !modified {
+        if modified {
+            self.keep_copy(cx).detach();
+        } else {
+            let session = autosave.session();
             cx.background_spawn(async move { session.clear() }).detach();
-            return;
         }
+    }
+
+    /// Copies the workbook as it is, and tells whether that went well.
+    pub(super) fn keep_copy(&self, cx: &mut Context<Self>) -> Task<bool> {
+        let Some(autosave) = &self.autosave else {
+            return Task::ready(false);
+        };
+        let session = autosave.session();
+        let file = self.file.as_ref();
+        let info = RecoveryInfo {
+            kind: CopyKind::Workbook,
+            name: self.display_name(),
+            file: file.map(|file| file.path.clone()),
+            dropped: file.map(|file| file.dropped.clone()).unwrap_or_default(),
+            saved_at: recovery::now(),
+        };
         let workbook = self.sheet_grid(cx).workbook_to_save();
         cx.background_spawn(async move {
-            if let Err(error) = session.save_workbook(&workbook, &info) {
+            let kept = session.save_workbook(&workbook, &info);
+            if let Err(error) = &kept {
                 log::warn!("could not keep a recovery copy: {error}");
             }
+            kept.is_ok()
         })
-        .detach();
     }
 
     /// Offers to recover the files a crash left, if there are any.
@@ -153,7 +160,8 @@ impl WorkbookWindow {
         });
         self.views.clear();
         self.grid.update(cx, |grid, cx| {
-            let mut book = SheetGrid::new(workbook);
+            let letters = grid.delegate().letters.clone();
+            let mut book = SheetGrid::new(workbook).with_letters(letters);
             book.mark_modified();
             *grid.delegate_mut() = book;
             SheetGrid::push_shape(grid, cx);

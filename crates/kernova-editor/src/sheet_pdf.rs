@@ -23,6 +23,7 @@ use crate::pdf::{GlyphWriter, PdfError, PdfFile, fill};
 use crate::text_box::{BoxParagraph, BoxRun, BoxStyle, TextBox, draw_text_box, layout_text_box};
 use gpui_kit::WindowTextSystem;
 use kernova_document::{Alignment, Color};
+use kernova_sheet::format::{general_in, is_general};
 use kernova_sheet::{
     BorderKind, BorderLine, CellRange, CellRef, CellStyle, DEFAULT_FONT_SIZE, HAlign, PageScale,
     PageSetup, Sheet, SheetId, VAlign, Value, Workbook,
@@ -96,7 +97,7 @@ fn printed<'a>(workbook: &'a Workbook, options: &PrintOptions) -> Vec<(&'a Sheet
     let area = |sheet: &Sheet| -> Option<CellRange> {
         match sheet.props().page.print_area {
             Some(area) if !options.ignore_print_area => Some(area),
-            _ => objects::used_with_objects(sheet),
+            _ => objects::used_with_objects(workbook, sheet),
         }
     };
     match &options.what {
@@ -270,16 +271,16 @@ struct SheetLayout<'a> {
     texts: HashMap<CellRef, CellText>,
 }
 
-fn box_style(style: &CellStyle) -> BoxStyle {
+fn box_style(workbook: &Workbook, style: &CellStyle) -> BoxStyle {
+    let (latin, other) = workbook.fonts_of(style);
+    let other = other.filter(|name| !name.is_empty());
     BoxStyle {
         size: style.font_size.unwrap_or(DEFAULT_FONT_SIZE),
-        font: Some(
-            style
-                .font
-                .clone()
-                .unwrap_or_else(|| kernova_sheet::DEFAULT_FONT.into()),
-        ),
-        font_east_asian: style.font.clone(),
+        font: Some(latin.to_owned()),
+        font_east_asian: style
+            .font
+            .is_some()
+            .then(|| other.unwrap_or(latin).to_owned()),
         bold: style.bold,
         italic: style.italic,
         underline: style.underline,
@@ -314,27 +315,22 @@ impl<'a> SheetLayout<'a> {
             .collect();
         let mut texts = HashMap::new();
         let mut grown: HashMap<u32, f32> = HashMap::new();
-        for (at, cell) in sheet.cells() {
-            let value = cell.computed();
-            if value.is_empty() {
-                continue;
-            }
+        for (at, value) in workbook.filled(sheet.id()) {
             let merge = sheet.merge_at(at);
             if merge.is_some_and(|m| m.start != at) {
                 continue;
             }
-            let style = workbook.style(cell.style);
+            let style = workbook.cell_style(sheet.id(), at);
             let shown = workbook.display(sheet.id(), at);
             if shown.is_empty() {
                 continue;
             }
-            let number = matches!(value, Value::Number(_));
             let align = match style.h_align {
                 HAlign::Left | HAlign::Fill => Alignment::Left,
                 HAlign::Center | HAlign::CenterAcross => Alignment::Center,
                 HAlign::Right => Alignment::Right,
                 HAlign::Justify => Alignment::Justify,
-                HAlign::General => match value {
+                HAlign::General => match *value {
                     Value::Number(_) => Alignment::Right,
                     Value::Bool(_) | Value::Error(_) => Alignment::Center,
                     _ => Alignment::Left,
@@ -347,41 +343,43 @@ impl<'a> SheetLayout<'a> {
                 None => widths.get(&at.col).copied().unwrap_or(0.0),
             };
             let inner = (width - 2.0 * PAD).max(1.0);
-            let boxed = box_style(style);
-            let mut text = layout_text_box(
-                &[paragraph(&shown, &boxed, align)],
-                inner,
-                style.wrap,
-                fonts,
-                text_system,
-            );
-            if number && !style.wrap && text.width > inner + 0.5 {
-                // Excel shows a number too wide for its column as #s.
-                let hash = layout_text_box(
-                    &[paragraph("#", &boxed, align)],
-                    inner,
-                    false,
-                    fonts,
-                    text_system,
-                );
-                let count = (inner / hash.width.max(1.0)).floor().max(1.0) as usize;
-                text = layout_text_box(
-                    &[paragraph(&"#".repeat(count), &boxed, align)],
-                    inner,
-                    false,
-                    fonts,
-                    text_system,
-                );
+            let boxed = box_style(workbook, style);
+            let line = |text: &str| {
+                let text = [paragraph(text, &boxed, align)];
+                layout_text_box(&text, inner, style.wrap, fonts, text_system)
+            };
+            // Its own width, and not how far right it reaches.
+            let fits = |text: &TextBox| {
+                let widths = text.lines.iter().map(|line| line.width);
+                widths.fold(0.0, f32::max) <= inner + 0.5
+            };
+            let mut text = line(&shown);
+            if let Value::Number(n) = *value
+                && !style.wrap
+                && !fits(&text)
+            {
+                // Excel shows a number too wide for its column with fewer
+                // decimals in 常规, and else as #s.
+                let narrower = (1..shown.len())
+                    .rev()
+                    .filter(|_| is_general(style.format_code()))
+                    .map_while(|most| general_in(n, most))
+                    .map(|text| line(&text))
+                    .find(|text| fits(text));
+                text = narrower.unwrap_or_else(|| {
+                    let hash = line("#").lines.first().map_or(1.0, |line| line.width);
+                    let count = (inner / hash.max(1.0)).floor().max(1.0) as usize;
+                    line(&"#".repeat(count))
+                });
             }
             if merge.is_none() && !sheet.props().rows.contains_key(&at.row) {
                 let entry = grown.entry(at.row).or_insert(0.0);
                 *entry = entry.max(text.height + 2.0 * 1.5);
             }
             let overflow = !style.wrap
-                && !number
                 && merge.is_none()
                 && align == Alignment::Left
-                && matches!(value, Value::Text(_));
+                && matches!(*value, Value::Text(_));
             texts.insert(
                 at,
                 CellText {
@@ -531,10 +529,9 @@ impl<'a> SheetLayout<'a> {
             }
         }
         surface.set_stroke(None);
-        for (at, _) in &cells {
-            let Some(text) = self.texts.get(at) else {
-                continue;
-            };
+        let mut texts: Vec<_> = self.texts.iter().filter(|(at, _)| in_page(at)).collect();
+        texts.sort_unstable_by_key(|(at, _)| **at);
+        for (at, text) in texts {
             let Some((x, y, w, h)) = bounds(*at) else {
                 continue;
             };
@@ -545,9 +542,9 @@ impl<'a> SheetLayout<'a> {
                 while c <= c1
                     && clip_w - 2.0 * PAD < text.text.width
                     && self
-                        .sheet
-                        .cell(CellRef::new(at.row, c))
-                        .is_none_or(|cell| cell.computed().is_empty())
+                        .workbook
+                        .value(self.sheet.id(), CellRef::new(at.row, c))
+                        .is_empty()
                     && self.sheet.merge_at(CellRef::new(at.row, c)).is_none()
                 {
                     clip_w += self.width(c);

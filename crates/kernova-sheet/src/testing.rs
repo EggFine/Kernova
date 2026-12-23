@@ -73,8 +73,16 @@ fn reference(book: &Workbook, rng: &mut Rng) -> String {
 }
 
 fn formula(book: &Workbook, rng: &mut Rng) -> String {
-    let one = reference(book, rng);
-    match rng.below(4) {
+    let mut one = reference(book, rng);
+    let kind = rng.below(4);
+    let place = one.rsplit('!').next().unwrap_or_default();
+    let whole = !place.contains(|c: char| c.is_ascii_digit())
+        || !place.contains(|c: char| c.is_ascii_alphabetic());
+    if kind > 1 && whole {
+        // It would spill over the whole sheet, which takes its time.
+        one = format!("MAX({one})");
+    }
+    match kind {
         0 => format!("SUM({one})+1"),
         1 => format!("COUNT({one},{})", reference(book, rng)),
         2 => format!("IF({one}=1,\"A1\",0)"),
@@ -89,6 +97,13 @@ fn put(tx: &mut Tx<'_>, sheet: SheetId, at: CellRef, rng: &mut Rng) -> Result<()
         let one = reference(tx.workbook(), rng).to_lowercase();
         let text = format!("SUM( 表1[[#This Row],[A1]] ,{one};\"B2\")");
         return tx.set_cell(sheet, at, Cell::formula(text));
+    }
+    if rng.below(12) == 0 {
+        let end = CellRef::new(at.row + rng.below(3), at.col + rng.below(3));
+        let text = formula(tx.workbook(), rng);
+        let entered = tx.set_array_formula(sheet, CellRange::new(at, end), &text);
+        // Not over a part of another.
+        return entered.or(Ok(()));
     }
     let text = cell_text(tx.workbook(), rng);
     tx.set_input(sheet, at, &text)
@@ -233,7 +248,8 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditE
             tx.move_range(sheet, range, to, at)
         }
         23 => tx.copy_range(sheet, range, sheet, at),
-        24 | 25 => tx.merge(sheet, range),
+        // Not over an array formula.
+        24 | 25 => tx.merge(sheet, range).or(Ok(())),
         26 => tx.unmerge(sheet, range),
         27 => tx.set_column_width(sheet, at.col, Some(f64::from(rng.below(30)))),
         28 => tx.set_row_height(sheet, at.row, (rng.below(3) > 0).then_some(20.0)),
@@ -601,7 +617,10 @@ fn edit_of(
         Ok(())
     });
     match made {
-        Ok(((), transaction)) => transaction,
+        Ok(((), transaction)) => {
+            assert_calculated(book);
+            transaction
+        }
         Err(_) => {
             assert!(*book == before, "a refused edit changes nothing");
             Transaction::default()
@@ -639,4 +658,19 @@ pub(crate) fn is_sound(book: &Workbook) -> bool {
         }
         back == *book
     })
+}
+
+/// Fails if a formula gives something else than when everything is
+/// calculated from the start.
+fn assert_calculated(book: &Workbook) {
+    let mut afresh = book.clone();
+    afresh.engine = Default::default();
+    afresh.recalculate();
+    for (now, right) in book.sheets().iter().zip(afresh.sheets()) {
+        let spills = |book: &Workbook| book.spills(now.id()).collect::<Vec<_>>();
+        assert_eq!(spills(book), spills(&afresh), "{}", now.name());
+        for ((at, now), (_, right)) in now.cells().zip(right.cells()) {
+            assert_eq!(now.content, right.content, "{at}");
+        }
+    }
 }

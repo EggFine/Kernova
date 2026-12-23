@@ -2,10 +2,10 @@
 
 use super::follow::Follow;
 use super::sheet::follow_extension_formulas;
-use crate::export::absolute_range;
+use crate::export::{absolute_range, calculation};
 use kernova_ooxml::tree::Elem;
 use kernova_sheet::formula::parse;
-use kernova_sheet::{CellRange, CellRef, Metadata, SheetId};
+use kernova_sheet::{Calculation, CellRange, CellRef, Metadata, SheetId};
 use std::collections::{BTreeSet, HashMap};
 
 const WORKBOOK: &[&str] = &[
@@ -393,11 +393,36 @@ fn same_place(a: &str, b: &str) -> bool {
     a == b || (range(a).is_some() && range(a) == range(b))
 }
 
-/// Has Excel calculate everything again when it opens the file: what
-/// Kernova cannot calculate still shows its old value.
-pub(super) fn recalculate(root: &mut Elem) {
-    let calc = root.child_or_insert("x:calcPr", WORKBOOK);
-    calc.set_attr("fullCalcOnLoad", "1");
+/// Says how the workbook is calculated, where that is changed. If any
+/// values are, Excel is to calculate everything again when it opens the
+/// file, unless by hand: what Kernova cannot calculate still shows its old
+/// value.
+pub(super) fn update_calculation(
+    root: &mut Elem,
+    was: Calculation,
+    now: Calculation,
+    values_changed: bool,
+) {
+    if was.from_1904 != now.from_1904 {
+        let properties = root.child_or_insert("x:workbookPr", WORKBOOK);
+        properties.put_attr("date1904", now.from_1904.then_some("1"));
+    }
+    let changes = calculation(&was).into_iter().zip(calculation(&now));
+    let changes = changes.filter(|((name, was), (_, now))| {
+        // Only what is another now, for the file may say more of it than
+        // Kernova knows: `calcMode="autoNoTable"`.
+        was != now || (*name == "fullCalcOnLoad" && now.is_some() && values_changed)
+    });
+    let changes: Vec<_> = changes.map(|(_, change)| change).collect();
+    if changes.iter().all(|(_, value)| value.is_none()) && root.child("x:calcPr").is_none() {
+        return;
+    }
+    if !changes.is_empty() {
+        let calc = root.child_or_insert("x:calcPr", WORKBOOK);
+        for (name, value) in changes {
+            calc.put_attr(name, value.as_deref());
+        }
+    }
 }
 
 /// Follows what extensions of the workbook part say about cells.

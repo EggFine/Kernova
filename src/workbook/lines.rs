@@ -6,17 +6,19 @@
 
 use super::WorkbookWindow;
 use super::grid::{self, FIT_ROOM, column_chars, column_pixels, to_cell_range};
+use super::ribbon::Restyle;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_sheet::{
-    CellRange, CellStyle, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS, MAX_COLUMN_WIDTH,
-    MAX_ROW_HEIGHT, MAX_ROWS, Value,
+    CellRange, CellRef, CellStyle, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS,
+    MAX_COLUMN_WIDTH, MAX_ROW_HEIGHT, MAX_ROWS, Value,
 };
 use neo_ui::grid::{CopyCells, CutCells, GridHit, PasteCells};
 use neo_ui::{Button, Dialog, DialogFooter, Input, MenuItem, PointMenu, Toast, field, fields};
+use std::rc::Rc;
 
 actions!(
     kernova_workbook_lines,
@@ -148,6 +150,23 @@ impl WorkbookWindow {
         let result = self.grid.update(cx, |grid, cx| {
             let book = grid.delegate_mut();
             let sheet = book.sheet;
+            let mut whole = spans.iter().map(|&(start, end)| {
+                if insert {
+                    return book.parts_arrays(axis, start);
+                }
+                let last = CellRef::new(kernova_sheet::MAX_ROWS - 1, kernova_sheet::MAX_COLS - 1);
+                let lines = match axis {
+                    Axis::Rows => {
+                        CellRange::new(CellRef::new(start, 0), CellRef::new(end, last.col))
+                    }
+                    Axis::Columns => {
+                        CellRange::new(CellRef::new(0, start), CellRef::new(last.row, end))
+                    }
+                };
+                book.keeps_arrays(sheet, &[lines])
+            });
+            whole.try_for_each(|kept| kept)?;
+            drop(whole);
             let result = book.edit(|tx| {
                 // From the last span back, so that each keeps its place.
                 for (start, end) in spans.iter().rev() {
@@ -171,6 +190,10 @@ impl WorkbookWindow {
                 "无法删除"
             };
             self.notify(Toast::error(error.to_string()).title(title), window, cx);
+        } else {
+            self.done(cx, move |this, window, cx| {
+                this.shift_lines(axis, insert, window, cx)
+            });
         }
         self.focus_grid(window, cx);
         cx.notify();
@@ -248,6 +271,9 @@ impl WorkbookWindow {
             });
             cx.notify();
         });
+        self.done(cx, move |this, window, cx| {
+            this.hide_lines(axis, hide, window, cx)
+        });
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -278,6 +304,9 @@ impl WorkbookWindow {
             });
             cx.notify();
         });
+        self.done(cx, move |this, window, cx| {
+            this.set_line_size(axis, size, window, cx)
+        });
         self.focus_grid(window, cx);
         cx.notify();
     }
@@ -290,7 +319,7 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let active = grid::to_ref(self.grid.read(cx).selection().active());
         let props = self.sheet_grid(cx).current_sheet().props();
         let (title, label, now, most) = match axis {
@@ -375,7 +404,7 @@ impl WorkbookWindow {
             .map(|col| {
                 let pixels = self
                     .sheet_grid(cx)
-                    .widest_in(col, None, window)
+                    .widest_in(col, None, window, cx)
                     .map_or_else(
                         || column_pixels(DEFAULT_COLUMN_WIDTH),
                         |width| (width + FIT_ROOM).ceil(),
@@ -405,8 +434,12 @@ impl WorkbookWindow {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        f: impl Fn(&mut CellStyle),
+        f: impl Fn(&mut CellStyle) + 'static,
     ) {
+        self.restyle_numbers_with(&(Rc::new(f) as Restyle), window, cx);
+    }
+
+    fn restyle_numbers_with(&mut self, f: &Restyle, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_typing(window, cx);
         let ranges = self.ranges(cx);
         let book = self.sheet_grid(cx);
@@ -425,20 +458,28 @@ impl WorkbookWindow {
             if now <= 0.0 {
                 continue;
             }
-            let mut widest = 0f32;
-            for (at, cell) in sheet.cells() {
-                if at.col != col || !rows.contains(&at.row) {
-                    continue;
-                }
+            let cells = CellRange::new(
+                CellRef::new(*rows.start(), col),
+                CellRef::new(*rows.end(), col),
+            );
+            let mut widest = (0f32, String::new(), CellStyle::default());
+            for (_, cell) in sheet.cells_in(cells) {
                 if !matches!(cell.computed(), Value::Number(_)) {
                     continue;
                 }
                 let mut style = book.workbook.style(cell.style).clone();
                 f(&mut style);
+                let _dates = book.workbook.dates();
                 let text =
                     kernova_sheet::format::format_value(cell.computed(), style.format_code());
-                widest = widest.max(grid::text_width(window, &text, &style));
+                let about = book.letters.about(&book.workbook, &text, &style, cx);
+                let about = about.unwrap_or(text.len() as f32);
+                if about > widest.0 {
+                    widest = (about, text, style);
+                }
             }
+            let (_, text, style) = &widest;
+            let widest = book.letters.width(window, &book.workbook, text, style);
             let needed = (widest + FIT_ROOM).ceil();
             if widest > 0. && needed > column_pixels(now) {
                 let chars = column_chars(needed).min(MAX_COLUMN_WIDTH);
@@ -453,7 +494,7 @@ impl WorkbookWindow {
             let sheet = book.sheet;
             let _ = book.edit(|tx| {
                 for range in &ranges {
-                    tx.update_style(sheet, *range, &f)?;
+                    tx.update_style(sheet, *range, |style| f(style))?;
                 }
                 for (col, width) in &widths {
                     tx.set_column_width(sheet, *col, Some(*width))?;
@@ -461,6 +502,10 @@ impl WorkbookWindow {
                 Ok(())
             });
             cx.notify();
+        });
+        let again = f.clone();
+        self.done(cx, move |this, window, cx| {
+            this.restyle_numbers_with(&again, window, cx)
         });
         self.focus_grid(window, cx);
         cx.notify();
@@ -696,8 +741,6 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl--", DeleteCells, context),
         KeyBinding::new("ctrl-9", HideRows, context),
         KeyBinding::new("ctrl-0", HideColumns, context),
-        KeyBinding::new("ctrl-shift-9", UnhideRows, context),
-        KeyBinding::new("ctrl-shift-0", UnhideColumns, context),
     ]);
 }
 

@@ -20,12 +20,13 @@ use std::rc::Rc;
 use kernova_document::Color;
 
 use crate::Value;
-pub(crate) use calendar::{LAST_DAY, clock, month_start};
+pub use calendar::Dates;
+pub(crate) use calendar::{clock, from_monday, last_day, month_start};
 pub use calendar::{date_to_serial, days_in_month, serial_to_date, serial_to_time, weekday};
 use code::{Body, Code, Field, Part, Section};
 use decimal::Decimal;
 pub(crate) use decimal::fixed;
-pub use decimal::{general, round_half_away, round15, scientific};
+pub use decimal::{general, general_in, round_half_away, round15, scientific};
 pub(crate) use numerals::{Numerals, digit_string, number_string};
 
 /// What a cell shows for a date no calendar has.
@@ -55,7 +56,7 @@ fn kept(code: &str) -> Rc<Option<Code>> {
     })
 }
 
-fn is_general(code: &str) -> bool {
+pub fn is_general(code: &str) -> bool {
     code.is_empty() || code.eq_ignore_ascii_case("general")
 }
 
@@ -281,6 +282,25 @@ pub fn date_kind(code: &str) -> Option<DateKind> {
     } else {
         DateKind::Time
     })
+}
+
+/// The code of 文本: what is typed stays text.
+pub(crate) const TEXT: &str = "@";
+
+/// Whether a format shows numbers in percent.
+pub(crate) fn is_percent(code: &str) -> bool {
+    if !code.contains('%') {
+        return false;
+    }
+    match &*kept(code) {
+        Some(code) => match code.numbers.first().map(|section| &section.body) {
+            // A comma after the digits takes three off, a `%` puts two on.
+            Some(Body::Number(number)) => number.shift.rem_euclid(3) != 0,
+            Some(Body::Fraction(fraction)) => fraction.shift.rem_euclid(3) != 0,
+            _ => false,
+        },
+        None => false,
+    }
 }
 
 #[cfg(test)]

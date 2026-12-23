@@ -21,8 +21,8 @@ const SCROLL_BAR: Pixels = px(16.0);
 /// a cell in view, since a window's own numbers are too coarse a million
 /// rows down.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Pane {
-    pub(super) clip: Bounds<Pixels>,
+pub(in crate::workbook) struct Pane {
+    pub(in crate::workbook) clip: Bounds<Pixels>,
     pub(super) base: Pt,
     /// Where `base` is on the screen, and how large a pixel is there.
     pub(super) view: View,
@@ -30,9 +30,14 @@ pub(super) struct Pane {
 
 impl Pane {
     /// Where a point of the screen is on the sheet.
-    pub(super) fn on_sheet(&self, at: Point<Pixels>) -> Pt {
+    pub(in crate::workbook) fn on_sheet(&self, at: Point<Pixels>) -> Pt {
         let at = self.view.page(at);
         Pt::new(at.x + self.base.x, at.y + self.base.y)
+    }
+
+    /// Where a point of the sheet is on the screen.
+    pub(in crate::workbook) fn on_screen(&self, x: f64, y: f64) -> Point<Pixels> {
+        self.view.screen(Pt::new(x - self.base.x, y - self.base.y))
     }
 
     pub(super) fn local(&self, item: &Item) -> Item {

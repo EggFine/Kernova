@@ -1,11 +1,12 @@
 //! 统计: averages, counts and the greatest and least.
 
-use super::super::criteria::places;
+use super::super::criteria::count;
 use super::super::math::{sum_if, sum_ifs};
 use super::super::{Call, Category::*, Func, NEW, func};
 use super::{mean, of_all, of_numbers};
 use crate::formula::eval::{Calc, Item};
 use crate::formula::text_value::number_in;
+use crate::formula::totals::Total;
 use crate::formula::value::{Val, number};
 use crate::{CellError, Value};
 
@@ -16,6 +17,13 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
         "number1 要平均的数或区域|[number2] 更多要平均的数或区域|...",
         "返回参数的算术平均值。",
         Call::Mixed("r", |calc, a| {
+            if let Some(total) = calc.totals(a) {
+                return Val::from(match (total.error, total.numbers) {
+                    (Some(error), _) => Err(error),
+                    (None, 0) => Err(CellError::Div0),
+                    (None, count) => Ok(number(total.sum / count as f64)),
+                });
+            }
             Val::from(calc.numbers(a).and_then(|numbers| mean(&numbers)))
         }),
     ),
@@ -52,6 +60,9 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
         "value1 要计数的值或区域|[value2] 更多要计数的值或区域|...",
         "计算区域中包含数字的单元格个数。",
         Call::Mixed("r", |calc, a| {
+            if let Some(total) = calc.totals(a) {
+                return Value::Number(total.numbers as f64).into();
+            }
             let mut count = 0;
             let result = calc.go_through(a, &mut |item| {
                 count += u32::from(match item {
@@ -70,6 +81,9 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
         "value1 要计数的值或区域|[value2] 更多要计数的值或区域|...",
         "计算区域中不是空白的单元格个数。",
         Call::Mixed("r", |calc, a| {
+            if let Some(total) = calc.totals(a) {
+                return Value::Number(total.filled as f64).into();
+            }
             let mut count = 0;
             let result = calc.go_through(a, &mut |item| {
                 count += u32::from(match item {
@@ -116,7 +130,10 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
         Statistical,
         "number1 要比较的数或区域|[number2] 更多要比较的数或区域|...",
         "返回一组数值中的最大值，不计逻辑值和文本。",
-        Call::Mixed("r", |calc, a| of_numbers(calc, a, |n| Ok(greatest(n)))),
+        Call::Mixed("r", |calc, a| match calc.totals(a) {
+            Some(total) => extreme(&total, total.greatest),
+            None => of_numbers(calc, a, |n| Ok(greatest(n))),
+        }),
     ),
     func(
         "MAXA",
@@ -140,7 +157,10 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
         Statistical,
         "number1 要比较的数或区域|[number2] 更多要比较的数或区域|...",
         "返回一组数值中的最小值，不计逻辑值和文本。",
-        Call::Mixed("r", |calc, a| of_numbers(calc, a, |n| Ok(least(n)))),
+        Call::Mixed("r", |calc, a| match calc.totals(a) {
+            Some(total) => extreme(&total, total.least),
+            None => of_numbers(calc, a, |n| Ok(least(n))),
+        }),
     ),
     func(
         "MINA",
@@ -161,6 +181,15 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
     .with(NEW),
 ];
 
+/// The greatest or least number of a range, 0 if it has none.
+fn extreme(total: &Total, found: f64) -> Val {
+    Val::from(match total.error {
+        Some(error) => Err(error),
+        None if total.numbers == 0 => Ok(Value::Number(0.0)),
+        None => Ok(number(found)),
+    })
+}
+
 /// 0 of nothing.
 fn greatest(numbers: &[f64]) -> f64 {
     numbers.iter().copied().reduce(f64::max).unwrap_or(0.0)
@@ -172,7 +201,5 @@ fn least(numbers: &[f64]) -> f64 {
 }
 
 fn count_ifs(calc: &mut Calc, args: &[Val]) -> Val {
-    Val::from(
-        places(calc, args).map(|places| Value::Number((places.at.len() + places.outside) as f64)),
-    )
+    Val::from(count(calc, args).map(Value::Number))
 }

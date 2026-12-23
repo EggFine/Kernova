@@ -189,58 +189,160 @@ pub fn references_in(text: &str) -> Vec<FoundReference> {
     found
 }
 
-/// The function call that `text` ends inside, as typing leaves it: its
-/// name in upper case and which of its arguments is being typed, from 0.
-pub fn call_at_end(text: &str) -> Option<(String, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut calls: Vec<(Option<String>, usize)> = Vec::new();
+/// A call of a function in formula text, finished or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallAt {
+    /// The function's name in upper case, as [`function_help`] knows it.
+    ///
+    /// [`function_help`]: super::function_help
+    pub name: String,
+    /// The whole of it, in bytes: from its name to past its `)`, or to the
+    /// end of the text.
+    pub span: Range<usize>,
+    /// Where its arguments are, spaces round them included; none for `()`.
+    pub args: Vec<Range<usize>>,
+    /// Which of them the caret is in, from 0.
+    pub at: usize,
+}
+
+/// A `(` that is open: a function's, or one round part of a formula.
+struct Open {
+    name: Option<(usize, String)>,
+    paren: usize,
+    args: Vec<Range<usize>>,
+    /// Where the argument it is at starts.
+    from: usize,
+}
+
+impl Open {
+    /// The call, ending at `end` and with what is past its `)` from `after`.
+    fn close(mut self, text: &str, end: usize, after: usize, caret: usize) -> Option<CallAt> {
+        let (start, name) = self.name?;
+        self.args.push(self.from..end);
+        let at = self.args.iter().filter(|arg| arg.end < caret).count();
+        let at = at.min(self.args.len() - 1);
+        if self.args.len() == 1 && text[self.args[0].clone()].trim().is_empty() {
+            self.args.clear();
+        }
+        Some(CallAt {
+            name,
+            span: start..after,
+            args: self.args,
+            at,
+        })
+    }
+}
+
+/// The innermost call of a function whose arguments the caret is among, as
+/// typing leaves it; `caret` is in bytes.
+pub fn call_around(text: &str, caret: usize) -> Option<CallAt> {
+    let bytes = text.as_bytes();
+    let mut open: Vec<Open> = Vec::new();
     let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            '"' => {
+    while i < bytes.len() {
+        match bytes[i] {
+            // Text, and a sheet's name: a quote in it stands twice.
+            quote @ (b'"' | b'\'') => {
                 i += 1;
-                while i < chars.len() {
-                    if chars[i] == '"' {
-                        if chars.get(i + 1) == Some(&'"') {
-                            i += 2;
-                            continue;
+                while i < bytes.len() {
+                    if bytes[i] == quote {
+                        if bytes.get(i + 1) != Some(&quote) {
+                            break;
                         }
-                        break;
+                        i += 1;
                     }
                     i += 1;
                 }
             }
-            '(' => {
-                let mut j = i;
-                while j > 0 && is_word(chars[j - 1]) {
-                    j -= 1;
+            // The commas of an array and of a table's columns are its own.
+            b'{' => i = past(bytes, i, b'{', b'}'),
+            b'[' => i = past(bytes, i, b'[', b']'),
+            b'(' => open.push(Open {
+                name: name_before(text, i),
+                paren: i,
+                args: Vec::new(),
+                from: i + 1,
+            }),
+            b')' => {
+                if let Some(call) = open.pop()
+                    && call.paren < caret
+                    && caret <= i
+                    && let Some(call) = call.close(text, i, i + 1, caret)
+                {
+                    return Some(call);
                 }
-                let word: String = chars[j..i].iter().collect();
-                let name = (!word.is_empty()).then(|| {
-                    let upper = word.to_uppercase();
-                    ["_XLFN._XLWS.", "_XLFN.", "_XLWS."]
-                        .iter()
-                        .find_map(|prefix| upper.strip_prefix(prefix).map(str::to_owned))
-                        .unwrap_or(upper)
-                });
-                calls.push((name, 0));
             }
-            ')' => {
-                calls.pop();
-            }
-            ',' => {
-                if let Some(call) = calls.last_mut() {
-                    call.1 += 1;
+            b',' => {
+                if let Some(call) = open.last_mut() {
+                    call.args.push(call.from..i);
+                    call.from = i + 1;
                 }
             }
             _ => {}
         }
         i += 1;
     }
-    calls
-        .into_iter()
+    let end = text.len();
+    open.into_iter()
         .rev()
-        .find_map(|(name, arg)| name.map(|name| (name, arg)))
+        .filter(|call| call.paren < caret)
+        .find_map(|call| call.close(text, end, end, caret))
+}
+
+/// The last place of what opens at `from`: its closing bracket, or the end.
+fn past(bytes: &[u8], from: usize, opening: u8, closing: u8) -> usize {
+    let mut depth = 0;
+    let mut text = false;
+    for (i, byte) in bytes.iter().enumerate().skip(from) {
+        if *byte == b'"' {
+            text = !text;
+        } else if !text && *byte == opening {
+            depth += 1;
+        } else if !text && *byte == closing {
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+    }
+    bytes.len()
+}
+
+/// The function's name right before the `(` at `paren`, with where it
+/// starts; `None` if the bracket is only one round part of a formula.
+fn name_before(text: &str, paren: usize) -> Option<(usize, String)> {
+    let start = text[..paren]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_word(*c))
+        .last()?
+        .0;
+    let upper = text[start..paren].to_uppercase();
+    let name = ["_XLFN._XLWS.", "_XLFN.", "_XLWS."]
+        .iter()
+        .find_map(|prefix| upper.strip_prefix(prefix).map(str::to_owned))
+        .unwrap_or(upper);
+    Some((start, name))
+}
+
+/// The function call that `text` ends inside, as typing leaves it: its
+/// name in upper case and which of its arguments is being typed, from 0.
+pub fn call_at_end(text: &str) -> Option<(String, usize)> {
+    call_around(text, text.len()).map(|call| (call.name, call.at))
+}
+
+/// Just inside the first call of a function in a formula, a place for
+/// [`call_around`].
+pub fn first_call(text: &str) -> Option<usize> {
+    text.match_indices('(')
+        .map(|(paren, _)| paren)
+        .find(|paren| name_before(text, *paren).is_some() && !in_text(&text[..*paren]))
+        .map(|paren| paren + 1)
+}
+
+/// Whether text in quotes goes on past the end.
+fn in_text(before: &str) -> bool {
+    before.matches('"').count() % 2 == 1
 }
 
 #[cfg(test)]
@@ -299,6 +401,52 @@ mod tests {
         );
         assert_eq!(call_at_end("=ROUND((A1+B1)*2"), Some(("ROUND".into(), 0)));
         assert_eq!(call_at_end("=SUM(A1)"), None);
+        assert_eq!(call_at_end("=SUM({1,2;3,4},"), Some(("SUM".into(), 1)));
+        assert_eq!(
+            call_at_end("=SUM('一,(月'!A1,表1[[a],[b]],"),
+            Some(("SUM".into(), 2))
+        );
         assert_eq!(call_at_end("=_xlfn.IFS("), Some(("IFS".into(), 0)));
+    }
+
+    /// `|` is where the caret is.
+    fn around(marked: &str) -> Option<(String, String, Vec<String>, usize)> {
+        let caret = marked.find('|').unwrap();
+        let text = marked.replacen('|', "", 1);
+        let call = call_around(&text, caret)?;
+        let args = call.args.iter().map(|arg| text[arg.clone()].to_owned());
+        Some((
+            call.name,
+            text[call.span.clone()].to_owned(),
+            args.collect(),
+            call.at,
+        ))
+    }
+
+    #[test]
+    fn finds_the_call_the_caret_is_in() {
+        let call = |name: &str, text: &str, args: &[&str], at: usize| {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+            Some((name.to_owned(), text.to_owned(), args, at))
+        };
+        assert_eq!(
+            around("=1+IF(A1>0, |\"a,b\",C3)*2"),
+            call("IF", "IF(A1>0, \"a,b\",C3)", &["A1>0", " \"a,b\"", "C3"], 1)
+        );
+        assert_eq!(
+            around("=IF(SUM(A1,B|1),2,3)"),
+            call("SUM", "SUM(A1,B1)", &["A1", "B1"], 1)
+        );
+        assert_eq!(
+            around("=IF(SUM(A1,B1)|,2,3)"),
+            call("IF", "IF(SUM(A1,B1),2,3)", &["SUM(A1,B1)", "2", "3"], 0)
+        );
+        assert_eq!(around("=TODAY(|)"), call("TODAY", "TODAY()", &[], 0));
+        assert_eq!(around("=SUM(A1,|"), call("SUM", "SUM(A1,", &["A1", ""], 1));
+        assert_eq!(around("=S|UM(A1)"), None);
+        assert_eq!(around("=SUM(A1)|"), None);
+        assert_eq!(around("=(A1+|B1)"), None);
+        assert_eq!(first_call("=\"(a(\"&(1+SUM(2))"), Some(14));
+        assert_eq!(first_call("=(1+2)*3"), None);
     }
 }

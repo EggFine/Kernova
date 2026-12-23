@@ -1,6 +1,6 @@
 //! Showing dates and times.
 
-use super::calendar::{clock, serial_to_date, weekday};
+use super::calendar::{clock, serial_to_date, takes_negatives, weekday};
 use super::code::{Field, Half, Language, Part};
 use super::numerals::Numerals;
 
@@ -85,6 +85,10 @@ pub(super) fn write(
     language: Language,
     numerals: Numerals,
 ) -> Option<String> {
+    if serial < 0.0 && takes_negatives() {
+        let text = write(parts, -serial, language, numerals)?;
+        return Some(format!("-{text}"));
+    }
     let fields = || {
         parts.iter().filter_map(|part| match part {
             Part::Field(field) => Some(*field),

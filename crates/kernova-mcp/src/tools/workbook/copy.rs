@@ -75,7 +75,7 @@ pub(super) const TOOLS: &[Tool<Workbook>] = &[
 /// Which way `to` goes on from `from`, if it reaches past it one way and
 /// leaves no gap: the direction, both together, and the cells to fill.
 fn way(from: CellRange, to: CellRange) -> Option<(FillDirection, CellRange, CellRange)> {
-    let whole = both(from, to);
+    let whole = from.around(to);
     let same_cols = (whole.start.col, whole.end.col) == (from.start.col, from.end.col);
     let same_rows = (whole.start.row, whole.end.row) == (from.start.row, from.end.row);
     let mut rest = whole;
@@ -345,7 +345,7 @@ fn copy_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolErro
             end: CellRef::new(0, written.end.col),
         }
     } else {
-        workable(sheet, written)?
+        workable(open.content, sheet, written)?
     };
     if widths {
         to = CellRange {
@@ -400,7 +400,7 @@ fn copy_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolErro
 
 fn move_cells(args: &Args, open: &OpenWorkbook) -> Result<PreparedEdit, ToolError> {
     let (sheet, from) = range_of(args, open, "sheet", "from")?;
-    let from = workable(sheet, from)?;
+    let from = workable(open.content, sheet, from)?;
     let (to_sheet, to) = target(args, open, sheet)?;
     let to = block_at(to.start, from.rows(), from.cols())?;
     let (id, to_id) = (sheet.id(), to_sheet.id());

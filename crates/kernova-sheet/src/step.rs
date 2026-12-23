@@ -362,7 +362,14 @@ pub(crate) fn push_joined(steps: &mut Vec<Step>, step: Step) {
 /// gave.
 pub(crate) fn same_content(a: &CellContent, b: &CellContent) -> bool {
     match (a, b) {
-        (CellContent::Formula { text: x, .. }, CellContent::Formula { text: y, .. }) => x == y,
+        (
+            CellContent::Formula {
+                text: x, fills: a, ..
+            },
+            CellContent::Formula {
+                text: y, fills: b, ..
+            },
+        ) => x == y && a == b,
         (x, y) => x == y,
     }
 }
@@ -729,7 +736,13 @@ impl Sheet {
     }
 
     fn sort(&mut self, step: &Rearrange) -> Result<(), EditError> {
-        let Change::Sort { range, .. } = &step.change else {
+        let Change::Sort {
+            range,
+            rows,
+            places,
+            ..
+        } = &step.change
+        else {
             return Err(EditError::Mismatch);
         };
         let fits = step.reworded.iter().all(|formula| {
@@ -747,12 +760,7 @@ impl Sheet {
             });
         }
         self.props.take_comments(self.id, &step.change);
-        let moved = self.cells.take(*range);
-        self.cells
-            .extend(moved.into_iter().filter_map(|(at, cell)| {
-                let (_, at) = step.change.cell(self.id, at)?;
-                Some((at, cell))
-            }));
+        self.cells.reorder(*range, *rows, places);
         Ok(())
     }
 

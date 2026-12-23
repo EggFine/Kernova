@@ -7,7 +7,7 @@ use crate::format::date_kind;
 use crate::formula::eval::evaluable;
 use crate::formula::refs::{Axis, transpose_formula};
 use crate::formula::{Expr, offset_text, parse};
-use crate::input::{Input, parse_input};
+use crate::input::{Input, parse_input_in};
 use crate::objects::{self, Objects};
 use crate::rearrange::{Follow, Rearrange, Reworded};
 use crate::series::{FillDirection, Item, PasteOptions, PasteWhat, Plan, Series, SeriesType};
@@ -17,7 +17,8 @@ use crate::step::{CellChange, Making, SheetList, Step, lines, push_joined};
 use crate::{AutoFilter, ColumnFilter, DefinedName, SortOptions, is_valid_name, sort_order};
 use crate::{
     Cell, CellContent, CellError, CellRange, CellRef, CellStyle, Cells, Change, EditError,
-    MAX_COLS, MAX_ROWS, PageScale, PageSetup, Sheet, SheetId, SheetProps, StyleId, Value, Workbook,
+    MAX_COLS, MAX_ROWS, Object, ObjectId, PageScale, PageSetup, Sheet, SheetId, SheetProps,
+    StyleId, Value, Workbook,
 };
 use kernova_document::{Metadata, Origin};
 use kernova_theme::{Color, Theme};
@@ -60,6 +61,7 @@ impl Workbook {
         origin: Origin,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<(T, Transaction), EditError> {
+        let _dates = self.dates();
         let mut tx = Tx {
             wb: self,
             steps: Vec::new(),
@@ -291,14 +293,17 @@ impl Tx<'_> {
     /// Sets a cell from what a person typed, as Excel reads it: a formula
     /// after `=`, a number (setting a percent, thousands or date format
     /// when the cell has none), a logical value, an error, text after a
-    /// leading `'`, or text. Empty text clears the content.
+    /// leading `'`, or text. A cell formatted as text keeps what is typed
+    /// as it is, and one in percent takes `15` for 15%. Empty text clears
+    /// the content.
     pub fn set_input(&mut self, sheet: SheetId, at: CellRef, text: &str) -> Result<(), EditError> {
-        match parse_input(text) {
+        let style_id = self.style_of(sheet, at)?;
+        let style = self.wb.style(style_id);
+        match parse_input_in(text, style.format_code()) {
             Input::Formula(formula) => self.set_formula(sheet, at, &formula),
             Input::Value(value) => self.set_value(sheet, at, value),
             Input::Formatted(value, code) => {
-                let style_id = self.style_of(sheet, at)?;
-                let style = self.wb.style(style_id).clone();
+                let style = style.clone();
                 let style = if style.number_format.is_none() {
                     self.add_style(style.with_format(code))?
                 } else {
@@ -353,7 +358,7 @@ impl Tx<'_> {
         text: &str,
     ) -> Result<(), EditError> {
         let expr = parse(text).map_err(|error| EditError::InvalidFormula(error.to_string()))?;
-        let cached = if expr.is_supported() {
+        let cached = if self.wb.works_out(&expr) {
             Value::Empty
         } else {
             Value::Error(CellError::Name)
@@ -366,6 +371,7 @@ impl Tx<'_> {
                 content: CellContent::Formula {
                     text: expr.to_text(),
                     cached,
+                    fills: None,
                 },
                 style,
             },
@@ -565,6 +571,49 @@ impl Tx<'_> {
             objects: Objects::default(),
         };
         self.set_sheets(Vec::new(), Some(sheet), |order| order.insert(index, id))?;
+        Ok(id)
+    }
+
+    /// Puts a copy of a sheet at `index` or at the end, as Excel's 建立副本
+    /// does, and returns its id. It is named after the sheet: `销售 (2)`.
+    /// Its formulas read what the sheet's do; those that name no sheet read
+    /// the copy. Its charts show the copy's cells where the sheet's show the
+    /// sheet's own.
+    pub fn copy_sheet(
+        &mut self,
+        sheet: SheetId,
+        index: Option<usize>,
+    ) -> Result<SheetId, EditError> {
+        let index = index.unwrap_or(self.wb.sheets.len());
+        if index > self.wb.sheets.len() {
+            return Err(EditError::InvalidIndex(index));
+        }
+        let from = self.sheet(sheet)?;
+        let name = self.wb.copy_name(from.name());
+        let id = SheetId(self.wb.next_sheet_id);
+        let named = [Follow::Name {
+            old: from.name(),
+            new: &name,
+        }];
+        let objects = (self.wb.next_object_id..)
+            .map(ObjectId)
+            .zip(from.objects.0.values())
+            .filter_map(|(id, object)| {
+                let object = objects::trace(object, sheet, &named).after?;
+                Some((id, Object { id, ..object }))
+            });
+        let objects = Objects(objects.collect());
+        let copy = Sheet {
+            id,
+            props: SheetProps {
+                name,
+                hidden: false,
+                ..from.props.clone()
+            },
+            cells: from.cells.clone(),
+            objects,
+        };
+        self.set_sheets(Vec::new(), Some(copy), |order| order.insert(index, id))?;
         Ok(id)
     }
 
@@ -859,7 +908,8 @@ impl Tx<'_> {
     }
 
     /// Merges a range. Merges it overlaps are undone first, and only the
-    /// top left cell keeps its content, as in Excel.
+    /// top left cell keeps its content, as in Excel. A range with cells of
+    /// an array formula that fills several is refused.
     pub fn merge(&mut self, sheet: SheetId, range: CellRange) -> Result<(), EditError> {
         Tx::check_range(range)?;
         if range.len() < 2 {
@@ -867,6 +917,11 @@ impl Tx<'_> {
         }
         if range.len() > MAX_DENSE {
             return Err(EditError::Invalid("合并区域太大。"));
+        }
+        let in_array = crate::arrays::of(self.sheet(sheet)?)
+            .any(|array| array.len() > 1 && array.intersects(&range));
+        if in_array {
+            return Err(EditError::Invalid(crate::arrays::NOT_IN_MERGES));
         }
         let others: Vec<(CellRef, StyleId)> = self
             .sheet(sheet)?
@@ -1132,11 +1187,13 @@ impl Tx<'_> {
         filter.hidden = if filter.columns.is_empty() || end <= top {
             Default::default()
         } else {
+            let columns = filter.columns.iter();
+            let checks: Vec<_> = columns.map(|(col, one)| (*col, one.check())).collect();
             (top + 1..=end)
                 .filter(|row| {
-                    !filter.columns.iter().all(|(col, condition)| {
+                    !checks.iter().all(|(col, lets_through)| {
                         let at = CellRef::new(*row, *col);
-                        condition.matches(&self.wb.value(sheet, at), &self.wb.display(sheet, at))
+                        lets_through(&self.wb.value(sheet, at), &self.wb.display(sheet, at))
                     })
                 })
                 .collect()
@@ -1174,6 +1231,32 @@ impl Tx<'_> {
         cell
     }
 
+    /// The cells of a range as a copy of them has them: what a formula has
+    /// spilled is a value, unless the formula goes along (and `values` are
+    /// not all that does).
+    fn copies(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        values: bool,
+    ) -> Result<Vec<(CellRef, Option<Cell>)>, EditError> {
+        let source = self.sheet(sheet)?;
+        let copy = |at: CellRef| {
+            let cell = source.cells.get(&at).cloned();
+            let spill = self.wb.spill_at(sheet, at);
+            let spilled = spill
+                .is_some_and(|spill| spill.start != at && (values || !range.contains(spill.start)));
+            if !spilled {
+                return cell;
+            }
+            Some(Cell {
+                content: CellContent::Value(self.wb.value(sheet, at)),
+                style: cell.map(|cell| cell.style).unwrap_or_default(),
+            })
+        };
+        Ok(range.iter().map(|at| (at, copy(at))).collect())
+    }
+
     /// Copies a range to another place, top left at `to`, possibly on
     /// another sheet: content, styles and merges, with relative references
     /// moved as Excel's paste does. Empty cells overwrite.
@@ -1194,10 +1277,7 @@ impl Tx<'_> {
         let rows = i64::from(to.row) - i64::from(from.start.row);
         let cols = i64::from(to.col) - i64::from(from.start.col);
         let source = self.sheet(from_sheet)?;
-        let cells: Vec<(CellRef, Option<Cell>)> = from
-            .iter()
-            .map(|at| (at, source.cells.get(&at).cloned()))
-            .collect();
+        let cells = self.copies(from_sheet, from, false)?;
         let merges: Vec<CellRange> = source
             .props
             .merges
@@ -1476,10 +1556,7 @@ impl Tx<'_> {
         Tx::check(end)?;
         let pasted = CellRange::new(to.start, end);
         let source = self.sheet(from_sheet)?;
-        let cells: Vec<(CellRef, Option<Cell>)> = from
-            .iter()
-            .map(|at| (at, source.cells.get(&at).cloned()))
-            .collect();
+        let cells = self.copies(from_sheet, from, options.what == PasteWhat::Values)?;
         let merges: Vec<CellRange> = source
             .props
             .merges

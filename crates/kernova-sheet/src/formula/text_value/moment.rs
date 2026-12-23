@@ -7,16 +7,17 @@ use crate::formula::clock;
 /// A date, a time or both, in either order.
 pub(super) fn moment(chars: &[char]) -> Option<Reading> {
     let mut scan = Scan::new(chars);
-    let reading = |day: f64, time: f64, format| {
+    let reading = |day: Option<&Day>, time: f64, format| {
         Some(Reading {
-            value: day + time,
+            value: day.map_or(0.0, |day| day.serial) + time,
             time: Some(time.fract()),
             format: Some(format),
+            no_year: day.is_some_and(|day| day.no_year),
         })
     };
     if let Some(day) = scan.attempt(day) {
         if scan.done() {
-            return reading(day.serial, 0.0, day.format);
+            return reading(Some(&day), 0.0, day.format);
         }
         let parted = scan.spaces() || scan.eat('T') || scan.eat('t');
         // 2024年1月15日8时30分
@@ -28,11 +29,11 @@ pub(super) fn moment(chars: &[char]) -> Option<Reading> {
             return None;
         }
         // 24:00 is the next day's midnight.
-        return reading(day.serial, time.days, day.with_time);
+        return reading(Some(&day), time.days, day.with_time);
     }
     let time = time(&mut scan)?;
     if scan.done() {
-        return reading(0.0, time.days, time.format);
+        return reading(None, time.days, time.format);
     }
     if !scan.spaces() {
         return None;
@@ -41,7 +42,7 @@ pub(super) fn moment(chars: &[char]) -> Option<Reading> {
     if !scan.done() {
         return None;
     }
-    reading(day.serial, time.days, day.with_time)
+    reading(Some(&day), time.days, day.with_time)
 }
 
 struct Day {
@@ -49,6 +50,8 @@ struct Day {
     format: &'static str,
     /// The format if a time comes with it.
     with_time: &'static str,
+    /// Whether nothing in it is sure to be a year.
+    no_year: bool,
 }
 
 const WITH_SLASHES: &str = "yyyy/m/d h:mm";
@@ -97,6 +100,7 @@ fn chinese_day(scan: &mut Scan) -> Option<Day> {
         serial: serial(year, month, date.unwrap_or(1))?,
         format,
         with_time: WITH_SLASHES,
+        no_year: year.is_none(),
     })
 }
 
@@ -116,6 +120,7 @@ fn numbered_day(scan: &mut Scan) -> Option<Day> {
         scan.spaces();
         scan.small()
     });
+    let no_year = third.is_none() && first_length != 4 && second_length != 4;
     let (serial, format) = match third {
         Some((year, 4)) if first_length <= 2 => (
             serial(Some(full_year(year, 4)?), first, second)?,
@@ -138,6 +143,7 @@ fn numbered_day(scan: &mut Scan) -> Option<Day> {
         } else {
             WITH_SLASHES
         },
+        no_year,
     })
 }
 
@@ -218,6 +224,8 @@ fn named_day(scan: &mut Scan) -> Option<Day> {
         },
         (None, None) => return None,
     };
+    let no_year =
+        format == "d-mmm" || matches!(year, Some((_, length)) if length < 4 && format == "mmm-yy");
     let year = match year {
         Some((year, length)) => Some(full_year(year, length)?),
         None => None,
@@ -226,6 +234,7 @@ fn named_day(scan: &mut Scan) -> Option<Day> {
         serial: serial(year, month, date)?,
         format,
         with_time: WITH_SLASHES,
+        no_year,
     })
 }
 
