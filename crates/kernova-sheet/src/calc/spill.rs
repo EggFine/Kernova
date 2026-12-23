@@ -20,10 +20,21 @@ fn anchor(sheet: usize, at: CellRef) -> Anchor {
 }
 
 /// The values of one formula over its cells, its own the first.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Spill {
     pub range: CellRange,
     pub values: Arc<Array>,
+}
+
+impl PartialEq for Spill {
+    /// Whether they put the same in the same cells, however each array
+    /// keeps it.
+    fn eq(&self, other: &Spill) -> bool {
+        self.range == other.range
+            && (Arc::ptr_eq(&self.values, &other.values)
+                || self.values == other.values
+                || (self.range.iter()).all(|at| self.value(at) == other.value(at)))
+    }
 }
 
 impl Spill {
