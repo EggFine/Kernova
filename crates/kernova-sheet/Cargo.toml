@@ -17,6 +17,7 @@ kernova-chart.workspace = true
 kernova-document.workspace = true
 kernova-drawing.workspace = true
 kernova-history.workspace = true
+kernova-review.workspace = true
 kernova-shapes.workspace = true
 kernova-theme.workspace = true
 # The error function, gamma and Bessel functions, alike on every system.

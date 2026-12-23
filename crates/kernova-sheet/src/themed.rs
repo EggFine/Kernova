@@ -31,6 +31,9 @@ impl Sheet {
         for object in self.objects.0.values_mut() {
             object.each_color(f);
         }
+        for note in self.props.notes.values_mut() {
+            note.text.each_color(f);
+        }
     }
 }
 
@@ -90,7 +93,7 @@ impl Workbook {
             }
             Step::Set {
                 sheet,
-                new: SheetSetting::TabColor(Some(_)),
+                new: SheetSetting::TabColor(Some(_)) | SheetSetting::Note(_, Some(_)),
                 ..
             } => return self.resolve_colors_of_sheet(*sheet),
             _ => return,
@@ -118,13 +121,16 @@ impl Workbook {
 
     /// The oldest version of Kernova's file format that can hold the
     /// workbook whole: 1, or 2 for a theme, colours and fonts that follow
-    /// it, objects over the cells, and a first style that is not the plain one, as Excel files have
-    /// it: older versions take the first for the usual one and refuse the
-    /// file otherwise.
+    /// it, objects over the cells, comments, notes, and a first style that is
+    /// not the plain one, as Excel files have it: older versions take the
+    /// first for the usual one and refuse the file otherwise.
     pub fn format_version(&self) -> u32 {
         let mut is_new = !self.theme.is_default()
             || !self.styles[0].is_default()
-            || self.sheets.iter().any(|sheet| !sheet.objects.is_empty());
+            || self.sheets.iter().any(|sheet| {
+                let props = &sheet.props;
+                !(sheet.objects.is_empty() && props.comments.is_empty() && props.notes.is_empty())
+            });
         let mut note = |color: &mut Color| is_new |= !color.is_plain();
         for style in &self.styles {
             style.clone().each_color(&mut note);

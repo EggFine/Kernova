@@ -10,12 +10,13 @@
 //! - [`drawing`] draws shapes in windows and in PDFs.
 //! - [`pdf`] writes documents as PDF, and [`slides_pdf`] presentations,
 //!   with [`text_box`] laying out the text of their shapes and cells.
-//! - [`slide_view`] draws slides in a window, and [`sheet_view`] what lies
-//!   over a sheet's cells.
+//! - [`slide_view`] draws slides in a window, [`sheet_view`] what lies over
+//!   a sheet's cells, and [`chart_view`] charts that are in no file yet.
 
 pub mod actions;
 pub mod breaking;
 pub mod card_stack;
+pub mod chart_view;
 pub mod drawing;
 mod editor;
 mod element;

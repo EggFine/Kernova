@@ -155,6 +155,40 @@ fn an_axis_across_the_middle_leaves_its_names_below() {
 }
 
 #[test]
+fn an_axis_of_many_places_is_named_to_its_end() {
+    // Every day of fifty years and more, then as many numbers, then names.
+    let count = 20_000;
+    let mut chart = new(ChartKind::Line);
+    chart.groups[0].series.truncate(1);
+    chart.groups[0].series[0].values = Numbers::new((0..count).map(|i| f64::from(i % 97)));
+    let mut names = |categories: Categories| {
+        chart.groups[0].series[0].categories = categories;
+        let picture = lay_out(&chart, 480.0, 288.0);
+        let last = picture
+            .marks
+            .iter()
+            .filter(|mark| mark.part == Part::Axis(0) && matches!(mark.ink, Ink::Text { .. }))
+            .filter_map(|mark| mark.bounds())
+            .map(|at| at.right())
+            .fold(0.0, f32::max);
+        assert!(last > picture.plot.x + picture.plot.width * 0.8, "{last}");
+        texts(&picture, |part| part == Part::Axis(0))
+    };
+    let mut dates = Numbers::new((0..count).map(|i| f64::from(21_916 + i)));
+    dates.format = "yyyy-mm-dd".into();
+    let said = names(Categories::Numbers(dates));
+    assert_eq!(said[..2], ["1960-01-01", "1970-01-01"]);
+    assert_eq!(said.last().unwrap(), "2010-01-01");
+    let said = names(Categories::Numbers(Numbers::new(
+        (1..=count).map(f64::from),
+    )));
+    assert_eq!(said[0], "1");
+    assert!(said.len() > 5 && said.len() < 30, "{said:?}");
+    let said = names(Categories::names((0..count).map(|i| format!("第{i}号"))));
+    assert!(said.len() > 5 && said.len() < 60, "{}", said.len());
+}
+
+#[test]
 fn labels_say_what_they_are_asked_to() {
     let mut chart = new(ChartKind::Pie);
     chart.groups[0].labels = Some(DataLabels {
