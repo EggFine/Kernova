@@ -9,13 +9,14 @@ mod props;
 mod sections;
 mod styles;
 mod theme;
+mod tracked;
 
 use crate::DocxError;
 use crate::package::{Package, rel_type};
 use crate::units::parse_length;
 use crate::xml::Element;
 use body::BodyReader;
-use kernova_document::{Document, Imported, Metadata};
+use kernova_document::{Document, Imported, Metadata, Settings};
 use numbering::Numbering;
 use pictures::Pictures;
 use styles::StyleSheet;
@@ -57,7 +58,9 @@ impl Warning {
             Warning::Objects => "嵌入的对象（如 MathType 公式、嵌入的文档）没有导入。",
             Warning::PageLayout => "分栏、页面边框、行号和竖排没有导入，这些页面按普通页面显示。",
             Warning::UnreadablePageTexts => "有的页眉或页脚无法读取，没有导入。",
-            Warning::TrackedChanges => "修订已全部接受。",
+            Warning::TrackedChanges => {
+                "表格结构、节的设置和少数格式的修订已经接受，其余修订都保留。"
+            }
             Warning::Notes => "脚注和尾注没有导入。",
             Warning::UnreadableComments => "无法读取批注，批注没有导入。",
             Warning::Equations => "公式已转换为普通文字。",
@@ -182,15 +185,18 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
 
     let mut builder = Document::builder();
     builder.meta = meta;
-    builder.settings.different_even_pages = rels
+    let settings = rels
         .part_of_type(rel_type::SETTINGS)
-        .and_then(|part| package.read_xml(part).ok().flatten())
-        .and_then(|settings| {
-            settings
-                .child("w:evenAndOddHeaders")
-                .and_then(props::on_off)
-        })
-        .unwrap_or(false);
+        .and_then(|part| package.read_xml(part).ok().flatten());
+    let is_on = |name: &str| {
+        let setting = settings.as_ref().and_then(|settings| settings.child(name));
+        setting.and_then(props::on_off).unwrap_or(false)
+    };
+    builder.settings = Settings {
+        different_even_pages: is_on("w:evenAndOddHeaders"),
+        track_changes: is_on("w:trackRevisions"),
+        remove_personal_information: is_on("w:removePersonalInformation"),
+    };
     BodyReader::new(
         &mut builder,
         &styles,

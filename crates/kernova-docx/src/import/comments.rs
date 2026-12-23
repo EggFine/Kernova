@@ -198,7 +198,9 @@ impl BodyReader<'_, '_> {
         threads: &Threads,
         rels: &Relationships,
     ) -> StoryId {
+        self.tracks = false;
         let paragraphs = self.beside_the_body(rels.clone(), element);
+        self.tracks = true;
         let mut ids = Vec::new();
         paragraph_ids(element, &mut ids);
         let mut by = stamp(element);

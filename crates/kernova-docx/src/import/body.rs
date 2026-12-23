@@ -4,17 +4,18 @@ use super::comments::{Comments, is_comment_mark};
 use super::fields::{hyperlink_instruction, page_field};
 use super::numbering::{ListKey, Numbering};
 use super::pictures::{Pictures, picture_part};
-use super::props::{RawParagraph, RawRun};
+use super::props::RawParagraph;
 use super::sections;
 use super::styles::StyleSheet;
+use super::tracked::{Tracking, is_edit, is_move_mark};
 use super::{Warning, Warnings};
 use crate::package::Relationships;
 use crate::units::parse_length;
 use crate::xml::{Element, Node};
 use kernova_document::{
     CellRef, DocumentBuilder, IMAGE_CHAR, ImageId, InlineImage, ListId, ListRef, PageEdge,
-    Paragraph, Run, RunProps, Section, StoryId, StoryKind, StyleId, TableColumn, TableDef,
-    TableRow,
+    Paragraph, ParagraphFormat, Run, RunProps, Section, StoryId, StoryKind, StyleId, TableColumn,
+    TableDef, TableRow,
 };
 use std::collections::HashMap;
 
@@ -69,6 +70,10 @@ pub(crate) struct BodyReader<'a, 'b> {
     /// Whether what is being read is one of them, or a comment.
     pub(super) is_beside_the_body: bool,
     pub(super) comments: Comments,
+    pub(super) tracking: Tracking,
+    /// Whether tracked changes to what is being read are kept. What a comment
+    /// says has none.
+    pub(super) tracks: bool,
     /// The cell being read, and the style of its table.
     cell: Option<CellRef>,
     table_style: Option<String>,
@@ -98,6 +103,8 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             page_texts: HashMap::new(),
             is_beside_the_body: false,
             comments: Comments::default(),
+            tracking: Tracking::default(),
+            tracks: true,
             cell: None,
             table_style: None,
         }
@@ -170,10 +177,12 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         let rels = std::mem::replace(&mut self.rels, rels);
         let body = std::mem::take(&mut self.builder.paragraphs);
         let fields = std::mem::take(&mut self.fields);
+        let tracking = std::mem::take(&mut self.tracking);
         self.is_beside_the_body = true;
         self.blocks(text);
         self.is_beside_the_body = false;
         self.fields = fields;
+        self.tracking = tracking;
         self.rels = rels;
         std::mem::replace(&mut self.builder.paragraphs, body)
     }
@@ -190,14 +199,8 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     }
                 }
                 "w:customXml" | "w:smartTag" => self.blocks(child),
-                "w:ins" | "w:moveTo" => {
-                    self.warnings.add(Warning::TrackedChanges);
-                    self.blocks(child);
-                }
-                "w:del" | "w:moveFrom" => {
-                    self.warnings.add(Warning::TrackedChanges);
-                    self.comment_marks_in(child, 0);
-                }
+                _ if is_edit(child) => self.edited(child, |this| this.blocks(child)),
+                _ if is_move_mark(child) => self.tracking.move_mark(child),
                 _ if is_comment_mark(child) => self.comment_mark(child, 0),
                 "w:altChunk" => self.warnings.add(Warning::Objects),
                 "mc:AlternateContent" => {
@@ -215,6 +218,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     fn table(&mut self, element: &Element) {
         if self.cell.is_some() {
             self.warnings.add(Warning::NestedTables);
+            self.table_tracked(element);
             let mut order = cells_and_marks(element);
             for row in table_rows(element) {
                 for cell in row_cells(row) {
@@ -225,6 +229,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             self.marks_up_to(&mut order, None);
             return;
         }
+        self.table_tracked(element);
         let properties = element.child("w:tblPr");
         let style = properties
             .and_then(|pr| pr.child("w:tblStyle"))
@@ -403,17 +408,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     fn paragraph(&mut self, p: &Element) {
         let ppr = p.child("w:pPr");
         let raw = ppr.map(RawParagraph::parse).unwrap_or_default();
-        let style = self.styles.paragraph_style(raw.style.as_deref());
-        let mut props = raw.resolve(self.styles.font_size(&style), self.line_pitch);
-        if self.cell.is_some() {
-            let table = self
-                .styles
-                .table_paragraph(self.table_style.as_deref(), &style);
-            props.space_before = props.space_before.or(table.space_before);
-            props.space_after = props.space_after.or(table.space_after);
-            props.line_spacing = props.line_spacing.or(table.line_spacing);
-        }
-        let list = self.list(&raw, &style);
+        let ParagraphFormat { style, props, list } = self.paragraph_format(&raw);
         let mut paragraph = Paragraph {
             style,
             props,
@@ -424,6 +419,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             comments: Default::default(),
             runs: Vec::new(),
         };
+        self.paragraph_tracked(ppr, &mut paragraph);
         let base = RunProps::default();
         self.inline(p, &mut paragraph, &base, None);
         // Results may run over several paragraphs (a table of contents
@@ -437,6 +433,23 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             paragraph.section = Some(self.builder.add_section(section));
         }
         self.builder.paragraphs.push(paragraph);
+    }
+
+    /// The style, settings and list that paragraph properties give where they
+    /// are.
+    pub(super) fn paragraph_format(&mut self, raw: &RawParagraph) -> ParagraphFormat {
+        let style = self.styles.paragraph_style(raw.style.as_deref());
+        let mut props = raw.resolve(self.styles.font_size(&style), self.line_pitch);
+        if self.cell.is_some() {
+            let table = self
+                .styles
+                .table_paragraph(self.table_style.as_deref(), &style);
+            props.space_before = props.space_before.or(table.space_before);
+            props.space_after = props.space_after.or(table.space_after);
+            props.line_spacing = props.line_spacing.or(table.line_spacing);
+        }
+        let list = self.list(raw, &style);
+        ParagraphFormat { style, props, list }
     }
 
     /// The list a paragraph belongs to, from its own `w:numPr` or its
@@ -491,6 +504,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         if !self.is_beside_the_body {
             props.comments = self.comments.on_text();
         }
+        self.tracking.on_text(&mut props);
         // A field the document works out takes the place of its result.
         let shows = |field: &&mut Field| field.shows.is_some();
         if let Some(field) = self.fields.iter_mut().find(shows) {
@@ -632,14 +646,10 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     let target = self.hyperlink(child);
                     self.inline(child, out, base, target.as_deref().or(link));
                 }
-                "w:ins" | "w:moveTo" => {
-                    self.warnings.add(Warning::TrackedChanges);
-                    self.inline(child, out, base, link);
+                _ if is_edit(child) => {
+                    self.edited(child, |this| this.inline(child, out, base, link));
                 }
-                "w:del" | "w:moveFrom" => {
-                    self.warnings.add(Warning::TrackedChanges);
-                    self.comment_marks_in(child, out.len());
-                }
+                _ if is_move_mark(child) => self.tracking.move_mark(child),
                 "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => {
                     self.inline(child, out, base, link)
                 }
@@ -697,16 +707,11 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     }
 
     fn run(&mut self, r: &Element, out: &mut Paragraph, link: Option<&str>) {
-        let raw = r
-            .child("w:rPr")
-            .map(|rpr| RawRun::parse(rpr, &self.styles.theme))
-            .unwrap_or_default();
-        let mut props = raw.props;
-        props.style = raw
-            .style
-            .as_deref()
-            .and_then(|id| self.styles.character_style(id));
-        let hidden = raw.hidden;
+        let rpr = r.child("w:rPr");
+        let (mut props, hidden) = rpr.map(|rpr| self.run_props(rpr)).unwrap_or_default();
+        if let Some(rpr) = rpr {
+            self.was_formatted(rpr, &mut props);
+        }
         self.run_content(r, out, &props, link, hidden);
     }
 
@@ -720,7 +725,8 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     ) {
         for child in r.elements() {
             match child.name.as_str() {
-                "w:t" => {
+                "w:delText" if !self.tracking.is_deleted() => {}
+                "w:t" | "w:delText" => {
                     let text = clean_text(&child.text());
                     if hidden && !text.is_empty() && !self.in_instruction() {
                         self.warnings.add(Warning::HiddenText);
@@ -773,7 +779,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     Some("end") => self.end_field(out, props, link),
                     _ => {}
                 },
-                "w:instrText" => {
+                "w:instrText" | "w:delInstrText" => {
                     if let Some(field) = self.fields.last_mut()
                         && field.phase == Phase::Instruction
                     {
@@ -877,7 +883,7 @@ fn cells_and_marks(table: &Element) -> std::vec::IntoIter<&Element> {
 /// Whether an element holds any text that shows.
 fn has_text(element: &Element) -> bool {
     element.elements().any(|child| {
-        if child.is("w:t") {
+        if child.is("w:t") || child.is("w:delText") {
             !child.text().trim().is_empty()
         } else {
             has_text(child)
