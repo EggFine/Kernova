@@ -2,14 +2,14 @@
 //! was formatted like before.
 
 use super::Kept;
-use super::body::BodyReader;
+use super::body::{BodyReader, table_rows};
 use super::comments::stamp;
 use super::props::{RawParagraph, RawRun};
 use crate::vocab::is_change;
 use crate::xml::Element;
 use kernova_document::{
     MoveId, Paragraph, ParagraphFormat, ParagraphWas, Rare, RunProps, TextWas, TrackedEdit,
-    TrackedParagraph,
+    TrackedParagraph, TrackedRow,
 };
 use std::collections::HashMap;
 
@@ -225,9 +225,24 @@ impl BodyReader<'_, '_> {
         paragraph.tracked = Rare::new(tracked);
     }
 
+    /// Whether a row was put in or taken out, as its `w:trPr` says.
+    pub(super) fn row_tracked(&self, properties: Option<&Element>) -> TrackedRow {
+        let mut tracked = TrackedRow::default();
+        let own = properties.filter(|_| self.tracks);
+        for element in own.into_iter().flat_map(Element::elements) {
+            match edit_of(element) {
+                Some(Edit::In) => tracked.inserted = Some(self.tracking.edit(element)),
+                Some(Edit::Out) => tracked.deleted = Some(self.tracking.edit(element)),
+                None => {}
+            }
+        }
+        tracked
+    }
+
     /// Notes the tracked changes to a table itself, which the document has
-    /// no place for: to its rows, cells and settings.
-    pub(super) fn table_tracked(&mut self, table: &Element) {
+    /// no place for: to its cells and settings, and, `with_rows`, that rows
+    /// were put in or taken out.
+    pub(super) fn table_tracked(&mut self, table: &Element, with_rows: bool) {
         fn count(element: &Element) -> usize {
             let children = element.elements();
             let counts = children.map(|child| match child.name.as_str() {
@@ -237,7 +252,12 @@ impl BodyReader<'_, '_> {
             });
             counts.sum()
         }
-        self.warnings.keep(Kept::Revisions, count(table));
+        let rows = table_rows(table).filter_map(|row| row.child("w:trPr"));
+        let rows = rows
+            .flat_map(Element::elements)
+            .filter(|elem| is_edit(elem));
+        let read = if with_rows { 0 } else { rows.count() };
+        self.warnings.keep(Kept::Revisions, count(table) - read);
     }
 }
 

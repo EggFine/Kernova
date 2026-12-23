@@ -459,7 +459,12 @@ fn has_same_cells(a: &TableDef, b: &TableDef) -> bool {
         areas.sort_unstable();
         areas
     };
-    a.rows.len() == b.rows.len() && a.columns.len() == b.columns.len() && areas(a) == areas(b)
+    let changed = |table: &TableDef| -> Vec<[bool; 2]> {
+        let rows = table.rows.iter();
+        rows.map(|row| [row.inserted(), row.deleted()].map(|edit| edit.is_some()))
+            .collect()
+    };
+    changed(a) == changed(b) && a.columns.len() == b.columns.len() && areas(a) == areas(b)
 }
 
 fn looks_the_same(a: &TableDef, b: &TableDef) -> bool {
@@ -474,6 +479,9 @@ fn looks_the_same(a: &TableDef, b: &TableDef) -> bool {
             .iter()
             .map(|row| row.header)
             .eq(b.rows.iter().map(|row| row.header))
+        && a.rows.iter().zip(&b.rows).all(|(a, b)| {
+            is_by_same(a.inserted(), b.inserted()) && is_by_same(a.deleted(), b.deleted())
+        })
         && (widths(a).iter().zip(widths(b))).all(|(a, b)| a.abs_diff(b) <= 1)
 }
 

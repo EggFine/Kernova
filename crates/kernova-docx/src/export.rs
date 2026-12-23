@@ -22,6 +22,7 @@ pub(crate) mod tracked;
 
 pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxError> {
     let doc = &*doc.for_file();
+    let doc = &*doc.with_rows_marked(|_, _| true);
     let numbering = NumberingIds::new(doc);
     let tracked = Tracked::new(doc);
     let mut links = Links::default();
@@ -572,9 +573,12 @@ fn write_table(
     let grid = table.area_grid();
     for (row_index, row) in table.rows.iter().enumerate() {
         w.open("w:tr", &[]);
-        if row.header {
+        if row.header || !row.tracked.is_empty() {
             w.open("w:trPr", &[]);
-            w.empty("w:tblHeader", &[]);
+            if row.header {
+                w.empty("w:tblHeader", &[]);
+            }
+            context.tracked.write_row(w, row);
             w.close("w:trPr");
         }
         for (column_index, column) in table.columns.iter().enumerate() {

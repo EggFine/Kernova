@@ -876,7 +876,10 @@ fn a_file_that_lists_no_styles_does_not_start_to() {
     let heading = cut(own, r#"w:styleId="Heading3">"#, "</w:style>");
     assert!(!own.contains("<w:qFormat/>") && !heading.contains("<w:uiPriority "));
     let back = import(&export(&file.doc).unwrap()).unwrap().document;
-    assert!(back.styles().iter().all(|style| style.listing.is_none()));
+    for style in back.styles().iter() {
+        let was = file.doc.styles().get(&style.id).unwrap();
+        assert_eq!(style.listing, was.listing, "{}", style.name);
+    }
 
     // As soon as one says so for itself, all have to.
     let mut file = Changed::from(bytes);

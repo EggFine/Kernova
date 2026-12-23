@@ -68,6 +68,7 @@ pub(crate) fn patch(
         read.unname();
     }
     let base = Base::new(&read, source.ids(), now);
+    let now = &*now.with_rows_marked(|table, row| !base.says_only_of_row(table, row));
     let mut editor = Editor::open(source.bytes())?;
     let convert =
         kind.is_some_and(|kind| editor.content_type(&read.main) != Some(kind.content_type()));

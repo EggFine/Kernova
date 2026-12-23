@@ -5,7 +5,9 @@ use super::comments::dates;
 use super::{NAMESPACES, ParagraphExtras, write_paragraph_props, write_run_props};
 use crate::vocab::{NS_MC, NS_W16DU};
 use crate::xml::Writer;
-use kernova_document::{BlockId, Document, MoveId, Paragraph, RunProps, Stamp, TrackedEdit};
+use kernova_document::{
+    BlockId, Document, MoveId, Paragraph, RunProps, Stamp, TableRow, TrackedEdit,
+};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 
@@ -65,6 +67,8 @@ impl Tracked {
                 }
             }
         }
+        let mut rows = doc.tables().values().flat_map(|table| &table.rows);
+        tracked.is_any |= rows.any(|row| !row.tracked.is_empty());
         for ((is_from, id), (first, last, by)) in ranges {
             let range = MoveRange {
                 number: tracked.number(),
@@ -131,6 +135,14 @@ impl Tracked {
         for range in self.ends.get(&(block, run)).into_iter().flatten() {
             let number = range.number.to_string();
             w.empty(&range.name("End"), &[("w:id", &number)]);
+        }
+    }
+
+    /// Writes that a row was put in or taken out, in its `w:trPr`.
+    pub fn write_row(&self, w: &mut Writer, row: &TableRow) {
+        for (name, edit) in edits(row.inserted(), row.deleted()) {
+            self.open(w, name, &edit.by);
+            w.close(name);
         }
     }
 

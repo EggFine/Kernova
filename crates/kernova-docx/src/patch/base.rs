@@ -10,7 +10,7 @@ use crate::import::trace::{ParagraphTrace, Piece, TableTrace, TextTrace};
 use kernova_document::{
     BlockId, Document, ImageData, ImageId, ListId, ListRef, PageEdge, PageKind, PageStories,
     Paragraph, ParagraphFormat, ParagraphWas, Section, SectionId, StoryId, StyleId, TableDef,
-    TableId,
+    TableId, TableRow,
 };
 use kernova_ooxml::tree::{Elem, Scope};
 use std::borrow::Cow;
@@ -311,6 +311,31 @@ impl<'t> Base<'t> {
     pub fn stories_of(&self, text: &BaseText<'_>) -> Option<StoryId> {
         let id = StoryId::starting_at(BlockId(u64::try_from(text.index).ok()?));
         self.read.document.story(id).is_some().then_some(id)
+    }
+
+    /// Whether the file has a row that was put in or taken out as this one
+    /// was, without saying so of all that is in it.
+    pub fn says_only_of_row(&self, table: TableId, row: &TableRow) -> bool {
+        let mut texts = self.texts.iter();
+        let Some((text, own)) = texts.find_map(|text| Some((text, text.table(table)?))) else {
+            return false;
+        };
+        let was = own.def.rows.iter().find(|was| was.id == row.id);
+        if was.is_none_or(|was| was.tracked != row.tracked) {
+            return false;
+        }
+        let [inserted, deleted] = [row.inserted(), row.deleted()].map(|edit| edit.is_some());
+        let paragraphs = text.in_table(table).iter();
+        let mut paragraphs = paragraphs.map(|b| &text.paragraphs[*b].paragraph);
+        paragraphs.any(|paragraph| {
+            let (put_in, taken_out) = (paragraph.mark_inserted(), paragraph.mark_deleted());
+            let mark = (put_in.is_some(), taken_out.is_some());
+            let runs = paragraph.runs.iter().map(|run| &run.props);
+            let runs = runs.map(|props| (props.inserted().is_some(), props.deleted().is_some()));
+            let is_said = |(put_in, taken_out)| (put_in || !inserted) && (taken_out || !deleted);
+            paragraph.cell.is_some_and(|cell| cell.row == row.id)
+                && !runs.chain([mark]).all(is_said)
+        })
     }
 
     /// The names that moves have in the file.

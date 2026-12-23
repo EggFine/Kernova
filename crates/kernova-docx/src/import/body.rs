@@ -15,8 +15,8 @@ use crate::units::parse_length;
 use crate::xml::{Element, Node};
 use kernova_document::{
     CellRef, DocumentBuilder, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListId, ListRef, MoveId,
-    NumberFormat, PageEdge, Paragraph, ParagraphFormat, ParagraphProps, Run, RunProps, Section,
-    StoryId, StoryKind, StyleId, TableColumn, TableDef, TableRow,
+    NumberFormat, PageEdge, Paragraph, ParagraphFormat, ParagraphProps, Rare, Run, RunProps,
+    Section, StoryId, StoryKind, StyleId, TableColumn, TableDef, TableRow, TrackedRow,
 };
 use kernova_ooxml::cards::{self, Card};
 use kernova_ooxml::tree::Tree;
@@ -298,7 +298,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     fn table(&mut self, element: &Element) {
         if self.cell.is_some() {
             self.warnings.add(Warning::NestedTables);
-            self.table_tracked(element);
+            self.table_tracked(element, true);
             let mut order = cells_and_marks(element);
             for row in table_rows(element) {
                 for cell in row_cells(row) {
@@ -309,7 +309,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             self.marks_up_to(&mut order, None);
             return;
         }
-        self.table_tracked(element);
+        self.table_tracked(element, false);
         let properties = element.child("w:tblPr");
         let style = properties
             .and_then(|pr| pr.child("w:tblStyle"))
@@ -353,7 +353,13 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                         GridCell { cell, start, span }
                     })
                     .collect();
-                GridRow { row, header, cells }
+                let tracked = Rare::new(self.row_tracked(properties));
+                GridRow {
+                    row,
+                    header,
+                    tracked,
+                    cells,
+                }
             })
             .filter(|row| !row.cells.is_empty())
             .take(kernova_document::MAX_TABLE_SIZE + 1)
@@ -398,6 +404,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 .map(|(index, row)| TableRow {
                     id: index as u64,
                     header: row.header,
+                    tracked: row.tracked.clone(),
                 })
                 .collect(),
             borders,
@@ -1105,6 +1112,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
 struct GridRow<'e> {
     row: &'e Element,
     header: bool,
+    tracked: Rare<TrackedRow>,
     cells: Vec<GridCell<'e>>,
 }
 
@@ -1117,7 +1125,7 @@ struct GridCell<'e> {
 }
 
 /// The rows of a table, also those in content controls and custom XML.
-fn table_rows(table: &Element) -> impl Iterator<Item = &Element> {
+pub(super) fn table_rows(table: &Element) -> impl Iterator<Item = &Element> {
     let mut rows = Vec::new();
     fn walk<'e>(parent: &'e Element, rows: &mut Vec<&'e Element>) {
         for child in parent.elements() {
