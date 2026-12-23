@@ -1,6 +1,7 @@
 //! Charts: their data and formatting as Office files have them, laid out
 //! and drawn on any surface.
 
+mod attribute;
 mod axes;
 mod data;
 pub mod dates;
@@ -20,7 +21,13 @@ pub mod stats;
 mod table;
 mod taken;
 mod text;
+mod visit;
 
+pub use attribute::{
+    AxesAttribute, AxisAttribute, ChartAttribute, DataTableAttribute, GroupAttribute,
+    LegendAttribute, Listing, LookAttribute, PartAttribute, PlotsAttribute, PointAttribute,
+    SeriesAttribute, TextAttribute, TitleAttribute, WallsAttribute,
+};
 pub use kinds::{ChartKind, Family, Table};
 pub use layout::{Env, Phrases};
 pub use model::Chart;

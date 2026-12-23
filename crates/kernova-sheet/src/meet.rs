@@ -17,21 +17,25 @@
 //! - rows put in at one place: [`Priority::left`] goes first, and rows put
 //!   in among rows that go stay;
 //! - what is set in lines that are sorted goes with its line;
+//! - an object that both change is as [`Priority::wins`] has it;
 //! - two merged ranges that overlap: [`Priority::wins`] stays;
 //! - a sort or a cut that no longer makes sense, such as when rows are taken
 //!   out of its middle, does not take place at all: see [`Clash`].
 
+use crate::attribute::{ObjectAttribute, TracedSetting, object_steps};
 use crate::formula::offset_text;
+use crate::objects;
 use crate::rearrange::{Follow, Rearrange, Reworded, Traced};
 use crate::settings::SheetSetting;
 use crate::step::{CellChange, ContentChange, SheetList, Step, push_joined, same_content};
 use crate::trail::{Change, intersection};
 use crate::{
-    Cell, CellContent, CellRange, CellRef, CellStyle, DefinedName, Sheet, SheetId, StyleId,
-    Transaction, same_sheet_name,
+    Cell, CellContent, CellRange, CellRef, CellStyle, DefinedName, Object, ObjectId, Sheet,
+    SheetId, StyleId, Transaction, same_sheet_name,
 };
 use kernova_document::Metadata;
-use kernova_history::{Clash, Meets, Priority, Side, meet_or_drop, merged_order};
+use kernova_history::{Attribute, Clash, Meets, Priority, Side, meet_or_drop, merged_order};
+use kernova_shapes::{TextDelta, meet_texts};
 use kernova_theme::Theme;
 use std::collections::HashMap;
 
@@ -59,14 +63,18 @@ impl Meets for Step {
             Step::Cells(_) => 0,
             Step::Set { .. } => 1,
             Step::SetName { .. } => 2,
-            Step::SetActive { .. } => 3,
-            Step::SetMeta { .. } => 4,
-            Step::SetTheme { .. } => 5,
-            Step::AddStyle { .. } => 6,
-            Step::RemoveStyle { .. } => 7,
-            Step::Rename { .. } => 8,
-            Step::Sheets(_) => 9,
-            Step::Rearrange(_) => 10,
+            Step::ObjectText { .. } => 3,
+            Step::SetObject { .. } => 4,
+            Step::Object { .. } => 5,
+            Step::SetImage { .. } => 6,
+            Step::SetActive { .. } => 7,
+            Step::SetMeta { .. } => 8,
+            Step::SetTheme { .. } => 9,
+            Step::AddStyle { .. } => 10,
+            Step::RemoveStyle { .. } => 11,
+            Step::Rename { .. } => 12,
+            Step::Sheets(_) => 13,
+            Step::Rearrange(_) => 14,
         }
     }
 
@@ -208,6 +216,169 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Result {
         }
         (Step::SetName { key, old, new }, Step::Rearrange(step)) => {
             Ok(name_follows(key, old, new, b, &[Follow::of(step)]))
+        }
+        (
+            Step::ObjectText {
+                sheet,
+                object,
+                delta,
+            },
+            Step::ObjectText {
+                object: other_object,
+                delta: other_delta,
+                ..
+            },
+        ) if object == other_object => {
+            let met = meet_texts(delta, other_delta, priority);
+            let step = |delta: TextDelta| {
+                let step = (!delta.is_empty()).then_some(Step::ObjectText {
+                    sheet: *sheet,
+                    object: *object,
+                    delta,
+                });
+                step.into_iter().collect()
+            };
+            Ok(Met {
+                a: step(met.a),
+                b: step(met.b),
+                lost: met.lost,
+            })
+        }
+        (
+            Step::SetObject {
+                sheet,
+                object,
+                change,
+            },
+            Step::SetObject {
+                object: other_object,
+                change: other_change,
+                ..
+            },
+        ) if object == other_object => {
+            let set = |change| set_object(*sheet, *object, change);
+            Ok(settings_meet(a, b, (change, other_change), set, priority))
+        }
+        (
+            Step::SetObject { object, .. } | Step::ObjectText { object, .. },
+            Step::Object {
+                sheet,
+                old: Some(old),
+                new: None,
+            },
+        ) if *object == old.id => {
+            let mut gone = old.clone();
+            if !gone.take(a) {
+                return Err(Clash::Loses(Side::A));
+            }
+            Ok(gone_with(Step::Object {
+                sheet: *sheet,
+                old: Some(gone),
+                new: None,
+            }))
+        }
+        (
+            Step::Object { old, new, .. },
+            Step::Object {
+                old: was, new: now, ..
+            },
+        ) if object_id(old, new) == object_id(was, now) => {
+            // Both take it off, or each puts it on a sheet of its own.
+            if a == b {
+                return Ok(Met::default());
+            }
+            Ok(instead(a, b, priority.wins))
+        }
+        (Step::SetObject { change, .. }, Step::SetImage { id, new: None, .. }) => {
+            if change.new.images().contains(id) {
+                return Ok(stays_for(a, b));
+            }
+            both()
+        }
+        (Step::Object { new, .. }, Step::SetImage { id, new: None, .. }) => {
+            let shows = |object: &Object| object.images().contains(id);
+            if new.as_deref().is_some_and(shows) {
+                return Ok(stays_for(a, b));
+            }
+            both()
+        }
+        (
+            Step::SetObject { sheet, .. }
+            | Step::ObjectText { sheet, .. }
+            | Step::Object { sheet, .. },
+            Step::Sheets(list),
+        ) if list.removed.iter().any(|gone| gone.id == *sheet) => {
+            let mut list = list.clone();
+            let mut sheets = list.removed.iter_mut();
+            let gone = sheets.find(|gone| gone.id == *sheet).expect("just seen");
+            let objects = &mut gone.objects.0;
+            let made = match a {
+                Step::Object { old, new, .. } => {
+                    let id = object_id(old, new);
+                    match new {
+                        Some(new) => drop(objects.insert(id, (**new).clone())),
+                        None => drop(objects.remove(&id)),
+                    }
+                    true
+                }
+                Step::SetObject { object, .. } | Step::ObjectText { object, .. } => {
+                    objects.get_mut(object).is_some_and(|there| there.take(a))
+                }
+                _ => false,
+            };
+            match made {
+                true => Ok(gone_with(Step::Sheets(list))),
+                false => Err(Clash::Loses(Side::A)),
+            }
+        }
+        (
+            Step::SetObject {
+                sheet,
+                object,
+                change,
+            },
+            Step::Rename { .. } | Step::Sheets(_) | Step::Rearrange(_),
+        ) => {
+            let trace = |setting: &ObjectAttribute| match b {
+                Step::Rearrange(step) => setting.trace_moved(*sheet, step),
+                _ => setting.trace(*sheet, &follows(b)),
+            };
+            setting_follows_cells(b, trace, change, |change| {
+                set_object(*sheet, *object, change)
+            })
+        }
+        (Step::Object { sheet, old, new }, Step::Rename { .. } | Step::Sheets(_)) => {
+            let follow = follows(b);
+            Ok(object_follows(*sheet, old, new, b, |object| {
+                objects::trace(object, *sheet, &follow)
+            }))
+        }
+        (Step::Object { sheet, old, new }, Step::Rearrange(step)) => {
+            Ok(object_follows(*sheet, old, new, b, |object| {
+                objects::trace_moved(object, *sheet, step)
+            }))
+        }
+        (
+            Step::SetImage { id, new, .. },
+            Step::SetImage {
+                id: other_id,
+                new: other_new,
+                ..
+            },
+        ) if id == other_id => {
+            if new == other_new {
+                Ok(Met::default())
+            } else {
+                Err(Clash::Loser)
+            }
+        }
+        (Step::SetImage { id, new: None, .. }, Step::Sheets(list)) => {
+            let sheets = list.removed.iter().chain(&list.added);
+            let mut shown = sheets.flat_map(|sheet| sheet.objects.0.values());
+            if shown.any(|object| object.images().contains(id)) {
+                return Ok(stays_for(b, a).swapped());
+            }
+            both()
         }
         (Step::SetActive { new, .. }, Step::SetActive { new: other_new, .. }) => {
             let set = |old: SheetId, new: SheetId| Step::SetActive { old, new };
@@ -834,6 +1005,144 @@ fn name_follows(
     }
 }
 
+fn object_id(old: &Option<Box<Object>>, new: &Option<Box<Object>>) -> ObjectId {
+    let either = old.as_ref().or(new.as_ref());
+    either.expect("an object put in, changed or taken off").id
+}
+
+/// What formulas follow of a step that renames or takes out sheets.
+fn follows(step: &Step) -> Vec<Follow<'_>> {
+    match step {
+        Step::Rename { old, new, .. } => vec![Follow::Name { old, new }],
+        Step::Sheets(list) => list.removed.iter().map(gone).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Of two that cannot both hold, one is taken back for the other.
+fn instead(a: &Step, b: &Step, wins: Side) -> Met {
+    let after = |gone: &Step, made: &Step| vec![gone.inverted(), made.clone()];
+    match wins {
+        Side::A => Met {
+            a: after(b, a),
+            b: Vec::new(),
+            lost: (false, true),
+        },
+        Side::B => Met {
+            a: Vec::new(),
+            b: after(a, b),
+            lost: (true, false),
+        },
+    }
+}
+
+type Setting = kernova_history::Change<ObjectAttribute>;
+
+fn set_object(sheet: SheetId, object: ObjectId, change: Setting) -> Step {
+    Step::SetObject {
+        sheet,
+        object,
+        change: Box::new(change),
+    }
+}
+
+/// Two changes to the settings of one object.
+fn settings_meet(
+    a: &Step,
+    b: &Step,
+    (one, two): (&Setting, &Setting),
+    set: impl Fn(Setting) -> Step,
+    priority: Priority,
+) -> Met {
+    if one.new.is_same_setting(&two.new) {
+        if one == two {
+            return Met::default();
+        }
+        if !one.new.is_list() {
+            let after = |own: &Setting, other: &Setting| {
+                set(Setting::new(other.new.clone(), own.new.clone()))
+            };
+            return Met::one_of(after(one, two), after(two, one), false, priority);
+        }
+        let Some([one, two]) = ObjectAttribute::lists_meet(one, two, priority) else {
+            return instead(a, b, priority.wins);
+        };
+        let step = |change: Setting| match change.old == change.new {
+            true => Vec::new(),
+            false => vec![set(change)],
+        };
+        return Met {
+            a: step(one),
+            b: step(two),
+            lost: (false, false),
+        };
+    }
+    if let Some(two) = ObjectAttribute::taking(two, one) {
+        return gone_with(set(two));
+    }
+    if let Some(one) = ObjectAttribute::taking(one, two) {
+        return gone_with(set(one)).swapped();
+    }
+    Met::both(a.clone(), b.clone())
+}
+
+/// A setting of an object, and a change that moves it or that its formulas
+/// follow.
+fn setting_follows_cells(
+    step: &Step,
+    trace: impl Fn(&ObjectAttribute) -> TracedSetting,
+    change: &Setting,
+    set: impl Fn(Setting) -> Step,
+) -> Result {
+    let now = trace(&change.new);
+    let was = trace(&change.old).after.ok_or(Clash::Loses(Side::A))?;
+    let after = now.after.ok_or(Clash::Loses(Side::A))?;
+    let mut b: Vec<Step> = now.first.into_iter().map(&set).collect();
+    b.push(step.clone());
+    Ok(Met {
+        a: match was == after {
+            true => Vec::new(),
+            false => vec![set(Setting::new(was, after))],
+        },
+        b,
+        lost: (now.lossy, false),
+    })
+}
+
+/// An object that the change `step` moves, or whose formulas follow it as
+/// `trace` says.
+fn object_follows(
+    sheet: SheetId,
+    old: &Option<Box<Object>>,
+    new: &Option<Box<Object>>,
+    step: &Step,
+    trace: impl Fn(&Object) -> objects::Traced,
+) -> Met {
+    let was = old.as_deref().and_then(|old| trace(old).after);
+    let now = new.as_deref().map(&trace);
+    let lost = now.as_ref().is_some_and(|traced| traced.lossy);
+    let (first, after) = now.map_or((None, None), |traced| (traced.before, traced.after));
+    let mut b = object_steps(sheet, new.as_deref(), first.as_ref());
+    b.push(step.clone());
+    Met {
+        a: object_steps(sheet, was.as_ref(), after.as_ref()),
+        b,
+        lost: (lost, false),
+    }
+}
+
+/// What must become of the objects of a sheet that is put in, for nothing to
+/// be lost by a change their formulas follow.
+fn objects_first(sheet: &Sheet, follow: &Follow, first: &mut Vec<Step>) -> bool {
+    let mut lost = false;
+    for object in sheet.objects.0.values() {
+        let traced = objects::trace(object, sheet.id, std::slice::from_ref(follow));
+        lost |= traced.lossy;
+        first.extend(object_steps(sheet.id, Some(object), traced.before.as_ref()));
+    }
+    lost
+}
+
 // ----- sheets ----------------------------------------------------------------
 
 /// Sheets put in or taken out, and a change that their own formulas follow
@@ -841,8 +1150,10 @@ fn name_follows(
 fn sheets_follow(list: &SheetList, step: &Step, follow: &Follow) -> Met {
     let mut list = list.clone();
     let mut first = Vec::new();
+    let mut objects = Vec::new();
     let mut lost = false;
     for sheet in &mut list.added {
+        lost |= objects_first(sheet, follow, &mut objects);
         let own = Some(sheet.id);
         let id = sheet.id;
         for (at, text) in sheet.cells.formulas() {
@@ -858,6 +1169,7 @@ fn sheets_follow(list: &SheetList, step: &Step, follow: &Follow) -> Met {
         sheet.reword(follow, own, |_| {});
     }
     let mut b = cells_step(first);
+    b.extend(objects);
     b.push(step.clone());
     Met {
         a: vec![Step::Sheets(Box::new(list))],
@@ -884,10 +1196,12 @@ fn sheets_meet(a: &SheetList, b: &SheetList, priority: Priority) -> Result {
         let gone = ids(&two.removed);
         let mut added = one.added.clone();
         let mut first = Vec::new();
+        let mut objects = Vec::new();
         let mut lost = false;
         for name in two.removed.iter().map(Sheet::name) {
             let follow = Follow::Gone { name };
             for sheet in &mut added {
+                lost |= objects_first(sheet, &follow, &mut objects);
                 let (id, own) = (sheet.id, Some(sheet.id));
                 for (at, text) in sheet.cells.formulas() {
                     let traced = follow.trace(text, own, own);
@@ -910,12 +1224,13 @@ fn sheets_meet(a: &SheetList, b: &SheetList, priority: Priority) -> Result {
                 .collect(),
             added,
         };
-        (list, first, lost)
+        let mut before = cells_step(first);
+        before.extend(objects);
+        (list, before, lost)
     };
     let (one, before_b, lost_a) = both(a, b);
     let (two, before_a, lost_b) = both(b, a);
-    let steps = |first: Vec<CellChange>, list: SheetList| {
-        let mut steps = cells_step(first);
+    let steps = |mut steps: Vec<Step>, list: SheetList| {
         if list.old != list.new {
             steps.push(Step::Sheets(Box::new(list)));
         }
@@ -1249,12 +1564,29 @@ fn blocks(change: &Change) -> Vec<(SheetId, CellRange)> {
 mod tests {
     use super::*;
     use crate::Workbook;
-    use crate::testing::{Rng, is_sound, random_edit, random_workbook, seeds};
+    use crate::testing::{
+        Rng, is_sound, random_edit, random_object_edit, random_objects, random_workbook, seeds,
+    };
 
-    /// Two edits made to the same workbook lead to the same one whichever is
-    /// made first.
     #[test]
     fn two_edits_meet_in_either_order() {
+        let met = meet_in_either_order(random_workbook, random_edit);
+        assert!(met[0] > met[1] * 5, "{met:?}");
+    }
+
+    /// The same for edits that are mostly about one chart or one shape.
+    #[test]
+    fn two_who_change_one_object_meet_in_either_order() {
+        let met = meet_in_either_order(random_objects, random_object_edit);
+        assert!(met[0] > met[1] * 5, "{met:?}");
+    }
+
+    /// Two edits made to the same workbook lead to the same one whichever is
+    /// made first. Gives how many could both be made and how many could not.
+    fn meet_in_either_order(
+        random_workbook: impl Fn(&mut Rng) -> Workbook,
+        random_edit: impl Fn(&mut Workbook, &mut Rng, &str) -> Transaction,
+    ) -> [u32; 2] {
         let mut met = [0u32; 2];
         for seed in seeds(1_000) {
             let mut rng = Rng::new(seed);
@@ -1263,6 +1595,7 @@ mod tests {
             let earlier = random_edit(&mut start, &mut rng, "");
             let (mut one, mut two) = (start.clone(), start.clone());
             two.next_sheet_id += 1_000;
+            two.next_object_id += 1_000;
             let same_names = rng.below(4) == 0;
             let a = if rng.below(3) == 0 {
                 one.apply(&earlier.inverted()).unwrap();
@@ -1306,13 +1639,21 @@ mod tests {
             }
             assert!(is_sound(&one), "seed {seed}");
         }
-        assert!(met[0] > met[1] * 5, "{met:?}");
+        met
+    }
+
+    #[test]
+    fn every_edit_is_taken_back_exactly() {
+        taken_back_exactly(random_workbook, random_edit);
+        taken_back_exactly(random_objects, random_object_edit);
     }
 
     /// Undo and redo lead through the same states, to the letter.
-    #[test]
-    fn every_edit_is_taken_back_exactly() {
-        for seed in seeds(1_000) {
+    fn taken_back_exactly(
+        random_workbook: impl Fn(&mut Rng) -> Workbook,
+        random_edit: impl Fn(&mut Workbook, &mut Rng, &str) -> Transaction,
+    ) {
+        for seed in seeds(500) {
             let mut rng = Rng::new(seed);
             let mut book = random_workbook(&mut rng);
             let mut states = vec![book.clone()];

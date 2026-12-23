@@ -22,6 +22,16 @@ pub(crate) struct SlideRels {
     next: usize,
 }
 
+/// Writes what a shape is drawn as.
+pub(crate) fn form(w: &mut Writer, geometry: &Geometry) {
+    if let Some(custom) = &geometry.custom {
+        return shapes::form::custom(w, custom.custom());
+    }
+    let adjustments = geometry.adjustments.iter();
+    let adjustments = adjustments.map(|each| (each.name.as_str(), each.value));
+    shapes::form::preset(w, &geometry.preset, adjustments);
+}
+
 impl SlideRels {
     /// Counts its ids up from `next`.
     pub fn from(next: usize) -> Self {
@@ -206,19 +216,7 @@ impl ShapeWriter<'_> {
         self.w.close(nv);
         self.w.open("p:spPr", &[]);
         xfrm(self.w, "a:xfrm", &shape.frame);
-        self.w.open("a:prstGeom", &[("prst", &geometry.preset)]);
-        if geometry.adjustments.is_empty() {
-            self.w.empty("a:avLst", &[]);
-        } else {
-            self.w.open("a:avLst", &[]);
-            for adjustment in &geometry.adjustments {
-                let formula = format!("val {}", adjustment.value);
-                self.w
-                    .empty("a:gd", &[("name", &adjustment.name), ("fmla", &formula)]);
-            }
-            self.w.close("a:avLst");
-        }
-        self.w.close("a:prstGeom");
+        form(self.w, geometry);
         shapes::fill(
             self.w,
             &geometry.fill,

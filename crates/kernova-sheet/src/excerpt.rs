@@ -1,7 +1,8 @@
 //! A part of a workbook by itself, for whoever may see only that part.
 
 use crate::formula::parse;
-use crate::{CellRef, DefinedName, Sheet, SheetId, SheetProps, Workbook, same_sheet_name};
+use crate::objects::Objects;
+use crate::{CellRef, DefinedName, Object, Sheet, SheetId, SheetProps, Workbook, same_sheet_name};
 use kernova_document::Metadata;
 
 impl Workbook {
@@ -16,7 +17,7 @@ impl Workbook {
 
     /// [`Workbook::only_sheet`] with only the cells `kept` picks: the others
     /// are empty, and there is no filter, whose conditions say what is in
-    /// them.
+    /// them, nor the objects over them.
     pub fn excerpt(&self, id: SheetId, kept: impl Fn(CellRef) -> bool) -> Option<Workbook> {
         let sheet = self.sheet(id)?;
         let props = SheetProps {
@@ -28,6 +29,7 @@ impl Workbook {
             id,
             props,
             cells: cells.map(|(at, cell)| (at, cell.clone())).collect(),
+            objects: Objects::default(),
         }))
     }
 
@@ -38,8 +40,12 @@ impl Workbook {
             .names
             .iter()
             .filter(|(_, defined)| defined.is_only_on(sheet.name()));
+        let shown = sheet.objects.0.values().flat_map(Object::images);
+        let images = shown.filter_map(|id| Some((id, self.images.get(&id)?.clone())));
         Workbook {
             meta: Metadata::default(),
+            images: images.collect(),
+            next_object_id: self.next_object_id,
             styles: self.styles.clone(),
             active: sheet.id,
             names: names

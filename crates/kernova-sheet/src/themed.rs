@@ -27,7 +27,10 @@ impl CellStyle {
 
 impl Sheet {
     fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
-        self.props.tab_color.iter_mut().for_each(f);
+        self.props.tab_color.iter_mut().for_each(&mut *f);
+        for object in self.objects.0.values_mut() {
+            object.each_color(f);
+        }
     }
 }
 
@@ -75,6 +78,16 @@ impl Workbook {
                 return;
             }
             Step::Sheets(list) => &list.added,
+            Step::Object {
+                sheet,
+                new: Some(object),
+                ..
+            } => {
+                return self.resolve_colors_of_object(*sheet, object.id);
+            }
+            Step::SetObject { sheet, object, .. } | Step::ObjectText { sheet, object, .. } => {
+                return self.resolve_colors_of_object(*sheet, *object);
+            }
             Step::Set {
                 sheet,
                 new: SheetSetting::TabColor(Some(_)),
@@ -87,6 +100,15 @@ impl Workbook {
         }
     }
 
+    fn resolve_colors_of_object(&mut self, sheet: crate::SheetId, id: crate::ObjectId) {
+        let palette = self.theme.palette();
+        let index = self.index_of(sheet);
+        let there = index.and_then(|index| self.sheets[index].objects.0.get_mut(&id));
+        if let Some(object) = there {
+            object.each_color(&mut |color| *color = color.resolved(&palette));
+        }
+    }
+
     fn resolve_colors_of_sheet(&mut self, id: crate::SheetId) {
         let palette = self.theme.palette();
         for sheet in self.sheets.iter_mut().filter(|sheet| sheet.id == id) {
@@ -96,11 +118,13 @@ impl Workbook {
 
     /// The oldest version of Kernova's file format that can hold the
     /// workbook whole: 1, or 2 for a theme, colours and fonts that follow
-    /// it, and a first style that is not the plain one, as Excel files have
+    /// it, objects over the cells, and a first style that is not the plain one, as Excel files have
     /// it: older versions take the first for the usual one and refuse the
     /// file otherwise.
     pub fn format_version(&self) -> u32 {
-        let mut is_new = !self.theme.is_default() || !self.styles[0].is_default();
+        let mut is_new = !self.theme.is_default()
+            || !self.styles[0].is_default()
+            || self.sheets.iter().any(|sheet| !sheet.objects.is_empty());
         let mut note = |color: &mut Color| is_new |= !color.is_plain();
         for style in &self.styles {
             style.clone().each_color(&mut note);

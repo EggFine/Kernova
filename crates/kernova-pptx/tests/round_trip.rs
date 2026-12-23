@@ -298,3 +298,80 @@ fn text_on_filled_shapes_is_the_same_in_office() {
         assert_eq!(color.unwrap().to_hex(), "000000", "{}", shape.name);
     }
 }
+
+#[test]
+fn freeforms_are_written_with_their_formulas() {
+    use kernova_drawing::custom::{CustomGeometry, CustomPath, Guide, Step, Value};
+    use kernova_drawing::geometry::Shade;
+    use kernova_slides::{Color, Frame, Freeform, Geometry, Outline};
+
+    let guide = |name: &str, formula: &str| Guide {
+        name: name.into(),
+        formula: formula.into(),
+    };
+    fn at<const N: usize>(values: [&str; N]) -> [Value; N] {
+        values.map(Value::parse)
+    }
+    // A tab with round upper corners, and a wave across it in its own
+    // coordinates.
+    let custom = CustomGeometry {
+        adjustments: vec![guide("adj", "val 30000")],
+        guides: vec![
+            guide("c", "*/ ss adj 100000"),
+            guide("x2", "+- r 0 c"),
+            guide("low", "*/ h 3 4"),
+        ],
+        text: Some(at(["c", "t", "x2", "low"])),
+        paths: vec![
+            CustomPath {
+                steps: vec![
+                    Step::MoveTo(at(["l", "c"])),
+                    Step::ArcTo(at(["c", "c", "cd2", "cd4"])),
+                    Step::LineTo(at(["x2", "t"])),
+                    Step::ArcTo(at(["c", "c", "3cd4", "cd4"])),
+                    Step::LineTo(at(["r", "b"])),
+                    Step::LineTo(at(["l", "b"])),
+                    Step::Close,
+                ],
+                ..CustomPath::default()
+            },
+            CustomPath {
+                width: 100,
+                height: 100,
+                fill: Shade::None,
+                steps: vec![
+                    Step::MoveTo(at(["0", "75"])),
+                    Step::CubicTo(at(["33", "50", "66", "100", "100", "75"])),
+                ],
+                ..CustomPath::default()
+            },
+        ],
+        ..CustomGeometry::default()
+    };
+    let mut geometry = Geometry {
+        fill: Color::rgb(0x44, 0x72, 0xC4).into(),
+        outline: Some(Outline::new(Color::rgb(0x1F, 0x38, 0x64), 25_400)),
+        ..Geometry::default()
+    };
+    geometry.set_custom(Freeform::new(custom).unwrap());
+    let mut pres = Presentation::new();
+    pres.edit(Origin::User, |tx| {
+        let slide = tx.add_slide(0, Layout::Blank)?;
+        let frame = Frame::new(1_270_000, 1_270_000, 5_080_000, 2_540_000);
+        tx.add_shape(slide, common::geometry("自由形状", frame, geometry))
+    })
+    .unwrap();
+    let bytes = kernova_pptx::export(&pres).unwrap();
+    keep("freeform.pptx", &bytes);
+    let slide = part(&bytes, "ppt/slides/slide1.xml").unwrap();
+    for wanted in [
+        "</a:xfrm><a:custGeom><a:avLst><a:gd name=\"adj\" fmla=\"val 30000\"/></a:avLst>",
+        "<a:ahLst/><a:cxnLst/><a:rect l=\"c\" t=\"t\" r=\"x2\" b=\"low\"/><a:pathLst><a:path>",
+        "<a:arcTo wR=\"c\" hR=\"c\" stAng=\"3cd4\" swAng=\"cd4\"/>",
+        "<a:path w=\"100\" h=\"100\" fill=\"none\"><a:moveTo>",
+        "</a:pathLst></a:custGeom><a:solidFill>",
+    ] {
+        assert!(slide.contains(wanted), "{wanted} not in {slide}");
+    }
+    assert!(!slide.contains("a:prstGeom"), "{slide}");
+}

@@ -4219,6 +4219,7 @@ dependencies = [
  "gpui-kit",
  "jiff 1.1.1",
  "kernova-ai",
+ "kernova-chart",
  "kernova-document",
  "kernova-editor",
  "kernova-format",
@@ -4249,6 +4250,7 @@ name = "kernova-chart"
 version = "0.2.0"
 dependencies = [
  "kernova-drawing",
+ "kernova-history",
  "serde",
  "serde_json",
 ]
@@ -4297,10 +4299,12 @@ dependencies = [
  "fontdb 0.24.0",
  "gpui-kit",
  "image",
+ "kernova-chart",
  "kernova-document",
  "kernova-drawing",
  "kernova-pdf",
  "kernova-pptx",
+ "kernova-shapes",
  "kernova-sheet",
  "kernova-slides",
  "kernova-xlsx",
@@ -4318,12 +4322,15 @@ dependencies = [
 name = "kernova-format"
 version = "0.2.0"
 dependencies = [
+ "kernova-chart",
  "kernova-document",
  "kernova-docx",
+ "kernova-drawing",
  "kernova-markdown",
  "kernova-ooxml",
  "kernova-pdf",
  "kernova-pptx",
+ "kernova-shapes",
  "kernova-sheet",
  "kernova-slides",
  "kernova-xlsx",
@@ -4389,6 +4396,7 @@ name = "kernova-pptx"
 version = "0.2.0"
 dependencies = [
  "flate2",
+ "kernova-drawing",
  "kernova-ooxml",
  "kernova-slides",
  "thiserror 2.0.21",
@@ -4423,8 +4431,11 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "jiff 1.1.1",
+ "kernova-chart",
  "kernova-document",
+ "kernova-drawing",
  "kernova-history",
+ "kernova-shapes",
  "kernova-theme",
  "libm",
  "quick-xml 0.42.0",

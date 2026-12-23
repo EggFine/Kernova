@@ -12,6 +12,10 @@
 //! logical values and errors centred, unless the style says otherwise),
 //! with text that does not wrap running on over empty neighbours and
 //! numbers too wide for their column shown as `#`. Text stays real text.
+//! Charts, shapes and pictures lie over the cells they are held by, cut
+//! where the pages are.
+
+mod objects;
 
 use crate::fonts::FontBook;
 use crate::layout::to_hsla;
@@ -31,6 +35,8 @@ use std::collections::HashMap;
 
 /// 1.8 cm on every side.
 const MARGIN: f32 = 51.02;
+/// How thick the line around a chart is, in points.
+const LINE: f32 = 0.75;
 /// The space between a cell's edge and its text, in points.
 const PAD: f32 = 2.0;
 /// Printed gridlines: hairlines in Excel's light grey.
@@ -90,7 +96,7 @@ fn printed<'a>(workbook: &'a Workbook, options: &PrintOptions) -> Vec<(&'a Sheet
     let area = |sheet: &Sheet| -> Option<CellRange> {
         match sheet.props().page.print_area {
             Some(area) if !options.ignore_print_area => Some(area),
-            _ => sheet.used_range(),
+            _ => objects::used_with_objects(sheet),
         }
     };
     match &options.what {
@@ -146,6 +152,7 @@ pub fn export_workbook_pdf_with(
 ) -> Result<PdfFile, PdfError> {
     let mut glyphs = GlyphWriter::new(text_system);
     let mut pdf = krilla::Document::new();
+    let mut kept = objects::Kept::default();
     let mut pages = 0;
     for (sheet, area) in printed(workbook, options) {
         let setup = &sheet.props().page;
@@ -157,6 +164,10 @@ pub fn export_workbook_pdf_with(
         let scale = scale_of(setup, total_width, total_height, room);
         let strips = split(&layout.cols, room.0 / scale);
         let bands = split(&layout.rows, room.1 / scale);
+        let before = |lines: &[(u32, f32)], first: u32| -> f32 {
+            let lines = lines.iter().take_while(|(line, _)| *line < first);
+            lines.map(|(_, size)| size).sum()
+        };
         for strip in &strips {
             for band in &bands {
                 let Some(settings) = PageSettings::from_wh(page_width, page_height) else {
@@ -167,6 +178,28 @@ pub fn export_workbook_pdf_with(
                 surface
                     .push_transform(&Transform::from_row(scale, 0.0, 0.0, scale, MARGIN, MARGIN));
                 layout.page(&mut surface, &mut glyphs, strip, band, setup.gridlines);
+                let corner = (
+                    before(&layout.cols, strip[0].0),
+                    before(&layout.rows, band[0].0),
+                );
+                let total = |lines: &[(u32, f32)]| lines.iter().map(|(_, size)| size).sum();
+                let size: (f32, f32) = (total(strip), total(band));
+                // As far as the page's cells go, and the line of a frame
+                // that ends with them.
+                let clip = rect_path(-LINE / 2.0, -LINE / 2.0, size.0 + LINE, size.1 + LINE);
+                if let Some(clip) = clip {
+                    surface.push_clip_path(&clip, &FillRule::NonZero);
+                    let page = (corner, size);
+                    layout.objects(
+                        &mut surface,
+                        &mut glyphs,
+                        &mut kept,
+                        page,
+                        fonts,
+                        text_system,
+                    );
+                    surface.pop();
+                }
                 surface.pop();
                 surface.finish();
                 page.finish();

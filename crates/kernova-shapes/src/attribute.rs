@@ -4,6 +4,7 @@
 use crate::text::{Bullet, RunFormat, Spacing, TextBody, TextParagraph, VerticalAnchor};
 use crate::{Adjustment, Crop, Frame, Geometry, Picture, image_of};
 use kernova_document::{Alignment, Color, ImageId, VerticalAlign};
+use kernova_drawing::custom::Freeform;
 use kernova_drawing::style::{Effects, Fill, Outline};
 use kernova_history::{Attribute, Change, attributes};
 use std::mem::discriminant;
@@ -65,8 +66,23 @@ pub enum FrameAttribute {
 }
 
 /// What a [`Geometry`] is drawn as: adjustments only mean something with
-/// the preset they adjust.
-pub type Form = (String, Vec<Adjustment>);
+/// the preset they adjust, and a preset only where there is no freeform.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Form {
+    pub preset: String,
+    pub adjustments: Vec<Adjustment>,
+    pub custom: Option<Freeform>,
+}
+
+impl Form {
+    fn of(geometry: &Geometry) -> Self {
+        Form {
+            preset: geometry.preset.clone(),
+            adjustments: geometry.adjustments.clone(),
+            custom: geometry.custom.clone(),
+        }
+    }
+}
 
 /// A setting of a [`Geometry`]. Its text is recorded by itself, see
 /// [`TextDelta`](crate::TextDelta).
@@ -169,18 +185,16 @@ impl Attribute for GeometryAttribute {
     fn compare(old: &Geometry, new: &Geometry, changes: &mut Vec<Change<Self>>) {
         use GeometryAttribute as A;
         let Geometry {
-            preset,
-            adjustments,
+            preset: _,
+            adjustments: _,
+            custom: _,
             fill,
             outline,
             effects,
             text,
             text_box,
         } = old;
-        if (preset, adjustments) != (&new.preset, &new.adjustments) {
-            let form = |of: &Geometry| A::Form((of.preset.clone(), of.adjustments.clone()));
-            changes.push(Change::new(form(old), form(new)));
-        }
+        note(Form::of(old), Form::of(new), A::Form, changes);
         note(fill, &new.fill, |fill| A::Fill(fill.clone()), changes);
         let line = |outline: &Option<Outline>| A::Outline(outline.clone());
         note(outline, &new.outline, line, changes);
@@ -194,7 +208,7 @@ impl Attribute for GeometryAttribute {
     fn of(&self, geometry: &Geometry) -> Self {
         use GeometryAttribute as A;
         match self {
-            A::Form(_) => A::Form((geometry.preset.clone(), geometry.adjustments.clone())),
+            A::Form(_) => A::Form(Form::of(geometry)),
             A::Fill(_) => A::Fill(geometry.fill.clone()),
             A::Outline(_) => A::Outline(geometry.outline.clone()),
             A::Effects(_) => A::Effects(geometry.effects.clone()),
@@ -206,9 +220,10 @@ impl Attribute for GeometryAttribute {
     fn put(&self, geometry: &mut Geometry) {
         use GeometryAttribute as A;
         match self {
-            A::Form((preset, adjustments)) => {
-                geometry.preset.clone_from(preset);
-                geometry.adjustments.clone_from(adjustments);
+            A::Form(form) => {
+                geometry.preset.clone_from(&form.preset);
+                geometry.adjustments.clone_from(&form.adjustments);
+                geometry.custom.clone_from(&form.custom);
             }
             A::Fill(fill) => geometry.fill.clone_from(fill),
             A::Outline(outline) => geometry.outline.clone_from(outline),
