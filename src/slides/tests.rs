@@ -3833,7 +3833,7 @@ async fn shape_format_galleries_give_gradients_patterns_lines_and_effects(cx: &m
     // 形状轮廓: 由粗到细 and 斜接.
     press(window, "escape", cx);
     click_id(window, "shape-outline", cx);
-    click_label(window, "由粗到细", cx);
+    click_id(window, ("shape-outline-compound", 2usize), cx);
     click_label(window, "斜接", cx);
     let line = geometry(cx).outline.expect("a line");
     assert_eq!(line.compound, Compound::ThickThin);
@@ -3964,14 +3964,13 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
     press(window, "escape", cx);
     let bytes = gradient().bytes.to_vec();
     act(window, &shown, cx, |this, window, cx| {
-        this.fill_with_picture(super::fill_menu::FillTarget::Background, bytes, window, cx)
+        this.set_background_picture(Ok(bytes), window, cx)
     });
     let Some(Fill::Picture(picture)) = background(&shown, cx) else {
         panic!("no picture");
     };
     assert_eq!(picture.mode, PictureMode::default());
     click_id(window, "format-background", cx);
-    cx.update(|cx| assert_eq!(shown.read(cx).home.background.kind, 2));
     click_label(window, "平铺", cx);
     let Some(Fill::Picture(tiled)) = background(&shown, cx) else {
         panic!("no picture");
