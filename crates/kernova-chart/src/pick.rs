@@ -3,7 +3,7 @@
 //! drag puts it. Nothing here depends on a window.
 
 use crate::labels::{Anchor, Spot, labels_of};
-use crate::model::{Chart, Kind, Place, Series};
+use crate::model::{Chart, Kind, Place, Run, Series, Title, Words};
 use crate::picture::{Ink, Part, Picture, SeriesAt};
 use kernova_drawing::{Rect, Segment};
 use std::collections::BTreeSet;
@@ -213,6 +213,25 @@ impl Picture {
         ring(&inside, picked, step == Step::Right)
     }
 
+    /// The words of a part as they are drawn, one line after another.
+    pub fn words_of(&self, part: Part) -> String {
+        let marks = self.marks.iter().filter(|mark| mark.part == part);
+        let lines = marks.filter_map(|mark| match &mark.ink {
+            Ink::Text { text, .. } => Some(text.as_str()),
+            Ink::Shape { .. } => None,
+        });
+        lines.collect()
+    }
+
+    /// How large a part's words are, in points.
+    pub fn letters_of(&self, part: Part) -> Option<f32> {
+        let mut marks = self.marks.iter().filter(|mark| mark.part == part);
+        marks.find_map(|mark| match &mark.ink {
+            Ink::Text { font, .. } => Some(font.size),
+            Ink::Shape { .. } => None,
+        })
+    }
+
     /// The box of a part.
     pub fn frame_of(&self, part: Part) -> Option<Rect> {
         if part == Part::PlotArea {
@@ -403,6 +422,46 @@ fn order(part: Part) -> (usize, usize, usize, usize) {
 }
 
 impl Chart {
+    /// The title a part is: the chart's, an axis's, or the one that says
+    /// what an axis is counted in.
+    pub fn title_at(&self, part: Part) -> Option<&Title> {
+        match part {
+            Part::Title => self.title.as_ref(),
+            Part::AxisTitle(i) => self.axes.get(i)?.title.as_ref(),
+            Part::DisplayUnits(i) => self.axes.get(i)?.units.as_ref()?.label.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn title_at_mut(&mut self, part: Part) -> Option<&mut Title> {
+        match part {
+            Part::Title => self.title.as_mut(),
+            Part::AxisTitle(i) => self.axes.get_mut(i)?.title.as_mut(),
+            Part::DisplayUnits(i) => self.axes.get_mut(i)?.units.as_mut()?.label.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// Types `text` over the words of a title, all of it as its first
+    /// letters are written. A title left without words goes.
+    pub fn type_over(&mut self, part: Part, text: &str) -> bool {
+        if text.trim().is_empty() {
+            return self.remove(part);
+        }
+        let Some(title) = self.title_at_mut(part) else {
+            return false;
+        };
+        let look = match &title.words {
+            Words::Typed(runs) => runs.first().map(|run| run.look.clone()),
+            _ => None,
+        };
+        title.words = Words::Typed(vec![Run {
+            text: text.to_owned(),
+            look: look.unwrap_or_default(),
+        }]);
+        true
+    }
+
     fn at(&mut self, at: SeriesAt) -> Option<&mut Series> {
         self.groups.get_mut(at.group)?.series.get_mut(at.series)
     }
@@ -584,8 +643,8 @@ impl Chart {
         let inner = to.grow(-ROOM);
         let resized = (from.width, from.height) != (to.width, to.height);
         match part {
-            Part::Title => {
-                let title = self.title.as_mut();
+            Part::Title | Part::AxisTitle(_) | Part::DisplayUnits(_) => {
+                let title = self.title_at_mut(part);
                 title.map(|title| title.place = Some(edge(inner))).is_some()
             }
             Part::Legend => {
@@ -606,16 +665,6 @@ impl Chart {
                     ..sized(to)
                 });
                 true
-            }
-            Part::AxisTitle(i) | Part::DisplayUnits(i) => {
-                let Some(axis) = self.axes.get_mut(i) else {
-                    return false;
-                };
-                let title = match part {
-                    Part::AxisTitle(_) => axis.title.as_mut(),
-                    _ => axis.units.as_mut().and_then(|units| units.label.as_mut()),
-                };
-                title.map(|title| title.place = Some(edge(inner))).is_some()
             }
             Part::Label(at, point) => {
                 let Some(group) = self.groups.get(at.group) else {

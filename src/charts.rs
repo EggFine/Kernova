@@ -8,6 +8,8 @@
 mod dialog;
 mod gallery;
 mod names;
+mod parts;
+mod pick;
 mod tiles;
 
 pub(crate) use gallery::{ChartMenus, group};
@@ -18,12 +20,14 @@ use kernova_chart::{Chart, ChartKind, Family};
 use kernova_drawing::{Color, ThemeColors};
 use kernova_editor::chart_view::ChartSketch;
 use kernova_editor::fonts::FontBook;
+pub(crate) use parts::{part_name, part_tip};
+pub(crate) use pick::{PartDrag, Press, chart_view, hitboxes, paint, press, under};
 use std::rc::Rc;
 use std::time::Duration;
 
 /// Charts that take longer to draw than one of so many numbers in a line
 /// are not drawn before they are put in: it would hold up the menu.
-const MOST_TRIED: usize = 20_000;
+pub(crate) const MOST_TRIED: usize = 20_000;
 
 /// How long the pointer rests on a kind before it is tried.
 const REST: Duration = Duration::from_millis(150);
@@ -125,7 +129,7 @@ pub(crate) trait ChartHost: Sized + 'static {
 
 /// How long a chart takes to draw: how many numbers it shows, each side of
 /// a body counting for itself.
-fn size_of(chart: &Chart) -> usize {
+pub(crate) fn size_of(chart: &Chart) -> usize {
     let series = chart.series();
     let numbers: usize = series.map(|(_, one)| one.values.values.len()).sum();
     let surface = |group: &Group| matches!(group.kind, Kind::Surface(_));

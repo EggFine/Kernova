@@ -21,7 +21,7 @@ use std::rc::Rc;
 const TEXT_SIZE: f32 = 11.0;
 
 /// A workbook's number formats, for the charts in it.
-pub(crate) struct SheetNumerals;
+pub struct SheetNumerals;
 
 impl Numerals for SheetNumerals {
     fn format(&self, value: f64, code: &str) -> String {
@@ -34,7 +34,7 @@ impl Numerals for SheetNumerals {
 struct Laid {
     /// The state of the workbook this was last found right for.
     state: u64,
-    chart: Chart,
+    chart: Rc<Chart>,
     palette: Palette,
     family: (String, String),
     size: (f32, f32),
@@ -77,7 +77,7 @@ impl ObjectPainter<'_> {
                 if size.0 <= 0.0 || size.1 <= 0.0 {
                     return;
                 }
-                let picture = self.laid(id, chart, sheet, size);
+                let (_, picture) = self.laid(id, chart, sheet, size);
                 let mut fills = Vec::new();
                 chart.clone().each_fill(&mut |fill| {
                     if fill.picture().is_some() {
@@ -134,21 +134,21 @@ impl ObjectPainter<'_> {
         }
     }
 
-    /// The chart as it was laid out, or laid out now if what it shows has
-    /// changed since.
+    /// The chart with its data as it was laid out, or laid out now if what
+    /// it shows has changed since.
     fn laid(
         &self,
         id: ObjectId,
         chart: &Chart,
         sheet: &Sheet,
         size: (f32, f32),
-    ) -> Rc<kernova_chart::Picture> {
+    ) -> (Rc<Chart>, Rc<kernova_chart::Picture>) {
         let mut charts = self.charts.0.borrow_mut();
         if let Some(laid) = charts.get(&id)
             && laid.state == self.state
             && laid.size == size
         {
-            return laid.picture.clone();
+            return (laid.chart.clone(), laid.picture.clone());
         }
         let mut chart = chart.clone();
         self.workbook.fill_chart(&mut chart, sheet.id());
@@ -156,13 +156,13 @@ impl ObjectPainter<'_> {
         let body = &self.workbook.theme().fonts.body;
         let family = (body.latin.clone(), body.east_asian.clone());
         if let Some(laid) = charts.get_mut(&id)
-            && laid.chart == chart
+            && *laid.chart == chart
             && laid.palette == palette
             && laid.family == family
             && laid.size == size
         {
             laid.state = self.state;
-            return laid.picture.clone();
+            return (laid.chart.clone(), laid.picture.clone());
         }
         let picture = Rc::new(lay_out(
             &chart,
@@ -172,15 +172,29 @@ impl ObjectPainter<'_> {
             self.shapes.fonts,
             self.shapes.text_system,
         ));
+        let chart = Rc::new(chart);
         let laid = Laid {
             state: self.state,
-            chart,
+            chart: chart.clone(),
             palette,
             family,
             size,
             picture: picture.clone(),
         };
         charts.insert(id, laid);
-        picture
+        (chart, picture)
+    }
+
+    /// A chart with the data it shows, as it is laid out in its own frame.
+    pub(crate) fn chart(&self, id: ObjectId) -> Option<(Rc<Chart>, Rc<kernova_chart::Picture>)> {
+        let (sheet, object) = self.workbook.object(id)?;
+        let frame = Frame {
+            x: 0,
+            y: 0,
+            ..sheet.object_frame(object)
+        };
+        let size = crate::shape_draw::place(&frame).size();
+        let shown = size.0 > 0.0 && size.1 > 0.0;
+        shown.then(|| Some(self.laid(id, object.chart()?, sheet, size)))?
     }
 }

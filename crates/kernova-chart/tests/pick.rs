@@ -293,3 +293,31 @@ fn a_part_goes_where_it_is_dragged_and_stays_there_at_another_size() {
     let at = large.frame_of(Part::PlotArea).unwrap();
     assert!((at.x - to.x * 2.0).abs() < 0.5 && (at.width - to.width * 2.0).abs() < 0.5);
 }
+
+#[test]
+fn a_title_is_typed_over_in_the_look_it_has() {
+    let mut chart = full(ChartKind::ColumnClustered);
+    let axis = Part::AxisTitle(1);
+    chart.title = Some(Title::typed("旧的"));
+    if let Some(Title {
+        words: Words::Typed(runs),
+        ..
+    }) = &mut chart.title
+    {
+        runs[0].look.size = Some(20.0);
+    }
+    assert!(chart.type_over(Part::Title, "一季度销量"));
+    assert!(chart.type_over(axis, "万台"));
+    let picture = drawn(&chart);
+    assert_eq!(picture.words_of(Part::Title), "一季度销量");
+    assert_eq!(picture.words_of(axis), "万台");
+    let Words::Typed(runs) = &chart.title_at(Part::Title).unwrap().words else {
+        panic!("typed over");
+    };
+    assert_eq!(runs[0].look.size, Some(20.0));
+    // Nothing typed takes the title away, and a bar has no words.
+    assert!(chart.type_over(Part::Title, " "));
+    assert!(chart.title.is_none());
+    assert!(!chart.type_over(Part::Title, "没有了"));
+    assert!(!chart.type_over(Part::Series(FIRST), "柱子"));
+}

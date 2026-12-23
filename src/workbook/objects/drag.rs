@@ -71,7 +71,7 @@ impl WorkbookWindow {
     }
 
     /// The pane that is pressed, and what of the objects there is.
-    fn pressed(&self, at: Point<Pixels>, cx: &App) -> Option<(Pane, Hit)> {
+    pub(super) fn pressed(&self, at: Point<Pixels>, cx: &App) -> Option<(Pane, Hit)> {
         let pane = self.pane_at(at).filter(|pane| pane.clip.contains(&at))?;
         let items: Vec<Item> = self
             .sheet_items(cx)
@@ -90,6 +90,7 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.end_typing(true, window, cx);
         let Some((pane, hit)) = self.pressed(event.position, cx) else {
             return false;
         };
@@ -100,6 +101,7 @@ impl WorkbookWindow {
                 // The cell under the pointer takes the press, and the keys.
                 if !self.objects.chosen.is_empty() {
                     self.objects.chosen.clear();
+                    self.objects.parts.leave();
                     cx.notify();
                 }
                 return false;
@@ -115,6 +117,9 @@ impl WorkbookWindow {
                 if !was_chosen {
                     self.choose_objects(vec![id], window, cx);
                 }
+                if handle.is_none() {
+                    self.pick_part_at(event.position, &pane, window, cx);
+                }
                 self.focus_sheet(window, cx);
                 let position = event.position;
                 cx.defer_in(window, move |this, window, cx| {
@@ -125,6 +130,12 @@ impl WorkbookWindow {
             _ => return true,
         }
         let held = mods(&event.modifiers, cx);
+        // Inside the only chart selected a press picks a part of it.
+        let alone = chosen == [id] && !held.shift && !held.ctrl;
+        if alone && handle.is_none() && self.part_down(event, &pane, window, cx) {
+            self.focus_sheet(window, cx);
+            return true;
+        }
         let at = pane.on_sheet(event.position);
         let mut clicked = None;
         let gesture = match handle {
@@ -206,6 +217,10 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.objects.parts.drag.is_some() {
+            self.part_move(event, window, cx);
+            return;
+        }
         let Some(drag) = &mut self.objects.drag else {
             return;
         };
@@ -286,6 +301,10 @@ impl WorkbookWindow {
     }
 
     pub(super) fn object_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.objects.parts.drag.is_some() {
+            self.part_up(window, cx);
+            return;
+        }
         let last = self.drag_preview(cx);
         let Some(drag) = self.objects.drag.take() else {
             return;
