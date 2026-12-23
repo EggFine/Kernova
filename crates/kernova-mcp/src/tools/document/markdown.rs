@@ -4,6 +4,8 @@ use kernova_document::{
     BlockId, Document, EditError, ImageData, ImageId, ListDef, ListId, ListRef, Paragraph, StyleId,
     StyleKind, Styles, TableDef, TableId, Tx,
 };
+use kernova_format::Card;
+use kernova_markdown::ImageLink;
 use std::collections::BTreeMap;
 
 /// Paragraphs parsed from Markdown, still referring to the lists of the
@@ -36,6 +38,13 @@ impl Parsed {
 /// `kernova:img3`.
 fn image_link(image: ImageId) -> String {
     format!("kernova:{image}")
+}
+
+/// What a picture that Kernova drew stands for, such as a chart of a Word
+/// file, for whoever cannot see it. Of any other picture nothing is known.
+pub(crate) fn stands_for(doc: &Document, image: ImageId) -> &'static str {
+    let card = doc.image(image).and_then(|image| Card::of(&image.bytes));
+    card.map_or("", Card::name)
 }
 
 /// Parses Markdown written for `doc`, whose images it may name by their
@@ -74,8 +83,10 @@ pub(crate) fn to_markdown(doc: &Document, paragraph: &Paragraph) -> String {
     }
     builder.images = doc.images().clone();
     builder.push(paragraph.clone());
-    let markdown =
-        kernova_markdown::export_with(&builder.build(), &|image| image_link(image.image));
+    let markdown = kernova_markdown::export_with(&builder.build(), &|image| ImageLink {
+        text: stands_for(doc, image.image).to_owned(),
+        to: image_link(image.image),
+    });
     markdown.trim_end().to_owned()
 }
 

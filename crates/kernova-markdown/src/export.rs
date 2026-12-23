@@ -1,5 +1,6 @@
 //! Document to Markdown.
 
+use crate::ImageLink;
 use crate::front_matter;
 use crate::import::LIST_INDENT;
 use crate::inline::{Context, Inline};
@@ -9,7 +10,7 @@ use kernova_document::{
 };
 use std::collections::BTreeMap;
 
-pub(crate) fn export(doc: &Document, link: &dyn Fn(&InlineImage) -> String) -> String {
+pub(crate) fn export(doc: &Document, link: &dyn Fn(&InlineImage) -> ImageLink) -> String {
     let mut writer = Writer {
         doc,
         link,
@@ -81,8 +82,8 @@ struct Item {
 
 struct Writer<'a> {
     doc: &'a Document,
-    /// The destination to write for an image.
-    link: &'a dyn Fn(&InlineImage) -> String,
+    /// How to write an image.
+    link: &'a dyn Fn(&InlineImage) -> ImageLink,
     lines: Vec<String>,
     /// Whether anything, front matter included, has been written.
     started: bool,
@@ -130,13 +131,13 @@ impl Writer<'_> {
         paragraph
             .images()
             .map(|(_, image)| {
-                let link = (self.link)(&image);
-                if link.is_empty() {
+                let ImageLink { text, to } = (self.link)(&image);
+                if to.is_empty() {
                     String::new()
-                } else if link.contains(|c: char| c.is_whitespace() || "()<>".contains(c)) {
-                    format!("![](<{link}>)")
+                } else if to.contains(|c: char| c.is_whitespace() || "()<>".contains(c)) {
+                    format!("![{text}](<{to}>)")
                 } else {
-                    format!("![]({link})")
+                    format!("![{text}]({to})")
                 }
             })
             .collect()

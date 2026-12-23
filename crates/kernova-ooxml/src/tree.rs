@@ -137,13 +137,17 @@ struct Attr {
     value: String,
 }
 
+/// The attribute that says where an element stands in its part; see
+/// [`Elem::to_placed_xml`]. No attribute of a file can have this name.
+pub const PLACE: &str = "#";
+
 /// An element.
 #[derive(Clone, Debug)]
 pub struct Elem {
     name: Arc<str>,
     qname: Arc<str>,
     attrs: Vec<Attr>,
-    children: Vec<Item>,
+    children: Items,
     scope: Arc<Scope>,
     /// Whether `scope` is this element's own, declared on it.
     declares: bool,
@@ -151,6 +155,32 @@ pub struct Elem {
     start: Option<Raw>,
     /// The end tag as read; none for an element written `<a/>`.
     end: Option<Raw>,
+}
+
+/// What an element holds. Copies of it share it until one of them changes,
+/// so that a copy of an element costs little however much is in it.
+#[derive(Clone, Debug, Default)]
+struct Items(Option<Arc<Vec<Item>>>);
+
+impl std::ops::Deref for Items {
+    type Target = [Item];
+
+    fn deref(&self) -> &[Item] {
+        self.0.as_ref().map_or(&[], |items| items)
+    }
+}
+
+impl Items {
+    fn own(&mut self) -> &mut Vec<Item> {
+        Arc::make_mut(self.0.get_or_insert_default())
+    }
+
+    fn own_items(&mut self) -> &mut [Item] {
+        match &mut self.0 {
+            Some(items) => Arc::make_mut(items).as_mut_slice(),
+            None => &mut [],
+        }
+    }
 }
 
 /// The namespaces that a part lets readers ignore, as the start of names in
@@ -293,6 +323,49 @@ impl Item {
     }
 }
 
+/// What becomes of an element. See [`Elem::edit`].
+pub enum Edit {
+    Keep,
+    Drop,
+    Change(Elem),
+}
+
+/// What an element holds after an [edit](Elem::edit), if that is something
+/// else.
+fn edited(items: &[Item], f: &mut dyn FnMut(&Elem) -> Edit) -> Option<Vec<Item>> {
+    let mut new: Option<Vec<Item>> = None;
+    for (index, item) in items.iter().enumerate() {
+        let mut before = || items[..index].to_vec();
+        let changed = match item {
+            Item::Elem(elem) => match f(elem) {
+                Edit::Drop => {
+                    new.get_or_insert_with(before);
+                    continue;
+                }
+                Edit::Change(mut elem) => {
+                    elem.edit(f);
+                    Some(elem)
+                }
+                Edit::Keep => edited(&elem.children, f).map(|items| {
+                    let mut elem = elem.clone();
+                    elem.children = Items(Some(Arc::new(items)));
+                    elem
+                }),
+            },
+            _ => None,
+        };
+        match changed {
+            Some(elem) => new.get_or_insert_with(&mut before).push(elem.into()),
+            None => {
+                if let Some(new) = &mut new {
+                    new.push(item.clone());
+                }
+            }
+        }
+    }
+    new
+}
+
 impl Elem {
     /// A new element to put where `scope` is in scope. Its name is
     /// canonical, such as `w:p`.
@@ -301,7 +374,7 @@ impl Elem {
             name: name.into(),
             qname: name.into(),
             attrs: Vec::new(),
-            children: Vec::new(),
+            children: Items::default(),
             scope: scope.clone(),
             declares: false,
             start: None,
@@ -344,6 +417,17 @@ impl Elem {
             self.declare(short, uri);
         }
         short.to_owned()
+    }
+
+    /// Lets readers of the part, whose root this is, ignore what is in the
+    /// namespace with the canonical prefix, if they do not know it.
+    pub fn let_ignore(&mut self, short: &str) {
+        let prefix = self.prefix_of(short);
+        let known = self.attr("mc:Ignorable").unwrap_or_default();
+        if !known.split_whitespace().any(|word| word == prefix) {
+            let all = format!("{known} {prefix}").trim_start().to_owned();
+            self.set_attr("mc:Ignorable", all);
+        }
     }
 
     /// Declares a prefix on this element.
@@ -436,7 +520,7 @@ impl Elem {
 
     /// The same element holding something more, for building one.
     pub fn holding(mut self, item: impl Into<Item>) -> Self {
-        self.children.push(item.into());
+        self.children.own().push(item.into());
         self
     }
 
@@ -447,7 +531,7 @@ impl Elem {
     /// What the element holds, to change at will: what is not touched is
     /// still written as it was.
     pub fn items_mut(&mut self) -> &mut Vec<Item> {
-        &mut self.children
+        self.children.own()
     }
 
     pub fn elements(&self) -> impl DoubleEndedIterator<Item = &Elem> {
@@ -455,7 +539,8 @@ impl Elem {
     }
 
     pub fn elements_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Elem> {
-        self.children.iter_mut().filter_map(Item::as_elem_mut)
+        let items = self.children.own_items().iter_mut();
+        items.filter_map(Item::as_elem_mut)
     }
 
     pub fn child(&self, name: &str) -> Option<&Elem> {
@@ -463,7 +548,8 @@ impl Elem {
     }
 
     pub fn child_mut(&mut self, name: &str) -> Option<&mut Elem> {
-        self.elements_mut().find(|elem| elem.is(name))
+        let index = self.children.iter().position(|item| item.is(name))?;
+        self.children.own_items()[index].as_elem_mut()
     }
 
     pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Elem> {
@@ -505,7 +591,7 @@ impl Elem {
     /// The text directly inside the element.
     pub fn text(&self) -> String {
         let mut out = String::new();
-        for item in &self.children {
+        for item in self.children.iter() {
             if let Item::Text(text) = item {
                 out.push_str(&text.value());
             }
@@ -523,19 +609,21 @@ impl Elem {
         {
             return;
         }
-        self.children.clear();
+        self.children = Items::default();
         if !text.is_empty() {
-            self.children.push(Text::new(text).into());
+            self.children.own().push(Text::new(text).into());
         }
     }
 
     pub fn push(&mut self, item: impl Into<Item>) {
-        self.children.push(item.into());
+        self.children.own().push(item.into());
     }
 
     /// Takes out the child elements with the name.
     pub fn remove(&mut self, name: &str) {
-        self.children.retain(|item| !item.is(name));
+        if self.children.iter().any(|item| item.is(name)) {
+            self.children.own().retain(|item| !item.is(name));
+        }
     }
 
     /// Puts a child element where the schema wants it. `order` lists the
@@ -554,8 +642,8 @@ impl Elem {
         // What the schema does not order, such as an extension list Kernova
         // has not heard of, comes last; go ahead of it only when known.
         match place {
-            Some(index) => self.children.insert(index, elem.into()),
-            None => self.children.push(elem.into()),
+            Some(index) => self.children.own().insert(index, elem.into()),
+            None => self.children.own().push(elem.into()),
         }
     }
 
@@ -572,7 +660,7 @@ impl Elem {
     /// by `order`.
     pub fn put(&mut self, elem: Elem, order: &[&str]) {
         match self.children.iter().position(|item| item.is(elem.name())) {
-            Some(index) => self.children[index] = elem.into(),
+            Some(index) => self.children.own()[index] = elem.into(),
             None => self.insert_ordered(elem, order),
         }
     }
@@ -599,28 +687,55 @@ impl Elem {
 
     /// Takes out, at any depth, the elements `f` picks.
     pub fn prune(&mut self, f: &mut dyn FnMut(&Elem) -> bool) {
-        self.children
-            .retain(|item| !item.as_elem().is_some_and(&mut *f));
-        for child in self.elements_mut() {
-            child.prune(f);
+        self.edit(&mut |elem| match f(elem) {
+            true => Edit::Drop,
+            false => Edit::Keep,
+        });
+    }
+
+    /// Does to each element in this one, at any depth, what `f` says: first
+    /// to an element, then to those that it holds then. What stays as it is
+    /// goes on sharing with copies of it.
+    pub fn edit(&mut self, f: &mut dyn FnMut(&Elem) -> Edit) {
+        if let Some(items) = edited(&self.children, f) {
+            *self.children.own() = items;
         }
+    }
+
+    /// Where the element stands in the part it was read from, in bytes. One
+    /// that was made, or whose own tag has changed, stands nowhere.
+    pub fn place(&self) -> Option<Range<usize>> {
+        let start = &self.start.as_ref()?.range;
+        let end = self.end.as_ref().map_or(start, |end| &end.range);
+        Some(start.start..end.end)
     }
 
     /// The element's meaning, for code that reads [`xml`](crate::xml)
     /// trees.
     pub fn to_xml(&self) -> xml::Element {
+        self.meaning(false)
+    }
+
+    /// The same with the [place](Elem::place) of each element, such as
+    /// `120-245`, in an attribute [`PLACE`] ahead of its others, so that what
+    /// is read from it can be found in the part again.
+    pub fn to_placed_xml(&self) -> xml::Element {
+        self.meaning(true)
+    }
+
+    fn meaning(&self, placed: bool) -> xml::Element {
+        let place = self.place().filter(|_| placed);
+        let place = place.map(|place| (PLACE.to_owned(), format!("{}-{}", place.start, place.end)));
+        let attrs = self.attrs.iter();
+        let attrs = attrs.map(|attr| (attr.name.to_string(), attr.value.clone()));
         xml::Element {
             name: self.name.to_string(),
-            attrs: self
-                .attrs
-                .iter()
-                .map(|attr| (attr.name.to_string(), attr.value.clone()))
-                .collect(),
+            attrs: place.into_iter().chain(attrs).collect(),
             children: self
                 .children
                 .iter()
                 .filter_map(|item| match item {
-                    Item::Elem(elem) => Some(xml::Node::Element(elem.to_xml())),
+                    Item::Elem(elem) => Some(xml::Node::Element(elem.meaning(placed))),
                     Item::Text(text) => Some(xml::Node::Text(text.value().into_owned())),
                     Item::Other(_) => None,
                 })
@@ -712,7 +827,7 @@ impl Elem {
                 }
             }
         }
-        for item in &self.children {
+        for item in self.children.iter() {
             match item {
                 Item::Elem(elem) => elem.prefixes(&mut inside),
                 Item::Text(_) => {}
@@ -777,7 +892,7 @@ impl Elem {
                 out.push_str(if empty { "/>" } else { ">" });
             }
         }
-        for item in &self.children {
+        for item in self.children.iter() {
             item.write(out);
         }
         match &self.end {
@@ -864,7 +979,7 @@ pub fn fragment(markup: &str, default: &str, scope: &Arc<Scope>) -> Vec<Item> {
             Event::Comment(_) | Event::Decl(_) | Event::PI(_) | Event::DocType(_) => continue,
         };
         let holder = match stack.last_mut() {
-            Some(outer) => &mut outer.children,
+            Some(outer) => outer.children.own(),
             None => &mut items,
         };
         // Text comes in pieces around its references.
@@ -933,11 +1048,12 @@ impl Tree {
                         let end = source[..after].rfind("</").unwrap_or(after);
                         if end > to {
                             elem.children
+                                .own()
                                 .push(Item::Other(Other(OtherKind::Raw(raw(to..end)))));
                         }
                         elem.end = Some(raw(end..after));
                         match stack.last_mut() {
-                            Some(outer) => outer.children.push(elem.into()),
+                            Some(outer) => outer.children.own().push(elem.into()),
                             None => {
                                 root_to = after;
                                 root = Some(elem);
@@ -951,7 +1067,7 @@ impl Tree {
                     let scope = stack.last().map_or(&empty, |outer| &outer.scope).clone();
                     let elem = names.open(&start, &scope, raw(from..to));
                     match stack.last_mut() {
-                        Some(outer) => outer.children.push(elem.into()),
+                        Some(outer) => outer.children.own().push(elem.into()),
                         None => {
                             (root_from, root_to) = (from, to);
                             root = Some(elem);
@@ -962,7 +1078,7 @@ impl Tree {
                     let mut elem = stack.pop().ok_or("an end tag without a start tag")?;
                     elem.end = Some(raw(from..to));
                     match stack.last_mut() {
-                        Some(outer) => outer.children.push(elem.into()),
+                        Some(outer) => outer.children.own().push(elem.into()),
                         None => {
                             root_to = to;
                             root = Some(elem);
@@ -973,12 +1089,13 @@ impl Tree {
                     let Some(outer) = stack.last_mut() else {
                         continue;
                     };
-                    match outer.children.last_mut() {
+                    match outer.children.own().last_mut() {
                         Some(Item::Text(Text(TextKind::Raw(last)))) if last.range.end == from => {
                             last.range.end = to;
                         }
                         _ => outer
                             .children
+                            .own()
                             .push(Item::Text(Text(TextKind::Raw(raw(from..to))))),
                     }
                 }
@@ -986,6 +1103,7 @@ impl Tree {
                     if let Some(outer) = stack.last_mut() {
                         outer
                             .children
+                            .own()
                             .push(Item::Other(Other(OtherKind::Raw(raw(from..to)))));
                     }
                 }
@@ -1011,8 +1129,27 @@ impl Tree {
         })
     }
 
-    /// A new part with this root.
-    pub fn new(root: Elem) -> Tree {
+    /// A new part with this root, which declares all that it was made with.
+    pub fn new(mut root: Elem) -> Tree {
+        if !root.declares {
+            let mut bindings: Vec<(String, String)> = Vec::new();
+            let mut scope = Some(&*root.scope);
+            while let Some(here) = scope {
+                for binding in here.bindings.iter().rev() {
+                    if !bindings.iter().any(|(known, _)| *known == binding.0) {
+                        bindings.push(binding.clone());
+                    }
+                }
+                scope = here.outer.as_deref();
+            }
+            bindings.reverse();
+            root.declares = !bindings.is_empty();
+            root.start = None;
+            root.scope = Arc::new(Scope {
+                outer: None,
+                bindings,
+            });
+        }
         Tree {
             before: "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n".to_owned(),
             root,
@@ -1100,7 +1237,7 @@ impl Names {
                     value,
                 })
                 .collect(),
-            children: Vec::new(),
+            children: Items::default(),
             scope,
             declares,
             start: Some(raw),

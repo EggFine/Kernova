@@ -127,6 +127,7 @@ impl Workspace {
                 format: Format::from_path(path)?,
                 path: path.clone(),
                 dropped: info.dropped.clone(),
+                stamp: None,
             })
         });
         self.document_replaced(cx);

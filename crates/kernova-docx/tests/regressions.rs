@@ -157,7 +157,7 @@ fn cropped_pictures_are_reported() {
     .build();
     let bytes = with_parts(&docx, &[("word/media/p.png", &png(0))]);
     let warnings = kernova_docx::import(&bytes).unwrap().warnings;
-    assert_eq!(warnings, ["裁剪过的图片已显示为完整的原图。"]);
+    assert_eq!(warnings, ["裁剪过的图片先显示成完整的原图。"]);
     // An empty `a:srcRect`, as Word writes for every picture, crops nothing.
     let body = format!(
         "<w:p>{}</w:p>",
@@ -187,7 +187,7 @@ fn tables_over_the_limit_are_reported() {
     let imported = kernova_docx::import(&simple(&body)).unwrap();
     assert_eq!(
         imported.warnings,
-        ["超过 1000 行或 1000 列的表格只导入了前 1000 行和前 1000 列。"]
+        ["超过 1000 行或 1000 列的表格只显示前 1000 行和前 1000 列。"]
     );
     let table = imported.document.tables().values().next().unwrap();
     assert_eq!(table.rows.len(), 1000);
@@ -293,7 +293,9 @@ fn theme_fonts_are_kept_as_typefaces() {
         heading.runs[0].props.font_family_east_asia.as_deref(),
         Some("等线 Light")
     );
-    let styles = part(&kernova_docx::export(doc).unwrap(), "word/styles.xml").unwrap();
+    let mut alone = doc.clone();
+    alone.set_source(None);
+    let styles = part(&kernova_docx::export(&alone).unwrap(), "word/styles.xml").unwrap();
     assert!(
         styles.contains("Calibri") && styles.contains("等线"),
         "{styles}"

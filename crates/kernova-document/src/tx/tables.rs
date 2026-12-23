@@ -4,8 +4,8 @@ use super::{Tx, block_before, cell_of};
 use crate::step::{Lines, Part, Setting, Step};
 use crate::{
     Attribute, Block, BlockContent, BlockId, CellRef, ColumnAttribute, Document, EditError, LineId,
-    LineSpacing, MAX_TABLE_SIZE, Paragraph, ParagraphAttribute, ParagraphProps, Position,
-    RowAttribute, TableAttribute, TableDef, TableId,
+    LineSpacing, MAX_TABLE_SIZE, Paragraph, ParagraphAttribute, ParagraphProps, Position, Rare,
+    RowAttribute, TableAttribute, TableDef, TableId, TrackedRow, View,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -18,6 +18,9 @@ impl Tx<'_> {
             return Err(EditError::BrokenTable(id));
         }
         table.sort_merges();
+        for row in &mut table.rows {
+            row.tracked = self.row_put_in();
+        }
         self.push(Step::Add(Box::new(Part::Table(id, table))))?;
         Ok(id)
     }
@@ -52,18 +55,37 @@ impl Tx<'_> {
             return Err(EditError::TableInTable);
         }
         let len = paragraph.len();
+        // What was taken out does not count, so this may be one with the
+        // paragraphs next to it.
+        let mut first = at.block;
+        while let Some(before) = self.doc.before_shown(first, View::Final)
+            && self.doc.runs_on(before, View::Final)
+        {
+            first = before;
+        }
+        let ids = self.one_with(first);
+        let here = ids.iter().position(|id| *id == at.block).unwrap_or(0);
+        let is_nothing = |ids: &[BlockId], range: std::ops::Range<usize>| {
+            let mut others = ids.iter().filter_map(|id| self.doc.paragraph(*id));
+            others.all(|paragraph| paragraph.shows_nothing(View::Final))
+                && paragraph.shows_nothing_in(range, View::Final)
+        };
+        let is_start = is_nothing(&ids[..here], 0..at.offset);
+        let is_end = is_nothing(&ids[here + 1..], at.offset..len);
+        let index = self.doc.place_of(first).unwrap_or(index);
         let before = block_before(self.doc.all_blocks(), index);
+        let last = ids[ids.len() - 1];
         let id = self.add_table(table)?;
-        let after = if at.offset == 0 {
-            before
-        } else {
-            if at.offset < len {
+        let after = match (is_start, is_end) {
+            (true, _) => before,
+            (_, true) => Some(last),
+            _ => {
                 self.split_block(at)?;
+                Some(at.block)
             }
-            Some(at.block)
         };
         let cells: Vec<CellRef> = self.grid(id)?.cells(id).collect();
-        let mut blocks: Vec<Block> = cells
+        let blocks: Vec<Block> = cells
             .into_iter()
             .map(|cell| self.new_block(BlockContent::Paragraph(cell_paragraph(cell, None))))
             .collect();
@@ -72,10 +94,12 @@ impl Tx<'_> {
             .and_then(|id| self.doc.place_of(id))
             .map_or(0, |index| index + 1);
         let next = self.doc.all_blocks().get(index);
-        if next.is_none_or(|block| block.is_boundary() || cell_of(block).is_some()) {
-            blocks.push(self.new_block(BlockContent::Paragraph(Paragraph::new())));
-        }
+        let ends = next.is_none_or(|block| block.is_boundary() || cell_of(block).is_some());
+        let last = blocks[blocks.len() - 1].id;
         self.insert_blocks(after, blocks)?;
+        if ends {
+            self.end_after_table(last)?;
+        }
         Ok((id, first))
     }
 
@@ -98,7 +122,10 @@ impl Tx<'_> {
         }
         let template = old.rows[index.saturating_sub(1).min(old.rows.len() - 1)].id;
         let ids = self.doc.alloc_row_ids(id, count);
-        let grid = old.with_rows_inserted(index, &ids);
+        let mut grid = old.with_rows_inserted(index, &ids);
+        for row in &mut grid.rows[index..index + count] {
+            row.tracked = self.row_put_in();
+        }
         self.rebuild_table(id, grid, |doc, cell| {
             let like = CellRef {
                 row: template,
@@ -115,6 +142,10 @@ impl Tx<'_> {
         let old = self.grid(id)?;
         if rows.iter().any(|row| old.row_index(*row).is_none()) {
             return Err(EditError::BrokenTable(id));
+        }
+        let place = self.table_range(id)?.start;
+        if let Some(by) = self.tracks(Some(self.doc.all_blocks()[place].id)) {
+            return self.track_rows_out(id, rows, &by);
         }
         if old.rows.iter().all(|row| rows.contains(&row.id)) {
             return self.remove_table(id).map(|_| ());
@@ -220,6 +251,14 @@ impl Tx<'_> {
         let grid = old.with_split(row, column);
         self.rebuild_table(id, grid, |doc, cell| {
             cell_paragraph(cell, like_paragraph(doc, &old, anchor).as_ref())
+        })
+    }
+
+    /// What is tracked of a row that is put in.
+    fn row_put_in(&self) -> Rare<TrackedRow> {
+        Rare::new(TrackedRow {
+            inserted: self.author.clone().map(Into::into),
+            deleted: None,
         })
     }
 
@@ -476,6 +515,13 @@ impl Tx<'_> {
     pub fn remove_table(&mut self, id: TableId) -> Result<Position, EditError> {
         let old = self.grid(id)?;
         let range = self.table_range(id)?;
+        if let Some(by) = self.tracks(Some(self.doc.all_blocks()[range.start].id)) {
+            let after = self.doc.all_blocks().get(range.end).map(|block| block.id);
+            let rows: Vec<LineId> = old.rows.iter().map(|row| row.id).collect();
+            self.track_rows_out(id, &rows, &by)?;
+            let after = after.filter(|after| self.doc.paragraph(*after).is_some());
+            return Ok(after.map_or(self.doc.end(), |after| Position::new(after, 0)));
+        }
         let before = block_before(self.doc.all_blocks(), range.start);
         let is_story = before.is_none_or(|id| self.doc.block(id).is_some_and(Block::is_boundary))
             && self.doc.story_end(range.start) == range.end;
@@ -621,7 +667,7 @@ fn removed_columns(table: &TableDef, others: &[LineId]) -> Vec<(Option<LineId>, 
         .collect()
 }
 
-fn lone_lines<T: Copy>(
+fn lone_lines<T: Clone>(
     lines: &[T],
     id: impl Fn(&T) -> LineId,
     others: &[LineId],
@@ -637,8 +683,8 @@ fn lone_lines<T: Copy>(
             continue;
         }
         match lone.last_mut() {
-            Some((_, run)) if goes_on => run.push(*line),
-            _ => lone.push((after, vec![*line])),
+            Some((_, run)) if goes_on => run.push(line.clone()),
+            _ => lone.push((after, vec![line.clone()])),
         }
         goes_on = true;
     }
