@@ -134,6 +134,10 @@ struct Manifest {
     generator: Option<String>,
 }
 
+/// The entries with the Word file of a document.
+const OFFICE_DOCUMENT: &str = "office/document.docx";
+const OFFICE_DOCUMENT_NOTES: &str = "office/document.json";
+
 /// The entries with the Excel file of a workbook.
 const OFFICE_WORKBOOK: &str = "office/workbook.xlsx";
 const OFFICE_NOTES: &str = "office/workbook.json";
@@ -157,6 +161,13 @@ struct OfficeNotes {
     /// The edits that moved cells since the file was as it is.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     trail: Vec<Change>,
+}
+
+/// The numbers in a document of what is in the Word file beside it.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DocumentNotes {
+    ids: Vec<u64>,
 }
 
 /// Which slides and shapes of the PowerPoint file beside a presentation its
@@ -209,10 +220,46 @@ pub enum NativeError {
 
 /// Writes a document as a `.knd` package. The output depends only on the
 /// document, so saving an unchanged document gives the same bytes.
+///
+/// A document that came from a Word file takes that file along with the
+/// edits made since, so that nothing deleted is still in it.
 pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
     let doc = doc.without_unused();
-    let version = doc.format_version();
-    write_package(PackageKind::Document, version, &doc, doc.images())
+    let office = match kernova_docx::export_source(&doc) {
+        Ok(file) => file.map(|(file, ids)| (file.bytes, DocumentNotes { ids })),
+        // This file is where the work is safe when the Word file cannot be
+        // written.
+        Err(_) => document_as_it_was(&doc),
+    };
+    write_document(&doc, office)
+}
+
+/// Writes a document as a `.knd` package for Kernova to read back after a
+/// crash, which is quick: the Word file it came from goes in as it was.
+pub fn export_copy(doc: &Document) -> Result<Vec<u8>, NativeError> {
+    let doc = doc.without_unused();
+    let office = document_as_it_was(&doc);
+    write_document(&doc, office)
+}
+
+fn document_as_it_was(doc: &Document) -> Option<(Vec<u8>, DocumentNotes)> {
+    let source = doc.source()?;
+    let ids = source.ids().to_vec();
+    Some((source.bytes().to_vec(), DocumentNotes { ids }))
+}
+
+fn write_document(
+    doc: &Document,
+    office: Option<(Vec<u8>, DocumentNotes)>,
+) -> Result<Vec<u8>, NativeError> {
+    let kind = PackageKind::Document;
+    let mut extra = Vec::new();
+    if let Some((bytes, notes)) = office {
+        let notes = serde_json::to_vec(&notes).map_err(|error| damaged(kind, error))?;
+        extra.push((OFFICE_DOCUMENT_NOTES, notes));
+        extra.push((OFFICE_DOCUMENT, bytes));
+    }
+    write_package(kind, doc.format_version(), doc, doc.images(), &extra)
 }
 
 /// Reads a `.knd` package.
@@ -226,9 +273,17 @@ pub fn import(bytes: &[u8]) -> Result<Imported, NativeError> {
     for (id, bytes) in images.found {
         document.set_image_bytes(id, bytes);
     }
+    if let Some(file) = read_entry(kind, &mut archive, OFFICE_DOCUMENT)?
+        && office_kind(&file) == Some(OfficeKind::Word)
+        && let Some(notes) = read_entry(kind, &mut archive, OFFICE_DOCUMENT_NOTES)?
+        && let Ok(notes) = serde_json::from_slice::<DocumentNotes>(&notes)
+    {
+        document.set_source(Some(SourceFile::with_ids(file, notes.ids)));
+    }
     Ok(Imported {
         document,
         warnings: missing_pictures(missing),
+        kept: Vec::new(),
     })
 }
 
@@ -289,7 +344,7 @@ fn write_workbook(
     }
     let version = workbook.format_version();
     let workbook = workbook.without_unused();
-    write_package_with(kind, version, &workbook, workbook.images(), &extra)
+    write_package(kind, version, &workbook, workbook.images(), &extra)
 }
 
 /// Reads a `.kns` package, with notes on pictures whose data is missing. The
@@ -402,7 +457,7 @@ fn write_presentation(
         extra.push((OFFICE_DECK, bytes));
     }
     let version = presentation.format_version();
-    write_package_with(kind, version, presentation, presentation.images(), &extra)
+    write_package(kind, version, presentation, presentation.images(), &extra)
 }
 
 /// Reads a `.knp` package, with notes on pictures whose data is missing.
@@ -466,18 +521,9 @@ pub fn sniff(bytes: &[u8]) -> Option<PackageKind> {
     package_kind(&mut ZipArchive::new(Cursor::new(bytes)).ok()?)
 }
 
-/// Writes a package that a reader of `version` or newer reads right.
+/// Writes a package that a reader of `version` or newer reads right, with
+/// further entries, by name, after the pictures.
 fn write_package<T: Serialize>(
-    kind: PackageKind,
-    version: u32,
-    model: &T,
-    images: &BTreeMap<ImageId, ImageData>,
-) -> Result<Vec<u8>, NativeError> {
-    write_package_with(kind, version, model, images, &[])
-}
-
-/// Writes a package with further entries, by name, after the pictures.
-fn write_package_with<T: Serialize>(
     kind: PackageKind,
     version: u32,
     model: &T,

@@ -393,6 +393,12 @@ impl StyleSheet {
         }
     }
 
+    /// The file's ids of the styles by the ids they have in the document.
+    pub fn file_ids(&self) -> HashMap<StyleId, String> {
+        let ids = self.ids.iter();
+        ids.map(|(file, id)| (id.clone(), file.clone())).collect()
+    }
+
     /// The spacing a table style gives the paragraphs in its cells where
     /// their paragraph style sets none: Word ranks a table style above the
     /// document defaults and below paragraph styles. `table` is the style
@@ -456,12 +462,18 @@ impl StyleSheet {
 
     fn lookup(&self, id: &str, kind: StyleKind) -> Option<StyleId> {
         // An id the file does not define may still name one of the model's
-        // built-in styles, as files from simple generators do.
-        let id = self
-            .ids
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| StyleId::new(id));
+        // built-in styles, as files from simple generators do, but not one
+        // that the file defines under another id.
+        let id = match self.ids.get(id) {
+            Some(known) => known.clone(),
+            None => {
+                let named = StyleId::new(id);
+                if self.ids.values().any(|known| *known == named) {
+                    return None;
+                }
+                named
+            }
+        };
         self.styles
             .get(&id)
             .filter(|style| style.kind == kind)

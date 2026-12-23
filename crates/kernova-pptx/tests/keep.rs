@@ -208,7 +208,9 @@ impl Deck {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        export(&self.pres).unwrap()
+        let file = export_as(&self.pres, FileKind::Presentation).unwrap();
+        assert_eq!(file.look_lost, None);
+        file.bytes
     }
 
     /// The names of the parts that are not what they were.
@@ -1668,6 +1670,7 @@ fn a_signature_goes_with_the_first_change() {
     let Exported {
         bytes,
         signature_removed,
+        ..
     } = export_as(&deck.pres, FileKind::Presentation).unwrap();
     assert!(signature_removed);
     assert!(

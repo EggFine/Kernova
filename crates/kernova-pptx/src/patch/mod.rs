@@ -71,12 +71,14 @@ pub(crate) fn patch(
         patch.editor.sweep()?;
     }
     let edited = editor.finish()?;
-    if is_changed || convert {
-        check::check(source.bytes(), &edited.bytes, now)?;
-    }
+    let look = match is_changed || convert {
+        true => check::check(source.bytes(), &edited.bytes, now)?,
+        false => None,
+    };
     Ok(Exported {
         bytes: edited.bytes,
         signature_removed: edited.signature_removed,
+        look_lost: look,
     })
 }
 

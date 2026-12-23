@@ -2,7 +2,7 @@
 //! the user has selected.
 
 use super::headers::field_name;
-use super::markdown::to_markdown;
+use super::markdown::{stands_for, to_markdown};
 use super::page::sections_info;
 use super::tables::table_size;
 use super::text::{char_offset, excerpt};
@@ -293,11 +293,16 @@ fn describe(
     let images: Vec<Value> = paragraph
         .images()
         .map(|(_, image)| {
-            json!({
+            let mut described = json!({
                 "id": image.image.to_string(),
                 "width_cm": cm(image.width),
                 "height_cm": cm(image.height),
-            })
+            });
+            let what = stands_for(doc, image.image);
+            if !what.is_empty() {
+                described["stands_for"] = json!(what);
+            }
+            described
         })
         .collect();
     if !images.is_empty() {

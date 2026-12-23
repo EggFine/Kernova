@@ -7,7 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-flate2.workspace = true
 kernova-ooxml.workspace = true
 kernova-slides.workspace = true
 thiserror.workspace = true

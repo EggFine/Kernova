@@ -122,6 +122,9 @@ pub struct Exported {
     /// Whether a digital signature was taken off: it was for the file as
     /// it was.
     pub signature_removed: bool,
+    /// Something of what the presentation sets looks otherwise in the file, though
+    /// all that it says is there: what, and where, in the file's own terms.
+    pub look_lost: Option<String>,
 }
 
 /// Reads a PPTX file into a presentation, which keeps the file as its
@@ -157,6 +160,7 @@ pub fn export_as(presentation: &Presentation, kind: FileKind) -> Result<Exported
     Ok(Exported {
         bytes: export::export(presentation, kind)?,
         signature_removed: false,
+        look_lost: None,
     })
 }
 
