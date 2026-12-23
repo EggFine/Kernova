@@ -1,9 +1,5 @@
-//! The settings a document is made of, one by one.
-//!
-//! An edit records which of them it changed, and from what to what, rather
-//! than the whole paragraph, style or page it changed them in. So two
-//! changes to different settings of the same thing do not touch each other,
-//! and undoing one leaves the other.
+//! The settings a document is made of, as edits record them: one by one. See
+//! [`Attribute`](kernova_history::Attribute).
 
 use crate::{
     Alignment, CellRef, Color, Comment, CommentMark, Field, InlineImage, LineSpacing, ListDef,
@@ -11,125 +7,8 @@ use crate::{
     ParagraphProps, RunProps, Section, SectionId, SectionStart, Settings, Stamp, StoryId, Style,
     StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow, VerticalAlign,
 };
+use kernova_history::attributes;
 use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
-use std::mem::discriminant;
-
-/// What a setting was, and what it became.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Change<A> {
-    pub old: A,
-    pub new: A,
-}
-
-impl<A> Change<A> {
-    pub fn new(old: A, new: A) -> Self {
-        Change { old, new }
-    }
-
-    pub(crate) fn inverted(self) -> Self {
-        Change {
-            old: self.new,
-            new: self.old,
-        }
-    }
-}
-
-/// One setting of something, with a value for it.
-pub trait Attribute: Clone + PartialEq {
-    /// What it is a setting of.
-    type Owner;
-
-    /// Adds a change for each setting that differs between two owners.
-    fn compare(old: &Self::Owner, new: &Self::Owner, changes: &mut Vec<Change<Self>>);
-
-    /// The same setting as `owner` has it.
-    fn of(&self, owner: &Self::Owner) -> Self;
-
-    /// Gives `owner` this value of the setting.
-    fn put(&self, owner: &mut Self::Owner);
-
-    /// Whether both are values of the same setting.
-    fn is_same_setting(&self, other: &Self) -> bool;
-
-    /// The settings that differ between two owners.
-    fn changes(old: &Self::Owner, new: &Self::Owner) -> Vec<Change<Self>> {
-        let mut changes = Vec::new();
-        Self::compare(old, new, &mut changes);
-        changes
-    }
-}
-
-/// Makes a change to `owner` if it still has the old value.
-pub(crate) fn make<A: Attribute>(change: &Change<A>, owner: &mut A::Owner) -> bool {
-    let fits = change.old.of(owner) == change.old;
-    if fits {
-        change.new.put(owner);
-    }
-    fits
-}
-
-/// Defines the settings of a struct: a variant for each field, or for each
-/// setting of a field that has settings of its own (`@in`). `all` names every
-/// field of the struct, so that adding one without a setting for it does not
-/// compile.
-macro_rules! attributes {
-    (
-        $(#[$meta:meta])*
-        $name:ident of $owner:ty, all $all:pat =>
-        $($(#[$doc:meta])* $variant:ident($ty:ty) = $($field:ident).+;)*
-        $(@in $nested:ident($nested_ty:ty) = $nested_field:ident;)*
-    ) => {
-        $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq)]
-        pub enum $name {
-            $($(#[$doc])* $variant($ty),)*
-            $($nested($nested_ty),)*
-        }
-
-        impl Attribute for $name {
-            type Owner = $owner;
-
-            fn compare(old: &$owner, new: &$owner, changes: &mut Vec<Change<Self>>) {
-                // Every field has its setting.
-                #[allow(unused_variables)]
-                let $all = old;
-                $(if old.$($field).+ != new.$($field).+ {
-                    changes.push(Change::new(
-                        $name::$variant(old.$($field).+.clone()),
-                        $name::$variant(new.$($field).+.clone()),
-                    ));
-                })*
-                $({
-                    let nested = <$nested_ty>::changes(&old.$nested_field, &new.$nested_field);
-                    changes.extend(nested.into_iter().map(|change| {
-                        Change::new($name::$nested(change.old), $name::$nested(change.new))
-                    }));
-                })*
-            }
-
-            fn of(&self, owner: &$owner) -> Self {
-                match self {
-                    $($name::$variant(_) => $name::$variant(owner.$($field).+.clone()),)*
-                    $($name::$nested(value) => $name::$nested(value.of(&owner.$nested_field)),)*
-                }
-            }
-
-            fn put(&self, owner: &mut $owner) {
-                match self {
-                    $($name::$variant(value) => owner.$($field).+ = value.clone(),)*
-                    $($name::$nested(value) => value.put(&mut owner.$nested_field),)*
-                }
-            }
-
-            fn is_same_setting(&self, other: &Self) -> bool {
-                match (self, other) {
-                    $(($name::$nested(a), $name::$nested(b)) => a.is_same_setting(b),)*
-                    _ => discriminant(self) == discriminant(other),
-                }
-            }
-        }
-    };
-}
 
 attributes! {
     /// A setting of text.

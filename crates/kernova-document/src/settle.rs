@@ -51,6 +51,7 @@ impl Document {
             && paragraphs_fit
             && self.wrong_section_ends().is_empty()
             && self.has_settled_comments()
+            && !self.tables().values().any(TableDef::is_empty)
             && blocks.iter().all(named)
             && self.validate_tables(&tables).is_ok()
     }
@@ -148,7 +149,7 @@ impl Tx<'_> {
             .map(|(id, table)| (*id, table.clone()))
             .collect();
         for (id, table) in tables {
-            if table.rows.is_empty() || table.columns.is_empty() {
+            if table.is_empty() {
                 self.push(Step::Remove(Box::new(Part::Table(id, table))))?;
                 continue;
             }

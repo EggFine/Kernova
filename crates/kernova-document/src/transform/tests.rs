@@ -1,6 +1,6 @@
 use super::*;
 use crate::Document;
-use crate::testing::{Rng, looks_right, random_document, random_edit};
+use crate::testing::{Rng, looks_right, random_document, random_edit, seeds};
 use kernova_history::Undoable;
 
 const PRIORITIES: [Priority; 4] = [
@@ -133,10 +133,10 @@ fn check_random(seeds: std::ops::Range<u64>, count: usize) {
 
 #[test]
 fn two_edits_lead_to_the_same_whichever_goes_first() {
-    check_random(0..8_000, 1);
+    check_random(seeds(8_000), 1);
 }
 
 #[test]
 fn two_bursts_of_edits_lead_to_the_same_whichever_goes_first() {
-    check_random(100_000..102_000, 6);
+    check_random(seeds(2_000), 6);
 }

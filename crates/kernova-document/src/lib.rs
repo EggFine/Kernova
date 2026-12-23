@@ -51,10 +51,9 @@ mod transform;
 mod tx;
 
 pub use attributes::{
-    Attribute, Change, ColumnAttribute, CommentAttribute, ListAttribute, MetaAttribute,
-    PageAttribute, PageStoriesAttribute, ParagraphAttribute, ParagraphPropsAttribute, RowAttribute,
-    RunAttribute, SectionAttribute, SettingsAttribute, StyleAttribute, TableAttribute,
-    ThemeAttribute,
+    ColumnAttribute, CommentAttribute, ListAttribute, MetaAttribute, PageAttribute,
+    PageStoriesAttribute, ParagraphAttribute, ParagraphPropsAttribute, RowAttribute, RunAttribute,
+    SectionAttribute, SettingsAttribute, StyleAttribute, TableAttribute, ThemeAttribute,
 };
 pub use changes::{BlocksReplaced, Changes};
 pub use comment::{Comment, CommentMark, CommentMarks, CommentThread, CopiedThread};
@@ -87,11 +86,12 @@ pub use table::{
     TableRow,
 };
 pub use transaction::Transaction;
-pub use transform::{Priority, Side};
 pub use tx::Tx;
 
 // What the three kinds of file share for undo, for comments, and for themes.
-pub use kernova_history::{Origin, RequestId, RequestState, Revision};
+pub use kernova_history::{
+    Attribute, Change, Origin, Priority, RequestId, RequestState, Revision, Side,
+};
 pub use kernova_review::{Author, Moment, Stamp};
 pub use kernova_theme::{
     Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
