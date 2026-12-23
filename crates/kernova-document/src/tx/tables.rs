@@ -691,6 +691,7 @@ pub(crate) fn cell_paragraph(cell: CellRef, like: Option<&Paragraph>) -> Paragra
             list: None,
             cell: Some(cell),
             section: None,
+            tracked: Default::default(),
             comments: Default::default(),
             runs: Vec::new(),
         },
