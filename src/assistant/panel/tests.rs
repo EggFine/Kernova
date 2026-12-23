@@ -2,6 +2,7 @@
 //! server on this computer in the model's place: what goes to it, what it
 //! may touch, and what the user can take back.
 
+mod outside;
 mod seat;
 mod slides;
 mod workbook;

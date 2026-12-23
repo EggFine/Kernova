@@ -309,6 +309,7 @@ Kernova 采用双重授权：开源许可证是 [GPL-3.0-only](LICENSE)，也可
 | `kernova-markdown` | Markdown 导入导出 |
 | `kernova-editor` | 编辑器：断行、排版分页、绘制、光标选区、输入法；文档、表格和演示文稿的 PDF 导出 |
 | `kernova-ai` | 和 AI 服务商对话：Claude、OpenAI 和兼容 OpenAI 接口的地址，边生成边收，调用工具 |
+| `kernova-connect` | 连接用户自己加的 MCP 服务器：网上的服务和这台电脑上的程序，工具说明和返回的字先洗干净 |
 | `kernova-mcp` | 三种文件的 AI 工具（AI 助手和 MCP 共用）、`Kernova mcp` 命令，以及它和 Kernova 窗口之间的本地通道 |
 | `kernova`（根目录） | 应用窗口：工具栏、状态栏、文件操作、AI 助手，回答 MCP 智能体的调用 |
 

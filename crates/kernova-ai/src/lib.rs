@@ -19,6 +19,7 @@
 mod client;
 mod conversation;
 mod error;
+pub mod http;
 mod key;
 mod service;
 mod sse;
