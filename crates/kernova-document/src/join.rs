@@ -165,22 +165,9 @@ fn joined(first: &Step, second: &Step) -> Option<Option<Step>> {
             from: *from,
             to: *to,
         })),
-        (
-            Step::Split { at, tail, format },
-            Step::Join {
-                at: other,
-                tail: joined,
-                format: old,
-            },
-        )
-        | (
-            Step::Join { at, tail, format },
-            Step::Split {
-                at: other,
-                tail: joined,
-                format: old,
-            },
-        ) => ((at, tail, format) == (other, joined, old)).then_some(None),
+        (Step::Split { .. }, Step::Join { .. }) | (Step::Join { .. }, Step::Split { .. }) => {
+            (first.inverted() == *second).then_some(None)
+        }
         (
             Step::InsertBlocks { after, blocks },
             Step::DeleteBlocks {
@@ -387,6 +374,6 @@ mod tests {
         });
         assert_eq!(costs[0], costs[1]);
         // Most of it is room for the letter's formatting.
-        assert!(costs[0] <= 320, "{costs:?}");
+        assert!(costs[0] <= 328, "{costs:?}");
     }
 }

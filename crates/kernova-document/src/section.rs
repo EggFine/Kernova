@@ -152,6 +152,14 @@ pub struct Settings {
     /// own.
     #[serde(skip_serializing_if = "is_default")]
     pub different_even_pages: bool,
+    /// Whether what is changed from now on is tracked: see
+    /// [`Document::edit_by`](crate::Document::edit_by).
+    #[serde(skip_serializing_if = "is_default")]
+    pub track_changes: bool,
+    /// Whether files are written without the names and times of those who
+    /// commented and changed something. The document still has them.
+    #[serde(skip_serializing_if = "is_default")]
+    pub remove_personal_information: bool,
 }
 
 /// A section where it stands in the text.
