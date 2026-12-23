@@ -12,7 +12,6 @@ use kernova_drawing::style::{Effects, Fill, Outline};
 use kernova_history::{Attribute, Change};
 use kernova_shapes::TextDelta;
 use kernova_theme::{Color, Share, ThemeColor, ThemeSlot};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The steps of one edit, applied together and undone together.
@@ -250,32 +249,12 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// Changes the theme as PowerPoint's 设计 tab does: what is coloured in
-    /// the old theme's colours takes the new theme's, in shapes, their
-    /// text, tables and slides' backgrounds, and text set in the old
-    /// theme's fonts takes the new one's.
-    ///
-    /// `shades` pairs more colours of the old theme with the new theme's:
-    /// the lighter and darker rows a colour menu offers under each theme
-    /// colour, so a colour picked from them follows the theme too.
-    pub fn apply_theme(
-        &mut self,
-        theme: Theme,
-        shades: &[(Color, Color)],
-    ) -> Result<(), EditError> {
+    /// Changes the theme as PowerPoint's 设计 tab does. What is coloured
+    /// in the theme's colours takes the new theme's by itself, and text set
+    /// in the old theme's fonts by their names takes the new one's. Colours
+    /// of their own stay as they are, as in PowerPoint.
+    pub fn apply_theme(&mut self, theme: Theme) -> Result<(), EditError> {
         let old = self.pres.theme().clone();
-        let mut recolor = old.recolor(&theme);
-        for &(from, to) in shades {
-            if from != to {
-                for map in [
-                    &mut recolor.colors,
-                    &mut recolor.text,
-                    &mut recolor.background,
-                ] {
-                    map.entry(from).or_insert(to);
-                }
-            }
-        }
         let fonts: Vec<(String, String)> = [
             (&old.fonts.heading.latin, &theme.fonts.heading.latin),
             (
@@ -290,24 +269,12 @@ impl Tx<'_> {
         .map(|(from, to)| (from.clone(), to.clone()))
         .collect();
         self.set_theme(theme)?;
-        let slides: Vec<(SlideId, Option<Fill>)> = self
-            .pres
-            .slides()
-            .iter()
-            .map(|slide| (slide.id, slide.background.clone()))
-            .collect();
-        for (slide, background) in slides {
-            let mut recolored = background.clone();
-            if let Some(fill) = &mut recolored {
-                fill.each_color(&mut |color| swap(&recolor.background, color));
-            }
-            if recolored != background {
-                self.update_props(slide, |props| props.background = recolored)?;
-            }
+        if fonts.is_empty() {
+            return Ok(());
         }
         let ids: Vec<ShapeId> = self.pres.shapes().map(|(_, shape)| shape.id).collect();
         for id in ids {
-            self.update_shape(id, |shape| recolor_shape(shape, &recolor, &fonts))?;
+            self.update_shape(id, |shape| refont_shape(shape, &fonts))?;
         }
         Ok(())
     }
@@ -865,22 +832,11 @@ impl Tx<'_> {
 }
 
 /// A colour as `map` has it, if it does.
-fn swap(map: &HashMap<Color, Color>, color: &mut Color) {
-    if let Some(next) = map.get(color) {
-        *color = *next;
-    }
-}
-
-/// A shape with its colours mapped through `recolor` and its fonts
-/// through `fonts`: its fill and line, its text's colours and fonts, and
-/// its table's cells. Text on a filled shape or in a table keeps to its
-/// slot's colour; text over the slide follows the themes' text colours.
-fn recolor_shape(shape: &mut Shape, recolor: &crate::Recolor, fonts: &[(String, String)]) {
-    let text = |body: &mut TextBody, map: &HashMap<Color, Color>| {
+/// A shape with the fonts of its text, and of its table's cells, mapped
+/// through `fonts`.
+fn refont_shape(shape: &mut Shape, fonts: &[(String, String)]) {
+    let text = |body: &mut TextBody| {
         for run in body.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
-            if let Some(color) = &mut run.format.color {
-                swap(map, color);
-            }
             for font in [&mut run.format.font, &mut run.format.font_east_asian]
                 .into_iter()
                 .flatten()
@@ -891,25 +847,11 @@ fn recolor_shape(shape: &mut Shape, recolor: &crate::Recolor, fonts: &[(String, 
             }
         }
     };
-    for fill in shape.fills_mut() {
-        fill.each_color(&mut |color| swap(&recolor.colors, color));
-    }
     match &mut shape.kind {
-        ShapeKind::Geometry(geometry) => {
-            let filled = !geometry.fill.is_none();
-            geometry
-                .effects
-                .each_color(&mut |color| swap(&recolor.colors, color));
-            let map = if filled {
-                &recolor.colors
-            } else {
-                &recolor.text
-            };
-            text(&mut geometry.text, map);
-        }
+        ShapeKind::Geometry(geometry) => text(&mut geometry.text),
         ShapeKind::Table(table) => {
             for cell in table.rows.iter_mut().flat_map(|row| row.cells.iter_mut()) {
-                text(&mut cell.text, &recolor.colors);
+                text(&mut cell.text);
             }
         }
         ShapeKind::Picture(_) => {}

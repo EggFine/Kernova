@@ -5,15 +5,16 @@
 //! by its index, so a step means the same whatever happens to other blocks.
 
 use crate::attributes::{
-    Attribute, Change, ColumnAttribute, CommentAttribute, ListAttribute, MetaAttribute,
-    ParagraphAttribute, RowAttribute, RunAttribute, SectionAttribute, SettingsAttribute,
-    StyleAttribute, TableAttribute, ThemeAttribute, make,
+    ColumnAttribute, CommentAttribute, ListAttribute, MetaAttribute, ParagraphAttribute,
+    RowAttribute, RunAttribute, SectionAttribute, SettingsAttribute, StyleAttribute,
+    TableAttribute, ThemeAttribute,
 };
 use crate::{
     Block, BlockContent, BlockId, Comment, Document, EditError, ImageData, ImageId, LineId,
     ListDef, ListId, Paragraph, Position, Run, Section, SectionId, StoryId, Style, StyleId,
     TableColumn, TableDef, TableId, TableRow,
 };
+use kernova_history::{Attribute, Change, make};
 
 /// One reversible change. Each step holds what it takes to undo it, so
 /// [`Step::inverted`] undoes it exactly.
@@ -328,8 +329,9 @@ impl Document {
                 after,
                 lines,
             } => {
-                let table = self.table_mut(*table).ok_or(EditError::Mismatch)?;
-                table.delete_lines(*after, lines)?;
+                let found = self.table_mut(*table).ok_or(EditError::Mismatch)?;
+                found.delete_lines(*after, lines)?;
+                self.note_lines(*table, lines);
             }
         }
         self.resolve_colors_of(step);

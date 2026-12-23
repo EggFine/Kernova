@@ -24,7 +24,7 @@ fn main() {
     gpui_kit::application().run(move |cx| {
         let text_system = WindowTextSystem::new(cx.text_system().clone());
         let fonts = FontBook::new(text_system.all_font_names());
-        let pictures = SlidePictures::new(&presentation);
+        let pictures = SlidePictures::new(presentation.images());
         let (wide, high) = slide_points(&presentation);
         let page = (size(px(width), px(width * high / wide)), 1.0);
         for index in 0..presentation.slides().len() {

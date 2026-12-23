@@ -26,6 +26,59 @@ impl<A> Change<A> {
     }
 }
 
+impl<A: Attribute> Change<A> {
+    /// Whether both change the same setting.
+    pub fn is_of_same_setting(&self, other: &Self) -> bool {
+        self.new.is_same_setting(&other.new)
+    }
+}
+
+impl<A: Clone + PartialEq> Change<A> {
+    /// This change and the one of the same setting made right after it, as
+    /// one: `None` if they come to nothing.
+    pub fn joined(&self, next: &Self) -> Option<Self> {
+        (self.old != next.new).then(|| Change::new(self.old.clone(), next.new.clone()))
+    }
+
+    /// The change once `other`, of the same setting and made at the same
+    /// time, was made: `None` if nothing is left to change, as when both
+    /// made it the same or the other one `wins`.
+    pub fn after(&self, other: &Self, wins: bool) -> Option<Self> {
+        (wins && self.new != other.new).then(|| Change::new(other.new.clone(), self.new.clone()))
+    }
+}
+
+/// Adds the change made after `changes` to them, as a part of the one of the
+/// same setting if there is one.
+pub fn push_change<A: Attribute>(changes: &mut Vec<Change<A>>, next: Change<A>) {
+    let same = |change: &Change<A>| change.is_of_same_setting(&next);
+    match changes.iter().position(same) {
+        None => changes.push(next),
+        Some(at) => match changes[at].joined(&next) {
+            Some(both) => changes[at] = both,
+            None => drop(changes.remove(at)),
+        },
+    }
+}
+
+/// Changes of the same thing made at the same time as `others`, once those
+/// were made. Of two that change one setting, `wins` says whether these
+/// stay.
+pub fn changes_after<A: Attribute>(
+    changes: &[Change<A>],
+    others: &[Change<A>],
+    wins: bool,
+) -> Vec<Change<A>> {
+    let after = changes.iter().filter_map(|change| {
+        let same = |other: &&Change<A>| change.is_of_same_setting(other);
+        match others.iter().find(same) {
+            None => Some(change.clone()),
+            Some(other) => change.after(other, wins),
+        }
+    });
+    after.collect()
+}
+
 /// One setting of something, with a value for it.
 pub trait Attribute: Clone + PartialEq {
     /// What it is a setting of.

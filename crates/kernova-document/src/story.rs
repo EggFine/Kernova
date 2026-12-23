@@ -288,7 +288,7 @@ impl Tx<'_> {
     /// Makes a paragraph with the text `old` have the text `new`, by the least
     /// change.
     fn rewrite_text(&mut self, block: BlockId, old: &str, new: &str) -> Result<(), EditError> {
-        for (removed, added) in crate::diff::text_changes(old, new).into_iter().rev() {
+        for (removed, added) in kernova_history::text_changes(old, new).into_iter().rev() {
             let at = |offset| Position::new(block, offset);
             self.insert_text(at(removed.end), &new[added])?;
             self.delete(Range::new(at(removed.start), at(removed.end)))?;

@@ -118,16 +118,12 @@ pub(super) struct TextTools {
     pub(super) shapes_open: bool,
     pub(super) table_open: bool,
     pub(super) table_hover: Option<(usize, usize)>,
-    /// Whether 设置背景格式 is open, and the background colours used
-    /// lately.
-    pub(super) background_open: bool,
-    pub(super) background_recent: Vec<Hex>,
-    /// Which fill 设置背景格式 shows: 纯色, 渐变 or 图片; and whether its
-    /// gradient's colour menu is for the end rather than the start.
-    pub(super) background_kind: usize,
-    pub(super) gradient_end: bool,
-    /// 形状格式's colour menus.
+    /// 设置背景格式's fill menu.
+    pub(super) background: super::fill_menu::FillMenu,
+    /// 形状格式's menus.
     pub(super) shape: super::shape_format::ShapeTools,
+    /// The fill and effect galleries' pictures.
+    pub(super) previews: super::fill_menu::Previews,
 }
 
 impl TextTools {
@@ -146,11 +142,9 @@ impl TextTools {
             shapes_open: false,
             table_open: false,
             table_hover: None,
-            background_open: false,
-            background_recent: Vec::new(),
-            background_kind: 0,
-            gradient_end: false,
+            background: Default::default(),
             shape: Default::default(),
+            previews: Default::default(),
         }
     }
 }
@@ -164,30 +158,30 @@ fn size_text(points: f32) -> String {
     }
 }
 
-pub(super) fn to_hex(color: Color) -> Hex {
-    Hex::new(color.r, color.g, color.b)
-}
-
-/// The theme's colours as a colour menu shows them under 主题颜色: a row of
-/// the colours themselves, then five rows of each lighter or darker.
-pub(super) fn theme_rows(theme: &kernova_slides::Theme) -> Vec<Vec<Hex>> {
-    let rows = theme.palette().rows();
-    rows.iter()
-        .map(|row| row.iter().map(|color| to_hex(*color)).collect())
-        .collect()
-}
-
 /// A colour a menu gave back: the theme's colour it shows there, so that
 /// it changes with the theme, or else that colour as it is.
 pub(super) fn theme_color(theme: &kernova_slides::Theme, hex: Hex) -> Color {
-    let color = to_color(hex);
-    theme.palette().picked(color.r, color.g, color.b)
+    crate::colours::picked(&theme.palette(), hex)
 }
 
-pub(super) fn to_color(hex: Hex) -> Color {
-    let [r, g, b] = hex.parts();
-    let part = |value: f32| (value * 255.).round() as u8;
-    Color::rgb(part(r), part(g), part(b))
+/// A colour menu for the presentation, as the documents' are: the theme's
+/// colours named as Office names them, with the colour there is, as the
+/// theme shows it, ringed.
+pub(super) fn colour_menu(
+    id: &'static str,
+    label: &'static str,
+    theme: &kernova_slides::Theme,
+    now: Option<Color>,
+    recent: &[Hex],
+) -> ColourMenu {
+    let palette = theme.palette();
+    crate::colours::menu(
+        id,
+        label,
+        palette,
+        now.map(|color| color.resolved(&palette)),
+        recent,
+    )
 }
 
 /// The line spacings 行距 offers, in lines.
@@ -589,17 +583,17 @@ impl PresentationWindow {
         let last = self.home.last_color;
         let open = self.home.color_open;
         let shown = cx.entity().downgrade();
-        let menu = ColourMenu::new("font-color-menu")
-            .theme(theme_rows(self.presentation.theme()))
-            .standard(neo_look::standard_colours())
-            .recent(self.home.color_recent.clone())
-            .more("其他颜色…")
-            .automatic("自动")
-            .selected(Some(to_hex(now)))
-            .accessibility_label(label)
-            .on_pick(move |colour, _, window, cx| {
-                let _ = shown.update(cx, |this, cx| this.apply_colour(colour, window, cx));
-            });
+        let menu = colour_menu(
+            "font-color-menu",
+            label,
+            self.presentation.theme(),
+            Some(now),
+            &self.home.color_recent,
+        )
+        .automatic("自动")
+        .on_pick(move |colour, _, window, cx| {
+            let _ = shown.update(cx, |this, cx| this.apply_colour(colour, window, cx));
+        });
         let on_open_change = cx.listener(move |this, open: &bool, _, cx| {
             this.home.color_open = *open;
             cx.notify();
