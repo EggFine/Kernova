@@ -10,7 +10,7 @@
 
 use super::{Writer, fill, pt, rect};
 use crate::card_stack::{GAP, stack};
-use crate::editor::{author_color, authors_in, text_beside};
+use crate::editor::text_beside;
 use crate::fonts::FontBook;
 use crate::layout::{DocumentLayout, PageGeometry};
 use crate::text_box::{BoxParagraph, BoxRun, BoxStyle, TextBox, draw_text_box, layout_text_box};
@@ -26,8 +26,6 @@ use std::rc::Rc;
 /// How a PDF shows comments.
 #[derive(Clone, Copy, Debug)]
 pub struct PrintedComments {
-    /// Which of the [authors' colours](author_color) the first author has.
-    pub first_color: usize,
     /// Says when a comment was written.
     pub say_when: fn(Moment) -> String,
 }
@@ -232,11 +230,8 @@ impl<'a> Cards<'a> {
         };
         let page_count = layout.pages.len();
         cards.pages.resize_with(page_count, OnPage::default);
-        let authors = authors_in(doc);
-        let color_of = |author: &Author| {
-            let index = authors.iter().position(|known| known == author);
-            author_color(look.first_color + index.unwrap_or(0))
-        };
+        let authors = &layout.look().authors;
+        let color_of = |author: &Author| authors.color(author);
         for thread in threads {
             let (Some(comment), Some(beside)) =
                 (doc.comment(thread.id), text_beside(layout, thread.on))

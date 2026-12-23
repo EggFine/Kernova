@@ -2,7 +2,7 @@
 //! input to it.
 
 use crate::editor::{EdgeMark, Editor, Frame, MarkLook, ParagraphMarks, SCROLLBAR_WIDTH, thumb};
-use crate::layout::{CellBox, Page, PlacedLine, TextPiece};
+use crate::layout::{CellBox, ImageMark, Markup, Page, PlacedLine, TextPiece};
 use crate::legible::{ink_on, legible};
 use crate::paint_text::{hairline, paint_highlights, paint_piece};
 use gpui_kit::accesskit::Action;
@@ -10,8 +10,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style,
-    TextAlign, TextRun, Window, fill, point, px, relative, rgb, rgba, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent,
+    SharedString, Style, TextAlign, TextRun, Window, fill, point, px, relative, rgb, rgba, size,
 };
 use kernova_document::{PageEdge, SectionStart};
 
@@ -232,6 +232,41 @@ fn paint_image(
     }
 }
 
+/// Shows that a picture was put in or taken out: by a frame around it, and
+/// lines across it if it was taken out.
+fn paint_image_mark(mark: ImageMark, bounds: Bounds<Pixels>, zoom: f32, window: &mut Window) {
+    let width = hairline(zoom) * 1.5;
+    window
+        .paint_quad(gpui_kit::outline(bounds, mark.color, Default::default()).border_widths(width));
+    if !mark.is_deleted {
+        return;
+    }
+    let mut path = PathBuilder::stroke(width);
+    for (from, to) in [
+        (bounds.origin, bounds.bottom_right()),
+        (bounds.bottom_left(), bounds.top_right()),
+    ] {
+        path.move_to(from);
+        path.line_to(to);
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, mark.color);
+    }
+}
+
+/// The colour of the lines beside what changed: grey where the text says who
+/// did it, and red where they are all that shows.
+pub(crate) fn change_bar_color(markup: Markup) -> Hsla {
+    match markup {
+        Markup::All => rgb(0x767676).into(),
+        _ => rgb(0xC42B1C).into(),
+    }
+}
+
+fn change_bar_width(markup: Markup) -> f32 {
+    if markup == Markup::All { 1. } else { 2. }
+}
+
 fn placeholder_color() -> Hsla {
     rgba(0x0000000F).into()
 }
@@ -427,6 +462,26 @@ impl<'a> Painted<'a> {
         }
     }
 
+    /// Paints the lines beside what tracked changes are on.
+    fn paint_change_bars(&self, markup: Markup, window: &mut Window) {
+        if !markup.shows_bars()
+            || !self
+                .lines
+                .iter()
+                .any(|line| line.placed.layout().is_changed)
+        {
+            return;
+        }
+        let (x, bars) = self.page.change_bars();
+        let width = hairline(self.view.zoom) * change_bar_width(markup);
+        for bar in bars {
+            let at = self.view.at(x, bar.start);
+            let height = (bar.end - bar.start) * self.view.zoom;
+            let bounds = Bounds::new(at, size(width, height));
+            window.paint_quad(fill(bounds, change_bar_color(markup)));
+        }
+    }
+
     /// Paints it from the back to the front: the lines of tables,
     /// highlights, pictures, what is found and selected, and the text over
     /// it all.
@@ -435,6 +490,7 @@ impl<'a> Painted<'a> {
         for cell in self.page.cells.iter().chain(repeated) {
             paint_cell_edges(cell, self.view.bounds(cell.bounds), window);
         }
+        self.paint_change_bars(frame.layout.look().markup, window);
         for line in &self.lines {
             line.paint_highlights(window);
         }
@@ -527,6 +583,9 @@ impl<'a> Line<'a> {
             let at = point(self.left + image.x * self.zoom, self.baseline - height);
             let bounds = Bounds::new(at, size(width, height));
             paint_image(frame, image.image, bounds, window, cx);
+            if let Some(mark) = image.mark {
+                paint_image_mark(mark, bounds, self.zoom, window);
+            }
         }
     }
 

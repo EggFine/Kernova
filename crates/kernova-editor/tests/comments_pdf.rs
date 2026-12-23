@@ -28,11 +28,17 @@ fn commented(count: usize, says: impl Fn(usize) -> Vec<Paragraph>) -> Document {
 
 fn pdf(doc: &Document, comments: bool) -> (PdfFile, String) {
     let (text_system, fonts) = text_system();
-    let comments = comments.then_some(PrintedComments {
-        first_color: 0,
-        say_when,
-    });
-    let pdf = export_pdf(doc, PdfOptions { comments }, &fonts, &text_system).unwrap();
+    let comments = comments.then_some(PrintedComments { say_when });
+    let pdf = export_pdf(
+        doc,
+        PdfOptions {
+            comments,
+            ..PdfOptions::default()
+        },
+        &fonts,
+        &text_system,
+    )
+    .unwrap();
     let read = kernova_pdf::import(&pdf.bytes).expect("the PDF reads back");
     let text = read.document.plain_text();
     let text = text.chars().filter(|ch| !ch.is_whitespace()).collect();

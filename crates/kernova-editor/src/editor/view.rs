@@ -278,14 +278,18 @@ impl Editor {
         let text_system = window.text_system();
         match &mut self.layout {
             Some(layout) => {
-                if !changes.is_empty() {
-                    Rc::make_mut(layout).update(&self.doc, &fonts, text_system, &changes);
+                if !changes.is_empty() || *layout.look() != self.look {
+                    let layout = Rc::make_mut(layout);
+                    layout.meet(&self.look.authors);
+                    layout.update(&self.doc, &fonts, text_system, &changes);
+                    layout.set_look(&self.doc, self.look.clone(), &fonts, text_system);
                 }
                 layout.clone()
             }
             None => {
-                let layout = Rc::new(DocumentLayout::new(&self.doc, &fonts, text_system));
-                self.layout.insert(layout).clone()
+                let look = self.look.clone();
+                let layout = DocumentLayout::with_look(&self.doc, look, &fonts, text_system);
+                self.layout.insert(Rc::new(layout)).clone()
             }
         }
     }

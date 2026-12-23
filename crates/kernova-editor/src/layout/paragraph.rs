@@ -1,5 +1,6 @@
 //! Breaking a paragraph into shaped lines.
 
+use super::markup::AuthorColors;
 use super::shaped::{char_xs, slice_runs};
 use super::{DEFAULT_FONT_SIZE_PT, pt, to_hsla};
 use crate::breaking::{self, BreakWidths, Item, LineEnd, can_break_between, is_east_asian};
@@ -11,7 +12,7 @@ use gpui_kit::{
 };
 use kernova_document::{
     Alignment, Document, IMAGE_CHAR, ImageId, LineSpacing, Paragraph, RunProps, StyleId,
-    VerticalAlign,
+    TrackedEdit, VerticalAlign,
 };
 use std::ops::Range;
 
@@ -40,6 +41,9 @@ pub struct TextPiece {
     pub baseline_shift: Pixels,
     /// What it shows in place of the text in `range`: a field's value.
     pub shown: Option<SharedString>,
+    /// Which of its text, counted like the glyphs, has its lines twice, as
+    /// it was moved.
+    pub moved: Vec<Range<usize>>,
 }
 
 impl TextPiece {
@@ -51,7 +55,7 @@ impl TextPiece {
         }
     }
 
-    pub(super) fn new(x: Pixels, shaped: &ShapedLine, runs: Vec<TextRun>) -> Self {
+    pub(crate) fn new(x: Pixels, shaped: &ShapedLine, runs: Vec<TextRun>) -> Self {
         TextPiece {
             x,
             range: 0..shaped.len(),
@@ -66,7 +70,15 @@ impl TextPiece {
             runs,
             baseline_shift: px(0.),
             shown: None,
+            moved: Vec::new(),
         }
+    }
+
+    /// Where the text that was [moved](Self::moved) is, from the piece's
+    /// start.
+    pub fn moved_stretches(&self) -> impl Iterator<Item = Range<Pixels>> {
+        let moved = self.moved.iter();
+        moved.map(|moved| self.x_from(moved.start)..self.x_from(moved.end))
     }
 
     /// The stretches of its text that `look` says the same of, and what it
@@ -139,6 +151,16 @@ pub struct PlacedImage {
     pub x: Pixels,
     pub width: Pixels,
     pub height: Pixels,
+    /// Set if it was put in or taken out, and that is to show.
+    pub mark: Option<ImageMark>,
+}
+
+/// How an image shows that it is a tracked change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageMark {
+    /// The colour of who made it.
+    pub color: Hsla,
+    pub is_deleted: bool,
 }
 
 /// One visual line of a paragraph.
@@ -162,6 +184,8 @@ pub struct LineLayout {
     /// Distance from the line's top to its baseline.
     pub baseline: Pixels,
     pub ends_with: LineEnd,
+    /// Whether anything on it is a tracked change, or was left out as one.
+    pub is_changed: bool,
 }
 
 impl LineLayout {
@@ -221,6 +245,17 @@ impl ParagraphLayout {
         self.lines[lines].iter().map(|line| line.height).sum()
     }
 
+    /// Marks the lines that a tracked change is on.
+    pub(super) fn mark_changed(&mut self, changed: &Range<usize>) {
+        let last = self.lines.len() - 1;
+        for (index, line) in self.lines.iter_mut().enumerate() {
+            let Range { start, end } = line.range;
+            let is_at_end = index == last && changed.end >= end;
+            let is_on = changed.start < end && changed.end.max(changed.start + 1) > start;
+            line.is_changed |= is_on || is_at_end;
+        }
+    }
+
     /// Moves the text right by `x`, as for a table cell.
     pub(super) fn shift(&mut self, x: Pixels) {
         for line in &mut self.lines {
@@ -248,6 +283,7 @@ pub fn text_metrics(
         doc,
         fonts,
         text_system,
+        authors: &AuthorColors::default(),
         width: px(0.),
         height: px(0.),
     };
@@ -260,6 +296,8 @@ pub(super) struct Context<'a> {
     pub doc: &'a Document,
     pub fonts: &'a FontBook,
     pub text_system: &'a WindowTextSystem,
+    /// In which colours tracked changes show.
+    pub authors: &'a AuthorColors,
     /// The width of what they are in: the page's text or a table cell.
     pub width: Pixels,
     /// The most height an image can take.
@@ -274,8 +312,11 @@ pub(super) struct TextStyle {
     east_asian: Font,
     color: Hsla,
     background: Option<Hsla>,
-    underline: bool,
-    strikethrough: bool,
+    /// The lines under and through it, by their colour.
+    underline: Option<Hsla>,
+    strikethrough: Option<Hsla>,
+    /// Whether it was moved, so that its lines are double.
+    is_moved: bool,
     baseline_shift: Pixels,
 }
 
@@ -286,14 +327,14 @@ impl TextStyle {
             font: font.clone(),
             color: self.color,
             background_color: self.background,
-            underline: self.underline.then_some(UnderlineStyle {
+            underline: self.underline.map(|color| UnderlineStyle {
                 thickness: px(1.),
-                color: Some(self.color),
+                color: Some(color),
                 wavy: false,
             }),
-            strikethrough: self.strikethrough.then_some(StrikethroughStyle {
+            strikethrough: self.strikethrough.map(|color| StrikethroughStyle {
                 thickness: px(1.),
-                color: Some(self.color),
+                color: Some(color),
             }),
         }
     }
@@ -303,6 +344,7 @@ impl TextStyle {
             && self.background == other.background
             && self.underline == other.underline
             && self.strikethrough == other.strikethrough
+            && self.is_moved == other.is_moved
     }
 }
 
@@ -313,10 +355,32 @@ struct Segment {
     size: Pixels,
     baseline_shift: Pixels,
     runs: Vec<TextRun>,
+    /// Which of its text was moved, from its start.
+    moved: Vec<Range<usize>>,
     /// The style of the last run, to decide whether the next character joins
     /// it.
     last_style: TextStyle,
     last_font: Font,
+}
+
+impl Segment {
+    /// Takes in that text of the paragraph was moved.
+    fn add_moved(&mut self, text: Range<usize>) {
+        let text = text.start - self.range.start..text.end - self.range.start;
+        match self.moved.last_mut() {
+            Some(last) if last.end == text.start => last.end = text.end,
+            _ => self.moved.push(text),
+        }
+    }
+
+    /// Which of a part of it was moved, from the part's start.
+    fn moved_in(&self, part: Range<usize>) -> Vec<Range<usize>> {
+        let within = self.moved.iter().map(|moved| {
+            let (start, end) = (moved.start.max(part.start), moved.end.min(part.end));
+            start.saturating_sub(part.start)..end.saturating_sub(part.start)
+        });
+        within.filter(|moved| moved.start < moved.end).collect()
+    }
 }
 
 /// What a field shows, shaped.
@@ -355,6 +419,17 @@ impl Context<'_> {
             weight,
             style,
         };
+        // Text says who put it in by its colour and the line under it, and
+        // who took it out by the line through it. If only that was done, by
+        // its colour too.
+        let color = props.color.map_or(gpui_kit::black(), to_hsla);
+        let by = |edit: Option<&TrackedEdit>| Some(self.authors.color(&edit?.by.author));
+        let (inserted, deleted) = (run.inserted(), run.deleted());
+        let (inserted_by, deleted_by) = (by(inserted), by(deleted));
+        let tracked = inserted_by.or(deleted_by);
+        let is_moved = |edit: Option<&TrackedEdit>| edit.is_some_and(|edit| edit.moved.is_some());
+        let color = tracked.unwrap_or(color);
+        let line = |is_set: Option<bool>| (is_set == Some(true)).then_some(color);
         TextStyle {
             size,
             latin: font(self.fonts.latin(props.font_family.as_deref())),
@@ -362,12 +437,24 @@ impl Context<'_> {
                 self.fonts
                     .east_asian(props.font_family_east_asia.as_deref()),
             ),
-            color: props.color.map_or(gpui_kit::black(), to_hsla),
+            color,
             background: props.highlight.map(to_hsla),
-            underline: props.underline == Some(true),
-            strikethrough: props.strikethrough == Some(true),
+            underline: inserted_by.or_else(|| line(props.underline)),
+            strikethrough: deleted_by.or_else(|| line(props.strikethrough)),
+            is_moved: is_moved(inserted) || is_moved(deleted),
             baseline_shift,
         }
+    }
+
+    /// How an image shows that it was put in or taken out.
+    fn image_mark(&self, paragraph: &Paragraph, offset: usize) -> Option<ImageMark> {
+        let props = run_at(paragraph, offset)?;
+        let deleted = props.deleted();
+        let edit = deleted.or(props.inserted())?;
+        Some(ImageMark {
+            color: self.authors.color(&edit.by.author),
+            is_deleted: deleted.is_some(),
+        })
     }
 
     pub(super) fn layout_paragraph(
@@ -428,6 +515,7 @@ impl Context<'_> {
                         x: px(0.),
                         width,
                         height,
+                        mark: None,
                     },
                 )
             })
@@ -584,6 +672,7 @@ impl Context<'_> {
                 let mut piece = TextPiece {
                     range: from..to,
                     baseline_shift: segment.baseline_shift,
+                    moved: segment.moved_in(from - start..to - start),
                     ..TextPiece::new(
                         x_at(from),
                         &shaped,
@@ -605,6 +694,10 @@ impl Context<'_> {
                         range: field.offset..field.offset + IMAGE_CHAR.len_utf8(),
                         baseline_shift: field.style.baseline_shift,
                         shown: Some(field.text.clone()),
+                        moved: (field.style.is_moved)
+                            .then_some(0..field.text.len())
+                            .into_iter()
+                            .collect(),
                         ..TextPiece::new(x_at(field.offset), &field.shaped, field.runs.clone())
                     });
                 }
@@ -618,6 +711,7 @@ impl Context<'_> {
                 .filter(|(offset, _)| byte_range.contains(offset))
                 .map(|(offset, image)| PlacedImage {
                     x: x_at(*offset),
+                    mark: self.image_mark(paragraph, *offset),
                     ..*image
                 })
                 .collect();
@@ -655,6 +749,7 @@ impl Context<'_> {
                 height,
                 baseline: (height - natural) / 2. + ascent,
                 ends_with: line.ends_with,
+                is_changed: false,
             });
         }
 
@@ -705,6 +800,9 @@ impl Context<'_> {
                 });
                 if joins {
                     let segment = segments.last_mut().expect("checked above");
+                    if style.is_moved {
+                        segment.add_moved(at..at + len);
+                    }
                     segment.range.end += len;
                     if segment.last_font == *font && segment.last_style.same_look(&style) {
                         if let Some(run) = segment.runs.last_mut() {
@@ -721,6 +819,7 @@ impl Context<'_> {
                         size: style.size,
                         baseline_shift: style.baseline_shift,
                         runs: vec![style.run(font, len)],
+                        moved: style.is_moved.then_some(0..len).into_iter().collect(),
                         last_style: style.clone(),
                         last_font: font.clone(),
                     });
@@ -738,10 +837,8 @@ impl Context<'_> {
     fn shape_fields(&self, paragraph: &Paragraph, texts: &[SharedString]) -> Vec<ShapedField> {
         let fields = paragraph.fields().zip(texts);
         let shaped = fields.map(|((offset, _), text)| {
-            let style = self.text_style(
-                paragraph,
-                &paragraph.props_at(offset + IMAGE_CHAR.len_utf8()),
-            );
+            let props = run_at(paragraph, offset).cloned().unwrap_or_default();
+            let style = self.text_style(paragraph, &props);
             let (shaped, runs) = self.shape_plain(text, &style);
             ShapedField {
                 offset,
@@ -815,6 +912,17 @@ impl Context<'_> {
             .shape_line(SAMPLE.into(), style.size, &[run], None);
         (shaped.ascent, shaped.descent)
     }
+}
+
+/// What the character at an offset is formatted like.
+fn run_at(paragraph: &Paragraph, offset: usize) -> Option<&RunProps> {
+    let mut end = 0;
+    let mut runs = paragraph.runs.iter();
+    let run = runs.find(|run| {
+        end += run.text.len();
+        offset < end
+    });
+    run.map(|run| &run.props)
 }
 
 /// The index of the style in effect at an offset.

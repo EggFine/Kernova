@@ -12,9 +12,16 @@ mod comments;
 pub use comments::PrintedComments;
 
 use crate::drawing::faces::face_of;
+use crate::element::change_bar_color;
 use crate::fonts::FontBook;
-use crate::layout::{CellBox, DocumentLayout, Fragment, PX_PER_PT, Page, PlacedLine, TextPiece};
-use gpui_kit::{Hsla, LineLayout as GlyphLayout, Pixels, ShapedLine, TextRun, WindowTextSystem};
+use crate::layout::{
+    CellBox, DocumentLayout, Fragment, ImageMark, Look, Markup, PX_PER_PT, Page, PlacedLine,
+    TextPiece,
+};
+use crate::paint_text::lines_along;
+use gpui_kit::{
+    Hsla, LineLayout as GlyphLayout, Pixels, ShapedLine, TextRun, WindowTextSystem, px,
+};
 use kernova_document::{Document, ImageData, ImageFormat, ImageId};
 use kernova_drawing::letters::{Chosen, EMBOLDEN, FontFiles, SLANT};
 use krilla::color::rgb;
@@ -41,11 +48,14 @@ pub struct PdfFile {
 }
 
 /// What a PDF shows besides the text.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PdfOptions {
     /// The comments on it, beside pages made smaller for them. None leaves
     /// them out.
     pub comments: Option<PrintedComments>,
+    /// How its tracked changes show. None shows the text as it is with them,
+    /// and nothing of what they are.
+    pub look: Option<Look>,
 }
 
 /// Lays out `doc` at 100% and writes it as a PDF.
@@ -55,7 +65,10 @@ pub fn export_pdf(
     fonts: &FontBook,
     text_system: &WindowTextSystem,
 ) -> Result<PdfFile, PdfError> {
-    let layout = DocumentLayout::new(doc, fonts, text_system);
+    let look = options.look;
+    let look = look.unwrap_or_else(|| Look::of(doc, Markup::None));
+    let markup = look.markup;
+    let layout = DocumentLayout::with_look(doc, look, fonts, text_system);
     let comments = options.comments;
     let comments =
         comments.and_then(|look| comments::Cards::new(doc, &layout, look, fonts, text_system));
@@ -80,11 +93,11 @@ pub fn export_pdf(
         if let Some(comments) = &comments {
             comments.begin_page(&mut surface, index, &page.geometry);
         }
-        writer.page(&mut surface, page);
+        writer.page(&mut surface, page, markup);
         for story in layout.page_stories(index, doc, fonts, text_system) {
             let corner = Transform::from_translate(pt(story.at.x), pt(story.at.y));
             surface.push_transform(&corner);
-            writer.page(&mut surface, &story.layout.pages[0]);
+            writer.page(&mut surface, &story.layout.pages[0], markup);
             surface.pop();
         }
         let mut waiting = comments.as_ref().map(|comments| {
@@ -171,7 +184,15 @@ impl<'a> Writer<'a> {
 
     /// The body of a page: table lines, then each line's text, pictures,
     /// list marker and rule, then a table's heading rows drawn again.
-    fn page(&mut self, surface: &mut Surface<'_>, page: &Page) {
+    fn page(&mut self, surface: &mut Surface<'_>, page: &Page, markup: Markup) {
+        if markup.shows_bars() {
+            let (x, bars) = page.change_bars();
+            let color = change_bar_color(markup);
+            for bar in bars {
+                let height = pt(bar.end - bar.start);
+                rect(surface, pt(x), pt(bar.start), 0.75, height, fill(color));
+            }
+        }
         self.lines(surface, &page.cells, &page.lines);
         for repeated in &page.repeated {
             self.lines(surface, &repeated.cells, &repeated.lines);
@@ -209,6 +230,9 @@ impl<'a> Writer<'a> {
             };
             surface.push_transform(&Transform::from_translate(x, y));
             surface.draw_image(picture, size);
+            if let Some(mark) = image.mark {
+                image_mark(surface, mark, pt(image.width), pt(image.height));
+            }
             surface.pop();
         }
         if placed.line == 0 {
@@ -281,6 +305,33 @@ pub(crate) fn pdf_image(data: &ImageData) -> Option<Image> {
     }
 }
 
+/// Shows that a picture, drawn from the corner on, was put in or taken out:
+/// by a frame around it, and lines across it if it was taken out.
+fn image_mark(surface: &mut Surface<'_>, mark: ImageMark, width: f32, height: f32) {
+    let mut path = PathBuilder::new();
+    let corners = [(0., 0.), (width, 0.), (width, height), (0., height)];
+    path.move_to(corners[0].0, corners[0].1);
+    for (x, y) in &corners[1..] {
+        path.line_to(*x, *y);
+    }
+    path.close();
+    if mark.is_deleted {
+        for (from, to) in [(0, 2), (3, 1)] {
+            path.move_to(corners[from].0, corners[from].1);
+            path.line_to(corners[to].0, corners[to].1);
+        }
+    }
+    let Some(path) = path.finish() else { return };
+    surface.set_fill(None);
+    surface.set_stroke(Some(Stroke {
+        paint: fill(mark.color).paint,
+        width: 1.0,
+        ..Stroke::default()
+    }));
+    surface.draw_path(&path);
+    surface.set_stroke(None);
+}
+
 /// Writes shaped text into PDFs as real text, in the font files the text
 /// system shaped it with, embedding each font once per document. Keep one
 /// for all the pages of a document.
@@ -327,6 +378,7 @@ impl<'a> GlyphWriter<'a> {
     ) {
         let (x, baseline) = (left + piece.x, baseline - piece.baseline_shift);
         self.glyphs(surface, &piece.glyphs, text, &piece.runs, x, baseline);
+        self.lines_of(surface, piece, x, baseline);
     }
 
     /// Draws shaped text whose start is at `x` and baseline at `baseline`,
@@ -340,10 +392,43 @@ impl<'a> GlyphWriter<'a> {
         baseline: Pixels,
     ) {
         self.glyphs(surface, shaped, &shaped.text, runs, x, baseline);
+        let piece = TextPiece::new(px(0.), shaped, runs.to_vec());
+        self.lines_of(surface, &piece, x, baseline);
     }
 
-    /// Draws the glyphs of `text`: highlights first, then glyphs, then
-    /// underlines and strikethroughs.
+    /// Draws the lines under and through a piece of text whose start is at
+    /// `x`.
+    fn lines_of(
+        &mut self,
+        surface: &mut Surface<'_>,
+        piece: &TextPiece,
+        x: Pixels,
+        baseline: Pixels,
+    ) {
+        let size = pt(piece.glyphs.font_size);
+        let thickness = (size * 0.05).max(0.5);
+        let underlined = piece.stretches(|run| Some(run.underline?.color.unwrap_or(run.color)));
+        let struck = piece.stretches(|run| Some(run.strikethrough?.color.unwrap_or(run.color)));
+        let lines = [(underlined, size * 0.12), (struck, size * -0.3)];
+        for (stretches, down) in lines {
+            for (stretch, color) in stretches {
+                for (along, further) in lines_along(piece, stretch) {
+                    let y = pt(baseline + further) + down;
+                    let width = pt(along.end - along.start);
+                    rect(
+                        surface,
+                        pt(x + along.start),
+                        y,
+                        width,
+                        thickness,
+                        fill(color),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Draws the glyphs of `text`, over its highlights.
     fn glyphs(
         &mut self,
         surface: &mut Surface<'_>,
@@ -480,35 +565,6 @@ impl<'a> GlyphWriter<'a> {
                 }
             }
             start = end;
-        }
-        // Underlines and strikethroughs.
-        let mut at = 0;
-        for run in runs {
-            let (from, to) = (x_of(at), x_of(at + run.len));
-            let thickness = (size * 0.05).max(0.5);
-            if run.underline.is_some() {
-                let y = pt(baseline) + size * 0.12;
-                rect(
-                    surface,
-                    pt(x + from),
-                    y,
-                    pt(to - from),
-                    thickness,
-                    fill(run.color),
-                );
-            }
-            if run.strikethrough.is_some() {
-                let y = pt(baseline) - size * 0.3;
-                rect(
-                    surface,
-                    pt(x + from),
-                    y,
-                    pt(to - from),
-                    thickness,
-                    fill(run.color),
-                );
-            }
-            at += run.len;
         }
     }
 

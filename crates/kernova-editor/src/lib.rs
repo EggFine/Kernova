@@ -43,9 +43,10 @@ pub use editor::{
     CardColumn, CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, Editor, EditorEvent,
     Formatting, MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, PageScope, PageSettings,
     PageTextPlace, SCROLLBAR_WIDTH, SearchStatus, Selection, StyleLook, TableCommand, TablePlace,
-    author_color, change_case, comment_text, count_words, goes_round, new_style_id, next_case,
-    next_font_size, style_to_look,
+    change_case, comment_text, count_words, goes_round, new_style_id, next_case, next_font_size,
+    style_to_look,
 };
+pub use layout::{AuthorColors, Look, Markup, author_color};
 pub use style_sample::style_sample;
 
 /// Registers the editor's key bindings. Call once at startup.

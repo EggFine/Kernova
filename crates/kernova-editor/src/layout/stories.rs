@@ -1,6 +1,7 @@
 //! Texts beside the body, laid out where they show: headers and footers.
 
 use super::fields::FieldValues;
+use super::markup::Look;
 use super::sections::PAGE_KINDS;
 use super::update::Source;
 use super::{DocumentLayout, PageGeometry};
@@ -60,10 +61,9 @@ impl Stories {
         story: StoryId,
         geometry: &PageGeometry,
         values: FieldValues,
-        source: (&Document, &FontBook, &WindowTextSystem),
+        source: Source<'_>,
     ) -> Option<Rc<DocumentLayout>> {
-        let (doc, fonts, text_system) = source;
-        let blocks = doc.story(story)?;
+        let blocks = source.doc.story(story)?;
         let paragraphs = blocks.iter().filter_map(Block::as_paragraph);
         let shown = Shown {
             story,
@@ -75,11 +75,6 @@ impl Stories {
         if let Some(layout) = self.0.borrow().get(&shown) {
             return Some(layout.clone());
         }
-        let source = Source {
-            doc,
-            fonts,
-            text_system,
-        };
         let layout = Rc::new(source.story(blocks, geometry, values));
         let mut kept = self.0.borrow_mut();
         if kept.len() >= MOST_KEPT {
@@ -113,6 +108,7 @@ impl DocumentLayout {
             doc,
             fonts,
             text_system,
+            look: &Look::default(),
         };
         Some(source.on_its_own(doc.story(story)?, width))
     }
@@ -129,6 +125,7 @@ impl DocumentLayout {
             doc,
             fonts,
             text_system,
+            look: &Look::default(),
         };
         source.on_its_own(doc.blocks(), width)
     }
@@ -152,7 +149,12 @@ impl DocumentLayout {
                 continue;
             };
             let values = self.field_values(page);
-            let source = (doc, fonts, text_system);
+            let source = Source {
+                doc,
+                fonts,
+                text_system,
+                look: &self.look,
+            };
             let Some(layout) = self.stories.get(story, geometry, values, source) else {
                 continue;
             };
@@ -187,12 +189,6 @@ impl DocumentLayout {
         geometry: &PageGeometry,
         source: Source<'_>,
     ) -> Pixels {
-        let Source {
-            doc,
-            fonts,
-            text_system,
-        } = source;
-        let source = (doc, fonts, text_system);
         let layout = (self.stories).get(story, geometry, FieldValues::SAMPLE, source);
         layout.map_or(px(0.), |layout| layout.height())
     }

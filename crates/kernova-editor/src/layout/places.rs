@@ -6,7 +6,7 @@ use super::table::CellBox;
 use super::{BlockLayout, DocumentLayout, LineLayout, PARAGRAPH_MARK_PT, pt};
 use crate::breaking::LineEnd;
 use gpui_kit::{Bounds, Pixels, Point, point, px, size};
-use kernova_document::{BlockId, PageEdge, PageKind, Position, SectionStart, StoryId};
+use kernova_document::{BlockId, PageEdge, PageKind, Paragraph, Position, SectionStart, StoryId};
 use std::ops::Range;
 
 /// A line of the document: which of its page's lines it is. They are ordered
@@ -41,6 +41,37 @@ impl PlacedLine {
 
     fn start(&self) -> Position {
         Position::new(self.block, self.layout().range.start)
+    }
+}
+
+/// Where positions in the document are in the text that is laid out, and
+/// back. They are the same unless some of it is left out.
+impl DocumentLayout {
+    fn to_shown(&self, pos: Position) -> Position {
+        (self.shown.as_ref()).map_or(pos, |shown| shown.to_shown(pos))
+    }
+
+    fn from_shown(&self, pos: Position) -> Position {
+        (self.shown.as_ref()).map_or(pos, |shown| shown.from_shown(pos))
+    }
+
+    /// The paragraph a line's block is laid out from, if that is not the
+    /// document's as it is.
+    pub fn shown_paragraph(&self, block: BlockId) -> Option<&Paragraph> {
+        let shown = self.shown.as_ref()?;
+        shown.blocks[*self.index.get(&block)?].as_paragraph()
+    }
+
+    /// The block and the offset in its text that a position in the document
+    /// shows at.
+    pub fn shown_at(&self, pos: Position) -> Position {
+        self.to_shown(pos)
+    }
+
+    /// The position in the document of a character of a line's block, right
+    /// after the one before it.
+    pub fn position_of(&self, block: BlockId, offset: usize) -> Position {
+        self.from_shown(Position::new(block, offset))
     }
 }
 
@@ -132,14 +163,16 @@ impl DocumentLayout {
         &self.pages[at.page].lines[at.line]
     }
 
-    /// The index of a block in the document, as it was laid out.
+    /// Which of the blocks laid out a block of the document is, or is in.
     pub fn block_index(&self, id: BlockId) -> Option<usize> {
-        self.index.get(&id).copied()
+        let shown = self.to_shown(Position::new(id, 0));
+        self.index.get(&shown.block).copied()
     }
 
     /// Where the first line on a page starts, if the page has one.
     pub fn page_start(&self, page: usize) -> Option<Position> {
-        Some(self.pages.get(page)?.lines.first()?.start())
+        let start = self.pages.get(page)?.lines.first()?.start();
+        Some(self.from_shown(start))
     }
 
     /// The place of one of a block's lines, which can go on over pages.
@@ -170,6 +203,11 @@ impl DocumentLayout {
     /// The line holding a position. `upstream` picks the end of a wrapped
     /// line over the start of the next one when both are the same offset.
     pub fn placed_line(&self, pos: Position, upstream: bool) -> Option<LineRef> {
+        self.line_at(self.to_shown(pos), upstream)
+    }
+
+    /// The same for a position in what is laid out.
+    fn line_at(&self, pos: Position, upstream: bool) -> Option<LineRef> {
         let block = &self.blocks[self.block_index(pos.block)?];
         let lines = &block.paragraph.lines;
         let last = lines.len() - 1;
@@ -190,7 +228,8 @@ impl DocumentLayout {
 
     /// Where to draw the cursor for a position.
     pub fn caret(&self, pos: Position, upstream: bool) -> Option<Caret> {
-        let at = self.placed_line(pos, upstream)?;
+        let pos = self.to_shown(pos);
+        let at = self.line_at(pos, upstream)?;
         let placed = self.line(at);
         let line = placed.layout();
         let baseline = placed.at.y + line.baseline;
@@ -353,7 +392,8 @@ impl DocumentLayout {
             }
         }
         let upstream = !is_last && line.ends_with == LineEnd::Wrap && best.0 == line.range.end;
-        (Position::new(placed.block, best.0), upstream)
+        let pos = Position::new(placed.block, best.0);
+        (self.from_shown(pos), upstream)
     }
 
     /// The first and last cursor positions on a line. The end is upstream
@@ -378,6 +418,7 @@ impl DocumentLayout {
                 .map_or(line.range.start, |p| p.0);
             (Position::new(placed.block, before_break), false)
         };
+        let [start, end] = [start, end].map(|(pos, upstream)| (self.from_shown(pos), upstream));
         (start, end)
     }
 
@@ -391,8 +432,8 @@ impl DocumentLayout {
         pages: Range<usize>,
     ) -> Vec<(usize, Bounds<Pixels>)> {
         let mut rects = Vec::new();
-        let (Some(first), Some(last)) =
-            (self.placed_line(start, false), self.placed_line(end, true))
+        let (start, end) = (self.to_shown(start), self.to_shown(end));
+        let (Some(first), Some(last)) = (self.line_at(start, false), self.line_at(end, true))
         else {
             return rects;
         };

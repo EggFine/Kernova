@@ -5,7 +5,7 @@
 use crate::actions::*;
 use crate::element::DocumentElement;
 use crate::fonts::FontBook;
-use crate::layout::DocumentLayout;
+use crate::layout::{DocumentLayout, Look};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -54,8 +54,8 @@ use per_block::{PerBlock, words};
 use search::Search;
 use tables::ColumnBorder;
 
-pub use comments::{CardColumn, CommentAnchor, CommentPlaces, author_color, comment_text};
-pub(crate) use comments::{CommentTint, authors_in, text_beside};
+pub use comments::{CardColumn, CommentAnchor, CommentPlaces, comment_text};
+pub(crate) use comments::{CommentTint, text_beside};
 pub use formatting::Formatting;
 pub(crate) use mouse::thumb;
 pub(crate) use page_text::EdgeMark;
@@ -184,6 +184,8 @@ pub struct Editor {
     /// The styles something is in, once they were asked for.
     styles_used: RefCell<Option<Rc<BTreeSet<StyleId>>>>,
     search: Option<Search>,
+    /// How tracked changes show, and who has which colour.
+    look: Look,
     comments: Comments,
     /// The document's pictures as GPUI images, kept while their bytes stay
     /// the same so each is decoded once.
@@ -235,6 +237,7 @@ impl Editor {
             pages_reported: (0, 0),
             styles_used: RefCell::default(),
             search: None,
+            look: Look::default(),
             comments: Comments::default(),
             images: Rc::new(HashMap::new()),
             show_marks: false,

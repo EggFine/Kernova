@@ -22,6 +22,11 @@
 //! Headers and footers are texts of their own, each laid out like a document
 //! of one page that is as tall as it takes ([`PageStory`]).
 //!
+//! Where a text has tracked changes, its [`Look`] says how they show. All of
+//! them are in the text as it is. To leave some out, the text as it is
+//! without them is laid out instead, and [`places`] says where in the
+//! document each of its characters is.
+//!
 //! Everything is laid out at 100% zoom, whatever the view shows, so lines
 //! break the same at every zoom, on paper and in a PDF.
 
@@ -31,17 +36,23 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 mod fields;
+mod markup;
 mod pages;
 mod paragraph;
 mod places;
 mod sections;
 mod shaped;
+mod shown;
 mod stories;
 mod table;
 mod update;
 
+pub(crate) use markup::AUTHOR_COLORS;
+pub use markup::{AuthorColors, Look, Markup, author_color};
 pub use pages::{Page, PageGeometry, PlacedLine, Region, RepeatedRows};
-pub use paragraph::{LineLayout, Marker, ParagraphLayout, PlacedImage, TextPiece, text_metrics};
+pub use paragraph::{
+    ImageMark, LineLayout, Marker, ParagraphLayout, PlacedImage, TextPiece, text_metrics,
+};
 pub use places::{Caret, LineRef};
 pub use shaped::Fragment;
 pub(crate) use shaped::{char_xs, slice_runs};
@@ -85,6 +96,11 @@ pub struct DocumentLayout {
     /// The styles this was laid out with, to see what a change to them
     /// touches.
     styles: Styles,
+    look: Look,
+    /// The text that is laid out, if the look leaves some of it out. The
+    /// blocks are those of it then, and only [`places`] and who asks for it
+    /// know that they are not the document's.
+    shown: Option<shown::ShownText>,
 }
 
 /// A block laid out, and where it is.

@@ -64,7 +64,31 @@ pub struct Page {
     pub repeated: Vec<RepeatedRows>,
 }
 
+/// How far left of the text the lines beside what changed are, in points.
+const CHANGE_BAR_PT: f32 = 9.0;
+
 impl Page {
+    /// Where the lines beside what changed go, left of the text: how far
+    /// from the page's left edge they are, and from where to where they go
+    /// down it.
+    pub fn change_bars(&self) -> (Pixels, Vec<Range<Pixels>>) {
+        let repeated = self.repeated.iter().flat_map(|rows| &rows.lines);
+        let changed = (self.lines.iter().chain(repeated)).filter(|line| line.layout().is_changed);
+        let mut bars: Vec<Range<Pixels>> = changed
+            .map(|line| line.at.y..line.at.y + line.layout().height)
+            .collect();
+        bars.sort_by(|a, b| f32::from(a.start).total_cmp(&f32::from(b.start)));
+        bars.dedup_by(|next, last| {
+            let goes_on = next.start <= last.end + px(1.);
+            if goes_on {
+                last.end = last.end.max(next.end);
+            }
+            goes_on
+        });
+        let left = self.regions[0].bounds.left() - pt(CHANGE_BAR_PT);
+        (left, bars)
+    }
+
     /// Cuts the page off below its text.
     pub(super) fn end_at(&mut self, bottom: Pixels) {
         self.geometry.height = bottom;
