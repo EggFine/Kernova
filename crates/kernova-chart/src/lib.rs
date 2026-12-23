@@ -14,6 +14,8 @@ pub mod model;
 pub mod numerals;
 pub mod picture;
 mod plot;
+pub mod recommend;
+mod restyle;
 pub mod scale;
 mod solid;
 mod space;

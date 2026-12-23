@@ -366,7 +366,7 @@ impl Rulers {
     }
 }
 
-fn is_date_format(code: &str) -> bool {
+pub(crate) fn is_date_format(code: &str) -> bool {
     let mut quoted = false;
     let mut bare = String::new();
     for letter in code.chars() {
