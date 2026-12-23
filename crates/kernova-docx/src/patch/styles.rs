@@ -5,7 +5,7 @@ use super::props::{WORD, made, order_in};
 use crate::DocxError;
 use crate::export::comments::reference_style;
 use crate::export::{styles_part, write_style};
-use crate::vocab::REL_STYLES;
+use crate::vocab::{REL_STYLES, unsaid_listing};
 use kernova_document::{Document, StoryId, Style, StyleId};
 use kernova_ooxml::tree::{Elem, Scope, Tree};
 use std::collections::{HashMap, HashSet};
@@ -114,7 +114,8 @@ impl Patch<'_, '_> {
             .children_named("w:style")
             .filter(|style| !matches!(style.attr("w:type"), Some("table" | "numbering")))
             .any(|style| style.child("w:qFormat").is_some());
-        let is_to_list = lists || now.styles().iter().any(|style| style.listing.is_some());
+        let is_unusual = |style: &Style| style.listing() != unsaid_listing(style);
+        let is_to_list = lists || now.styles().iter().any(is_unusual);
         if is_to_list && !lists {
             changed = (now.styles().iter())
                 .filter(|style| is_known(style) || changed.contains(style))
