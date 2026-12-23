@@ -295,7 +295,11 @@ fn export_pdf(mut paths: Vec<PathBuf>) -> ! {
                     say_when: author::written_on_paper,
                 });
                 let look = with_changes.then(|| Look::of(doc, Markup::All));
-                let options = PdfOptions { comments, look };
+                let options = PdfOptions {
+                    comments,
+                    look,
+                    say_change: Some(workspace::describe_change),
+                };
                 kernova_editor::pdf::export_pdf(doc, options, &fonts, &text_system)
             }
             Printable::Presentation(presentation) => {

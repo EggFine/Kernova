@@ -34,13 +34,13 @@ const FAR: f32 = 90.;
 /// The space between two notes.
 const NOTE_GAP: f32 = 4.;
 
-/// Where notes `height` high go among cards that are at `cards` already,
+/// Where notes as high as `heights` go among cards that are at `cards` already,
 /// each from its top to its bottom: as near as they can to where they want
 /// to be, in order from the top. The cards stay where they are. A note that
 /// finds no room near where it belongs is left out.
 pub fn fit_between(
     wanted: &[f32],
-    height: f32,
+    heights: &[f32],
     cards: &[Range<f32>],
     room: Range<f32>,
 ) -> Vec<Option<f32>> {
@@ -48,7 +48,7 @@ pub fn fit_between(
         .map(|card| card.start - NOTE_GAP..card.end + NOTE_GAP)
         .collect();
     let mut places = Vec::with_capacity(wanted.len());
-    for wanted in wanted {
+    for (wanted, height) in wanted.iter().zip(heights) {
         let is_free = |top: f32| {
             let is_in = top >= room.start && top + height <= room.end;
             is_in && (taken.iter()).all(|other| top >= other.end || top + height <= other.start)
@@ -121,14 +121,15 @@ mod tests {
 
     #[test]
     fn notes_give_way_to_cards_and_keep_near_their_text() {
-        let fit = |wanted: &[f32]| fit_between(wanted, 20., &[100.0..200., 240.0..300.], ROOM);
+        let cards = [100.0..200., 240.0..300.];
+        let fit = |wanted: &[f32]| fit_between(wanted, &[20.; 2], &cards, ROOM);
         let at = |tops: &[f32]| tops.iter().map(|top| Some(*top)).collect::<Vec<_>>();
         assert_eq!(fit(&[10., 40.]), at(&[10., 40.]), "nothing is in the way");
         assert_eq!(fit(&[110.]), at(&[76.]), "above a card, which is nearer");
         assert_eq!(fit(&[190.]), at(&[204.]), "or below it");
         assert_eq!(fit(&[0., 0.]), at(&[0., 24.]), "and not over each other");
         assert_eq!(fit(&[195., 196.]), [Some(204.), None], "none is far away");
-        assert_eq!(fit_between(&[500.], 20., &[0.0..1000.], ROOM), [None]);
+        assert_eq!(fit_between(&[500.], &[20.], &[0.0..1000.], ROOM), [None]);
     }
 
     #[test]

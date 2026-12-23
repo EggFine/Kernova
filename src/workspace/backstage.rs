@@ -20,6 +20,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kernova_document::TrackedKind;
 use kernova_editor::layout::Markup;
 use kernova_mcp::tools::PdfMarks;
 use neo_look::HEADING;
@@ -379,6 +380,15 @@ impl Workspace {
         }
         let markup = printed_markup(self.pdf_marks, editor.markup());
         let shows_comments = self.pdf_marks.comments.unwrap_or(editor.shows_comments());
+        let is_formatting = |kind| {
+            matches!(
+                kind,
+                TrackedKind::Formatted | TrackedKind::ParagraphFormatted
+            )
+        };
+        let changes = editor.tracked_changes();
+        let notes = editor.shows_formatting_changes()
+            && changes.iter().any(|change| is_formatting(change.kind));
         let muted = cx.theme().muted_foreground;
         let choice = |choice: Checkbox, told: &'static str| {
             let told = div().pl(rems(1.5)).text_sm().text_color(muted).child(told);
@@ -405,6 +415,9 @@ impl Workspace {
             choice(
                 with_them,
                 match markup {
+                    Markup::All if notes => {
+                        "插入和删除的文字都标出来，改过的行旁边有竖线，格式的更改写在页面右边。"
+                    }
                     Markup::All => "插入和删除的文字都标出来，改过的行旁边有竖线。",
                     Markup::Simple => "文字是改完的样子，改过的行旁边有竖线。",
                     Markup::None => "文档里还有没处理的修订，导出的是改完的样子，看不出改过哪里。",

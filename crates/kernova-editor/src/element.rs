@@ -11,9 +11,10 @@ use gpui_kit::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent,
-    SharedString, Style, TextAlign, TextRun, Window, fill, point, px, relative, rgb, rgba, size,
+    SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, fill,
+    point, px, relative, rgb, rgba, size,
 };
-use kernova_document::{PageEdge, SectionStart};
+use kernova_document::{PageEdge, SectionStart, TrackedKind};
 
 /// Paints an [`Editor`]'s document as pages.
 pub struct DocumentElement {
@@ -622,6 +623,7 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
                  look: MarkLook,
                  x: Pixels,
                  centred: bool,
+                 changed: Option<TrackedKind>,
                  window: &mut Window,
                  cx: &mut App| {
         let mark = SharedString::from(mark.to_owned());
@@ -630,8 +632,15 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
             font: window.text_style().font(),
             color: look.color,
             background_color: None,
-            underline: None,
-            strikethrough: None,
+            underline: (changed == Some(TrackedKind::Inserted)).then(|| UnderlineStyle {
+                thickness: px(1.),
+                color: Some(look.color),
+                wavy: false,
+            }),
+            strikethrough: (changed == Some(TrackedKind::Deleted)).then(|| StrikethroughStyle {
+                thickness: px(1.),
+                color: Some(look.color),
+            }),
         };
         let size = (look.size * shown.zoom).max(px(1.));
         let shaped = window.text_system().shape_line(mark, size, &[run], None);
@@ -648,18 +657,19 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
         let start = line.x_of(at);
         let middle = || (start + line.x_of(at + c.len_utf8())) / 2.;
         match c {
-            ' ' => paint("·", look, middle(), true, window, cx),
-            '\u{3000}' => paint("□", look, middle(), true, window, cx),
-            '\t' => paint("→", look, start, false, window, cx),
-            kernova_document::LINE_BREAK => paint("↵", look, start, false, window, cx),
+            ' ' => paint("·", look, middle(), true, None, window, cx),
+            '\u{3000}' => paint("□", look, middle(), true, None, window, cx),
+            '\t' => paint("→", look, start, false, None, window, cx),
+            kernova_document::LINE_BREAK => paint("↵", look, start, false, None, window, cx),
             kernova_document::PAGE_BREAK => {
-                paint("······分页符······", look, start, false, window, cx)
+                paint("······分页符······", look, start, false, None, window, cx)
             }
             _ => {}
         }
     }
     if shown.placed.ends_paragraph() {
-        paint("¶", marks.end, line.end_x(), false, window, cx);
+        let changed = marks.end_changed;
+        paint("¶", marks.end, line.end_x(), false, changed, window, cx);
     }
 }
 

@@ -9,13 +9,15 @@
 //! out, and have numbers as well.
 
 use super::{Writer, fill, pt, rect};
-use crate::card_stack::{GAP, stack};
+use crate::card_stack::{GAP, fit_between, stack};
 use crate::editor::text_beside;
 use crate::fonts::FontBook;
 use crate::layout::{DocumentLayout, PageGeometry};
 use crate::text_box::{BoxParagraph, BoxRun, BoxStyle, TextBox, draw_text_box, layout_text_box};
 use gpui_kit::{Bounds, Hsla, Pixels, WindowTextSystem, px, rgb, white};
-use kernova_document::{Author, Color, Document, IMAGE_CHAR, Moment, Range, StoryId};
+use kernova_document::{
+    Author, Color, Document, IMAGE_CHAR, Moment, Range, StoryId, TrackedChange, TrackedKind,
+};
 use krilla::geom::{Path, PathBuilder, Transform};
 use krilla::paint::Stroke;
 use krilla::surface::Surface;
@@ -29,6 +31,9 @@ pub struct PrintedComments {
     /// Says when a comment was written.
     pub say_when: fn(Moment) -> String,
 }
+
+/// Says what a tracked change did.
+type SayChange = fn(&Document, &TrackedChange) -> String;
 
 // Lengths in points, before the page and its cards are made smaller.
 
@@ -51,6 +56,9 @@ const FAR: f32 = 54.;
 /// place on the card takes of the width.
 const NUMBER: f32 = 11.;
 const NUMBER_ROOM: f32 = 24.;
+/// From a note's edge to what it says, and how large the dot before that is.
+const NOTE_INSET: f32 = 3.;
+const DOT: f32 = 4.;
 /// How strong the tint of commented text is.
 const TINT: f32 = 0.18;
 /// The least room to start a card in that no column has room for.
@@ -77,6 +85,21 @@ pub(super) struct Cards<'a> {
 struct OnPage {
     tints: Vec<(Bounds<Pixels>, Hsla)>,
     cards: Vec<Card>,
+    notes: Vec<Note>,
+}
+
+/// What was formatted anew, by its text where the cards leave room.
+struct Note {
+    color: Hsla,
+    /// The middle of the line its text starts on.
+    middle: f32,
+    says: Row,
+}
+
+impl Note {
+    fn height(&self) -> f32 {
+        self.says.height + NOTE_INSET * 2.
+    }
 }
 
 /// The cards of a page that found no room beside it.
@@ -209,16 +232,28 @@ fn take_column(cards: &mut VecDeque<Card>, room: f32, whole: f32) -> Vec<Card> {
 }
 
 impl<'a> Cards<'a> {
-    /// The comments on the body. None if it has none.
+    /// The comments on the body, and notes of what was formatted anew that
+    /// are said by a function. None if there are none of either.
     pub fn new(
         doc: &'a Document,
         layout: &DocumentLayout,
-        look: PrintedComments,
+        (look, say_change): (Option<PrintedComments>, Option<SayChange>),
         fonts: &'a FontBook,
         text_system: &'a WindowTextSystem,
     ) -> Option<Self> {
-        let threads = doc.comment_threads();
-        if threads.is_empty() {
+        let threads = look.map(|look| (look, doc.comment_threads()));
+        let threads = threads.filter(|(_, threads)| !threads.is_empty());
+        let noted = say_change.map(|say| {
+            let changes = doc.tracked_changes().into_iter().filter(|change| {
+                matches!(
+                    change.kind,
+                    TrackedKind::Formatted | TrackedKind::ParagraphFormatted
+                ) && doc.story_of(change.range.start.block) == Some(StoryId::BODY)
+            });
+            (say, changes.collect::<Vec<_>>())
+        });
+        let noted = noted.filter(|(_, changes)| !changes.is_empty());
+        if threads.is_none() && noted.is_none() {
             return None;
         }
         let mut cards = Cards {
@@ -232,7 +267,27 @@ impl<'a> Cards<'a> {
         cards.pages.resize_with(page_count, OnPage::default);
         let authors = &layout.look().authors;
         let color_of = |author: &Author| authors.color(author);
-        for thread in threads {
+        for (say, change) in noted.iter().flat_map(|(say, changes)| {
+            let say = *say;
+            changes.iter().map(move |change| (say, change))
+        }) {
+            let Some(beside) = text_beside(layout, change.range) else {
+                continue;
+            };
+            let said = vec![(say(doc, change), small(7.5))];
+            let says = cards.words(said, CARD - INSET * 2. - DOT * 2., 0.);
+            cards.pages[beside.page].notes.push(Note {
+                color: color_of(&change.by.author),
+                middle: pt(beside.top + beside.height / 2.),
+                says,
+            });
+        }
+        let threads = threads.into_iter();
+        let threads = threads.flat_map(|(look, threads)| {
+            let threads = threads.into_iter();
+            threads.map(move |thread| (look, thread))
+        });
+        for (look, thread) in threads {
             let (Some(comment), Some(beside)) =
                 (doc.comment(thread.id), text_beside(layout, thread.on))
             else {
@@ -451,6 +506,20 @@ impl<'a> Cards<'a> {
         for (card, top) in cards.iter().zip(&tops) {
             self.card(writer, surface, card, left, *top);
         }
+        let taken: Vec<_> = (tops.iter().zip(&heights))
+            .map(|(top, height)| *top..top + height)
+            .collect();
+        let notes = &self.pages[index].notes;
+        let heights_of_notes: Vec<f32> = notes.iter().map(Note::height).collect();
+        let wanted: Vec<f32> = (notes.iter().zip(&heights_of_notes))
+            .map(|(note, height)| fit.page_top + note.middle - height / 2.)
+            .collect();
+        let places = fit_between(&wanted, &heights_of_notes, &taken, room.start..end);
+        for (note, top) in notes.iter().zip(places) {
+            if let Some(top) = top {
+                self.note(writer, surface, note, left, top);
+            }
+        }
         if let (Some(more), Some(last)) = (more, tops.len().checked_sub(1)) {
             let y = tops[last] + heights[last] + GAP;
             self.row(writer, surface, &more, left, y);
@@ -596,6 +665,36 @@ impl<'a> Cards<'a> {
             self.row(writer, surface, row, x + INSET, top);
             top += row.height;
         }
+    }
+
+    fn note(
+        &self,
+        writer: &mut Writer<'_>,
+        surface: &mut Surface<'_>,
+        note: &Note,
+        x: f32,
+        y: f32,
+    ) {
+        let words = match &note.says.shows {
+            Shows::Words(text) => text.width,
+            _ => INSIDE,
+        };
+        let (width, height) = (words + INSET * 2. + DOT * 2., note.height());
+        let paper = rounded(x, y, width, height, CORNER);
+        if let Some(paper) = &paper {
+            surface.set_stroke(None);
+            surface.set_fill(Some(fill(white())));
+            surface.draw_path(paper);
+        }
+        stroke(surface, paper, 0.5, rgb(BORDER).into());
+        let middle = y + (height - DOT) / 2.;
+        if let Some(dot) = rounded(x + INSET, middle, DOT, DOT, DOT / 2.) {
+            surface.set_stroke(None);
+            surface.set_fill(Some(fill(note.color)));
+            surface.draw_path(&dot);
+        }
+        let left = x + INSET + DOT * 2.;
+        self.row(writer, surface, &note.says, left, y + NOTE_INSET);
     }
 
     fn row(&self, writer: &mut Writer<'_>, surface: &mut Surface<'_>, row: &Row, x: f32, y: f32) {

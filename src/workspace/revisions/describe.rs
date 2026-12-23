@@ -12,7 +12,7 @@ use kernova_editor::layout::DEFAULT_FONT_SIZE_PT;
 const MOST: usize = 60;
 
 /// What a change did: `插入了“第二版”`, `设置了格式：加粗，18 磅`.
-pub(in crate::workspace) fn describe(doc: &Document, change: &TrackedChange) -> String {
+pub(crate) fn describe(doc: &Document, change: &TrackedChange) -> String {
     match change.kind {
         TrackedKind::Inserted => format!("插入了{}", what(doc, change)),
         TrackedKind::Deleted => format!("删除了{}", what(doc, change)),

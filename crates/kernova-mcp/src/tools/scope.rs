@@ -80,6 +80,7 @@ pub fn prepare_within<F: File>(
     };
     let inside = part.as_deref().map(|part| Open {
         content: part,
+        whole: part,
         selection: open.selection.clone(),
         // Of the whole file, not of the part.
         file_name: None,

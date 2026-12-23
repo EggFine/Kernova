@@ -22,7 +22,7 @@ use crate::paint_text::lines_along;
 use gpui_kit::{
     Hsla, LineLayout as GlyphLayout, Pixels, ShapedLine, TextRun, WindowTextSystem, px,
 };
-use kernova_document::{Document, ImageData, ImageFormat, ImageId};
+use kernova_document::{Document, ImageData, ImageFormat, ImageId, TrackedChange};
 use kernova_drawing::letters::{Chosen, EMBOLDEN, FontFiles, SLANT};
 use krilla::color::rgb;
 use krilla::geom::{PathBuilder, Point, Rect, Size, Transform};
@@ -56,6 +56,10 @@ pub struct PdfOptions {
     /// How its tracked changes show. None shows the text as it is with them,
     /// and nothing of what they are.
     pub look: Option<Look>,
+    /// Says what was formatted anew, which nothing in the text shows, for
+    /// notes among the comments where all of the changes show. None leaves
+    /// the notes out.
+    pub say_change: Option<fn(&Document, &TrackedChange) -> String>,
 }
 
 /// Lays out `doc` at 100% and writes it as a PDF.
@@ -69,9 +73,9 @@ pub fn export_pdf(
     let look = look.unwrap_or_else(|| Look::of(doc, Markup::None));
     let markup = look.markup;
     let layout = DocumentLayout::with_look(doc, look, fonts, text_system);
-    let comments = options.comments;
-    let comments =
-        comments.and_then(|look| comments::Cards::new(doc, &layout, look, fonts, text_system));
+    let say_change = options.say_change.filter(|_| markup == Markup::All);
+    let looks = (options.comments, say_change);
+    let comments = comments::Cards::new(doc, &layout, looks, fonts, text_system);
     let mut writer = Writer::new(doc, text_system);
     let mut pdf = krilla::Document::new();
     let settings = |page: &Page| {

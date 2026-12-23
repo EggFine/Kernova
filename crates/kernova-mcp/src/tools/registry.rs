@@ -30,6 +30,12 @@ pub trait File: Clone + 'static {
     /// Its tools, by group, in the order agents see them.
     const GROUPS: &'static [&'static [Tool<Self>]];
 
+    /// The file as its tracked changes leave it, with the selection in that,
+    /// if it has any: what the tools read and name.
+    fn settled(&self, _: &Self::Selection) -> Option<(Self, Self::Selection)> {
+        None
+    }
+
     /// Makes a prepared edit, as the assistant, and gives the tool's answer.
     fn make(&mut self, edit: PreparedEdit<Self>) -> Result<Value, Self::EditError>;
 }
@@ -38,6 +44,8 @@ pub trait File: Clone + 'static {
 /// what is known of the file it belongs to.
 pub struct Open<'a, F: File> {
     pub(super) content: &'a F,
+    /// The same with its tracked changes, once `content` is without them.
+    pub(super) whole: &'a F,
     pub(super) selection: F::Selection,
     pub(super) file_name: Option<String>,
     pub(super) modified: bool,
@@ -49,6 +57,7 @@ impl<'a, F: File> Open<'a, F> {
     pub fn new(content: &'a F, selection: F::Selection) -> Self {
         Open {
             content,
+            whole: content,
             selection,
             file_name: None,
             modified: false,
@@ -298,6 +307,16 @@ pub fn prepare<F: File>(
         return Err(ToolError::new(super::files::IN_WINDOW));
     }
     tool.check_names(&args)?;
+    let settled = open.content.settled(&open.selection);
+    let settled = settled.as_ref().map(|(content, selection)| Open {
+        content,
+        whole: open.content,
+        selection: selection.clone(),
+        file_name: open.file_name.clone(),
+        modified: open.modified,
+        headless: open.headless,
+    });
+    let open = settled.as_ref().unwrap_or(open);
     match tool.run {
         Run::Read(read) => read(&args, open).map(Prepared::Read),
         Run::Edit(edit) => edit(&args, open).map(Prepared::Edit),

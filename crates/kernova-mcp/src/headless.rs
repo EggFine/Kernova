@@ -118,19 +118,24 @@ impl HeadlessDocument {
         match prepared {
             Err(error) => (Err(error.message().to_owned()), false),
             Ok(Prepared::Read(answer)) => (Ok(answer), false),
-            Ok(Prepared::Edit(edit)) => match self.doc.edit(Origin::Mcp, |tx| edit.apply(tx)) {
-                Ok((answer, transaction)) => {
-                    if !transaction.is_empty() {
-                        self.history.record(transaction);
-                        self.modified = true;
+            Ok(Prepared::Edit(edit)) => {
+                match self
+                    .doc
+                    .edit_by(Origin::Mcp, tools::agent_now(), |tx| edit.apply(tx))
+                {
+                    Ok((answer, transaction)) => {
+                        if !transaction.is_empty() {
+                            self.history.record(transaction);
+                            self.modified = true;
+                        }
+                        (Ok(answer), true)
                     }
-                    (Ok(answer), true)
+                    Err(error) => (
+                        Err(format!("The change could not be made: {error}.")),
+                        false,
+                    ),
                 }
-                Err(error) => (
-                    Err(format!("The change could not be made: {error}.")),
-                    false,
-                ),
-            },
+            }
             Ok(Prepared::ExportPdf { path, marks }) => (self.export_pdf(&path, marks), false),
             Ok(Prepared::Undo) => match self.history.undo(&mut self.doc) {
                 Ok(Some(_)) => {

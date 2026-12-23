@@ -16,7 +16,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "get_document",
         title: "Get document overview",
-        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines, which get_styles describes. Call this first.",
+        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, its tracked changes if it has any (get_changes lists them; everything else tells of the text as it is with them), and the paragraph styles it defines, which get_styles describes. Call this first.",
         properties: || json!({}),
         required: &[],
         hints: Hints::READ,
@@ -117,6 +117,20 @@ fn get_document(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     answer.insert("sections".into(), sections_info(doc));
     if doc.settings().different_even_pages {
         answer.insert("different_even_pages".into(), json!(true));
+    }
+    let changes = open.whole.tracked_changes();
+    if open.whole.settings().track_changes || !changes.is_empty() {
+        let mut authors: Vec<&str> = changes.iter().map(|c| c.by.author.name()).collect();
+        authors.sort_unstable();
+        authors.dedup();
+        answer.insert(
+            "tracked_changes".into(),
+            json!({
+                "tracking": open.whole.settings().track_changes,
+                "count": changes.len(),
+                "authors": authors,
+            }),
+        );
     }
     let paragraphs = doc.paragraphs().count();
     let characters: usize = doc

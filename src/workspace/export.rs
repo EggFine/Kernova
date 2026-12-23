@@ -2,6 +2,7 @@
 //! the system's PDF viewer: with the comments and tracked changes that show
 //! here, or as the backstage's pages for it are told.
 
+use super::revisions::describe;
 use super::{ExportPdf, Workspace, default_directory};
 use gpui_kit::*;
 use kernova_editor::Editor;
@@ -36,6 +37,7 @@ pub(super) fn document_pdf(
             say_when: crate::author::written_on_paper,
         }),
         look: Some(look),
+        say_change: editor.shows_formatting_changes().then_some(describe),
     };
     editor.export_pdf(options, window)
 }

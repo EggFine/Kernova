@@ -7,7 +7,7 @@ mod describe;
 mod tests;
 
 pub(super) use card::ChangeCard;
-pub(super) use describe::describe;
+pub(crate) use describe::describe;
 
 use super::{TrackChanges, Workspace};
 use crate::author;

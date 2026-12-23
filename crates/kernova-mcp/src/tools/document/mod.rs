@@ -3,6 +3,7 @@
 //! Paragraphs are addressed by their stable [`BlockId`], written `b12`.
 //! Offsets shown to agents count characters, not bytes.
 
+mod changes;
 mod characters;
 mod comments;
 mod headers;
@@ -44,14 +45,22 @@ impl File for Document {
         page::TOOLS,
         headers::TOOLS,
         comments::TOOLS,
+        changes::TOOLS,
         Files::<Self>::TOOLS,
         Files::<Self>::HEADLESS,
     ];
 
+    fn settled(&self, selection: &Range) -> Option<(Self, Range)> {
+        changes::settled(self, selection)
+    }
+
     fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {
-        Ok(self.edit(Origin::Ai, |tx| edit.apply(tx))?.0)
+        let by = changes::agent();
+        Ok(self.edit_by(Origin::Ai, by, |tx| edit.apply(tx))?.0)
     }
 }
+
+pub(crate) use changes::agent_now;
 
 type OpenDocument<'a> = Open<'a, Document>;
 type PreparedEdit = registry::PreparedEdit<Document>;
@@ -263,6 +272,8 @@ fn id_strings(ids: &[BlockId]) -> Vec<String> {
     ids.iter().map(BlockId::to_string).collect()
 }
 
+#[cfg(test)]
+mod change_tests;
 #[cfg(test)]
 mod part_tests;
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tools::{Prepared, definitions, is_tool, prepare};
+use crate::tools::{PdfMarks, Prepared, definitions, is_tool, prepare};
 use kernova_document::{
     Alignment, History, ImageId, LineSpacing, ListKind, Origin, Position, StyleId, VerticalAlign,
 };

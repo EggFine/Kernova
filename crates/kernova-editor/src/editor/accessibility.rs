@@ -11,12 +11,13 @@
 //! Reading on moves the cursor, which brings the next pages into it.
 
 use super::{Editor, Selection};
-use crate::layout::{DocumentLayout, LineRef, PlacedLine};
+use crate::layout::{DocumentLayout, LineRef, Markup, PlacedLine};
 use gpui_kit::accesskit::{self, Action, ActionData, Node, NodeId, Role, TextDirection};
 use gpui_kit::prelude::*;
 use gpui_kit::{A11ySubtreeBuilder, Bounds, Context, Div, Pixels, Point, Stateful, Window};
 use kernova_document::{
-    BlockId, Document, IMAGE_CHAR, LINE_BREAK, PAGE_BREAK, PageEdge, Position, TableId,
+    BlockId, Document, IMAGE_CHAR, LINE_BREAK, PAGE_BREAK, PageEdge, Paragraph, Position, TableId,
+    TrackedKind,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -48,6 +49,9 @@ enum Key {
     Line(BlockId, usize, usize),
     /// A list item's number or bullet, before its first line.
     Marker(BlockId),
+    /// What says that a tracked change starts on a line, or that it has
+    /// ended, by how many there are before it.
+    Change(BlockId, usize, usize),
 }
 
 /// A node before it has an id.
@@ -61,10 +65,11 @@ struct Described {
 #[derive(Debug)]
 struct TextRun {
     node: usize,
-    block: BlockId,
-    /// The offset in the paragraph that each character starts at, and where
-    /// the last one ends.
+    /// The offset in what shows of the paragraph that each character starts
+    /// at, and where the last one ends.
     offsets: Vec<usize>,
+    /// The same in the document.
+    positions: Vec<Position>,
 }
 
 impl TextRun {
@@ -177,9 +182,9 @@ impl AccessibleText {
                 }
                 cell
             });
-            let level = doc
-                .paragraph(line.block)
-                .and_then(|paragraph| doc.heading_level(paragraph));
+            let shown = layout.shown_paragraph(line.block);
+            let shown = shown.or_else(|| doc.paragraph(line.block));
+            let level = shown.and_then(|paragraph| doc.heading_level(paragraph));
             let role = match level {
                 Some(_) => Role::Heading,
                 None => Role::Paragraph,
@@ -188,12 +193,27 @@ impl AccessibleText {
             if let Some(level) = level {
                 self.nodes[paragraph].node.set_level(usize::from(level));
             }
-            self.add_line(LineRef { page, line: index }, line, paragraph, view);
+            // Where the changes are marked they are read out; elsewhere the
+            // text is as it shows.
+            let marks_changes = layout.look().markup == Markup::All;
+            let tracked = shown.filter(|shown| marks_changes && shown.has_tracked());
+            let tracked = tracked.map_or_else(Vec::new, tracked_text);
+            let at = LineRef { page, line: index };
+            self.add_line(at, layout, line, paragraph, &tracked, view);
         }
     }
 
-    /// Adds a line's text runs to its paragraph's node.
-    fn add_line(&mut self, at: LineRef, placed: &PlacedLine, paragraph: usize, view: &View) {
+    /// Adds a line's text runs to its paragraph's node. `tracked` is what of
+    /// the paragraph's text was put in or taken out.
+    fn add_line(
+        &mut self,
+        at: LineRef,
+        layout: &DocumentLayout,
+        placed: &PlacedLine,
+        paragraph: usize,
+        tracked: &[(Range<usize>, TrackedKind)],
+        view: &View,
+    ) {
         let line = placed.layout();
         let text = &placed.paragraph.text;
         let left = placed.at.x + line.left;
@@ -202,6 +222,7 @@ impl AccessibleText {
         let runs = Runs {
             paragraph,
             block: placed.block,
+            layout,
             top: placed.at.y + line.baseline - line.ascent,
             bottom: placed.at.y + line.baseline + line.descent,
             view,
@@ -254,14 +275,42 @@ impl AccessibleText {
             });
         }
         let first = self.runs.len();
-        let mut parts = characters.chunks(RUN_CHARACTERS).enumerate().peekable();
-        while let Some((part, characters)) = parts.next() {
-            let end = match parts.peek() {
-                Some((_, next)) => next[0].offset,
-                None => line.range.end,
-            };
+        let change_at = |offset: usize| {
+            let mut tracked = tracked.iter();
+            let change = tracked.find(|(range, _)| range.contains(&offset))?;
+            Some(change.1)
+        };
+        let mut change = None;
+        let (mut part, mut said) = (0, 0);
+        let mut left = characters.as_slice();
+        // An empty line has a run too, for the cursor to be in.
+        while part == 0 || !left.is_empty() {
+            let kind = left.first().and_then(|first| change_at(first.offset));
+            if kind != change {
+                change = kind;
+                let (offset, left) = (left[0].offset, left[0].left);
+                let marker = Character {
+                    offset,
+                    spoken: match kind {
+                        Some(TrackedKind::Deleted) => "已删除：",
+                        Some(_) => "已插入：",
+                        None => "（改动结束）",
+                    },
+                    starts_word: true,
+                    left,
+                    right: left,
+                };
+                let key = Key::Change(placed.block, placed.line, said);
+                self.add_run(key, &runs, &[marker], offset);
+                said += 1;
+            }
+            let same = left.iter().take_while(|it| change_at(it.offset) == kind);
+            let (characters, rest) = left.split_at(same.count().min(RUN_CHARACTERS));
+            left = rest;
+            let end = left.first().map_or(line.range.end, |next| next.offset);
             let key = Key::Line(placed.block, placed.line, part);
             self.add_run(key, &runs, characters, end);
+            part += 1;
         }
         self.lines.insert(at, first..self.runs.len());
         for run in on_line + 1..self.runs.len() {
@@ -299,9 +348,10 @@ impl AccessibleText {
         self.cover(runs.paragraph, rect);
         let mut offsets: Vec<usize> = characters.iter().map(|c| c.offset).collect();
         offsets.push(end);
+        let position = |offset: &usize| runs.layout.position_of(runs.block, *offset);
         self.runs.push(TextRun {
             node: index,
-            block: runs.block,
+            positions: offsets.iter().map(position).collect(),
             offsets,
         });
     }
@@ -310,6 +360,7 @@ impl AccessibleText {
     /// of it if it is not on them.
     fn place(&self, layout: &DocumentLayout, at: Position, upstream: bool) -> Option<Place> {
         let line = layout.placed_line(at, upstream)?;
+        let at = layout.shown_at(at);
         if let Some(runs) = self.lines.get(&line) {
             let run = runs
                 .clone()
@@ -345,9 +396,9 @@ impl AccessibleText {
     fn position(&self, place: accesskit::TextPosition) -> Option<(Position, bool)> {
         let node = self.ids.iter().position(|id| *id == place.node)?;
         let run = self.runs.iter().find(|run| run.node == node)?;
-        let offset = *run.offsets.get(place.character_index)?;
+        let position = *run.positions.get(place.character_index)?;
         let at_end = place.character_index > 0 && place.character_index == run.characters();
-        Some((Position::new(run.block, offset), at_end))
+        Some((position, at_end))
     }
 
     /// Gives every node an id and hands them over: each node, those that are
@@ -414,6 +465,7 @@ struct Finished {
 struct Runs<'a> {
     paragraph: usize,
     block: BlockId,
+    layout: &'a DocumentLayout,
     top: Pixels,
     bottom: Pixels,
     view: &'a View,
@@ -428,6 +480,23 @@ struct Character<'a> {
     /// Its edges on the page.
     left: Pixels,
     right: Pixels,
+}
+
+/// What of a paragraph's text was put in or taken out, in order. Of text
+/// that was both it is said that it is gone.
+fn tracked_text(paragraph: &Paragraph) -> Vec<(Range<usize>, TrackedKind)> {
+    let mut at = 0;
+    let runs = paragraph.runs.iter().filter_map(|run| {
+        let range = at..at + run.text.len();
+        at = range.end;
+        let kind = match (run.props.deleted(), run.props.inserted()) {
+            (Some(_), _) => TrackedKind::Deleted,
+            (None, Some(_)) => TrackedKind::Inserted,
+            (None, None) => return None,
+        };
+        Some((range, kind))
+    });
+    runs.collect()
 }
 
 /// The text to read out for a character of the document.
@@ -487,7 +556,7 @@ impl Editor {
         let text = self.accessible_text.borrow();
         let line = |run: &TextRun| {
             let id = *text.ids.get(run.node)?;
-            Some((id, Position::new(run.block, run.offsets[0])))
+            Some((id, run.positions[0]))
         };
         text.runs.iter().filter_map(line).collect()
     }
@@ -588,8 +657,8 @@ mod tests {
     use accesskit_consumer::{NodeRef, Tree};
     use gpui_kit::{TextSystem, WindowTextSystem, point, px};
     use kernova_document::{
-        ImageData, ImageFormat, InlineImage, ListDef, ListRef, Paragraph, Run, RunProps, StyleId,
-        TableDef,
+        ImageData, ImageFormat, InlineImage, ListDef, ListRef, Moment, Origin, Run, RunProps,
+        Stamp, StyleId, TableDef,
     };
     use std::sync::Arc;
 
@@ -733,6 +802,61 @@ mod tests {
         let caret = layout.caret(at, false).unwrap();
         assert_eq!(boxes.len(), 1);
         assert!((boxes[0].x0 - (10.0 + f64::from(f32::from(caret.x)) * 2.0)).abs() < 0.01);
+    }
+
+    /// `一二三四` whose 二 was taken out and followed by 五, and which runs on
+    /// in `六`.
+    fn tracked() -> Document {
+        let mut builder = Document::builder();
+        builder.push(Paragraph::with_text("一二三四"));
+        builder.push(Paragraph::with_text("六"));
+        let mut doc = builder.build();
+        doc.edit(Origin::User, |tx| {
+            tx.update_settings(|settings| settings.track_changes = true)
+        })
+        .unwrap();
+        let blocks: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+        doc.edit_by(Origin::User, Stamp::new("甲", Moment::new(0, 0)), |tx| {
+            tx.insert_text(Position::new(blocks[0], 6), "五")?;
+            let word = (Position::new(blocks[0], 3), Position::new(blocks[0], 6));
+            tx.delete(kernova_document::Range::new(word.0, word.1))?;
+            let end = (Position::new(blocks[0], 15), Position::new(blocks[1], 0));
+            tx.delete(kernova_document::Range::new(end.0, end.1))
+        })
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn tracked_changes_are_read_out_where_they_are_marked() {
+        let doc = tracked();
+        let first = doc.blocks()[0].id;
+        let read = |markup: Markup| {
+            let text_system = WindowTextSystem::new(Arc::new(TextSystem::new(
+                gpui_kit::platform::current_text_system(),
+            )));
+            let fonts = FontBook::new(text_system.all_font_names());
+            let look = crate::layout::Look::of(&doc, markup);
+            let layout = DocumentLayout::with_look(&doc, look, &fonts, &text_system);
+            let mut text = describe(&doc, &layout, 0..1);
+            text.select(&layout, Selection::collapsed(Position::new(first, 9)));
+            let tree = tree(&mut text);
+            let root = tree.state().root();
+            let cursor = root.text_selection_focus().unwrap();
+            let mut next = cursor.to_degenerate_range();
+            next.set_end(cursor.forward_to_character_end());
+            (root.document_range().text(), next.text())
+        };
+        let (all, next) = read(Markup::All);
+        assert_eq!(all, "一已删除：二已插入：五（改动结束）三四\n六\n");
+        assert_eq!(
+            next, "三",
+            "the cursor is at a character, not at what is said"
+        );
+        let (simple, next) = read(Markup::Simple);
+        assert_eq!((simple.as_str(), next.as_str()), ("一五三四六\n", "三"));
+        let (original, next) = read(Markup::Original);
+        assert_eq!((original.as_str(), next.as_str()), ("一二三四\n六\n", "三"));
     }
 
     #[test]

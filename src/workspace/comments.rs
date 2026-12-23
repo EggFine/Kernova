@@ -591,7 +591,7 @@ impl CommentCards {
         let wanted: Vec<f32> = (places.notes.iter())
             .map(|note| f32::from((note.top + note.bottom - height) / 2.))
             .collect();
-        let tops = fit_between(&wanted, height.into(), cards, room);
+        let tops = fit_between(&wanted, &vec![height.into(); wanted.len()], cards, room);
         for (note, top) in places.notes.iter().zip(tops) {
             let Some(top) = top.map(px) else {
                 continue;

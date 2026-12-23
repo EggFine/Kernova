@@ -23,6 +23,7 @@ mod style_names;
 mod styles;
 mod title_bar;
 
+pub(crate) use revisions::describe as describe_change;
 pub(crate) use ribbon::font_options;
 pub(crate) use styles::StylePaneLook;
 pub(crate) use title_bar::titlebar_options;

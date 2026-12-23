@@ -23,7 +23,7 @@ pub use presentation::PresentationFormat;
 pub use stamp::FileStamp;
 pub use workbook::WorkbookFormat;
 
-use kernova_document::Document;
+use kernova_document::{Document, View};
 use kernova_ooxml::OfficeKind;
 use std::fmt;
 use std::fs;
@@ -284,7 +284,8 @@ pub fn export(format: Format, doc: &Document) -> Result<Vec<u8>, FormatError> {
     match format {
         Format::Native => Ok(native::export(doc)?),
         Format::Docx => Ok(kernova_docx::export(doc)?),
-        Format::Markdown => Ok(kernova_markdown::export(doc).into_bytes()),
+        // Which cannot say what was changed: as it is with the changes.
+        Format::Markdown => Ok(kernova_markdown::export(&doc.shown(View::Final)).into_bytes()),
     }
 }
 

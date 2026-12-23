@@ -7,10 +7,11 @@ use super::{
 };
 use crate::actions::*;
 use crate::element;
-use crate::layout::{self, DocumentLayout, PageStory, pt};
+use crate::layout::{self, AuthorColors, DocumentLayout, Markup, PageStory, pt};
 use gpui_kit::{Bounds, Context, Hsla, Pixels, Point, Window, point, px};
 use kernova_document::{
     BlockId, Document, ImageId, PageEdge, Paragraph, Position, Range, RunProps, SectionStart,
+    TrackedKind,
 };
 use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
@@ -76,6 +77,9 @@ pub struct ParagraphMarks {
     /// for a paragraph of only a picture is the text's, not the picture's
     /// height.
     pub end: MarkLook,
+    /// Whether it was put in or taken out, in the colour of who did it,
+    /// where that is marked.
+    pub end_changed: Option<TrackedKind>,
     /// Where the next section starts, if one ends with the paragraph.
     pub section_break: Option<SectionStart>,
 }
@@ -419,9 +423,14 @@ impl Editor {
             let repeated = page.repeated.iter().flat_map(|rows| &rows.lines);
             for line in page.lines.iter().chain(repeated) {
                 if let Entry::Vacant(entry) = marks.entry(line.block)
-                    && let Some(paragraph) = self.doc.paragraph(line.block)
+                    && let Some(paragraph) = layout
+                        .shown_paragraph(line.block)
+                        .or_else(|| self.doc.paragraph(line.block))
                 {
                     let marks = entry.insert(paragraph_marks(&self.doc, paragraph));
+                    if self.look.markup == Markup::All {
+                        marks.show_change(paragraph, &self.look.authors);
+                    }
                     marks.section_break = paragraph.section.and_then(|id| {
                         let mut spans = self.doc.section_spans().into_iter();
                         let next = spans.find(|span| span.id == id).and(spans.next())?;
@@ -540,7 +549,24 @@ pub(crate) fn paragraph_marks(doc: &Document, paragraph: &Paragraph) -> Paragrap
     ParagraphMarks {
         chars,
         end,
+        end_changed: None,
         section_break: None,
+    }
+}
+
+impl ParagraphMarks {
+    /// Shows what was done to the mark that ends a paragraph, as to text.
+    fn show_change(&mut self, paragraph: &Paragraph, authors: &AuthorColors) {
+        let (inserted, deleted) = (paragraph.mark_inserted(), paragraph.mark_deleted());
+        let done = match (deleted, inserted) {
+            (Some(edit), _) => Some((TrackedKind::Deleted, edit)),
+            (None, Some(edit)) => Some((TrackedKind::Inserted, edit)),
+            (None, None) => None,
+        };
+        if let Some((kind, edit)) = done {
+            self.end_changed = Some(kind);
+            self.end.color = authors.color(&edit.by.author);
+        }
     }
 }
 

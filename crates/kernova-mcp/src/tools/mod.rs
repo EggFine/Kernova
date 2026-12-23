@@ -20,6 +20,7 @@ mod workbook;
 
 pub(crate) use args::Args;
 pub use args::ToolError;
+pub(crate) use document::agent_now;
 pub use document::part::{DocumentPart, GONE, OUTSIDE};
 pub use files::{check_pdf_target, pdf_exported};
 pub use presentation::PresentationSelection;
