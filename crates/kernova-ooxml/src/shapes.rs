@@ -19,7 +19,8 @@ pub use spelled::{Spelled, Spelling};
 use crate::xml::Writer;
 use kernova_drawing::style::{
     Cap, Compound, Corner, Dash, Effects, EndSize, Fill, Gradient, GradientShape, Insets, Join,
-    LineEnd, LineEndKind, Mirror, Outline, PictureFill, PictureId, PictureMode, Shadow,
+    LineEnd, LineEndKind, Mirror, Outline, PictureColors, PictureFill, PictureId, PictureMode,
+    Recolor, Shadow,
 };
 
 /// The names of DrawingML's preset dashes (`a:prstDash`).
@@ -90,7 +91,7 @@ pub fn fill(w: &mut Writer, fill: &Fill, spell: Spelling, pictures: PictureRels)
             w.close("a:pattFill");
         }
         Fill::Picture(picture) => match pictures(picture.picture) {
-            Some(id) => picture_fill(w, picture, &id),
+            Some(id) => picture_fill(w, picture, &id, spell),
             None => w.empty("a:noFill", &[]),
         },
     }
@@ -136,16 +137,43 @@ fn insets(w: &mut Writer, name: &str, insets: &Insets) {
     w.empty(name, &attrs);
 }
 
-fn picture_fill(w: &mut Writer, picture: &PictureFill, id: &str) {
+/// The picture itself, `a:blip`: which it is, and how its colours and its
+/// opacity are changed as it is shown.
+pub fn blip(w: &mut Writer, id: &str, colors: &PictureColors, alpha: f32, spell: Spelling) {
+    if colors.is_none() && alpha >= 1.0 {
+        w.empty("a:blip", &[("r:embed", id)]);
+        return;
+    }
+    w.open("a:blip", &[("r:embed", id)]);
+    let (bright, contrast) = (share(colors.brightness), share(colors.contrast));
+    let tones = [("bright", bright.as_str()), ("contrast", contrast.as_str())];
+    let changed: Vec<_> = tones.into_iter().filter(|(_, by)| *by != "0").collect();
+    if !changed.is_empty() {
+        w.empty("a:lum", &changed);
+    }
+    match colors.recolor {
+        None => {}
+        Some(Recolor::Grayscale) => w.empty("a:grayscl", &[]),
+        Some(Recolor::BlackAndWhite { threshold }) => {
+            w.empty("a:biLevel", &[("thresh", &share(threshold))]);
+        }
+        Some(Recolor::Duotone { dark, light }) => {
+            w.open("a:duotone", &[]);
+            spell(dark).write(w);
+            spell(light).write(w);
+            w.close("a:duotone");
+        }
+    }
+    if alpha < 1.0 {
+        w.empty("a:alphaModFix", &[("amt", &share(alpha))]);
+    }
+    w.close("a:blip");
+}
+
+fn picture_fill(w: &mut Writer, picture: &PictureFill, id: &str, spell: Spelling) {
     let turns = flag(picture.turns);
     w.open("a:blipFill", &[("dpi", "0"), ("rotWithShape", turns)]);
-    if picture.alpha < 1.0 {
-        w.open("a:blip", &[("r:embed", id)]);
-        w.empty("a:alphaModFix", &[("amt", &share(picture.alpha))]);
-        w.close("a:blip");
-    } else {
-        w.empty("a:blip", &[("r:embed", id)]);
-    }
+    blip(w, id, &picture.colors, picture.alpha, spell);
     insets(w, "a:srcRect", &picture.crop);
     match picture.mode {
         PictureMode::Stretch { into } => {

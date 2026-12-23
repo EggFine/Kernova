@@ -14,6 +14,9 @@ impl Shape {
         if let ShapeKind::Geometry(geometry) = &mut self.kind {
             return geometry.each_color(f);
         }
+        if let ShapeKind::Picture(picture) = &mut self.kind {
+            return picture.look.each_color(f);
+        }
         for fill in self.fills_mut() {
             fill.each_color(f);
         }
@@ -31,7 +34,7 @@ impl Shape {
                 let mut cells = table.rows.iter().flat_map(|row| &row.cells);
                 cells.all(|cell| cell.fill.iter().all(|fill| fill.color().is_some()))
             }
-            ShapeKind::Picture(_) => true,
+            ShapeKind::Picture(picture) => picture.look.is_plain(),
         }
     }
 }

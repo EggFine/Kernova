@@ -247,8 +247,8 @@ impl WorkbookWindow {
             height: frame.height,
         };
         let picture = Picture {
-            image: id,
             crop: Default::default(),
+            ..id.into()
         };
         let object = Object::new("", anchor, ObjectKind::Picture(Box::new(picture)));
         let images = HashMap::from([(id, image)]);

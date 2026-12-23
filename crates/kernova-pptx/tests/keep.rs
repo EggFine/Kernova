@@ -1307,9 +1307,9 @@ fn a_picture_filling_a_shape_keeps_what_was_done_to_it() {
     let (tiled, _) = written(&|picture| picture.mode = PictureMode::tiled());
     assert!(tiled.contains(&blip) && tiled.contains("<a:tile tx=\"0\""));
     assert!(!tiled.contains("stretch"));
-    // Another picture has nothing done to it.
+    // Another picture looks as the one before it did, as 更改图片 leaves it.
     let (changed, used) = written(&|picture| picture.picture = PictureId(other.0));
-    assert!(!changed.contains("duotone") && !changed.contains("rId9"));
+    assert!(changed.contains("<a:duotone>") && !changed.contains("rId9"));
     assert!(!used.iter().any(|(id, _, _)| id == "rId9"));
     deck.edit(|tx| tx.set_fill(hill, None).unwrap());
     let bare = look_of(&deck.save(), SLIDE_4, HILL);

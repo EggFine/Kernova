@@ -330,6 +330,33 @@ impl Path {
         bounds.rect()
     }
 
+    /// The rectangle it is, if it is one along the page's sides.
+    pub fn as_rect(&self) -> Option<Rect> {
+        if self.segments.len() > 6 {
+            return None;
+        }
+        let lines = self.flatten(0.1);
+        let [(points, _)] = lines.as_slice() else {
+            return None;
+        };
+        let bounds = self.bounds()?;
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let on_corner = |&(x, y): &(f32, f32)| {
+            (near(x, bounds.x) || near(x, bounds.right()))
+                && (near(y, bounds.y) || near(y, bounds.bottom()))
+        };
+        let along_sides =
+            |pair: &[(f32, f32)]| near(pair[0].0, pair[1].0) != near(pair[0].1, pair[1].1);
+        let corners = match points.as_slice() {
+            [corners @ .., last] if corners.len() == 4 && *last == corners[0] => corners,
+            all => all,
+        };
+        let is_one = corners.len() == 4
+            && corners.iter().all(on_corner)
+            && corners.windows(2).all(along_sides);
+        is_one.then_some(bounds)
+    }
+
     /// The path as straight lines, each no further than `tolerance` from
     /// the curve: one list of points for each piece between moves, and
     /// whether it is closed.

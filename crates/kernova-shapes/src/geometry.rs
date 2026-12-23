@@ -4,9 +4,10 @@
 use crate::ShapeError;
 use crate::text::TextBody;
 use kernova_document::{Color, ImageId};
-use kernova_drawing::custom::{CustomGeometry, Freeform};
-use kernova_drawing::style::{Effects, Fill, Outline, PictureFill, PictureId};
-use serde::{Deserialize, Deserializer, Serialize};
+use kernova_drawing::custom::Freeform;
+use kernova_drawing::style::{Effects, Fill, Insets, Outline, PictureFill, PictureId};
+use kernova_drawing::{Adjustment, Form, PictureLook, freeform_if_sound};
+use serde::{Deserialize, Serialize};
 
 /// The largest coordinate or length, in EMU, that Office Open XML can hold.
 pub const MAX_COORDINATE: i64 = 27_273_042_316_900;
@@ -288,18 +289,6 @@ impl Frame {
 /// The most adjustment values a shape may have.
 pub const MAX_ADJUSTMENTS: usize = 16;
 
-/// A value that changes a preset geometry, such as how round a rounded
-/// rectangle's corners are: DrawingML's `a:gd` with a `val` formula. What
-/// a value means, and its usual range, depends on the preset; `adj` of a
-/// `roundRect` is the corner radius in 1/100000 of the shorter side.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Adjustment {
-    /// The guide's name, such as `adj` or `adj1`: 1 to 16 ASCII letters and
-    /// digits.
-    pub name: String,
-    pub value: i32,
-}
-
 /// A shape drawn from a preset geometry or as a freeform, which may hold
 /// text: a text box, a rectangle, an ellipse, a line, a placeholder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -344,13 +333,6 @@ impl Default for Geometry {
             text_box: false,
         }
     }
-}
-
-/// A freeform whose formulas cannot be read is left out: the shape is then
-/// its rectangle.
-fn freeform_if_sound<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Freeform>, D::Error> {
-    let custom = Option::<CustomGeometry>::deserialize(from)?;
-    Ok(custom.and_then(|custom| Freeform::new(custom).ok()))
 }
 
 impl Geometry {
@@ -423,24 +405,8 @@ impl Geometry {
             ));
         }
         check_fill(&self.fill)?;
-        if let Some(outline) = &self.outline {
-            if !(0..=MAX_LINE_WIDTH).contains(&outline.width) {
-                return Err(ShapeError::Invalid(
-                    "an outline must be 0 to 1584 points wide",
-                ));
-            }
-            check_fill(&outline.ink)?;
-            if !outline.is_sound() {
-                return Err(ShapeError::Invalid(
-                    "an outline's dashes and corners must be numbers from 0 to 1000",
-                ));
-            }
-        }
-        if !self.effects.is_sound() {
-            return Err(ShapeError::Invalid(
-                "a shape's effects must reach at most 2000 points and their shares be from 0 to 1",
-            ));
-        }
+        check_outline(self.outline.as_ref())?;
+        check_effects(&self.effects)?;
         self.text.check()
     }
 
@@ -458,10 +424,7 @@ impl Geometry {
         self.adjustments.retain(|a| is_guide_name(&a.name));
         self.adjustments.truncate(MAX_ADJUSTMENTS);
         self.fill.repair();
-        if let Some(outline) = &mut self.outline {
-            outline.width = outline.width.clamp(0, MAX_LINE_WIDTH);
-            outline.repair();
-        }
+        repair_outline(self.outline.as_mut());
         self.effects.repair();
         self.text.repair();
     }
@@ -477,6 +440,17 @@ pub struct Crop {
     pub top: f64,
     pub right: f64,
     pub bottom: f64,
+}
+
+impl From<Crop> for Insets {
+    fn from(crop: Crop) -> Self {
+        Insets {
+            left: crop.left as f32,
+            top: crop.top as f32,
+            right: crop.right as f32,
+            bottom: crop.bottom as f32,
+        }
+    }
 }
 
 impl Crop {
@@ -503,20 +477,106 @@ impl Crop {
 }
 
 /// A picture.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Picture {
     /// The picture's data, among the file's pictures.
     pub image: ImageId,
     #[serde(default, skip_serializing_if = "Crop::is_none")]
     pub crop: Crop,
+    /// What it is cut to, its line, its effects and its colours.
+    #[serde(default, skip_serializing_if = "PictureLook::is_plain")]
+    pub look: PictureLook,
+}
+
+impl From<ImageId> for Picture {
+    /// The whole picture, looking as it does.
+    fn from(image: ImageId) -> Self {
+        Picture {
+            image,
+            crop: Crop::default(),
+            look: PictureLook::default(),
+        }
+    }
 }
 
 impl Picture {
+    /// Every picture it shows: itself, and what is behind it or its line is
+    /// made of.
+    pub fn images(&self) -> impl Iterator<Item = ImageId> {
+        std::iter::once(self.image).chain(self.look.fills().filter_map(image_of))
+    }
+
+    /// Checks everything but whether the pictures exist.
+    pub fn check(&self) -> Result<(), ShapeError> {
+        self.crop.check()?;
+        let look = &self.look;
+        if !look.form.is_sound() {
+            return Err(ShapeError::UnknownGeometry(look.form.preset.clone()));
+        }
+        check_fill(&look.fill)?;
+        check_outline(look.outline.as_ref())?;
+        check_effects(&look.effects)?;
+        if !(look.colors.is_sound() && (0.0..=1.0).contains(&look.alpha)) {
+            return Err(ShapeError::Invalid(
+                "a picture's brightness and contrast must be from -1 to 1, and its opacity from 0 to 1",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Makes [`Picture::check`] pass by clamping, defaulting or dropping
+    /// what it would refuse.
     pub fn repair(&mut self) {
         if self.crop.check().is_err() {
             self.crop = Crop::default();
         }
+        let look = &mut self.look;
+        if !look.form.is_sound() {
+            look.form = Form::default();
+        }
+        look.fill.repair();
+        repair_outline(look.outline.as_mut());
+        look.effects.repair();
+        look.colors.repair();
+        look.alpha = match look.alpha.is_finite() {
+            true => look.alpha.clamp(0.0, 1.0),
+            false => 1.0,
+        };
+    }
+}
+
+fn check_outline(outline: Option<&Outline>) -> Result<(), ShapeError> {
+    let Some(outline) = outline else {
+        return Ok(());
+    };
+    if !(0..=MAX_LINE_WIDTH).contains(&outline.width) {
+        return Err(ShapeError::Invalid(
+            "an outline must be 0 to 1584 points wide",
+        ));
+    }
+    check_fill(&outline.ink)?;
+    match outline.is_sound() {
+        true => Ok(()),
+        false => Err(ShapeError::Invalid(
+            "an outline's dashes and corners must be numbers from 0 to 1000",
+        )),
+    }
+}
+
+fn repair_outline(outline: Option<&mut Outline>) {
+    if let Some(outline) = outline {
+        outline.width = outline.width.clamp(0, MAX_LINE_WIDTH);
+        outline.repair();
+    }
+}
+
+fn check_effects(effects: &Effects) -> Result<(), ShapeError> {
+    match effects.is_sound() {
+        true => Ok(()),
+        false => Err(ShapeError::Invalid(
+            "a shape's effects must reach at most 2000 points and their shares be from 0 to 1",
+        )),
     }
 }
 

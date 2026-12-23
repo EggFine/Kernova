@@ -27,6 +27,7 @@ pub fn effect_image(
         fill: fill.into(),
         outline: None,
         effects: effects.clone(),
+        ..ShapeStyle::default()
     };
     look_image(
         "rect",

@@ -2,10 +2,10 @@
 //! See [`Attribute`].
 
 use crate::text::{Bullet, RunFormat, Spacing, TextBody, TextParagraph, VerticalAnchor};
-use crate::{Adjustment, Crop, Frame, Geometry, Picture, image_of};
+use crate::{Crop, Frame, Geometry, Picture, image_of};
 use kernova_document::{Alignment, Color, ImageId, VerticalAlign};
-use kernova_drawing::custom::Freeform;
-use kernova_drawing::style::{Effects, Fill, Outline};
+use kernova_drawing::style::{Effects, Fill, Outline, PictureColors, Recolor};
+use kernova_drawing::{Form, PictureLook};
 use kernova_history::{Attribute, Change, attributes};
 use std::mem::discriminant;
 
@@ -48,9 +48,40 @@ attributes! {
 
 attributes! {
     /// A setting of a picture.
-    PictureAttribute of Picture, all Picture { image, crop } =>
+    PictureAttribute of Picture, all Picture {
+        image,
+        crop,
+        look: PictureLook {
+            form,
+            fill,
+            outline,
+            effects,
+            colors: PictureColors { brightness, contrast, recolor },
+            alpha,
+        },
+    } =>
     Image(ImageId) = image;
     Crop(Crop) = crop;
+    Form(Form) = look.form;
+    Fill(Fill) = look.fill;
+    Outline(Option<Outline>) = look.outline;
+    Effects(Effects) = look.effects;
+    Brightness(f32) = look.colors.brightness;
+    Contrast(f32) = look.colors.contrast;
+    Recolor(Option<Recolor>) = look.colors.recolor;
+    Alpha(f32) = look.alpha;
+}
+
+impl PictureAttribute {
+    /// The picture it is set to, or fills something with.
+    pub fn image(&self) -> Option<ImageId> {
+        match self {
+            PictureAttribute::Image(image) => Some(*image),
+            PictureAttribute::Fill(fill) => image_of(fill),
+            PictureAttribute::Outline(Some(outline)) => image_of(&outline.ink),
+            _ => None,
+        }
+    }
 }
 
 /// A setting of where a shape is.
@@ -65,22 +96,12 @@ pub enum FrameAttribute {
     FlipV(bool),
 }
 
-/// What a [`Geometry`] is drawn as: adjustments only mean something with
-/// the preset they adjust, and a preset only where there is no freeform.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Form {
-    pub preset: String,
-    pub adjustments: Vec<Adjustment>,
-    pub custom: Option<Freeform>,
-}
-
-impl Form {
-    fn of(geometry: &Geometry) -> Self {
-        Form {
-            preset: geometry.preset.clone(),
-            adjustments: geometry.adjustments.clone(),
-            custom: geometry.custom.clone(),
-        }
+/// What a [`Geometry`] is drawn as.
+fn form_of(geometry: &Geometry) -> Form {
+    Form {
+        preset: geometry.preset.clone(),
+        adjustments: geometry.adjustments.clone(),
+        custom: geometry.custom.clone(),
     }
 }
 
@@ -194,7 +215,7 @@ impl Attribute for GeometryAttribute {
             text,
             text_box,
         } = old;
-        note(Form::of(old), Form::of(new), A::Form, changes);
+        note(form_of(old), form_of(new), A::Form, changes);
         note(fill, &new.fill, |fill| A::Fill(fill.clone()), changes);
         let line = |outline: &Option<Outline>| A::Outline(outline.clone());
         note(outline, &new.outline, line, changes);
@@ -208,7 +229,7 @@ impl Attribute for GeometryAttribute {
     fn of(&self, geometry: &Geometry) -> Self {
         use GeometryAttribute as A;
         match self {
-            A::Form(_) => A::Form(Form::of(geometry)),
+            A::Form(_) => A::Form(form_of(geometry)),
             A::Fill(_) => A::Fill(geometry.fill.clone()),
             A::Outline(_) => A::Outline(geometry.outline.clone()),
             A::Effects(_) => A::Effects(geometry.effects.clone()),

@@ -2,12 +2,12 @@
 
 use super::{CORNERS, DASHES, LINE_ENDS};
 use crate::values::{is_true, parse_number, percentage};
-use crate::xml::Element;
+use crate::xml::{Element, Node};
 use kernova_drawing::Color;
 use kernova_drawing::style::{
     Cap, Compound, Corner, Dash, Effects, EndSize, Fill, Glow, Gradient, GradientShape,
     InnerShadow, Insets, Join, LineEnd, MAX_STOPS, Mirror, Outline, Pattern, PatternFill,
-    PictureFill, PictureId, PictureMode, Reflection, Shadow, Stop,
+    PictureColors, PictureFill, PictureId, PictureMode, Recolor, Reflection, Shadow, Stop,
 };
 
 /// The longest length read, in EMU: more than any page has.
@@ -213,16 +213,7 @@ impl Reader<'_> {
             self.nearly = true;
             return None;
         };
-        let mut alpha = 1.0;
-        for change in blip.elements() {
-            match change.name.as_str() {
-                "a:alphaModFix" => {
-                    alpha = share(change, "amt").unwrap_or(1.0).clamp(0.0, 1.0);
-                }
-                "a:extLst" => {}
-                _ => self.nearly = true,
-            }
-        }
+        let (colors, alpha) = self.blip(blip);
         let mode = match element.child("a:tile") {
             Some(tile) => PictureMode::Tile {
                 x: length(tile, "tx").unwrap_or(0),
@@ -246,12 +237,56 @@ impl Reader<'_> {
             },
         };
         Some(PictureFill {
-            picture,
             crop: insets(element.child("a:srcRect")),
             mode,
             alpha,
+            colors,
             turns: element.attr("rotWithShape").is_none_or(is_true),
+            ..picture.into()
         })
+    }
+
+    /// How a picture, `a:blip`, has its colours changed as it is shown, and
+    /// how opaque it is.
+    pub fn blip(&mut self, blip: &Element) -> (PictureColors, f32) {
+        let mut colors = PictureColors::default();
+        let mut alpha = 1.0;
+        for change in blip.elements() {
+            match change.name.as_str() {
+                "a:alphaModFix" => {
+                    alpha = share(change, "amt").unwrap_or(1.0).clamp(0.0, 1.0);
+                }
+                "a:lum" => {
+                    let by = |name| share(change, name).unwrap_or(0.0).clamp(-1.0, 1.0);
+                    (colors.brightness, colors.contrast) = (by("bright"), by("contrast"));
+                }
+                "a:grayscl" => colors.recolor = Some(Recolor::Grayscale),
+                "a:biLevel" => {
+                    let threshold = share(change, "thresh").unwrap_or(0.5).clamp(0.0, 1.0);
+                    colors.recolor = Some(Recolor::BlackAndWhite { threshold });
+                }
+                "a:duotone" => {
+                    // Each colour is read as what holds it alone.
+                    let mut ends = change.elements().map(|end| {
+                        let alone = Element {
+                            name: "a:solidFill".into(),
+                            children: vec![Node::Element(end.clone())],
+                            ..Element::default()
+                        };
+                        (self.color)(&alone)
+                    });
+                    match (ends.next().flatten(), ends.next().flatten()) {
+                        (Some(dark), Some(light)) => {
+                            colors.recolor = Some(Recolor::Duotone { dark, light });
+                        }
+                        _ => self.nearly = true,
+                    }
+                }
+                "a:extLst" => {}
+                _ => self.nearly = true,
+            }
+        }
+        (colors, alpha)
     }
 
     /// What a line, `a:ln`, says of itself.
@@ -468,6 +503,34 @@ mod tests {
             }
             .into(),
             PictureFill {
+                colors: PictureColors {
+                    brightness: 0.4,
+                    contrast: -0.2,
+                    recolor: Some(Recolor::Duotone {
+                        dark: Color::BLACK,
+                        light: BLUE,
+                    }),
+                },
+                ..picture.clone()
+            }
+            .into(),
+            PictureFill {
+                colors: PictureColors {
+                    recolor: Some(Recolor::BlackAndWhite { threshold: 0.25 }),
+                    ..PictureColors::default()
+                },
+                ..picture.clone()
+            }
+            .into(),
+            PictureFill {
+                colors: PictureColors {
+                    recolor: Some(Recolor::Grayscale),
+                    ..PictureColors::default()
+                },
+                ..picture.clone()
+            }
+            .into(),
+            PictureFill {
                 mode: PictureMode::Tile {
                     x: -12_700,
                     y: 5,
@@ -558,7 +621,7 @@ mod tests {
             &*format!("<a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang=\"0\"/></a:gradFill>"),
             "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"4472C4\"/></a:gs></a:gsLst><a:path path=\"circle\"/><a:tileRect r=\"-100000\"/></a:gradFill>",
             "<a:pattFill prst=\"new\"/>",
-            "<a:blipFill><a:blip r:embed=\"rId9\"><a:grayscl/></a:blip></a:blipFill>",
+            "<a:blipFill><a:blip r:embed=\"rId9\"><a:hsl hue=\"60000\"/></a:blip></a:blipFill>",
             "<a:blipFill><a:blip r:embed=\"rId1\"/></a:blipFill>",
             "<a:blipFill><a:blip r:embed=\"rId9\"/><a:srcRect l=\"90000\" r=\"90000\"/></a:blipFill>",
         ] {

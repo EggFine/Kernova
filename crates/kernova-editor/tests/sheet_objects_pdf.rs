@@ -9,8 +9,8 @@ use kernova_editor::fonts::FontBook;
 use kernova_editor::pdf::PdfFile;
 use kernova_editor::sheet_pdf::export_workbook_pdf;
 use kernova_sheet::{
-    Anchor, CellRef, CellStyle, Corner, Crop, Geometry, ImageData, Object, ObjectKind, Origin,
-    Picture, SheetId, SheetShape, Workbook,
+    Anchor, CellRef, CellStyle, Corner, Geometry, ImageData, Object, ObjectKind, Origin, Picture,
+    SheetId, SheetShape, Workbook,
 };
 use std::sync::Arc;
 
@@ -172,10 +172,7 @@ fn a_picture_is_in_the_file_once_however_often_it_prints() {
                 for copy in 0..copies {
                     let row = copy * 6 + 1;
                     let anchor = over(&format!("A{row}"), &format!("C{}", row + 5));
-                    let picture = Picture {
-                        image,
-                        crop: Crop::default(),
-                    };
+                    let picture = Picture::from(image);
                     tx.add_object(
                         sheet,
                         Object::new("", anchor, ObjectKind::Picture(Box::new(picture))),

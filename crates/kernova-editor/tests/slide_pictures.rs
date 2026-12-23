@@ -7,7 +7,7 @@ use kernova_editor::drawing::page::{SlideDrawing, SlideImage};
 use kernova_editor::fonts::FontBook;
 use kernova_editor::slide_view::SlidePictures;
 use kernova_slides::{
-    Color, Crop, Effects, Fill, Frame, Geometry, Gradient, ImageData, Layout, Origin, Pattern,
+    Color, Effects, Fill, Frame, Geometry, Gradient, ImageData, Layout, Origin, Pattern,
     PatternFill, Picture, Presentation, RunFormat, Shadow, Shape, ShapeId, ShapeKind, TextBody,
     TextParagraph, TextRun, picture_fill,
 };
@@ -85,10 +85,7 @@ fn a_slide_is_drawn_whole_on_another_thread() {
                 rotation: 180.0,
                 ..Frame::new(400 * EMU, 100 * EMU, 80 * EMU, 40 * EMU)
             };
-            let picture = Picture {
-                image,
-                crop: Crop::default(),
-            };
+            let picture = Picture::from(image);
             tx.add_shape(slide, shape(frame, ShapeKind::Picture(picture)))?;
             Ok(())
         })

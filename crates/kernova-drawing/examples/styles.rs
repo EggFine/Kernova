@@ -204,19 +204,16 @@ fn main() {
             (
                 "rect",
                 Fill::Picture(PictureFill {
-                    picture: PictureId(1),
                     crop: Insets::default(),
                     mode: PictureMode::Stretch {
                         into: Insets::default(),
                     },
-                    alpha: 1.0,
-                    turns: true,
+                    ..PictureId(1).into()
                 }),
             ),
             (
                 "ellipse",
                 Fill::Picture(PictureFill {
-                    picture: PictureId(1),
                     crop: Insets {
                         left: 0.4,
                         top: 0.1,
@@ -226,14 +223,12 @@ fn main() {
                     mode: PictureMode::Stretch {
                         into: Insets::default(),
                     },
-                    alpha: 1.0,
-                    turns: true,
+                    ..PictureId(1).into()
                 }),
             ),
             (
                 "rect",
                 Fill::Picture(PictureFill {
-                    picture: PictureId(1),
                     crop: Insets::default(),
                     mode: PictureMode::Tile {
                         x: 0,
@@ -243,20 +238,18 @@ fn main() {
                         mirror: Mirror::Both,
                         align: Corner::TopLeft,
                     },
-                    alpha: 1.0,
-                    turns: true,
+                    ..PictureId(1).into()
                 }),
             ),
             (
                 "rect",
                 Fill::Picture(PictureFill {
-                    picture: PictureId(1),
                     crop: Insets::default(),
                     mode: PictureMode::Stretch {
                         into: Insets::default(),
                     },
                     alpha: 0.4,
-                    turns: true,
+                    ..PictureId(1).into()
                 }),
             ),
             ("flowChartMagneticDisk", Fill::Solid(accent(5))),
@@ -273,6 +266,7 @@ fn main() {
                 fill,
                 outline: Some(line.clone()),
                 effects: Effects::default(),
+                ..ShapeStyle::default()
             };
             sheet.shape(name, (100.0, 70.0), 0.0, &style, &scene);
         }
@@ -289,6 +283,7 @@ fn main() {
                 }),
                 outline: Some(line.clone()),
                 effects: Effects::default(),
+                ..ShapeStyle::default()
             };
             sheet.shape("rect", (50.0, 38.0), 0.0, &style, &scene);
         }
@@ -567,19 +562,18 @@ fn main() {
                     fill: accent(0).into(),
                     outline: None,
                     effects: effects.clone(),
+                    ..ShapeStyle::default()
                 },
                 &scene,
             );
         }
         for (i, effects) in effects.iter().enumerate() {
             let picture = Fill::Picture(PictureFill {
-                picture: PictureId(1),
                 crop: Insets::default(),
                 mode: PictureMode::Stretch {
                     into: Insets::default(),
                 },
-                alpha: 1.0,
-                turns: true,
+                ..PictureId(1).into()
             });
             let name = ["rect", "heart", "ellipse"][i % 3];
             sheet.shape(
@@ -590,10 +584,139 @@ fn main() {
                     fill: picture,
                     outline: None,
                     effects: effects.clone(),
+                    ..ShapeStyle::default()
                 },
                 &scene,
             );
         }
         sheet.save(format!("{folder}/effects-{look}.png"));
+
+        // Pictures.
+        let mut sheet = Sheet::new(5, 4, (150.0, 110.0), dark);
+        let plain = PictureLook::default();
+        let white = Outline {
+            join: Join::Miter(8.0),
+            ..Outline::new(Color::WHITE, 88_900)
+        };
+        let black = |width: i64| Outline::new(Color::BLACK, width);
+        let shadow = Effects {
+            shadow: Some(Shadow::default()),
+            ..Effects::default()
+        };
+        let form = |name: &str| PictureLook {
+            form: Form::preset(name),
+            ..plain.clone()
+        };
+        let colors = |colors: PictureColors| PictureLook {
+            colors,
+            ..plain.clone()
+        };
+        let recolor = |recolor: Recolor| {
+            colors(PictureColors {
+                recolor: Some(recolor),
+                ..PictureColors::default()
+            })
+        };
+        let toned = |brightness: f32, contrast: f32| {
+            colors(PictureColors {
+                brightness,
+                contrast,
+                recolor: None,
+            })
+        };
+        let looks = [
+            plain.clone(),
+            PictureLook {
+                outline: Some(white),
+                effects: shadow.clone(),
+                ..plain.clone()
+            },
+            PictureLook {
+                outline: Some(black(76_200)),
+                ..form("roundRect")
+            },
+            PictureLook {
+                outline: Some(Outline {
+                    compound: Compound::Double,
+                    ..black(76_200)
+                }),
+                ..plain.clone()
+            },
+            PictureLook {
+                outline: Some(Outline {
+                    dash: Dash::Dash,
+                    ..black(38_100)
+                }),
+                effects: shadow.clone(),
+                ..form("ellipse")
+            },
+            PictureLook {
+                outline: Some(Outline::new(accent(1), 38_100)),
+                effects: shadow,
+                ..form("star5")
+            },
+            PictureLook {
+                effects: Effects {
+                    reflection: Some(Reflection::default()),
+                    ..Effects::default()
+                },
+                ..form("round2DiagRect")
+            },
+            PictureLook {
+                effects: Effects {
+                    soft_edge: Some(127_000),
+                    ..Effects::default()
+                },
+                ..plain.clone()
+            },
+            PictureLook {
+                effects: Effects {
+                    glow: Some(Glow {
+                        color: accent(5).with_alpha(Share::of(0.6)),
+                        radius: 101_600,
+                    }),
+                    ..Effects::default()
+                },
+                ..plain.clone()
+            },
+            PictureLook {
+                alpha: 0.4,
+                fill: accent(3).into(),
+                ..plain.clone()
+            },
+            toned(0.4, 0.0),
+            toned(-0.4, 0.0),
+            toned(0.0, 0.5),
+            toned(0.0, -0.5),
+            colors(PictureColors::WASHOUT),
+            recolor(Recolor::Grayscale),
+            recolor(Recolor::BlackAndWhite { threshold: 0.5 }),
+            recolor(Recolor::Duotone {
+                dark: Color::BLACK,
+                light: accent(1).lit(0.4, 0.6),
+            }),
+            recolor(Recolor::Duotone {
+                dark: accent(0).lit(0.5, 0.0),
+                light: Color::WHITE,
+            }),
+            recolor(Recolor::Duotone {
+                dark: accent(4),
+                light: accent(3),
+            }),
+        ];
+        for (i, dressed) in looks.iter().enumerate() {
+            let (column, row) = ((i % 5) as f32, (i / 5) as f32);
+            let place = (column * 150.0 + 30.0, row * 110.0 + 25.0);
+            let crop = Insets::default();
+            draw_picture(
+                &mut sheet.canvas,
+                (PictureId(1), crop),
+                dressed,
+                (90.0, 60.0),
+                Affine::translate(place.0, place.1),
+                &scene,
+            );
+        }
+        sheet.save(format!("{folder}/pictures-{look}.png"));
     }
 }

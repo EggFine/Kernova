@@ -181,7 +181,7 @@ impl Object {
     /// Every picture it shows: the one it is, and those filling it.
     pub fn images(&self) -> Vec<ImageId> {
         match &self.kind {
-            ObjectKind::Picture(picture) => vec![picture.image],
+            ObjectKind::Picture(picture) => picture.images().collect(),
             ObjectKind::Shape(shape) => shape.geometry.fills().filter_map(image_of).collect(),
             ObjectKind::Chart(chart) => {
                 let pictures = chart.pictures().into_iter();
@@ -227,7 +227,7 @@ impl Object {
         match &mut self.kind {
             ObjectKind::Chart(chart) => chart.each_color(f),
             ObjectKind::Shape(shape) => shape.geometry.each_color(f),
-            ObjectKind::Picture(_) => {}
+            ObjectKind::Picture(picture) => picture.look.each_color(f),
         }
     }
 
@@ -236,7 +236,7 @@ impl Object {
         match &mut self.kind {
             ObjectKind::Chart(chart) => chart.each_fill(f),
             ObjectKind::Shape(shape) => shape.geometry.fills_mut().for_each(f),
-            ObjectKind::Picture(_) => {}
+            ObjectKind::Picture(picture) => picture.look.fills_mut().for_each(f),
         }
     }
 
@@ -262,7 +262,7 @@ impl Object {
             )),
             ObjectKind::Chart(_) => Ok(()),
             ObjectKind::Shape(shape) => shape.geometry.check(),
-            ObjectKind::Picture(picture) => picture.crop.check(),
+            ObjectKind::Picture(picture) => picture.check(),
         }
     }
 

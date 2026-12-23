@@ -12,8 +12,8 @@ use gpui_kit::{
 };
 use kernova_format::PresentationFormat;
 use kernova_slides::{
-    Alignment, Bullet, Color, Crop, Fill, Frame, Geometry, ImageData, ImageFormat, LineEndKind,
-    Origin, Outline, Picture, Presentation, Shape, ShapeId, ShapeKind, SlideSize, Table, TextBody,
+    Alignment, Bullet, Color, Fill, Frame, Geometry, ImageData, ImageFormat, LineEndKind, Origin,
+    Outline, Picture, Presentation, Shape, ShapeId, ShapeKind, SlideSize, Table, TextBody,
     TextParagraph, TextRun, VerticalAnchor,
 };
 use neo_look::{Look, Motion};
@@ -237,10 +237,7 @@ pub(crate) fn sample() -> Presentation {
                     ShapeId(0),
                     "Picture",
                     inches(6.4, 2.0, 6.0, 3.375),
-                    ShapeKind::Picture(Picture {
-                        image,
-                        crop: Crop::default(),
-                    }),
+                    ShapeKind::Picture(Picture::from(image)),
                 ),
             )?;
 

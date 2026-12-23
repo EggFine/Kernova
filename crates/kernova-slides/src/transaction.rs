@@ -485,10 +485,7 @@ impl Tx<'_> {
             ShapeId(0),
             format!("Picture {number}"),
             frame,
-            ShapeKind::Picture(Picture {
-                image,
-                crop: Crop::default(),
-            }),
+            ShapeKind::Picture(image.into()),
         );
         self.add_shape(slide, shape)
     }
@@ -622,47 +619,66 @@ impl Tx<'_> {
     }
 
     /// Fills a shape: with a colour, a gradient, a pattern or a picture, or
-    /// with [`Fill::None`] nothing.
+    /// with [`Fill::None`] nothing. A picture's fill is behind it.
     pub fn set_fill(&mut self, id: ShapeId, fill: impl Into<Fill>) -> Result<(), EditError> {
-        self.geometry_of(id)?;
+        self.has_look(id)?;
         let fill = fill.into();
-        self.update_shape(id, |shape| {
-            if let ShapeKind::Geometry(geometry) = &mut shape.kind {
-                geometry.fill = fill;
-            }
+        self.update_shape(id, |shape| match &mut shape.kind {
+            ShapeKind::Geometry(geometry) => geometry.fill = fill,
+            ShapeKind::Picture(picture) => picture.look.fill = fill,
+            ShapeKind::Table(_) => {}
         })
     }
 
-    /// Sets a shape's line, or with `None` takes it away.
+    /// Sets a shape's or a picture's line, or with `None` takes it away.
     pub fn set_outline(&mut self, id: ShapeId, outline: Option<Outline>) -> Result<(), EditError> {
-        self.geometry_of(id)?;
-        self.update_shape(id, |shape| {
-            if let ShapeKind::Geometry(geometry) = &mut shape.kind {
-                geometry.outline = outline;
-            }
+        self.has_look(id)?;
+        self.update_shape(id, |shape| match &mut shape.kind {
+            ShapeKind::Geometry(geometry) => geometry.outline = outline,
+            ShapeKind::Picture(picture) => picture.look.outline = outline,
+            ShapeKind::Table(_) => {}
         })
     }
 
-    /// Gives a shape a shadow, a glow and the other effects, in place of
+    /// Gives a shape or a picture a shadow, a glow and the other effects, in place of
     /// those it has.
     pub fn set_effects(&mut self, id: ShapeId, effects: Effects) -> Result<(), EditError> {
-        self.geometry_of(id)?;
-        self.update_shape(id, |shape| {
-            if let ShapeKind::Geometry(geometry) = &mut shape.kind {
-                geometry.effects = effects;
-            }
+        self.has_look(id)?;
+        self.update_shape(id, |shape| match &mut shape.kind {
+            ShapeKind::Geometry(geometry) => geometry.effects = effects,
+            ShapeKind::Picture(picture) => picture.look.effects = effects,
+            ShapeKind::Table(_) => {}
         })
+    }
+
+    /// Checks that a shape has a fill, a line and effects of its own.
+    fn has_look(&self, id: ShapeId) -> Result<(), EditError> {
+        let shape = self.pres.shape(id).ok_or(EditError::ShapeNotFound(id))?;
+        match shape.kind {
+            ShapeKind::Table(_) => Err(EditError::WrongShapeKind(id, "fill, outline or effects")),
+            _ => Ok(()),
+        }
     }
 
     /// Crops a picture.
     pub fn set_crop(&mut self, id: ShapeId, crop: Crop) -> Result<(), EditError> {
+        self.update_picture(id, |picture| picture.crop = crop)
+    }
+
+    /// Changes a picture: its crop, what it is cut to, its colours, its
+    /// line and its effects.
+    pub fn update_picture(
+        &mut self,
+        id: ShapeId,
+        f: impl FnOnce(&mut Picture),
+    ) -> Result<(), EditError> {
         let shape = self.pres.shape(id).ok_or(EditError::ShapeNotFound(id))?;
         if !matches!(shape.kind, ShapeKind::Picture(_)) {
             return Err(EditError::WrongShapeKind(id, "picture"));
         }
         self.update_shape(id, |shape| {
             if let ShapeKind::Picture(picture) = &mut shape.kind {
-                picture.crop = crop;
+                f(picture);
             }
         })
     }
@@ -750,15 +766,6 @@ impl Tx<'_> {
     fn text_of(&self, id: ShapeId) -> Result<&TextBody, EditError> {
         let shape = self.pres.shape(id).ok_or(EditError::ShapeNotFound(id))?;
         shape.text().ok_or(EditError::WrongShapeKind(id, "text"))
-    }
-
-    fn geometry_of(&self, id: ShapeId) -> Result<&Geometry, EditError> {
-        let shape = self.pres.shape(id).ok_or(EditError::ShapeNotFound(id))?;
-        match &shape.kind {
-            ShapeKind::Geometry(geometry) => Some(geometry),
-            _ => None,
-        }
-        .ok_or(EditError::WrongShapeKind(id, "fill, outline or effects"))
     }
 
     /// The number for a new shape's name, one more than the slide has

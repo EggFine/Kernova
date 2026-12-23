@@ -220,10 +220,7 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng) -> Result<(), EditError> {
             let images: Vec<ImageId> = tx.presentation().images().keys().copied().collect();
             tx.update_shape(shape, |shape| {
                 shape.kind = match rng.below(3) {
-                    0 if !images.is_empty() => ShapeKind::Picture(Picture {
-                        image: *rng.one(&images),
-                        crop: Crop::default(),
-                    }),
+                    0 if !images.is_empty() => ShapeKind::Picture(Picture::from(*rng.one(&images))),
                     1 => ShapeKind::Geometry(Geometry::default()),
                     _ => ShapeKind::Table(Table::new(2 + rng.below(2) as usize, 3, 100, 100)),
                 };

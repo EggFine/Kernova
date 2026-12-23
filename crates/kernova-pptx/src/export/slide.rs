@@ -255,8 +255,9 @@ impl ShapeWriter<'_> {
         self.w.close("p:cNvPicPr");
         self.placeholder(shape);
         self.w.close("p:nvPicPr");
+        let look = &picture.look;
         self.w.open("p:blipFill", &[]);
-        self.w.empty("a:blip", &[("r:embed", &rid)]);
+        shapes::blip(self.w, &rid, &look.colors, look.alpha, &Spelled::of);
         if !picture.crop.is_none() {
             let side = |v: f64| ((v * 100_000.0).round() as i64).to_string();
             let (l, t, r, b) = (
@@ -274,9 +275,24 @@ impl ShapeWriter<'_> {
         self.w.close("p:blipFill");
         self.w.open("p:spPr", &[]);
         xfrm(self.w, "a:xfrm", &shape.frame);
-        self.w.open("a:prstGeom", &[("prst", "rect")]);
-        self.w.empty("a:avLst", &[]);
-        self.w.close("a:prstGeom");
+        let form = &look.form;
+        match &form.custom {
+            Some(custom) => shapes::form::custom(self.w, custom.custom()),
+            None => {
+                let adjustments = form.adjustments.iter();
+                let adjustments = adjustments.map(|each| (each.name.as_str(), each.value));
+                shapes::form::preset(self.w, &form.preset, adjustments);
+            }
+        }
+        if !look.fill.is_none() {
+            let rels = &mut self.rels.pictures(self.pres);
+            shapes::fill(self.w, &look.fill, &Spelled::of, rels);
+        }
+        if let Some(outline) = &look.outline {
+            let rels = &mut self.rels.pictures(self.pres);
+            shapes::outline(self.w, outline, &Spelled::of, rels);
+        }
+        shapes::effects(self.w, &look.effects, &Spelled::of);
         self.w.close("p:spPr");
         self.w.close("p:pic");
     }

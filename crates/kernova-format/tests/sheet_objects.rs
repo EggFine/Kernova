@@ -3,8 +3,8 @@
 use kernova_chart::ChartKind;
 use kernova_format::native::{export_workbook, import_workbook};
 use kernova_sheet::{
-    Anchor, Color, Corner, Crop, Geometry, ImageData, Object, ObjectKind, Origin, Picture,
-    SheetShape, ThemeSlot, Workbook,
+    Anchor, Color, Corner, Geometry, ImageData, Object, ObjectKind, Origin, Picture, SheetShape,
+    ThemeSlot, Workbook,
 };
 
 fn png() -> Vec<u8> {
@@ -66,10 +66,7 @@ fn book() -> Workbook {
         let image = tx.add_image(ImageData::from_bytes(png()).unwrap())?;
         // One that nothing shows is not worth saving.
         tx.add_image(ImageData::from_bytes([png(), vec![0]].concat()).unwrap())?;
-        let picture = Picture {
-            image,
-            crop: Crop::default(),
-        };
+        let picture = Picture::from(image);
         let kind = ObjectKind::Picture(Box::new(picture));
         tx.add_object(sheet, Object::new("", over("A20", "C30"), kind))
     })

@@ -6,8 +6,8 @@ use super::shapes::{Look, SHAPES, look_inputs, preset, resize, table_size};
 use super::text::{paragraphs_input, paragraphs_like, paragraphs_of};
 use super::*;
 use kernova_slides::{
-    Alignment, Crop, ImageData, Picture, Placeholder, PlaceholderKind, Table, TextBody,
-    TextParagraph, VerticalAnchor,
+    Alignment, ImageData, Picture, Placeholder, PlaceholderKind, Table, TextBody, TextParagraph,
+    VerticalAnchor,
 };
 
 /// The tools of this file.
@@ -400,10 +400,7 @@ fn add_slide_picture(args: &Args, open: &OpenPresentation) -> Result<PreparedEdi
         ShapeId(0),
         format!("Picture {}", number(slide)),
         frame,
-        ShapeKind::Picture(Picture {
-            image: kernova_slides::ImageId(0),
-            crop: Crop::default(),
-        }),
+        ShapeKind::Picture(Picture::from(kernova_slides::ImageId(0))),
     );
     if !place.is_empty() {
         resize(&mut shape, place.width, place.height);

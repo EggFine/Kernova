@@ -173,6 +173,7 @@ impl Mark {
                     fill: fill.clone(),
                     outline: line.clone(),
                     effects: effects.as_deref().cloned().unwrap_or_default(),
+                    ..ShapeStyle::default()
                 };
                 draw_shape(
                     canvas,

@@ -291,10 +291,7 @@ fn random_object(tx: &mut Tx<'_>, sheet: SheetId, rng: &mut Rng) -> Result<(), E
                     bytes: data.into(),
                 };
                 let image = tx.add_image(image)?;
-                ObjectKind::Picture(Box::new(Picture {
-                    image,
-                    crop: Crop::default(),
-                }))
+                ObjectKind::Picture(Box::new(Picture::from(image)))
             }
             1 => ObjectKind::Shape(Box::new(SheetShape {
                 text_from: reference(tx.workbook(), rng),
