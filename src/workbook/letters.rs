@@ -205,7 +205,14 @@ mod tests {
 
     #[test]
     fn fonts_that_are_not_there_are_stood_in_for() {
-        let names = ["Carlito", "Noto Sans CJK SC", "DejaVu Sans"];
+        // With one that each system falls back on.
+        let names = [
+            "Carlito",
+            "Noto Sans CJK SC",
+            "DejaVu Sans",
+            "Segoe UI",
+            "Helvetica",
+        ];
         let letters = Letters {
             fonts: Some(FontBook::new(names.map(str::to_owned))),
             ..Letters::default()

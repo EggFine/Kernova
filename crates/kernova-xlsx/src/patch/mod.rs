@@ -502,7 +502,7 @@ impl Patch<'_, '_> {
             .iter()
             .map(|id| self.base.workbook.style(*id).clone())
             .collect();
-        let mut styles = Styles::new(styles_tree, now, looks);
+        let mut styles = Styles::new(styles_tree, now, self.base.has_theme, looks);
         let strings_part = self.base.strings.clone();
         let bytes = match &strings_part {
             Some(part) => self.editor.read(part)?,
@@ -727,7 +727,14 @@ impl Patch<'_, '_> {
         }
         sheet::follow_links(root, follow, id, &address, arrived);
         if let Some(now) = now {
-            sheet::update_props(root, follow, id, base.props(), now.props());
+            sheet::update_props(
+                root,
+                follow,
+                id,
+                base.props(),
+                now.props(),
+                self.base.has_theme,
+            );
             let used = follow.now.used_range(id);
             if let Some(range) = used
                 && let Some(dimension) = root.child_mut("x:dimension")

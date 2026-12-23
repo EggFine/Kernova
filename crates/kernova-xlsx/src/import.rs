@@ -2,9 +2,8 @@
 
 use crate::XlsxError;
 use crate::arrays::{Filled, Marks, meant};
-use crate::vocab::{
-    DEFAULT_THEME, PORTABLE_FORMATS, border_kind, border_style_name, builtin_format, indexed_color,
-};
+use crate::colors::{Colors, theme_colors};
+use crate::vocab::{PORTABLE_FORMATS, border_kind, border_style_name, builtin_format};
 use crate::xstring::decode;
 use kernova_ooxml::package::{Relationship, rel_type};
 use kernova_ooxml::xml::{Element, parse_with};
@@ -14,7 +13,7 @@ use kernova_sheet::formula::{Names, offset_text, parse};
 use kernova_sheet::{
     AutoFilter, BorderLine, Borders, Calculation, Cell, CellContent, CellError, CellRange, CellRef,
     CellStyle, Color, ColumnFilter, Condition, Extent, FilterOp, HAlign, Metadata, PageScale,
-    Paper, SheetProps, StyleId, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable,
+    Paper, SheetProps, StyleId, Theme, VAlign, Value, Workbook, WorkbookBuilder, is_evaluable,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -191,6 +190,8 @@ pub(crate) struct Read {
     pub marks: Marks,
     /// The workbook's style for each cell format of the file.
     pub formats: Vec<StyleId>,
+    /// Whether it has a theme, whose colours formats may name.
+    pub has_theme: bool,
 }
 
 pub(crate) struct SheetPart {
@@ -234,19 +235,25 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
     }
     let rels = reader.package.relationships(&main)?;
     let theme = match rels.part_of_type(rel_type::THEME).map(str::to_owned) {
-        Some(part) => reader
-            .xml(&part)?
-            .map(|t| theme_colors(&t))
-            .unwrap_or(DEFAULT_THEME),
-        None => DEFAULT_THEME,
+        Some(part) => reader.xml(&part)?,
+        None => None,
+    };
+    let has_theme = theme.is_some();
+    // Its colours; its fonts are not read yet.
+    let theme = Theme {
+        colors: theme.as_ref().map(theme_colors).unwrap_or_default(),
+        ..Theme::default()
     };
     let mut builder = Workbook::builder();
     let styles_part = rels.part_of_type(rel_type::STYLES).map(str::to_owned);
-    let formats = match &styles_part {
-        Some(part) => match reader.xml(part)? {
-            Some(styles) => read_styles(&styles, &theme, &mut builder, &mut warnings),
-            None => Formats::default(),
-        },
+    let styles_xml = match &styles_part {
+        Some(part) => reader.xml(part)?,
+        None => None,
+    };
+    let colors = Colors::new(&theme, styles_xml.as_ref());
+    builder.theme(theme);
+    let formats = match &styles_xml {
+        Some(styles) => read_styles(styles, &colors, &mut builder, &mut warnings),
         None => Formats::default(),
     };
     let strings_part = rels
@@ -331,7 +338,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
     let shared = Shared {
         strings: &strings,
         formats: &formats,
-        theme: &theme,
+        colors: &colors,
         from_1904: calculation.from_1904,
         text_left: &text_left,
         names: &names,
@@ -420,6 +427,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         metadata: metadata_part,
         marks,
         formats: formats.styles,
+        has_theme,
     })
 }
 
@@ -481,91 +489,6 @@ fn read_core(core: &Element) -> Metadata {
         keywords: get("cp:keywords"),
         description: get("dc:description"),
     }
-}
-
-fn theme_colors(theme: &Element) -> [Color; 12] {
-    let mut colors = DEFAULT_THEME;
-    let Some(scheme) = theme
-        .child("a:themeElements")
-        .and_then(|e| e.child("a:clrScheme"))
-    else {
-        return colors;
-    };
-    // SpreadsheetML numbers lt1 before dk1, and lt2 before dk2.
-    let order = [
-        "a:lt1",
-        "a:dk1",
-        "a:lt2",
-        "a:dk2",
-        "a:accent1",
-        "a:accent2",
-        "a:accent3",
-        "a:accent4",
-        "a:accent5",
-        "a:accent6",
-        "a:hlink",
-        "a:folHlink",
-    ];
-    for (i, name) in order.iter().enumerate() {
-        let Some(entry) = scheme.child(name) else {
-            continue;
-        };
-        let hex = entry
-            .child("a:srgbClr")
-            .and_then(|c| c.attr("val"))
-            .or_else(|| entry.child("a:sysClr").and_then(|c| c.attr("lastClr")));
-        if let Some(color) = hex.and_then(Color::from_hex) {
-            colors[i] = color;
-        }
-    }
-    colors
-}
-
-/// A colour element's colour: `rgb`, `theme` with its `tint`, or
-/// `indexed`. `None` for automatic colours.
-fn color_of(element: &Element, theme: &[Color; 12]) -> Option<Color> {
-    if element
-        .attr("auto")
-        .is_some_and(|v| v == "1" || v == "true")
-    {
-        return None;
-    }
-    let base = if let Some(rgb) = element.attr("rgb") {
-        let hex = if rgb.len() == 8 { &rgb[2..] } else { rgb };
-        Color::from_hex(hex)?
-    } else if let Some(index) = element.attr("theme").and_then(|t| t.parse::<usize>().ok()) {
-        *theme.get(index)?
-    } else {
-        let index = element
-            .attr("indexed")
-            .and_then(|t| t.parse::<u32>().ok())?;
-        if index == 64 {
-            return None;
-        }
-        indexed_color(index)?
-    };
-    let tint: f64 = element
-        .attr("tint")
-        .and_then(|t| t.parse().ok())
-        .unwrap_or(0.0);
-    if tint == 0.0 || !tint.is_finite() {
-        return Some(base);
-    }
-    let tint = tint.clamp(-1.0, 1.0);
-    let channel = |c: u8| {
-        let c = f64::from(c);
-        let v = if tint < 0.0 {
-            c * (1.0 + tint)
-        } else {
-            c + (255.0 - c) * tint
-        };
-        v.round().clamp(0.0, 255.0) as u8
-    };
-    Some(Color::rgb(
-        channel(base.r),
-        channel(base.g),
-        channel(base.b),
-    ))
 }
 
 fn flag(element: Option<&Element>) -> bool {
@@ -655,7 +578,7 @@ impl Plain {
 /// Reads styles.xml's cell formats into workbook styles.
 fn read_styles(
     styles: &Element,
-    theme: &[Color; 12],
+    colors: &Colors,
     builder: &mut WorkbookBuilder,
     warnings: &mut Warnings,
 ) -> Formats {
@@ -696,7 +619,7 @@ fn read_styles(
                     italic: flag(font.child("x:i")),
                     underline: flag(font.child("x:u")),
                     strike: flag(font.child("x:strike")),
-                    color: font.child("x:color").and_then(|c| color_of(c, theme)),
+                    color: font.child("x:color").and_then(|c| colors.of_text(c)),
                 })
                 .collect()
         })
@@ -710,13 +633,13 @@ fn read_styles(
                         match pattern.attr("patternType") {
                             Some("solid") => pattern
                                 .child("x:fgColor")
-                                .and_then(|c| color_of(c, theme))
+                                .and_then(|c| colors.read(c))
                                 .or(Some(Color::BLACK)),
                             None | Some("none") => None,
                             Some("gray125") | Some("gray0625") => None,
                             Some(_) => {
                                 warnings.add("pattern", "单元格的图案填充显示成纯色。");
-                                pattern.child("x:fgColor").and_then(|c| color_of(c, theme))
+                                pattern.child("x:fgColor").and_then(|c| colors.read(c))
                             }
                         }
                     } else if fill.child("x:gradientFill").is_some() {
@@ -724,7 +647,7 @@ fn read_styles(
                         fill.child("x:gradientFill")
                             .and_then(|g| g.child("x:stop"))
                             .and_then(|s| s.child("x:color"))
-                            .and_then(|c| color_of(c, theme))
+                            .and_then(|c| colors.read(c))
                     } else {
                         None
                     }
@@ -742,7 +665,7 @@ fn read_styles(
                         let kind = border_kind(side.attr("style")?)?;
                         Some(BorderLine {
                             kind,
-                            color: side.child("x:color").and_then(|c| color_of(c, theme)),
+                            color: side.child("x:color").and_then(|c| colors.read(c)),
                         })
                     };
                     Borders {
@@ -800,7 +723,7 @@ fn read_styles(
             style.italic = font.italic;
             style.underline = font.underline;
             style.strike = font.strike;
-            style.color = font.color.filter(|c| *c != Color::BLACK);
+            style.color = font.color;
         }
         style.fill = fills.get(index("fillId")).copied().flatten();
         style.borders = borders.get(index("borderId")).copied().unwrap_or_default();
@@ -1111,7 +1034,7 @@ struct Line {
 struct Shared<'a> {
     strings: &'a [String],
     formats: &'a Formats,
-    theme: &'a [Color; 12],
+    colors: &'a Colors,
     /// Whether days are counted from 1904.
     from_1904: bool,
     /// The bytes that texts and formulas may still come to.
@@ -1348,13 +1271,13 @@ fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead,
         several,
         ..
     } = rows;
-    let (xml, theme) = (&xml, shared.theme);
+    let (xml, colors) = (&xml, shared.colors);
     let warnings = &mut warnings;
     let mut props = SheetProps::default();
     if let Some(color) = xml
         .child("x:sheetPr")
         .and_then(|p| p.child("x:tabColor"))
-        .and_then(|c| color_of(c, theme))
+        .and_then(|c| colors.read(c))
     {
         props.tab_color = Some(color);
     }

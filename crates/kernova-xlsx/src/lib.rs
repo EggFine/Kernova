@@ -11,6 +11,7 @@
 //! loss. A workbook Kernova wrote reads back unchanged.
 
 mod arrays;
+mod colors;
 mod export;
 mod import;
 mod patch;

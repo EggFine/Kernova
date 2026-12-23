@@ -2,6 +2,7 @@
 
 use crate::XlsxError;
 use crate::arrays::{METADATA, METADATA_CT};
+use crate::colors::attributes;
 use crate::vocab::{
     BUILTIN_FORMATS, CT_NS, MAIN_NS, PKG_REL_NS, PORTABLE_FORMATS, REL_NS, REL_TYPE,
     border_style_name,
@@ -490,8 +491,18 @@ fn workbook_rels(sheets: usize, spills: bool) -> String {
     w.finish()
 }
 
-fn argb(color: Color) -> String {
-    format!("FF{}", color.to_hex())
+/// Whether the files written here have a theme. Without one Excel takes a
+/// place in it for another colour, so that every colour is written as it
+/// looks.
+const HAS_THEME: bool = false;
+
+/// An element that gives a colour.
+fn colored(w: &mut Writer, name: &str, color: Color) {
+    let attributes = attributes(color, HAS_THEME);
+    let attributes = attributes
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()));
+    w.empty(name, &attributes.collect::<Vec<_>>());
 }
 
 /// A font as styles.xml keeps it.
@@ -622,7 +633,7 @@ impl Styles {
             }
             w.empty("sz", &[("val", &number(f64::from(font.size)))]);
             match font.color {
-                Some(color) => w.empty("color", &[("rgb", &argb(color))]),
+                Some(color) => colored(&mut w, "color", color),
                 None => w.empty("color", &[("theme", "1")]),
             }
             w.empty("name", &[("val", &font.name)]);
@@ -638,7 +649,7 @@ impl Styles {
                 (1, _) => w.empty("patternFill", &[("patternType", "gray125")]),
                 (_, Some(color)) => {
                     w.open("patternFill", &[("patternType", "solid")]);
-                    w.empty("fgColor", &[("rgb", &argb(*color))]);
+                    colored(&mut w, "fgColor", *color);
                     w.empty("bgColor", &[("indexed", "64")]);
                     w.close("patternFill");
                 }
@@ -761,7 +772,7 @@ fn border_side(w: &mut Writer, name: &str, side: Option<BorderLine>) {
         Some(line) => {
             w.open(name, &[("style", border_style_name(line.kind))]);
             match line.color {
-                Some(color) => w.empty("color", &[("rgb", &argb(color))]),
+                Some(color) => colored(w, "color", color),
                 None => w.empty("color", &[("indexed", "64")]),
             }
             w.close(name);
@@ -832,7 +843,7 @@ fn worksheet(
     if props.tab_color.is_some() || fit {
         w.open("sheetPr", &[]);
         if let Some(color) = props.tab_color {
-            w.empty("tabColor", &[("rgb", &argb(color))]);
+            colored(&mut w, "tabColor", color);
         }
         if fit {
             w.empty("pageSetUpPr", &[("fitToPage", "1")]);

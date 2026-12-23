@@ -3,7 +3,8 @@
 
 use kernova_ooxml::PackageWriter;
 use kernova_sheet::{
-    Borders, CellError, CellRange, CellRef, CellStyle, Color, HAlign, Origin, Value, Workbook,
+    Borders, CellError, CellRange, CellRef, CellStyle, Color, HAlign, Origin, ThemeColor,
+    ThemeSlot, Value, Workbook,
 };
 use std::process::Command;
 
@@ -343,7 +344,8 @@ fn dates_in_1904_and_theme_and_indexed_colours() {
     assert_eq!(wb.value(s, at("A1")), Value::Number(0.0));
     assert_eq!(wb.display(s, at("A1")), "1904/1/1");
     let date = wb.cell_style(s, at("A1"));
-    assert_eq!(date.fill, Some(Color::rgb(0x44, 0x72, 0xC4)));
+    assert_eq!(date.fill, Some(Color::theme(ThemeSlot::Accent1)));
+    assert_eq!(date.fill.unwrap().to_hex(), "4472C4");
     assert_eq!(date.color, Some(Color::rgb(0xFF, 0, 0)));
     assert!(date.bold);
     assert_eq!(date.font.as_deref(), Some("宋体"));
@@ -357,7 +359,8 @@ fn dates_in_1904_and_theme_and_indexed_colours() {
         Some(kernova_sheet::BorderKind::Dashed)
     );
     let tinted = wb.cell_style(s, at("B1"));
-    assert_eq!(tinted.fill, Some(Color::rgb(0xA2, 0xB9, 0xE2)));
+    let half = ThemeColor::lighter(ThemeSlot::Accent1, 0.5);
+    assert_eq!(tinted.fill, Some(Color::theme(half)));
     assert_eq!(tinted.h_align, HAlign::Right);
     assert!(tinted.wrap);
     assert_eq!(tinted.number_format, None);

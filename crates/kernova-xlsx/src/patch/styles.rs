@@ -1,6 +1,7 @@
 //! styles.xml: the file's formats stay as they are, and a cell format the
 //! workbook needs is made from the one it started as.
 
+use crate::colors::attributes;
 use crate::vocab::{BUILTIN_FORMATS, PORTABLE_FORMATS, border_style_name};
 use kernova_ooxml::tree::{Elem, Scope, Tree};
 use kernova_sheet::{BorderLine, CellStyle, Color, HAlign, StyleId, VAlign, Workbook};
@@ -56,6 +57,8 @@ pub(super) struct Styles<'a> {
     tree: Tree,
     changed: bool,
     now: &'a Workbook,
+    /// Whether the file has a theme.
+    has_theme: bool,
     /// How each format of the file looks.
     looks: Vec<CellStyle>,
     /// The format for each style of the workbook, once one is found.
@@ -111,13 +114,14 @@ impl SameStyles {
 
 impl<'a> Styles<'a> {
     /// `looks` are the styles the file's formats were read as.
-    pub fn new(tree: Tree, now: &'a Workbook, looks: Vec<CellStyle>) -> Self {
+    pub fn new(tree: Tree, now: &'a Workbook, has_theme: bool, looks: Vec<CellStyle>) -> Self {
         // The workbook's first style is what a cell without a format has.
         let found = HashMap::from([(StyleId::DEFAULT, 0)]);
         Styles {
             tree,
             changed: false,
             now,
+            has_theme,
             looks,
             found,
             over: HashMap::new(),
@@ -233,7 +237,7 @@ impl<'a> Styles<'a> {
             let font = self
                 .item("x:fonts", "x:font", part(&xf, "fontId"))
                 .unwrap_or_else(|| Elem::new(&scope, "x:font"));
-            let font = font_like(font, &look, style);
+            let font = font_like(font, &look, style, self.has_theme);
             let id = self.add("x:fonts", font);
             xf.set_attr("fontId", id.to_string());
             xf.set_attr("applyFont", "1");
@@ -245,7 +249,7 @@ impl<'a> Styles<'a> {
                     let fill = Elem::new(&scope, "x:fill").holding(
                         Elem::new(&scope, "x:patternFill")
                             .with("patternType", "solid")
-                            .holding(Elem::new(&scope, "x:fgColor").with("rgb", argb(color)))
+                            .holding(colored(&scope, "x:fgColor", color, self.has_theme))
                             .holding(Elem::new(&scope, "x:bgColor").with("indexed", "64")),
                     );
                     self.add("x:fills", fill)
@@ -272,7 +276,7 @@ impl<'a> Styles<'a> {
                         name
                     };
                     let side: Option<BorderLine> = new;
-                    border.put(border_side_elem(&scope, name, side), SIDES);
+                    border.put(border_side_elem(&scope, name, side, self.has_theme), SIDES);
                 }
             }
             let id = self.add("x:borders", border);
@@ -350,27 +354,34 @@ fn first_of(scope: &Arc<Scope>, list: &str) -> Vec<Elem> {
     }
 }
 
-fn border_side_elem(scope: &Arc<Scope>, name: &str, side: Option<BorderLine>) -> Elem {
+fn border_side_elem(
+    scope: &Arc<Scope>,
+    name: &str,
+    side: Option<BorderLine>,
+    has_theme: bool,
+) -> Elem {
     let elem = Elem::new(scope, name);
     match side {
         None => elem,
-        Some(line) => {
-            let color = Elem::new(scope, "x:color");
-            elem.with("style", border_style_name(line.kind))
-                .holding(match line.color {
-                    Some(rgb) => color.with("rgb", argb(rgb)),
-                    None => color.with("indexed", "64"),
-                })
-        }
+        Some(line) => elem
+            .with("style", border_style_name(line.kind))
+            .holding(match line.color {
+                Some(color) => colored(scope, "x:color", color, has_theme),
+                None => Elem::new(scope, "x:color").with("indexed", "64"),
+            }),
     }
 }
 
-fn argb(color: Color) -> String {
-    format!("FF{}", color.to_hex())
+/// An element that gives a colour.
+pub(super) fn colored(scope: &Arc<Scope>, name: &str, color: Color, has_theme: bool) -> Elem {
+    let attributes = attributes(color, has_theme).into_iter();
+    attributes.fold(Elem::new(scope, name), |elem, (name, value)| {
+        elem.with(name, value)
+    })
 }
 
 /// `font` with what differs between `look` and `style` changed.
-fn font_like(mut font: Elem, look: &CellStyle, style: &CellStyle) -> Elem {
+fn font_like(mut font: Elem, look: &CellStyle, style: &CellStyle, has_theme: bool) -> Elem {
     let scope = font.scope().clone();
     for (name, on, was) in [
         ("x:b", style.bold, look.bold),
@@ -391,10 +402,9 @@ fn font_like(mut font: Elem, look: &CellStyle, style: &CellStyle) -> Elem {
         font.put(Elem::new(&scope, "x:sz").with("val", size), FONT);
     }
     if style.color != look.color {
-        let color = Elem::new(&scope, "x:color");
         let color = match style.color {
-            Some(color_) => color.with("rgb", argb(color_)),
-            None => color.with("theme", "1"),
+            Some(color) => colored(&scope, "x:color", color, has_theme),
+            None => Elem::new(&scope, "x:color").with("theme", "1"),
         };
         font.put(color, FONT);
     }
