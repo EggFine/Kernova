@@ -114,7 +114,7 @@ impl Spacing {
 }
 
 /// A number as the form shows it: at most two decimals, no trailing zeros.
-fn number_text(value: f32) -> String {
+pub(super) fn number_text(value: f32) -> String {
     let text = format!("{value:.2}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" {
@@ -185,7 +185,7 @@ impl Number {
 
 /// What the dialog changes, field by field: `None` leaves it as it is.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Change {
+pub(super) struct Change {
     alignment: Option<Alignment>,
     /// The left indent and the first line's, together: they are entered
     /// together.
@@ -205,7 +205,7 @@ impl Change {
         *self == Change::default()
     }
 
-    fn apply(&self, props: &mut ParagraphProps) {
+    pub(super) fn apply(&self, props: &mut ParagraphProps) {
         if let Some(alignment) = self.alignment {
             props.alignment = Some(alignment);
         }
@@ -240,8 +240,9 @@ impl Change {
     }
 }
 
-/// The dialog's state while it is open.
-struct ParagraphForm {
+/// The dialog's state while it is open, and the 段落 page of a style's
+/// dialog.
+pub(super) struct ParagraphForm {
     /// One character, in points. The indent fields are in characters.
     character_width: f32,
     alignment: (Alignment, Alignment),
@@ -261,10 +262,17 @@ struct ParagraphForm {
     keep_lines: (bool, bool),
     widow_control: (bool, bool),
     error: Option<SharedString>,
+    /// Whether the names are beside the fields, which takes less room.
+    is_compact: bool,
 }
 
 impl ParagraphForm {
-    fn new(
+    pub(super) fn compact(mut self) -> Self {
+        self.is_compact = true;
+        self
+    }
+
+    pub(super) fn new(
         props: &ParagraphProps,
         character_width: f32,
         window: &mut Window,
@@ -315,6 +323,7 @@ impl ParagraphForm {
             keep_lines: (keep_lines, keep_lines),
             widow_control: (widow_control, widow_control),
             error: None,
+            is_compact: false,
         }
     }
 
@@ -362,14 +371,14 @@ impl ParagraphForm {
     }
 
     /// What the form changes, or `None` after showing why it cannot be used.
-    fn validated(&mut self, cx: &mut Context<Self>) -> Option<Change> {
+    pub(super) fn validated(&mut self, cx: &mut Context<Self>) -> Option<Change> {
         let result = self.change(cx);
         self.error = result.as_ref().err().cloned();
         cx.notify();
         result.ok()
     }
 
-    fn change(&self, cx: &App) -> Result<Change, SharedString> {
+    pub(super) fn change(&self, cx: &App) -> Result<Change, SharedString> {
         let width = self.character_width;
         let mut change = Change::default();
         if self.alignment.1 != self.alignment.0 {
@@ -463,135 +472,148 @@ impl Render for ParagraphForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let special = self.special.1;
         let spacing_unit = self.spacing.1.unit();
-        fields()
-            .child(
-                field().label("对齐方式").child(
-                    Segmented::new("paragraph-alignment")
-                        .small()
-                        .child("左对齐")
-                        .child("居中")
-                        .child("右对齐")
-                        .child("两端对齐")
-                        .selected_index(
-                            ALIGNMENTS
-                                .iter()
-                                .position(|a| *a == self.alignment.1)
-                                .unwrap_or(0),
-                        )
-                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                            this.alignment.1 = ALIGNMENTS[*ix];
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(
-                field().label("缩进").child(
-                    v_flex()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .gap_6()
-                                .child(number("左侧", &self.left, "字符"))
-                                .child(number("右侧", &self.right, "字符")),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_3()
-                                .child(
-                                    Segmented::new("paragraph-special")
-                                        .small()
-                                        .child("无")
-                                        .child("首行缩进")
-                                        .child("悬挂缩进")
-                                        .selected_index(
-                                            SPECIALS
-                                                .iter()
-                                                .position(|s| *s == special)
-                                                .unwrap_or(0),
-                                        )
-                                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                                            this.set_special(SPECIALS[*ix], window, cx)
-                                        })),
-                                )
-                                .when(special != Special::None, |row| {
-                                    row.child(div().w(px(120.)).child(
-                                        Input::new(&self.special_by.input).small().suffix("字符"),
-                                    ))
-                                }),
-                        ),
-                ),
-            )
-            .child(
-                field().label("间距").child(
-                    h_flex()
-                        .gap_6()
-                        .child(number("段前", &self.before, "磅"))
-                        .child(number("段后", &self.after, "磅")),
-                ),
-            )
-            .child(
-                field().label("行距").child(
-                    h_flex()
-                        .gap_3()
-                        .child(
-                            div().w(px(156.)).child(
-                                Select::new("line-spacing-kind", self.spacing_kinds.clone())
-                                    .size(SelectSize::Small)
-                                    .selected(Some(self.spacing.1))
-                                    .accessibility_label("行距")
-                                    .on_change(cx.listener(|this, kind: &Spacing, window, cx| {
-                                        this.choose_spacing(*kind, window, cx)
+        let rows: Vec<(&'static str, AnyElement)> = vec![
+            (
+                "对齐方式",
+                Segmented::new("paragraph-alignment")
+                    .joined()
+                    .small()
+                    .child("左对齐")
+                    .child("居中")
+                    .child("右对齐")
+                    .child("两端对齐")
+                    .selected_index(
+                        ALIGNMENTS
+                            .iter()
+                            .position(|a| *a == self.alignment.1)
+                            .unwrap_or(0),
+                    )
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.alignment.1 = ALIGNMENTS[*ix];
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ),
+            (
+                "缩进",
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_6()
+                            .child(number("左侧", &self.left, "字符"))
+                            .child(number("右侧", &self.right, "字符")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                Segmented::new("paragraph-special")
+                                    .joined()
+                                    .small()
+                                    .child("无")
+                                    .child("首行缩进")
+                                    .child("悬挂缩进")
+                                    .selected_index(
+                                        SPECIALS.iter().position(|s| *s == special).unwrap_or(0),
+                                    )
+                                    .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                                        this.set_special(SPECIALS[*ix], window, cx)
                                     })),
-                            ),
-                        )
-                        .when_some(spacing_unit, |row, unit| {
-                            row.child(
-                                div()
-                                    .w(px(120.))
-                                    .child(Input::new(&self.spacing_by.input).small().suffix(unit)),
                             )
-                        }),
-                ),
-            )
-            .child(
-                field().label("分页").child(
-                    // Side by side as in Word: what keeps lines together,
-                    // and what keeps paragraphs together or apart.
-                    h_flex()
-                        .gap_6()
-                        .child(
-                            v_flex()
-                                .gap_2()
-                                .child(self.paging("widow-control", "孤行控制", cx, |form| {
-                                    &mut form.widow_control.1
-                                }))
-                                .child(self.paging("keep-lines", "段中不分页", cx, |form| {
-                                    &mut form.keep_lines.1
-                                })),
-                        )
-                        .child(
-                            v_flex()
-                                .gap_2()
-                                .child(self.paging(
-                                    "keep-with-next",
-                                    "与下段同页",
-                                    cx,
-                                    |form| &mut form.keep_with_next.1,
+                            .when(special != Special::None, |row| {
+                                row.child(div().w(px(120.)).child(
+                                    Input::new(&self.special_by.input).small().suffix("字符"),
                                 ))
-                                .child(self.paging(
-                                    "page-break-before",
-                                    "段前分页",
-                                    cx,
-                                    |form| &mut form.page_break_before.1,
-                                )),
+                            }),
+                    )
+                    .into_any_element(),
+            ),
+            (
+                "间距",
+                h_flex()
+                    .gap_6()
+                    .child(number("段前", &self.before, "磅"))
+                    .child(number("段后", &self.after, "磅"))
+                    .into_any_element(),
+            ),
+            (
+                "行距",
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div().w(px(156.)).child(
+                            Select::new("line-spacing-kind", self.spacing_kinds.clone())
+                                .size(SelectSize::Small)
+                                .selected(Some(self.spacing.1))
+                                .accessibility_label("行距")
+                                .on_change(cx.listener(|this, kind: &Spacing, window, cx| {
+                                    this.choose_spacing(*kind, window, cx)
+                                })),
                         ),
-                ),
-            )
-            .when_some(self.error.clone(), |form, error| {
-                form.child(
-                    field().child(div().text_sm().text_color(cx.theme().danger).child(error)),
-                )
-            })
+                    )
+                    .when_some(spacing_unit, |row, unit| {
+                        row.child(
+                            div()
+                                .w(px(120.))
+                                .child(Input::new(&self.spacing_by.input).small().suffix(unit)),
+                        )
+                    })
+                    .into_any_element(),
+            ),
+            (
+                "分页",
+                // Side by side as in Word: what keeps lines together,
+                // and what keeps paragraphs together or apart.
+                h_flex()
+                    .gap_6()
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(self.paging("widow-control", "孤行控制", cx, |form| {
+                                &mut form.widow_control.1
+                            }))
+                            .child(self.paging("keep-lines", "段中不分页", cx, |form| {
+                                &mut form.keep_lines.1
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(self.paging("keep-with-next", "与下段同页", cx, |form| {
+                                &mut form.keep_with_next.1
+                            }))
+                            .child(self.paging("page-break-before", "段前分页", cx, |form| {
+                                &mut form.page_break_before.1
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+        ];
+        let is_compact = self.is_compact;
+        let error = self.error.clone();
+        let error = error.map(|error| div().text_sm().text_color(cx.theme().danger).child(error));
+        if is_compact {
+            let rows = rows.into_iter().map(|(label, control)| {
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .w(rems(4.))
+                            .h(rems(2.))
+                            .text_sm()
+                            .child(label),
+                    )
+                    .child(div().flex_1().min_w_0().child(control))
+            });
+            return v_flex().gap_3().children(rows).children(error);
+        }
+        let rows = rows.into_iter();
+        fields()
+            .children(rows.map(|(label, control)| field().label(label).child(control)))
+            .children(error.map(|error| field().child(error)))
     }
 }
 
