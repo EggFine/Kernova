@@ -392,6 +392,7 @@ impl Render for FontForm {
             .child(column(
                 "字形",
                 Segmented::new("font-style")
+                    .joined()
                     .small()
                     .child(FONT_STYLES[0].0)
                     .child(FONT_STYLES[1].0)
