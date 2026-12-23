@@ -5,11 +5,12 @@
 
 use super::{EditKind, Editor, EditorEvent, PAGE_GAP, Selection, navigation, per_block::PerBlock};
 use crate::layout::DocumentLayout;
+use crate::pdf::PrintedComments;
 use gpui_kit::base::{ReducedMotion, Transition, TransitionState};
 use gpui_kit::{App, Bounds, Context, Hsla, Pixels, Point, Window, point, px, rgb};
 use kernova_document::{
-    Author, Block, Changes, Comment, CommentThread, Document, Paragraph, Position, Range, StoryId,
-    Transaction,
+    Author, Block, Changes, Comment, CommentThread, Document, Moment, Paragraph, Position, Range,
+    StoryId, Transaction,
 };
 use std::rc::Rc;
 
@@ -118,6 +119,40 @@ pub fn author_color(index: usize) -> Hsla {
     rgb(AUTHOR_COLORS[index % AUTHOR_COLORS.len()]).into()
 }
 
+/// Who wrote a document's comments, in the order of their first ones.
+pub(crate) fn authors_in(doc: &Document) -> Vec<Author> {
+    let mut authors: Vec<Author> = Vec::new();
+    for comment in doc.comments().values() {
+        if !authors.contains(&comment.by.author) {
+            authors.push(comment.by.author.clone());
+        }
+    }
+    authors
+}
+
+/// The line some text starts on, as it is on its page.
+pub(crate) struct Beside {
+    pub page: usize,
+    pub top: Pixels,
+    pub height: Pixels,
+    /// Where all text on the line has ended.
+    pub right: Pixels,
+}
+
+/// Where what is said beside some text belongs.
+pub(crate) fn text_beside(layout: &DocumentLayout, on: Range) -> Option<Beside> {
+    let caret = layout.caret(on.start, false)?;
+    let first = layout.range_rects(on.start, on.end, caret.page..caret.page + 1);
+    let end = first.first().map_or(caret.x, |(_, rect)| rect.right());
+    let page = &layout.pages[caret.page].geometry;
+    Some(Beside {
+        page: caret.page,
+        top: caret.top,
+        height: caret.height,
+        right: (page.margin_left + page.content_width).max(end),
+    })
+}
+
 /// How near two hues may be, of the whole circle, before the colours look
 /// the same.
 const SAME_HUE: f32 = 0.09;
@@ -175,6 +210,15 @@ impl Editor {
         };
         let free = (0..AUTHOR_COLORS.len()).find(is_free);
         self.comments.first_color = free.unwrap_or(0);
+    }
+
+    /// How a PDF shows the comments as they show here, saying when they were
+    /// written as `say_when` does.
+    pub fn printed_comments(&self, say_when: fn(Moment) -> String) -> PrintedComments {
+        PrintedComments {
+            first_color: self.comments.first_color,
+            say_when,
+        }
     }
 
     /// The colour of an author's comments. Someone who has written none has
@@ -235,12 +279,7 @@ impl Editor {
         let blocks = self.doc.blocks().iter().map(|block| block.id);
         let ranges = blocks.zip(by_block.iter().map(Vec::as_slice));
         comments.threads = self.doc.comment_threads_in(ranges).into();
-        comments.authors.clear();
-        for comment in self.doc.comments().values() {
-            if !comments.authors.contains(&comment.by.author) {
-                comments.authors.push(comment.by.author.clone());
-            }
-        }
+        comments.authors = authors_in(&self.doc);
         let is_there = |id: &StoryId| comments.threads.iter().any(|thread| thread.id == *id);
         comments.active = comments.active.filter(is_there);
     }
@@ -350,22 +389,20 @@ impl Editor {
         on: Range,
         pages: &std::ops::Range<usize>,
     ) -> Option<CommentAnchor> {
-        let caret = layout.caret(on.start, false)?;
-        if !pages.contains(&caret.page) {
+        let beside = text_beside(layout, on)?;
+        if !pages.contains(&beside.page) {
             return None;
         }
-        let first = layout.range_rects(on.start, on.end, caret.page..caret.page + 1);
-        let end = first.first().map_or(caret.x, |(_, rect)| rect.right());
-        let corner = self.page_in_window(layout, caret.page);
-        let page = &layout.pages[caret.page].geometry;
-        let text_right = (page.margin_left + page.content_width).max(end);
+        let corner = self.page_in_window(layout, beside.page);
+        let page_width = layout.pages[beside.page].geometry.width;
         let at = |x, y| -> Point<Pixels> { corner + point(x, y) * self.zoom() };
+        let top = at(beside.right, beside.top);
         Some(CommentAnchor {
             id,
-            top: at(caret.x, caret.top).y,
-            bottom: at(caret.x, caret.top + caret.height).y,
-            text_right: at(text_right, caret.top).x,
-            page_right: at(page.width, caret.top).x,
+            top: top.y,
+            bottom: at(beside.right, beside.top + beside.height).y,
+            text_right: top.x,
+            page_right: at(page_width, beside.top).x,
         })
     }
 

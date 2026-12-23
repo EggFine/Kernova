@@ -75,16 +75,7 @@ impl PresentationWindow {
             .map(|at| format!("{at}"));
         let items = effects.iter().enumerate().map(|(at, effect)| {
             let label = effect.map_or("无", Effect::name);
-            let icon = icon(*effect);
-            RibbonGalleryItem::new(format!("{at}"), label).preview(move |_, _| {
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(gpui_kit::component::Icon::new(icon).size_5())
-                    .into_any_element()
-            })
+            RibbonGalleryItem::new(format!("{at}"), label).icon(icon(*effect))
         });
         let shown = cx.entity().downgrade();
         let gallery = RibbonGallery::new("transition-gallery", "切换到此幻灯片")

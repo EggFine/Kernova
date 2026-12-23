@@ -4,7 +4,12 @@
 //! shaped, in the font files they came from, so the PDF shows the lines,
 //! pages, pictures and tables the editor shows. Only what the editor draws
 //! for editing is left out: the selection, search matches, the caret and
-//! the grid lines of tables without borders.
+//! the grid lines of tables without borders. Comments show if they are
+//! [asked for](PdfOptions).
+
+mod comments;
+
+pub use comments::PrintedComments;
 
 use crate::drawing::faces::face_of;
 use crate::fonts::FontBook;
@@ -35,13 +40,25 @@ pub struct PdfFile {
     pub pages: usize,
 }
 
+/// What a PDF shows besides the text.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PdfOptions {
+    /// The comments on it, beside pages made smaller for them. None leaves
+    /// them out.
+    pub comments: Option<PrintedComments>,
+}
+
 /// Lays out `doc` at 100% and writes it as a PDF.
 pub fn export_pdf(
     doc: &Document,
+    options: PdfOptions,
     fonts: &FontBook,
     text_system: &WindowTextSystem,
 ) -> Result<PdfFile, PdfError> {
     let layout = DocumentLayout::new(doc, fonts, text_system);
+    let comments = options.comments;
+    let comments =
+        comments.and_then(|look| comments::Cards::new(doc, &layout, look, fonts, text_system));
     let mut writer = Writer::new(doc, text_system);
     let mut pdf = krilla::Document::new();
     let settings = |page: &Page| {
@@ -60,6 +77,9 @@ pub fn export_pdf(
         pages += 1;
         let mut pdf_page = pdf.start_page_with(settings(page)?);
         let mut surface = pdf_page.surface();
+        if let Some(comments) = &comments {
+            comments.begin_page(&mut surface, index, &page.geometry);
+        }
         writer.page(&mut surface, page);
         for story in layout.page_stories(index, doc, fonts, text_system) {
             let corner = Transform::from_translate(pt(story.at.x), pt(story.at.y));
@@ -67,8 +87,24 @@ pub fn export_pdf(
             writer.page(&mut surface, &story.layout.pages[0]);
             surface.pop();
         }
+        let mut waiting = comments.as_ref().map(|comments| {
+            let geometry = &page.geometry;
+            let waiting = comments.end_page(&mut writer, &mut surface, index, geometry);
+            (comments, waiting)
+        });
         surface.finish();
         pdf_page.finish();
+        while let Some((comments, waiting)) = &mut waiting
+            && !waiting.is_empty()
+        {
+            pages += 1;
+            let number = layout.page_number(index);
+            let mut pdf_page = pdf.start_page_with(settings(page)?);
+            let mut surface = pdf_page.surface();
+            comments.overflow(&mut writer, &mut surface, waiting, number, &page.geometry);
+            surface.finish();
+            pdf_page.finish();
+        }
     }
     let meta = doc.meta();
     let mut metadata = krilla::metadata::Metadata::new()

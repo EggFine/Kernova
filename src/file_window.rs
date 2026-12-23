@@ -79,6 +79,17 @@ pub(crate) trait FileWindow: Sized + 'static {
     /// The file as a PDF, all of it, or why there is none.
     fn pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<PdfFile, String>;
 
+    /// The same with the comments beside its pages or without them, for a
+    /// file that has them there. `None` shows them if they show here.
+    fn pdf_with_comments(
+        &mut self,
+        _: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<PdfFile, String> {
+        self.pdf(window, cx)
+    }
+
     /// Moves the focus to the file.
     fn focus_file(&self, window: &mut Window, cx: &mut App);
 }

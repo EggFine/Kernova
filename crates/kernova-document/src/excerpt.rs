@@ -1,14 +1,15 @@
 //! A part of a document by itself, for whoever may see only that part.
 
 use crate::step::Part;
-use crate::{Block, BlockId, Document, Section, SectionId, TableId};
+use crate::{Block, BlockId, Document, Section, SectionId, StoryId, TableId};
 use std::collections::BTreeSet;
 
 impl Document {
     /// The document with only the paragraphs of the body `kept` picks, which keep their
     /// ids, their order and their formatting, and with nothing the rest of
-    /// it says: no title, author, header, footer, comment or other text
-    /// beside the body, nor a picture none of them shows. `None` when none is picked.
+    /// it says: no title, author, header, footer or other text beside the
+    /// body, but the comments on nothing but them, nor a picture none of
+    /// them shows. `None` when none is picked.
     ///
     /// A table with a cell among them keeps its grid, and the paragraphs of
     /// its other cells stay without their text.
@@ -18,6 +19,7 @@ impl Document {
             .filter(|(id, _)| kept(*id))
             .filter_map(|(_, paragraph)| Some(paragraph.cell?.table))
             .collect();
+        let comments = self.comments_only_on(&kept);
         let mut picked = Vec::new();
         for block in self.blocks() {
             let mut block = block.clone();
@@ -32,7 +34,7 @@ impl Document {
                 paragraph.runs.clear();
             }
             if let Some(paragraph) = block.as_paragraph_mut() {
-                paragraph.retain_comments(|_| false);
+                paragraph.retain_comments(|id| comments.contains(&id));
             }
             picked.push(block);
         }
@@ -69,12 +71,38 @@ impl Document {
         }
         excerpt.remove_blocks(0..excerpt.blocks().len());
         excerpt.add_blocks(0, picked);
+        for id in comments {
+            let (Some(comment), Some(head)) = (self.comment(id), self.place_of(id.0)) else {
+                continue;
+            };
+            let texts = self.all_blocks()[head..self.story_end(head + 1)].to_vec();
+            excerpt.add_blocks(excerpt.all_blocks().len(), texts);
+            excerpt.put_part(Part::Comment(id, comment.clone()));
+        }
         for id in excerpt.referenced_images() {
             if let Some(image) = self.image(id) {
                 excerpt.put_part(Part::Image(id, image.clone()));
             }
         }
         Some(excerpt)
+    }
+
+    /// The comments, with their replies, that are on some of the paragraphs
+    /// `kept` picks and on no other.
+    pub fn comments_only_on(&self, kept: impl Fn(BlockId) -> bool) -> BTreeSet<StoryId> {
+        if self.comments().is_empty() {
+            return BTreeSet::new();
+        }
+        let others: BTreeSet<StoryId> = self
+            .paragraphs()
+            .filter(|(id, _)| !kept(*id))
+            .flat_map(|(_, paragraph)| paragraph.comment_ranges())
+            .map(|(id, _)| id)
+            .collect();
+        let threads = self.comment_threads().into_iter();
+        let own = threads.filter(|thread| !others.contains(&thread.id));
+        own.flat_map(|thread| thread.comments().collect::<Vec<_>>())
+            .collect()
     }
 }
 

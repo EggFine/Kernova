@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 async-channel.workspace = true
 interprocess.workspace = true
+# The local time, for when an agent wrote a comment.
+jiff = "1"
 kernova-document.workspace = true
 kernova-format.workspace = true
 kernova-markdown.workspace = true

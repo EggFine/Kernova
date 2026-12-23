@@ -5,7 +5,7 @@
 //! a gradient or a picture for the chosen slides, 全部应用 and 重置背景).
 
 use super::PresentationWindow;
-use super::fill_menu::FillTarget;
+use crate::looks::{Change, FillMenu, page_presets};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_slides::{
     Fill, Frame, MAX_FONT_SIZE, MAX_SLIDE_SIDE, MIN_FONT_SIZE, MIN_SLIDE_SIDE, RunFormat, Shape,
-    ShapeId, ShapeKind, SlideId, SlideSize, Spacing, TextBody,
+    ShapeId, ShapeKind, SlideId, SlideSize, Spacing, TextBody, picture_fill,
 };
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
 use neo_ui::{
@@ -53,7 +53,7 @@ pub(super) fn cm_text(emu: i64) -> String {
 }
 
 /// A length typed in centimetres, with or without its unit.
-fn parse_cm(text: &str) -> Option<i64> {
+pub(super) fn parse_cm(text: &str) -> Option<i64> {
     let number = text
         .trim()
         .trim_end_matches("厘米")
@@ -392,14 +392,28 @@ impl PresentationWindow {
     /// 设置背景格式: 纯色, 渐变, 图片 or 图案 for the chosen slides, from
     /// the fill menu shapes share.
     fn background_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.home.background.open;
-        let on_open_change = cx.listener(|this, open: &bool, _, cx| {
-            this.open_fill_menu(FillTarget::Background, *open);
-            cx.notify();
-        });
+        let open = self.home.background_open;
+        let theme = self.looks_theme();
+        let shown = cx.entity().downgrade();
+        let menu = FillMenu::new("background", self.background_seen(), theme)
+            .label("背景颜色")
+            .presets(page_presets(&theme))
+            .pictures("幻灯片", {
+                let shown = shown.clone();
+                Rc::new(move |read, window, cx| {
+                    let _ =
+                        shown.update(cx, |this, cx| this.set_background_picture(read, window, cx));
+                })
+            })
+            .on_change(Rc::new(move |change, window, cx| {
+                let _ = shown.update(cx, |this, cx| this.change_backgrounds(change, window, cx));
+            }));
         Popover::new("background-popover")
             .open(open)
-            .on_open_change(on_open_change)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.home.background_open = *open;
+                cx.notify();
+            }))
             .trigger(
                 RibbonButton::new("format-background", IconName::PaintBucket, "设置背景格式")
                     .caret()
@@ -408,11 +422,66 @@ impl PresentationWindow {
                     .selected(open),
             )
             .p_2()
-            .child(self.fill_panel(FillTarget::Background, cx))
+            .child(menu)
+    }
+
+    /// A change from 设置背景格式, made to each chosen slide's background
+    /// as it shows now, in one step to undo.
+    pub(super) fn change_backgrounds(
+        &mut self,
+        change: Change<Fill>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if change.done {
+            self.home.background_open = false;
+        }
+        let chosen = self.chosen_slides(cx);
+        let backgrounds: Vec<(SlideId, Fill)> = self
+            .presentation
+            .slides()
+            .iter()
+            .filter(|slide| chosen.contains(&slide.id))
+            .map(|slide| {
+                let mut fill = self.presentation.background_of(slide);
+                (change.edit)(&mut fill);
+                (slide.id, fill)
+            })
+            .collect();
+        self.mark_setting(change.setting);
+        self.try_edit(window, cx, move |tx| {
+            for (slide, fill) in backgrounds {
+                tx.set_background(slide, Some(fill))?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Makes a picture read from a file the chosen slides' background,
+    /// stretched over them.
+    pub(super) fn set_background_picture(
+        &mut self,
+        read: Result<Vec<u8>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.home.background_open = false;
+        let Some(data) = self.picture_read(read, "无法设置背景", window, cx) else {
+            return;
+        };
+        let chosen = self.chosen_slides(cx);
+        self.try_edit(window, cx, move |tx| {
+            let image = tx.add_image(data)?;
+            let background = Fill::from(picture_fill(image));
+            for slide in chosen {
+                tx.set_background(slide, Some(background.clone()))?;
+            }
+            Ok(())
+        });
     }
 
     /// 全部应用: every slide gets the background of the slide shown.
-    fn apply_all_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn apply_all_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let any = self.slide_count() > 0;
         Button::new("background-apply-all")
             .ghost()
@@ -429,7 +498,7 @@ impl PresentationWindow {
     }
 
     /// 重置背景: the chosen slides go back to the theme's background.
-    fn reset_background_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn reset_background_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let chosen = self.chosen_slides(cx);
         let coloured = self
             .presentation

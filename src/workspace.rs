@@ -199,6 +199,8 @@ pub struct Workspace {
     /// 文件's backstage view and its page, while it is open.
     backstage: Option<backstage::BackstagePage>,
     backstage_focus: FocusHandle,
+    /// Whether the PDF its pages make shows the comments, once it is said.
+    pdf_comments: Option<bool>,
     /// The 打开 page's list of the documents used lately.
     recent: Vec<backstage::RecentShown>,
     /// Remembers where the window is, a moment after it last moved.
@@ -280,6 +282,7 @@ impl Workspace {
             context_menu: None,
             backstage: None,
             backstage_focus: cx.focus_handle(),
+            pdf_comments: None,
             recent: Vec::new(),
             window_save: None,
             last_bounds: None,

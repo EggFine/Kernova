@@ -401,8 +401,9 @@ impl<W: FileWindow> Desk for WeakEntity<W> {
                 .map_err(|error| {
                     format!("Kernova could not make the change ({error}). Read the file again and retry.")
                 }),
-            Prepared::ExportPdf { path } => {
-                let pdf = file.update(cx, |file, cx| file.pdf(window, cx))?;
+            Prepared::ExportPdf { path, comments } => {
+                let pdf =
+                    file.update(cx, |file, cx| file.pdf_with_comments(comments, window, cx))?;
                 std::fs::write(&path, &pdf.bytes)
                     .map(|()| tools::pdf_exported(&path, Some(pdf.pages)))
                     .map_err(|error| format!("Could not write {}: {error}", path.display()))

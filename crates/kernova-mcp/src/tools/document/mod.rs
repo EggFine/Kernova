@@ -4,6 +4,7 @@
 //! Offsets shown to agents count characters, not bytes.
 
 mod characters;
+mod comments;
 mod headers;
 mod markdown;
 mod page;
@@ -40,6 +41,7 @@ impl File for Document {
         pictures::TOOLS,
         page::TOOLS,
         headers::TOOLS,
+        comments::TOOLS,
         Files::<Self>::TOOLS,
         Files::<Self>::HEADLESS,
     ];
