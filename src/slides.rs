@@ -10,7 +10,6 @@ mod assistant;
 mod autosave;
 mod backstage;
 mod design;
-mod fill_menu;
 mod find;
 mod insert;
 mod notes;
@@ -20,7 +19,6 @@ mod presenter;
 mod print;
 mod ribbon;
 mod shape_format;
-mod shape_looks;
 mod show;
 #[cfg(test)]
 mod tests;
@@ -296,6 +294,9 @@ enum EditKind {
     Text(kernova_slides::ShapeId),
     /// Typing in a table cell's text.
     Cell(kernova_slides::ShapeId, usize, usize),
+    /// Moving one of 设置形状格式's sliders, for the shapes selected
+    /// (named by the first) or the slides' backgrounds.
+    Setting(&'static str, Option<kernova_slides::ShapeId>),
 }
 
 pub struct PresentationWindow {
@@ -305,6 +306,9 @@ pub struct PresentationWindow {
     /// `None` when none of its states was, as for a recovered copy.
     saved_revision: Option<Revision>,
     last_edit: Option<EditKind>,
+    /// What the next edit `try_edit` makes is, when it is not
+    /// [`EditKind::Other`]: set just before it by a slider.
+    edit_kind: Option<EditKind>,
     file: Option<SlidesFile>,
     busy: bool,
     /// Set once the user agreed to close, so the next close goes through.
@@ -398,6 +402,7 @@ impl PresentationWindow {
             history,
             saved_revision,
             last_edit: None,
+            edit_kind: None,
             file: None,
             busy: false,
             closing: false,
@@ -502,6 +507,16 @@ impl PresentationWindow {
         Ok(value)
     }
 
+    /// Marks the next edit as made by the menus' or the pane's control
+    /// `setting`, if any, so that a slider dragged along is one step to
+    /// undo for the shapes selected, or for the slides' backgrounds.
+    fn mark_setting(&mut self, setting: Option<&'static str>) {
+        if let Some(setting) = setting {
+            let first = self.selected_shapes().first().copied();
+            self.edit_kind = Some(EditKind::Setting(setting, first));
+        }
+    }
+
     /// Makes an edit, telling the user if it cannot be made.
     fn try_edit<T>(
         &mut self,
@@ -509,7 +524,8 @@ impl PresentationWindow {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Option<T> {
-        match self.edit(EditKind::Other, window, cx, f) {
+        let kind = self.edit_kind.take().unwrap_or(EditKind::Other);
+        match self.edit(kind, window, cx, f) {
             Ok(value) => Some(value),
             Err(error) => {
                 self.notify(Toast::error(error.to_string()), window, cx);
@@ -1058,16 +1074,23 @@ impl PresentationWindow {
                             let known = file.stamp.clone();
                             return this.write_now(file, known, true, window, cx);
                         }
-                        if then_close {
+                        // The window stays open for them to decide.
+                        if let Some(message) = saved.look_message("knp") {
+                            this.notify(Toast::warning(message), window, cx);
+                        } else if then_close {
                             this.closing = true;
                             window.remove_window();
                         }
                     }
-                    Err(error) => this.notify(
-                        Toast::error(error.to_string()).title("保存失败"),
-                        window,
-                        cx,
-                    ),
+                    Err(error) => {
+                        this.notify(
+                            Toast::error(error.to_string()).title("保存失败"),
+                            window,
+                            cx,
+                        );
+                        // What could not be saved is not to wait for a copy.
+                        this.autosave(cx);
+                    }
                 }
                 cx.notify();
             });

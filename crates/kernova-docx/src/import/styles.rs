@@ -8,7 +8,7 @@
 
 use super::props::{NumPr, RawParagraph, RawRun, on_off};
 use super::theme::ThemeFonts;
-use crate::vocab::builtin_for_name;
+use crate::vocab::{builtin_for_name, usual_listing};
 use crate::xml::Element;
 use kernova_document::{
     LineSpacing, ParagraphProps, RunProps, Style, StyleId, StyleKind, StyleListing, Styles,
@@ -28,6 +28,9 @@ struct RawStyle {
     based_on: Option<String>,
     next: Option<String>,
     listing: StyleListing,
+    /// Whether the file says anything of that, and whether of the priority.
+    has_listing: bool,
+    has_priority: bool,
     paragraph: RawParagraph,
     run: RawRun,
 }
@@ -69,6 +72,15 @@ impl RawStyle {
                     until_used: is_on("w:unhideWhenUsed"),
                 }
             },
+            has_listing: [
+                "w:qFormat",
+                "w:semiHidden",
+                "w:unhideWhenUsed",
+                "w:uiPriority",
+            ]
+            .iter()
+            .any(|name| element.child(name).is_some()),
+            has_priority: value("w:uiPriority").is_some(),
             paragraph: element
                 .child("w:pPr")
                 .map(RawParagraph::parse)
@@ -272,6 +284,24 @@ impl StyleSheet {
             if outline_level.is_none() && mapped && id.as_str().starts_with("Heading") {
                 outline_level = builtin_style.and_then(|b| b.outline_level);
             }
+            // What the file leaves out of a built-in style is as Word has it.
+            let known = match mapped {
+                true => Some(StyleListing::usual(&id)),
+                false => usual_listing(&style.name),
+            };
+            let listing = match known {
+                Some(known) if !has_listings => known,
+                Some(known) if !style.has_listing => StyleListing {
+                    quick: false,
+                    ..known
+                },
+                Some(known) if !style.has_priority => StyleListing {
+                    priority: known.priority,
+                    ..style.listing
+                },
+                None if !has_listings => StyleListing::usual(&id),
+                _ => style.listing,
+            };
             let mut model = Style {
                 id: id.clone(),
                 name,
@@ -289,8 +319,7 @@ impl StyleSheet {
                     StyleKind::Paragraph => outline_level,
                     StyleKind::Character => None,
                 },
-                listing: (has_listings && style.listing != StyleListing::usual(&id))
-                    .then_some(style.listing),
+                listing: (listing != StyleListing::usual(&id)).then_some(listing),
                 paragraph: ParagraphProps::default(),
                 run: style.run.props.clone(),
             };
@@ -393,6 +422,12 @@ impl StyleSheet {
         }
     }
 
+    /// The file's ids of the styles by the ids they have in the document.
+    pub fn file_ids(&self) -> HashMap<StyleId, String> {
+        let ids = self.ids.iter();
+        ids.map(|(file, id)| (id.clone(), file.clone())).collect()
+    }
+
     /// The spacing a table style gives the paragraphs in its cells where
     /// their paragraph style sets none: Word ranks a table style above the
     /// document defaults and below paragraph styles. `table` is the style
@@ -456,12 +491,18 @@ impl StyleSheet {
 
     fn lookup(&self, id: &str, kind: StyleKind) -> Option<StyleId> {
         // An id the file does not define may still name one of the model's
-        // built-in styles, as files from simple generators do.
-        let id = self
-            .ids
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| StyleId::new(id));
+        // built-in styles, as files from simple generators do, but not one
+        // that the file defines under another id.
+        let id = match self.ids.get(id) {
+            Some(known) => known.clone(),
+            None => {
+                let named = StyleId::new(id);
+                if self.ids.values().any(|known| *known == named) {
+                    return None;
+                }
+                named
+            }
+        };
         self.styles
             .get(&id)
             .filter(|style| style.kind == kind)

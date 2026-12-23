@@ -35,6 +35,7 @@ pub mod slide_view;
 pub mod slides_pdf;
 pub mod slides_print;
 pub mod style_preview;
+mod style_sample;
 mod table_style;
 pub mod text_box;
 
@@ -45,6 +46,7 @@ pub use editor::{
     author_color, change_case, comment_text, count_words, goes_round, new_style_id, next_case,
     next_font_size, style_to_look,
 };
+pub use style_sample::style_sample;
 
 /// Registers the editor's key bindings. Call once at startup.
 pub fn init(cx: &mut gpui_kit::App) {

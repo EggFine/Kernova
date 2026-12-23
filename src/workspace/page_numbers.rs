@@ -104,6 +104,7 @@ impl Render for PageNumberForm {
                         .gap_3()
                         .child(
                             Segmented::new("page-number-start")
+                                .joined()
                                 .small()
                                 .child("续前节")
                                 .child("起始页码")

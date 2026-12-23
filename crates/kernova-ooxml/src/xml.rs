@@ -141,6 +141,10 @@ const NAMESPACES: &[(&str, &str)] = &[
         "wpc",
     ),
     (
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing",
+        "wp14",
+    ),
+    (
         "http://schemas.microsoft.com/office/word/2010/wordml",
         "w14",
     ),
@@ -155,6 +159,10 @@ const NAMESPACES: &[(&str, &str)] = &[
     (
         "http://schemas.microsoft.com/office/word/2018/wordml/cex",
         "w16cex",
+    ),
+    (
+        "http://schemas.microsoft.com/office/word/2023/wordml/word16du",
+        "w16du",
     ),
     (
         "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main",
@@ -612,6 +620,61 @@ pub(crate) fn escape_into(out: &mut String, text: &str, attribute: bool) {
     }
 }
 
+/// What keeps a strict reader, as Office's is, from reading a part: markup
+/// that does not hold together, or a prefix that nothing stands for.
+pub(crate) fn markup_fault(bytes: &[u8]) -> Option<String> {
+    let text = decode(bytes);
+    let mut reader = Reader::from_str(&text);
+    // The prefixes that are declared, and how deep.
+    let mut declared: Vec<(String, usize)> = vec![("xml".to_owned(), 0)];
+    let mut depth = 0;
+    loop {
+        let (start, is_empty) = match reader.read_event() {
+            Ok(Event::Start(start)) => (start, false),
+            Ok(Event::Empty(start)) => (start, true),
+            Ok(Event::End(_)) => {
+                declared.retain(|(_, at)| *at < depth);
+                depth -= 1;
+                continue;
+            }
+            Ok(Event::Eof) => return (depth > 0).then(|| "is not closed".to_owned()),
+            Ok(_) => continue,
+            Err(error) => return Some(error.to_string()),
+        };
+        depth += 1;
+        let mut used = vec![start.name().as_ref().to_owned()];
+        for attribute in start.attributes() {
+            let attribute = match attribute {
+                Ok(attribute) => attribute,
+                Err(error) => return Some(error.to_string()),
+            };
+            let name = attribute.key.as_ref().to_owned();
+            if let Some(prefix) = name.strip_prefix("xmlns:") {
+                declared.push((prefix.to_owned(), depth));
+                continue;
+            }
+            // These name prefixes, which have to be there as well.
+            let is_choice = used[0].ends_with(":Choice") && name == "Requires";
+            if is_choice || name.ends_with(":Ignorable") {
+                let prefixes = attribute.value.split_whitespace();
+                used.extend(prefixes.map(|own| format!("{own}:")));
+            }
+            used.push(name);
+        }
+        for name in used {
+            if let Some((prefix, _)) = name.split_once(':')
+                && !declared.iter().any(|(known, _)| known == prefix)
+            {
+                return Some(format!("{prefix} is not declared"));
+            }
+        }
+        if is_empty {
+            declared.retain(|(_, at)| *at < depth);
+            depth -= 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,6 +733,35 @@ mod tests {
         let root = parse(xml.as_bytes()).unwrap();
         assert_eq!(root.name, "rel:Types");
         assert_eq!(root.text(), "a & b 中文 <<c>");
+    }
+
+    #[test]
+    fn finds_what_office_would_not_read() {
+        let fault = |markup: &str| markup_fault(markup.as_bytes());
+        assert_eq!(
+            fault(
+                r#"<?xml version="1.0"?><w:a xmlns:w="w"><w:b w:c="1" xml:space="x"/><c/></w:a>"#
+            ),
+            None
+        );
+        for (markup, found) in [
+            ("<w:a/>", "w is not declared"),
+            (r#"<a xmlns:w="w" r:id="1"/>"#, "r is not declared"),
+            (r#"<a><b xmlns:w="w"/><w:c/></a>"#, "w is not declared"),
+            (
+                r#"<a xmlns:mc="m" mc:Ignorable="w14"/>"#,
+                "w14 is not declared",
+            ),
+            (
+                r#"<a xmlns:mc="m"><mc:Choice Requires="wps"/></a>"#,
+                "wps is not declared",
+            ),
+            ("<a><b>", "is not closed"),
+        ] {
+            assert_eq!(fault(markup).as_deref(), Some(found), "{markup}");
+        }
+        assert!(fault("<a><b></a>").is_some());
+        assert!(fault(r#"<a b="1" b="2"/>"#).is_some());
     }
 
     #[test]

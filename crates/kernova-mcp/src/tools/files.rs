@@ -82,11 +82,11 @@ impl<F: File> Files<F> {
         Tool {
             name: "save_document",
             title: "Save the document",
-            description: "Headless only: saves the document, to its file or to `path`. The format follows the extension: .knd keeps everything, .docx and .md may drop some formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import. In the Kernova window the user saves.",
+            description: "Headless only: saves the document, to its file or to `path`. The format follows the extension: .knd keeps everything; .docx, .docm, .dotx and .dotm keep what the Word file it came from holds, also what Kernova does not show, and only .docm and .dotm hold macros; .md drops much of the formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import or another program has changed it since. In the Kernova window the user saves.",
             properties: || {
                 json!({
                     "path": { "type": "string", "description": "Where to save. Omit to save to the file the document came from." },
-                    "overwrite": { "type": "boolean", "description": "Replace an existing file other than the document's own. Defaults to false." },
+                    "overwrite": { "type": "boolean", "description": "Replace an existing file other than the document's own, or its own despite what is said above. Defaults to false." },
                 })
             },
             required: &[],

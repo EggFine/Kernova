@@ -259,7 +259,7 @@ fn comment_on(doc: &mut Document, on: Range, says: &str) -> StoryId {
 }
 
 #[test]
-fn comments_on_the_part_go_with_its_text_and_the_others_stay() {
+fn comments_on_the_part_are_of_it_and_the_others_stay() {
     let mut doc = letter();
     let second = whole(&doc, "第二段", "第二段");
     let both = whole(&doc, "第二段", "第三段");
@@ -269,30 +269,78 @@ fn comments_on_the_part_go_with_its_text_and_the_others_stay() {
     let beside = comment_on(&mut doc, first, "别动这句");
     let mut part = DocumentPart::selected(&doc, second);
 
-    // What they say, and that they are there, is not the assistant's to read.
-    let excerpt = part.excerpt(&doc).unwrap();
-    assert!(excerpt.comments().is_empty());
-    assert!(!excerpt.paragraphs().any(|(_, text)| text.has_comments()));
+    // Those on it alone are read with it, and no other.
+    let read = run(&mut doc, &mut part, "get_comments", json!({})).unwrap();
+    let list = read["comments"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{read}");
+    assert_eq!(list[0]["comment"], "这句删掉");
+    assert_eq!(list[0]["replies"][0]["comment"], "好");
+    let paragraphs = run(&mut doc, &mut part, "read_paragraphs", json!({})).unwrap();
+    let named = &paragraphs["paragraphs"][0]["comments"];
+    assert_eq!(*named, json!([on_it.to_string()]));
+
+    // It can be answered, resolved and commented on.
+    let edits = [
+        (
+            "add_comment",
+            json!({ "reply_to": on_it.to_string(), "comment": "改了" }),
+        ),
+        (
+            "update_comment",
+            json!({ "id": on_it.to_string(), "resolved": true }),
+        ),
+        (
+            "add_comment",
+            json!({ "id": at(&doc, "第二段").to_string(), "comment": "再看看" }),
+        ),
+    ];
+    for (tool, args) in edits {
+        run(&mut doc, &mut part, tool, args).unwrap();
+    }
+    assert!(doc.comment(on_it).unwrap().done);
+    assert_eq!(doc.comments().len(), 8);
+    for other in [across, beside] {
+        let id = other.to_string();
+        for (tool, args) in [
+            ("add_comment", json!({ "reply_to": id, "comment": "好" })),
+            ("update_comment", json!({ "id": id, "resolved": true })),
+            ("delete_comment", json!({ "id": id })),
+        ] {
+            run(&mut doc, &mut part, tool, args).unwrap_err();
+        }
+    }
+    let first = at(&doc, "第一段").to_string();
+    let args = json!({ "id": first, "comment": "这里" });
+    run(&mut doc, &mut part, "add_comment", args).unwrap_err();
+    assert_eq!(doc.comments().len(), 8);
+
+    // Whatever a tool meant to do.
+    let check = |change: &dyn Fn(&mut Tx<'_>) -> Result<(), EditError>| {
+        let mut after = doc.clone();
+        after.edit(Origin::Ai, |tx| change(tx)).unwrap();
+        part.holds(&doc, &after)
+    };
+    assert!(check(&|tx| tx.remove_comment(on_it)));
+    let reply = |to| {
+        move |tx: &mut Tx<'_>| {
+            let said = vec![Paragraph::with_text("好")];
+            tx.reply_to_comment(to, Comment::default(), said).map(drop)
+        }
+    };
+    assert!(check(&reply(on_it)));
+    for other in [across, beside] {
+        assert!(!check(&|tx| tx.remove_comment(other)));
+        assert!(!check(
+            &|tx| tx.update_comment(other, |comment| comment.done = true)
+        ));
+        assert!(!check(&|tx| tx.rewrite_story(other, "改")));
+        assert!(!check(&reply(other)));
+    }
 
     let second = at(&doc, "第二段").to_string();
     let args = json!({ "id": second, "markdown": "第二段，改过" });
     run(&mut doc, &mut part, "replace_paragraph", args).unwrap();
-    assert_eq!(doc.comments().len(), 6);
-
-    let mut resolved = doc.clone();
-    resolved
-        .edit(Origin::Ai, |tx| {
-            tx.update_comment(on_it, |comment| comment.done = true)
-        })
-        .unwrap();
-    assert!(!part.holds(&doc, &resolved));
-    for other in [across, beside] {
-        let mut removed = doc.clone();
-        removed
-            .edit(Origin::Ai, |tx| tx.remove_comment(other))
-            .unwrap();
-        assert!(!part.holds(&doc, &removed));
-    }
+    assert_eq!(doc.comments().len(), 8);
 
     // Removed to nothing it would leave the part empty, so with one more.
     let args = json!({ "after": second, "markdown": "新的一段" });

@@ -13,14 +13,13 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kernova_document::{Color, Palette, RunProps, VerticalAlign};
+use kernova_document::{Color, Palette, RunProps, ThemeFonts, VerticalAlign};
 use kernova_editor::Formatting;
-use kernova_editor::fonts::display_name;
-use kernova_editor::layout::to_hsla;
+use kernova_editor::fonts::{FontBook, display_name};
+use kernova_editor::layout::{DEFAULT_FONT_SIZE_PT, to_hsla};
 use neo_look::Hex;
 use neo_ui::{
-    Button, Checkbox, ColourMenu, Dialog, DialogFooter, Popover, Segmented, Select, SelectOption,
-    SelectSize,
+    Button, Checkbox, Dialog, DialogFooter, Popover, Segmented, Select, SelectOption, SelectSize,
 };
 use std::rc::Rc;
 
@@ -35,7 +34,7 @@ const FONT_STYLES: [(&str, bool, bool); 4] = [
 /// The text formatting the dialog edits: what it was opened with, or what
 /// it shows now.
 #[derive(Clone, Debug, PartialEq)]
-struct Font {
+pub(super) struct Font {
     east_asian: SharedString,
     latin: SharedString,
     bold: bool,
@@ -48,6 +47,25 @@ struct Font {
 }
 
 impl Font {
+    /// The formatting of a style's text, all of it said.
+    pub(super) fn of(run: &RunProps, fonts: &FontBook, theme: &ThemeFonts) -> Self {
+        let named = |font: &Option<String>| {
+            let font = font.as_deref();
+            font.map(|font| theme.resolve(font).to_owned())
+        };
+        Font {
+            east_asian: fonts.east_asian(named(&run.font_family_east_asia).as_deref()),
+            latin: fonts.latin(named(&run.font_family).as_deref()),
+            bold: run.bold == Some(true),
+            italic: run.italic == Some(true),
+            size: run.font_size.unwrap_or(DEFAULT_FONT_SIZE_PT),
+            color: run.color,
+            underline: run.underline == Some(true),
+            strikethrough: run.strikethrough == Some(true),
+            vertical: (run.vertical_align).filter(|align| *align != VerticalAlign::Baseline),
+        }
+    }
+
     fn from_formatting(
         formatting: &Formatting,
         east_asian: SharedString,
@@ -75,7 +93,7 @@ impl Font {
 
 /// What the dialog changes: each field the person changed, and only those.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Change {
+pub(super) struct Change {
     east_asian: Option<String>,
     latin: Option<String>,
     bold: Option<bool>,
@@ -108,7 +126,7 @@ impl Change {
         *self == Change::default()
     }
 
-    fn apply(&self, props: &mut RunProps) {
+    pub(super) fn apply(&self, props: &mut RunProps) {
         if let Some(family) = &self.east_asian {
             props.font_family_east_asia = Some(family.clone());
         }
@@ -139,8 +157,12 @@ impl Change {
     }
 }
 
-/// The dialog's state while it is open.
-struct FontForm {
+/// The dialog's state while it is open, and the 字体 page of a style's
+/// dialog.
+pub(super) struct FontForm {
+    /// Whether it shows a sample of the font, which a style's dialog does
+    /// itself.
+    has_preview: bool,
     before: Font,
     now: Font,
     east_asian_options: Rc<[SelectOption<SharedString>]>,
@@ -155,13 +177,14 @@ struct FontForm {
 }
 
 impl FontForm {
-    fn new(
+    pub(super) fn new(
         font: Font,
-        fonts: &kernova_editor::fonts::FontBook,
+        fonts: &FontBook,
         palette: Palette,
         recent_colors: Vec<Hex>,
     ) -> Self {
         FontForm {
+            has_preview: true,
             before: font.clone(),
             size_chosen: size_choice(font.size, None),
             now: font,
@@ -174,7 +197,12 @@ impl FontForm {
         }
     }
 
-    fn change(&self) -> Change {
+    pub(super) fn without_preview(mut self) -> Self {
+        self.has_preview = false;
+        self
+    }
+
+    pub(super) fn change(&self) -> Change {
         Change::between(&self.before, &self.now)
     }
 
@@ -192,9 +220,10 @@ impl FontForm {
             &self.recent_colors,
         )
         .automatic("自动")
-        .on_pick(move |hex, _, _, cx| {
+        .on_pick(move |pick, _, cx| {
+            let color = colours::picked(&palette, pick);
             let _ = shown.update(cx, |this, cx| {
-                this.now.color = hex.map(|hex| colours::picked(&palette, hex));
+                this.now.color = color;
                 this.color_open = false;
                 cx.notify();
             });
@@ -363,6 +392,7 @@ impl Render for FontForm {
             .child(column(
                 "字形",
                 Segmented::new("font-style")
+                    .joined()
                     .small()
                     .child(FONT_STYLES[0].0)
                     .child(FONT_STYLES[1].0)
@@ -425,7 +455,9 @@ impl Render for FontForm {
                     )
                     .into_any_element(),
             ))
-            .child(column("预览", self.preview(cx).into_any_element()))
+            .when(self.has_preview, |form| {
+                form.child(column("预览", self.preview(cx).into_any_element()))
+            })
     }
 }
 
@@ -443,7 +475,7 @@ fn apply(
     }
     let _ = workspace.update(cx, |workspace, cx| {
         if let Some(Some(color)) = change.color {
-            ColourMenu::remember(&mut workspace.format.recent_colors, colours::to_hex(color));
+            colours::remember(&mut workspace.format.recent_colors, color);
         }
         workspace.editor.update(cx, |editor, cx| {
             editor.format_selection(window, cx, |props| change.apply(props));

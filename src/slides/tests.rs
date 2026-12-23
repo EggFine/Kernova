@@ -2723,6 +2723,22 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
     click_id(window, "design-themes-1", cx);
     assert_eq!(solid(&shown, cx), lighter);
     assert_ne!(solid(&shown, cx).to_hex(), looked);
+    // The standard orange does not, though it looks like a theme's accent.
+    click_id(window, "format-background", cx);
+    let grid = gpui_kit::ElementId::from((
+        gpui_kit::ElementId::from("background-colour-menu"),
+        "standard",
+    ));
+    click_id(
+        window,
+        gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-2"))),
+        cx,
+    );
+    press(window, "escape", cx);
+    for theme in ["design-themes-0", "design-themes-1", "design-themes-2"] {
+        click_id(window, theme, cx);
+        assert_eq!(solid(&shown, cx), Color::rgb(0xFF, 0xC0, 0));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3833,7 +3849,7 @@ async fn shape_format_galleries_give_gradients_patterns_lines_and_effects(cx: &m
     // 形状轮廓: 由粗到细 and 斜接.
     press(window, "escape", cx);
     click_id(window, "shape-outline", cx);
-    click_label(window, "由粗到细", cx);
+    click_id(window, ("shape-outline-compound", 2usize), cx);
     click_label(window, "斜接", cx);
     let line = geometry(cx).outline.expect("a line");
     assert_eq!(line.compound, Compound::ThickThin);
@@ -3964,14 +3980,13 @@ async fn themes_recolour_every_slide_and_backgrounds_take_gradients_and_pictures
     press(window, "escape", cx);
     let bytes = gradient().bytes.to_vec();
     act(window, &shown, cx, |this, window, cx| {
-        this.fill_with_picture(super::fill_menu::FillTarget::Background, bytes, window, cx)
+        this.set_background_picture(Ok(bytes), window, cx)
     });
     let Some(Fill::Picture(picture)) = background(&shown, cx) else {
         panic!("no picture");
     };
     assert_eq!(picture.mode, PictureMode::default());
     click_id(window, "format-background", cx);
-    cx.update(|cx| assert_eq!(shown.read(cx).home.background.kind, 2));
     click_label(window, "平铺", cx);
     let Some(Fill::Picture(tiled)) = background(&shown, cx) else {
         panic!("no picture");

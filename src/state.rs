@@ -147,6 +147,8 @@ pub struct AppState {
     pub slides: crate::slides::SlidePrefs,
     /// Whose name comments and changes made here have.
     pub author: crate::author::AuthorPrefs,
+    /// How the pane of a document's styles shows them.
+    pub styles: crate::workspace::StylePaneLook,
 }
 
 /// The file the state is kept in, and the state as last read or changed.

@@ -18,9 +18,7 @@ use kernova_sheet::{
 use neo_look::Hex;
 use neo_ui::grid::{GridRange, PasteCells};
 use neo_ui::ribbon::{Ribbon, RibbonGroup, RibbonSplitButton, RibbonTab, ribbon_row, ribbon_rows};
-use neo_ui::{
-    Button, ColourMenu, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize,
-};
+use neo_ui::{Button, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize};
 use std::rc::Rc;
 
 actions!(
@@ -1062,22 +1060,17 @@ impl WorkbookWindow {
                 style.color,
             ),
         };
-        let recent = match what {
-            Colouring::Fill => &self.home.fill_recent,
-            Colouring::Text => &self.home.color_recent,
+        let (menu_id, recent) = match what {
+            Colouring::Fill => ("fill-color-menu", &self.home.fill_recent),
+            Colouring::Text => ("font-color-menu", &self.home.color_recent),
         };
         let palette = self.sheet_grid(cx).workbook.theme().palette();
         let book = cx.entity().downgrade();
-        let menu_id = match what {
-            Colouring::Fill => "fill-color-menu",
-            Colouring::Text => "font-color-menu",
-        };
-        let menu = colours::menu(menu_id, label, palette, now, recent).on_pick(
-            move |hex, _, window, cx| {
-                let colour = hex.map(|hex| colours::picked(&palette, hex));
-                let _ = book.update(cx, |this, cx| this.apply_colour(what, colour, window, cx));
-            },
-        );
+        let menu =
+            colours::menu(menu_id, label, palette, now, recent).on_pick(move |pick, window, cx| {
+                let color = colours::picked(&palette, pick);
+                let _ = book.update(cx, |this, cx| this.apply_colour(what, color, window, cx));
+            });
         let menu = match what {
             Colouring::Fill => menu.none("无填充"),
             Colouring::Text => menu.automatic("自动"),
@@ -1114,26 +1107,26 @@ impl WorkbookWindow {
     fn apply_colour(
         &mut self,
         what: Colouring,
-        colour: Option<Color>,
+        color: Option<Color>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match what {
             Colouring::Fill => {
                 self.home.fill_open = false;
-                self.home.last_fill = colour;
-                if let Some(colour) = colour {
-                    ColourMenu::remember(&mut self.home.fill_recent, colours::to_hex(colour));
+                self.home.last_fill = color;
+                if let Some(color) = color {
+                    colours::remember(&mut self.home.fill_recent, color);
                 }
-                self.restyle(window, cx, move |style| style.fill = colour);
+                self.restyle(window, cx, move |style| style.fill = color);
             }
             Colouring::Text => {
                 self.home.color_open = false;
-                self.home.last_color = colour;
-                if let Some(colour) = colour {
-                    ColourMenu::remember(&mut self.home.color_recent, colours::to_hex(colour));
+                self.home.last_color = color;
+                if let Some(color) = color {
+                    colours::remember(&mut self.home.color_recent, color);
                 }
-                self.restyle(window, cx, move |style| style.color = colour);
+                self.restyle(window, cx, move |style| style.color = color);
             }
         }
     }

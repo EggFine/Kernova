@@ -7,16 +7,20 @@ use super::pictures::{Pictures, picture_part};
 use super::props::{RawParagraph, RawRun};
 use super::sections;
 use super::styles::StyleSheet;
-use super::{Warning, Warnings};
+use super::trace::{CellTrace, ParagraphTrace, Piece, RowTrace, Span, TableTrace, Trace, place};
+use super::{Kept, Warning, Warnings};
 use crate::package::Relationships;
 use crate::units::parse_length;
 use crate::xml::{Element, Node};
 use kernova_document::{
-    CellRef, DocumentBuilder, IMAGE_CHAR, ImageId, InlineImage, ListId, ListRef, PageEdge,
-    Paragraph, Run, RunProps, Section, StoryId, StoryKind, StyleId, TableColumn, TableDef,
-    TableRow,
+    CellRef, DocumentBuilder, IMAGE_CHAR, ImageData, ImageId, InlineImage, ListId, ListRef,
+    NumberFormat, PageEdge, Paragraph, Run, RunProps, Section, StoryId, StoryKind, StyleId,
+    TableColumn, TableDef, TableRow,
 };
+use kernova_ooxml::cards::{self, Card};
+use kernova_ooxml::tree::Tree;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Where a complex field (`w:fldChar`) is: in its instruction, whose text is
 /// not shown, or in its result, which is.
@@ -36,6 +40,8 @@ struct Field {
     shows: Option<kernova_document::Field>,
     /// Whether it is in the text yet.
     shown: bool,
+    /// Where it starts.
+    span: Option<Span>,
 }
 
 impl Field {
@@ -72,6 +78,22 @@ pub(crate) struct BodyReader<'a, 'b> {
     /// The cell being read, and the style of its table.
     cell: Option<CellRef>,
     table_style: Option<String>,
+    /// The number of cards made so far, which tells them apart.
+    cards: usize,
+    /// The numbers of footnotes and endnotes given out so far.
+    notes: [usize; 2],
+    /// Says where everything stands, if that is asked for.
+    pub trace: Option<Trace>,
+    /// The element being read that shows something.
+    at: Option<Span>,
+    /// Whether what is inside it counts as it.
+    is_whole: bool,
+    /// The text of the paragraph being read, if it is traced.
+    pieces: Vec<Piece>,
+    /// What the alternatives being read are of.
+    what: Option<(Card, Kept)>,
+    /// The size of the paragraph's text where nothing else is said.
+    font_size: f32,
 }
 
 impl<'a, 'b> BodyReader<'a, 'b> {
@@ -100,12 +122,26 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             comments: Comments::default(),
             cell: None,
             table_style: None,
+            cards: 0,
+            notes: [0; 2],
+            trace: None,
+            at: None,
+            is_whole: false,
+            pieces: Vec::new(),
+            what: None,
+            font_size: 10.5,
         }
     }
 
     /// Reads the body. `final_section` is its last `w:sectPr`, which holds
     /// the settings of the last section.
-    pub fn read(mut self, body: &Element, final_section: Option<&Element>) {
+    /// The result tells where everything stands, if that was asked for, and
+    /// which part each picture is.
+    pub fn read(
+        mut self,
+        body: &Element,
+        final_section: Option<&Element>,
+    ) -> (Option<Trace>, HashMap<ImageId, String>) {
         self.comments = self.comments(body);
         self.blocks(body);
         let comments = std::mem::take(&mut self.comments);
@@ -119,6 +155,11 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             // Careless generators end the last section like the others.
             self.builder.last_section = section;
         }
+        if let Some(trace) = &mut self.trace {
+            trace.end();
+        }
+        let pictures = self.picture_ids.into_iter();
+        (self.trace, pictures.map(|(part, id)| (id, part)).collect())
     }
 
     /// The settings of a section, with its headers and footers.
@@ -144,15 +185,26 @@ impl<'a, 'b> BodyReader<'a, 'b> {
 
     /// Reads a header or footer part.
     fn page_text(&mut self, part: &str, edge: PageEdge) -> Option<StoryId> {
-        let root = match self.pictures.package.read_xml(part) {
-            Ok(Some(root)) if root.is("w:hdr") || root.is("w:ftr") => root,
-            _ => {
-                self.warnings.add(Warning::UnreadablePageTexts);
-                return None;
-            }
+        let root = match self.pictures.package.read(part) {
+            Ok(Some(bytes)) => parse(part, &bytes, &mut self.trace),
+            _ => None,
         };
+        let Some(root) = root else {
+            self.warnings.add(Warning::UnreadablePageTexts);
+            return None;
+        };
+        if !root.is("w:hdr") && !root.is("w:ftr") {
+            self.warnings.add(Warning::UnreadablePageTexts);
+            if let Some(trace) = &mut self.trace {
+                trace.cancel();
+            }
+            return None;
+        }
         let rels = self.pictures.package.relationships(part);
         let paragraphs = self.beside_the_body(rels.unwrap_or_default(), &root);
+        if let Some(trace) = &mut self.trace {
+            trace.end();
+        }
         let kind = match edge {
             PageEdge::Header => StoryKind::Header,
             PageEdge::Footer => StoryKind::Footer,
@@ -191,15 +243,15 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 }
                 "w:customXml" | "w:smartTag" => self.blocks(child),
                 "w:ins" | "w:moveTo" => {
-                    self.warnings.add(Warning::TrackedChanges);
+                    self.warnings.keep(Kept::Revisions, 1);
                     self.blocks(child);
                 }
                 "w:del" | "w:moveFrom" => {
-                    self.warnings.add(Warning::TrackedChanges);
+                    self.warnings.keep(Kept::Revisions, 1);
                     self.comment_marks_in(child, 0);
                 }
                 _ if is_comment_mark(child) => self.comment_mark(child, 0),
-                "w:altChunk" => self.warnings.add(Warning::Objects),
+                "w:altChunk" => self.warnings.keep(Kept::Files, 1),
                 "mc:AlternateContent" => {
                     if let Some(content) = alternate(child) {
                         self.blocks(content);
@@ -268,7 +320,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                         GridCell { cell, start, span }
                     })
                     .collect();
-                GridRow { header, cells }
+                GridRow { row, header, cells }
             })
             .filter(|row| !row.cells.is_empty())
             .take(kernova_document::MAX_TABLE_SIZE + 1)
@@ -362,6 +414,28 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             self.warnings.add(Warning::MergedCells);
         }
         let id = self.builder.add_table(table);
+        if let Some(trace) = self.trace.as_mut().and_then(Trace::text) {
+            let cells = |row: &GridRow<'_>| {
+                let cells = row.cells.iter().filter(|cell| cell.start < columns);
+                let cells = cells.filter_map(|cell| {
+                    Some(CellTrace {
+                        place: place(cell.cell)?,
+                        columns: cell.start..(cell.start + cell.span).min(columns),
+                    })
+                });
+                cells.collect()
+            };
+            let rows = rows.iter().filter_map(|row| {
+                Some(RowTrace {
+                    place: place(row.row)?,
+                    cells: cells(row),
+                })
+            });
+            let rows = rows.collect();
+            if let Some(place) = place(element) {
+                trace.tables.push(TableTrace { place, id, rows });
+            }
+        }
         self.table_style = style;
         let mut order = cells_and_marks(element);
         for (row_index, row) in rows.iter().enumerate() {
@@ -402,9 +476,13 @@ impl<'a, 'b> BodyReader<'a, 'b> {
 
     fn paragraph(&mut self, p: &Element) {
         let ppr = p.child("w:pPr");
+        if ppr.is_some_and(|ppr| ppr.child("w:pPrChange").is_some()) {
+            self.warnings.keep(Kept::Revisions, 1);
+        }
         let raw = ppr.map(RawParagraph::parse).unwrap_or_default();
         let style = self.styles.paragraph_style(raw.style.as_deref());
         let mut props = raw.resolve(self.styles.font_size(&style), self.line_pitch);
+        let own = props.clone();
         if self.cell.is_some() {
             let table = self
                 .styles
@@ -420,11 +498,24 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             list,
             cell: self.cell,
             section: None,
+            tracked: Default::default(),
             comments: Default::default(),
             runs: Vec::new(),
         };
         let base = RunProps::default();
+        self.font_size = self.styles.font_size(&paragraph.style);
         self.inline(p, &mut paragraph, &base, None);
+        let pieces = std::mem::take(&mut self.pieces);
+        if let Some(trace) = self.trace.as_mut().and_then(Trace::text)
+            && let Some(place) = place(p)
+        {
+            trace.paragraphs.push(ParagraphTrace {
+                place,
+                pieces,
+                own,
+                styled_list: raw.num.and_then(|num| num.num_id).is_none(),
+            });
+        }
         // Results may run over several paragraphs (a table of contents
         // does), instructions do not: one still open is a field that never
         // ends, which must not hide the rest of the document.
@@ -461,6 +552,9 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             .lists
             .entry(key)
             .or_insert_with(|| builder.add_list(def));
+        if let Some(trace) = &mut self.trace {
+            trace.lists.entry(list).or_insert(num_id);
+        }
         Some(ListRef { list, level })
     }
 
@@ -492,15 +586,46 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         }
         // A field the document works out takes the place of its result.
         let shows = |field: &&mut Field| field.shows.is_some();
-        if let Some(field) = self.fields.iter_mut().find(shows) {
-            if !std::mem::replace(&mut field.shown, true) {
+        let run = match self.fields.iter_mut().find(shows) {
+            Some(field) if field.shown => return,
+            Some(field) => {
+                field.shown = true;
                 props.image = None;
                 props.field = field.shows;
-                out.push(Run::styled(IMAGE_CHAR.to_string(), props));
+                Run::styled(IMAGE_CHAR.to_string(), props)
             }
-            return;
+            None => Run::styled(text, props),
+        };
+        if self.trace.is_some()
+            && let Some(span) = self.at.clone()
+        {
+            self.pieces.push(Piece {
+                span,
+                text: run.text.clone(),
+                props: run.props.clone(),
+            });
         }
-        out.push(Run::styled(text, props));
+        out.push(run);
+    }
+
+    /// Reads something that shows as `element`.
+    fn within(&mut self, element: &Element, read: impl FnOnce(&mut Self)) {
+        if self.is_whole {
+            return read(self);
+        }
+        self.at = place(element);
+        read(self);
+        self.at = None;
+    }
+
+    /// Reads something whose parts cannot be told from each other outside
+    /// it.
+    fn as_whole(&mut self, element: &Element, read: impl FnOnce(&mut Self)) {
+        self.within(element, |reader| {
+            let was_whole = std::mem::replace(&mut reader.is_whole, true);
+            read(reader);
+            reader.is_whole = was_whole;
+        });
     }
 
     /// Ends the innermost field. One without a result to stand in for goes
@@ -518,11 +643,102 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         {
             self.emit(out, "0", props, link);
         }
-        self.fields.pop();
+        let field = self.fields.pop();
+        // What is shown stands for all of the field.
+        if let Some(field) = field.filter(|field| field.shown)
+            && let Some(piece) = (self.pieces.iter_mut().rev())
+                .find(|piece| piece.props.field.is_some() && field.shows == piece.props.field)
+            && let (Some(start), Some(end)) = (field.span, &self.at)
+        {
+            piece.span = start.start.min(piece.span.start)..end.end.max(piece.span.end);
+        }
+    }
+
+    /// Puts a card into the text for something Kernova has no place for.
+    fn card(
+        &mut self,
+        element: &Element,
+        size: Option<(f64, f64)>,
+        floating: bool,
+        out: &mut Paragraph,
+        props: &RunProps,
+        link: Option<&str>,
+    ) {
+        let (card, kept) = self.what.unwrap_or_else(|| what_it_is(element));
+        self.warnings.keep(kept, 1);
+        // Beside the text it takes up no place in it. On every page a card
+        // would only be in the way.
+        if floating && self.is_beside_the_body {
+            return;
+        }
+        let (width, height) = match size {
+            _ if floating => FLOATING_CARD,
+            Some((width, height)) if width >= 1.0 && height >= 1.0 => (width, height),
+            _ => (144.0, 108.0),
+        };
+        let emu = |points: f64| (points.min(MAX_EXTENT) * EMU_PER_POINT) as i64;
+        let pixels = cards::size(emu(width), emu(height));
+        self.cards += 1;
+        let picture = cards::draw(card, pixels, &self.cards.to_string());
+        self.show_card(picture, (width, height), out, props, link);
+    }
+
+    /// The mark of a footnote, or of an endnote.
+    fn note(
+        &mut self,
+        element: &Element,
+        is_endnote: bool,
+        out: &mut Paragraph,
+        props: &RunProps,
+        link: Option<&str>,
+    ) {
+        let kept = [Kept::Footnotes, Kept::Endnotes][usize::from(is_endnote)];
+        self.warnings.keep(kept, 1);
+        let own_mark = element
+            .attr("w:customMarkFollows")
+            .is_some_and(|on| kernova_ooxml::values::is_true(on.trim()));
+        let number = &mut self.notes[usize::from(is_endnote)];
+        let label = if own_mark {
+            "*".to_owned()
+        } else {
+            *number += 1;
+            match is_endnote {
+                true => NumberFormat::LowerRoman.write(*number as u32),
+                false => number.to_string(),
+            }
+        };
+        self.cards += 1;
+        let picture = cards::draw_note(&label, &self.cards.to_string());
+        let Some(data) = ImageData::from_bytes(picture) else {
+            return;
+        };
+        let height = f64::from(props.font_size.unwrap_or(self.font_size)).clamp(4.0, 200.0);
+        let width = height * f64::from(data.width) / f64::from(data.height.max(1));
+        self.show_card(data.bytes.to_vec(), (width, height), out, props, link);
+    }
+
+    fn show_card(
+        &mut self,
+        picture: Vec<u8>,
+        (width, height): (f64, f64),
+        out: &mut Paragraph,
+        props: &RunProps,
+        link: Option<&str>,
+    ) {
+        let Some(data) = ImageData::from_bytes(picture) else {
+            return;
+        };
+        let mut props = props.clone();
+        props.image = Some(InlineImage {
+            image: self.builder.add_image(data),
+            width: width.min(MAX_EXTENT) as f32,
+            height: height.min(MAX_EXTENT) as f32,
+        });
+        self.emit(out, &IMAGE_CHAR.to_string(), &props, link);
     }
 
     /// A DrawingML drawing: a picture becomes an image; charts, shapes and
-    /// text boxes are left out.
+    /// text boxes become cards.
     fn drawing(
         &mut self,
         drawing: &Element,
@@ -539,7 +755,10 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 let emu = |name: &str| extent.attr(name)?.trim().parse::<f64>().ok();
                 Some((emu("cx")? / EMU_PER_POINT, emu("cy")? / EMU_PER_POINT))
             });
-            let picture = descendant(frame, "a:blip")
+            // A picture among shapes is not all there is to see.
+            let picture = descendant(frame, "a:graphicData")
+                .and_then(|data| data.child("pic:pic"))
+                .and_then(|picture| descendant(picture, "a:blip"))
                 .and_then(|blip| blip.attr("r:embed").or_else(|| blip.attr("r:link")));
             let shown = picture.and_then(|id| self.show_picture(id, size, out, props, link));
             if shown.is_some() && descendant(frame, "a:srcRect").is_some_and(cropped) {
@@ -548,8 +767,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             match shown {
                 Some(()) if floating => self.warnings.add(Warning::FloatingImages),
                 Some(()) => {}
-                None if self.pictures.over_limit() => {}
-                None => self.warnings.add(Warning::Images),
+                None => self.card(frame, size, floating, out, props, link),
             }
         }
     }
@@ -563,16 +781,24 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         props: &RunProps,
         link: Option<&str>,
     ) {
-        let shape = descendant(pict, "v:shape");
+        let shape = pict.child("v:shape");
         let data = shape.and_then(|shape| descendant(shape, "v:imagedata"));
         let size = shape.and_then(|shape| vml_size(shape.attr("style")?));
         let shown = data
             .and_then(|data| data.attr("r:id"))
             .and_then(|id| self.show_picture(id, size, out, props, link));
         if shown.is_none() {
-            if !self.pictures.over_limit() {
-                self.warnings.add(Warning::Images);
-            }
+            let shape = (pict.elements()).find(|shape| shape.attr("style").is_some());
+            // A definition that nothing uses is not to be seen.
+            let Some(style) = shape.and_then(|shape| shape.attr("style")) else {
+                return;
+            };
+            let floating = style.split(';').any(|rule| {
+                rule.split_once(':').is_some_and(|(name, value)| {
+                    name.trim() == "position" && value.trim() == "absolute"
+                })
+            });
+            self.card(pict, vml_size(style), floating, out, props, link);
         } else if data.is_some_and(vml_cropped) {
             self.warnings.add(Warning::CroppedPictures);
         }
@@ -632,11 +858,11 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     self.inline(child, out, base, target.as_deref().or(link));
                 }
                 "w:ins" | "w:moveTo" => {
-                    self.warnings.add(Warning::TrackedChanges);
+                    self.warnings.keep(Kept::Revisions, 1);
                     self.inline(child, out, base, link);
                 }
                 "w:del" | "w:moveFrom" => {
-                    self.warnings.add(Warning::TrackedChanges);
+                    self.warnings.keep(Kept::Revisions, 1);
                     self.comment_marks_in(child, out.len());
                 }
                 "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => {
@@ -654,22 +880,30 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                         link: None,
                         shows: None,
                         shown: false,
+                        span: place(child),
                     };
                     field.begin_result();
+                    let is_shown = field.shows.is_some();
                     self.fields.push(field);
-                    self.inline(child, out, base, link);
-                    self.end_field(out, base, link);
+                    let mut read = |reader: &mut Self| {
+                        reader.inline(child, out, base, link);
+                        reader.end_field(out, base, link);
+                    };
+                    match is_shown {
+                        true => self.as_whole(child, read),
+                        false => read(self),
+                    }
                 }
                 "mc:AlternateContent" => {
                     if let Some(content) = alternate(child) {
-                        self.inline(content, out, base, link);
+                        self.as_whole(child, |reader| reader.inline(content, out, base, link));
                     }
                 }
                 "m:oMath" | "m:oMathPara" => {
-                    self.warnings.add(Warning::Equations);
+                    self.warnings.keep(Kept::Formulas, 1);
                     let mut text = String::new();
                     math_text(child, &mut text);
-                    self.emit(out, &text, base, link);
+                    self.as_whole(child, |reader| reader.emit(out, &text, base, link));
                 }
                 "w:commentRangeStart" | "w:commentRangeEnd" => self.comment_mark(child, out.len()),
                 _ => {}
@@ -696,8 +930,11 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     }
 
     fn run(&mut self, r: &Element, out: &mut Paragraph, link: Option<&str>) {
-        let raw = r
-            .child("w:rPr")
+        let rpr = r.child("w:rPr");
+        if rpr.is_some_and(|rpr| rpr.child("w:rPrChange").is_some()) {
+            self.warnings.keep(Kept::Revisions, 1);
+        }
+        let raw = rpr
             .map(|rpr| RawRun::parse(rpr, &self.styles.theme))
             .unwrap_or_default();
         let mut props = raw.props;
@@ -718,90 +955,117 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         hidden: bool,
     ) {
         for child in r.elements() {
-            match child.name.as_str() {
-                "w:t" => {
-                    let text = clean_text(&child.text());
-                    if hidden && !text.is_empty() && !self.in_instruction() {
-                        self.warnings.add(Warning::HiddenText);
-                    }
-                    self.emit(out, &text, props, link);
+            self.within(child, |reader| {
+                reader.run_element(child, out, props, link, hidden);
+            });
+        }
+    }
+
+    fn run_element(
+        &mut self,
+        child: &Element,
+        out: &mut Paragraph,
+        props: &RunProps,
+        link: Option<&str>,
+        hidden: bool,
+    ) {
+        match child.name.as_str() {
+            "w:t" => {
+                let text = clean_text(&child.text());
+                if hidden && !text.is_empty() && !self.in_instruction() {
+                    self.warnings.add(Warning::HiddenText);
                 }
-                "w:tab" | "w:ptab" => self.emit(out, "\t", props, link),
-                "w:br" => {
-                    let text = match child.attr("w:type").map(str::trim) {
-                        Some("page") => "\u{c}",
-                        _ => "\n",
-                    };
-                    self.emit(out, text, props, link);
-                }
-                "w:cr" => self.emit(out, "\n", props, link),
-                "w:noBreakHyphen" => self.emit(out, "-", props, link),
-                "w:sym" => {
-                    let symbol = child
-                        .attr("w:char")
-                        .and_then(|code| u32::from_str_radix(code.trim(), 16).ok())
-                        .and_then(char::from_u32)
-                        .filter(|ch| !ch.is_control());
-                    if let Some(symbol) = symbol {
-                        let mut props = props.clone();
-                        if let Some(font) = child
-                            .attr("w:font")
-                            .map(str::trim)
-                            .filter(|f| !f.is_empty())
-                        {
-                            props.font_family = Some(font.to_owned());
-                        }
-                        self.emit(out, symbol.encode_utf8(&mut [0; 4]), &props, link);
+                self.emit(out, &text, props, link);
+            }
+            "w:tab" | "w:ptab" => self.emit(out, "\t", props, link),
+            "w:br" => {
+                let text = match child.attr("w:type").map(str::trim) {
+                    Some("page") => "\u{c}",
+                    _ => "\n",
+                };
+                self.emit(out, text, props, link);
+            }
+            "w:cr" => self.emit(out, "\n", props, link),
+            "w:noBreakHyphen" => self.emit(out, "-", props, link),
+            "w:sym" => {
+                let symbol = child
+                    .attr("w:char")
+                    .and_then(|code| u32::from_str_radix(code.trim(), 16).ok())
+                    .and_then(char::from_u32)
+                    .filter(|ch| !ch.is_control());
+                if let Some(symbol) = symbol {
+                    let mut props = props.clone();
+                    if let Some(font) = child
+                        .attr("w:font")
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                    {
+                        props.font_family = Some(font.to_owned());
                     }
+                    self.emit(out, symbol.encode_utf8(&mut [0; 4]), &props, link);
                 }
-                "w:fldChar" => match child.attr("w:fldCharType").map(str::trim) {
-                    Some("begin") => self.fields.push(Field {
-                        phase: Phase::Instruction,
-                        instruction: String::new(),
-                        link: None,
-                        shows: None,
-                        shown: false,
-                    }),
-                    Some("separate") => {
-                        if let Some(field) = self.fields.last_mut()
-                            && field.phase == Phase::Instruction
-                        {
-                            field.begin_result();
-                        }
-                    }
-                    Some("end") => self.end_field(out, props, link),
-                    _ => {}
-                },
-                "w:instrText" => {
+            }
+            "w:fldChar" => match child.attr("w:fldCharType").map(str::trim) {
+                Some("begin") => self.fields.push(Field {
+                    phase: Phase::Instruction,
+                    instruction: String::new(),
+                    link: None,
+                    shows: None,
+                    shown: false,
+                    span: self.at.clone(),
+                }),
+                Some("separate") => {
                     if let Some(field) = self.fields.last_mut()
                         && field.phase == Phase::Instruction
                     {
-                        field.instruction.push_str(&child.text());
+                        field.begin_result();
                     }
                 }
-                "w:drawing" => self.drawing(child, out, props, link),
-                "w:pict" => self.vml_picture(child, out, props, link),
-                "w:object" | "w:contentPart" => self.warnings.add(Warning::Objects),
-                "w:footnoteReference" | "w:endnoteReference" => self.warnings.add(Warning::Notes),
-                "w:commentReference" => self.comment_mark(child, out.len()),
-                "w:ruby" => {
-                    if let Some(base) = child.child("w:rubyBase") {
-                        self.inline(base, out, props, link);
-                    }
-                }
-                "mc:AlternateContent" => {
-                    if let Some(content) = alternate(child) {
-                        self.run_content(content, out, props, link, hidden);
-                    }
-                }
+                Some("end") => self.end_field(out, props, link),
                 _ => {}
+            },
+            "w:instrText" => {
+                if let Some(field) = self.fields.last_mut()
+                    && field.phase == Phase::Instruction
+                {
+                    field.instruction.push_str(&child.text());
+                }
             }
+            "w:drawing" => self.drawing(child, out, props, link),
+            "w:pict" => self.vml_picture(child, out, props, link),
+            "w:object" | "w:contentPart" => {
+                let shape = child.elements().find(|shape| shape.attr("style").is_some());
+                let size = shape.and_then(|shape| vml_size(shape.attr("style")?));
+                self.card(child, size, false, out, props, link);
+            }
+            "w:footnoteReference" => self.note(child, false, out, props, link),
+            "w:endnoteReference" => self.note(child, true, out, props, link),
+            "w:commentReference" => self.comment_mark(child, out.len()),
+            "w:ruby" => {
+                if let Some(base) = child.child("w:rubyBase") {
+                    self.as_whole(child, |reader| reader.inline(base, out, props, link));
+                }
+            }
+            "mc:AlternateContent" => {
+                // The other alternatives may tell more of what it is than
+                // the one that is read.
+                let what = what_it_is(child);
+                if let Some(content) = alternate(child) {
+                    self.as_whole(child, |reader| {
+                        let outer = reader.what.replace(what);
+                        reader.run_content(content, out, props, link, hidden);
+                        reader.what = outer;
+                    });
+                }
+            }
+            _ => {}
         }
     }
 }
 
 /// A row of a table as read, before it is placed in the grid.
 struct GridRow<'e> {
+    row: &'e Element,
     header: bool,
     cells: Vec<GridCell<'e>>,
 }
@@ -955,6 +1219,49 @@ fn vml_size(style: &str) -> Option<(f64, f64)> {
             .or_else(|| number("px").map(|v| v * 0.75))
     };
     Some((length("width")?, length("height")?))
+}
+
+/// The size in points of the card for something that stands beside the text.
+const FLOATING_CARD: (f64, f64) = (18.0, 18.0);
+
+/// What a drawing or an object is of.
+fn what_it_is(element: &Element) -> (Card, Kept) {
+    let has = |names: &[&str]| names.iter().any(|name| descendant(element, name).is_some());
+    if has(&["c:chart", "cx:chart"]) {
+        (Card::Chart, Kept::Charts)
+    } else if has(&["dgm:relIds"]) {
+        (Card::Diagram, Kept::SmartArt)
+    } else if element.is("w:object") || has(&["w:object", "o:OLEObject"]) {
+        (Card::Object, Kept::Objects)
+    } else if element.is("w:contentPart") || has(&["w:contentPart", "w14:contentPart"]) {
+        (Card::Ink, Kept::Ink)
+    } else if has(&["w:txbxContent"]) {
+        (Card::TextBox, Kept::TextBoxes)
+    } else if has(&["wps:wsp", "wpg:wgp", "wpc:wpc"]) || !has(&["a:blip", "v:imagedata"]) {
+        (Card::Shape, Kept::Shapes)
+    } else {
+        (Card::Picture, Kept::Pictures)
+    }
+}
+
+/// Reads a part, and notes for the trace, if there is one, that what is
+/// read next is in it.
+pub(super) fn parse(part: &str, bytes: &[u8], trace: &mut Option<Trace>) -> Option<Element> {
+    let (root, tree) = parse_placed(bytes, trace.is_some())?;
+    if let Some((trace, tree)) = trace.as_mut().zip(tree) {
+        trace.begin(part, tree, None);
+    }
+    Some(root)
+}
+
+/// Reads a part; if it is traced, its elements say where they stand, and
+/// there is a tree to find them in.
+pub(super) fn parse_placed(bytes: &[u8], traced: bool) -> Option<(Element, Option<Arc<Tree>>)> {
+    if !traced {
+        return Some((crate::xml::parse(bytes).ok()?, None));
+    }
+    let tree = Tree::parse(bytes, &[]).ok()?;
+    Some((tree.root.to_placed_xml(), Some(Arc::new(tree))))
 }
 
 /// The branch of `mc:AlternateContent` to read: the fallback, meant for

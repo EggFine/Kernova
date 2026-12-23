@@ -279,8 +279,8 @@ impl WorkbookWindow {
             let book = book.clone();
             let menu = colours::menu("tab-colour-menu", "工作表标签颜色", palette, now, &[])
                 .none("无颜色")
-                .on_pick(move |hex, _, window, cx| {
-                    let colour = hex.map(|hex| colours::picked(&palette, hex));
+                .on_pick(move |pick, window, cx| {
+                    let colour = colours::picked(&palette, pick);
                     window.close_dialog(cx);
                     let _ = book.update(cx, |this, cx| {
                         this.edit_sheets("无法更改颜色", window, cx, |tx| {

@@ -24,7 +24,9 @@ pub use stamp::FileStamp;
 pub use workbook::WorkbookFormat;
 
 use kernova_document::Document;
+use kernova_markdown::ImageLink;
 use kernova_ooxml::OfficeKind;
+pub use kernova_ooxml::cards::Card;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -35,7 +37,8 @@ use std::path::{Path, PathBuf};
 pub enum Format {
     /// Kernova's own format; keeps everything.
     Native,
-    /// Word's Office Open XML format.
+    /// Word's Office Open XML format. A `.docm` may hold macros, which are
+    /// kept but never run, and `.dotx` and `.dotm` are templates.
     Docx,
     /// CommonMark with the GitHub extensions; keeps structure and basic
     /// formatting.
@@ -54,7 +57,7 @@ impl Format {
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
             Format::Native => &["knd"],
-            Format::Docx => &["docx"],
+            Format::Docx => &["docx", "docm", "dotx", "dotm"],
             Format::Markdown => &["md", "markdown"],
         }
     }
@@ -112,9 +115,20 @@ impl Format {
         }
     }
 
-    /// Whether saving in this format keeps everything in the document.
+    /// What saving over a file of this format loses of it, from what was
+    /// told when it was read: a Word file takes along what Kernova does not
+    /// show, Markdown and a damaged `.knd` do not.
+    pub fn lost_on_saving(self, warnings: &[String]) -> Vec<String> {
+        match self {
+            Format::Docx => Vec::new(),
+            Format::Native | Format::Markdown => warnings.to_vec(),
+        }
+    }
+
+    /// Whether saving in this format keeps everything in the document. What
+    /// a Word file could not hold after all, [`save`] tells.
     pub fn is_lossless(self) -> bool {
-        self == Format::Native
+        matches!(self, Format::Native | Format::Docx)
     }
 }
 
@@ -284,8 +298,21 @@ pub fn export(format: Format, doc: &Document) -> Result<Vec<u8>, FormatError> {
     match format {
         Format::Native => Ok(native::export(doc)?),
         Format::Docx => Ok(kernova_docx::export(doc)?),
-        Format::Markdown => Ok(kernova_markdown::export(doc).into_bytes()),
+        Format::Markdown => Ok(markdown(doc).into_bytes()),
     }
+}
+
+/// A document as Markdown. A card that stands for something of a Word file,
+/// such as a chart, is no picture of it, and would only be in the way there.
+fn markdown(doc: &Document) -> String {
+    kernova_markdown::export_with(doc, &|image| {
+        let picture = doc.image(image.image);
+        let picture = picture.filter(|picture| Card::of(&picture.bytes).is_none());
+        ImageLink {
+            text: String::new(),
+            to: kernova_markdown::data_url(picture),
+        }
+    })
 }
 
 /// Opens a file, choosing the format by extension, or by content when the
@@ -314,6 +341,7 @@ pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
             Imported {
                 document: kernova_document::Document::new(),
                 warnings: Vec::new(),
+                kept: Vec::new(),
             },
         ));
     }
@@ -336,11 +364,25 @@ pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
 }
 
 /// What there is to tell about a file that was saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Saved {
     /// The file was digitally signed. The signature was for what it said
     /// before, so it is not in it any more.
     pub signature_removed: bool,
+    /// Something will look otherwise when the file is opened again, though
+    /// all that it says is there: what, and where, in the file's own terms.
+    pub look_lost: Option<String>,
+}
+
+impl Saved {
+    /// What to tell the person who saved the file about how it looks:
+    /// `native` is the extension of the file that would keep it all.
+    pub fn look_message(&self, native: &str) -> Option<String> {
+        let what = self.look_lost.as_ref()?;
+        Some(format!(
+            "已经保存，内容都在，但有些格式没能照样写进去，再打开时会和现在看到的不一样。要完整保留，请另存为 .{native}。\n详细信息：{what}"
+        ))
+    }
 }
 
 /// What a spreadsheet or presentation file is called, if the bytes are one.
@@ -370,8 +412,44 @@ fn format_label(format: Format) -> &'static str {
 /// leaves a half-written document behind. Saving through a symbolic link
 /// replaces the file it points to, the file keeps its permissions, and a
 /// read-only file is not replaced.
-pub fn save(path: &Path, format: Format, doc: &Document) -> Result<(), FormatError> {
-    save_with(path, || export(format, doc))
+///
+/// A Word file says of itself what kind it is, and Word opens it only if
+/// its name says the same, so the kind is that of the name.
+pub fn save(path: &Path, format: Format, doc: &Document) -> Result<Saved, FormatError> {
+    let mut saved = Saved::default();
+    save_with(path, || {
+        if format != Format::Docx {
+            return export(format, doc);
+        }
+        let file = kernova_docx::export_as(doc, word_kind(path))?;
+        saved.signature_removed = file.signature_removed;
+        saved.look_lost = file.look_lost;
+        Ok(file.bytes)
+    })?;
+    Ok(saved)
+}
+
+/// Whether saving under this name leaves out macros of the Word file the
+/// document came from: only `.docm` and `.dotm` may hold them.
+pub fn loses_macros(path: &Path, format: Format, doc: &Document) -> bool {
+    format == Format::Docx && !word_kind(path).has_macros() && kernova_docx::has_macros(doc)
+}
+
+/// Saves a document as a `.knd` file to read back after a crash; see
+/// [`native::export_copy`].
+pub fn save_copy(path: &Path, doc: &Document) -> Result<(), FormatError> {
+    save_with(path, || Ok(native::export_copy(doc)?))
+}
+
+/// The kind of Word file a name says a file is.
+fn word_kind(path: &Path) -> kernova_docx::FileKind {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("docm") => kernova_docx::FileKind::MacroDocument,
+        Some("dotx") => kernova_docx::FileKind::Template,
+        Some("dotm") => kernova_docx::FileKind::MacroTemplate,
+        _ => kernova_docx::FileKind::Document,
+    }
 }
 
 /// Saves the bytes `export` makes to `path` the way [`save`] does; shared
@@ -715,6 +793,43 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Word refuses a file whose name and content type disagree.
+    #[test]
+    fn the_content_type_follows_the_extension() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("kernova-format-docm-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for (name, marker) in [
+            ("文档.docx", "wordprocessingml.document.main+xml"),
+            ("文档.docm", "ms-word.document.macroEnabled.main+xml"),
+            ("文档.DOTX", "wordprocessingml.template.main+xml"),
+            (
+                "文档.dotm",
+                "ms-word.template.macroEnabledTemplate.main+xml",
+            ),
+        ] {
+            let path = dir.join(name);
+            assert_eq!(Format::from_path(&path), Some(Format::Docx));
+            assert_eq!(FileKind::from_path(&path), Some(FileKind::Document));
+            save(&path, Format::Docx, &Document::new()).unwrap();
+            // Saved a second time from what was read, it is the same kind.
+            let (format, imported) = open(&path).unwrap();
+            assert_eq!((format, imported.warnings.len()), (Format::Docx, 0));
+            assert!(!loses_macros(&path, format, &imported.document));
+            save(&path, format, &imported.document).unwrap();
+            let mut archive = zip::ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+            let mut types = String::new();
+            archive
+                .by_name("[Content_Types].xml")
+                .unwrap()
+                .read_to_string(&mut types)
+                .unwrap();
+            assert_eq!(types.matches(".main+xml").count(), 1, "{name}");
+            assert!(types.contains(marker), "{name}: {types}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

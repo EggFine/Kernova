@@ -10,6 +10,7 @@ mod author;
 mod colours;
 mod file_window;
 mod frame_edit;
+mod looks;
 mod recovery;
 mod settings;
 mod slides;
@@ -207,9 +208,7 @@ fn convert(paths: Vec<PathBuf>) -> ! {
                     eprintln!("宏没有写进去：只有 .xlsm 文件能带宏。");
                 }
                 let saved = kernova_format::workbook::save(output, format, workbook)?;
-                if saved.signature_removed {
-                    eprintln!("去掉了原文件的数字签名：内容改过，签名不再有效。");
-                }
+                tell(&saved, "kns");
                 Ok(())
             })
         }
@@ -227,9 +226,7 @@ fn convert(paths: Vec<PathBuf>) -> ! {
                     eprintln!("宏没有写进去：只有 .pptm 和 .ppsm 文件能带宏。");
                 }
                 let saved = kernova_format::presentation::save(output, format, presentation)?;
-                if saved.signature_removed {
-                    eprintln!("去掉了原文件的数字签名：内容改过，签名不再有效。");
-                }
+                tell(&saved, "knp");
                 Ok(())
             })
         }
@@ -246,14 +243,37 @@ fn convert(paths: Vec<PathBuf>) -> ! {
                 kernova_format::open(input).map(|(_, imported)| imported)
             };
             imported.and_then(|imported| {
-                warn(&imported.warnings);
-                kernova_format::save(output, format, &imported.document)
+                // A Word file and a Kernova one take along what Kernova does
+                // not show; Markdown has no place for it.
+                if format == Format::Markdown && !imported.kept.is_empty() {
+                    eprintln!("Markdown 里没有写进去：{}。", imported.kept.join("、"));
+                }
+                if format == Format::Markdown || Format::from_path(input) != Some(Format::Docx) {
+                    warn(&imported.warnings);
+                }
+                if kernova_format::loses_macros(output, format, &imported.document) {
+                    eprintln!("宏没有写进去：只有 .docm 和 .dotm 文件能带宏。");
+                }
+                let saved = kernova_format::save(output, format, &imported.document)?;
+                tell(&saved, "knd");
+                Ok(())
             })
         }
     };
     match result {
         Ok(()) => std::process::exit(0),
         Err(error) => fail(error.to_string()),
+    }
+}
+
+/// Says on stderr what there is to tell about a file that was saved.
+/// `native` is the extension of the file that would keep everything.
+fn tell(saved: &kernova_format::Saved, native: &str) {
+    if saved.signature_removed {
+        eprintln!("去掉了原文件的数字签名：内容改过，签名不再有效。");
+    }
+    if let Some(message) = saved.look_message(native) {
+        eprintln!("{message}");
     }
 }
 
