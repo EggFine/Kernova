@@ -331,6 +331,29 @@ impl Paragraph {
         self.tracked.get()?.deleted.as_deref()
     }
 
+    /// What was moved here or away is only put in or taken out.
+    pub(crate) fn forget_moves(&mut self) {
+        if !self.has_tracked() {
+            return;
+        }
+        let forget = |edit: &mut Option<Box<TrackedEdit>>| {
+            if let Some(edit) = edit {
+                edit.moved = None;
+            }
+        };
+        self.tracked.change(|tracked| {
+            forget(&mut tracked.inserted);
+            forget(&mut tracked.deleted);
+        });
+        for run in &mut self.runs {
+            run.props.tracked.change(|tracked| {
+                forget(&mut tracked.inserted);
+                forget(&mut tracked.deleted);
+            });
+        }
+        self.normalize();
+    }
+
     /// What goes with the mark that ends it.
     pub(crate) fn mark(&self) -> Rare<ParagraphMark> {
         if self.section.is_none() && self.tracked.is_empty() {

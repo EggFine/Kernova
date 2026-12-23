@@ -79,10 +79,16 @@ impl Document {
 
     /// Whether a table is right before or after what ends a range.
     fn is_by_table(&self, range: Range) -> bool {
-        let place = self.place_of(range.end.block).unwrap();
+        let end = self.ordered(range).map_or(range.end, |(_, end)| end);
+        let place = self.place_of(end.block).unwrap();
         let near = self.all_blocks()[place.saturating_sub(1)..].iter().take(3);
         near.filter_map(cell_of).next().is_some()
     }
+}
+
+fn has_moves(doc: &Document) -> bool {
+    let mut changes = doc.tracked_changes().into_iter();
+    changes.any(|change| change.moved.is_some())
 }
 
 /// What the blocks of a document say, whatever their ids.
@@ -298,6 +304,60 @@ fn paragraphs_are_cut_and_joined() {
 }
 
 #[test]
+fn what_is_moved_has_two_ends_that_go_together() {
+    use TrackedKind::{Deleted, Inserted, MovedAway, MovedHere};
+    let original = doc_with(&["one", "two", "three", "four"]);
+    let ids: Vec<BlockId> = original.blocks().iter().map(|block| block.id).collect();
+    let mut doc = original.clone();
+    doc.edit_tracked(Origin::User, ada(), |tx| {
+        tx.move_blocks(ids[1], ids[2], Some(ids[3]))
+    })
+    .unwrap();
+    // The mark that ended the last is that of what is last now.
+    let moved = [
+        change(MovedAway, "Ada", "two¶three¶"),
+        change(MovedHere, "Ada", "¶two¶three"),
+    ];
+    assert_eq!(said(&doc), moved);
+    let ends = doc.tracked_changes();
+    assert_eq!(ends[0].moved, ends[1].moved);
+    let last = "one\nfour\ntwo\nthree";
+    assert_eq!(doc.shown(View::Final).plain_text(), last);
+    assert_eq!(content(&doc.shown(View::Original)), content(&original));
+
+    // Either end stands for both, as does a part of one.
+    let in_two = Position::new(ids[1], 1);
+    let part = Range::new(in_two, Position::new(ids[1], 2));
+    for end in &ends {
+        let mut doc = doc.clone();
+        doc.edit(Origin::User, |tx| tx.accept(end)).unwrap();
+        assert!(!doc.has_tracked_changes());
+        assert_eq!(doc.plain_text(), last);
+    }
+    let mut back = doc.clone();
+    back.edit(Origin::User, |tx| tx.reject_in(part)).unwrap();
+    assert!(!back.has_tracked_changes());
+    assert_eq!(content(&back), content(&original));
+
+    // A copy is only put in.
+    let copy = doc.copy_fragment(ends[1].range).unwrap();
+    let mut copied = doc.clone();
+    copied
+        .edit(Origin::User, |tx| {
+            tx.insert_fragment(tx.doc().start(), copy)
+        })
+        .unwrap();
+    assert_eq!(copied.tracked_changes()[0].kind, Inserted);
+
+    // Once whoever moved it takes it out again, it is as if it was taken out
+    // where it was.
+    let there = ends[1].range;
+    doc.edit_tracked(Origin::User, ada(), |tx| tx.delete(there))
+        .unwrap();
+    assert_eq!(said(&doc), [change(Deleted, "Ada", "two¶three¶")]);
+}
+
+#[test]
 fn rows_and_tables_are_put_in_and_taken_out() {
     use TrackedKind::{Deleted, Inserted};
     let mut original = doc_with(&["before", "after"]);
@@ -375,6 +435,8 @@ enum Change {
     Paste(usize, usize, Vec<Paragraph>),
     List(usize),
     AddTable(usize, usize, usize, usize),
+    /// From one to another, to after a third or to the start.
+    Move(usize, usize, Option<usize>),
     DropTable(TableId),
     /// Before a row, counting those that are left.
     AddRows(TableId, usize, usize),
@@ -409,7 +471,7 @@ impl Change {
         };
         let table = blocks[at.0].as_paragraph().and_then(|p| p.cell);
         let table = table.and_then(|cell| Some((cell.table, doc.table(cell.table)?)));
-        match rng.below(26) {
+        match rng.below(29) {
             0..=3 => Change::Type(at.0, at.1, ["x", "yz ", "字"][rng.below(3)].to_owned()),
             4..=7 => {
                 let to = spot(rng, Some(at.0));
@@ -435,6 +497,28 @@ impl Change {
             16 | 17 => Change::Remove(at.0),
             18 => Change::Paste(at.0, at.1, some(rng)),
             19 => Change::List(at.0),
+            20..=22 => {
+                let body = blocks
+                    .iter()
+                    .take_while(|block| !block.is_boundary())
+                    .count();
+                let first = rng.below(body);
+                let last = (first + rng.below(3)).min(body - 1);
+                let whole = |at: usize| match cell_of(&blocks[at]) {
+                    Some(cell) => {
+                        let places = doc.table_places(cell.table).unwrap();
+                        places.start..places.end
+                    }
+                    None => at..at + 1,
+                };
+                let (first, last) = (whole(first).start, whole(last).end - 1);
+                let after = whole(rng.below(body)).end - 1;
+                let after = rng.chance(80).then_some(after);
+                match after.is_some_and(|after| (first..=last).contains(&after)) {
+                    true => Change::Remove(at.0),
+                    false => Change::Move(first, last, after),
+                }
+            }
             _ => match table {
                 Some((id, _)) if rng.chance(10) => Change::DropTable(id),
                 Some((id, table)) if rng.chance(50) => {
@@ -510,6 +594,10 @@ impl Change {
                 let at = at(tx, (block, offset));
                 tx.insert_table(at, TableDef::new(rows, columns, 100.0))
                     .map(drop)
+            }
+            Change::Move(first, last, after) => {
+                let after = after.map(|after| blocks[after][0]);
+                tx.move_blocks(blocks[first][0], blocks[last][0], after)
             }
             Change::DropTable(id) => tx.remove_table(id).map(drop),
             Change::AddRows(id, before, count) => {
@@ -667,7 +755,20 @@ fn changes_can_be_gone_through_in_any_order() {
                 false => Some(random_range(&doc, &mut rng)),
             };
             let was = doc.clone();
-            by_table |= was.is_by_table(range.unwrap_or(change.range));
+            if std::env::var_os("SHOW").is_some() {
+                println!("{change:?} {range:?}\n{}\n", sketch(&was));
+            }
+            by_table |= match range {
+                Some(range) => {
+                    was.is_by_table(range) || !was.tables().is_empty() && has_moves(&was)
+                }
+                None => {
+                    let ends = changes.iter().filter(|end| {
+                        **end == change || change.moved.is_some() && end.moved == change.moved
+                    });
+                    ends.map(|end| end.range).any(|end| was.is_by_table(end))
+                }
+            };
             let (_, made) = doc
                 .edit(Origin::User, |tx| match (range, accept) {
                     (None, true) => tx.accept(&change),

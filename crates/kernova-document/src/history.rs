@@ -147,7 +147,8 @@ impl Document {
         };
         let places = self.tracked_changes().into_iter();
         let places = places.filter(|place| {
-            place.kind == TrackedKind::Deleted && by.contains(&place.by) && {
+            let is_out = matches!(place.kind, TrackedKind::Deleted | TrackedKind::MovedAway);
+            is_out && by.contains(&place.by) && {
                 let (start, end) = (place.range.start, place.range.end);
                 let (now_start, now_end) = (
                     change.map_position(after, start),

@@ -5,11 +5,12 @@ use crate::diff::format_step;
 use crate::step::{Setting, Step, format_of};
 use crate::tx::cell_of;
 use crate::{
-    Attribute, Author, Block, BlockId, Document, EditError, LineId, Origin, Paragraph,
+    Attribute, Author, Block, BlockId, Document, EditError, LineId, MoveId, Origin, Paragraph,
     ParagraphAttribute, ParagraphFormat, Position, Range, RunProps, Stamp, StyleId, StyleKind,
     TableDef, TableId, TableRow, TrackedEdit, Tx,
 };
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops;
 
 /// What to show of text with tracked changes, apart from all of them.
@@ -80,8 +81,13 @@ impl Shown {
 pub enum TrackedKind {
     /// Text, or marks that end paragraphs, was taken out. It is still there.
     Deleted,
+    /// The same, but it is put in elsewhere, in the change with the same
+    /// [`TrackedChange::moved`].
+    MovedAway,
     /// Text, or marks that end paragraphs, was put in.
     Inserted,
+    /// The same, but it is taken out elsewhere.
+    MovedHere,
     /// Text was formatted anew.
     Formatted,
     /// A paragraph was: its style, settings or list.
@@ -97,6 +103,9 @@ pub struct TrackedChange {
     pub kind: TrackedKind,
     /// Who made it, and when they began.
     pub by: Stamp,
+    /// What the two ends of something that was moved have in common. An end
+    /// of which the other is gone is not said to be moved.
+    pub moved: Option<MoveId>,
     /// The text it is on. The mark that ends a paragraph belongs to it if it
     /// goes on in the next one, or if it reaches the end of one that nothing
     /// follows, as in a table's cell.
@@ -108,11 +117,20 @@ pub struct TrackedChange {
 pub struct TrackedRange {
     pub kind: TrackedKind,
     pub by: Stamp,
+    /// Set if it was moved, though the other end may be gone.
+    pub moved: Option<MoveId>,
     /// The text it is on: none if it is only on the mark that ends the
     /// paragraph.
     pub range: ops::Range<usize>,
     /// Whether it is on the mark that ends the paragraph.
     pub mark: bool,
+}
+
+impl TrackedRange {
+    /// Whether what is next to it belongs to it if someone did it.
+    fn goes_on(&self, by: &Stamp, moved: Option<MoveId>) -> bool {
+        self.by.author == by.author && self.moved == moved
+    }
 }
 
 impl RunProps {
@@ -186,22 +204,25 @@ impl Paragraph {
             return Vec::new();
         }
         let len = self.len();
-        let mut all = Vec::new();
-        type Finds<T> = fn(&T) -> Option<&Stamp>;
-        let edits: [(TrackedKind, Finds<RunProps>, Option<&TrackedEdit>); 3] = [
+        let mut all: Vec<TrackedRange> = Vec::new();
+        type Finds = fn(&RunProps) -> Option<(&Stamp, Option<MoveId>)>;
+        fn of_edit(edit: &TrackedEdit) -> (&Stamp, Option<MoveId>) {
+            (&edit.by, edit.moved)
+        }
+        let edits: [(TrackedKind, Finds, Option<&TrackedEdit>); 3] = [
             (
                 TrackedKind::Deleted,
-                |props| Some(&props.deleted()?.by),
+                |props| props.deleted().map(of_edit),
                 self.mark_deleted(),
             ),
             (
                 TrackedKind::Inserted,
-                |props| Some(&props.inserted()?.by),
+                |props| props.inserted().map(of_edit),
                 self.mark_inserted(),
             ),
             (
                 TrackedKind::Formatted,
-                |props| Some(&props.formatted()?.by),
+                |props| Some((&props.formatted()?.by, None)),
                 None,
             ),
         ];
@@ -210,16 +231,14 @@ impl Paragraph {
             let mut start = 0;
             for run in &self.runs {
                 let end = start + run.text.len();
-                if let Some(by) = of(&run.props) {
-                    match all[first..].last_mut() {
-                        Some(TrackedRange {
-                            by: last, range, ..
-                        }) if range.end == start && last.author == by.author => {
-                            range.end = end;
-                        }
-                        _ => all.push(TrackedRange {
+                if let Some((by, moved)) = of(&run.props) {
+                    let last = all[first..].last_mut();
+                    match last.filter(|last| last.goes_on(by, moved) && last.range.end == start) {
+                        Some(last) => last.range.end = end,
+                        None => all.push(TrackedRange {
                             kind,
                             by: by.clone(),
+                            moved,
                             range: start..end,
                             mark: false,
                         }),
@@ -228,13 +247,13 @@ impl Paragraph {
                 start = end;
             }
             let Some(edit) = mark else { continue };
-            match all[first..].last_mut() {
-                Some(last) if last.range.end == len && last.by.author == edit.by.author => {
-                    last.mark = true;
-                }
-                _ => all.push(TrackedRange {
+            let last = all[first..].last_mut();
+            match last.filter(|last| last.goes_on(&edit.by, edit.moved) && last.range.end == len) {
+                Some(last) => last.mark = true,
+                None => all.push(TrackedRange {
                     kind,
                     by: edit.by.clone(),
+                    moved: edit.moved,
                     range: len..len,
                     mark: true,
                 }),
@@ -244,6 +263,7 @@ impl Paragraph {
             all.push(TrackedRange {
                 kind: TrackedKind::ParagraphFormatted,
                 by: was.by.clone(),
+                moved: None,
                 range: 0..len,
                 mark: false,
             });
@@ -284,6 +304,29 @@ impl Document {
         row.is_none_or(|row| row.is_shown(view))
     }
 
+    /// Whether anything is left of a block once what was taken out is gone:
+    /// not of a paragraph without its text and the mark that ends it.
+    pub(crate) fn is_left(&self, block: &Block) -> bool {
+        self.shows(block.id, View::Final)
+            && block.as_paragraph().is_none_or(|paragraph| {
+                paragraph.mark_deleted().is_none() || !paragraph.shows_nothing(View::Final)
+            })
+    }
+
+    /// The place of a block, with those of the rows next to it in its table
+    /// that were taken out.
+    pub(crate) fn with_hidden_rows(&self, place: usize) -> ops::Range<usize> {
+        let blocks = self.all_blocks();
+        let table = |block: &Block| cell_of(block).map(|cell| cell.table);
+        let own = table(&blocks[place]);
+        let is_hidden = |block: &&Block| {
+            own.is_some() && table(block) == own && !self.shows(block.id, View::Final)
+        };
+        let before = blocks[..place].iter().rev().take_while(is_hidden).count();
+        let after = blocks[place + 1..].iter().take_while(is_hidden).count();
+        place - before..place + 1 + after
+    }
+
     /// The paragraph after one that it would be joined to in a view if the
     /// mark between them went: there may be a table between them that is not
     /// shown.
@@ -297,10 +340,19 @@ impl Document {
 
     /// The block before another in its story that a view shows.
     pub(crate) fn before_shown(&self, id: BlockId, view: View) -> Option<BlockId> {
+        self.before_that(id, |block| self.shows(block.id, view))
+    }
+
+    /// The block before another in its story of which anything is left once
+    /// what was taken out is gone.
+    pub(crate) fn before_left(&self, id: BlockId) -> Option<BlockId> {
+        self.before_that(id, |block| self.is_left(block))
+    }
+
+    fn before_that(&self, id: BlockId, is_it: impl Fn(&Block) -> bool) -> Option<BlockId> {
         let before = self.all_blocks()[..self.place_of(id)?].iter().rev();
         let mut before = before.take_while(|block| !block.is_boundary());
-        let shown = before.find(|block| self.shows(block.id, view));
-        shown.map(|block| block.id)
+        before.find(|block| is_it(block)).map(|block| block.id)
     }
 
     /// Whether a paragraph goes on in the next one shown in a view, as the
@@ -390,7 +442,8 @@ impl Document {
     }
 
     /// The tracked changes, from those of each paragraph, as
-    /// [`Paragraph::tracked_ranges`] says them. For one who keeps that.
+    /// [`Paragraph::tracked_ranges`] says them. For one who keeps that, of
+    /// every paragraph.
     pub fn tracked_changes_in<R: AsRef<[TrackedRange]>>(
         &self,
         paragraphs: impl IntoIterator<Item = (BlockId, R)>,
@@ -407,6 +460,7 @@ impl Document {
                 parts.push(Part {
                     kind: tracked.kind,
                     by: tracked.by.clone(),
+                    moved: tracked.moved,
                     start: (place, tracked.range.start),
                     end: match tracked.mark {
                         true => (place + 1, 0),
@@ -425,19 +479,34 @@ impl Document {
                 Some(Part {
                     kind,
                     by: edit?.by.clone(),
+                    moved: None,
                     start,
                     end: (end.0 + 1, 0),
                 })
             }));
+        }
+        // Something was moved if both ends of that are there.
+        let ends = |kind: TrackedKind| -> HashSet<MoveId> {
+            let ends = parts.iter().filter(|part| part.kind == kind);
+            ends.filter_map(|part| part.moved).collect()
+        };
+        let (from, to) = (ends(TrackedKind::Deleted), ends(TrackedKind::Inserted));
+        for part in &mut parts {
+            part.moved = part.moved.filter(|id| from.contains(id) && to.contains(id));
+            part.kind = match part.kind {
+                TrackedKind::Deleted if part.moved.is_some() => TrackedKind::MovedAway,
+                TrackedKind::Inserted if part.moved.is_some() => TrackedKind::MovedHere,
+                kind => kind,
+            };
         }
         // What starts first and, of that, what goes further.
         parts.sort_by_key(|part| (part.start, part.kind, std::cmp::Reverse(part.end)));
 
         // Those of one kind and author that touch are one.
         let mut whole: Vec<Part> = Vec::new();
-        let mut last_of: HashMap<(TrackedKind, Author), usize> = HashMap::new();
+        let mut last_of: HashMap<(TrackedKind, Option<MoveId>, Author), usize> = HashMap::new();
         for part in parts {
-            let key = (part.kind, part.by.author.clone());
+            let key = (part.kind, part.moved, part.by.author.clone());
             let last = last_of.get(&key).map(|index| &mut whole[*index]);
             match last.filter(|last| part.start <= last.end) {
                 Some(last) => last.end = last.end.max(part.end),
@@ -517,6 +586,7 @@ impl Document {
         TrackedChange {
             kind: part.kind,
             by: part.by,
+            moved: part.moved,
             range: Range::new(start, end),
         }
     }
@@ -539,6 +609,7 @@ impl Document {
 struct Part {
     kind: TrackedKind,
     by: Stamp,
+    moved: Option<MoveId>,
     start: (usize, usize),
     end: (usize, usize),
 }
@@ -546,42 +617,57 @@ struct Part {
 /// Which tracked changes to accept or reject.
 struct Picked<'a> {
     accept: bool,
-    /// One, or whatever is in the range.
-    only: Option<&'a TrackedChange>,
+    only: Only<'a>,
+}
+
+/// Which of the tracked changes in a range.
+enum Only<'a> {
+    All,
+    One(&'a TrackedChange),
+    /// Both ends of something that was moved.
+    Move(MoveId),
 }
 
 impl Picked<'_> {
     fn has(&self, kind: TrackedKind, by: Option<&Stamp>) -> bool {
-        by.is_some_and(|by| {
-            self.only
-                .is_none_or(|only| only.kind == kind && only.by.author == by.author)
+        by.is_some_and(|by| match self.only {
+            Only::All => true,
+            Only::One(only) => only.kind == kind && only.by.author == by.author,
+            Only::Move(_) => false,
         })
     }
 
     fn has_edit(&self, kind: TrackedKind, edit: Option<&TrackedEdit>) -> bool {
-        self.has(kind, edit.map(|edit| &edit.by))
+        match self.only {
+            Only::Move(id) => edit.is_some_and(|edit| edit.moved == Some(id)),
+            _ => self.has(kind, edit.map(|edit| &edit.by)),
+        }
     }
 }
 
 impl Tx<'_> {
-    /// Accepts a tracked change: the text stays as it is now.
+    /// Accepts a tracked change: the text stays as it is now. Of what was
+    /// moved, both ends are.
     pub fn accept(&mut self, change: &TrackedChange) -> Result<(), EditError> {
-        self.resolve(change.range, true, Some(change))
+        self.resolve_one(change, true)
     }
 
-    /// Rejects a tracked change: the text is as it was before.
+    /// Rejects a tracked change: the text is as it was before. Of what was
+    /// moved, both ends are.
     pub fn reject(&mut self, change: &TrackedChange) -> Result<(), EditError> {
-        self.resolve(change.range, false, Some(change))
+        self.resolve_one(change, false)
     }
 
-    /// Accepts what of the tracked changes is in a range.
+    /// Accepts what of the tracked changes is in a range. What was moved
+    /// from there or to there is accepted whole.
     pub fn accept_in(&mut self, range: Range) -> Result<(), EditError> {
-        self.resolve(range, true, None)
+        self.resolve_range(range, true)
     }
 
-    /// Rejects what of the tracked changes is in a range.
+    /// Rejects what of the tracked changes is in a range. What was moved
+    /// from there or to there is rejected whole.
     pub fn reject_in(&mut self, range: Range) -> Result<(), EditError> {
-        self.resolve(range, false, None)
+        self.resolve_range(range, false)
     }
 
     /// Accepts every tracked change, in the body and beside it.
@@ -607,19 +693,53 @@ impl Tx<'_> {
             }
         }
         for part in parts {
-            self.resolve(part, accept, None)?;
+            self.resolve(part, accept, Only::All)?;
         }
         Ok(())
     }
 
-    /// Accepts or rejects one tracked change, or what there is, in a range.
-    /// That is no change to track.
-    fn resolve(
-        &mut self,
-        range: Range,
-        accept: bool,
-        only: Option<&TrackedChange>,
-    ) -> Result<(), EditError> {
+    fn resolve_one(&mut self, change: &TrackedChange, accept: bool) -> Result<(), EditError> {
+        match change.moved {
+            Some(id) => self.resolve_move(id, accept),
+            None => self.resolve(change.range, accept, Only::One(change)),
+        }
+    }
+
+    fn resolve_range(&mut self, range: Range, accept: bool) -> Result<(), EditError> {
+        let doc = self.doc();
+        let (start, end) = doc.ordered(range)?;
+        let is_before = |a, b| doc.compare(a, b) == Some(Ordering::Less);
+        let touched = doc.tracked_changes().into_iter().filter(|change| {
+            is_before(start, change.range.end) && is_before(change.range.start, end)
+        });
+        let moved: BTreeSet<MoveId> = touched.filter_map(|change| change.moved).collect();
+        self.resolve(range, accept, Only::All)?;
+        moved
+            .into_iter()
+            .try_for_each(|id| self.resolve_move(id, accept))
+    }
+
+    /// Accepts or rejects both ends of something that was moved.
+    fn resolve_move(&mut self, id: MoveId, accept: bool) -> Result<(), EditError> {
+        let is_it = |range: &TrackedRange| range.moved == Some(id);
+        let has_it = |paragraph: &Paragraph| paragraph.tracked_ranges().iter().any(is_it);
+        let blocks = self.doc().all_paragraphs();
+        let mut blocks = blocks.filter(|(_, paragraph)| has_it(paragraph));
+        let Some((first, _)) = blocks.next() else {
+            return Ok(());
+        };
+        let last = blocks.last().map_or(first, |(last, _)| last);
+        let len = self.doc().paragraph(last).map_or(0, Paragraph::len);
+        // The mark that ends the last of them belongs to it.
+        let end = self.doc().joinable_after(last);
+        let end = end.map_or(Position::new(last, len), |next| Position::new(next, 0));
+        let range = Range::new(Position::new(first, 0), end);
+        self.resolve(range, accept, Only::Move(id))
+    }
+
+    /// Accepts or rejects tracked changes in a range. That is no change to
+    /// track.
+    fn resolve(&mut self, range: Range, accept: bool, only: Only<'_>) -> Result<(), EditError> {
         self.untracked(|tx| tx.resolve_in(range, &Picked { accept, only }))
     }
 
@@ -659,7 +779,7 @@ impl Tx<'_> {
             if let Some(second) = second {
                 let all = Picked {
                     accept: picked.accept,
-                    only: None,
+                    only: Only::All,
                 };
                 self.resolve_format(second, &all)?;
             }
