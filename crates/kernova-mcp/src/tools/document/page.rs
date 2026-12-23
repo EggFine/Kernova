@@ -393,6 +393,7 @@ fn remove_section_break(args: &Args, open: &OpenDocument) -> Result<PreparedEdit
 /// The document's sections as `get_document` and the tools that change them
 /// describe them.
 pub(super) fn sections_info(doc: &Document) -> Value {
+    let doc = &*tracked::seen(doc);
     let spans = doc.section_spans();
     let sections = spans.iter().enumerate().filter_map(|(index, span)| {
         let section = doc.section(span.id)?;

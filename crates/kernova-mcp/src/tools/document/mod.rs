@@ -14,6 +14,7 @@ mod pictures;
 mod read;
 mod styles;
 mod tables;
+mod tracked;
 
 use super::Kind;
 use super::args::{Args, ToolError};
@@ -47,6 +48,10 @@ impl File for Document {
         Files::<Self>::TOOLS,
         Files::<Self>::HEADLESS,
     ];
+
+    fn as_read(&self, selection: &Range) -> Option<(Self, Range)> {
+        tracked::as_read(self, *selection)
+    }
 
     fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {
         Ok(self.edit(Origin::Ai, |tx| edit.apply(tx))?.0)
@@ -84,7 +89,7 @@ fn add_properties(properties: &mut Value, more: Value) {
 fn markdown_input() -> Value {
     json!({
         "type": "string",
-        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code`, [links](url), images: ![](kernova:img3) shows a picture the document has, ![](data:image/png;base64,...) a new one, and GitHub tables (| a | b |, then | --- | --- |), whose first row becomes a heading row and where <br> starts a new paragraph within a cell. Each other block becomes one paragraph.",
+        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code`, [links](url), images: ![](kernova:img3) shows a picture the document has, ![](data:image/png;base64,...) a new one, ![chart](kernova:img4) with a word in the brackets stands for something of a Word file that Kernova keeps but does not show, and GitHub tables (| a | b |, then | --- | --- |), whose first row becomes a heading row and where <br> starts a new paragraph within a cell. Each other block becomes one paragraph.",
     })
 }
 
@@ -267,3 +272,5 @@ fn id_strings(ids: &[BlockId]) -> Vec<String> {
 mod part_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tracked_tests;

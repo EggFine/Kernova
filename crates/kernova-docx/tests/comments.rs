@@ -201,7 +201,7 @@ fn broken_comments_leave_the_text() {
     let bytes = with_parts(&whole.build(), &[("word/comments.xml", b"<w:comments")]);
     let imported = kernova_docx::import(&bytes).unwrap();
     assert_eq!(imported.document.plain_text(), "一");
-    assert_eq!(imported.warnings, ["无法读取批注，批注没有导入。"]);
+    assert_eq!(imported.warnings, ["无法读取批注，先不显示。"]);
 
     // Replies that reply to one another, and to one that is not there.
     let extended = r#"<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="0000000A" w15:paraIdParent="0000000B"/><w15:commentEx w15:paraId="0000000B" w15:paraIdParent="0000000A"/></w15:commentsEx>"#;

@@ -88,6 +88,27 @@ pub fn new_faults(before: &[u8], after: &[u8]) -> Result<Vec<String>, OpcError> 
     let known: HashSet<String> = faults(before)?.into_iter().collect();
     let mut found = faults(after)?;
     found.retain(|fault| !known.contains(fault));
+    let (mut before, mut after) = (Package::open(before)?, Package::open(after)?);
+    for name in after.names().to_vec() {
+        let is_markup = [".xml", ".rels", ".vml"]
+            .iter()
+            .any(|ending| key(&name).ends_with(ending));
+        if !is_markup || before.checksum(&name) == after.checksum(&name) {
+            continue;
+        }
+        let Some(fault) = after
+            .read(&name)?
+            .and_then(|bytes| xml::markup_fault(&bytes))
+        else {
+            continue;
+        };
+        let old = before
+            .read(&name)?
+            .and_then(|bytes| xml::markup_fault(&bytes));
+        if old.as_ref() != Some(&fault) {
+            found.push(format!("{name}: {fault}"));
+        }
+    }
     Ok(found)
 }
 

@@ -1,6 +1,8 @@
 //! Names and values shared by import and export.
 
-use kernova_document::{Color, FieldKind, NumberFormat, StyleId, StyleKind, StyleListing};
+use kernova_document::{
+    Color, FieldKind, NumberFormat, Style, StyleId, StyleKind, StyleListing, Styles,
+};
 
 pub(crate) const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -172,6 +174,14 @@ pub(crate) fn usual_listing(name: &str) -> Option<StyleListing> {
             _ => return None,
         },
     })
+}
+
+/// Where a style is taken to be listed in a file that says so of none.
+pub(crate) fn unsaid_listing(style: &Style) -> StyleListing {
+    let is_known = Styles::builtin().contains(&style.id)
+        && builtin_for_name(&style.name, style.kind).as_ref() == Some(&style.id);
+    let known = usual_listing(&style.name).filter(|_| !is_known);
+    known.unwrap_or_else(|| StyleListing::usual(&style.id))
 }
 
 /// The built-in styles that come last, without the numbers of those there

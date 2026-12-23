@@ -2,7 +2,7 @@
 //! the user has selected.
 
 use super::headers::field_name;
-use super::markdown::to_markdown;
+use super::markdown::{stands_for, to_markdown};
 use super::page::sections_info;
 use super::tables::table_size;
 use super::text::{char_offset, excerpt};
@@ -16,7 +16,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "get_document",
         title: "Get document overview",
-        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines, which get_styles describes. Call this first.",
+        description: "Describes the document open in Kernova: its file name, whether it has unsaved changes, its sections with their first and last paragraph, page setup (paper, orientation, size and margins in centimetres), headers and footers, how many paragraphs it has, the outline of its headings with their paragraph ids, its tables with their size and first paragraph, and the paragraph styles it defines, which get_styles describes. With `track_changes`, what you change is marked for the user to accept or reject. The tools show the text as it is with all such changes accepted. Call this first.",
         properties: || json!({}),
         required: &[],
         hints: Hints::READ,
@@ -102,6 +102,9 @@ fn get_document(_: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     answer.insert("mode".into(), json!(mode));
     answer.insert("file".into(), json!(open.file_name));
     answer.insert("modified".into(), json!(open.modified));
+    if doc.settings().track_changes {
+        answer.insert("track_changes".into(), json!(true));
+    }
     let meta = doc.meta();
     for (key, value) in [
         ("title", &meta.title),
@@ -307,11 +310,16 @@ fn describe(
     let images: Vec<Value> = paragraph
         .images()
         .map(|(_, image)| {
-            json!({
+            let mut described = json!({
                 "id": image.image.to_string(),
                 "width_cm": cm(image.width),
                 "height_cm": cm(image.height),
-            })
+            });
+            let what = stands_for(doc, image.image);
+            if !what.is_empty() {
+                described["stands_for"] = json!(what);
+            }
+            described
         })
         .collect();
     if !images.is_empty() {

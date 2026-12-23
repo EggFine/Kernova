@@ -1,9 +1,8 @@
 //! Reading a slide's shape tree (`p:spTree`) into shapes: `p:sp`,
 //! `p:cxnSp`, `p:pic`, tables in `p:graphicFrame`, and groups, which are
 //! flattened into the shapes they hold. What Kernova has no shape for gets
-//! a [card](super::cards).
+//! a [card](kernova_ooxml::cards).
 
-use super::cards::Card;
 use super::images::Images;
 use super::looks::{Looks, cell_font_color, font_color};
 use super::master::LayoutInfo;
@@ -15,6 +14,7 @@ use crate::package::{Parts, Relationships};
 use crate::units::{coordinate, emu, is_true, length, parse_number, percentage};
 use crate::vocab::{URI_CHART, URI_CHARTEX, URI_DIAGRAM, URI_TABLE, placeholder_kind};
 use crate::xml::Element;
+use kernova_ooxml::cards::Card;
 use kernova_slides::{
     Adjustment, Crop, Fill, Frame, Geometry, MAX_ADJUSTMENTS, MAX_TABLE_SIZE, Picture, PictureMode,
     Placeholder, Shape, ShapeId, ShapeKind, Table, TableCell, TableRow, TextBody, is_guid,

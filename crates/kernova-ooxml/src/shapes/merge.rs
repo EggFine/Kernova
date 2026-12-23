@@ -1,11 +1,15 @@
 //! Changing how a shape of a file looks without losing what the file says
-//! besides.
-//!
-//! What was read from the file and what is wanted now are both written as
-//! Kernova writes them. Where these two differ, the file's own markup is
-//! changed; all else in it stays.
+//! besides: what there is to know of DrawingML for it.
 
-use crate::tree::{Elem, Item};
+use crate::merge::Rules;
+use crate::tree::Elem;
+
+const RULES: Rules = Rules {
+    order: order_in,
+    either: EITHER,
+    whole: is_whole,
+    rivals: |_, _| &[],
+};
 
 /// Elements of which there is one at a time, in one place.
 const EITHER: &[&[&str]] = &[
@@ -70,14 +74,6 @@ fn order_in(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// The names that stand in one place with this one, itself among them.
-fn alternatives<'a>(name: &'a &'a str) -> &'a [&'a str] {
-    EITHER
-        .iter()
-        .find(|names| names.contains(name))
-        .map_or(std::slice::from_ref(name), |names| names)
-}
-
 /// Whether an element is changed as a whole: a colour, a list, and a picture
 /// for another one, to which is not done what was done to the first.
 fn is_whole(was: &Elem, now: &Elem) -> bool {
@@ -89,47 +85,7 @@ fn is_whole(was: &Elem, now: &Elem) -> bool {
 /// Changes the element `file` where `now` differs from `was`. All three are
 /// of one name, and hold their children in this `order`.
 pub fn merge(file: &mut Elem, was: &Elem, now: &Elem, order: &[&str]) {
-    let names = was.attrs().chain(now.attrs()).map(|(name, _)| name);
-    for name in names {
-        if was.attr(name) != now.attr(name) {
-            file.put_attr(name, now.attr(name));
-        }
-    }
-    for old in was.elements() {
-        let name = old.name();
-        let others = alternatives(&name);
-        if !now.elements().any(|elem| others.contains(&elem.name())) {
-            others.iter().for_each(|name| file.remove(name));
-        }
-    }
-    for new in now.elements() {
-        merge_child(file, was, new, order);
-    }
-}
-
-/// Changes what `file` holds of the name of `now`, or stands in its place,
-/// from what is in `was` to `now`.
-fn merge_child(file: &mut Elem, was: &Elem, now: &Elem, order: &[&str]) {
-    let name = now.name();
-    let old = was.child(name);
-    if old.is_some_and(|old| old.to_xml() == now.to_xml()) {
-        return;
-    }
-    if let Some(old) = old.filter(|old| !is_whole(old, now))
-        && let Some(own) = file.child_mut(name)
-    {
-        merge(own, old, now, order_in(name));
-        return;
-    }
-    let others = alternatives(&name);
-    let is_other = |item: &Item| matches!(item, Item::Elem(elem) if others.contains(&elem.name()));
-    let place = file.items().iter().position(is_other);
-    others.iter().for_each(|name| file.remove(name));
-    let new = now.portable(file.scope());
-    match place {
-        Some(place) if place <= file.items().len() => file.items_mut().insert(place, new.into()),
-        _ => file.insert_ordered(new, order),
-    }
+    RULES.merge(file, was, now, order);
 }
 
 #[cfg(test)]

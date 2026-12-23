@@ -59,17 +59,27 @@ pub fn import_with(text: &str, load: &dyn Fn(&str) -> Option<Vec<u8>>) -> Import
 
 /// Writes a document as CommonMark, its images as `data:` URLs.
 pub fn export(doc: &Document) -> String {
-    export::export(doc, &|image| data_url(doc.image(image.image)))
+    export_with(doc, &|image| ImageLink {
+        text: String::new(),
+        to: data_url(doc.image(image.image)),
+    })
 }
 
-/// Writes a document as [`export`] does, with the destination `link` gives
-/// for each image.
-pub fn export_with(doc: &Document, link: &dyn Fn(&InlineImage) -> String) -> String {
+/// How an image is written.
+pub struct ImageLink {
+    /// What it shows, in words.
+    pub text: String,
+    /// Where it is; an image that is nowhere is left out.
+    pub to: String,
+}
+
+/// Writes a document as [`export`] does, with each image as `link` has it.
+pub fn export_with(doc: &Document, link: &dyn Fn(&InlineImage) -> ImageLink) -> String {
     export::export(doc, link)
 }
 
 /// A picture as a `data:` URL, or nothing if there is no picture.
-fn data_url(image: Option<&ImageData>) -> String {
+pub fn data_url(image: Option<&ImageData>) -> String {
     image.map_or_else(String::new, |image| {
         format!(
             "data:{};base64,{}",

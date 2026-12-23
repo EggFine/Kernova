@@ -12,8 +12,8 @@ use crate::story::END;
 use crate::{
     Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, Field,
     IMAGE_CHAR, ImageData, ImageId, InlineImage, ListAttribute, ListDef, ListId, ListRef,
-    MetaAttribute, Metadata, Paragraph, ParagraphAttribute, ParagraphMark, Position, Range, Rare,
-    Run, RunProps, Stamp, StoryId, Style, StyleAttribute, StyleId, StyleKind, TableId, Theme,
+    MetaAttribute, Metadata, MoveId, Paragraph, ParagraphAttribute, ParagraphMark, Position, Range,
+    Rare, Run, RunProps, Stamp, StoryId, Style, StyleAttribute, StyleId, StyleKind, TableId, Theme,
     ThemeAttribute, View,
 };
 use std::collections::BTreeSet;
@@ -28,6 +28,8 @@ pub struct Tx<'a> {
     tables: BTreeSet<TableId>,
     /// Who the changes are marked as made by, if they are tracked.
     author: Option<Stamp>,
+    /// Set while something is moved, for the marks of its two ends to name.
+    moving: Option<MoveId>,
 }
 
 impl<'a> Tx<'a> {
@@ -37,6 +39,7 @@ impl<'a> Tx<'a> {
             steps: Vec::new(),
             tables: BTreeSet::new(),
             author: None,
+            moving: None,
         }
     }
 
@@ -55,10 +58,6 @@ impl<'a> Tx<'a> {
     /// Ends the edit: puts a paragraph after a table that ends a story,
     /// and checks the tables that changed.
     pub(crate) fn finish(&mut self) -> Result<(), EditError> {
-        self.untracked(Self::finish_untracked)
-    }
-
-    fn finish_untracked(&mut self) -> Result<(), EditError> {
         let ends_in_table = |blocks: &[Block]| {
             let last = blocks.last();
             last.filter(|block| cell_of(block).is_some())
@@ -79,10 +78,9 @@ impl<'a> Tx<'a> {
             }
         }
         for last in ends {
-            let block = self.new_block(BlockContent::Paragraph(Paragraph::new()));
-            self.insert_blocks(Some(last), vec![block])?;
+            self.end_after_table(last)?;
         }
-        self.drop_loose_comments()?;
+        self.untracked(Self::drop_loose_comments)?;
         self.doc.validate_tables(&self.tables)
     }
 
@@ -353,7 +351,7 @@ impl<'a> Tx<'a> {
     pub fn insert_paragraphs(
         &mut self,
         after: Option<BlockId>,
-        paragraphs: Vec<Paragraph>,
+        mut paragraphs: Vec<Paragraph>,
     ) -> Result<Vec<BlockId>, EditError> {
         if let Some(id) = after
             && (id == END || self.doc.place_of(id).is_none())
@@ -363,6 +361,10 @@ impl<'a> Tx<'a> {
         let after = after.and_then(|id| self.one_with(id).pop());
         let story = after.and_then(|id| self.doc.story_of(id));
         let in_body = story.is_none_or(|story| story == StoryId::BODY);
+        // Before a mark of these goes to the one they are put in after.
+        for paragraph in &mut paragraphs {
+            self.own_section(paragraph, in_body)?;
+        }
         let paragraphs = self.paragraphs_put_in(after, paragraphs)?;
         let blocks = self.new_blocks(paragraphs, in_body)?;
         let ids = blocks.iter().map(|block| block.id).collect();
@@ -401,17 +403,27 @@ impl<'a> Tx<'a> {
         if let Some(by) = self.tracks(Some(id)) {
             return self.track_removal(&ids, &by);
         }
-        let range = index..index + ids.len();
-        let is_story = index == 0 || self.doc.all_blocks()[index - 1].is_boundary();
-        if is_story && self.doc.story_end(index) == range.end {
+        let blocks = self.doc.all_blocks();
+        let is_in_story = |block: &&Block| !block.is_boundary();
+        let before = blocks[..index].iter().rev().take_while(is_in_story);
+        let after = blocks[index..].iter().take_while(is_in_story);
+        if before.chain(after).all(|block| ids.contains(&block.id)) {
             return Err(EditError::LastBlock);
         }
-        self.delete_blocks(range)
+        for id in ids.iter().rev() {
+            let place = self
+                .doc
+                .place_of(*id)
+                .ok_or(EditError::BlockNotFound(*id))?;
+            self.delete_blocks(place..place + 1)?;
+        }
+        Ok(())
     }
 
     /// Moves the blocks from `first` to `last` to after a block that is none
     /// of them, or to the start with `None`. A table moves only whole, and
-    /// blocks move only within their story.
+    /// blocks move only within their story. While changes are tracked, they
+    /// stay, marked, and new ones are put in.
     pub fn move_blocks(
         &mut self,
         first: BlockId,
@@ -420,21 +432,40 @@ impl<'a> Tx<'a> {
     ) -> Result<(), EditError> {
         let index = |id: BlockId| self.doc.place_of(id).ok_or(EditError::BlockNotFound(id));
         let (start, end) = (index(first)?, index(last)?);
-        let to = after.map(index).transpose()?;
-        let range = start.min(end)..start.max(end) + 1;
+        let (start, end) = (start.min(end), start.max(end));
+        let blocks = self.doc.all_blocks();
+        // A paragraph goes with those it is one with, and a table with its
+        // rows that are taken out.
+        let end_of = |id: BlockId| {
+            let end = self.one_with(id).pop().map_or(Ok(0), index)?;
+            Ok::<usize, EditError>(self.doc.with_hidden_rows(end).end - 1)
+        };
+        let range = self.doc.with_hidden_rows(start).start..end_of(blocks[end].id)? + 1;
+        let to = after.map(end_of).transpose()?;
         if to.is_some_and(|to| range.contains(&to)) {
             return Err(EditError::Mismatch);
         }
-        let blocks = self.doc.all_blocks();
         let goes_from = range.start.min(to.map_or(0, |to| to + 1));
         let goes_to = range.end.max(to.map_or(0, |to| to + 1));
         if blocks[goes_from..goes_to].iter().any(Block::is_boundary) {
             return Err(EditError::AcrossStories);
         }
-        let from = block_before(blocks, range.start);
-        if from == after {
+        let mut before = blocks[..range.start].iter().rev();
+        let before = before.find(|block| self.doc.is_left(block));
+        let before = before.map(|block| block.id);
+        let after_all = after.map(|after| self.one_with(after));
+        if match (&after_all, before) {
+            (None, None) => true,
+            (Some(all), Some(before)) => all.contains(&before),
+            _ => false,
+        } {
             return Ok(());
         }
+        let after = to.map(|to| blocks[to].id);
+        if let Some(by) = self.tracks(Some(first)) {
+            return self.track_move(range, after, &by);
+        }
+        let from = block_before(blocks, range.start);
         let blocks = blocks[range].iter().map(|block| block.id).collect();
         self.push(Step::MoveBlocks {
             blocks,
