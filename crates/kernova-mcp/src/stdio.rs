@@ -1,19 +1,19 @@
-//! `kernova mcp`: an MCP server on standard input and output, for the
-//! document in the Kernova window or, without one, a headless document.
+//! `kernova mcp`: an MCP server on standard input and output, for the files
+//! in Kernova's windows or, without one, headless files.
 //!
 //! Messages are JSON-RPC 2.0, one per line. The server answers
 //! `initialize`, `ping` and `tools/list` itself. A session decides where its
-//! tool calls go at its first call that finds a window or changes a
-//! document, and keeps to it:
+//! tool calls go at its first call that finds a window or changes a file,
+//! and keeps to it:
 //!
 //! - while a Kernova window is open, calls are relayed to it;
-//! - while none is, calls go to a [`HeadlessDocument`] of the session's own,
-//!   and once one of them opens, creates or edits that document, the session
-//!   stays headless, so a window opening later does not take its calls;
+//! - while none is, calls go to the session's own [`HeadlessFiles`],
+//!   and once one of them opens, creates or edits a file, the session stays
+//!   headless, so a window opening later does not take its calls;
 //! - `kernova mcp --headless` works headless from the start and never looks
 //!   for a window.
 
-use crate::headless::HeadlessDocument;
+use crate::headless::HeadlessFiles;
 use crate::relay::{self, CallError, RelayClient};
 use crate::tools::{self, Kind, Reach};
 use serde_json::{Value, json};
@@ -30,9 +30,9 @@ Documents: paragraphs have stable ids such as \"b12\", from get_document, read_p
 Workbooks: cells go by their addresses, such as \"B2:D10\"; write formulas rather than numbers you worked out. \
 Presentations: slides have ids such as \"s3\" and shapes such as \"sh12\", from get_presentation and read_slides. \
 undo takes back the last change made through these tools. \
-Without a window, the tools for documents work headless on a document of their own: open a .knd, .docx or .md file with open_document, or start with new_document, edit it, and write it with save_document; nothing is saved until you do. get_document says which it is: its `mode` is \"window\" or \"headless\".";
+Without a window, the tools work headless on files of their own, up to one document, one workbook and one presentation at a time: open one with open_document (.knd, .docx, .md), open_workbook (.kns, .xlsx, .csv) or open_presentation (.knp, .pptx), or start one with new_document, new_workbook or new_presentation; edit it; and write it with save_document, save_workbook or save_presentation. Nothing is saved until you do, and export_pdf writes the one you worked on last. The get_ tools say which it is: their `mode` is \"window\" or \"headless\".";
 
-const READ_FIRST: &str = "This session's calls now go to a Kernova window it has not read yet: the window opened after you worked on the headless document, or the connection to Kernova was made again. So that a change does not land in a document you have not seen, read it first with get_document, get_workbook or get_presentation, then make the change.";
+const READ_FIRST: &str = "This session's calls now go to a Kernova window it has not read yet: the window opened after you worked without one, or the connection to Kernova was made again. So that a change does not land in a document you have not seen, read it first with get_document, get_workbook or get_presentation, then make the change.";
 
 const NOT_RUNNING: &str = "Kernova has closed since this session began. Ask the user to open it and the file again, then read the file before editing it.";
 const LOST: &str = "The connection to Kernova broke before it answered, so the change may or may not have been made. Read the file to check before trying again.";
@@ -69,8 +69,8 @@ struct Server {
     client: String,
     mode: Mode,
     relay: Option<RelayClient>,
-    headless: HeadlessDocument,
-    /// Whether a tool call has been answered, by the headless document or
+    headless: HeadlessFiles,
+    /// Whether a tool call has been answered, by the headless files or
     /// over a connection to the window.
     answered: bool,
     /// The kinds of files the calls went to that the agent has not read
@@ -86,7 +86,7 @@ impl Server {
             client: String::new(),
             mode: Mode::Undecided,
             relay: None,
-            headless: HeadlessDocument::new(),
+            headless: HeadlessFiles::new(),
             answered: false,
             unread: Vec::new(),
         }

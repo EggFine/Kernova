@@ -36,7 +36,7 @@ const REPLACED: &str = "The user opened another file in that Kernova window sinc
 const CLOSED: &str = "The user closed the file you were working on. Read what is open now, with get_document, get_workbook or get_presentation, before you go on.";
 const TYPING: &str =
     "The user is typing in the file just now, so nothing was changed. Try again in a moment.";
-const KEPT_OUT: &str = "The user keeps AI tools out of Kernova. If they want you to work on the files open in it, ask them to switch on 让别的 AI 工具连进来 in 设置 → AI 助手. Without its windows, `kernova mcp --headless` works on document files by itself.";
+const KEPT_OUT: &str = "The user keeps AI tools out of Kernova. If they want you to work on the files open in it, ask them to switch on 让别的 AI 工具连进来 in 设置 → AI 助手. Without its windows, `kernova mcp --headless` works on files by itself.";
 
 /// Whether they may connect, in the state file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
