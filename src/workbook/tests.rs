@@ -2599,11 +2599,56 @@ async fn formulas_wait_for_f9_if_told_to(cx: &mut TestAppContext) {
     // What is saved has been calculated.
     go_to(window, &book, "A1", cx);
     type_cell(window, "7", cx);
+    act_book(window, &book, cx, |this, _, cx| {
+        this.calculate_before_saving(cx)
+    });
+    assert_eq!(shown(&book, "B1", cx), "14");
     let saved = cx.update(|cx| book.read(cx).sheet_grid(cx).workbook_to_save());
-    let sheet = saved.sheets()[0].id();
-    assert_eq!(saved.display(sheet, "B1".parse().unwrap()), "14");
     assert!(saved.calculation().manual);
-    assert_eq!(shown(&book, "B1", cx), "12");
+}
+
+#[gpui_kit::test]
+async fn a_file_that_comes_out_wrong_leaves_a_copy_and_says_where(cx: &mut TestAppContext) {
+    use crate::recovery::{Autosave, RecoveryDir};
+    let dir = folder("wrong", cx);
+    let path = write_sample(&dir, "报表.xlsx", WorkbookFormat::Xlsx);
+    let (window, book) = open_book(cx).await;
+    load(window, &book, path.clone(), cx);
+    let recovery = dir.join("recovery");
+    let kept = recovery.clone();
+    act_book(window, &book, cx, move |this, _, _| {
+        this.autosave = Autosave::start(Some(RecoveryDir::at(kept)));
+    });
+    go_to(window, &book, "A2", cx);
+    type_cell(window, "香蕉", cx);
+    go_to(window, &book, "D9", cx);
+    act_book(window, &book, cx, |this, window, cx| {
+        let fault = kernova_format::XlsxFault {
+            sheet: Some(this.sheet_grid(cx).current_sheet().name().to_owned()),
+            cell: Some("A2".parse().unwrap()),
+            detail: "cell".into(),
+        };
+        let error = kernova_format::XlsxError::Check(fault).into();
+        let file = this.file.clone().unwrap();
+        this.could_not_save(error, &file, false, window, cx);
+    });
+    assert!(has_label(
+        window,
+        "“报表.xlsx”没有存上，原来的文件没有动",
+        cx
+    ));
+    click_label(window, "去看这一格", cx);
+    assert_eq!(bar_text(&book, cx), "香蕉");
+    act_book(window, &book, cx, |this, _, _| {
+        if let Some(autosave) = this.autosave.take() {
+            autosave.abandon();
+        }
+    });
+    let orphans = RecoveryDir::at(recovery).orphans();
+    let sheet = |book: &Workbook| book.sheets()[0].id();
+    let copy = orphans[0].load_workbook().unwrap();
+    assert_eq!(copy.display(sheet(&copy), "A2".parse().unwrap()), "香蕉");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[gpui_kit::test]

@@ -26,6 +26,7 @@ mod sheets;
 mod sort;
 #[cfg(test)]
 mod tests;
+mod unsaved;
 mod view;
 
 use crate::assistant::{Sidebar, SidebarHost as _};
@@ -944,6 +945,7 @@ impl WorkbookWindow {
         cx: &mut Context<Self>,
     ) {
         file.dropped.clear();
+        self.calculate_before_saving(cx);
         let book = self.sheet_grid(cx);
         // What is changed after the save is not in it.
         let (workbook, revision) = (book.workbook_to_save(), book.revision());
@@ -992,11 +994,7 @@ impl WorkbookWindow {
                             window.remove_window();
                         }
                     }
-                    Err(error) => this.notify(
-                        Toast::error(error.to_string()).title("保存失败"),
-                        window,
-                        cx,
-                    ),
+                    Err(error) => this.could_not_save(error, &file, then_close, window, cx),
                 }
                 cx.notify();
             });

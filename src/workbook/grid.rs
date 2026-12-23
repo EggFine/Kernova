@@ -336,9 +336,6 @@ impl SheetGrid {
     /// opens, as Excel saves it.
     pub(super) fn workbook_to_save(&self) -> Workbook {
         let mut workbook = self.workbook.clone();
-        if workbook.is_stale() && workbook.calculation().before_saving {
-            workbook.recalculate();
-        }
         let active = (workbook.active() != self.sheet).then_some(self.sheet);
         let _ = workbook.edit(Origin::User, |tx| {
             if let Some(sheet) = active {

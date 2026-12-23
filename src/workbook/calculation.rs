@@ -126,6 +126,15 @@ impl WorkbookWindow {
         self.focus_grid(window, cx);
     }
 
+    /// By hand, saving calculates what waits, unless that is off (保存前重新
+    /// 计算工作簿).
+    pub(super) fn calculate_before_saving(&mut self, cx: &mut Context<Self>) {
+        let workbook = &self.sheet_grid(cx).workbook;
+        if workbook.is_stale() && workbook.calculation().before_saving {
+            self.recalculate_with(cx, |book| book.workbook.recalculate());
+        }
+    }
+
     fn recalculate_with(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut SheetGrid)) {
         self.grid.update(cx, |grid, cx| {
             let book = grid.delegate_mut();
@@ -229,7 +238,7 @@ impl WorkbookWindow {
         }
     }
 
-    fn go_to_cell(
+    pub(super) fn go_to_cell(
         &mut self,
         sheet: SheetId,
         at: CellRef,
