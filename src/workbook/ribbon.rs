@@ -1501,6 +1501,9 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("cmd-b", "ctrl-b"), ToggleBold, context),
         KeyBinding::new(key("cmd-i", "ctrl-i"), ToggleItalic, context),
         KeyBinding::new(key("cmd-u", "ctrl-u"), ToggleUnderline, context),
+        KeyBinding::new("ctrl-2", ToggleBold, context),
+        KeyBinding::new("ctrl-3", ToggleItalic, context),
+        KeyBinding::new("ctrl-4", ToggleUnderline, context),
         // Excel's strikethrough is Ctrl+5.
         KeyBinding::new(key("cmd-shift-x", "ctrl-5"), ToggleStrike, context),
         KeyBinding::new("ctrl-f1", ToggleRibbon, context),

@@ -42,7 +42,8 @@ actions!(
         SelectRegion,
         SelectRegionOrAll,
         ZoomIn,
-        ZoomOut
+        ZoomOut,
+        ExpandFormulaBar
     ]
 );
 
@@ -384,6 +385,10 @@ impl WorkbookWindow {
                 cx.listener(|this, _: &SelectRegion, window, cx| this.select_region(window, cx)),
             )
             .on_action(cx.listener(Self::select_region_or_all))
+            .on_action(cx.listener(|this, _: &ExpandFormulaBar, _, cx| {
+                this.bar_expanded = !this.bar_expanded;
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_step(15.0, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_step(-15.0, cx)))
     }
@@ -401,6 +406,7 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f11", InsertSheet, context),
         KeyBinding::new("alt-shift-f1", InsertSheet, context),
         KeyBinding::new("ctrl-a", SelectRegionOrAll, context),
+        KeyBinding::new("ctrl-shift-u", ExpandFormulaBar, context),
         KeyBinding::new("ctrl-alt-=", ZoomIn, context),
         KeyBinding::new("ctrl-alt--", ZoomOut, context),
     ]);

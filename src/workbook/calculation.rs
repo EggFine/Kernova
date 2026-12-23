@@ -376,5 +376,6 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("f9", CalculateNow, context),
         KeyBinding::new("shift-f9", CalculateSheet, context),
         KeyBinding::new("ctrl-alt-f9", CalculateEverything, context),
+        KeyBinding::new("ctrl-alt-shift-f9", CalculateEverything, context),
     ]);
 }

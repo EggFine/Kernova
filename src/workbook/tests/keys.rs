@@ -139,6 +139,11 @@ async fn keys_set_number_formats_borders_and_the_zoom(cx: &mut TestAppContext) {
     assert!(style_at(&book, "A1", cx).borders.top.is_some());
     press(window, "ctrl-shift--", cx);
     assert!(style_at(&book, "A1", cx).borders.top.is_none());
+    press(window, "ctrl-2 ctrl-3 ctrl-4", cx);
+    let style = style_at(&book, "A1", cx);
+    assert!(style.bold && style.italic && style.underline);
+    press(window, "ctrl-shift-u", cx);
+    assert!(cx.update(|cx| book.read(cx).bar_expanded));
     let before = super::zoom(&book, cx);
     press(window, "ctrl-alt-=", cx);
     assert_eq!(super::zoom(&book, cx), before + 15.);
