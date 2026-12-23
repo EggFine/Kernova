@@ -1,6 +1,7 @@
 //! A chart laid out: every mark on it, which part of the chart it is, and
 //! drawing them.
 
+use crate::labels::Spot;
 use kernova_drawing::canvas::{Canvas, Font, TextSize};
 use kernova_drawing::geometry::{Drawn, Shade, ShapePath};
 use kernova_drawing::style::{Effects, Fill, Outline, ShapeStyle};
@@ -92,6 +93,10 @@ pub struct Picture {
     pub marks: Vec<Mark>,
     /// The plot area inside the axes.
     pub plot: Rect,
+    /// Where the title and the legend are, whatever is drawn of them.
+    pub(crate) boxes: Vec<(Part, Rect)>,
+    /// Where each point is.
+    pub(crate) spots: Vec<Spot>,
 }
 
 impl Picture {

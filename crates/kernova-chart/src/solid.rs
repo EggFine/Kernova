@@ -551,8 +551,9 @@ pub(crate) fn draw(layout: &mut Layout, rulers: Rulers, group: &Group, room: Rec
     layout.marks.extend(sorted(first));
     layout.marks.append(&mut ground);
     layout.marks.extend(sorted(last));
-    for (group, spots) in anchored {
+    for (group, mut spots) in anchored {
         labels::draw(layout, group, &spots, plot);
+        layout.spots.append(&mut spots);
     }
     layout.marks.extend(titles);
     plot

@@ -197,8 +197,9 @@ pub(crate) fn draw_on_axes(
     }
     // Labels come after all series of their layer, so that no bar of a
     // later one hides them.
-    for (group, spots) in anchored {
+    for (group, mut spots) in anchored {
         labels::draw(layout, group, &spots, plot);
+        layout.spots.append(&mut spots);
     }
 }
 
@@ -221,6 +222,7 @@ pub(crate) fn draw(layout: &mut Layout, _: &Rulers, plot: Rect) {
         layout.taken.add(&drawing.marks);
         layout.marks.append(&mut drawing.marks);
         labels::draw(layout, group, &drawing.spots, plot);
+        layout.spots.append(&mut drawing.spots);
     }
 }
 

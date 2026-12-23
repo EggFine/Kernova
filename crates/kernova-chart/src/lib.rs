@@ -14,6 +14,7 @@ mod legend;
 mod look;
 pub mod model;
 pub mod numerals;
+pub mod pick;
 pub mod picture;
 mod plot;
 pub mod recommend;

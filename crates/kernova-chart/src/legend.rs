@@ -214,15 +214,16 @@ pub(crate) fn entries(layout: &Layout, rulers: &Rulers, wanted: &Legend) -> Vec<
 }
 
 /// Lays the legend out on its side of `room` and takes its room away.
+/// Draws the legend, and says where it is.
 pub(crate) fn place(
     layout: &Layout,
     wanted: &Legend,
     entries: Vec<Entry>,
     room: &mut Rect,
     marks: &mut Vec<Mark>,
-) {
+) -> Option<Rect> {
     if entries.is_empty() {
-        return;
+        return None;
     }
     let hand = layout.hand(&wanted.text);
     let size = hand.font.size;
@@ -356,7 +357,7 @@ pub(crate) fn place(
             .place
             .is_some_and(|place| !place.moved && place.x.is_some())
     {
-        return;
+        return Some(at);
     }
     let gap = GAP + 2.0;
     match wanted.side {
@@ -375,4 +376,5 @@ pub(crate) fn place(
             room.width -= taken;
         }
     }
+    Some(at)
 }
