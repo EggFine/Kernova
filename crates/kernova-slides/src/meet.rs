@@ -9,13 +9,17 @@
 //! - letters typed into one text both stay, see [`crate::TextDelta`];
 //! - slides and shapes that both put in at one place, or move, all find
 //!   theirs, see [`merged_order`];
-//! - a shape that becomes something else, such as a table with other rows,
-//!   does so whatever is done to what it was;
+//! - a shape that becomes something else, such as a picture, does so
+//!   whatever is done to what it was;
+//! - rows and columns that both put in a table are both there; what is
+//!   changed in one that is taken out goes with it, and cells are not merged
+//!   into one that does;
 //! - of two merged cells that overlap, those of [`Priority::wins`] stay;
 //! - a comment put on a shape that is taken off stays where that was;
 //! - a picture's data stays while something shows it.
 
 use crate::attribute::ShapeAttribute;
+use crate::lines::{Place, lines_meet, part_meets_line, text_meets_line};
 use crate::step::{Known, Listed, Step, TextPlace, push_joined};
 use crate::{CommentChange, CommentPlace, Shape, ShapeId, ShapeKind, SlideId, Transaction};
 use kernova_history::{
@@ -42,7 +46,7 @@ type Result = std::result::Result<Met<Step>, Clash>;
 
 /// The first is part of what the second takes away or puts something else in
 /// the place of.
-fn gone_with(second: Step) -> Met<Step> {
+pub(crate) fn gone_with(second: Step) -> Met<Step> {
     Met {
         a: Vec::new(),
         b: vec![second],
@@ -73,13 +77,14 @@ impl Meets for Step {
             Step::Text { .. } => 0,
             Step::SetShape { .. } => 1,
             Step::SetSlide { .. } => 2,
-            Step::Comment { .. } => 3,
-            Step::Shapes { .. } => 4,
-            Step::Slides(_) => 5,
-            Step::SetSlideSize(_) => 6,
-            Step::SetMeta(_) => 7,
-            Step::SetTheme(_) => 8,
-            Step::SetImage { .. } => 9,
+            Step::Line { .. } => 3,
+            Step::Comment { .. } => 4,
+            Step::Shapes { .. } => 5,
+            Step::Slides(_) => 6,
+            Step::SetSlideSize(_) => 7,
+            Step::SetMeta(_) => 8,
+            Step::SetTheme(_) => 9,
+            Step::SetImage { .. } => 10,
         }
     }
 
@@ -164,6 +169,71 @@ impl Meets for Step {
                 shape_meets(self, other, (one, two), set, priority)
             }
             (
+                Step::Text {
+                    place: TextPlace::Cell(own, row, column),
+                    delta,
+                    ..
+                },
+                Step::Line {
+                    slide,
+                    shape,
+                    change,
+                },
+            ) if own == shape => {
+                let place = Place {
+                    slide: *slide,
+                    shape: *shape,
+                };
+                text_meets_line(place, (*row, *column), delta, change)
+            }
+            (
+                Step::SetShape {
+                    shape: own,
+                    change: part,
+                    ..
+                },
+                Step::Line {
+                    slide,
+                    shape,
+                    change: line,
+                },
+            ) if own == shape => {
+                let place = Place {
+                    slide: *slide,
+                    shape: *shape,
+                };
+                let ShapeAttribute::Kind(old) = &part.old else {
+                    return part_meets_line(place, part, line);
+                };
+                let mut was = of_kind(old);
+                if !was.make_line(line) {
+                    return Err(Clash::Loses(Side::B));
+                }
+                Ok(Met {
+                    a: vec![place.set(*kind_from(was, part))],
+                    b: Vec::new(),
+                    lost: (false, true),
+                })
+            }
+            (
+                Step::Line {
+                    slide,
+                    shape,
+                    change: one,
+                },
+                Step::Line {
+                    shape: other_shape,
+                    change: two,
+                    ..
+                },
+            ) if shape == other_shape => {
+                let place = Place {
+                    slide: *slide,
+                    shape: *shape,
+                };
+                lines_meet(place, one, two, priority)
+            }
+            (
                 Step::SetSlide { slide, change: one },
                 Step::SetSlide {
                     slide: other_slide,
@@ -212,9 +282,10 @@ impl Meets for Step {
                 one.new == two.new,
                 priority,
             )),
-            (Step::SetShape { shape, .. }, Step::Shapes { slide, list }) => {
-                shape_changed_in(self, *shape, *slide, list)
-            }
+            (
+                Step::SetShape { shape, .. } | Step::Line { shape, .. },
+                Step::Shapes { slide, list },
+            ) => shape_changed_in(self, *shape, *slide, list),
             (
                 Step::Text {
                     place: TextPlace::Shape(shape) | TextPlace::Cell(shape, ..),
@@ -235,6 +306,7 @@ impl Meets for Step {
             (
                 Step::Text { slide, .. }
                 | Step::SetShape { slide, .. }
+                | Step::Line { slide, .. }
                 | Step::SetSlide { slide, .. }
                 | Step::Comment { slide, .. }
                 | Step::Shapes { slide, .. },
@@ -393,6 +465,7 @@ fn shape_changed_in(
     let gone = list.removed.iter_mut().find(|one| one.id == shape);
     let made = gone.map(|gone| match step {
         Step::SetShape { change, .. } => gone.make(change),
+        Step::Line { change, .. } => gone.make_line(change),
         Step::Text { place, delta, .. } => gone.make_text(*place, delta),
         _ => false,
     });
@@ -445,7 +518,9 @@ fn lists_meet<T: Known + Clone + PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Rng, random_comment_edit, random_edit, random_presentation, seeds};
+    use crate::testing::{
+        Rng, random_comment_edit, random_edit, random_presentation, random_table_edit, seeds,
+    };
     use crate::{History, Presentation, RequestId, RequestState};
 
     fn json(pres: &Presentation) -> String {
@@ -479,6 +554,11 @@ mod tests {
     #[test]
     fn two_who_comment_meet_in_either_order() {
         edits_meet(random_comment_edit, 4);
+    }
+
+    #[test]
+    fn two_who_edit_a_table_meet_in_either_order() {
+        edits_meet(random_table_edit, 4);
     }
 
     /// So do two edits after a random presentation and `first` more of them.
@@ -545,6 +625,11 @@ mod tests {
     #[test]
     fn every_comment_is_taken_back_exactly() {
         edits_are_taken_back(random_comment_edit);
+    }
+
+    #[test]
+    fn every_table_edit_is_taken_back_exactly() {
+        edits_are_taken_back(random_table_edit);
     }
 
     fn edits_are_taken_back(edit: Edit) {

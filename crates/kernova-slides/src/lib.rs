@@ -27,6 +27,7 @@ mod error;
 mod excerpt;
 mod history;
 mod id;
+mod lines;
 mod meet;
 mod origin;
 mod presentation;
@@ -47,6 +48,7 @@ pub use comments::CommentPlace;
 pub use error::EditError;
 pub use history::History;
 pub use id::{ShapeId, SlideId};
+pub use lines::{LineChange, TableAxis, TableLine};
 pub use origin::FileOrigin;
 pub use presentation::{
     EMU_PER_INCH, EMU_PER_PIXEL, EMU_PER_POINT, MAX_SLIDE_SIDE, MIN_SLIDE_SIDE, OutlineEntry,

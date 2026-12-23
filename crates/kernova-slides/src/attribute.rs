@@ -3,7 +3,8 @@
 
 use crate::{
     Advance, Fill, FontPair, Frame, ImageId, Layout, Metadata, Placeholder, Shape, ShapeId,
-    ShapeKind, Slide, Table, TableCell, Theme, ThemeColors, ThemeFonts, Transition, image_of,
+    ShapeKind, Slide, Table, TableAxis, TableCell, Theme, ThemeColors, ThemeFonts, Transition,
+    image_of,
 };
 use kernova_history::{Attribute, Change, attributes};
 use kernova_shapes::{BodyAttribute, FrameAttribute, GeometryAttribute, PictureAttribute};
@@ -52,7 +53,8 @@ pub enum ShapeAttribute {
     Placeholder(Option<Placeholder>),
     Frame(FrameAttribute),
     /// What it is altogether, when it becomes something else, or a table
-    /// with other rows or columns. Comprises all below, and the text.
+    /// with both other rows and other columns. Comprises all below, and the
+    /// text.
     Kind(Box<ShapeKind>),
     Geometry(GeometryAttribute),
     Picture(PictureAttribute),
@@ -69,6 +71,14 @@ pub enum ShapeAttribute {
     CellBody(usize, usize, BodyAttribute),
 }
 
+/// Where a setting of a table's part is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InTable {
+    /// By its row and column.
+    Cell(usize, usize),
+    Line(TableAxis, usize),
+}
+
 use ShapeAttribute as A;
 
 impl ShapeAttribute {
@@ -76,6 +86,44 @@ impl ShapeAttribute {
     /// comprises it.
     pub(crate) fn is_of_kind(&self) -> bool {
         !matches!(self, A::Name(_) | A::Placeholder(_) | A::Frame(_))
+    }
+
+    /// Where it is in a table, if it is of a part of one.
+    pub(crate) fn place_in_table(&self) -> Option<InTable> {
+        match self {
+            A::ColumnWidth(at, _) => Some(InTable::Line(TableAxis::Columns, *at)),
+            A::RowHeight(at, _) => Some(InTable::Line(TableAxis::Rows, *at)),
+            A::CellFill(r, c, _) | A::CellSpan(r, c, _) | A::CellBody(r, c, _) => {
+                Some(InTable::Cell(*r, *c))
+            }
+            _ => None,
+        }
+    }
+
+    /// The same of another part.
+    pub(crate) fn placed(&self, at: InTable) -> Self {
+        let mut placed = self.clone();
+        match (&mut placed, at) {
+            (A::ColumnWidth(place, _) | A::RowHeight(place, _), InTable::Line(_, at)) => {
+                *place = at;
+            }
+            (
+                A::CellFill(r, c, _) | A::CellSpan(r, c, _) | A::CellBody(r, c, _),
+                InTable::Cell(row, column),
+            ) => (*r, *c) = (row, column),
+            _ => {}
+        }
+        placed
+    }
+
+    /// Makes it so in a cell, wherever that is.
+    pub(crate) fn put_in_cell(&self, cell: &mut TableCell) {
+        match self {
+            A::CellFill(_, _, fill) => cell.fill.clone_from(fill),
+            A::CellSpan(_, _, span) => (cell.row_span, cell.column_span) = *span,
+            A::CellBody(_, _, body) => body.put(&mut cell.text),
+            _ => {}
+        }
     }
 
     /// The pictures it shows.
@@ -231,18 +279,13 @@ impl Attribute for ShapeAttribute {
 
 impl ShapeAttribute {
     fn put_table(&self, table: &mut Table) {
-        let mut cell = |row: &usize, column: &usize, f: &mut dyn FnMut(&mut TableCell)| {
-            let cells = table.rows.get_mut(*row).map(|row| &mut row.cells);
-            if let Some(cell) = cells.and_then(|cells| cells.get_mut(*column)) {
-                f(cell);
-            }
-        };
         match self {
-            A::CellFill(r, c, fill) => cell(r, c, &mut |cell| cell.fill.clone_from(fill)),
-            A::CellSpan(r, c, span) => cell(r, c, &mut |cell| {
-                (cell.row_span, cell.column_span) = *span;
-            }),
-            A::CellBody(r, c, body) => cell(r, c, &mut |cell| body.put(&mut cell.text)),
+            A::CellFill(r, c, _) | A::CellSpan(r, c, _) | A::CellBody(r, c, _) => {
+                let cells = table.rows.get_mut(*r).map(|row| &mut row.cells);
+                if let Some(cell) = cells.and_then(|cells| cells.get_mut(*c)) {
+                    self.put_in_cell(cell);
+                }
+            }
             A::TableStyle(style) => table.style.clone_from(style),
             A::FirstRow(first_row) => table.first_row = *first_row,
             A::BandRows(band_rows) => table.band_rows = *band_rows,
@@ -277,7 +320,9 @@ fn table(old: &Table, new: &Table, changes: &mut Vec<Change<ShapeAttribute>>) {
     for (at, (old, new)) in columns.iter().zip(&new.columns).enumerate() {
         note(*old, *new, |width| A::ColumnWidth(at, width), changes);
     }
-    let mut spans = Vec::new();
+    // Those that get smaller, and then those that get bigger: at no time do
+    // two merged cells overlap.
+    let mut spans = (Vec::new(), Vec::new());
     for (r, (old, new)) in rows.iter().zip(&new.rows).enumerate() {
         note(
             old.height,
@@ -289,12 +334,11 @@ fn table(old: &Table, new: &Table, changes: &mut Vec<Change<ShapeAttribute>>) {
             let fill = |fill: &Option<Fill>| A::CellFill(r, c, fill.clone());
             note(&old.fill, &new.fill, fill, changes);
             let span = |cell: &TableCell| (cell.row_span, cell.column_span);
-            note(
-                span(old),
-                span(new),
-                |span| A::CellSpan(r, c, span),
-                &mut spans,
-            );
+            let (old_span, new_span) = (span(old), span(new));
+            let smaller = (old_span.0.min(new_span.0), old_span.1.min(new_span.1));
+            let span = |span| A::CellSpan(r, c, span);
+            note(old_span, smaller, span, &mut spans.0);
+            note(smaller, new_span, span, &mut spans.1);
             note_all(
                 &old.text,
                 &new.text,
@@ -303,5 +347,6 @@ fn table(old: &Table, new: &Table, changes: &mut Vec<Change<ShapeAttribute>>) {
             );
         }
     }
-    changes.extend(spans);
+    changes.extend(spans.0);
+    changes.extend(spans.1);
 }

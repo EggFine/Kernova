@@ -51,6 +51,7 @@ impl Transaction {
                 Step::Shapes { slide, .. }
                 | Step::SetSlide { slide, .. }
                 | Step::SetShape { slide, .. }
+                | Step::Line { slide, .. }
                 | Step::Comment { slide, .. }
                 | Step::Text { slide, .. } => add(*slide),
                 _ => {}
