@@ -265,6 +265,18 @@ impl Stamp {
             at: Some(at),
         }
     }
+
+    /// The same without seconds, as Word dates tracked changes, so that what
+    /// someone types in one go has one date.
+    pub fn to_the_minute(self) -> Self {
+        Stamp {
+            at: self.at.map(|at| Moment {
+                clock: at.clock - at.clock.rem_euclid(60),
+                ..at
+            }),
+            ..self
+        }
+    }
 }
 
 /// Days from the start of 1970 to a day, in the calendar used today. The
