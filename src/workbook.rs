@@ -17,6 +17,7 @@ mod functions;
 mod grid;
 mod keys;
 mod lines;
+mod marks;
 mod names;
 mod objects;
 mod paste;
@@ -1485,6 +1486,7 @@ impl WorkbookWindow {
                     .left_0()
                     .size_full()
             })
+            .children(self.digits_button(cx))
             .test_support()
             .into_any_element()
     }

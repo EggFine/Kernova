@@ -30,7 +30,8 @@ use kernova_sheet::{
     Arrange, EMU_PER_PIXEL, EditError, Frame, Object, ObjectId, ObjectKind, Sheet, Tx,
 };
 use neo_ui::Toast;
-use pane::{Pane, ScrollBars};
+pub(super) use pane::Pane;
+use pane::ScrollBars;
 use std::cell::RefCell;
 use std::rc::Rc;
 

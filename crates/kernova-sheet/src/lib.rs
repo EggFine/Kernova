@@ -69,7 +69,7 @@ pub use changes::{Changes, SheetChanges};
 pub use chart::{ChartRange, SeriesIn};
 pub use error::{EditError, InvalidWorkbook};
 pub use history::History;
-pub use input::{Input, parse_input, parse_input_in, parse_number, typed_text};
+pub use input::{Input, long_digits, parse_input, parse_input_in, parse_number, typed_text};
 pub use lay::{EMU_PER_PIXEL, column_pixels, row_pixels};
 pub use object::{Anchor, Corner, Object, ObjectId, ObjectKind, SheetShape};
 pub use objects::Arrange;

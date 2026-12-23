@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 mod arguments;
 mod editing;
 mod keys;
+mod marks;
 mod sheets;
 
 thread_local! {

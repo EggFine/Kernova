@@ -1,7 +1,9 @@
-//! The layer over the grid that draws a sheet's objects.
+//! The layer over the grid that draws a sheet's objects, and the corners
+//! of cells.
 
 use super::super::WorkbookWindow;
 use super::super::grid::SheetGrid;
+use super::super::marks::paint_corners;
 use super::pane::{Pane, ScrollBars, panes_of};
 use super::{
     CopyObjects, CutObjects, NUDGE, NudgeDown, NudgeDownLittle, NudgeLeft, NudgeLeftLittle,
@@ -70,7 +72,6 @@ impl WorkbookWindow {
             guide: gpui_kit::hsla(0.0, 0.8, 0.55, 1.0),
             marquee: gpui_kit::hsla(0.0, 0.0, 0.5, 0.14),
         };
-        let any = !shown.is_empty();
         let layer = Layer {
             book: cx.entity(),
             grid: self.grid.clone(),
@@ -117,13 +118,13 @@ impl WorkbookWindow {
             .left_0()
             .size_full()
             .child(keys)
-            .children(any.then(|| {
+            .child(
                 canvas(
                     move |area, window, cx| laid.prepaint(area, window, cx),
                     move |_, laid, window, cx| layer.paint(laid, window, cx),
                 )
-                .size_full()
-            }))
+                .size_full(),
+            )
             .into_any_element()
     }
 }
@@ -204,8 +205,12 @@ impl Layer {
     fn paint(&self, laid: Laid, window: &mut Window, cx: &mut App) {
         for (pane, handles) in &laid.panes {
             window.with_content_mask(Some(ContentMask { bounds: pane.clip }), |window| {
+                paint_corners(pane, &self.grid, window, cx);
                 self.paint_pane(pane, handles, window, cx)
             });
+        }
+        if self.shown.is_empty() {
+            return;
         }
         let (book, area) = (self.book.clone(), laid.area);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {

@@ -55,7 +55,7 @@ fn kept(code: &str) -> Rc<Option<Code>> {
     })
 }
 
-fn is_general(code: &str) -> bool {
+pub(crate) fn is_general(code: &str) -> bool {
     code.is_empty() || code.eq_ignore_ascii_case("general")
 }
 

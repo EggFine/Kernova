@@ -70,7 +70,7 @@ impl WorkbookWindow {
 
     /// Changes the sheets, and shows the one that the change made active or
     /// that `f` gives.
-    fn edit_sheets(
+    pub(super) fn edit_sheets(
         &mut self,
         failed: &'static str,
         window: &mut Window,

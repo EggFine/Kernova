@@ -1,6 +1,6 @@
 //! Reading what a person types into a cell, as Excel does.
 
-use crate::format::{DateKind, TEXT, date_kind, format_number, is_percent, round15};
+use crate::format::{DateKind, TEXT, date_kind, format_number, is_general, is_percent, round15};
 use crate::formula::text_value;
 use crate::formula::value::number_to_text;
 use crate::{CellError, Value};
@@ -16,11 +16,29 @@ pub enum Input {
     Formula(String),
 }
 
-/// Reads typed text: `=…` is a formula, a leading `'` keeps the rest as
-/// text, `TRUE` and `FALSE` are logical values, what [`parse_number`] reads
-/// is a number, error literals are errors, and anything else is text.
-/// Empty text clears the cell.
+/// Reads text typed into a cell of the usual number format: `=…` is a
+/// formula, a leading `'` keeps the rest as text, `TRUE` and `FALSE` are
+/// logical values, what [`parse_number`] reads is a number, error literals
+/// are errors, and anything else is text. Empty text clears the cell.
+///
+/// Digits alone of which a number would lose some, as an ID card's or a bank
+/// card's, are text: Excel makes zeros of those past the fifteenth, and
+/// nobody notices.
 pub fn parse_input(text: &str) -> Input {
+    match long_digits(text) {
+        Some(digits) => Input::Value(Value::Text(digits.to_owned())),
+        None => read_typed(text),
+    }
+}
+
+/// Digits and nothing else, of which a number would not keep all.
+pub fn long_digits(text: &str) -> Option<&str> {
+    let digits = text.trim();
+    let whole = digits.bytes().all(|b| b.is_ascii_digit());
+    (whole && text_value::cut(digits) != digits).then_some(digits)
+}
+
+fn read_typed(text: &str) -> Input {
     if let Some(rest) = text.strip_prefix('\'') {
         return Input::Value(Value::Text(rest.to_owned()));
     }
@@ -48,9 +66,10 @@ pub fn parse_input(text: &str) -> Input {
 }
 
 /// Reads text typed into a cell of this number format, as
-/// [`parse_input`] does but for two formats: in 文本 everything is text as
-/// it is typed, so that `001` and the 18 digits of an ID card stay whole,
-/// and in a percentage `15` is 15% (and `0.15` too).
+/// [`parse_input`] does but for others than the usual one: in 文本
+/// everything is text as it is typed, so that `001` stays whole, in those of
+/// numbers digits are a number however many they are, and in a percentage
+/// `15` is 15% (and `0.15` too).
 pub fn parse_input_in(text: &str, code: &str) -> Input {
     if code == TEXT {
         return Input::Value(match text {
@@ -58,7 +77,10 @@ pub fn parse_input_in(text: &str, code: &str) -> Input {
             text => Value::Text(text.strip_prefix('\'').unwrap_or(text).to_owned()),
         });
     }
-    match parse_input(text) {
+    if is_general(code) {
+        return parse_input(text);
+    }
+    match read_typed(text) {
         Input::Value(Value::Number(n)) if n.abs() >= 1.0 && is_percent(code) => {
             Input::Value(Value::Number(round15(n / 100.0)))
         }
@@ -276,12 +298,45 @@ mod tests {
     }
 
     #[test]
+    fn digits_that_a_number_would_lose_are_text() {
+        let text = |text: &str| Input::Value(Value::Text(text.into()));
+        for id in [
+            "110101199003070012",
+            "6222021234567890123",
+            "0012345678901234567",
+        ] {
+            assert_eq!(parse_input(id), text(id));
+            assert_eq!(parse_input_in(&format!(" {id} "), "General"), text(id));
+            // It is edited as it is.
+            let value = Value::Text(id.into());
+            assert_eq!(typed_text(&value, "General"), id);
+        }
+        let number = |n: f64| Input::Value(Value::Number(n));
+        assert_eq!(parse_input("123456789012345"), number(123456789012345.0));
+        assert_eq!(parse_input("000123456789012345"), number(123456789012345.0));
+        assert_eq!(parse_input("20000000000000000"), number(2e16));
+        // Whoever says that they are a number gets one.
+        let cut = number(110101199003070000.0);
+        assert_eq!(parse_input_in("110101199003070012", "0"), cut);
+        assert_eq!(parse_input_in("110101199003070012", "#,##0.00"), cut);
+        assert!(!matches!(
+            parse_input("1101011990030700.12"),
+            Input::Value(Value::Text(_))
+        ));
+        assert!(!matches!(
+            parse_input("-110101199003070012"),
+            Input::Value(Value::Text(_))
+        ));
+    }
+
+    #[test]
     fn a_cell_is_edited_from_what_gives_its_value_again() {
         let number = |n: f64, code: &str| typed_text(&Value::Number(n), code);
         assert_eq!(number(1.23456789012345, "General"), "1.23456789012345");
         assert_eq!(number(1.23456789012345, "0.00"), "1.23456789012345");
         assert_eq!(number(123456789012.0, "General"), "123456789012");
         assert_eq!(number(6.02e23, "General"), "6.02E+23");
+        assert_eq!(number(1.2e17, "General"), "120000000000000000");
         assert_eq!(number(0.0000012, "General"), "0.0000012");
         assert_eq!(number(0.123, "0%"), "12.3%");
         assert_eq!(number(0.07, "0%"), "7%");

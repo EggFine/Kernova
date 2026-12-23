@@ -19,7 +19,7 @@ use neo_ui::{
 
 /// Room the headings take at 100%, about: the row numbers' width and the
 /// column letters' height, in logical pixels.
-const HEADINGS: (f32, f32) = (46.0, 22.0);
+pub(super) const HEADINGS: (f32, f32) = (46.0, 22.0);
 
 /// 缩放's choices, as Excel's dialog lists them; `None` is 恰好容纳选定区域.
 const ZOOMS: [(Option<f32>, &str); 6] = [
