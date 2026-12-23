@@ -120,3 +120,32 @@ fn a_comment_longer_than_a_page_is_cut_and_goes_on() {
         assert_eq!(text.matches(&said).count(), 1, "{said}");
     }
 }
+
+#[test]
+fn cards_far_from_their_text_have_its_number() {
+    // Two short comments stay level with their text: nothing to number.
+    let digits = |doc: &Document| {
+        let (_, text) = pdf(doc, true);
+        let said = text.replace("2026年12月22日", "");
+        said.chars()
+            .filter(char::is_ascii_digit)
+            .collect::<String>()
+    };
+    let near = commented(2, |_| vec![Paragraph::with_text("近")]);
+    let far = commented(9, |_| {
+        vec![
+            Paragraph::with_text("远"),
+            Paragraph::with_text("离正文越来越远"),
+        ]
+    });
+    // The paragraphs say their own number, from 0 on, once each.
+    assert_eq!(digits(&near).len(), 2);
+    let found = digits(&far);
+    // Most are far, so all have a number: at the text and on the card.
+    assert_eq!(found.len(), 9 + 9 * 2, "{found}");
+    for number in 1..=9 {
+        let digit = char::from_digit(number, 10).unwrap();
+        let own = if number < 9 { 1 } else { 0 };
+        assert_eq!(found.matches(digit).count(), own + 2, "{digit} in {found}");
+    }
+}

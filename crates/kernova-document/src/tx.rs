@@ -2,6 +2,7 @@
 
 mod sections;
 mod tables;
+mod tracking;
 
 pub(crate) use tables::cell_paragraph;
 
@@ -11,8 +12,9 @@ use crate::story::END;
 use crate::{
     Attribute, Block, BlockContent, BlockId, CellRef, Change, Document, EditError, Field,
     IMAGE_CHAR, ImageData, ImageId, InlineImage, ListAttribute, ListDef, ListId, ListRef,
-    MetaAttribute, Metadata, Paragraph, ParagraphAttribute, Position, Range, Run, RunProps,
-    StoryId, Style, StyleAttribute, StyleId, StyleKind, TableId, Theme, ThemeAttribute,
+    MetaAttribute, Metadata, Paragraph, ParagraphAttribute, ParagraphMark, Position, Range, Rare,
+    Run, RunProps, Stamp, StoryId, Style, StyleAttribute, StyleId, StyleKind, TableId, Theme,
+    ThemeAttribute, View,
 };
 use std::collections::BTreeSet;
 
@@ -24,6 +26,8 @@ pub struct Tx<'a> {
     /// The tables a step changed, or put paragraphs next to, to be checked
     /// when the edit ends.
     tables: BTreeSet<TableId>,
+    /// Who the changes are marked as made by, if they are tracked.
+    author: Option<Stamp>,
 }
 
 impl<'a> Tx<'a> {
@@ -32,6 +36,15 @@ impl<'a> Tx<'a> {
             doc,
             steps: Vec::new(),
             tables: BTreeSet::new(),
+            author: None,
+        }
+    }
+
+    /// The same, with the changes tracked as made by someone.
+    pub(crate) fn tracked_by(self, author: Stamp) -> Self {
+        Tx {
+            author: Some(author),
+            ..self
         }
     }
 
@@ -42,6 +55,10 @@ impl<'a> Tx<'a> {
     /// Ends the edit: puts a paragraph after a table that ends a story,
     /// and checks the tables that changed.
     pub(crate) fn finish(&mut self) -> Result<(), EditError> {
+        self.untracked(Self::finish_untracked)
+    }
+
+    fn finish_untracked(&mut self) -> Result<(), EditError> {
         let ends_in_table = |blocks: &[Block]| {
             let last = blocks.last();
             last.filter(|block| cell_of(block).is_some())
@@ -88,13 +105,17 @@ impl<'a> Tx<'a> {
     }
 
     /// Inserts text with the given formatting, and returns the position after
-    /// it.
+    /// it. Tracked changes are no formatting.
     pub fn insert_text_with(
         &mut self,
         at: Position,
         text: &str,
         props: RunProps,
     ) -> Result<Position, EditError> {
+        let props = RunProps {
+            tracked: Default::default(),
+            ..props
+        };
         self.insert_runs(at, vec![Run::styled(text, props)])
     }
 
@@ -103,7 +124,7 @@ impl<'a> Tx<'a> {
         let in_body = self.doc.checked(at)?.0 < self.doc.blocks().len();
         // As a paragraph holds them.
         let mut inserted = Paragraph::new();
-        inserted.append(runs);
+        inserted.append(self.runs_put_in(at, runs));
         self.drop_unknown_comments(&mut inserted, in_body);
         if inserted.is_empty() {
             return Ok(at);
@@ -118,7 +139,8 @@ impl<'a> Tx<'a> {
     }
 
     /// Deletes the text in a range, joining the paragraphs at its ends, and
-    /// returns where the range began.
+    /// returns where the range began. If nothing is left of the first, the
+    /// joined paragraph is formatted as the last.
     ///
     /// Paragraphs of different table cells are not joined: a range over
     /// several cells empties the part of each that it covers. A table the
@@ -128,6 +150,10 @@ impl<'a> Tx<'a> {
         let (start_index, start_paragraph) = self.doc.checked(start)?;
         let (end_index, _) = self.doc.checked(end)?;
         if start == end {
+            return Ok(start);
+        }
+        if let Some(by) = self.tracks(Some(start.block)) {
+            self.track_deletion(start, end, &by)?;
             return Ok(start);
         }
         let blocks = &self.doc.all_blocks()[start_index..=end_index];
@@ -149,24 +175,17 @@ impl<'a> Tx<'a> {
         }
         let (start_index, first) = self.doc.checked(start)?;
         let first_len = first.len();
-        let (end_index, last) = self.doc.checked(end)?;
-        let format = format_of(last);
-        let section = last.section;
+        let (end_index, _) = self.doc.checked(end)?;
         self.delete_text(start, first_len)?;
         self.delete_blocks(start_index + 1..end_index)?;
         self.delete_text(Position::new(end.block, 0), end.offset)?;
-        self.push(Step::Join {
-            at: start,
-            tail: end.block,
-            format,
-        })?;
-        // The mark that ends the joined paragraph is that of the second, and
-        // so is the section that ends there.
-        self.end_section(start.block, section)
+        let first = self.doc.checked(start)?.1;
+        let is_nothing_left = first.shows_nothing(View::Final);
+        self.join(start.block, end.block, is_nothing_left)
     }
 
     /// Deletes the text of a paragraph from `at` to the offset `to`.
-    fn delete_text(&mut self, at: Position, to: usize) -> Result<(), EditError> {
+    pub(crate) fn delete_text(&mut self, at: Position, to: usize) -> Result<(), EditError> {
         let (_, paragraph) = self.doc.checked(at)?;
         if to <= at.offset {
             return Ok(());
@@ -185,7 +204,12 @@ impl<'a> Tx<'a> {
         // A `next` naming a style the document lacks keeps the paragraph's
         // own style.
         let styles = self.doc.styles();
-        let next = (at.offset == paragraph.len())
+        let is_end = Paragraph {
+            runs: paragraph.slice(at.offset..paragraph.len()),
+            ..Paragraph::new()
+        }
+        .shows_nothing(View::Final);
+        let next = is_end
             .then(|| styles.get(&paragraph.style)?.next.clone())
             .flatten()
             .filter(|next| {
@@ -196,18 +220,36 @@ impl<'a> Tx<'a> {
         if let Some(next) = next {
             format.style = next;
         }
-        self.split(at, format)
+        self.split(at, format, Rare::default())
     }
 
     /// Splits a paragraph, giving what comes after `at` the settings of
-    /// `format`, and returns the start of it. A section that ends with the
-    /// paragraph ends with that part.
-    fn split(&mut self, at: Position, mut format: Box<Paragraph>) -> Result<Position, EditError> {
-        format.section = self.doc.checked(at)?.1.section;
+    /// `format`, and returns the start of it. The mark that ends the
+    /// paragraph ends that part, and the first gets the new one, `mark`.
+    fn split(
+        &mut self,
+        at: Position,
+        mut format: Box<Paragraph>,
+        mut mark: Rare<ParagraphMark>,
+    ) -> Result<Position, EditError> {
+        let paragraph = self.doc.checked(at)?.1;
         format.comments = Default::default();
-        self.end_section(at.block, None)?;
+        if let Some(by) = self.tracks(Some(at.block)) {
+            let was = self.cut_was(paragraph, &format, &by);
+            format.tracked.change(|tracked| tracked.was = was);
+            mark.change(|mark| {
+                mark.inserted = Some(by.into());
+                mark.deleted = None;
+            });
+        }
+        format.put_mark(&paragraph.mark());
         let tail = self.doc.alloc_block_id();
-        self.push(Step::Split { at, tail, format })?;
+        self.push(Step::Split {
+            at,
+            tail,
+            format,
+            mark,
+        })?;
         Ok(Position::new(tail, 0))
     }
 
@@ -239,9 +281,9 @@ impl<'a> Tx<'a> {
                 paragraph.len()
             };
             let old = paragraph.slice(from..to);
-            let mut changed = paragraph.clone();
-            changed.format(from..to, &mut f);
-            let new = changed.slice(from..to);
+            let mut changed = Paragraph::new();
+            changed.append(self.reset_runs(block.id, old.clone(), &mut f));
+            let new = changed.runs;
             self.doc.validate_runs(&new)?;
             steps.extend(format_step(Position::new(block.id, from), &old, &new));
         }
@@ -251,17 +293,30 @@ impl<'a> Tx<'a> {
     /// Changes a paragraph as a whole: its style, formatting, list or runs.
     /// Text that stays the same keeps its place, for cursors in it and for
     /// others who change it at the same time.
+    ///
+    /// The paragraph is given as tracked changes leave it, without what was
+    /// taken out.
     pub fn update_paragraph(
         &mut self,
         id: BlockId,
         f: impl FnOnce(&mut Paragraph),
     ) -> Result<(), EditError> {
-        let current = self
-            .doc
-            .block(id)
-            .ok_or(EditError::BlockNotFound(id))?
-            .as_paragraph()
-            .ok_or(EditError::NotAParagraph(id))?;
+        let block = self.doc.block(id).ok_or(EditError::BlockNotFound(id))?;
+        let paragraph = block.as_paragraph().ok_or(EditError::NotAParagraph(id))?;
+        match self.tracks(Some(id)).is_some() || paragraph.has_tracked() {
+            true => self.update_shown(id, f),
+            false => self.update_whole(id, f),
+        }
+    }
+
+    /// Changes a paragraph with all that is in it, tracked changes too.
+    pub(crate) fn update_whole(
+        &mut self,
+        id: BlockId,
+        f: impl FnOnce(&mut Paragraph),
+    ) -> Result<(), EditError> {
+        let current = self.doc.paragraph(id);
+        let current = current.ok_or(EditError::NotAParagraph(id))?;
         let mut paragraph = current.clone();
         f(&mut paragraph);
         paragraph.normalize();
@@ -292,6 +347,9 @@ impl<'a> Tx<'a> {
     /// Inserts whole paragraphs after a block, or at the start with `None`,
     /// and returns their new ids. See [`StoryId::start`](crate::StoryId::start)
     /// for the start of a story.
+    ///
+    /// Where the mark that ends the block was taken out, they go after the
+    /// paragraph it runs on in.
     pub fn insert_paragraphs(
         &mut self,
         after: Option<BlockId>,
@@ -302,8 +360,10 @@ impl<'a> Tx<'a> {
         {
             return Err(EditError::BlockNotFound(id));
         }
+        let after = after.and_then(|id| self.one_with(id).pop());
         let story = after.and_then(|id| self.doc.story_of(id));
         let in_body = story.is_none_or(|story| story == StoryId::BODY);
+        let paragraphs = self.paragraphs_put_in(after, paragraphs)?;
         let blocks = self.new_blocks(paragraphs, in_body)?;
         let ids = blocks.iter().map(|block| block.id).collect();
         self.insert_blocks(after, blocks)?;
@@ -329,17 +389,24 @@ impl<'a> Tx<'a> {
         Ok(blocks.collect())
     }
 
-    /// Removes a block. The last block of the document or of a story cannot
-    /// be removed.
+    /// Removes a block, and those it runs on in as the mark that ends it was
+    /// taken out. The last block of the document or of a story cannot be
+    /// removed.
     pub fn remove_block(&mut self, id: BlockId) -> Result<(), EditError> {
         let index = self.doc.place_of(id).ok_or(EditError::BlockNotFound(id))?;
         if self.doc.all_blocks()[index].is_boundary() {
             return Err(EditError::NotAParagraph(id));
         }
-        if self.doc.is_alone(index) {
+        let ids = self.one_with(id);
+        if let Some(by) = self.tracks(Some(id)) {
+            return self.track_removal(&ids, &by);
+        }
+        let range = index..index + ids.len();
+        let is_story = index == 0 || self.doc.all_blocks()[index - 1].is_boundary();
+        if is_story && self.doc.story_end(index) == range.end {
             return Err(EditError::LastBlock);
         }
-        self.delete_blocks(index..index + 1)
+        self.delete_blocks(range)
     }
 
     /// Moves the blocks from `first` to `last` to after a block that is none
@@ -388,6 +455,9 @@ impl<'a> Tx<'a> {
         let (index, paragraph) = self.doc.checked(at)?;
         let cell = paragraph.cell;
         let in_body = index < self.doc.blocks().len();
+        if self.tracks(Some(at.block)).is_some() {
+            fragment = tracking::accepted(fragment);
+        }
         // Pasted text that all goes into one paragraph has no end of its own,
         // and no more has the last of several.
         if let Some(last) = fragment.last_mut() {
@@ -408,10 +478,11 @@ impl<'a> Tx<'a> {
             return self.insert_runs(at, first.runs);
         };
         // What was after `at` goes on in the last paragraph pasted.
-        let tail = self.split(at, format_of(&last))?;
-        self.end_section(at.block, first.section)?;
+        let tail = self.split(at, format_of(&last), first.mark())?;
         self.insert_runs(at, first.runs)?;
-        let blocks = middle
+        let blocks = self
+            .paragraphs_put_in(Some(at.block), middle.collect())?
+            .into_iter()
             .map(|paragraph| self.new_block(BlockContent::Paragraph(paragraph)))
             .collect();
         self.insert_blocks(Some(at.block), blocks)?;

@@ -113,7 +113,7 @@ impl Tx<'_> {
         for id in wrong {
             let styles = self.doc().styles().clone();
             let is = |id: &StyleId, kind| styles.get(id).is_some_and(|style| style.kind == kind);
-            self.update_paragraph(id, |paragraph| {
+            self.update_whole(id, |paragraph| {
                 if !is(&paragraph.style, StyleKind::Paragraph) {
                     paragraph.style = StyleId::NORMAL;
                 }

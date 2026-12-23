@@ -2,9 +2,10 @@
 //! and their style, indents, spacing and lists.
 
 use super::markdown::{adopt, parse};
+use super::styles::style_named;
 use super::*;
 use kernova_document::{
-    LineSpacing, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, StoryId, StyleId, StyleKind, Styles,
+    LineSpacing, ListDef, ListKind, ListRef, MAX_LIST_LEVEL, StoryId, StyleKind,
 };
 use std::collections::BTreeSet;
 
@@ -72,11 +73,11 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
         title: "Format paragraphs",
         description: "Changes the style, alignment, indents, spacing or list membership of whole paragraphs. Give only what changes. read_paragraphs shows a paragraph's own formatting under `paragraph_format`, with the same names. Indents are counted in characters of the paragraph's style, as Chinese Word counts them: a first-line indent of 2 is the usual one for Chinese body text.",
         properties: || {
-            json!({
+            let mut properties = json!({
                 "ids": ids("Ids of the paragraphs to change."),
                 "style": {
                     "type": "string",
-                    "description": "A paragraph style id from get_document, such as \"Normal\", \"Title\", \"Heading1\" to \"Heading6\", \"Quote\" or \"CodeBlock\".",
+                    "description": "A paragraph style id from get_document or get_styles, such as \"Normal\", \"Title\", \"Heading1\" to \"Heading6\", \"Quote\" or \"CodeBlock\".",
                 },
                 "alignment": { "type": "string", "enum": ["left", "center", "right", "justify"] },
                 "list": {
@@ -90,39 +91,9 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
                     "maximum": kernova_document::MAX_LIST_LEVEL,
                     "description": "Nesting level of list items, from 0.",
                 },
-                "indent_left_chars": {
-                    "type": "number",
-                    "minimum": -100,
-                    "maximum": 100,
-                    "description": "Where the paragraph's lines start, after the first, in characters from the margin.",
-                },
-                "indent_right_chars": {
-                    "type": "number",
-                    "minimum": -100,
-                    "maximum": 100,
-                    "description": "How far the lines end before the right margin, in characters.",
-                },
-                "first_line_indent_chars": {
-                    "type": "number",
-                    "minimum": -100,
-                    "maximum": 100,
-                    "description": "How far the first line starts right of the others, in characters; negative for a hanging indent, 0 for none.",
-                },
-                "space_before_pt": { "type": "number", "minimum": 0, "maximum": 1584, "description": "Space above the paragraph, in points." },
-                "space_after_pt": { "type": "number", "minimum": 0, "maximum": 1584, "description": "Space below the paragraph, in points." },
-                "line_spacing": {
-                    "type": "number",
-                    "minimum": 0.25,
-                    "maximum": 10,
-                    "description": "Line spacing as a multiple of single spacing, such as 1, 1.5 or 2. Give at most one of line_spacing, exact_line_spacing_pt and min_line_spacing_pt.",
-                },
-                "exact_line_spacing_pt": { "type": "number", "minimum": 1, "maximum": 1584, "description": "Each line exactly this tall, in points (Word's 固定值)." },
-                "min_line_spacing_pt": { "type": "number", "minimum": 1, "maximum": 1584, "description": "Each line at least this tall, in points (Word's 最小值)." },
-                "page_break_before": { "type": "boolean", "description": "Start the paragraph on a new page." },
-                "keep_with_next": { "type": "boolean", "description": "Keep the paragraph on the same page as the next one." },
-                "keep_lines": { "type": "boolean", "description": "Keep the paragraph's lines on one page." },
-                "widow_control": { "type": "boolean", "description": "Leave neither the paragraph's first line alone at the bottom of a page nor its last one alone at the top." },
-            })
+            });
+            add_properties(&mut properties, spacing_properties());
+            properties
         },
         required: &["ids"],
         hints: Hints::IDEMPOTENT,
@@ -327,7 +298,7 @@ fn set_paragraph_format(args: &Args, open: &OpenDocument) -> Result<PreparedEdit
     let ids = paragraph_ids(doc, &written)?;
     let style = args
         .str("style")?
-        .map(|style| paragraph_style(doc, style))
+        .map(|style| style_named(doc, StyleKind::Paragraph, style))
         .transpose()?;
     let alignment = args.str("alignment")?.map(alignment).transpose()?;
     let list = match args.str("list")? {
@@ -427,9 +398,48 @@ fn set_paragraph_format(args: &Args, open: &OpenDocument) -> Result<PreparedEdit
     }))
 }
 
-/// The indents, spacing and pagination `set_paragraph_format` was given.
+/// The arguments that say what room paragraphs take and how they keep to
+/// their pages: some of them here, a style's in set_style.
+pub(super) fn spacing_properties() -> Value {
+    json!({
+        "indent_left_chars": {
+            "type": "number",
+            "minimum": -100,
+            "maximum": 100,
+            "description": "Where the paragraph's lines start, after the first, in characters from the margin.",
+        },
+        "indent_right_chars": {
+            "type": "number",
+            "minimum": -100,
+            "maximum": 100,
+            "description": "How far the lines end before the right margin, in characters.",
+        },
+        "first_line_indent_chars": {
+            "type": "number",
+            "minimum": -100,
+            "maximum": 100,
+            "description": "How far the first line starts right of the others, in characters; negative for a hanging indent, 0 for none.",
+        },
+        "space_before_pt": { "type": "number", "minimum": 0, "maximum": 1584, "description": "Space above the paragraph, in points." },
+        "space_after_pt": { "type": "number", "minimum": 0, "maximum": 1584, "description": "Space below the paragraph, in points." },
+        "line_spacing": {
+            "type": "number",
+            "minimum": 0.25,
+            "maximum": 10,
+            "description": "Line spacing as a multiple of single spacing, such as 1, 1.5 or 2. Give at most one of line_spacing, exact_line_spacing_pt and min_line_spacing_pt.",
+        },
+        "exact_line_spacing_pt": { "type": "number", "minimum": 1, "maximum": 1584, "description": "Each line exactly this tall, in points (Word's 固定值)." },
+        "min_line_spacing_pt": { "type": "number", "minimum": 1, "maximum": 1584, "description": "Each line at least this tall, in points (Word's 最小值)." },
+        "page_break_before": { "type": "boolean", "description": "Start the paragraph on a new page." },
+        "keep_with_next": { "type": "boolean", "description": "Keep the paragraph on the same page as the next one." },
+        "keep_lines": { "type": "boolean", "description": "Keep the paragraph's lines on one page." },
+        "widow_control": { "type": "boolean", "description": "Leave neither the paragraph's first line alone at the bottom of a page nor its last one alone at the top." },
+    })
+}
+
+/// The indents, spacing and pagination [`spacing_properties`] was given.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct ParagraphSpacing {
+pub(super) struct ParagraphSpacing {
     /// In characters.
     indent_left: Option<f32>,
     indent_right: Option<f32>,
@@ -445,7 +455,7 @@ struct ParagraphSpacing {
 }
 
 impl ParagraphSpacing {
-    fn from_args(args: &Args) -> Result<Self, ToolError> {
+    pub(super) fn from_args(args: &Args) -> Result<Self, ToolError> {
         let number =
             |name: &str, min: f64, max: f64, unit: &str| -> Result<Option<f32>, ToolError> {
                 match args.number(name)? {
@@ -482,12 +492,12 @@ impl ParagraphSpacing {
         })
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         *self == ParagraphSpacing::default()
     }
 
     /// Sets what was given; indents in characters of `width` points.
-    fn apply(&self, props: &mut kernova_document::ParagraphProps, width: f32) {
+    pub(super) fn apply(&self, props: &mut kernova_document::ParagraphProps, width: f32) {
         if let Some(chars) = self.indent_left {
             props.indent_left = Some(chars * width);
         }
@@ -519,39 +529,4 @@ impl ParagraphSpacing {
             props.widow_control = Some(control);
         }
     }
-}
-
-/// The paragraph style an agent named, by id or by name, and the built-in
-/// style to add first if the document lacks it.
-fn paragraph_style(
-    doc: &Document,
-    written: &str,
-) -> Result<(StyleId, Option<kernova_document::Style>), ToolError> {
-    let styles = doc.styles();
-    let named = styles.iter().find(|style| {
-        style.kind == StyleKind::Paragraph
-            && (style.id.as_str() == written
-                || style.id.as_str().eq_ignore_ascii_case(written)
-                || style.name.eq_ignore_ascii_case(written))
-    });
-    if let Some(style) = named {
-        return Ok((style.id.clone(), None));
-    }
-    let builtin = Styles::builtin();
-    let id = StyleId::new(written);
-    if let Some(style) = builtin
-        .get(&id)
-        .filter(|style| style.kind == StyleKind::Paragraph)
-    {
-        return Ok((id, Some(style.clone())));
-    }
-    let available: Vec<&str> = styles
-        .iter()
-        .filter(|style| style.kind == StyleKind::Paragraph)
-        .map(|style| style.id.as_str())
-        .collect();
-    Err(ToolError::new(format!(
-        "There is no paragraph style `{written}`. The document has: {}.",
-        available.join(", ")
-    )))
 }

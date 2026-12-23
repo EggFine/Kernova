@@ -79,13 +79,22 @@ impl CommentCards {
         cx: &mut Context<Self>,
     ) -> Self {
         let edited = cx.observe(editor, |_, _, cx| cx.notify());
-        let events = cx.subscribe_in(editor, window, |this, editor, event, _, cx| {
-            // The cursor went elsewhere: the card over the page has had its
-            // time.
-            if matches!(event, EditorEvent::SelectionChanged) {
-                let active = editor.read(cx).active_comment();
-                this.open = this.open.filter(|open| open.is_none() || *open == active);
+        let events = cx.subscribe_in(editor, window, |this, editor, event, window, cx| {
+            match event {
+                // The cursor went elsewhere: the card over the page has had
+                // its time.
+                EditorEvent::SelectionChanged => {
+                    let active = editor.read(cx).active_comment();
+                    this.open = this.open.filter(|open| open.is_none() || *open == active);
+                }
+                EditorEvent::CommentClicked(id) => this.open = Some(Some(*id)),
+                // It would cover what is being typed.
+                EditorEvent::Edited if editor.focus_handle(cx).is_focused(window) => {
+                    this.open = this.open.filter(Option::is_none);
+                }
+                _ => return,
             }
+            cx.notify();
         });
         // 刚刚 becomes 1 分钟前.
         let minutes = cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -569,12 +578,12 @@ impl CommentCards {
         let heights = vec![f32::from(BUBBLE); wanted.len()];
         let room = f32::from(places.top)..f32::from(places.bottom);
         let tops = stack(&wanted, &heights, None, room);
-        let most = view.right() - kernova_editor::SCROLLBAR_WIDTH - BUBBLE - px(4.);
         let mut drawn = Drawn::default();
         let mut open = None;
         for (anchor, top) in places.anchors.iter().zip(tops) {
-            let left = (anchor.page_right - BUBBLE / 2.).min(most);
-            let at = point(left, px(top));
+            // Where the page's edge is not in sight it is not either: over
+            // the text it would cover that.
+            let at = point(anchor.page_right - BUBBLE / 2., px(top));
             if this.read(cx).open == Some(anchor.id) {
                 open = Some((anchor, at));
             }
@@ -606,7 +615,9 @@ impl CommentCards {
             true => (view.bottom() - EDGE - height).max(view.top() + EDGE),
             false => below,
         };
-        let left = (bubble.x - px(8.) - width).max(view.left() + EDGE);
+        let most = view.right() - kernova_editor::SCROLLBAR_WIDTH - px(4.) - width;
+        let left = (bubble.x - px(8.) - width).min(most);
+        let left = left.max(view.left() + EDGE);
         drawn.elements.push((element, point(left, top)));
         drawn
     }

@@ -4,8 +4,8 @@ use super::Tx;
 use crate::step::{Part, Setting, Step, format_of};
 use crate::{
     Attribute, Block, BlockId, Change, Document, EditError, PageEdge, PageKind, PageSetup,
-    Paragraph, ParagraphAttribute, Position, Section, SectionAttribute, SectionId, SectionStart,
-    Settings, SettingsAttribute, StoryId, StoryKind, StyleId, Styles,
+    Paragraph, ParagraphAttribute, Position, Rare, Section, SectionAttribute, SectionId,
+    SectionStart, Settings, SettingsAttribute, StoryId, StoryKind, StyleId, Styles,
 };
 
 impl Tx<'_> {
@@ -51,7 +51,7 @@ impl Tx<'_> {
         self.push(Step::Add(Box::new(Part::Section(id, section))))?;
         let (last, next) = match before {
             Some(before) => (before, at),
-            None => (at.block, self.split(at, format)?),
+            None => (at.block, self.split(at, format, Rare::default())?),
         };
         self.end_section(last, Some(id))?;
         self.update_section(after, |section| {

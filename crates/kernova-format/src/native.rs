@@ -43,7 +43,7 @@ pub const MIME_TYPE: &str = PackageKind::Document.mime_type();
 ///
 /// - 1: the first.
 /// - 2: Kernova 0.3. Texts beside a document's body: footnotes, comments,
-///   text boxes. Themes, and colors and fonts that follow them. A workbook
+///   text boxes. Tracked changes. Themes, and colors and fonts that follow them. A workbook
 ///   whose first style, which cells without one of their own have, is not
 ///   the plain one.
 pub const FORMAT_VERSION: u32 = 2;
@@ -210,7 +210,7 @@ pub enum NativeError {
 /// Writes a document as a `.knd` package. The output depends only on the
 /// document, so saving an unchanged document gives the same bytes.
 pub fn export(doc: &Document) -> Result<Vec<u8>, NativeError> {
-    let doc = doc.without_unused();
+    let doc = doc.for_file().without_unused();
     let version = doc.format_version();
     write_package(PackageKind::Document, version, &doc, doc.images())
 }
@@ -657,8 +657,8 @@ fn damaged(kind: PackageKind, error: serde_json::Error) -> NativeError {
 mod tests {
     use super::*;
     use kernova_document::{
-        Color, LineSpacing, ListDef, ListRef, Origin, PageSetup, Paragraph, Run, RunProps,
-        StoryKind, StyleId,
+        Color, Comment, LineSpacing, ListDef, ListRef, Moment, Origin, PageSetup, Paragraph,
+        Position, Range, Run, RunProps, Stamp, StoryKind, StyleId,
     };
 
     fn rich_document() -> Document {
@@ -694,6 +694,68 @@ mod tests {
         let imported = import(&bytes).unwrap();
         assert_eq!(imported.document, doc);
         assert!(imported.warnings.is_empty());
+    }
+
+    /// Text put in, taken out and formatted anew, and a paragraph cut.
+    fn track_changes(doc: &mut Document) {
+        let by = Stamp::new("张三", Moment::new(1_766_000_000, 480));
+        let start = doc.start();
+        let body = doc.blocks()[1].id;
+        let word = Range::new(Position::new(body, 0), Position::new(body, 6));
+        doc.edit(Origin::User, |tx| {
+            tx.update_settings(|settings| settings.track_changes = true)
+        })
+        .unwrap();
+        doc.edit_by(Origin::User, by, |tx| {
+            tx.format_text(word, |props| props.italic = Some(true))?;
+            tx.delete(Range::new(start, Position::new(start.block, 3)))?;
+            tx.split_block(Position::new(body, 9))?;
+            tx.insert_text(Position::new(body, 0), "新")
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn tracked_changes_are_kept() {
+        let mut doc = rich_document();
+        track_changes(&mut doc);
+        let changes = doc.tracked_changes();
+        assert!(changes.len() > 3, "{changes:?}");
+        let imported = import(&export(&doc).unwrap()).unwrap().document;
+        assert_eq!(imported, doc);
+        assert_eq!(imported.tracked_changes(), changes);
+        // Files keep saying it like this.
+        let run = serde_json::to_string(&doc.paragraph(doc.start().block).unwrap().runs[0]);
+        assert_eq!(
+            run.unwrap(),
+            r#"{"text":"标","props":{"tracked":{"deleted":{"author":"张三","at":"2025-12-18T03:33:00+08:00"}}}}"#
+        );
+    }
+
+    #[test]
+    fn a_file_without_personal_information_names_no_one() {
+        let mut doc = rich_document();
+        track_changes(&mut doc);
+        let body = Range::new(doc.start(), doc.end());
+        let by = Stamp::new("李四", Moment::new(1_766_000_000, 480));
+        doc.edit(Origin::User, |tx| {
+            let text = vec![Paragraph::with_text("好")];
+            tx.add_comment(body, Comment::new(by), text)?;
+            tx.update_settings(|settings| settings.remove_personal_information = true)
+        })
+        .unwrap();
+        let saved = import(&export(&doc).unwrap()).unwrap().document;
+        assert!(saved.settings().remove_personal_information);
+        assert_eq!(saved.meta().author, None);
+        let stamps = saved.tracked_changes().into_iter().map(|change| change.by);
+        let stamps = stamps.chain(saved.comments().values().map(|comment| comment.by.clone()));
+        for stamp in stamps {
+            assert_eq!((stamp.author.name(), stamp.at), ("作者", None));
+        }
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(!json.contains("张三") && !json.contains("李四"), "{json}");
+        // The document still knows.
+        assert_eq!(doc.tracked_changes()[0].by.author.name(), "张三");
     }
 
     #[test]
@@ -795,7 +857,7 @@ mod tests {
         assert_eq!(version(&doc), 2);
         // Sections and fields are new as well, without any header.
         type Edit = fn(&mut kernova_document::Tx<'_>) -> Result<(), kernova_document::EditError>;
-        let edits: [Edit; 4] = [
+        let edits: [Edit; 5] = [
             |tx| {
                 let start = tx.doc().start();
                 tx.insert_section_break(start, Default::default())?;
@@ -807,6 +869,7 @@ mod tests {
                 })
             },
             |tx| tx.update_settings(|settings| settings.different_even_pages = true),
+            |tx| tx.update_settings(|settings| settings.track_changes = true),
             |tx| {
                 let start = tx.doc().start();
                 tx.insert_field(start, kernova_document::FieldKind::PageNumber.into())?;
@@ -818,6 +881,14 @@ mod tests {
             doc.edit(Origin::User, edit).unwrap();
             assert_eq!(version(&doc), 2);
         }
+        // So are tracked changes, once no more are.
+        let mut doc = rich_document();
+        track_changes(&mut doc);
+        doc.edit(Origin::User, |tx| {
+            tx.update_settings(|settings| settings.track_changes = false)
+        })
+        .unwrap();
+        assert_eq!(version(&doc), 2);
     }
 
     #[test]

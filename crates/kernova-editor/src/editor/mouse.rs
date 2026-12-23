@@ -1,7 +1,7 @@
 //! The mouse: clicks, dragging a selection or a scroll bar, and the wheel.
 
 use super::{
-    Editor, SCROLLBAR_WIDTH, Selection, hyperlinks::HoveredLink, navigation::word_at,
+    Editor, EditorEvent, SCROLLBAR_WIDTH, Selection, hyperlinks::HoveredLink, navigation::word_at,
     tables::ColumnBorder,
 };
 use crate::links;
@@ -232,7 +232,15 @@ impl Editor {
                 cx.notify();
             }
             // Text selected with the format painter in hand takes its format.
-            Some(Drag::Text) => self.paint_selected(window, cx),
+            Some(Drag::Text) => {
+                self.paint_selected(window, cx);
+                if let Some(id) = self
+                    .active_comment()
+                    .filter(|_| self.selection.is_collapsed())
+                {
+                    cx.emit(EditorEvent::CommentClicked(id));
+                }
+            }
             other => self.drag = other,
         }
     }
