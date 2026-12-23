@@ -4,7 +4,7 @@
 //! the theme's own, so that it changes with the theme; any other is kept as
 //! it is, though it look like one of the theme's.
 
-use gpui_kit::{Div, Hsla, SharedString, Styled as _, div};
+use gpui_kit::{Div, ElementId, Hsla, SharedString, Styled as _, div};
 use kernova_document::{Color, Palette, ThemeSlot};
 use neo_look::Hex;
 use neo_ui::{ColourMenu, ColourPick, ColourSource};
@@ -111,7 +111,7 @@ const STANDARD_NAMES: [&str; 10] = [
 /// A colour menu as Word's are: 主题颜色, 标准色, 最近使用的颜色 and
 /// 其他颜色, with the colour there is ringed.
 pub(crate) fn menu(
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: &'static str,
     palette: Palette,
     now: Option<Color>,
