@@ -3,11 +3,9 @@
 
 use super::text::char_offset;
 use super::*;
-use kernova_document::{Comment, CommentThread, Moment, Paragraph, Position, Stamp, StoryId};
+use crate::agent;
+use kernova_document::{Comment, CommentThread, Paragraph, StoryId};
 use serde_json::Map;
-
-/// Whose name the comments an agent writes have.
-const AGENT: &str = "AI 助手";
 
 const NO_COMMENT: &str = "The document may have changed: call get_comments for the current ones.";
 
@@ -146,12 +144,9 @@ fn get_comments(args: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     Ok(json!({ "comments": listed }))
 }
 
-/// A comment by an agent, written now.
-fn new_comment() -> Comment {
-    let now = jiff::ZonedDateTime::now();
-    let offset = now.offset().seconds() / 60;
-    let now = Moment::new(now.timestamp().as_second(), offset as i16);
-    Comment::new(Stamp::new(AGENT, now))
+/// A comment by whoever works on the document, written now.
+fn new_comment(open: &OpenDocument) -> Comment {
+    Comment::new(agent::stamp(&open.agent))
 }
 
 /// What a comment is to say.
@@ -186,8 +181,9 @@ fn add_comment(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
         let to = comment_id(doc, written)?;
         // An answer to a reply joins its thread.
         let to = doc.comment(to).and_then(|to| to.reply_to).unwrap_or(to);
+        let comment = new_comment(open);
         return Ok(PreparedEdit::new(move |tx| {
-            let id = tx.reply_to_comment(to, new_comment(), paragraphs(&said))?;
+            let id = tx.reply_to_comment(to, comment, paragraphs(&said))?;
             Ok(json!({ "id": id.to_string(), "reply_to": to.to_string() }))
         }));
     }
@@ -207,10 +203,10 @@ fn add_comment(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
         }
         None => 0..doc.paragraph(block).map_or(0, Paragraph::len),
     };
-    let at = |offset| Position::new(block, offset);
-    let on = Range::new(at(range.start), at(range.end));
+    let comment = new_comment(open);
     Ok(PreparedEdit::new(move |tx| {
-        let id = tx.add_comment(on, new_comment(), paragraphs(&said))?;
+        let on = tracked::whole_range(tx.doc(), block, range);
+        let id = tx.add_comment(on, comment, paragraphs(&said))?;
         Ok(json!({ "id": id.to_string(), "paragraph": block.to_string() }))
     }))
 }

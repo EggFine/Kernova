@@ -22,6 +22,7 @@ use gpui_kit::{
     SharedString, WeakEntity, Window,
 };
 use kernova_document::Origin;
+use kernova_mcp::agent;
 use kernova_mcp::relay::{self, ConnectionId, RelayEvent, ToolCall};
 use kernova_mcp::tools::{self, File, Kind, Prepared, ToolError};
 use neo_ui::{Button, DropdownMenu as _, MenuItem, Toast};
@@ -36,7 +37,7 @@ const REPLACED: &str = "The user opened another file in that Kernova window sinc
 const CLOSED: &str = "The user closed the file you were working on. Read what is open now, with get_document, get_workbook or get_presentation, before you go on.";
 const TYPING: &str =
     "The user is typing in the file just now, so nothing was changed. Try again in a moment.";
-const KEPT_OUT: &str = "The user keeps AI tools out of Kernova. If they want you to work on the files open in it, ask them to switch on 让别的 AI 工具连进来 in 设置 → AI 助手. Without its windows, `kernova mcp --headless` works on document files by itself.";
+const KEPT_OUT: &str = "The user keeps AI tools out of Kernova. If they want you to work on the files open in it, ask them to switch on 让别的 AI 工具连进来 in 设置 → AI 助手. Without its windows, `kernova mcp --headless` works on files by itself.";
 
 /// Whether they may connect, in the state file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,10 +255,11 @@ fn answer(hub: &Entity<Agents>, call: ToolCall, cx: &mut App) {
         Ok(found) => found,
         Err(refusal) => return call.reply(Err(refusal)),
     };
+    let agent = hub.read(cx).signs_as(connection);
     let answered = place.window.update(cx, |_, window, cx| {
         place
             .desk
-            .answer(call.tool(), call.arguments(), stale, window, cx)
+            .answer(&agent, call.tool(), call.arguments(), stale, window, cx)
     });
     let (answer, known) = answered.unwrap_or_else(|_| (Err(CLOSED.into()), false));
     if known {
@@ -335,6 +337,13 @@ impl Agents {
         }
     }
 
+    /// Whose name stays in a file beside what a client writes there.
+    fn signs_as(&self, connection: ConnectionId) -> String {
+        let client = self.clients.get(&connection);
+        let name = client.and_then(|client| agent::known_name(&client.name));
+        name.unwrap_or_else(|| agent::ASSISTANT.to_owned())
+    }
+
     /// What to call the tools connected, in the order they came.
     fn names(&self) -> Vec<SharedString> {
         let mut names: Vec<SharedString> = Vec::new();
@@ -350,25 +359,19 @@ impl Agents {
 
 /// The name people know a tool by, from the one it gives.
 fn product(name: &str) -> SharedString {
-    let plain = name.to_lowercase();
-    match name.trim() {
-        "" => "一个 AI 工具".into(),
-        _ if plain.starts_with("claude-code") => "Claude Code".into(),
-        _ if plain.starts_with("claude") => "Claude".into(),
-        _ if plain.starts_with("codex") => "Codex".into(),
-        _ if plain.starts_with("antigravity") => "Antigravity".into(),
-        name => name.to_owned().into(),
-    }
+    let known = agent::known_name(name);
+    known.map_or("一个 AI 工具".into(), SharedString::from)
 }
 
 // ----- What a window does with a call -----------------------------------------
 
 /// A window's file, whatever kind it is of.
 trait Desk {
-    /// Answers a call, and says whether the client knows the file as it is
+    /// Answers a call of the agent of that name, and says whether the client knows the file as it is
     /// now. `stale` is whether it last read another file there.
     fn answer(
         &self,
+        agent: &str,
         tool: &str,
         arguments: &Value,
         stale: bool,
@@ -380,6 +383,7 @@ trait Desk {
 impl<W: FileWindow> Desk for WeakEntity<W> {
     fn answer(
         &self,
+        agent: &str,
         tool: &str,
         arguments: &Value,
         stale: bool,
@@ -392,12 +396,15 @@ impl<W: FileWindow> Desk for WeakEntity<W> {
         if !tools::is_read(tool) && !file.update(cx, |file, cx| file.settle(window, cx)) {
             return (Err(TYPING.into()), false);
         }
-        let prepared = tools::prepare(tool, arguments, &file.read(cx).open_file(cx));
+        let open = file.read(cx).open_file(cx).agent(agent);
+        let prepared = tools::prepare(tool, arguments, &open);
         let (decision, known) = decide(prepared, stale);
         let answer = decision.and_then(|prepared| match prepared {
             Prepared::Read(answer) => Ok(answer),
             Prepared::Edit(edit) => file
-                .update(cx, |file, cx| file.make_edit(By::Agent, edit, window, cx))
+                .update(cx, |file, cx| {
+                    file.make_edit(By::Agent(agent.to_owned()), edit, window, cx)
+                })
                 .map_err(|error| {
                     format!("Kernova could not make the change ({error}). Read the file again and retry.")
                 }),

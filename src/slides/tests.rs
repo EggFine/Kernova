@@ -1738,7 +1738,8 @@ fn tool(
         let Ok(kernova_mcp::tools::Prepared::Edit(edit)) = prepared else {
             panic!("{name} is refused");
         };
-        this.make_edit(By::Agent, edit, window, cx).expect("made");
+        this.make_edit(By::Agent("AI".into()), edit, window, cx)
+            .expect("made");
     });
 }
 
@@ -2723,6 +2724,22 @@ async fn backgrounds_go_on_the_chosen_slides_then_on_all_and_come_off(cx: &mut T
     click_id(window, "design-themes-1", cx);
     assert_eq!(solid(&shown, cx), lighter);
     assert_ne!(solid(&shown, cx).to_hex(), looked);
+    // The standard orange does not, though it looks like a theme's accent.
+    click_id(window, "format-background", cx);
+    let grid = gpui_kit::ElementId::from((
+        gpui_kit::ElementId::from("background-colour-menu"),
+        "standard",
+    ));
+    click_id(
+        window,
+        gpui_kit::ElementId::from((grid, gpui_kit::SharedString::from("swatch-2"))),
+        cx,
+    );
+    press(window, "escape", cx);
+    for theme in ["design-themes-0", "design-themes-1", "design-themes-2"] {
+        click_id(window, theme, cx);
+        assert_eq!(solid(&shown, cx), Color::rgb(0xFF, 0xC0, 0));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

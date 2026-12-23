@@ -96,8 +96,8 @@ impl Document {
 
     /// The oldest version of Kernova's file format that can hold the
     /// document whole: 1, or 2 for texts beside the body, sections, what is
-    /// set for headers and footers, fields, a theme, and colors and fonts
-    /// that follow it.
+    /// set for headers and footers, fields, tracked changes, a theme, and
+    /// colors and fonts that follow it.
     pub fn format_version(&self) -> u32 {
         let text = self
             .all_paragraphs()
@@ -115,6 +115,7 @@ impl Document {
             || *self.last_section() != last
             || *self.settings() != Settings::default()
             || !self.theme().is_default()
+            || self.has_tracked_changes()
             || props.any(|props| {
                 props.field.is_some()
                     || props.colors().any(|color| !color.is_plain())

@@ -4,8 +4,9 @@
 use crate::{
     Alignment, CellRef, Color, Comment, CommentMark, Field, InlineImage, LineSpacing, ListDef,
     ListKind, ListRef, Margins, Metadata, NumberFormat, PageSetup, PageStories, Paragraph,
-    ParagraphProps, RunProps, Section, SectionId, SectionStart, Settings, Stamp, StoryId, Style,
-    StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow, VerticalAlign,
+    ParagraphProps, RareAttribute, RunProps, Section, SectionId, SectionStart, Settings, Stamp,
+    StoryId, Style, StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow,
+    TrackedParagraphAttribute, TrackedRowAttribute, TrackedTextAttribute, VerticalAlign,
 };
 use kernova_history::attributes;
 use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
@@ -14,7 +15,7 @@ attributes! {
     /// A setting of text.
     RunAttribute of RunProps, all RunProps {
         style, bold, italic, underline, strikethrough, vertical_align, font_family,
-        font_family_east_asia, font_size, color, highlight, link, image, field, comments,
+        font_family_east_asia, font_size, color, highlight, link, image, field, comments, tracked,
     } =>
     Style(Option<StyleId>) = style;
     Bold(Option<bool>) = bold;
@@ -31,6 +32,7 @@ attributes! {
     Image(Option<InlineImage>) = image;
     Field(Option<Field>) = field;
     @in Comment(CommentMark) = comments;
+    @in Tracked(RareAttribute<TrackedTextAttribute>) = tracked;
 }
 
 attributes! {
@@ -56,13 +58,14 @@ attributes! {
     /// A setting of a paragraph as a whole. Its text is no setting: edits
     /// record that by itself.
     ParagraphAttribute of Paragraph, all Paragraph {
-        style, props, list, cell, section, comments, runs: _,
+        style, props, list, cell, section, comments, tracked, runs: _,
     } =>
     Style(StyleId) = style;
     List(Option<ListRef>) = list;
     Cell(Option<CellRef>) = cell;
     Section(Option<SectionId>) = section;
     @in Comment(CommentMark) = comments;
+    @in Tracked(RareAttribute<TrackedParagraphAttribute>) = tracked;
     @in Props(ParagraphPropsAttribute) = props;
 }
 
@@ -143,8 +146,12 @@ attributes! {
 
 attributes! {
     /// A setting of the document as a whole.
-    SettingsAttribute of Settings, all Settings { different_even_pages } =>
+    SettingsAttribute of Settings, all Settings {
+        different_even_pages, track_changes, remove_personal_information,
+    } =>
     DifferentEvenPages(bool) = different_even_pages;
+    TrackChanges(bool) = track_changes;
+    RemovePersonalInformation(bool) = remove_personal_information;
 }
 
 attributes! {
@@ -172,8 +179,9 @@ attributes! {
 
 attributes! {
     /// A setting of a table's row.
-    RowAttribute of TableRow, all TableRow { id: _, header } =>
+    RowAttribute of TableRow, all TableRow { id: _, header, tracked } =>
     Header(bool) = header;
+    @in Tracked(RareAttribute<TrackedRowAttribute>) = tracked;
 }
 
 attributes! {

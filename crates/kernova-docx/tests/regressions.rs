@@ -157,7 +157,7 @@ fn cropped_pictures_are_reported() {
     .build();
     let bytes = with_parts(&docx, &[("word/media/p.png", &png(0))]);
     let warnings = kernova_docx::import(&bytes).unwrap().warnings;
-    assert_eq!(warnings, ["裁剪过的图片已显示为完整的原图。"]);
+    assert_eq!(warnings, ["裁剪过的图片先显示成完整的原图。"]);
     // An empty `a:srcRect`, as Word writes for every picture, crops nothing.
     let body = format!(
         "<w:p>{}</w:p>",
@@ -187,7 +187,7 @@ fn tables_over_the_limit_are_reported() {
     let imported = kernova_docx::import(&simple(&body)).unwrap();
     assert_eq!(
         imported.warnings,
-        ["超过 1000 行或 1000 列的表格只导入了前 1000 行和前 1000 列。"]
+        ["超过 1000 行或 1000 列的表格只显示前 1000 行和前 1000 列。"]
     );
     let table = imported.document.tables().values().next().unwrap();
     assert_eq!(table.rows.len(), 1000);
@@ -293,7 +293,9 @@ fn theme_fonts_are_kept_as_typefaces() {
         heading.runs[0].props.font_family_east_asia.as_deref(),
         Some("等线 Light")
     );
-    let styles = part(&kernova_docx::export(doc).unwrap(), "word/styles.xml").unwrap();
+    let mut alone = doc.clone();
+    alone.set_source(None);
+    let styles = part(&kernova_docx::export(&alone).unwrap(), "word/styles.xml").unwrap();
     assert!(
         styles.contains("Calibri") && styles.contains("等线"),
         "{styles}"
@@ -343,4 +345,55 @@ fn headers_and_footers_carry_on_from_earlier_sections() {
     let last = doc.section(SectionId::LAST).unwrap();
     assert_eq!(last.headers, PageStories::default());
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+}
+
+#[test]
+fn built_in_styles_without_a_place_have_the_one_word_gives_them() {
+    let styles = r#"
+        <w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/><w:qFormat/></w:style>
+        <w:style w:type="paragraph" w:styleId="b"><w:name w:val="Body Text"/><w:qFormat/></w:style>
+        <w:style w:type="paragraph" w:styleId="t"><w:name w:val="Title"/><w:qFormat/></w:style>
+        <w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/><w:qFormat/></w:style>
+        <w:style w:type="paragraph" w:styleId="s"><w:name w:val="Subtitle"/><w:uiPriority w:val="0"/><w:qFormat/></w:style>
+        <w:style w:type="paragraph" w:styleId="n"><w:name w:val="footnote text"/></w:style>
+        <w:style w:type="paragraph" w:styleId="own"><w:name w:val="图注"/><w:qFormat/></w:style>
+        "#;
+    let docx = Docx {
+        body: "<w:p/>",
+        styles: Some(styles),
+        numbering: None,
+        extra_rels: "",
+        core: None,
+    };
+    let places = |doc: &Document| {
+        [
+            "Normal",
+            "Heading 1",
+            "Title",
+            "Subtitle",
+            "Body Text",
+            "footnote text",
+            "图注",
+        ]
+        .map(|name| {
+            let style = doc.styles().iter().find(|style| style.name == name);
+            let listing = style.expect(name).listing();
+            (listing.priority, listing.quick, listing.until_used)
+        })
+    };
+    let expected = [
+        (0, true, false),
+        (9, true, false),
+        (10, true, false),
+        // What the file says stands.
+        (0, true, false),
+        (99, true, false),
+        (99, false, true),
+        (0, true, false),
+    ];
+    let doc = kernova_docx::import(&docx.build()).unwrap().document;
+    assert_eq!(places(&doc), expected);
+    let again = kernova_docx::export(&doc).unwrap();
+    let doc = kernova_docx::import(&again).unwrap().document;
+    assert_eq!(places(&doc), expected);
 }

@@ -1,8 +1,8 @@
 //! The pictures slides show, each part read once.
 
-use super::cards::{self, Card};
 use super::{Warning, Warnings};
 use crate::package::Parts;
+use kernova_ooxml::cards::{self, Card};
 use kernova_slides::{ImageData, ImageId};
 use std::collections::{BTreeMap, HashMap};
 
@@ -78,7 +78,7 @@ impl Images {
         if let Some(id) = self.cards.get(&(card, size)) {
             return Some(*id);
         }
-        let id = self.add(ImageData::from_bytes(cards::draw(card, size))?);
+        let id = self.add(ImageData::from_bytes(cards::draw(card, size, ""))?);
         self.cards.insert((card, size), id);
         Some(id)
     }

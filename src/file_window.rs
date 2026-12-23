@@ -9,20 +9,20 @@ use kernova_mcp::tools::{File, Open, PreparedEdit};
 use serde_json::Value;
 
 /// Who makes an edit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum By {
     /// The assistant, for a question the user asked it. All it does for one
     /// is one step to undo.
     Assistant(RequestId),
-    /// An AI tool from outside Kernova.
-    Agent,
+    /// An AI tool from outside Kernova, of this name.
+    Agent(String),
 }
 
 impl By {
-    pub(crate) fn origin(self) -> Origin {
+    pub(crate) fn origin(&self) -> Origin {
         match self {
             By::Assistant(_) => Origin::Ai,
-            By::Agent => Origin::Mcp,
+            By::Agent(_) => Origin::Mcp,
         }
     }
 }

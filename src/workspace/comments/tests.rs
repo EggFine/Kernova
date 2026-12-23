@@ -5,7 +5,7 @@ use super::super::ribbon::tests::{open, settle};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, Focusable as _, Pixels, TestAppContext,
-    VisualTestContext, Window, px, size,
+    VisualTestContext, Window, point, px, size,
 };
 use kernova_document::{
     Comment, Document, Moment, Origin, Paragraph, Position, Range, Stamp, StoryId, StyleId,
@@ -16,6 +16,8 @@ use neo_look::{Look, Motion};
 /// Wide enough for the cards beside a page, and not.
 const WIDE: f32 = 1300.;
 const NARROW: f32 = 960.;
+/// Too narrow for the whole width of a page.
+const NARROWEST: f32 = 700.;
 
 fn editor(workspace: &Entity<Workspace>, cx: &impl AppContext) -> Entity<Editor> {
     cx.read_entity(workspace, |workspace, _| workspace.editor.clone())
@@ -281,6 +283,20 @@ async fn a_narrow_window_has_bubbles_that_open_the_cards(cx: &mut TestAppContext
         window.press("ctrl-end", cx);
     });
     assert!(bounds(&card(ids[0]), window, cx).is_none());
+    // A click on the tinted text opens it too, and typing there puts it
+    // away.
+    act(window, cx, |window, cx| window.press("ctrl-home", cx));
+    assert!(bounds(&card(ids[0]), window, cx).is_none());
+    let caret = editor(&workspace, cx);
+    let caret = cx
+        .read(|cx| caret.read(cx).caret_bounds())
+        .expect("a caret");
+    let on_text = caret.center() + point(px(20.), px(0.));
+    VisualTestContext::from_window(window, cx).simulate_click(on_text, Default::default());
+    settle(window, cx);
+    assert!(bounds(&card(ids[0]), window, cx).is_some());
+    act(window, cx, |window, cx| window.input("字", cx));
+    assert!(bounds(&card(ids[0]), window, cx).is_none());
     // A wider window has the cards beside the page.
     cx.simulate_window_resize(window, size(px(WIDE), px(820.)));
     settle(window, cx);
@@ -403,4 +419,38 @@ async fn a_screen_reader_is_told_what_the_cards_and_their_parts_are(cx: &mut Tes
     assert_eq!(press("escape").0, "MultilineTextInput", "the text");
     // A new comment's box says what it is for.
     assert_eq!(press("ctrl-alt-m"), part("MultilineTextInput", "批注"));
+}
+
+#[gpui_kit::test]
+async fn bubbles_stay_at_the_page_s_edge_and_never_cover_the_text(cx: &mut TestAppContext) {
+    let (window, workspace) = open(NARROWEST, cx).await;
+    let ids = show(commented(6, 0..2), &workspace, window, cx);
+    let editor = editor(&workspace, cx);
+    let places = |cx: &mut TestAppContext| {
+        let editor = editor.clone();
+        cx.read(|cx| editor.read(cx).comment_places())
+            .expect("places")
+    };
+    let page_right = places(cx).anchors[0].page_right;
+    assert!(
+        page_right > px(NARROWEST),
+        "the page goes on beyond the window"
+    );
+    let bubble = format!("comment-bubble-{}", ids[0]);
+    let is_clear = |found: Option<Bounds<Pixels>>, page_right: Pixels| {
+        found.is_none_or(|found| (found.center().x - page_right).abs() < px(1.))
+    };
+    assert!(is_clear(bounds(&bubble, window, cx), page_right));
+    // Its card is all in sight nevertheless.
+    act(window, cx, |window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let cards = workspace.comments.clone();
+            cards.update(cx, |cards, cx| cards.step(true, window, cx));
+        })
+    });
+    let open = bounds(&card(ids[0]), window, cx).expect("its card");
+    assert!(
+        open.left() >= px(0.) && open.right() <= px(NARROWEST),
+        "{open:?}"
+    );
 }

@@ -1,7 +1,8 @@
 //! Reading comments: what they say, who wrote them, and what they are on.
 
 use super::Warning;
-use super::body::BodyReader;
+use super::body::{BodyReader, parse_placed};
+use super::trace::place;
 use crate::package::Relationships;
 use crate::xml::Element;
 use kernova_document::{Comment, CommentMarks, Moment, Paragraph, Stamp, StoryId};
@@ -79,8 +80,7 @@ fn paragraph_ids(element: &Element, ids: &mut Vec<String>) {
 
 /// The time in universal time that newer versions of Word add to
 /// `w:date`, which is what the clock on the wall showed.
-pub(super) const UNIVERSAL_DATE: &str =
-    "{http://schemas.microsoft.com/office/word/2023/wordml/word16du}dateUtc";
+pub(super) const UNIVERSAL_DATE: &str = "w16du:dateUtc";
 
 /// Who wrote something and when, as comments and revisions say it.
 pub(super) fn stamp(element: &Element) -> Stamp {
@@ -137,13 +137,14 @@ impl BodyReader<'_, '_> {
         let Some(part) = part.map(str::to_owned) else {
             return comments;
         };
-        let root = match self.pictures.package.read_xml(&part) {
-            Ok(Some(root)) if root.is("w:comments") => root,
+        let read = match self.pictures.package.read(&part) {
+            Ok(Some(bytes)) => parse_placed(&bytes, self.trace.is_some()),
             Ok(None) => return comments,
-            _ => {
-                self.warnings.add(Warning::UnreadableComments);
-                return comments;
-            }
+            Err(_) => None,
+        };
+        let Some((root, tree)) = read.filter(|(root, _)| root.is("w:comments")) else {
+            self.warnings.add(Warning::UnreadableComments);
+            return comments;
         };
         let threads = self.threads();
         let rels = self.pictures.package.relationships(&part);
@@ -167,7 +168,13 @@ impl BodyReader<'_, '_> {
                 elements.push((waiting.remove(0).0, None));
             }
             for (element, reply_to) in std::mem::take(&mut elements) {
+                if let Some((trace, tree)) = self.trace.as_mut().zip(tree.as_ref()) {
+                    trace.begin(&part, tree.clone(), place(element));
+                }
                 let id = self.comment(element, reply_to, &threads, &rels);
+                if let Some(trace) = &mut self.trace {
+                    trace.end();
+                }
                 let first = reply_to.unwrap_or(id);
                 let mut ids = Vec::new();
                 paragraph_ids(element, &mut ids);

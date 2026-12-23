@@ -42,8 +42,9 @@ use kernova_editor::layout::PX_PER_PT;
 use kernova_editor::slide_view::{
     SlideOptions, SlidePictures, paint_slide, paint_slide_with, slide_points,
 };
+use kernova_format::presentation::blank;
 use kernova_format::{FileKind, FileStamp, PresentationFormat};
-use kernova_slides::{EditError, History, Layout, Origin, Presentation, Revision, SlideId, Tx};
+use kernova_slides::{EditError, History, Origin, Presentation, Revision, SlideId, Tx};
 use neo_ui::chrome::Titlebar;
 use neo_ui::{Button, ThumbnailDelegate, ThumbnailEvent, ThumbnailList, Toast, ZoomControl};
 use std::cell::Cell;
@@ -202,13 +203,6 @@ pub fn open_window(
     gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| PresentationWindow::new(window, cx))
     })
-}
-
-/// A blank presentation: one title slide.
-pub(crate) fn blank() -> Presentation {
-    let mut presentation = Presentation::new();
-    let _ = presentation.edit(Origin::System, |tx| tx.add_slide(0, Layout::Title));
-    presentation
 }
 
 /// The file a presentation came from or was saved to.
@@ -1076,16 +1070,23 @@ impl PresentationWindow {
                             let known = file.stamp.clone();
                             return this.write_now(file, known, true, window, cx);
                         }
-                        if then_close {
+                        // The window stays open for them to decide.
+                        if let Some(message) = saved.look_message("knp") {
+                            this.notify(Toast::warning(message), window, cx);
+                        } else if then_close {
                             this.closing = true;
                             window.remove_window();
                         }
                     }
-                    Err(error) => this.notify(
-                        Toast::error(error.to_string()).title("保存失败"),
-                        window,
-                        cx,
-                    ),
+                    Err(error) => {
+                        this.notify(
+                            Toast::error(error.to_string()).title("保存失败"),
+                            window,
+                            cx,
+                        );
+                        // What could not be saved is not to wait for a copy.
+                        this.autosave(cx);
+                    }
                 }
                 cx.notify();
             });

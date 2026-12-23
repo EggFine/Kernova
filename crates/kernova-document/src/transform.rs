@@ -31,7 +31,10 @@ use crate::diff::{push_stretch, trimmed_format};
 use crate::join::are_apart;
 use crate::step::{Lines, Part, Setting, Step, Stretch, runs_len};
 use crate::transaction::map_range;
-use crate::{Block, BlockId, LineId, Paragraph, Position, Run, Style, StyleId, Transaction};
+use crate::{
+    Block, BlockId, LineId, Paragraph, ParagraphMark, Position, Rare, RareAttribute, Run, Style,
+    StyleId, Transaction,
+};
 use kernova_history::{
     Attribute, Change, Clash, Meets, Priority, Side, changes_after, make, meet, meet_or_drop,
 };
@@ -357,36 +360,39 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 )
             }
         },
-        // A section ends with the second half.
-        (Step::Set(Setting::Paragraph(id, change)), Step::Split { at, tail, format })
-            if *id == at.block
-                && matches!(change.new, ParagraphAttribute::Section(_))
-                && change.old.of(format) == change.old =>
-        {
-            let mut format = format.clone();
-            change.new.put(&mut format);
-            let split = Step::Split {
+        // The mark that ends the paragraph stays with the second half.
+        (
+            Step::Set(Setting::Paragraph(id, change)),
+            Step::Split {
+                at,
+                tail,
+                format,
+                mark,
+            },
+        ) if *id == at.block && change.new.is_of_mark() => Met::new(
+            [Step::Set(Setting::Paragraph(*tail, change.clone()))],
+            [Step::Split {
                 at: *at,
                 tail: *tail,
+                format: changed(format, change),
+                mark: mark.clone(),
+            }],
+        ),
+        (
+            Step::Set(Setting::Paragraph(id, change)),
+            Step::Split {
+                at,
+                tail,
                 format,
-            };
-            let taken = Step::Set(Setting::Paragraph(*id, change.clone().inverted()));
-            Met::new(
-                [Step::Set(Setting::Paragraph(*tail, change.clone()))],
-                [taken, split],
-            )
-        }
-        (Step::Set(Setting::Paragraph(id, change)), Step::Split { at, tail, format })
-            if *id == at.block =>
-        {
+                mark,
+            },
+        ) if *id == at.block => {
             // Both halves are the paragraph that was set, unless the second
             // was to differ, as body text after a heading does.
             let goes_along = change.old.of(format) == change.old && change.new.is_shared();
             if !goes_along {
                 return as_they_were();
             }
-            let mut format = format.clone();
-            change.new.put(&mut format);
             Met::new(
                 [
                     a.clone(),
@@ -395,31 +401,63 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 [Step::Split {
                     at: *at,
                     tail: *tail,
-                    format,
+                    format: changed(format, change),
+                    mark: mark.clone(),
                 }],
             )
         }
-        (Step::Set(Setting::Paragraph(id, change)), Step::Join { at, tail, format })
-            if id == tail =>
-        {
-            let mut format = format.clone();
-            change.new.put(&mut format);
+        (
+            Step::Set(Setting::Paragraph(id, change)),
+            Step::Join {
+                at,
+                tail,
+                format,
+                mark,
+            },
+        ) if id == tail => {
+            let join = Step::Join {
+                at: *at,
+                tail: *tail,
+                format: changed(format, change),
+                mark: mark.clone(),
+            };
+            // Only the mark that ends the second is left of its settings.
+            let set = Step::Set(Setting::Paragraph(at.block, change.clone()));
+            Met::new(
+                Vec::from_iter(change.new.is_of_mark().then_some(set)),
+                [join],
+            )
+        }
+        (
+            Step::Set(Setting::Paragraph(id, change)),
+            Step::Join {
+                at,
+                tail,
+                format,
+                mark,
+            },
+        ) if *id == at.block && change.new.is_of_mark() => {
+            // The mark between the two is gone.
+            let mut first = Paragraph::new();
+            first.put_mark(mark);
             Met::new(
                 [],
                 [Step::Join {
                     at: *at,
                     tail: *tail,
-                    format,
+                    format: format.clone(),
+                    mark: changed(&first, change).mark(),
                 }],
             )
         }
 
         // Where paragraphs begin and end.
         (
-            Step::Split { at, .. },
+            Step::Split { at, tail, mark, .. },
             Step::Split {
                 at: other,
                 tail: other_tail,
+                mark: other_mark,
                 ..
             },
         ) if at.block == other.block => {
@@ -427,38 +465,41 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 at.offset < other.offset || at.offset == other.offset && priority.left == Side::A;
             match a_first {
                 true => {
-                    let Step::Split { tail, .. } = a else {
-                        unreachable!("matched above")
-                    };
                     let to = Position::new(*tail, other.offset - at.offset);
-                    Met::new([a.clone()], [placed(b, to)])
+                    Met::new([ending(a, other_mark)], [placed(b, to)])
                 }
                 false => {
                     let to = Position::new(*other_tail, at.offset - other.offset);
-                    Met::new([placed(a, to)], [b.clone()])
+                    Met::new([placed(a, to)], [ending(b, mark)])
                 }
             }
         }
         (
-            Step::Split { at, tail, .. },
+            Step::Split { at, tail, mark, .. },
             Step::Join {
                 at: end,
                 tail: joined,
+                format,
                 ..
             },
         ) => {
             if at.block == end.block {
                 let to = Position::new(*tail, end.offset - at.offset);
-                Met::new([a.clone()], [placed(b, to)])
+                Met::new([ending(a, &format.mark())], [placed(b, to)])
             } else if at.block == *joined {
                 let to = Position::new(end.block, end.offset + at.offset);
-                Met::new([placed(a, to)], [b.clone()])
+                Met::new([placed(a, to)], [ending(b, mark)])
             } else {
                 as_they_were()
             }
         }
         (
-            Step::Split { at, tail, format },
+            Step::Split {
+                at,
+                tail,
+                format,
+                mark,
+            },
             Step::InsertBlocks { .. } | Step::DeleteBlocks { .. } | Step::MoveBlocks { .. },
         ) => {
             // The second half stands right after the first, wherever that is.
@@ -474,6 +515,7 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                             Some(paragraph) => {
                                 let mut head = paragraph.clone();
                                 let runs = head.split_off(at.offset);
+                                head.put_mark(mark);
                                 let second = Paragraph {
                                     runs,
                                     ..(**format).clone()
@@ -522,10 +564,13 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
             }
         }
         (
-            Step::Join { at, tail, .. },
+            Step::Join {
+                at, tail, format, ..
+            },
             Step::Join {
                 at: other,
                 tail: other_tail,
+                format: other_format,
                 ..
             },
         ) => {
@@ -533,10 +578,10 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 Met::new([], [])
             } else if *tail == other.block {
                 let to = Position::new(at.block, at.offset + other.offset);
-                Met::new([a.clone()], [placed(b, to)])
+                Met::new([ending(a, &other_format.mark())], [placed(b, to)])
             } else if *other_tail == at.block {
                 let to = Position::new(other.block, other.offset + at.offset);
-                Met::new([placed(a, to)], [b.clone()])
+                Met::new([placed(a, to)], [ending(b, &format.mark())])
             } else {
                 as_they_were()
             }
@@ -554,8 +599,8 @@ fn meet_steps(a: &Step, b: &Step, priority: Priority) -> Met {
                 )
             }
         }
-        (Step::Join { at, tail, format }, Step::DeleteBlocks { after, blocks }) => {
-            join_meets_delete(a, (at, *tail, format), *after, blocks)
+        (Step::Join { at, tail, .. }, Step::DeleteBlocks { after, blocks }) => {
+            join_meets_delete(a, (at, *tail), *after, blocks)
         }
         (Step::Join { at, tail, .. }, Step::MoveBlocks { blocks, from, to }) => {
             let (first, last) = (blocks.first(), blocks.last());
@@ -1029,11 +1074,35 @@ impl ParagraphAttribute {
     /// Whether both halves of a paragraph that is split have it.
     fn is_shared(&self) -> bool {
         use crate::ParagraphPropsAttribute::PageBreakBefore;
-        !matches!(
+        !matches!(self, ParagraphAttribute::Props(PageBreakBefore(_)))
+    }
+
+    /// Whether it goes with the mark that ends the paragraph: see
+    /// [`ParagraphMark`].
+    fn is_of_mark(&self) -> bool {
+        use crate::TrackedParagraphAttribute::{Deleted, Inserted};
+        matches!(
             self,
-            ParagraphAttribute::Props(PageBreakBefore(_)) | ParagraphAttribute::Section(_)
+            ParagraphAttribute::Section(_)
+                | ParagraphAttribute::Tracked(RareAttribute(Inserted(_) | Deleted(_)))
         )
     }
+}
+
+/// Settings with one changed.
+fn changed(format: &Paragraph, change: &Change<ParagraphAttribute>) -> Box<Paragraph> {
+    let mut format = Box::new(format.clone());
+    change.new.put(&mut format);
+    format
+}
+
+/// A split or a join of a paragraph that ends with another mark.
+fn ending(step: &Step, mark: &Rare<ParagraphMark>) -> Step {
+    let mut step = step.clone();
+    if let Step::Split { format, .. } | Step::Join { format, .. } = &mut step {
+        format.put_mark(mark);
+    }
+    step
 }
 
 impl Setting {
@@ -1293,7 +1362,7 @@ fn amended(blocks: &[Block], step: &Step) -> Vec<Block> {
 /// that joins them.
 fn join_meets_delete(
     a: &Step,
-    (at, tail, format): (&Position, BlockId, &Paragraph),
+    (at, tail): (&Position, BlockId),
     after: Option<BlockId>,
     blocks: &[Block],
 ) -> Met {
@@ -1313,6 +1382,7 @@ fn join_meets_delete(
                 (blocks[head].as_paragraph_mut(), second.as_paragraph())
             {
                 first.append(second.runs.iter().cloned());
+                first.put_mark(&second.mark());
             }
             Met::new([], [delete(after, blocks)])
         }
@@ -1329,20 +1399,21 @@ fn join_meets_delete(
             if !rest.is_empty() {
                 steps.push(delete(Some(at.block), rest));
             }
+            // And the first has its own mark back.
+            if let Step::Join { format, mark, .. } = a {
+                let mut own = format.clone();
+                own.put_mark(mark);
+                let set = |change| Step::Set(Setting::Paragraph(at.block, change));
+                steps.extend(
+                    ParagraphAttribute::changes(format, &own)
+                        .into_iter()
+                        .map(set),
+                );
+            }
             Met::new([], steps)
         }
         // The first goes, and the second, whose text is in it, stays.
-        (Some(_), None) => Met::new(
-            [],
-            [
-                Step::Split {
-                    at: *at,
-                    tail,
-                    format: Box::new(format.clone()),
-                },
-                delete(after, blocks.to_vec()),
-            ],
-        ),
+        (Some(_), None) => Met::new([], [a.inverted(), delete(after, blocks.to_vec())]),
     }
 }
 

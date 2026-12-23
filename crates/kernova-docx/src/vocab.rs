@@ -1,6 +1,8 @@
 //! Names and values shared by import and export.
 
-use kernova_document::{Color, FieldKind, NumberFormat, StyleId, StyleKind};
+use kernova_document::{
+    Color, FieldKind, NumberFormat, Style, StyleId, StyleKind, StyleListing, Styles,
+};
 
 pub(crate) const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub(crate) const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -136,6 +138,100 @@ pub(crate) fn builtin_for_name(name: &str, kind: StyleKind) -> Option<StyleId> {
         },
     }
 }
+
+/// Where Word's lists of styles show a built-in style, by its name in
+/// English, if the file does not say.
+pub(crate) fn usual_listing(name: &str) -> Option<StyleListing> {
+    let listing = |priority, quick, hidden| StyleListing {
+        quick,
+        priority,
+        hidden,
+        until_used: hidden,
+    };
+    let name = name.trim().to_lowercase();
+    let stem = name
+        .trim_end_matches(|ch: char| ch.is_ascii_digit())
+        .trim_end();
+    Some(match name.as_str() {
+        "no spacing" => listing(1, true, false),
+        "subtitle" => listing(11, true, false),
+        "subtle emphasis" => listing(19, true, false),
+        "emphasis" => listing(20, true, false),
+        "intense emphasis" => listing(21, true, false),
+        "strong" => listing(22, true, false),
+        "intense quote" => listing(30, true, false),
+        "subtle reference" => listing(31, true, false),
+        "intense reference" => listing(32, true, false),
+        "book title" => listing(33, true, false),
+        "list paragraph" => listing(34, true, false),
+        "caption" => listing(35, true, true),
+        "bibliography" => listing(37, false, true),
+        "toc heading" => listing(39, true, true),
+        _ => match stem {
+            "heading" => listing(9, true, true),
+            "toc" => listing(39, false, true),
+            _ if LATE_STYLES.contains(&stem) => listing(99, false, true),
+            _ => return None,
+        },
+    })
+}
+
+/// Where a style is taken to be listed in a file that says so of none.
+pub(crate) fn unsaid_listing(style: &Style) -> StyleListing {
+    let is_known = Styles::builtin().contains(&style.id)
+        && builtin_for_name(&style.name, style.kind).as_ref() == Some(&style.id);
+    let known = usual_listing(&style.name).filter(|_| !is_known);
+    known.unwrap_or_else(|| StyleListing::usual(&style.id))
+}
+
+/// The built-in styles that come last, without the numbers of those there
+/// are several of.
+const LATE_STYLES: &[&str] = &[
+    "index",
+    "index heading",
+    "normal indent",
+    "footnote text",
+    "footnote reference",
+    "endnote text",
+    "endnote reference",
+    "annotation text",
+    "annotation reference",
+    "annotation subject",
+    "balloon text",
+    "header",
+    "footer",
+    "page number",
+    "line number",
+    "table of figures",
+    "table of authorities",
+    "toa heading",
+    "envelope address",
+    "envelope return",
+    "macro",
+    "list",
+    "list bullet",
+    "list number",
+    "list continue",
+    "closing",
+    "signature",
+    "body text",
+    "body text indent",
+    "body text first indent",
+    "message header",
+    "salutation",
+    "date",
+    "note heading",
+    "block text",
+    "hyperlink",
+    "followedhyperlink",
+    "document map",
+    "plain text",
+    "e-mail signature",
+    "normal (web)",
+    "html address",
+    "html preformatted",
+    "placeholder text",
+];
 
 /// How each number format is named in `w:fmt`, and by a field's `\*` switch,
 /// if there is one for it.

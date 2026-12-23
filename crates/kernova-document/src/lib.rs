@@ -46,6 +46,8 @@ mod table;
 #[cfg(test)]
 mod testing;
 mod themed;
+mod tracked;
+mod tracked_changes;
 mod transaction;
 mod transform;
 mod tx;
@@ -85,6 +87,12 @@ pub use table::{
     Area, AreaGrid, CellMerge, CellRef, LineId, MAX_TABLE_SIZE, TableColumn, TableDef, TableId,
     TableRow,
 };
+pub use tracked::{
+    MoveId, ParagraphFormat, ParagraphMark, ParagraphWas, Rare, RareAttribute, TextWas,
+    TrackedEdit, TrackedParagraph, TrackedParagraphAttribute, TrackedRow, TrackedRowAttribute,
+    TrackedText, TrackedTextAttribute,
+};
+pub use tracked_changes::{Shown, TrackedChange, TrackedKind, TrackedRange, View};
 pub use transaction::Transaction;
 pub use tx::Tx;
 

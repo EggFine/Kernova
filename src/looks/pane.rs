@@ -640,16 +640,17 @@ impl RenderOnce for ColourButton {
         let (theme, on_pick) = (self.theme, self.on_pick.clone());
         let menu = menu.on_pick({
             let open = open.clone();
-            move |colour, _, window, cx| {
+            move |pick, window, cx| {
                 open.update(cx, |open, cx| {
                     *open = false;
                     cx.notify();
                 });
+                let colour = theme.picked(pick);
                 if let Some(colour) = colour {
                     remember_colour(colour, cx);
                 }
                 if let Some(on_pick) = &on_pick {
-                    on_pick(colour.map(|colour| theme.picked(colour)), window, cx);
+                    on_pick(colour, window, cx);
                 }
             }
         });

@@ -320,14 +320,12 @@ impl FillMenu {
             None => menu,
         };
         let (theme, on_change) = (self.theme, self.on_change.clone());
-        menu.on_pick(move |colour, _, window, cx| {
-            if let Some(colour) = colour {
-                super::remember_colour(colour, cx);
+        menu.on_pick(move |pick, window, cx| {
+            let color = theme.picked(pick);
+            if let Some(color) = color {
+                super::remember_colour(color, cx);
             }
-            let fill = match colour {
-                Some(colour) => Fill::Solid(theme.picked(colour)),
-                None => Fill::None,
-            };
+            let fill = color.map_or(Fill::None, Fill::Solid);
             hand(&on_change, fill, true, window, cx);
         })
         .into_any_element()
@@ -472,11 +470,11 @@ impl FillMenu {
             stop,
             cx,
         )
-        .on_pick(move |colour, _, window, cx| {
-            let Some(colour) = colour else {
+        .on_pick(move |pick, window, cx| {
+            let Some(color) = theme.picked(pick) else {
                 return;
             };
-            super::remember_colour(colour, cx);
+            super::remember_colour(color, cx);
             let mut gradient = gradient.clone();
             let at = if end {
                 gradient.stops.len().saturating_sub(1)
@@ -484,7 +482,7 @@ impl FillMenu {
                 0
             };
             if let Some(stop) = gradient.stops.get_mut(at) {
-                stop.color = theme.picked(colour);
+                stop.color = color;
             }
             hand(&on_change, gradient.into(), false, window, cx)
         });
@@ -609,21 +607,20 @@ impl FillMenu {
             Some(if side { paper } else { ink }),
             cx,
         )
-        .on_pick(move |colour, _, window, cx| {
-            let Some(colour) = colour else {
+        .on_pick(move |pick, window, cx| {
+            let Some(color) = theme.picked(pick) else {
                 return;
             };
-            super::remember_colour(colour, cx);
-            let picked = theme.picked(colour);
+            super::remember_colour(color, cx);
             let mut fill = now.unwrap_or(PatternFill {
                 pattern: Pattern::Percent50,
                 ink,
                 paper,
             });
             if side {
-                fill.paper = picked;
+                fill.paper = color;
             } else {
-                fill.ink = picked;
+                fill.ink = color;
             }
             hand(&on_change, Fill::Pattern(fill), false, window, cx)
         });

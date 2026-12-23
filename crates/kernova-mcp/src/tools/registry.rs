@@ -12,6 +12,7 @@
 
 use super::Kind;
 use super::args::{Args, ToolError};
+use crate::agent;
 use serde_json::{Value, json};
 
 /// A kind of file the tools work on: a document, a workbook or a
@@ -30,6 +31,12 @@ pub trait File: Clone + 'static {
     /// Its tools, by group, in the order agents see them.
     const GROUPS: &'static [&'static [Tool<Self>]];
 
+    /// The file as the tools see it, with the same selected, if that is not
+    /// as it is.
+    fn as_read(&self, _: &Self::Selection) -> Option<(Self, Self::Selection)> {
+        None
+    }
+
     /// Makes a prepared edit, as the assistant, and gives the tool's answer.
     fn make(&mut self, edit: PreparedEdit<Self>) -> Result<Value, Self::EditError>;
 }
@@ -42,6 +49,8 @@ pub struct Open<'a, F: File> {
     pub(super) file_name: Option<String>,
     pub(super) modified: bool,
     pub(super) headless: bool,
+    /// Who the tools sign with.
+    pub(super) agent: String,
 }
 
 impl<'a, F: File> Open<'a, F> {
@@ -53,6 +62,7 @@ impl<'a, F: File> Open<'a, F> {
             file_name: None,
             modified: false,
             headless: false,
+            agent: agent::ASSISTANT.to_owned(),
         }
     }
 
@@ -74,6 +84,13 @@ impl<'a, F: File> Open<'a, F> {
     /// shows, rather than the one open in the Kernova window.
     pub fn headless(mut self, headless: bool) -> Self {
         self.headless = headless;
+        self
+    }
+
+    /// Who works on it, as the comments it writes are signed. The assistant
+    /// in the window unless this says otherwise.
+    pub fn agent(mut self, name: &str) -> Self {
+        name.clone_into(&mut self.agent);
         self
     }
 
@@ -289,6 +306,16 @@ pub fn prepare<F: File>(
         return Err(ToolError::new(super::files::IN_WINDOW));
     }
     tool.check_names(&args)?;
+    let seen = open.content.as_read(&open.selection);
+    let seen = seen.as_ref().map(|(content, selection)| Open {
+        content,
+        selection: selection.clone(),
+        file_name: open.file_name.clone(),
+        modified: open.modified,
+        headless: open.headless,
+        agent: open.agent.clone(),
+    });
+    let open = seen.as_ref().unwrap_or(open);
     match tool.run {
         Run::Read(read) => read(&args, open).map(Prepared::Read),
         Run::Edit(edit) => edit(&args, open).map(Prepared::Edit),

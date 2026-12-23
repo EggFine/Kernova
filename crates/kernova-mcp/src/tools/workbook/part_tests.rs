@@ -403,3 +403,63 @@ fn a_name_that_fetches_something_is_known_by_what_it_does() {
     let refusal = run(&mut workbook, &mut WorkbookPart::Whole, "set_cells", args);
     assert!(refusal.unwrap_err().contains("fetch"));
 }
+
+#[test]
+fn what_lies_on_the_cells_goes_with_them_and_the_rest_stays() {
+    use kernova_sheet::{Anchor, Corner, Object, ObjectKind};
+    let mut workbook = shop();
+    let (sales, pay) = (workbook.sheets()[0].id(), workbook.sheets()[1].id());
+    let on = |cells: &str| {
+        let corner = |cell| Corner {
+            cell,
+            ..Corner::default()
+        };
+        let CellRange { start, end } = range(cells);
+        let anchor = Anchor::Cells {
+            from: corner(start),
+            to: corner(CellRef::new(end.row + 1, end.col + 1)),
+        };
+        Object::new("", anchor, ObjectKind::Shape(Box::default()))
+    };
+    let (own, beside, elsewhere) = workbook
+        .edit(Origin::User, |tx| {
+            Ok((
+                tx.add_object(sales, on("A2"))?,
+                tx.add_object(sales, on("F2:G9"))?,
+                tx.add_object(pay, on("A1"))?,
+            ))
+        })
+        .unwrap()
+        .0;
+    let part = cells(&workbook, "A2:C3");
+    let whole = workbook.clone();
+
+    // Sorted, a row takes along what lies on it.
+    let sort =
+        json!({ "range": "A2:C3", "keys": [{ "by": "B", "descending": true }], "header": false });
+    run(&mut workbook, &mut part.clone(), "sort_cells", sort).unwrap();
+    assert_eq!(shown(&workbook, "A2"), "咖啡");
+    let moved = workbook.object(own).unwrap().1;
+    assert_eq!(moved.anchor, on("A3").anchor);
+    let still = |book: &Workbook| book.object(beside).unwrap().1.clone();
+    assert_eq!(still(&workbook), still(&whole));
+
+    let check = |change: &dyn Fn(&mut Tx) -> Result<(), EditError>| {
+        let mut after = whole.clone();
+        after.edit(Origin::Ai, |tx| change(tx)).unwrap();
+        part.check(&whole, &after, None).is_ok()
+    };
+    assert!(check(&|_| Ok(())));
+    for other in [beside, elsewhere] {
+        assert!(!check(&|tx| tx.remove_object(other)));
+        assert!(!check(&|tx| tx.update_object(other, |object| {
+            object.hidden = true;
+            Ok(())
+        })));
+    }
+    assert!(!check(&|tx| tx.remove_object(own)));
+    assert!(!check(&|tx| tx.update_object(own, |object| {
+        object.description = "改".into();
+        Ok(())
+    })));
+}

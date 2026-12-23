@@ -110,7 +110,7 @@ pub(super) struct TextTools {
     color_recent: Vec<Hex>,
     /// What the font colour button applies: the colour used last,
     /// PowerPoint's red to begin with; `None` is 自动.
-    last_color: Option<Hex>,
+    last_color: Option<Color>,
     /// The tab shown: 开始, 插入, 设计 or 幻灯片放映.
     pub(super) tab: &'static str,
     /// Whether 形状's gallery and 表格's grid are open, and how many rows
@@ -137,7 +137,7 @@ impl TextTools {
                 .collect(),
             color_open: false,
             color_recent: Vec::new(),
-            last_color: Some(Hex::new(0xFF, 0x00, 0x00)),
+            last_color: Some(Color::rgb(0xFF, 0x00, 0x00)),
             tab: HOME,
             shapes_open: false,
             table_open: false,
@@ -156,12 +156,6 @@ fn size_text(points: f32) -> String {
     } else {
         format!("{}", (points * 10.).round() / 10.)
     }
-}
-
-/// A colour a menu gave back: the theme's colour it shows there, so that
-/// it changes with the theme, or else that colour as it is.
-pub(super) fn theme_color(theme: &kernova_slides::Theme, hex: Hex) -> Color {
-    crate::colours::picked(&theme.palette(), hex)
 }
 
 /// A colour menu for the presentation, as the documents' are: the theme's
@@ -583,6 +577,7 @@ impl PresentationWindow {
         let last = self.home.last_color;
         let open = self.home.color_open;
         let shown = cx.entity().downgrade();
+        let palette = self.presentation.theme().palette();
         let menu = colour_menu(
             "font-color-menu",
             label,
@@ -591,8 +586,9 @@ impl PresentationWindow {
             &self.home.color_recent,
         )
         .automatic("自动")
-        .on_pick(move |colour, _, window, cx| {
-            let _ = shown.update(cx, |this, cx| this.apply_colour(colour, window, cx));
+        .on_pick(move |pick, window, cx| {
+            let color = crate::colours::picked(&palette, pick);
+            let _ = shown.update(cx, |this, cx| this.apply_colour(color, window, cx));
         });
         let on_open_change = cx.listener(move |this, open: &bool, _, cx| {
             this.home.color_open = *open;
@@ -614,15 +610,13 @@ impl PresentationWindow {
             })
     }
 
-    fn apply_colour(&mut self, colour: Option<Hex>, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_colour(&mut self, color: Option<Color>, window: &mut Window, cx: &mut Context<Self>) {
         self.home.color_open = false;
-        self.home.last_color = colour;
-        if let Some(colour) = colour {
-            ColourMenu::remember(&mut self.home.color_recent, colour);
+        self.home.last_color = color;
+        if let Some(color) = color {
+            crate::colours::remember(&mut self.home.color_recent, color);
         }
-        let theme = self.presentation.theme();
-        let picked = colour.map(|colour| theme_color(theme, colour));
-        self.format_runs(window, cx, move |format| format.color = picked);
+        self.format_runs(window, cx, move |format| format.color = color);
     }
 
     /// 段落: bullets and numbering, the list level, the line spacing, the

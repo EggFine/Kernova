@@ -393,34 +393,8 @@ impl PresentationWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ribbon::theme_color;
     use super::gallery;
-    use crate::colours::to_hex;
-    use kernova_slides::{Color, Theme, ThemeColor, ThemeSlot};
-
-    #[test]
-    fn a_colour_picked_from_the_theme_rows_is_the_themes() {
-        let theme = Theme::default();
-        let rows: Vec<Vec<_>> = theme
-            .palette()
-            .rows()
-            .iter()
-            .map(|row| row.iter().copied().map(to_hex).collect())
-            .collect();
-        assert_eq!(
-            theme_color(&theme, rows[0][4]),
-            Color::theme(ThemeSlot::Accent1)
-        );
-        let darker = theme_color(&theme, rows[5][4]);
-        assert_eq!(
-            darker,
-            Color::theme(ThemeColor::darker(ThemeSlot::Accent1, 0.5))
-        );
-        // Any other colour stays as it is.
-        let other = theme_color(&theme, to_hex(Color::rgb(1, 2, 3)));
-        assert_eq!(other, Color::rgb(1, 2, 3));
-        assert!(other.theme_color().is_none());
-    }
+    use kernova_slides::Color;
 
     fn contrast(a: Color, b: Color) -> f64 {
         let linear = |v: u8| {

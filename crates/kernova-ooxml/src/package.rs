@@ -187,6 +187,13 @@ impl<'a> Package<'a> {
         Ok(())
     }
 
+    /// What tells the content of a part from another without reading it.
+    pub(crate) fn checksum(&mut self, part: &str) -> Option<(u32, u64)> {
+        let name = self.entry_name(part)?;
+        let file = self.archive.by_name(&name).ok()?;
+        Some((file.crc32(), file.size()))
+    }
+
     /// The bytes of a part, or `None` if the package has no such part.
     pub fn read(&mut self, part: &str) -> Result<Option<Vec<u8>>, OpcError> {
         let Some(name) = self.entry_name(part) else {

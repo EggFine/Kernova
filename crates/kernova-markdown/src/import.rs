@@ -48,6 +48,7 @@ pub(crate) fn import(text: &str, load: &dyn Fn(&str) -> Option<Vec<u8>>) -> Impo
             .into_iter()
             .map(|w| w.message().to_owned())
             .collect(),
+        kept: Vec::new(),
     }
 }
 

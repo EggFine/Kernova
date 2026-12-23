@@ -336,8 +336,6 @@ async fn another_kernova_that_has_them_is_said_and_taken_over_from(cx: &mut Test
 #[test]
 fn tools_go_by_the_names_people_know() {
     assert_eq!(product("claude-code"), "Claude Code");
-    assert_eq!(product("codex-mcp-client"), "Codex");
-    assert_eq!(product("Zed"), "Zed");
     assert_eq!(product(""), "一个 AI 工具");
     // Every kind of file has a tool that tells what is open.
     for kind in Kind::ALL {

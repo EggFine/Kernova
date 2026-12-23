@@ -7,7 +7,9 @@
 //! edit goes through only if [`DocumentPart::holds`] finds everything else
 //! as it was, whatever the tool meant to do.
 
-use kernova_document::{Block, BlockId, Document, Range, Section, SectionId, StoryId};
+use kernova_document::{
+    Block, BlockId, Comment, Document, Range, Section, SectionId, StoryId, StoryKind, View,
+};
 use std::collections::BTreeSet;
 
 /// The paragraphs of a document the assistant may work on.
@@ -56,6 +58,21 @@ impl DocumentPart {
             first += 1;
         }
         debug_assert!(first <= last);
+        // The tools see paragraphs that run on in each other as one.
+        // Rows taken out may be between them.
+        let is_shown = |block: &&Block| doc.shows(block.id, View::Final);
+        let runs_on = |place: usize| {
+            let shown = doc.blocks()[..=place].iter().rev().find(is_shown);
+            shown.is_some_and(|block| doc.runs_on(block.id, View::Final))
+        };
+        let mut end = first + blocks.len();
+        while first > 0 && runs_on(first - 1) {
+            first -= 1;
+        }
+        while end < doc.blocks().len() && runs_on(end - 1) {
+            end += 1;
+        }
+        let blocks = &doc.blocks()[first..end];
         DocumentPart(blocks.iter().map(|block| block.id).collect())
     }
 
@@ -68,11 +85,12 @@ impl DocumentPart {
         self.0.contains(&id)
     }
 
-    /// How many of its paragraphs the document has.
+    /// How many of its paragraphs the document has, as the tools see it.
     pub fn count(&self, doc: &Document) -> usize {
-        doc.blocks()
-            .iter()
-            .filter(|block| self.contains(block.id))
+        let ours = doc.blocks().iter().filter(|block| self.contains(block.id));
+        let shown = ours.filter(|block| doc.shows(block.id, View::Final));
+        shown
+            .filter(|block| !doc.runs_on(block.id, View::Final))
             .count()
     }
 
@@ -85,9 +103,8 @@ impl DocumentPart {
     /// Whether everything outside the part is in `after` as it was in
     /// `before`: the other paragraphs, their order and their tables, the
     /// texts beside the body, the sections with their pages and headers, and
-    /// the styles; and whether whatever is new is where the part is. Only the
-    /// comments on nothing but the part may be gone, with the text they were
-    /// on.
+    /// the styles; and whether whatever is new is where the part is. The
+    /// comments on nothing but the part are of it too.
     pub fn holds(&self, before: &Document, after: &Document) -> bool {
         // The places between the paragraphs outside, counted from the
         // start, that something of the part is in.
@@ -104,7 +121,8 @@ impl DocumentPart {
         for block in after.blocks() {
             match outside.get(seen) {
                 Some(same) if same.id == block.id => {
-                    if *same != block {
+                    let is_before_part = places.contains(&(seen + 1));
+                    if *same != block && !(is_before_part && is_only_joined(same, block)) {
                         return false;
                     }
                     seen += 1;
@@ -127,20 +145,21 @@ impl DocumentPart {
             .styles()
             .iter()
             .all(|style| after.styles().get(&style.id) == Some(style));
-        let gone = self.own_comments(before, &outside);
-        let stays = |id: StoryId| after.story(id).is_some() || !gone.contains(&id);
-        let beside_kept = before
-            .stories()
-            .filter(|(id, _)| stays(*id))
-            .eq(after.stories())
-            && after
-                .stories()
-                .all(|(id, _)| before.story(id) == after.story(id))
-            && before
-                .comments()
-                .iter()
-                .filter(|(id, _)| stays(**id))
-                .eq(after.comments());
+        let own = before.comments_only_on(|id| self.contains(id));
+        // One that is new is on the part, as nothing else changed, or
+        // replies to one that is.
+        let is_ours = |id: StoryId| {
+            let of_part = |id| own.contains(&id) || before.story(id).is_none();
+            let new = |comment: &Comment| comment.reply_to.is_none_or(of_part);
+            own.contains(&id) || before.story(id).is_none() && after.comment(id).is_some_and(new)
+        };
+        let others = |doc: &Document| -> Vec<(StoryId, StoryKind)> {
+            doc.stories().filter(|(id, _)| !is_ours(*id)).collect()
+        };
+        let beside_kept = others(before) == others(after)
+            && others(before).into_iter().all(|(id, _)| {
+                before.story(id) == after.story(id) && before.comment(id) == after.comment(id)
+            });
         seen == outside.len()
             && beside_kept
             && tables_kept
@@ -151,26 +170,24 @@ impl DocumentPart {
             && before.meta() == after.meta()
     }
 
-    /// The comments, with their replies, that are on none of the paragraphs
-    /// `outside`.
-    fn own_comments(&self, doc: &Document, outside: &[&Block]) -> BTreeSet<StoryId> {
-        let others = outside.iter().filter_map(|block| block.as_paragraph());
-        let others: BTreeSet<StoryId> = others
-            .flat_map(|paragraph| paragraph.comment_ranges())
-            .map(|(id, _)| id)
-            .collect();
-        let threads = doc.comment_threads().into_iter();
-        let own = threads.filter(|thread| !others.contains(&thread.id));
-        own.flat_map(|thread| thread.comments().collect::<Vec<_>>())
-            .collect()
-    }
-
     /// Takes in the paragraphs an edit added.
     pub fn grow(&mut self, before: &Document, after: &Document) {
         let known: BTreeSet<BlockId> = before.blocks().iter().map(|block| block.id).collect();
         let new = after.blocks().iter().map(|block| block.id);
         self.0.extend(new.filter(|id| !known.contains(id)));
     }
+}
+
+/// Whether all that has changed of a paragraph is that the mark that ends
+/// it is now marked as deleted, as it goes with the last paragraph of a
+/// document when that is.
+fn is_only_joined(before: &Block, after: &Block) -> bool {
+    let (Some(before), Some(after)) = (before.as_paragraph(), after.as_paragraph()) else {
+        return false;
+    };
+    let mut same = after.clone();
+    same.tracked.change(|tracked| tracked.deleted = None);
+    after.mark_deleted().is_some() && same == *before
 }
 
 /// A document's sections in order, with their settings.

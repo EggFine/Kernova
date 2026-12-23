@@ -47,7 +47,7 @@ impl FileWindow for PresentationWindow {
         if !transaction.is_empty() {
             match by {
                 By::Assistant(request) => self.history.record_for(request, transaction),
-                By::Agent => self.history.record(transaction),
+                By::Agent(_) => self.history.record(transaction),
             }
             self.changed_beside(place, window, cx);
         }

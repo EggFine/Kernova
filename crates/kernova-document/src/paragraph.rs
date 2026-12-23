@@ -1,5 +1,6 @@
 use crate::{
-    CellRef, CommentMarks, Field, IMAGE_CHAR, ListRef, ParagraphProps, RunProps, SectionId, StyleId,
+    CellRef, CommentMarks, Field, IMAGE_CHAR, ListRef, ParagraphProps, Rare, RunProps, SectionId,
+    StyleId, TrackedParagraph, View,
 };
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -62,6 +63,10 @@ pub struct Paragraph {
     /// on. Those on its text are with the text.
     #[serde(default, skip_serializing_if = "CommentMarks::is_empty")]
     pub comments: CommentMarks,
+    /// Who put the mark that ends it in, took it out or formatted the
+    /// paragraph anew while changes were tracked.
+    #[serde(default, skip_serializing_if = "Rare::is_empty")]
+    pub tracked: Rare<TrackedParagraph>,
     #[serde(default)]
     pub runs: Vec<Run>,
 }
@@ -75,6 +80,7 @@ impl Default for Paragraph {
             cell: None,
             section: None,
             comments: CommentMarks::default(),
+            tracked: Rare::default(),
             runs: Vec::new(),
         }
     }
@@ -176,8 +182,14 @@ impl Paragraph {
 
     /// The formatting text typed at `offset` takes: that of the character
     /// before it, or of the first character at the start, without an image or
-    /// a field. A comment takes such text in if it goes on after it.
+    /// a field. A comment takes such text in if it goes on after it. Text
+    /// that was taken out does not count, and what is tracked of the rest is
+    /// of that alone.
     pub fn props_at(&self, offset: usize) -> RunProps {
+        if self.has_tracked() {
+            let shown = self.shown(View::Final);
+            return shown.paragraph.props_at(shown.shown_offset(offset));
+        }
         let mut start = 0;
         for (index, run) in self.runs.iter().enumerate() {
             let end = start + run.text.len();

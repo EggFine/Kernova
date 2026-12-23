@@ -51,6 +51,11 @@ impl StoryId {
     /// The document's text.
     pub const BODY: StoryId = StoryId(END);
 
+    /// The story that a block of this id starts, in whatever document has it.
+    pub fn starting_at(block: BlockId) -> StoryId {
+        StoryId(block)
+    }
+
     /// What to give [`Tx::insert_paragraphs`](crate::Tx::insert_paragraphs)
     /// or [`Tx::move_blocks`](crate::Tx::move_blocks) to put something at
     /// the start of the story.
@@ -167,13 +172,6 @@ impl Document {
         }
         let last = before.and_then(|id| Some((id, self.paragraph(id)?)));
         last.map_or(self.end(), |(id, last)| Position::new(id, last.len()))
-    }
-
-    /// Whether a block is the only one of its story, which must stay.
-    pub(crate) fn is_alone(&self, place: usize) -> bool {
-        let blocks = self.all_blocks();
-        let starts = place == 0 || blocks[place - 1].is_boundary();
-        starts && self.story_end(place) == place + 1
     }
 }
 

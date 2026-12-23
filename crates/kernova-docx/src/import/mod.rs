@@ -7,37 +7,43 @@ mod numbering;
 mod pictures;
 mod props;
 mod sections;
-mod styles;
+pub(crate) mod styles;
 mod theme;
+pub(crate) mod trace;
 
 use crate::DocxError;
 use crate::package::{Package, rel_type};
 use crate::units::parse_length;
 use crate::xml::Element;
 use body::BodyReader;
-use kernova_document::{Document, Imported, Metadata};
+use kernova_document::{Document, ImageId, Metadata, StyleId};
 use numbering::Numbering;
 use pictures::Pictures;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use styles::StyleSheet;
 use theme::ThemeFonts;
+use trace::Trace;
+
+/// How the type of the relationship to a document's macros ends.
+const REL_SUFFIX_MACROS: &str = "/vbaProject";
+
+/// Whether a relationship of the main part is to macros.
+pub(crate) fn is_macro(kind: &str) -> bool {
+    kind.ends_with(REL_SUFFIX_MACROS)
+}
 
 const NO_MAIN_PART: &str = "文件中找不到 Word 文档的正文，它可能不是 .docx 文件，或者已经损坏。";
 
-/// A kind of content that was dropped or approximated. Each is reported
-/// once.
+/// A kind of content that Kernova shows otherwise than Word does. Each is
+/// reported once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Warning {
     MergedCells,
     NestedTables,
-    Images,
     FloatingImages,
-    Objects,
     PageLayout,
     UnreadablePageTexts,
-    TrackedChanges,
-    Notes,
     UnreadableComments,
-    Equations,
     HiddenText,
     UnreadableStyles,
     UnreadableNumbering,
@@ -50,32 +56,67 @@ pub(crate) enum Warning {
 impl Warning {
     fn message(self) -> &'static str {
         match self {
-            Warning::MergedCells => "有的合并单元格互相重叠，已拆开。",
-            Warning::NestedTables => "表格里的表格已改为它所在格子里的段落。",
-            Warning::Images => "形状、图表、文本框和无法识别格式的图片没有导入。",
-            Warning::FloatingImages => "浮动的图片已改为随文字排列。",
-            Warning::Objects => "嵌入的对象（如 MathType 公式、嵌入的文档）没有导入。",
-            Warning::PageLayout => "分栏、页面边框、行号和竖排没有导入，这些页面按普通页面显示。",
-            Warning::UnreadablePageTexts => "有的页眉或页脚无法读取，没有导入。",
-            Warning::TrackedChanges => "修订已全部接受。",
-            Warning::Notes => "脚注和尾注没有导入。",
-            Warning::UnreadableComments => "无法读取批注，批注没有导入。",
-            Warning::Equations => "公式已转换为普通文字。",
-            Warning::HiddenText => "隐藏文字已作为普通文字导入。",
-            Warning::UnreadableStyles => "无法读取样式定义，已改用默认样式。",
-            Warning::UnreadableNumbering => "无法读取列表定义，列表格式已去掉。",
+            Warning::MergedCells => "有的合并单元格互相重叠，显示成拆开的。",
+            Warning::NestedTables => "表格里的表格先显示成它所在格子里的段落。",
+            Warning::FloatingImages => "浮动的图片先显示成随文字排列。",
+            Warning::PageLayout => "分栏、页面边框、行号和竖排先不显示，这些页面按普通页面排。",
+            Warning::UnreadablePageTexts => "有的页眉或页脚无法读取，先不显示。",
+            Warning::UnreadableComments => "无法读取批注，先不显示。",
+            Warning::HiddenText => "隐藏文字在这里看得见。",
+            Warning::UnreadableStyles => "无法读取样式定义，先按默认样式显示。",
+            Warning::UnreadableNumbering => "无法读取列表定义，先不显示列表的编号。",
             Warning::UnreadableProperties => "无法读取文档属性（标题、作者等）。",
-            Warning::PictureLimit => "图片太多太大，超过 512 MB 之后的图片没有导入。",
-            Warning::LargeTables => "超过 1000 行或 1000 列的表格只导入了前 1000 行和前 1000 列。",
-            Warning::CroppedPictures => "裁剪过的图片已显示为完整的原图。",
+            Warning::PictureLimit => "图片总共超过 512 MB，其余的图片先不显示。",
+            Warning::LargeTables => "超过 1000 行或 1000 列的表格只显示前 1000 行和前 1000 列。",
+            Warning::CroppedPictures => "裁剪过的图片先显示成完整的原图。",
         }
     }
 }
 
-/// Warnings in the order they first came up.
+/// What a file holds that Kernova does not show, in the order it is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kept {
+    Revisions,
+    Footnotes,
+    Endnotes,
+    Charts,
+    SmartArt,
+    TextBoxes,
+    Shapes,
+    Objects,
+    Formulas,
+    Ink,
+    Pictures,
+    Files,
+    Macros,
+}
+
+impl Kept {
+    fn describe(self, count: usize) -> String {
+        let (name, unit) = match self {
+            Kept::Revisions => ("修订", "处"),
+            Kept::Footnotes => ("脚注", "条"),
+            Kept::Endnotes => ("尾注", "条"),
+            Kept::Charts => ("图表", "个"),
+            Kept::SmartArt => ("SmartArt 图形", "个"),
+            Kept::TextBoxes => ("文本框", "个"),
+            Kept::Shapes => ("形状", "个"),
+            Kept::Objects => ("嵌入的对象", "个"),
+            Kept::Formulas => ("公式", "个"),
+            Kept::Ink => ("墨迹", "处"),
+            Kept::Pictures => ("无法显示的图片（如 EMF、WMF）", "张"),
+            Kept::Files => ("插入的其他文件", "个"),
+            Kept::Macros => return "宏（不会运行）".to_owned(),
+        };
+        format!("{name} {count} {unit}")
+    }
+}
+
+/// What there is to tell of a file, in the order it first came up.
 #[derive(Debug, Default)]
 pub(crate) struct Warnings {
     seen: Vec<Warning>,
+    kept: BTreeMap<Kept, usize>,
 }
 
 impl Warnings {
@@ -85,11 +126,20 @@ impl Warnings {
         }
     }
 
-    fn into_messages(self) -> Vec<String> {
-        self.seen
-            .into_iter()
-            .map(|warning| warning.message().to_owned())
-            .collect()
+    pub fn keep(&mut self, kept: Kept, count: usize) {
+        if count > 0 {
+            *self.kept.entry(kept).or_default() += count;
+        }
+    }
+
+    fn messages(&self) -> Vec<String> {
+        let messages = self.seen.iter().map(|warning| warning.message());
+        messages.map(str::to_owned).collect()
+    }
+
+    fn kept(&self) -> Vec<String> {
+        let kept = self.kept.iter();
+        kept.map(|(kept, count)| kept.describe(*count)).collect()
     }
 }
 
@@ -97,7 +147,29 @@ impl Warnings {
 /// grid: Chinese Word's default grid of 15.6 points.
 const DEFAULT_LINE_PITCH: f32 = 15.6;
 
-pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
+/// A document as it was read.
+pub(crate) struct Read {
+    pub document: Document,
+    pub warnings: Vec<String>,
+    pub kept: Vec<String>,
+    /// The part of the body.
+    pub main: String,
+    /// The file's styles by their ids in the document.
+    pub styles: HashMap<StyleId, String>,
+    /// The paragraph styles that put a paragraph in a list.
+    pub numbered: HashSet<StyleId>,
+    /// The parts of the pictures.
+    pub pictures: HashMap<ImageId, String>,
+    /// Where it all stands, if that was asked for.
+    pub trace: Trace,
+    /// For the body and each story, which of the paragraphs that were read
+    /// each block is; `None` for one that the file lacks.
+    pub places: Vec<Vec<Option<usize>>>,
+}
+
+/// Reads a document from a file, and where everything stands in the file if
+/// it is `traced`.
+pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
     if kernova_ooxml::is_legacy_office(bytes) {
         return Err(DocxError::Invalid(
             "这是 Word 97-2003 格式（.doc）或设置了打开密码的文件，Kernova 无法打开。\
@@ -117,9 +189,14 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
             return Err(DocxError::Invalid(NO_MAIN_PART.into()));
         }
     };
-    let root = package
-        .read_xml(&main)?
-        .ok_or_else(|| DocxError::Invalid(NO_MAIN_PART.into()))?;
+    let mut trace = traced.then(Trace::default);
+    let root = if traced {
+        let bytes = package.read(&main)?.unwrap_or_default();
+        body::parse(&main, &bytes, &mut trace)
+    } else {
+        package.read_xml(&main)?
+    };
+    let root = root.ok_or_else(|| DocxError::Invalid(NO_MAIN_PART.into()))?;
     if !root.is("w:document") {
         return Err(DocxError::Invalid(
             "这个文件的正文部分不是 Word 文档，它可能是别的程序生成的文件。".into(),
@@ -129,6 +206,9 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
         .child("w:body")
         .ok_or_else(|| DocxError::Invalid("Word 文档缺少正文，文件可能已经损坏。".into()))?;
     let rels = package.relationships(&main).unwrap_or_default();
+    if rels.part_of_type(REL_SUFFIX_MACROS).is_some() {
+        warnings.keep(Kept::Macros, 1);
+    }
 
     let final_section = body.elements().filter(|e| e.is("w:sectPr")).last();
     let line_pitch = final_section
@@ -191,7 +271,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
                 .and_then(props::on_off)
         })
         .unwrap_or(false);
-    BodyReader::new(
+    let mut reader = BodyReader::new(
         &mut builder,
         &styles,
         numbering.as_ref(),
@@ -199,13 +279,32 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
         Pictures::new(&mut package),
         &mut warnings,
         line_pitch,
-    )
-    .read(body, final_section);
+    );
+    reader.trace = trace;
+    let (trace, pictures) = reader.read(body, final_section);
+    let ids = styles.file_ids();
+    let numbered = (styles.styles.iter())
+        .filter(|style| {
+            let number = styles.numbering(&style.id).and_then(|number| number.num_id);
+            let list = (numbering.as_ref())
+                .zip(number)
+                .and_then(|(all, id)| all.list(id));
+            list.is_some()
+        })
+        .map(|style| style.id.clone())
+        .collect();
     builder.styles = styles.styles;
-
-    Ok(Imported {
-        document: builder.build(),
-        warnings: warnings.into_messages(),
+    let (document, places) = builder.build_placed();
+    Ok(Read {
+        document,
+        warnings: warnings.messages(),
+        kept: warnings.kept(),
+        main,
+        styles: ids,
+        numbered,
+        pictures,
+        trace: trace.unwrap_or_default(),
+        places,
     })
 }
 
