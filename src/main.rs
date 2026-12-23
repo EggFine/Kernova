@@ -20,6 +20,7 @@ mod workbook;
 mod workspace;
 
 use gpui_kit::*;
+use kernova_editor::pdf::{PdfOptions, PrintedComments};
 use std::path::PathBuf;
 
 fn main() {
@@ -260,10 +261,14 @@ fn convert(paths: Vec<PathBuf>) -> ! {
 /// `kernova export-pdf <file> <pdf>`: exits 0 once the PDF is written, or 1
 /// after saying on stderr what went wrong. The file may be a document, a
 /// presentation (one slide to a page) or a workbook (printed as Excel
-/// prints it), in any format Kernova opens.
-fn export_pdf(paths: Vec<PathBuf>) -> ! {
+/// prints it), in any format Kernova opens. `--comments` puts a document's
+/// comments beside its pages.
+fn export_pdf(mut paths: Vec<PathBuf>) -> ! {
+    let count = paths.len();
+    paths.retain(|path| path.as_os_str() != "--comments");
+    let with_comments = paths.len() < count;
     let [input, output] = paths.as_slice() else {
-        eprintln!("用法：kernova export-pdf <文档、演示文稿或工作簿> <输出的 PDF>");
+        eprintln!("用法：kernova export-pdf [--comments] <文档、演示文稿或工作簿> <输出的 PDF>");
         std::process::exit(2);
     };
     let printable = match open_printable(input) {
@@ -278,7 +283,14 @@ fn export_pdf(paths: Vec<PathBuf>) -> ! {
         let text_system = WindowTextSystem::new(cx.text_system().clone());
         let fonts = kernova_editor::fonts::FontBook::new(text_system.all_font_names());
         let written = match &printable {
-            Printable::Document(doc) => kernova_editor::pdf::export_pdf(doc, &fonts, &text_system),
+            Printable::Document(doc) => {
+                let comments = with_comments.then_some(PrintedComments {
+                    first_color: 0,
+                    say_when: author::written_on_paper,
+                });
+                let options = PdfOptions { comments };
+                kernova_editor::pdf::export_pdf(doc, options, &fonts, &text_system)
+            }
             Printable::Presentation(presentation) => {
                 kernova_editor::slides_pdf::export_presentation_pdf(
                     presentation,

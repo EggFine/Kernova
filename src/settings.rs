@@ -2,11 +2,13 @@
 //! pages. 外观 is neo-ui's Appearance page (theme, light or dark, 跟随系统,
 //! accent, surface tone, size, motion), put on every window at once and kept
 //! for the next run. 关于 is neo-ui's About page: the version, the licence,
-//! feedback, the data folder, and 检查更新. AI 助手 is the assistant's own
+//! feedback, the data folder, and 检查更新. 常规 has the name comments are
+//! signed with. AI 助手 is the assistant's own
 //! form. It opens from the start page, from
 //! 文件 in each window, and by Ctrl+, anywhere; open already, it comes to the
 //! front.
 
+mod general;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -16,6 +18,7 @@ pub(crate) use update::Version;
 use crate::agents::AgentSettings;
 use crate::assistant::ServiceForm;
 use crate::state;
+use general::GeneralForm;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -278,16 +281,23 @@ pub(crate) fn check_daily(cx: &mut App) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPage {
+    General,
     Appearance,
     Assistant,
     About,
 }
 
 impl SettingsPage {
-    const ALL: [SettingsPage; 3] = [Self::Appearance, Self::Assistant, Self::About];
+    const ALL: [SettingsPage; 4] = [
+        Self::General,
+        Self::Appearance,
+        Self::Assistant,
+        Self::About,
+    ];
 
     fn id(self) -> &'static str {
         match self {
+            Self::General => "general",
             Self::Appearance => "appearance",
             Self::Assistant => "assistant",
             Self::About => "about",
@@ -296,6 +306,7 @@ impl SettingsPage {
 
     fn label(self) -> &'static str {
         match self {
+            Self::General => "常规",
             Self::Appearance => "外观",
             Self::Assistant => "AI 助手",
             Self::About => "关于",
@@ -304,6 +315,7 @@ impl SettingsPage {
 
     fn icon(self) -> IconName {
         match self {
+            Self::General => IconName::SlidersHorizontal,
             Self::Appearance => IconName::Palette,
             Self::Assistant => IconName::Sparkles,
             Self::About => IconName::Info,
@@ -368,6 +380,8 @@ pub(crate) struct SettingsWindow {
     page: SettingsPage,
     focus: FocusHandle,
     nav: SmoothScroll,
+    /// 常规's form, made when the page is first shown.
+    general: Option<Entity<GeneralForm>>,
     /// AI 助手's form, made when the page is first shown.
     assistant: Option<Entity<ServiceForm>>,
     agents: Option<Entity<AgentSettings>>,
@@ -387,6 +401,7 @@ impl SettingsWindow {
             page,
             focus,
             nav: SmoothScroll::new(),
+            general: None,
             assistant: None,
             agents: None,
             checking: Checking::Not,
@@ -743,6 +758,11 @@ impl Render for SettingsWindow {
         let column = (window.viewport_size().width - rem * SIDEBAR_WIDTH.0).min(rem * 48.);
         let width = column - rem * 3.;
         let content = match page {
+            SettingsPage::General => self
+                .general
+                .get_or_insert_with(|| cx.new(|cx| GeneralForm::new(window, cx)))
+                .clone()
+                .into_any_element(),
             SettingsPage::Appearance => self.appearance_page(width, cx),
             SettingsPage::Assistant => {
                 let form = self

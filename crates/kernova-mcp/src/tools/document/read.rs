@@ -26,7 +26,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "read_paragraphs",
         title: "Read paragraphs",
-        description: "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. A picture in text is the character U+FFFC, and the paragraph lists its pictures under `images`; so is a number the document works out, such as the page number, listed under `fields`. The paragraphs of a header or footer are read by giving the id of its first one, which get_document lists. A paragraph in a table names its `cell`: the table id, and the row and column from 0; read_table shows a table as a grid. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
+        description: "Reads paragraphs in document order with their ids, styles and list membership: the list's kind, the item's nesting level and, in a numbered list, its number. A picture in text is the character U+FFFC, and the paragraph lists its pictures under `images`; so is a number the document works out, such as the page number, listed under `fields`. One with comments on it lists their ids under `comments`; get_comments reads them. The paragraphs of a header or footer are read by giving the id of its first one, which get_document lists. A paragraph in a table names its `cell`: the table id, and the row and column from 0; read_table shows a table as a grid. Text is plain by default; with format \"markdown\" each paragraph is given as Markdown on its own, which shows bold, italic, links and inline code, and list items without their nesting. The answer's `next` is the id to continue reading from.",
         properties: || {
             json!({
                 "from": id("Id of the first paragraph to read, such as \"b12\". Omit to start at the beginning."),
@@ -309,6 +309,11 @@ fn describe(
         .collect();
     if !fields.is_empty() {
         entry.insert("fields".into(), json!(fields));
+    }
+    let comments = paragraph.comment_ranges().into_iter();
+    let comments: Vec<String> = comments.map(|(id, _)| id.to_string()).collect();
+    if !comments.is_empty() {
+        entry.insert("comments".into(), json!(comments));
     }
     if let Some(cell) = paragraph.cell
         && let Some((row, column)) = doc.table(cell.table).and_then(|t| t.cell_index(cell))
