@@ -189,15 +189,14 @@ pub(super) fn draw_boxes(layout: &Layout, drawing: &mut Drawing, boxes: &Boxes, 
     };
     let count = group.series.len() as f64;
     let wide = bands.width() / (count + f64::from(boxes.gap.max(0.0)));
-    let names = data::distinct(group);
+    let shared = data::shared(group);
     let across = |along: f64, value: f64| Some(plane.at(along, plane.up_of(value)?));
     for (s, series) in group.series.iter().enumerate() {
         let color = look::own_color(chart, group, series, None);
         let mut means = Vec::new();
-        for (c, name) in names.iter().enumerate() {
-            let values: Vec<f64> = data::of_name(series, name.as_deref()).collect();
+        for (c, values) in shared.values[s].iter().enumerate() {
             let (Some(made), Some(middle)) =
-                (stats::box_of(&values, boxes.inclusive), bands.of_point(c))
+                (stats::box_of(values, boxes.inclusive), bands.of_point(c))
             else {
                 continue;
             };

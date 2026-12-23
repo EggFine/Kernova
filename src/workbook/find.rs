@@ -275,31 +275,35 @@ pub(super) fn current_region(sheet: &Sheet, at: CellRef) -> CellRange {
     let Some(used) = sheet.used_range() else {
         return range;
     };
+    let around = |start: u32, end: u32| start.saturating_sub(1)..=end + 1;
     loop {
-        let (top, left) = (
-            range.start.row.saturating_sub(1),
-            range.start.col.saturating_sub(1),
-        );
-        let (bottom, right) = (range.end.row + 1, range.end.col + 1);
-        let row_filled = |row: u32| (left..=right).any(|c| filled(sheet, CellRef::new(row, c)));
-        let col_filled = |col: u32| (top..=bottom).any(|r| filled(sheet, CellRef::new(r, col)));
-        let mut grown = range;
-        if range.start.row > 0 && row_filled(top) {
-            grown.start.row = top;
+        let before = range;
+        // Each way as far as it goes before the other is looked at again:
+        // a long list would otherwise be gone through once for every row.
+        let row_filled = |row: u32| {
+            let mut cols = around(before.start.col, before.end.col);
+            cols.any(|col| filled(sheet, CellRef::new(row, col)))
+        };
+        while range.start.row > 0 && row_filled(range.start.row - 1) {
+            range.start.row -= 1;
         }
-        if bottom <= used.end.row && row_filled(bottom) {
-            grown.end.row = bottom;
+        while range.end.row < used.end.row && row_filled(range.end.row + 1) {
+            range.end.row += 1;
         }
-        if range.start.col > 0 && col_filled(left) {
-            grown.start.col = left;
+        let rows = (range.start.row, range.end.row);
+        let col_filled = |col: u32| {
+            let mut rows = around(rows.0, rows.1);
+            rows.any(|row| filled(sheet, CellRef::new(row, col)))
+        };
+        while range.start.col > 0 && col_filled(range.start.col - 1) {
+            range.start.col -= 1;
         }
-        if right <= used.end.col && col_filled(right) {
-            grown.end.col = right;
+        while range.end.col < used.end.col && col_filled(range.end.col + 1) {
+            range.end.col += 1;
         }
-        if grown == range {
+        if range == before {
             return range;
         }
-        range = grown;
     }
 }
 

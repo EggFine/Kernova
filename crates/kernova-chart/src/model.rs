@@ -587,6 +587,22 @@ pub struct Group {
     pub labels: Option<DataLabels>,
 }
 
+impl Kind {
+    /// Whether a chart of this kind shows its first series alone, as
+    /// Office's do, whatever others the data has.
+    pub fn shows_one(&self) -> bool {
+        matches!(
+            self,
+            Kind::Waterfall { .. }
+                | Kind::Funnel { .. }
+                | Kind::Treemap { .. }
+                | Kind::Sunburst
+                | Kind::Histogram(_)
+                | Kind::Pareto(_)
+        )
+    }
+}
+
 /// How series that share a category stand to each other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

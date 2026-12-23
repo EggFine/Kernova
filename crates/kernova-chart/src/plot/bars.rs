@@ -10,7 +10,7 @@ use crate::model::{Bars, Bubbles, Grouping, Series};
 use crate::picture::Part;
 use crate::solid;
 use kernova_drawing::style::{Fill, Gradient, GradientShape, Insets, Stop};
-use kernova_drawing::{Color, Path, Rect};
+use kernova_drawing::{Color, Path, Rect, ThemeSlot, style};
 
 pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, bars: &Bars, plane: &Plane) {
     let chart = layout.chart;
@@ -26,6 +26,7 @@ pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, bars: &Bars, plane: &
     let width = bands.width() / (across + f64::from(bars.gap.max(0.0)));
     let forward = if bands.reversed { -1.0 } else { 1.0 };
     let floor = plane.floor();
+    let paper = Color::theme(ThemeSlot::Background1);
     let share = |value: f64| plane.up_of(value).unwrap_or(floor);
     let mut tops: Vec<Vec<Option<Rect>>> = vec![Vec::new(); count];
     for (s, (series, spans)) in group.series.iter().zip(&spans).enumerate() {
@@ -47,6 +48,14 @@ pub(super) fn draw(layout: &Layout, drawing: &mut Drawing, bars: &Bars, plane: &
             let down = to < from;
             let (fill, line, effects) = look::body(chart, group, series, Some(i), down);
             let part = Part::Point(drawing.at(s), i);
+            // What parts bars from those beside them would hide thin ones.
+            let line = line.filter(|line| {
+                let thick = match plane.along.across {
+                    true => rect.width,
+                    false => rect.height,
+                };
+                line.color() != Some(paper) || style::points(line.width) * 3.0 <= thick
+            });
             drawing.shape(part, Path::rect(rect), fill, line, effects);
             let up = (share(to) >= foot) != plane_is_down(plane);
             let away = match (plane.along.across, up) {

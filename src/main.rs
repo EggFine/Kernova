@@ -7,6 +7,7 @@ mod agents;
 mod assets;
 mod assistant;
 mod author;
+mod charts;
 mod colours;
 mod file_window;
 mod frame_edit;
