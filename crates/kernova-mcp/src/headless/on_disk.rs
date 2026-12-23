@@ -1,6 +1,7 @@
 //! What is particular to each kind of file when `kernova mcp` opens, edits
 //! and saves it without a window.
 
+use crate::agent;
 use crate::tools::{File, PreparedEdit, PresentationSelection, WorkbookSelection};
 use kernova_document::{Document, Origin, Range};
 use kernova_format::{
@@ -38,9 +39,11 @@ pub(super) trait OnDisk: File {
     fn selected(&self) -> Self::Selection;
     /// What it holds, in a word and a value, for the answer that it is open.
     fn outline(&self) -> (&'static str, Value);
+    /// Makes an edit of the agent of that name.
     fn edit_for_agent(
         &mut self,
         edit: PreparedEdit<Self>,
+        agent: &str,
     ) -> Result<(Value, Self::Transaction), Self::EditError>;
 
     fn format_of(path: &Path) -> Option<Self::Format>;
@@ -88,8 +91,9 @@ impl OnDisk for Document {
     fn edit_for_agent(
         &mut self,
         edit: PreparedEdit<Self>,
+        agent: &str,
     ) -> Result<(Value, Self::Transaction), Self::EditError> {
-        self.edit(Origin::Mcp, |tx| edit.apply(tx))
+        self.edit_by(Origin::Mcp, agent::stamp(agent), |tx| edit.apply(tx))
     }
 
     fn format_of(path: &Path) -> Option<Format> {
@@ -155,6 +159,7 @@ impl OnDisk for Workbook {
     fn edit_for_agent(
         &mut self,
         edit: PreparedEdit<Self>,
+        _: &str,
     ) -> Result<(Value, Self::Transaction), Self::EditError> {
         self.edit(Origin::Mcp, |tx| edit.apply(tx))
     }
@@ -226,6 +231,7 @@ impl OnDisk for Presentation {
     fn edit_for_agent(
         &mut self,
         edit: PreparedEdit<Self>,
+        _: &str,
     ) -> Result<(Value, Self::Transaction), Self::EditError> {
         self.edit(Origin::Mcp, |tx| edit.apply(tx))
     }

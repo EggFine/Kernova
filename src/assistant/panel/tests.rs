@@ -14,7 +14,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, EntityInputHandler as _, Focusable as _, TestAppContext};
 use kernova_ai::ErrorKind;
 use kernova_document::{
-    BlockId, Document, Origin, PageEdge, PageKind, Paragraph, Position, SectionId,
+    BlockId, Document, EditError, Origin, PageEdge, PageKind, Paragraph, Position, SectionId,
+    TrackedChange, TrackedKind, Tx,
 };
 use kernova_editor::Editor;
 use seat::{Does, Model, Seat, choose, results, retry, take_back};
@@ -316,6 +317,88 @@ async fn what_was_typed_since_stays_when_a_change_is_taken_back(cx: &mut TestApp
     desk.write_at((2, "丁".len()), "我写的", cx);
     assert!(!desk.has(take_back(added), cx));
     assert_eq!(desk.texts(cx)[2], "丁我写的戊己");
+}
+
+#[gpui_kit::test]
+async fn with_changes_tracked_its_own_are_and_what_was_accepted_stays(cx: &mut TestAppContext) {
+    let desk = closed_desk(cx);
+    let (one, two) = (desk.id(1, cx), desk.id(2, cx));
+    let edit =
+        |desk: &Desk, cx: &mut TestAppContext, f: fn(&mut Tx<'_>) -> Result<(), EditError>| {
+            desk.update(cx, |window, cx| {
+                desk.editor.update(cx, |editor, cx| {
+                    editor.edit_document(Origin::User, window, cx, f).unwrap();
+                })
+            });
+            desk.settle(cx);
+        };
+    edit(&desk, cx, |tx| {
+        tx.update_settings(|settings| settings.track_changes = true)
+    });
+    let model = Model::new(vec![
+        Does::Calls(
+            "",
+            vec![
+                (
+                    "replace_text",
+                    json!({ "id": one, "find": "第一段", "replace": "开头" }),
+                ),
+                (
+                    "replace_text",
+                    json!({ "id": two, "find": "第二段", "replace": "中间" }),
+                ),
+            ],
+        ),
+        Does::Says("改好了。"),
+        Does::Says("看到了。"),
+    ]);
+    choose(&model, cx);
+    desk.press("alt-i", "cmd-alt-i", cx);
+    desk.ask("帮我改改", cx);
+    let changed = desk.last_id(cx);
+    let tracked = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let changes = desk.editor.read(cx).document().tracked_changes();
+            let by = |change: &TrackedChange| change.by.author.name().to_owned();
+            changes.iter().map(by).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(tracked(cx), ["AI 助手"; 4]);
+    assert_eq!(desk.texts(cx)[1], "第一段开头", "what goes is still there");
+    for _ in 0..2 {
+        model.asked();
+    }
+
+    // The next question goes with what the text is to be.
+    desk.ask("再看看", cx);
+    let asked = model.asked();
+    let context = context(&asked);
+    assert_eq!(context["track_changes"], true);
+    assert_eq!(context["paragraphs"][1]["markdown"], "开头");
+    assert!(!context.to_string().contains("第一段"));
+
+    // The user accepts one deletion, and takes the rest back.
+    edit(&desk, cx, |tx| {
+        let changes = tx.doc().tracked_changes();
+        let is_deletion = |change: &&TrackedChange| change.kind == TrackedKind::Deleted;
+        let first = changes.iter().find(is_deletion).unwrap();
+        tx.accept(first)
+    });
+    desk.click(take_back(changed), cx);
+    assert_eq!(desk.texts(cx)[1..3], ["", "第二段"]);
+    assert_eq!(tracked(cx), [""; 0]);
+    let assistant = desk.assistant(cx);
+    let kept = assistant.read_with(cx, |assistant, _| {
+        let mut answers = assistant.entries.iter().filter_map(|entry| match entry {
+            Entry::Answer(answer) if answer.id == changed => Some(answer.kept),
+            _ => None,
+        });
+        answers.next()
+    });
+    assert_eq!(
+        kept.and_then(super::kept_said).as_deref(),
+        Some("其中 1 处删除你已经接受，没有恢复。")
+    );
 }
 
 #[gpui_kit::test]

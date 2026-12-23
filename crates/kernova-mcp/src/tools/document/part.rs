@@ -8,7 +8,7 @@
 //! as it was, whatever the tool meant to do.
 
 use kernova_document::{
-    Block, BlockId, Comment, Document, Range, Section, SectionId, StoryId, StoryKind,
+    Block, BlockId, Comment, Document, Range, Section, SectionId, StoryId, StoryKind, View,
 };
 use std::collections::BTreeSet;
 
@@ -58,6 +58,16 @@ impl DocumentPart {
             first += 1;
         }
         debug_assert!(first <= last);
+        // The tools see paragraphs that run on in each other as one.
+        let runs_on = |place: usize| doc.runs_on(doc.blocks()[place].id, View::Final);
+        let mut end = first + blocks.len();
+        while first > 0 && runs_on(first - 1) {
+            first -= 1;
+        }
+        while end < doc.blocks().len() && runs_on(end - 1) {
+            end += 1;
+        }
+        let blocks = &doc.blocks()[first..end];
         DocumentPart(blocks.iter().map(|block| block.id).collect())
     }
 
@@ -70,11 +80,10 @@ impl DocumentPart {
         self.0.contains(&id)
     }
 
-    /// How many of its paragraphs the document has.
+    /// How many of its paragraphs the document has, as the tools see it.
     pub fn count(&self, doc: &Document) -> usize {
-        doc.blocks()
-            .iter()
-            .filter(|block| self.contains(block.id))
+        let ours = doc.blocks().iter().filter(|block| self.contains(block.id));
+        ours.filter(|block| !doc.runs_on(block.id, View::Final))
             .count()
     }
 
@@ -105,7 +114,8 @@ impl DocumentPart {
         for block in after.blocks() {
             match outside.get(seen) {
                 Some(same) if same.id == block.id => {
-                    if *same != block {
+                    let is_before_part = places.contains(&(seen + 1));
+                    if *same != block && !(is_before_part && is_only_joined(same, block)) {
                         return false;
                     }
                     seen += 1;
@@ -159,6 +169,18 @@ impl DocumentPart {
         let new = after.blocks().iter().map(|block| block.id);
         self.0.extend(new.filter(|id| !known.contains(id)));
     }
+}
+
+/// Whether all that has changed of a paragraph is that the mark that ends
+/// it is now marked as deleted, as it goes with the last paragraph of a
+/// document when that is.
+fn is_only_joined(before: &Block, after: &Block) -> bool {
+    let (Some(before), Some(after)) = (before.as_paragraph(), after.as_paragraph()) else {
+        return false;
+    };
+    let mut same = after.clone();
+    same.tracked.change(|tracked| tracked.deleted = None);
+    after.mark_deleted().is_some() && same == *before
 }
 
 /// A document's sections in order, with their settings.

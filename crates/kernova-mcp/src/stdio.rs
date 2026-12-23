@@ -211,6 +211,7 @@ impl Server {
     fn initialize(&mut self, params: &Value) -> Value {
         if let Some(name) = params["clientInfo"]["name"].as_str() {
             self.client = name.to_owned();
+            self.headless.work_for(name);
         }
         let requested = params["protocolVersion"].as_str().unwrap_or_default();
         let version = PROTOCOL_VERSIONS

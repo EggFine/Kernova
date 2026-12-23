@@ -1,4 +1,5 @@
 use super::*;
+use kernova_document::Origin;
 use std::io::{Cursor, Read as _, Write as _};
 
 fn dir(tag: &str) -> PathBuf {
@@ -370,5 +371,44 @@ fn a_file_changed_by_another_program_is_not_saved_over_unasked() {
     // Its own saving is no other program's.
     ok(session.call("insert_paragraphs", &json!({ "markdown": "再写" })));
     ok(session.call("save_document", &json!({})));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn what_an_agent_writes_is_signed_by_it_and_tracked_as_the_document_says() {
+    let dir = dir("signed");
+    let path = dir.join("合同.knd");
+    let mut doc = Document::new();
+    doc.edit(Origin::User, |tx| {
+        tx.update_settings(|settings| settings.track_changes = true)?;
+        tx.insert_text(tx.doc().start(), "甲方付款")
+    })
+    .unwrap();
+    kernova_format::save(&path, <Document as OnDisk>::NATIVE, &doc).unwrap();
+
+    let mut session = HeadlessFiles::new();
+    session.work_for("claude-code");
+    ok(session.call("open_document", &json!({ "path": path.to_str() })));
+    let overview = ok(session.call("get_document", &json!({})));
+    assert_eq!(overview["track_changes"], true);
+    let replace = json!({ "find": "甲方", "replace": "乙方" });
+    ok(session.call("replace_text", &replace));
+    let id = session.document.content.start().block.to_string();
+    let comment = json!({ "id": id, "comment": "按邮件改的" });
+    ok(session.call("add_comment", &comment));
+    ok(session.call("save_document", &json!({})));
+
+    let saved = kernova_format::open(&path).unwrap().1.document;
+    let changes = saved.tracked_changes();
+    let by: Vec<_> = changes.iter().map(|it| it.by.author.name()).collect();
+    assert_eq!(by, ["Claude Code"; 2]);
+    let (story, _) = saved.stories().next().unwrap();
+    let comment = saved.comment(story).unwrap();
+    assert_eq!(comment.by.author.name(), "Claude Code");
+    // It reads the text as it is to be.
+    let mut reader = HeadlessFiles::new();
+    ok(reader.call("open_document", &json!({ "path": path.to_str() })));
+    let text = ok(reader.call("read_paragraphs", &json!({})));
+    assert_eq!(text["paragraphs"][0]["text"], "乙方付款");
     std::fs::remove_dir_all(&dir).unwrap();
 }

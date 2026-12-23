@@ -4,7 +4,16 @@
 
 use super::{Editor, EditorEvent, Selection};
 use gpui_kit::{Context, Window};
-use kernova_document::{EditError, Origin, RequestId, RequestState, Tx};
+use kernova_document::{EditError, Origin, RequestId, RequestState, Stamp, Tx};
+
+/// Who an edit is by that an AI made, for tracked changes.
+#[derive(Clone, Debug)]
+pub struct EditBy {
+    pub stamp: Stamp,
+    /// Whether it is tracked in any case, and not only where the document
+    /// says that changes are.
+    pub always: bool,
+}
 
 impl Editor {
     /// Makes an edit of the assistant's for `request`, as
@@ -13,11 +22,31 @@ impl Editor {
     pub fn edit_document_for<T>(
         &mut self,
         request: RequestId,
+        by: EditBy,
         window: &mut Window,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        self.make_edit(Origin::Ai, Some(request), window, cx, f)
+        self.make_edit(Origin::Ai, Some(request), Some(by), window, cx, f)
+    }
+
+    /// Makes an edit of someone other than the person here, as
+    /// [`Editor::edit_document`] does.
+    pub fn edit_document_by<T>(
+        &mut self,
+        origin: Origin,
+        by: EditBy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
+        self.make_edit(origin, None, Some(by), window, cx, f)
+    }
+
+    /// In how many places the person accepted that something was taken out
+    /// for `request`. [Taking it back](Self::take_back) leaves that gone.
+    pub fn accepted_of(&self, request: RequestId) -> usize {
+        self.doc.accepted_of(&self.history, request)
     }
 
     /// Whether what was edited for `request` can be taken back.

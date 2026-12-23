@@ -17,6 +17,7 @@
 //!
 //! [`Origin::Mcp`]: kernova_document::Origin::Mcp
 
+pub mod agent;
 mod headless;
 pub mod relay;
 pub mod setup;

@@ -11,6 +11,7 @@ mod on_disk;
 #[cfg(test)]
 mod tests;
 
+use crate::agent;
 use crate::tools::{self, Args, FileJob, Kind, Open, Prepared, ToolError};
 use kernova_document::Document;
 use kernova_format::{FileKind, FileStamp};
@@ -32,6 +33,8 @@ pub(crate) struct HeadlessFiles {
     changed: Vec<Kind>,
     /// The kind of the file worked on last, which `export_pdf` writes.
     latest: Kind,
+    /// Who works on them, as people know it.
+    agent: String,
 }
 
 /// What a call did.
@@ -63,6 +66,14 @@ impl HeadlessFiles {
             presentation: Worked::new(),
             changed: Vec::new(),
             latest: Kind::Document,
+            agent: agent::ASSISTANT.to_owned(),
+        }
+    }
+
+    /// Takes the name of the agent, as it gave it when it connected.
+    pub(crate) fn work_for(&mut self, client: &str) {
+        if let Some(name) = agent::known_name(client) {
+            self.agent = name;
         }
     }
 
@@ -73,9 +84,9 @@ impl HeadlessFiles {
     pub(crate) fn call(&mut self, tool: &str, arguments: &Value) -> (Result<Value, String>, bool) {
         let kind = self.kind_for(tool);
         let done = match kind {
-            Kind::Document => self.document.call(tool, arguments),
-            Kind::Workbook => self.workbook.call(tool, arguments),
-            Kind::Presentation => self.presentation.call(tool, arguments),
+            Kind::Document => self.document.call(tool, arguments, &self.agent),
+            Kind::Workbook => self.workbook.call(tool, arguments, &self.agent),
+            Kind::Presentation => self.presentation.call(tool, arguments, &self.agent),
         };
         let Done { answer, did } = match done {
             Ok(done) => done,
@@ -159,10 +170,10 @@ impl<F: OnDisk> Worked<F> {
         self.saved != Some(self.history.revision())
     }
 
-    fn call(&mut self, tool: &str, arguments: &Value) -> Result<Done, String> {
+    fn call(&mut self, tool: &str, arguments: &Value, agent: &str) -> Result<Done, String> {
         match FileJob::of(tool, F::KIND) {
             Some(job) => self.handle_file(job, arguments),
-            None => self.use_tool(tool, arguments),
+            None => self.use_tool(tool, arguments, agent),
         }
     }
 
@@ -197,7 +208,7 @@ impl<F: OnDisk> Worked<F> {
         }
     }
 
-    fn use_tool(&mut self, tool: &str, arguments: &Value) -> Result<Done, String> {
+    fn use_tool(&mut self, tool: &str, arguments: &Value, agent: &str) -> Result<Done, String> {
         let file_name = self.file.as_ref().and_then(|file| {
             file.path
                 .file_name()
@@ -206,7 +217,8 @@ impl<F: OnDisk> Worked<F> {
         let open = Open::new(&self.content, self.content.selected())
             .file_name(file_name)
             .modified(self.is_modified())
-            .headless(true);
+            .headless(true)
+            .agent(agent);
         let prepared =
             tools::prepare(tool, arguments, &open).map_err(|error| error.message().to_owned())?;
         let noun = F::KIND.noun();
@@ -218,7 +230,7 @@ impl<F: OnDisk> Worked<F> {
             Prepared::Edit(edit) => {
                 let (answer, made) = self
                     .content
-                    .edit_for_agent(edit)
+                    .edit_for_agent(edit, agent)
                     .map_err(|error| format!("The change could not be made: {error}."))?;
                 let did = match made.is_empty() {
                     true => Did::Work,

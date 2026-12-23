@@ -13,6 +13,7 @@ pub(super) mod part;
 mod pictures;
 mod read;
 mod tables;
+mod tracked;
 
 use super::Kind;
 use super::args::{Args, ToolError};
@@ -45,6 +46,10 @@ impl File for Document {
         Files::<Self>::TOOLS,
         Files::<Self>::HEADLESS,
     ];
+
+    fn as_read(&self, selection: &Range) -> Option<(Self, Range)> {
+        tracked::as_read(self, *selection)
+    }
 
     fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {
         Ok(self.edit(Origin::Ai, |tx| edit.apply(tx))?.0)
@@ -258,3 +263,5 @@ fn id_strings(ids: &[BlockId]) -> Vec<String> {
 mod part_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tracked_tests;

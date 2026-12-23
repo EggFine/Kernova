@@ -61,6 +61,7 @@ pub(crate) use mouse::thumb;
 pub(crate) use page_text::EdgeMark;
 pub use page_text::PageTextPlace;
 pub use per_block::count_words;
+pub use requests::EditBy;
 pub use search::SearchStatus;
 pub use sections::{PageScope, PageSettings};
 pub use styles::{StyleLook, goes_round, new_style_id, style_to_look};
@@ -439,7 +440,7 @@ impl Editor {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        self.make_edit(origin, None, window, cx, f)
+        self.make_edit(origin, None, None, window, cx, f)
     }
 
     /// Makes an edit for [`Editor::edit_document`], or for a request to the
@@ -448,13 +449,18 @@ impl Editor {
         &mut self,
         origin: Origin,
         request: Option<RequestId>,
+        by: Option<EditBy>,
         window: &mut Window,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Tx<'_>) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
         self.commit_composition();
         let before = self.selection;
-        let (value, mut transaction) = self.doc.edit(origin, f)?;
+        let (value, mut transaction) = match by {
+            None => self.doc.edit(origin, f)?,
+            Some(EditBy { stamp, always }) if always => self.doc.edit_tracked(origin, stamp, f)?,
+            Some(EditBy { stamp, .. }) => self.doc.edit_by(origin, stamp, f)?,
+        };
         if transaction.is_empty() {
             return Ok(value);
         }

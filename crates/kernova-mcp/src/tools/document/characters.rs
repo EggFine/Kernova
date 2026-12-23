@@ -1,7 +1,7 @@
 //! The look of text within a paragraph, and links.
 
 use super::*;
-use kernova_document::{Paragraph, Position, StyleId, VerticalAlign};
+use kernova_document::{Paragraph, StyleId, VerticalAlign};
 
 /// The tools of this file.
 pub(super) const TOOLS: &[Tool<Document>] = &[Tool {
@@ -114,8 +114,11 @@ fn format_text(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
     }
     let count = ranges.len();
     Ok(PreparedEdit::new(move |tx| {
+        let ranges = ranges.into_iter();
+        let ranges: Vec<Range> = ranges
+            .flat_map(|range| tracked::whole(tx.doc(), id, range))
+            .collect();
         for range in ranges {
-            let range = Range::new(Position::new(id, range.start), Position::new(id, range.end));
             tx.format_text(range, |props| {
                 if let Some(bold) = bold {
                     props.bold = Some(bold);
