@@ -3,6 +3,7 @@
 
 mod attribute;
 mod axes;
+pub mod combo;
 mod data;
 pub mod dates;
 pub mod kinds;

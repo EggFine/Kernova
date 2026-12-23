@@ -73,19 +73,20 @@ fn width(name: &str) -> f64 {
     name.chars().map(wide).sum()
 }
 
-/// Whether the last value is what those before it, some up and some down,
-/// come to.
-fn is_running(of: &Numbers) -> bool {
+/// Whether the last value is what those before it come to.
+pub(crate) fn adds_up(of: &Numbers) -> bool {
     let all: Vec<f64> = numbers(of).collect();
     let Some((last, before)) = all.split_last() else {
         return false;
     };
     let sum: f64 = before.iter().sum();
     let size = before.iter().fold(0.0f64, |most, x| most.max(x.abs()));
-    before.len() > 2
-        && before.iter().any(|x| *x < 0.0)
-        && before.iter().any(|x| *x > 0.0)
-        && (sum - last).abs() <= size * 0.005
+    before.len() > 2 && size > 0.0 && (sum - last).abs() <= size * 0.005
+}
+
+/// Whether values go up and down to what they come to at last.
+fn is_running(of: &Numbers) -> bool {
+    adds_up(of) && numbers(of).any(|x| x < 0.0) && numbers(of).any(|x| x > 0.0)
 }
 
 /// Whether two series are too far apart to be seen on one axis: by size, or

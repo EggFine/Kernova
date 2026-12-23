@@ -2,7 +2,7 @@
 //! says stays, only how it is drawn changes: its data, title, legend,
 //! colours, labels, and what was set on its axes.
 
-use crate::kinds::Table;
+use crate::kinds::{Table, second_values};
 use crate::look::{is_linear, own_color, varies};
 use crate::model::*;
 use crate::{ChartKind, Family};
@@ -30,6 +30,8 @@ impl Chart {
             };
             !group.series.iter().all(is_none)
         };
+        let plain =
+            |bars: &Bars| !bars.sideways && bars.body.is_none() && bars.grouping == Standard;
         if let [one, two] = &self.groups[..] {
             return match (&one.kind, &two.kind) {
                 (Kind::Bar(_), Kind::Line(lines)) if lines.stock => {
@@ -38,13 +40,19 @@ impl Chart {
                         None => K::StockVolumeHighLowClose,
                     })
                 }
-                (Kind::Bar(bars), Kind::Line(_)) if !bars.sideways && bars.body.is_none() => {
-                    Some(match one.axes == two.axes {
-                        true => K::ColumnLine,
-                        false => K::ColumnLineSecondary,
-                    })
+                (Kind::Bar(bars), Kind::Line(lines)) => {
+                    (plain(bars) && lines.grouping == Standard && !lines.deep && !marked(two)).then(
+                        || match one.axes == two.axes {
+                            true => K::ColumnLine,
+                            false => K::ColumnLineSecondary,
+                        },
+                    )
                 }
-                (Kind::Area(_), Kind::Bar(bars)) if !bars.sideways => Some(K::AreaColumn),
+                (Kind::Area(areas), Kind::Bar(bars)) => (plain(bars)
+                    && areas.grouping == Stacked
+                    && !areas.deep
+                    && one.axes == two.axes)
+                    .then_some(K::AreaColumn),
                 _ => None,
             };
         }
@@ -124,6 +132,24 @@ impl Chart {
         })
     }
 
+    /// The data it shows, as a table of names and values.
+    pub fn table(&self) -> Table {
+        let listed = self.listed();
+        let categories = listed.first().map(|(_, one)| one.categories.clone());
+        Table {
+            categories: categories.unwrap_or_default(),
+            series: listed
+                .iter()
+                .map(|(_, one)| (one.name.clone(), one.values.clone()))
+                .collect(),
+        }
+    }
+
+    /// The one colour a series is seen in.
+    pub fn shown_color(&self, group: &Group, series: &Series) -> Color {
+        shown_color(self, group, series)
+    }
+
     /// The chart drawn as another kind.
     pub fn as_kind(&self, kind: ChartKind) -> Chart {
         if self.kind() == Some(kind) {
@@ -133,12 +159,11 @@ impl Chart {
             && matches!(kind, ChartKind::Bubble | ChartKind::Bubble3d);
         let mut table = Table::default();
         // The series, each beside how it looked, in the order it was in.
-        let mut were: Vec<(&Group, &Series)> = Vec::new();
-        for (group, series) in self.series() {
-            if were.is_empty() {
+        let were = self.listed();
+        for (_, series) in &were {
+            if table.series.is_empty() {
                 table.categories = series.categories.clone();
             }
-            were.push((group, series));
             table
                 .series
                 .push((series.name.clone(), series.values.clone()));
@@ -260,11 +285,7 @@ impl Chart {
     /// Gives the new chart's axes what was set on those that were there:
     /// the first of names to the first of names, and of values to values.
     fn lend_axes(&self, chart: &mut Chart) {
-        let percent = |chart: &Chart| {
-            let mut groups = chart.groups.iter();
-            groups.any(|group| crate::data::grouping(&group.kind) == Grouping::Percent)
-        };
-        let same_scale = percent(self) == percent(chart);
+        let same_scale = in_percent(&self.groups) == in_percent(&chart.groups);
         let is_value = |axis: &Axis| axis.kind == AxisKind::Value;
         for values in [false, true] {
             let mut were = self.axes.iter().filter(|axis| is_value(axis) == values);
@@ -276,24 +297,70 @@ impl Chart {
                 if axis.kind == AxisKind::Series || was.kind == AxisKind::Series {
                     continue;
                 }
-                axis.title.clone_from(&was.title);
-                axis.text.clone_from(&was.text);
-                if !values {
-                    axis.kind = was.kind;
-                    axis.label_every = was.label_every;
-                    axis.tick_every = was.tick_every;
-                    axis.base_unit = was.base_unit;
-                    axis.major_unit = was.major_unit;
-                    axis.minor_unit = was.minor_unit;
-                } else if same_scale {
-                    axis.format.clone_from(&was.format);
-                    axis.units.clone_from(&was.units);
-                    (axis.min, axis.max) = (was.min, was.max);
-                    (axis.major, axis.minor) = (was.major, was.minor);
-                    axis.log = was.log;
-                }
+                lend(axis, was, same_scale);
             }
         }
+    }
+
+    /// Whether a group is measured against the axis on the other side.
+    pub fn is_second(&self, group: &Group) -> bool {
+        let is_value = |id: &&u32| {
+            let axis = self.axis(**id);
+            axis.is_some_and(|axis| axis.kind == AxisKind::Value)
+        };
+        let mut all = self.groups.iter().flat_map(|group| &group.axes);
+        let first = all.find(is_value);
+        group.axes.iter().find(is_value) != first
+    }
+
+    /// The axes on the other side for series drawn as `kind`, with what was
+    /// set on those there are.
+    pub(crate) fn second_axes(&self, kind: ChartKind) -> [Axis; 2] {
+        let mut axes = second_values();
+        let mut groups = self.groups.iter();
+        if let Some(group) = groups.find(|group| self.is_second(group)) {
+            let percent = |kind: ChartKind| {
+                use ChartKind::*;
+                matches!(
+                    kind,
+                    ColumnPercent | LinePercent | LineMarkersPercent | AreaPercent
+                )
+            };
+            let same_scale = in_percent(std::slice::from_ref(group)) == percent(kind);
+            let mut were = group.axes.iter().filter_map(|id| self.axis(*id));
+            if let Some(was) = were.find(|axis| axis.kind == AxisKind::Value) {
+                lend(&mut axes[0], was, same_scale);
+            }
+        }
+        axes
+    }
+}
+
+fn in_percent(groups: &[Group]) -> bool {
+    let grouping = |group: &Group| crate::data::grouping(&group.kind);
+    groups
+        .iter()
+        .any(|group| grouping(group) == Grouping::Percent)
+}
+
+/// Gives an axis what was set on another of its sort; its numbers only
+/// where both have the same scale.
+fn lend(axis: &mut Axis, was: &Axis, same_scale: bool) {
+    axis.title.clone_from(&was.title);
+    axis.text.clone_from(&was.text);
+    if axis.kind != AxisKind::Value {
+        axis.kind = was.kind;
+        axis.label_every = was.label_every;
+        axis.tick_every = was.tick_every;
+        axis.base_unit = was.base_unit;
+        axis.major_unit = was.major_unit;
+        axis.minor_unit = was.minor_unit;
+    } else if same_scale {
+        axis.format.clone_from(&was.format);
+        axis.units.clone_from(&was.units);
+        (axis.min, axis.max) = (was.min, was.max);
+        (axis.major, axis.minor) = (was.major, was.minor);
+        axis.log = was.log;
     }
 }
 

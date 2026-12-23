@@ -4,7 +4,7 @@
 use crate::axes::{self, Rulers};
 use crate::legend;
 use crate::look::visible;
-use crate::model::{Chart, LegendSide, Place, TextLook, Title, Words, no_line};
+use crate::model::{Chart, Kind, LegendSide, Place, TextLook, Title, Words, no_line};
 use crate::numerals::Numerals;
 use crate::picture::{Ink, Mark, Part, Picture, kept};
 use crate::plot;
@@ -107,6 +107,19 @@ pub(crate) struct Layout<'a> {
 impl Chart {
     /// Lays the chart out at a size in points.
     pub fn lay_out(&self, width: f32, height: f32, env: &Env) -> Picture {
+        if self
+            .groups
+            .iter()
+            .any(|group| group.series.len() > 1 && shows_one(&group.kind))
+        {
+            let mut shown = self.clone();
+            for group in &mut shown.groups {
+                if shows_one(&group.kind) {
+                    group.series.truncate(1);
+                }
+            }
+            return shown.lay_out(width, height, env);
+        }
         let size = |length: f32| {
             if length.is_finite() {
                 length.clamp(0.0, 20_000.0)
@@ -130,6 +143,20 @@ impl Chart {
             plot,
         }
     }
+}
+
+/// Whether a kind shows its first series alone, as Office does, whatever
+/// others the data has.
+fn shows_one(kind: &Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Waterfall { .. }
+            | Kind::Funnel { .. }
+            | Kind::Treemap { .. }
+            | Kind::Sunburst
+            | Kind::Histogram(_)
+            | Kind::Pareto(_)
+    )
 }
 
 impl<'a> Layout<'a> {

@@ -71,8 +71,8 @@ pub struct Table {
 
 const CATEGORY_AXIS: u32 = 1;
 const VALUE_AXIS: u32 = 2;
-const SECOND_CATEGORY_AXIS: u32 = 3;
-const SECOND_VALUE_AXIS: u32 = 4;
+pub(crate) const SECOND_CATEGORY_AXIS: u32 = 3;
+pub(crate) const SECOND_VALUE_AXIS: u32 = 4;
 const SERIES_AXIS: u32 = 5;
 
 /// The grey of gridlines and axis lines.
@@ -120,7 +120,7 @@ fn values(side: Side) -> Axis {
 }
 
 /// The second value axis, on the other side.
-fn second_values() -> [Axis; 2] {
+pub(crate) fn second_values() -> [Axis; 2] {
     [
         Axis {
             look: Look::nothing(),
@@ -652,11 +652,13 @@ impl Chart {
                 let mut group = group(Kind::Waterfall { connectors: true }, Dress::Body);
                 for series in &mut group.series {
                     series.look = Look::default();
-                    // A first and a last column stand on their own.
-                    let last = series.values.values.len().saturating_sub(1) as u32;
-                    for end in [0, last] {
-                        let point = series.points.entry(end).or_default();
-                        point.total = true;
+                    // Where the last is what the others come to, it and what
+                    // they start from stand on their own.
+                    if crate::recommend::adds_up(&series.values) {
+                        let last = series.values.values.len() as u32 - 1;
+                        for end in [0, last] {
+                            series.points.entry(end).or_default().total = true;
+                        }
                     }
                 }
                 group.labels = Some(DataLabels::default());
@@ -794,7 +796,10 @@ fn combine(chart: &mut Chart, kind: ChartKind, mut columns: Group, mut lines: Gr
     if kind == ChartKind::AreaColumn {
         let split = count.div_ceil(2);
         let mut area = columns.clone();
-        area.kind = Kind::Area(Areas::default());
+        area.kind = Kind::Area(Areas {
+            grouping: Grouping::Stacked,
+            ..Areas::default()
+        });
         area.series.truncate(split);
         columns.series.drain(..split);
         chart.groups = vec![area, columns];
