@@ -22,8 +22,8 @@ use neo_ui::ribbon::{
     ribbon_rows,
 };
 use neo_ui::{
-    Button, ColourMenu, ColourSwatches, DropdownMenu as _, MenuItem, Popover, Select, SelectOption,
-    SelectSize, Tooltip,
+    Button, ColourSwatches, DropdownMenu as _, MenuItem, Popover, Select, SelectOption, SelectSize,
+    Tooltip,
 };
 use std::rc::Rc;
 
@@ -318,7 +318,7 @@ impl Workspace {
             Palette::TextColor => {
                 self.format.last_text_color = color;
                 if let Some(color) = color {
-                    ColourMenu::remember(&mut self.format.recent_colors, colours::to_hex(color));
+                    colours::remember(&mut self.format.recent_colors, color);
                 }
             }
             Palette::Highlight => self.format.last_highlight = color,
@@ -932,8 +932,8 @@ impl Workspace {
             &self.format.recent_colors,
         )
         .automatic("自动")
-        .on_pick(move |hex, _, window, cx| {
-            let color = hex.map(|hex| colours::picked(&colors, hex));
+        .on_pick(move |pick, window, cx| {
+            let color = colours::picked(&colors, pick);
             let _ = shown.update(cx, |this, cx| {
                 this.apply_color(palette, color, window, cx);
             });

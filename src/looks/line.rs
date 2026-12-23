@@ -162,11 +162,11 @@ impl RenderOnce for LineMenu {
                 cx,
             )
             .none(self.clear)
-            .on_pick(move |colour, _, window, cx| {
-                if let Some(colour) = colour {
-                    super::remember_colour(colour, cx);
+            .on_pick(move |pick, window, cx| {
+                let picked = theme.picked(pick);
+                if let Some(color) = picked {
+                    super::remember_colour(color, cx);
                 }
-                let picked = colour.map(|colour| theme.picked(colour));
                 hand(&on_change, true, window, cx, move |outline| match picked {
                     Some(color) => some_line(outline).ink = color.into(),
                     None => *outline = None,

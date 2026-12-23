@@ -19,8 +19,7 @@ use kernova_editor::fonts::display_name;
 use kernova_editor::layout::to_hsla;
 use neo_look::Hex;
 use neo_ui::{
-    Button, Checkbox, ColourMenu, Dialog, DialogFooter, Popover, Segmented, Select, SelectOption,
-    SelectSize,
+    Button, Checkbox, Dialog, DialogFooter, Popover, Segmented, Select, SelectOption, SelectSize,
 };
 use std::rc::Rc;
 
@@ -192,9 +191,10 @@ impl FontForm {
             &self.recent_colors,
         )
         .automatic("自动")
-        .on_pick(move |hex, _, _, cx| {
+        .on_pick(move |pick, _, cx| {
+            let color = colours::picked(&palette, pick);
             let _ = shown.update(cx, |this, cx| {
-                this.now.color = hex.map(|hex| colours::picked(&palette, hex));
+                this.now.color = color;
                 this.color_open = false;
                 cx.notify();
             });
@@ -443,7 +443,7 @@ fn apply(
     }
     let _ = workspace.update(cx, |workspace, cx| {
         if let Some(Some(color)) = change.color {
-            ColourMenu::remember(&mut workspace.format.recent_colors, colours::to_hex(color));
+            colours::remember(&mut workspace.format.recent_colors, color);
         }
         workspace.editor.update(cx, |editor, cx| {
             editor.format_selection(window, cx, |props| change.apply(props));
