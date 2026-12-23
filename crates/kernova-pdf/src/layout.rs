@@ -571,6 +571,7 @@ pub(crate) fn build(extracted: Extracted) -> Imported {
     Imported {
         document: builder.build(),
         warnings,
+        kept: Vec::new(),
     }
 }
 
