@@ -118,12 +118,10 @@ pub(super) struct TextTools {
     pub(super) shapes_open: bool,
     pub(super) table_open: bool,
     pub(super) table_hover: Option<(usize, usize)>,
-    /// 设置背景格式's fill menu.
-    pub(super) background: super::fill_menu::FillMenu,
+    /// Whether 设置背景格式 is open.
+    pub(super) background_open: bool,
     /// 形状格式's menus.
     pub(super) shape: super::shape_format::ShapeTools,
-    /// The fill and effect galleries' pictures.
-    pub(super) previews: super::fill_menu::Previews,
 }
 
 impl TextTools {
@@ -142,9 +140,8 @@ impl TextTools {
             shapes_open: false,
             table_open: false,
             table_hover: None,
-            background: Default::default(),
+            background_open: false,
             shape: Default::default(),
-            previews: Default::default(),
         }
     }
 }
