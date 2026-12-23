@@ -59,7 +59,12 @@ impl DocumentPart {
         }
         debug_assert!(first <= last);
         // The tools see paragraphs that run on in each other as one.
-        let runs_on = |place: usize| doc.runs_on(doc.blocks()[place].id, View::Final);
+        // Rows taken out may be between them.
+        let is_shown = |block: &&Block| doc.shows(block.id, View::Final);
+        let runs_on = |place: usize| {
+            let shown = doc.blocks()[..=place].iter().rev().find(is_shown);
+            shown.is_some_and(|block| doc.runs_on(block.id, View::Final))
+        };
         let mut end = first + blocks.len();
         while first > 0 && runs_on(first - 1) {
             first -= 1;
@@ -83,7 +88,9 @@ impl DocumentPart {
     /// How many of its paragraphs the document has, as the tools see it.
     pub fn count(&self, doc: &Document) -> usize {
         let ours = doc.blocks().iter().filter(|block| self.contains(block.id));
-        ours.filter(|block| !doc.runs_on(block.id, View::Final))
+        let shown = ours.filter(|block| doc.shows(block.id, View::Final));
+        shown
+            .filter(|block| !doc.runs_on(block.id, View::Final))
             .count()
     }
 
