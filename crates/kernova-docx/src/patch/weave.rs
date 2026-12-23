@@ -4,27 +4,36 @@
 //! The letters each paragraph has now are matched with those of the file. A
 //! letter that stayed keeps the element it is in, with all the file says of
 //! it and around it; a new one joins the letter before it. What shows
-//! nothing in Kernova keeps its place between the letters: the marks of
-//! bookmarks, comments and fields, text that a tracked change deleted. It
-//! goes when all there was around it goes. Marks that come in pairs go
-//! together or stay together.
+//! nothing in Kernova keeps its place between the letters, such as the
+//! marks of bookmarks, comments and fields. It goes when all there was
+//! around it goes. Marks that come in pairs go together or stay together.
+//!
+//! What a tracked change put in or took out is in an element that says so.
+//! That stays around the letters of which it still holds, and goes from
+//! around those where it was accepted or rejected; see [`tracked`].
 
 use super::atoms::{Atom, Letter, Part, Source, letters};
 use super::base::{Base, BaseText};
 use super::marks::{self, Edge, Letters, Marks};
 use super::out::Out;
-use super::props::{FileIds, Said, look, respace, restyle};
+use super::props::{FileIds, Format, SIDES, Said, edit_elem, look, respace, restyle};
 use super::ranges::{NewMarks, Thread, on};
 use crate::DocxError;
 use crate::import::trace::Span;
 use kernova_document::{
     BlockId, ImageId, InlineImage, Paragraph, ParagraphProps, RunProps, StoryId, StyleId,
+    TrackedEdit,
 };
 use kernova_ooxml::diff::{common, meant};
-use kernova_ooxml::tree::{Elem, Item};
+use kernova_ooxml::tree::{Elem, Item, Scope};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
+
+mod tracked;
+
+use tracked::{Decided, Edits, Side, edits, scope_of_changes, side_of};
 
 /// A paragraph of the file, or of the text as it is now, by its number.
 type Place = usize;
@@ -83,6 +92,9 @@ enum Wrap {
     Run(Option<(Place, usize)>, usize, usize),
     /// A new link.
     Link(String),
+    /// A change that is being tracked, where the file says of none, or of
+    /// another.
+    Edit(Side, Rc<TrackedEdit>),
 }
 
 /// Where something that is no letter goes.
@@ -121,6 +133,14 @@ pub(super) struct Weaver<'w, 't> {
     looks: Vec<RunProps>,
     /// The letters that were a link by a field that goes.
     unlinked: HashSet<At>,
+    /// The tracked changes that are on the marks of fields now, where those
+    /// of what is in the field are others than they were.
+    on_marks: HashMap<(Place, usize), Decided>,
+    /// The elements of tracked changes that go from around everything, for
+    /// what is in them in turn is not all in one of them any more.
+    loose: HashSet<(Place, usize)>,
+    /// The prefixes for what says of a tracked change.
+    scope: Arc<Scope>,
     /// The marks of comments to put in, and the comments whose old ones go.
     pub marks: NewMarks,
     /// Whether something the file had was changed into plain text.
@@ -154,6 +174,9 @@ impl<'w, 't> Weaver<'w, 't> {
             spots: HashMap::new(),
             looks: vec![RunProps::default()],
             unlinked: HashSet::new(),
+            on_marks: HashMap::new(),
+            loose: HashSet::new(),
+            scope: scope_of_changes(text.root),
             marks: NewMarks::default(),
             flattened: false,
         };
@@ -368,9 +391,11 @@ impl<'w, 't> Weaver<'w, 't> {
             }
             let first = (i + range.start).checked_sub(letter);
             let letters = &self.letters[&n];
+            let of = |i: usize| letters.get(i).map(|(_, props)| edits(props));
             let is_there = first.is_some_and(|first| {
                 (range.clone().zip(first..)).all(|(letter, i)| {
-                    found.get(i) == Some(&Some((b, letter)))
+                    of(i) == of(first)
+                        && found.get(i) == Some(&Some((b, letter)))
                         && letters.get(i).is_some_and(|(_, props)| {
                             let was = source.props(letter);
                             look(props) == look(was) && props.link == was.link
@@ -458,7 +483,7 @@ impl<'w, 't> Weaver<'w, 't> {
             let source = self.source(b);
             let same = (start..end).zip(first..).all(|(i, letter)| {
                 letter < source.letters.len()
-                    && look(source.props(letter)) == look(self.letters[&n][i].1)
+                    && source.props(letter).formatting() == self.letters[&n][i].1.formatting()
             });
             for (i, letter) in (start..end).zip(first..) {
                 match is_free {
@@ -516,7 +541,7 @@ impl<'w, 't> Weaver<'w, 't> {
         let looks_same = |weaver: &mut Self, b: Place| {
             let source = weaver.source(b);
             (weaver.letters[&n].iter().enumerate())
-                .all(|(i, (_, props))| look(source.props(i)) == look(props))
+                .all(|(i, (_, props))| source.props(i).formatting() == props.formatting())
         };
         let same = places
             .iter()
@@ -619,6 +644,8 @@ impl<'w, 't> Weaver<'w, 't> {
             .collect();
         let moved: HashMap<(Place, usize), Spot> = moved.into_iter().collect();
         self.unlinked = marks.unlinked;
+        self.edit_marks(marks.fields);
+        self.loosen(&places);
         for b in places {
             let source = self.source(b);
             let is_left = (0..=source.letters.len()).any(|letter| self.is_kept((b, letter)));
@@ -630,6 +657,7 @@ impl<'w, 't> Weaver<'w, 't> {
                     Part::Unknown if marks.gone.contains(&(b, index)) => None,
                     Part::Unknown => match moved.get(&(b, index)) {
                         Some(spot) => Some(*spot),
+                        None if self.goes_with_change(b, atom) => None,
                         None => self.spot(b, atom, is_left, home),
                     },
                 };
@@ -743,10 +771,23 @@ impl<'w, 't> Weaver<'w, 't> {
         let was = match from {
             Some((b, _)) => self.base.said(&self.text.paragraphs[b], now, self.ids),
             None => Said {
-                style: &nothing.0,
-                props: &nothing.1,
-                list: None,
+                format: Format {
+                    style: &nothing.0,
+                    props: &nothing.1,
+                    list: None,
+                },
+                mark: [None, None],
+                before: None,
             },
+        };
+        // A second one has nothing of the mark that ended the first.
+        let was = match from {
+            Some((_, true)) => Said {
+                mark: [None, None],
+                before: None,
+                ..was
+            },
+            _ => was,
         };
         let before = from.map(|(b, _)| &self.text.paragraphs[b]);
         let says = self.base.says(before, now, self.ids);
@@ -863,6 +904,11 @@ impl<'w, 't> Weaver<'w, 't> {
         for marks in [&mut self.marks.before, &mut self.marks.after] {
             put_marks(marks.remove(&end).unwrap_or_default(), &[], &mut leaves);
         }
+        for leaf in &mut leaves {
+            if leaf.atom.is_none() {
+                self.reword_in(&leaf.chain, &mut leaf.item);
+            }
+        }
         Ok(leaves)
     }
 
@@ -917,14 +963,7 @@ impl<'w, 't> Weaver<'w, 't> {
         n: Place,
     ) -> Vec<Wrap> {
         let mut chain = self.chain_of(props, found, origin, n, true);
-        let run = chain.iter().position(|wrap| match wrap {
-            Wrap::Own(b, place) => {
-                let source = self.sources[*b].as_ref();
-                source.is_some_and(|source| source.around[place].0.is("w:r"))
-            }
-            Wrap::Run(..) => true,
-            Wrap::Link(_) => false,
-        });
+        let run = chain.iter().position(|wrap| self.is_run(wrap));
         chain.truncate(run.unwrap_or(chain.len()));
         chain
     }
@@ -991,16 +1030,26 @@ impl<'w, 't> Weaver<'w, 't> {
         }
     }
 
-    /// Something that is as it was.
+    /// Something that is as it was, but for the tracked changes that it is
+    /// in.
     fn kept_leaf(&mut self, (b, index): (Place, usize)) -> Leaf {
+        let leaf = self.own_leaf((b, index));
         let source = self.source(b);
         let atom = &source.atoms[index];
+        if atom.part != Part::Unknown {
+            return leaf;
+        }
+        let chain = self.chain_of_mark(b, index);
+        leaf.within(chain)
+    }
+
+    /// Something in the elements it was in.
+    fn own_leaf(&mut self, (b, index): (Place, usize)) -> Leaf {
+        let source = self.source(b);
+        let atom = &source.atoms[index];
+        let own = |place: &usize| Wrap::Own(b, *place);
         Leaf {
-            chain: atom
-                .chain
-                .iter()
-                .map(|place| Wrap::Own(b, *place))
-                .collect(),
+            chain: atom.chain.iter().map(own).collect(),
             item: atom.item.clone(),
             atom: Some((b, index)),
         }
@@ -1057,6 +1106,8 @@ impl<'w, 't> Weaver<'w, 't> {
             let index = source.atom_of[*at];
             match &source.atoms[index].part {
                 Part::Whole(_) if symbol == Symbol::Other => {}
+                Part::Whole(_)
+                    if Self::is_field_cut(source.atoms[index].item, source.props(*at), props) => {}
                 Part::Whole(range) => {
                     self.finish(text, leaves);
                     if *at != range.start {
@@ -1141,7 +1192,9 @@ impl<'w, 't> Weaver<'w, 't> {
             Letter::Field(field) => {
                 self.finish(text, leaves);
                 let mut chain = chain;
-                chain.pop();
+                if chain.last().is_some_and(|wrap| self.is_run(wrap)) {
+                    chain.pop();
+                }
                 for elem in super::objects::field(self.text.scope(), field, props, self.ids) {
                     leaves.push(Leaf {
                         chain: chain.clone(),
@@ -1250,6 +1303,13 @@ impl<'w, 't> Weaver<'w, 't> {
         let mut linked = false;
         let mut chain = Vec::new();
         let mut run = None;
+        // The changes that are not said to be around it yet. What was not
+        // where its letter is need not be there now.
+        let (old, new) = (edits(was_props), edits(props));
+        let mut missing: Edits = [0, 1].map(|side| {
+            let is_said = found.is_some() && old[side] == new[side];
+            new[side].filter(|_| !is_said).cloned().map(Rc::new)
+        });
         for place in around {
             match source.around[place].0.name() {
                 "w:r" if has_font => run = Some((b, *place)),
@@ -1259,9 +1319,19 @@ impl<'w, 't> Weaver<'w, 't> {
                     linked = true;
                     chain.push(Wrap::Own(b, *place));
                 }
-                // New text is not part of a change that is being tracked.
-                "w:ins" | "w:moveTo" if found.is_none() => {}
                 _ if is_foreign => {}
+                name if let Some(side) = side_of(name) => {
+                    let side = side as usize;
+                    if old[side] != new[side] {
+                        continue;
+                    }
+                    if self.loose.contains(&(b, *place)) {
+                        missing[side] = new[side].cloned().map(Rc::new);
+                    } else {
+                        missing[side] = None;
+                        chain.push(Wrap::Own(b, *place));
+                    }
+                }
                 _ => chain.push(Wrap::Own(b, *place)),
             }
         }
@@ -1271,15 +1341,10 @@ impl<'w, 't> Weaver<'w, 't> {
             && let Some(link) = link(props)
         {
             // A change that is being tracked is inside a link, not around it.
-            let tracked = chain.iter().position(|wrap| match wrap {
-                Wrap::Own(b, place) => {
-                    let source = self.sources[*b].as_ref();
-                    source.is_some_and(|source| is_tracked(source.around[place].0.name()))
-                }
-                _ => false,
-            });
+            let tracked = chain.iter().position(|wrap| self.side(wrap).is_some());
             chain.insert(tracked.unwrap_or(chain.len()), Wrap::Link(link));
         }
+        self.put_edits(&mut chain, missing);
         match run {
             Some((b, place)) if was == now => chain.push(Wrap::Own(b, place)),
             Some(run) => chain.push(Wrap::Run(Some(run), was, now)),
@@ -1364,6 +1429,7 @@ impl<'w, 't> Weaver<'w, 't> {
                 restyle(&mut run, &self.looks[*was], &self.looks[*now], self.ids);
                 run
             }
+            Wrap::Edit(side, edit) => edit_elem(&self.scope, &SIDES[*side as usize], edit),
             Wrap::Link(target) => {
                 let link = Elem::new(&scope, "w:hyperlink");
                 match target.strip_prefix('#') {
@@ -1523,7 +1589,11 @@ fn is_same_size(a: &InlineImage, b: &InlineImage) -> bool {
 /// Whether a paragraph says what it did, whichever cell and section it is
 /// in.
 fn says_same(was: &Paragraph, now: &Paragraph) -> bool {
-    was.style == now.style && was.props == now.props && was.list == now.list && was.runs == now.runs
+    was.style == now.style
+        && was.props == now.props
+        && was.list == now.list
+        && was.tracked == now.tracked
+        && was.runs == now.runs
 }
 
 /// The longest run of pairs that rise on both sides.
@@ -1548,10 +1618,6 @@ pub(super) fn rising(pairs: &[(Place, Place)]) -> Vec<(Place, Place)> {
     }
     run.reverse();
     run
-}
-
-fn is_tracked(name: &str) -> bool {
-    matches!(name, "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo")
 }
 
 /// Takes off a copy of a paragraph what there can be only one of.

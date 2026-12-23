@@ -450,6 +450,32 @@ impl Elem {
         self.start = None;
     }
 
+    /// Leaves out what this element declares itself of the namespace with the
+    /// canonical prefix `short`, where the element around it does the same.
+    pub fn declare_less(&mut self, short: &str, around: &Scope) {
+        if !self.declares {
+            return;
+        }
+        let is_needless = |(prefix, uri): &(String, String)| {
+            short_prefix(uri) == Some(short) && around.uri(prefix) == Some(uri)
+        };
+        let bindings = &self.scope.bindings;
+        if !bindings.iter().any(is_needless) {
+            return;
+        }
+        let rest = bindings.iter().filter(|binding| !is_needless(binding));
+        let rest: Vec<(String, String)> = rest.cloned().collect();
+        self.declares = !rest.is_empty();
+        self.scope = match (&self.scope.outer, self.declares) {
+            (Some(outer), false) => outer.clone(),
+            (outer, _) => Arc::new(Scope {
+                outer: outer.clone(),
+                bindings: rest,
+            }),
+        };
+        self.start = None;
+    }
+
     /// The prefixes in scope for what this element holds.
     pub fn scope(&self) -> &Arc<Scope> {
         &self.scope
@@ -461,6 +487,17 @@ impl Elem {
 
     pub fn is(&self, name: &str) -> bool {
         &*self.name == name
+    }
+
+    /// Gives it another name; what it says and holds stays.
+    pub fn rename(&mut self, name: &str) {
+        if self.is(name) {
+            return;
+        }
+        self.name = name.into();
+        self.qname = self.write_as(name, false).into();
+        self.start = None;
+        self.end = None;
     }
 
     pub fn attr(&self, name: &str) -> Option<&str> {

@@ -7,9 +7,12 @@
 //! know stays in any case.
 
 use super::base::BaseParagraph;
+use crate::export::comments::dates;
 use crate::export::{ParagraphExtras, write_paragraph_props, write_run_props};
 use crate::xml::Writer;
-use kernova_document::{ListId, ListRef, Paragraph, ParagraphProps, RunProps, StyleId};
+use kernova_document::{
+    ListId, ListRef, Paragraph, ParagraphProps, RunProps, Stamp, StyleId, TextWas, TrackedEdit,
+};
 use kernova_ooxml::merge::Rules;
 use kernova_ooxml::tree::{Elem, Item, Scope};
 use std::collections::{HashMap, HashSet};
@@ -27,6 +30,10 @@ pub(super) const WORD: Rules = Rules {
 pub(super) fn order_in(name: &str) -> &'static [&'static str] {
     match name {
         "w:rPr" => &[
+            "w:ins",
+            "w:del",
+            "w:moveFrom",
+            "w:moveTo",
             "w:rStyle",
             "w:rFonts",
             "w:b",
@@ -302,12 +309,67 @@ impl FileIds {
     }
 }
 
-/// The formatting of text alone, without what is said around the text.
+/// How text looks, without what is said around it: its formatting, and what
+/// that was before, if that is tracked.
 pub(super) fn look(props: &RunProps) -> RunProps {
-    let mut look = props.clone().without_object();
-    look.link = None;
-    look.comments = Default::default();
+    let mut look = props.formatting();
+    if let Some(was) = formatted(props) {
+        let was = Box::new(was.clone());
+        look.tracked.change(|tracked| tracked.was = Some(was));
+    }
     look
+}
+
+/// How text was formatted before, unless that is how it is formatted.
+pub(super) fn formatted(props: &RunProps) -> Option<&TextWas> {
+    let was = props.formatted()?;
+    (was.props != props.formatting()).then_some(was)
+}
+
+/// Says on an element who made a change, and when.
+pub(super) fn sign(elem: &mut Elem, by: &Stamp) {
+    let (clock, universal) = dates(by.at);
+    elem.set_attr("w:author", by.author.name());
+    elem.put_attr("w:date", clock.as_deref());
+    elem.put_attr("w16du:dateUtc", universal.as_deref());
+}
+
+/// The number of a change that has none yet. See
+/// [`number_changes`](super::ranges::number_changes).
+pub(super) const NO_NUMBER: &str = "new";
+
+/// An element that says who made a change.
+pub(super) fn change(scope: &Arc<Scope>, name: &str, by: &Stamp) -> Elem {
+    let mut elem = Elem::new(scope, name).with("w:id", NO_NUMBER);
+    sign(&mut elem, by);
+    elem
+}
+
+/// Changes the child `name` of an element from what `was` says to what `now`
+/// does, both written by Kernova.
+fn merge(holder: &mut Elem, name: &str, was: &Elem, now: &Elem) {
+    if was.to_xml() == now.to_xml() {
+        return;
+    }
+    put_first(holder, name);
+    if let Some(own) = holder.child_mut(name) {
+        WORD.merge(own, was, now, order_in(name));
+    }
+    drop_empty(holder, name);
+}
+
+/// Sees to it that an element has a child that says how it is itself.
+fn put_first(holder: &mut Elem, name: &str) {
+    if holder.child(name).is_none() {
+        let new = Elem::new(&holder.scope().clone(), name);
+        holder.items_mut().insert(0, new.into());
+    }
+}
+
+fn drop_empty(holder: &mut Elem, name: &str) {
+    if (holder.child(name)).is_some_and(|own| own.items().is_empty() && own.attrs().count() == 0) {
+        holder.remove(name);
+    }
 }
 
 /// Changes the `w:rPr` in `holder` from what `was` says to what `now` does.
@@ -316,28 +378,121 @@ pub(super) fn restyle(holder: &mut Elem, was: &RunProps, now: &RunProps, ids: &F
     if was == now {
         return;
     }
+    const NAME: &str = "w:rPr";
+    const CHANGE: &str = "w:rPrChange";
     let scope = holder.scope().clone();
     let written = |props: &RunProps| {
-        let mut elem = made(&scope, "w:rPr", |w| write_run_props(w, props, false));
+        let mut elem = made(&scope, NAME, |w| write_run_props(w, props, false, None));
         if let Some(style) = &props.style {
             let style = Elem::new(&scope, "w:rStyle").with("w:val", ids.style(style));
             elem.items_mut().insert(0, style.into());
         }
         elem
     };
-    let (was, now) = (written(&was), written(&now));
-    if holder.child("w:rPr").is_none() {
-        if now.items().is_empty() {
-            return;
-        }
-        holder
-            .items_mut()
-            .insert(0, Elem::new(&scope, "w:rPr").into());
+    let (old, new) = (written(&was.formatting()), written(&now.formatting()));
+    let (changed, changes) = (was.formatted(), now.formatted());
+    let mut before = Before {
+        scope: &scope,
+        name: NAME,
+        change: CHANGE,
+        keeps: &[],
+        own: holder.child(NAME).cloned(),
+    };
+    if let (Some(changed), None) = (changed, changes)
+        && changed.props == now.formatting()
+        && before.go_back(holder)
+    {
+        return;
     }
-    if let Some(own) = holder.child_mut("w:rPr") {
-        WORD.merge(own, &was, &now, order_in("w:rPr"));
-        if own.items().is_empty() {
-            holder.remove("w:rPr");
+    merge(holder, NAME, &old, &new);
+    if changed == changes {
+        return;
+    }
+    let change = changes.map(|was| (&was.by, written(&was.props)));
+    let known = changed.map_or(old, |was| written(&was.props));
+    before.say(holder, change, &known);
+}
+
+/// How something was formatted before a tracked change, as the file says it:
+/// in an element that holds all of the settings there were.
+struct Before<'s> {
+    scope: &'s Arc<Scope>,
+    /// The element with the settings, and the one in it with those from
+    /// before.
+    name: &'static str,
+    change: &'static str,
+    /// What is in the first and is not a setting.
+    keeps: &'static [&'static str],
+    /// The settings as they were in the file.
+    own: Option<Elem>,
+}
+
+impl Before<'_> {
+    /// Makes the settings what they were before the change that the file
+    /// has. Gives `false` if it has none.
+    fn go_back(&mut self, holder: &mut Elem) -> bool {
+        let Some(own) = &self.own else {
+            return false;
+        };
+        let Some(was) = own.child(self.change).and_then(|was| was.child(self.name)) else {
+            return false;
+        };
+        let mut back = was.clone();
+        for name in self.keeps {
+            if let Some(kept) = holder.child(self.name).and_then(|own| own.child(name)) {
+                back.insert_ordered(kept.clone(), order_in(self.name));
+            }
+        }
+        if let Some(own) = holder.child_mut(self.name) {
+            *own = back;
+        }
+        drop_empty(holder, self.name);
+        true
+    }
+
+    /// Says who made a change, and with which settings before; or that there
+    /// was none. `known` are the settings that the file is known to give for
+    /// before, or to have had.
+    fn say(&mut self, holder: &mut Elem, change: Option<(&Stamp, Elem)>, known: &Elem) {
+        let Some((by, was)) = change else {
+            if let Some(own) = holder.child_mut(self.name) {
+                own.remove(self.change);
+            }
+            drop_empty(holder, self.name);
+            return;
+        };
+        let there = self.own.as_ref().and_then(|own| own.child(self.change));
+        let is_new = there.is_none();
+        let mut elem = match there {
+            Some(there) => there.clone(),
+            None => {
+                // All the settings there were, also those that Kernova does
+                // not know.
+                let mut all = (self.own.take()).unwrap_or_else(|| Elem::new(self.scope, self.name));
+                self.keeps.iter().for_each(|name| all.remove(name));
+                Elem::new(self.scope, self.change)
+                    .with("w:id", NO_NUMBER)
+                    .holding(all)
+            }
+        };
+        let is_signed = !is_new && {
+            let mut same = elem.clone();
+            sign(&mut same, by);
+            same.attrs().eq(elem.attrs())
+        };
+        if !is_signed {
+            sign(&mut elem, by);
+        }
+        if elem.child(self.name).is_none() {
+            elem.items_mut()
+                .push(Elem::new(self.scope, self.name).into());
+        }
+        if let Some(inner) = elem.child_mut(self.name) {
+            WORD.merge(inner, known, &was, order_in(self.name));
+        }
+        put_first(holder, self.name);
+        if let Some(own) = holder.child_mut(self.name) {
+            own.put(elem, order_in(self.name));
         }
     }
 }
@@ -345,6 +500,16 @@ pub(super) fn restyle(holder: &mut Elem, was: &RunProps, now: &RunProps, ids: &F
 /// What a paragraph says of itself.
 #[derive(Clone, Copy)]
 pub(super) struct Said<'p> {
+    pub format: Format<'p>,
+    /// Who put the mark that ends it in, and who took it out.
+    pub mark: [Option<&'p TrackedEdit>; 2],
+    /// Who formatted it anew, and how it was formatted before.
+    pub before: Option<(&'p Stamp, Format<'p>)>,
+}
+
+/// The formatting of a paragraph as a file says it.
+#[derive(Clone, Copy)]
+pub(super) struct Format<'p> {
     pub style: &'p StyleId,
     pub props: &'p ParagraphProps,
     /// `w:numId` and level; a number of 0 takes a paragraph out of the list
@@ -354,9 +519,11 @@ pub(super) struct Said<'p> {
 
 /// Changes the `w:pPr` of a paragraph.
 pub(super) fn respace(holder: &mut Elem, was: Said<'_>, now: Said<'_>, ids: &FileIds) {
+    const NAME: &str = "w:pPr";
+    const CHANGE: &str = "w:pPrChange";
     let scope = holder.scope().clone();
-    let written = |said: Said<'_>| {
-        made(&scope, "w:pPr", |w| {
+    let written = |said: Format<'_>| {
+        made(&scope, NAME, |w| {
             let style = StyleId::new(ids.style(said.style));
             let is_plain = *said.style == StyleId::NORMAL;
             write_paragraph_props(
@@ -370,19 +537,80 @@ pub(super) fn respace(holder: &mut Elem, was: Said<'_>, now: Said<'_>, ids: &Fil
             )
         })
     };
-    let (was, now) = (written(was), written(now));
-    if was.to_xml() == now.to_xml() {
+    mark(holder, was.mark, now.mark);
+    let (old, new) = (written(was.format), written(now.format));
+    let of = |said: Said<'_>| {
+        said.before
+            .map(|(by, format)| (by.clone(), written(format)))
+    };
+    let (changed, changes) = (of(was), of(now));
+    let mut before = Before {
+        scope: &scope,
+        name: NAME,
+        change: CHANGE,
+        keeps: &["w:rPr", "w:sectPr"],
+        own: holder.child(NAME).cloned(),
+    };
+    if let (Some((_, changed)), None) = (&changed, &changes)
+        && changed.to_xml() == new.to_xml()
+        && before.go_back(holder)
+    {
         return;
     }
-    if holder.child("w:pPr").is_none() {
-        holder
-            .items_mut()
-            .insert(0, Elem::new(&scope, "w:pPr").into());
-    }
-    if let Some(own) = holder.child_mut("w:pPr") {
-        WORD.merge(own, &was, &now, order_in("w:pPr"));
-        if own.items().is_empty() {
-            holder.remove("w:pPr");
-        }
+    merge(holder, NAME, &old, &new);
+    let is_same = match (&changed, &changes) {
+        (Some((a, was)), Some((b, now))) => a == b && was.to_xml() == now.to_xml(),
+        (None, None) => true,
+        _ => false,
+    };
+    if !is_same {
+        let known = changed.map_or(old, |(_, was)| was);
+        let changes = changes.as_ref().map(|(by, was)| (by, was.clone()));
+        before.say(holder, changes, &known);
     }
 }
+
+/// Says of the mark that ends a paragraph who put it in and who took it out.
+fn mark(holder: &mut Elem, was: [Option<&TrackedEdit>; 2], now: [Option<&TrackedEdit>; 2]) {
+    let scope = holder.scope().clone();
+    for (side, (was, now)) in SIDES.iter().zip(was.into_iter().zip(now)) {
+        if was == now {
+            continue;
+        }
+        if let Some(own) = holder
+            .child_mut("w:pPr")
+            .and_then(|own| own.child_mut("w:rPr"))
+        {
+            side.iter().for_each(|name| own.remove(name));
+        }
+        if let Some(edit) = now {
+            put_first(holder, "w:pPr");
+            let Some(own) = holder.child_mut("w:pPr") else {
+                continue;
+            };
+            let own = own.child_or_insert("w:rPr", order_in("w:pPr"));
+            own.insert_ordered(edit_elem(&scope, side, edit), order_in("w:rPr"));
+        }
+    }
+    if let Some(own) = holder.child_mut("w:pPr") {
+        drop_empty(own, "w:rPr");
+    }
+    drop_empty(holder, "w:pPr");
+}
+
+/// The elements for what was put in and what was taken out: as such, and if
+/// it was moved.
+pub(super) const SIDES: [[&str; 2]; 2] = [["w:ins", "w:moveTo"], ["w:del", "w:moveFrom"]];
+
+/// The element that says of what is in it who put it in or took it out.
+pub(super) fn edit_elem(scope: &Arc<Scope>, side: &[&str; 2], edit: &TrackedEdit) -> Elem {
+    let elem = change(scope, side[usize::from(edit.moved.is_some())], &edit.by);
+    match edit.moved {
+        Some(id) => elem.with(MOVE, id.0.to_string()),
+        None => elem,
+    }
+}
+
+/// Which move an element that was just made is of. No attribute of a file has
+/// this name.
+pub(super) const MOVE: &str = "move";

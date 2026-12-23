@@ -8,7 +8,7 @@
 
 use super::props::{NumPr, RawParagraph, RawRun, on_off};
 use crate::theme::Themed;
-use crate::vocab::builtin_for_name;
+use crate::vocab::{builtin_for_name, usual_listing};
 use crate::xml::Element;
 use kernova_document::{
     LineSpacing, ParagraphProps, RunProps, Style, StyleId, StyleKind, StyleListing, Styles,
@@ -28,6 +28,9 @@ struct RawStyle {
     based_on: Option<String>,
     next: Option<String>,
     listing: StyleListing,
+    /// Whether the file says anything of that, and whether of the priority.
+    has_listing: bool,
+    has_priority: bool,
     paragraph: RawParagraph,
     run: RawRun,
 }
@@ -69,6 +72,15 @@ impl RawStyle {
                     until_used: is_on("w:unhideWhenUsed"),
                 }
             },
+            has_listing: [
+                "w:qFormat",
+                "w:semiHidden",
+                "w:unhideWhenUsed",
+                "w:uiPriority",
+            ]
+            .iter()
+            .any(|name| element.child(name).is_some()),
+            has_priority: value("w:uiPriority").is_some(),
             paragraph: element
                 .child("w:pPr")
                 .map(RawParagraph::parse)
@@ -272,6 +284,24 @@ impl StyleSheet {
             if outline_level.is_none() && mapped && id.as_str().starts_with("Heading") {
                 outline_level = builtin_style.and_then(|b| b.outline_level);
             }
+            // What the file leaves out of a built-in style is as Word has it.
+            let known = match mapped {
+                true => Some(StyleListing::usual(&id)),
+                false => usual_listing(&style.name),
+            };
+            let listing = match known {
+                Some(known) if !has_listings => known,
+                Some(known) if !style.has_listing => StyleListing {
+                    quick: false,
+                    ..known
+                },
+                Some(known) if !style.has_priority => StyleListing {
+                    priority: known.priority,
+                    ..style.listing
+                },
+                None if !has_listings => StyleListing::usual(&id),
+                _ => style.listing,
+            };
             let mut model = Style {
                 id: id.clone(),
                 name,
@@ -289,8 +319,7 @@ impl StyleSheet {
                     StyleKind::Paragraph => outline_level,
                     StyleKind::Character => None,
                 },
-                listing: (has_listings && style.listing != StyleListing::usual(&id))
-                    .then_some(style.listing),
+                listing: (listing != StyleListing::usual(&id)).then_some(listing),
                 paragraph: ParagraphProps::default(),
                 run: style.run.props.clone(),
             };

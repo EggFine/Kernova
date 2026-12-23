@@ -9,14 +9,15 @@ mod props;
 mod sections;
 pub(crate) mod styles;
 pub(crate) mod trace;
+mod tracked;
 
 use crate::DocxError;
 use crate::package::{Package, rel_type};
 use crate::theme::Themed;
 use crate::units::parse_length;
 use crate::xml::Element;
-use body::BodyReader;
-use kernova_document::{Document, ImageId, Metadata, StyleId};
+use body::{BodyReader, Found};
+use kernova_document::{Document, ImageId, Metadata, MoveId, Settings, StyleId};
 use numbering::Numbering;
 use pictures::Pictures;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -93,7 +94,7 @@ pub(crate) enum Kept {
 impl Kept {
     fn describe(self, count: usize) -> String {
         let (name, unit) = match self {
-            Kept::Revisions => ("修订", "处"),
+            Kept::Revisions => ("表格结构、节设置等处的修订", "处"),
             Kept::Footnotes => ("脚注", "条"),
             Kept::Endnotes => ("尾注", "条"),
             Kept::Charts => ("图表", "个"),
@@ -151,6 +152,8 @@ pub(crate) struct Read {
     pub document: Document,
     pub warnings: Vec<String>,
     pub kept: Vec<String>,
+    /// How many tracked changes are among that.
+    pub kept_changes: usize,
     /// The part of the body.
     pub main: String,
     /// The file's styles by their ids in the document.
@@ -161,11 +164,26 @@ pub(crate) struct Read {
     pub numbered: HashSet<StyleId>,
     /// The parts of the pictures.
     pub pictures: HashMap<ImageId, String>,
+    /// The names that moves of text have in the file.
+    pub moves: HashMap<MoveId, String>,
     /// Where it all stands, if that was asked for.
     pub trace: Trace,
     /// For the body and each story, which of the paragraphs that were read
     /// each block is; `None` for one that the file lacks.
     pub places: Vec<Vec<Option<usize>>>,
+}
+
+impl Read {
+    /// Takes out who changed something or commented on it, as is done with a
+    /// document that is to hold no personal information.
+    pub fn unname(&mut self) {
+        self.document = self.document.for_file().into_owned();
+        let texts = self.trace.texts.iter_mut();
+        let paragraphs = texts.flat_map(|text| &mut text.paragraphs);
+        for piece in paragraphs.flat_map(|paragraph| &mut paragraph.pieces) {
+            piece.props.unname();
+        }
+    }
 }
 
 /// Reads a document from a file, and where everything stands in the file if
@@ -269,11 +287,15 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
     if let Some(own) = own_theme {
         builder.theme = own.theme;
     }
-    let even_pages = settings.as_ref().and_then(|settings| {
-        let even = settings.child("w:evenAndOddHeaders")?;
-        props::on_off(even)
-    });
-    builder.settings.different_even_pages = even_pages.unwrap_or(false);
+    let is_on = |name: &str| {
+        let setting = settings.as_ref().and_then(|settings| settings.child(name));
+        setting.and_then(props::on_off).unwrap_or(false)
+    };
+    builder.settings = Settings {
+        different_even_pages: is_on("w:evenAndOddHeaders"),
+        track_changes: is_on("w:trackRevisions"),
+        remove_personal_information: is_on("w:removePersonalInformation"),
+    };
     let mut reader = BodyReader::new(
         &mut builder,
         &styles,
@@ -284,7 +306,11 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         line_pitch,
     );
     reader.trace = trace;
-    let (trace, pictures) = reader.read(body, final_section);
+    let Found {
+        trace,
+        pictures,
+        moves,
+    } = reader.read(body, final_section);
     let ids = styles.file_ids();
     let numbered = (styles.styles.iter())
         .filter(|style| {
@@ -302,6 +328,8 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         document,
         warnings: warnings.messages(),
         kept: warnings.kept(),
+        kept_changes: warnings.kept.get(&Kept::Revisions).copied().unwrap_or(0),
+        moves,
         main,
         styles: ids,
         has_theme,

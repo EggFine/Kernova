@@ -1258,3 +1258,96 @@ fn comment_calls_that_cannot_be_are_refused_with_what_to_do() {
     let on = json!({ "id": own.to_string(), "comment": "x" });
     refused(&doc, "add_comment", on, "Only the document's own text");
 }
+
+#[test]
+fn styles_are_read_made_and_changed() {
+    let mut doc = Document::builder();
+    doc.push(Paragraph::with_text("第一章").with_style(StyleId::heading(1)));
+    doc.push(Paragraph::with_text("正文"));
+    let mut doc = doc.build();
+    let styles = |doc: &Document, args: Value| -> Vec<Value> {
+        let answer = read(doc, "get_styles", args);
+        answer["styles"].as_array().unwrap().clone()
+    };
+    let used = styles(&doc, json!({ "used_only": true }));
+    let ids: Vec<&str> = used
+        .iter()
+        .map(|style| style["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["Heading1", "Normal"]);
+    assert_eq!(used[0]["says"]["font_size"], 18.0);
+    assert_eq!(used[0]["says"]["keep_with_next"], true);
+    assert_eq!(used[0]["used_in"], 1);
+
+    // A heading changes for all that is in it.
+    let args = json!({
+        "style": "heading 1", "color": "#C00000", "font_east_asia": "黑体",
+        "alignment": "center", "space_before_pt": 24,
+    });
+    let (answer, _) = edit(&mut doc, "set_style", args);
+    assert_eq!(
+        answer,
+        json!({ "style": "Heading1", "made": false, "used_in": 1 })
+    );
+    let (_, heading) = doc.paragraphs().next().unwrap();
+    let run = doc.effective_run_props(heading, &heading.runs[0].props);
+    assert_eq!(run.color, Some(kernova_document::Color::rgb(0xC0, 0, 0)));
+    assert_eq!(run.font_family_east_asia.as_deref(), Some("黑体"));
+    assert_eq!(run.bold, Some(true), "what was not given stays");
+
+    // A new one, then given to a paragraph and to text.
+    let args = json!({
+        "new_name": "图注", "font_size": 9, "first_line_indent_chars": 2, "next": "Normal",
+    });
+    let (answer, _) = edit(&mut doc, "set_style", args);
+    assert_eq!(answer["style"], "Style1");
+    let made = doc.styles().get(&StyleId::new("Style1")).unwrap();
+    assert_eq!(
+        (made.name.as_str(), made.based_on.as_ref()),
+        ("图注", Some(&StyleId::NORMAL))
+    );
+    assert_eq!(made.paragraph.first_line_indent, Some(18.0));
+    let second = doc.paragraphs().nth(1).unwrap().0.to_string();
+    edit(
+        &mut doc,
+        "set_paragraph_format",
+        json!({ "ids": [second], "style": "图注" }),
+    );
+    let args = json!({ "new_name": "Term", "kind": "character", "bold": true });
+    edit(&mut doc, "set_style", args);
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": second, "text": "正", "style": "Term" }),
+    );
+    let (_, paragraph) = doc.paragraphs().nth(1).unwrap();
+    assert_eq!(paragraph.style.as_str(), "Style1");
+    assert_eq!(paragraph.runs[0].props.style, Some(StyleId::new("Term")));
+    edit(
+        &mut doc,
+        "format_text",
+        json!({ "id": second, "style": "", "font": "Arial" }),
+    );
+    let (_, paragraph) = doc.paragraphs().nth(1).unwrap();
+    assert_eq!(paragraph.runs[0].props.style, None);
+    assert_eq!(
+        paragraph.runs[0].props.font_family.as_deref(),
+        Some("Arial")
+    );
+}
+
+#[test]
+fn styles_that_cannot_be_are_refused() {
+    let doc = Document::builder().build();
+    let refused = |args: Value| refusal(&doc, "set_style", args);
+    assert!(refused(json!({ "bold": true })).contains("new_name"));
+    assert!(refused(json!({ "style": "Heading1", "new_name": "x" })).contains("not both"));
+    assert!(refused(json!({ "style": "没有" })).contains("get_styles"));
+    assert!(refused(json!({ "new_name": "Heading 1" })).contains("already"));
+    assert!(refused(json!({ "new_name": "a,b" })).contains("commas"));
+    assert!(refused(json!({ "style": "Normal", "based_on": "Heading1" })).contains("itself"));
+    assert!(refused(json!({ "style": "Heading1" })).contains("Nothing to change"));
+    let character = json!({ "new_name": "x", "kind": "character", "alignment": "center" });
+    assert!(refused(character).contains("character style"));
+    assert!(refused(json!({ "style": "Heading1", "kind": "character" })).contains("kind"));
+}

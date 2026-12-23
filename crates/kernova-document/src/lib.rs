@@ -88,7 +88,7 @@ pub use table::{
     TableRow,
 };
 pub use tracked::{
-    MoveId, ParagraphFormat, ParagraphMark, ParagraphWas, Rare, RareAttribute, TextWas,
+    MoveId, NO_ONE, ParagraphFormat, ParagraphMark, ParagraphWas, Rare, RareAttribute, TextWas,
     TrackedEdit, TrackedParagraph, TrackedParagraphAttribute, TrackedText, TrackedTextAttribute,
 };
 pub use tracked_changes::{Shown, TrackedChange, TrackedKind, TrackedRange, View};

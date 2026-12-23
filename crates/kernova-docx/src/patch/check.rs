@@ -1,13 +1,15 @@
 //! A look at a file before it takes the place of the one it was made from:
 //! does it hold together, and does it say what the document says?
 
+use super::base;
 use super::names::{Numbered, numbers_in, texts};
+use super::props::formatted;
 use crate::import::read;
 use crate::units::{half_points, unsigned_twips};
 use crate::{DocxError, theme};
 use kernova_document::{
     BlockId, CommentThread, Document, IMAGE_CHAR, Paragraph, Position, RunProps, Section, StoryId,
-    StoryKind, StyleId, TableDef,
+    StoryKind, StyleId, TableDef, TrackedEdit,
 };
 use kernova_ooxml::edit::new_faults;
 use std::collections::HashMap;
@@ -34,10 +36,13 @@ pub(super) fn check(source: &[u8], bytes: &[u8], now: &Document) -> Result<Check
     if let Some(found) = faults?.first() {
         return fault(found.clone());
     }
-    let back = match back {
+    let mut back = match back {
         Ok(read) => read,
         Err(error) => return fault(error.to_string()),
     };
+    if back.document.settings().remove_personal_information {
+        back.unname();
+    }
     // Headers and footers that no section shows are not written.
     let now = now.without_unused();
     let mut stories = Vec::new();
@@ -347,6 +352,17 @@ fn paragraph_difference(
     } else if a.props.alignment != b.props.alignment {
         found.look = Some("jc");
     }
+    // What someone put in or took out is not to become text like any other.
+    let marks = |paragraph: &Paragraph| {
+        let edits = [paragraph.mark_inserted(), paragraph.mark_deleted()];
+        edits.map(|edit| edit.is_some())
+    };
+    if found.lost.is_none() && marks(a) != marks(b) {
+        found.lost = Some("w:pPr w:ins w:del");
+    }
+    if found.look.is_none() {
+        found.look = paragraph_change_difference(a, b);
+    }
     let (mut old, mut new) = (letters(a), letters(b));
     while found.lost.is_none() {
         match (old.next(), new.next()) {
@@ -356,6 +372,10 @@ fn paragraph_difference(
                     found.lost = Some("w:t");
                 } else if old.image.is_some() != new.image.is_some() || old.field != new.field {
                     found.lost = Some("w:drawing");
+                } else if old.inserted().is_some() != new.inserted().is_some() {
+                    found.lost = Some("w:ins");
+                } else if old.deleted().is_some() != new.deleted().is_some() {
+                    found.lost = Some("w:del");
                 } else if found.look.is_none() {
                     found.look = look_difference(old, new);
                 }
@@ -384,6 +404,28 @@ fn letters(paragraph: &Paragraph) -> impl Iterator<Item = (char, &RunProps)> {
     })
 }
 
+/// Whether two say that the same person did something, by moving it or not.
+fn is_by_same(a: Option<&TrackedEdit>, b: Option<&TrackedEdit>) -> bool {
+    let says = |edit: Option<&TrackedEdit>| {
+        edit.map(|edit| {
+            let name = edit.by.author.name().trim().to_owned();
+            (name, edit.moved.is_some())
+        })
+    };
+    says(a) == says(b)
+}
+
+/// What the tracked changes of two paragraphs as wholes differ in.
+fn paragraph_change_difference(a: &Paragraph, b: &Paragraph) -> Option<&'static str> {
+    if !is_by_same(a.mark_inserted(), b.mark_inserted())
+        || !is_by_same(a.mark_deleted(), b.mark_deleted())
+    {
+        return Some("w:pPr w:author");
+    }
+    let by = |paragraph| base::formatted(paragraph).map(|was| was.by.author.clone());
+    (by(a) != by(b)).then_some("w:pPrChange")
+}
+
 /// What letters with these properties look different in.
 fn look_difference(a: &RunProps, b: &RunProps) -> Option<&'static str> {
     let size = |props: &RunProps| props.font_size.map(half_points);
@@ -399,6 +441,12 @@ fn look_difference(a: &RunProps, b: &RunProps) -> Option<&'static str> {
         ("w:color", color(a) == color(b)),
         ("w:sz", size(a) == size(b)),
         ("w:rFonts", name(&a.font_family) == name(&b.font_family)),
+        ("w:ins w:author", is_by_same(a.inserted(), b.inserted())),
+        ("w:del w:author", is_by_same(a.deleted(), b.deleted())),
+        (
+            "w:rPrChange",
+            formatted(a).map(|was| &was.by.author) == formatted(b).map(|was| &was.by.author),
+        ),
     ];
     same.iter().find(|(_, same)| !same).map(|(name, _)| *name)
 }

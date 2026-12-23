@@ -1,8 +1,6 @@
 //! Writing the settings of sections, and their headers and footers.
 
-use super::{
-    Links, NAMESPACES, NumberingIds, Pictures, SidePart, beside_the_body, write_paragraphs,
-};
+use super::{Links, NumberingIds, Pictures, SidePart, Tracked, beside_the_body, write_paragraphs};
 use crate::units::{twips, unsigned_twips};
 use crate::vocab::{REL_FOOTER, REL_HEADER, number_format_name};
 use crate::xml::Writer;
@@ -25,7 +23,12 @@ const EDGES: [PageEdge; 2] = [PageEdge::Header, PageEdge::Footer];
 
 impl PageTexts {
     /// Writes the headers and footers that the document's sections name.
-    pub fn new(doc: &Document, numbering: &NumberingIds, pictures: &mut Pictures) -> Self {
+    pub fn new(
+        doc: &Document,
+        numbering: &NumberingIds,
+        tracked: &Tracked,
+        pictures: &mut Pictures,
+    ) -> Self {
         let mut parts: Vec<PageTextPart> = Vec::new();
         for span in doc.section_spans() {
             let Some(section) = doc.section(span.id) else {
@@ -39,7 +42,7 @@ impl PageTexts {
                     }
                     if let Some(blocks) = doc.story(story) {
                         let n = parts.len() + 1;
-                        let part = page_text(doc, blocks, edge, n, numbering, pictures);
+                        let part = page_text(doc, blocks, edge, n, (numbering, tracked), pictures);
                         parts.push(PageTextPart { story, edge, part });
                     }
                 }
@@ -60,7 +63,7 @@ fn page_text(
     blocks: &[Block],
     edge: PageEdge,
     n: usize,
-    numbering: &NumberingIds,
+    (numbering, tracked): (&NumberingIds, &Tracked),
     pictures: &mut Pictures,
 ) -> SidePart {
     let (root, content, relation) = match edge {
@@ -72,8 +75,8 @@ fn page_text(
         .collect();
     let mut links = Links::default();
     let mut w = Writer::new();
-    w.open(root, &NAMESPACES);
-    let mut context = beside_the_body(doc, numbering, &mut links, pictures);
+    w.open(root, &tracked.namespaces());
+    let mut context = beside_the_body(doc, numbering, tracked, &mut links, pictures);
     write_paragraphs(&mut w, &paragraphs, &mut context);
     w.close(root);
 

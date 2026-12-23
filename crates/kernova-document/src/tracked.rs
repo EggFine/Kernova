@@ -330,7 +330,32 @@ impl Paragraph {
 
 /// Who did something, in a file without personal information. Word writes it
 /// so in its own language.
-const NO_ONE: &str = "作者";
+pub const NO_ONE: &str = "作者";
+
+fn no_one() -> Stamp {
+    Stamp {
+        author: NO_ONE.into(),
+        at: None,
+    }
+}
+
+impl RunProps {
+    /// Takes out who changed the text, and when.
+    pub fn unname(&mut self) {
+        if self.tracked.is_empty() {
+            return;
+        }
+        self.tracked.change(|tracked| {
+            let edits = [&mut tracked.inserted, &mut tracked.deleted];
+            for edit in edits.into_iter().flatten() {
+                edit.by = no_one();
+            }
+            if let Some(was) = &mut tracked.was {
+                was.by = no_one();
+            }
+        });
+    }
+}
 
 impl Document {
     /// The document as a file is to say it. If it is to hold [no personal
@@ -341,10 +366,7 @@ impl Document {
         if !self.settings().remove_personal_information {
             return Cow::Borrowed(self);
         }
-        let no_one = Stamp {
-            author: NO_ONE.into(),
-            at: None,
-        };
+        let no_one = no_one();
         let unnamed = |edit: &mut Option<Box<TrackedEdit>>| {
             if let Some(edit) = edit {
                 edit.by = no_one.clone();
@@ -369,13 +391,7 @@ impl Document {
                 }
             });
             for run in &mut paragraph.runs {
-                run.props.tracked.change(|tracked| {
-                    unnamed(&mut tracked.inserted);
-                    unnamed(&mut tracked.deleted);
-                    if let Some(was) = &mut tracked.was {
-                        was.by = no_one.clone();
-                    }
-                });
+                run.props.unname();
             }
             paragraph.normalize();
         }

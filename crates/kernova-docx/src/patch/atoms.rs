@@ -217,7 +217,7 @@ impl<'t> Walk<'t> {
         if end > span.end {
             self.within = Some((end, letters.start));
         }
-        let is_text = elem.is("w:t") && self.next == first + 1;
+        let is_text = (elem.is("w:t") || elem.is("w:delText")) && self.next == first + 1;
         Some(match is_text {
             true => Part::Text(letters),
             false => Part::Whole(letters),

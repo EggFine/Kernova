@@ -2,13 +2,15 @@
 //! document.
 
 use super::names::{Names, paragraphs, texts};
-use super::props::{FileIds, Said};
+use super::props::{FileIds, Format, Said};
+use super::ranges::MoveNames;
 use super::weave::At;
 use crate::import::Read;
 use crate::import::trace::{ParagraphTrace, Piece, TableTrace, TextTrace};
 use kernova_document::{
     BlockId, Document, ImageData, ImageId, ListId, ListRef, PageEdge, PageKind, PageStories,
-    Paragraph, Section, SectionId, StoryId, StyleId, TableDef, TableId,
+    Paragraph, ParagraphFormat, ParagraphWas, Section, SectionId, StoryId, StyleId, TableDef,
+    TableId,
 };
 use kernova_ooxml::tree::{Elem, Scope};
 use std::borrow::Cow;
@@ -294,6 +296,7 @@ impl<'t> Base<'t> {
                 && was.style == now.style
                 && was.props == now.props
                 && was.list == now.list
+                && was.tracked == now.tracked
                 && now.section.is_none()
         };
         let was = self.added.get(&id).filter(|was| is_same(was));
@@ -308,6 +311,13 @@ impl<'t> Base<'t> {
     pub fn stories_of(&self, text: &BaseText<'_>) -> Option<StoryId> {
         let id = StoryId::starting_at(BlockId(u64::try_from(text.index).ok()?));
         self.read.document.story(id).is_some().then_some(id)
+    }
+
+    /// The names that moves have in the file.
+    pub fn moves(&self) -> MoveNames {
+        let moves = self.read.moves.iter();
+        let moves = moves.map(|(id, name)| (self.names.moved(*id).0, name.clone()));
+        MoveNames(moves.collect())
     }
 
     /// The number that a picture of the document has in the file.
@@ -373,34 +383,64 @@ impl<'t> Base<'t> {
             false => &paragraph.paragraph.props,
         };
         let paragraph = &paragraph.paragraph;
+        let says_list = |style: &StyleId, list: Option<ListRef>| {
+            let is_by_style = is_by_style && paragraph.list == list && paragraph.style == *style;
+            (!is_by_style)
+                .then(|| self.says_list(style, list, ids))
+                .flatten()
+        };
         Said {
-            style: &paragraph.style,
-            props,
-            list: (!is_by_style)
-                .then(|| self.says_list(&paragraph.style, paragraph.list, ids))
-                .flatten(),
+            format: Format {
+                style: &paragraph.style,
+                props,
+                list: says_list(&paragraph.style, paragraph.list),
+            },
+            mark: [paragraph.mark_inserted(), paragraph.mark_deleted()],
+            before: formatted(paragraph).map(|was| {
+                let ParagraphFormat { style, props, list } = &was.format;
+                let list = says_list(style, *list);
+                (&was.by, Format { style, props, list })
+            }),
         }
     }
 
     /// What one that goes on from it has to say.
     pub fn says<'p>(
         &self,
-        from: Option<&BaseParagraph<'_>>,
+        from: Option<&'p BaseParagraph<'_>>,
         now: &'p Paragraph,
         ids: &FileIds,
     ) -> Said<'p> {
-        let is_by_style = from.is_some_and(|from| {
-            Self::is_listed_by_style(from)
-                && from.paragraph.list == now.list
-                && from.paragraph.style == now.style
-                && !ids.is_changed(now.list)
-        });
+        let says_list = |style: &StyleId, list: Option<ListRef>| {
+            let is_by_style = from.is_some_and(|from| {
+                Self::is_listed_by_style(from)
+                    && from.paragraph.list == list
+                    && from.paragraph.style == *style
+                    && !ids.is_changed(list)
+            });
+            (!is_by_style)
+                .then(|| self.says_list(style, list, &ids.lists))
+                .flatten()
+        };
         Said {
-            style: &now.style,
-            props: &now.props,
-            list: (!is_by_style)
-                .then(|| self.says_list(&now.style, now.list, &ids.lists))
-                .flatten(),
+            format: Format {
+                style: &now.style,
+                props: &now.props,
+                list: says_list(&now.style, now.list),
+            },
+            mark: [now.mark_inserted(), now.mark_deleted()],
+            before: formatted(now).map(|was| {
+                let ParagraphFormat { style, props, list } = &was.format;
+                // What its table says of it, it need not have said.
+                let from = from
+                    .filter(|from| ids.is_unspaced(from, now) && from.paragraph.props == *props);
+                let format = Format {
+                    style,
+                    props: from.map_or(props, |from| &from.trace.own),
+                    list: says_list(style, *list),
+                };
+                (&was.by, format)
+            }),
         }
     }
 
@@ -413,6 +453,12 @@ impl<'t> Base<'t> {
             Some((text, b, letter))
         })
     }
+}
+
+/// How a paragraph was formatted before, unless that is how it is formatted.
+pub(super) fn formatted(paragraph: &Paragraph) -> Option<&ParagraphWas> {
+    let was = paragraph.formatted()?;
+    (was.format != ParagraphFormat::of(paragraph)).then_some(was)
 }
 
 /// The headers and footers a section names.

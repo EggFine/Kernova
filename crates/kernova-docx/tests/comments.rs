@@ -167,7 +167,7 @@ fn a_comment_is_found_wherever_its_marks_are() {
         t("三"),
         e(1)
     ));
-    assert_eq!(read(&body, 0..2), ["一二: a 0", "三: a 1"]);
+    assert_eq!(read(&body, 0..2), ["一二: a 0", "没了三: a 1"]);
     // Between the cells of a table, and in cells a merge covers.
     let covered = r#"<w:tc><w:tcPr><w:vMerge/></w:tcPr>"#.to_owned();
     let body = format!(

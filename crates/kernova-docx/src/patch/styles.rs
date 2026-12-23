@@ -286,9 +286,13 @@ fn uses(doc: &Document) -> HashMap<StyleId, usize> {
     };
     for (_, paragraph) in doc.all_paragraphs() {
         note(&paragraph.style);
-        let runs = paragraph.runs.iter();
-        runs.filter_map(|run| run.props.style.as_ref())
-            .for_each(&mut note);
+        if let Some(was) = paragraph.formatted() {
+            note(&was.format.style);
+        }
+        for props in paragraph.runs.iter().map(|run| &run.props) {
+            let was = props.formatted().and_then(|was| was.props.style.as_ref());
+            props.style.iter().chain(was).for_each(&mut note);
+        }
     }
     uses
 }

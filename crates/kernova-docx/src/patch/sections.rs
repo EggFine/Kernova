@@ -8,8 +8,8 @@ use crate::export::sections::write_section_settings;
 use crate::export::settings_part;
 use crate::units::parse_length;
 use crate::vocab::{REL_FOOTER, REL_HEADER, REL_SETTINGS};
-use kernova_document::{PageEdge, PageKind, Section, SectionId, StoryId};
-use kernova_ooxml::tree::{Elem, Scope, Tree};
+use kernova_document::{PageEdge, PageKind, Section, SectionId, Settings, StoryId};
+use kernova_ooxml::tree::{Elem, Scope};
 use std::sync::Arc;
 
 impl Patch<'_, '_> {
@@ -238,8 +238,8 @@ impl Patch<'_, '_> {
         Ok(())
     }
 
-    /// Says whether pages with an even number have headers of their own.
-    pub(super) fn even_pages(&mut self, differ: bool) -> Result<(), DocxError> {
+    /// Says what holds for all of the document.
+    pub(super) fn settings(&mut self, was: &Settings, now: &Settings) -> Result<(), DocxError> {
         let main = self.base.read.main.clone();
         let editor = &mut self.shared.editor;
         let known = (editor.related(&main, "/settings")?).filter(|part| editor.has_part(part));
@@ -258,17 +258,38 @@ impl Patch<'_, '_> {
             self.shared.editor.relate(&main, &kind, &part, false)?;
             return Ok(());
         };
-        const NAME: &str = "w:evenAndOddHeaders";
-        let Tree { root, .. } = &mut tree;
-        root.remove(NAME);
-        if differ {
-            let elem = Elem::new(&root.scope().clone(), NAME);
-            // All that the schema wants before it.
-            let before = root.items().iter().rposition(|item| {
+        let unnamed = |settings: &Settings| settings.remove_personal_information;
+        let changes = [
+            ("w:removePersonalInformation", [was, now].map(unnamed)),
+            // Without people there is no saying when they did something.
+            ("w:removeDateAndTime", [was, now].map(unnamed)),
+            (
+                "w:trackRevisions",
+                [was, now].map(|settings| settings.track_changes),
+            ),
+            (
+                "w:evenAndOddHeaders",
+                [was, now].map(|settings| settings.different_even_pages),
+            ),
+        ];
+        let root = &mut tree.root;
+        for (name, [was, now]) in changes {
+            if was == now {
+                continue;
+            }
+            root.remove(name);
+            if !now {
+                continue;
+            }
+            // Behind all that the schema wants before it.
+            let first = SETTINGS.iter().position(|known| *known == name);
+            let before = &SETTINGS[..first.unwrap_or(SETTINGS.len())];
+            let place = root.items().iter().rposition(|item| {
                 item.as_elem()
-                    .is_some_and(|elem| BEFORE_EVEN_PAGES.contains(&elem.name()))
+                    .is_some_and(|elem| before.contains(&elem.name()))
             });
-            let place = before.map_or(0, |place| place + 1);
+            let elem = Elem::new(&root.scope().clone(), name);
+            let place = place.map_or(0, |place| place + 1);
             root.items_mut().insert(place, elem.into());
         }
         self.shared.editor.put_tree(&part, &tree)?;
@@ -276,8 +297,9 @@ impl Patch<'_, '_> {
     }
 }
 
-/// The settings that stand before `w:evenAndOddHeaders`.
-const BEFORE_EVEN_PAGES: [&str; 47] = [
+/// The settings in the order the schema wants them, up to the last that
+/// Kernova knows.
+const SETTINGS: [&str; 48] = [
     "w:writeProtection",
     "w:view",
     "w:zoom",
@@ -325,6 +347,7 @@ const BEFORE_EVEN_PAGES: [&str; 47] = [
     "w:summaryLength",
     "w:clickAndTypeStyle",
     "w:defaultTableStyle",
+    "w:evenAndOddHeaders",
 ];
 
 /// Whether a section is as the file has it.

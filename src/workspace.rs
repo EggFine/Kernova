@@ -20,9 +20,11 @@ mod ribbon;
 #[cfg(test)]
 mod saving_tests;
 mod style_names;
+mod styles;
 mod title_bar;
 
 pub(crate) use ribbon::font_options;
+pub(crate) use styles::StylePaneLook;
 pub(crate) use title_bar::titlebar_options;
 
 use crate::assistant::{Sidebar, SidebarHost as _};
@@ -38,6 +40,7 @@ use neo_ui::{Toast, ZoomControl};
 use ribbon::{FormatControls, RibbonState, ToggleRibbon};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use styles::ToggleStylePane;
 
 actions!(
     kernova,
@@ -153,6 +156,12 @@ pub fn bind_keys(cx: &mut App) {
         // comment on it.
         KeyBinding::new(key("cmd-alt-a", "ctrl-alt-m"), NewComment, Some(CONTEXT)),
         KeyBinding::new("alt-f12", GoToComment, Some(CONTEXT)),
+        // Word's 样式 pane.
+        KeyBinding::new(
+            key("cmd-alt-shift-s", "ctrl-alt-shift-s"),
+            ToggleStylePane,
+            Some(CONTEXT),
+        ),
         KeyBinding::new("escape", LeaveComment, Some(comments::CONTEXT)),
     ]);
     crate::assistant::bind_keys(CONTEXT, cx);
@@ -206,6 +215,8 @@ pub struct Workspace {
     /// 文件's backstage view and its page, while it is open.
     backstage: Option<backstage::BackstagePage>,
     backstage_focus: FocusHandle,
+    /// The pane of the document's styles, while it is open.
+    style_pane: Option<Entity<styles::StylePane>>,
     /// Whether the PDF its pages make shows the comments, once it is said.
     pdf_comments: Option<bool>,
     /// The 打开 page's list of the documents used lately.
@@ -291,6 +302,7 @@ impl Workspace {
             backstage: None,
             backstage_focus: cx.focus_handle(),
             pdf_comments: None,
+            style_pane: None,
             recent: Vec::new(),
             window_save: None,
             last_bounds: None,
@@ -1021,6 +1033,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::insert_link))
             .on_action(cx.listener(Self::choose_picture))
             .on_action(cx.listener(Self::export_pdf))
+            .on_action(cx.listener(Self::toggle_style_pane))
             .on_action(cx.listener(Self::show_print))
             .on_action(cx.listener(Self::browse_document))
             .on_action(cx.listener(Self::toggle_ribbon))
@@ -1046,18 +1059,21 @@ impl Render for Workspace {
                     .child(
                         div().flex_1().min_h_0().child(
                             self.sidebar.beside(
-                                div()
-                                    .id("document-area")
-                                    .relative()
-                                    .size_full()
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(Self::document_right_click),
-                                    )
-                                    .child(self.editor.clone())
-                                    .child(self.comments.clone())
-                                    .test_support()
-                                    .into_any_element(),
+                                self.beside_styles(
+                                    div()
+                                        .id("document-area")
+                                        .relative()
+                                        .size_full()
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(Self::document_right_click),
+                                        )
+                                        .child(self.editor.clone())
+                                        .child(self.comments.clone())
+                                        .test_support()
+                                        .into_any_element(),
+                                    cx,
+                                ),
                             ),
                         ),
                     )

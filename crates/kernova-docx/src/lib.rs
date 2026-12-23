@@ -105,9 +105,8 @@ pub struct Exported {
 /// Reads a DOCX file into a document, which keeps the file as its
 /// [source](Document::source).
 ///
-/// Content the document model cannot hold, such as charts, footnotes or
-/// tracked changes, does not show, or shows as a card in its place, and
-/// stays in the source for [`export`] to write back: see
+/// Content the document model cannot hold, such as charts or footnotes,
+/// does not show, or shows as a card in its place, and stays in the source for [`export`] to write back: see
 /// [`Imported::kept`].
 pub fn import(bytes: &[u8]) -> Result<Imported, DocxError> {
     let read = import::read(bytes, false)?;
@@ -149,6 +148,17 @@ pub fn export_source(doc: &Document) -> Result<Option<(Exported, Vec<u64>)>, Doc
         return Ok(None);
     };
     patch::patch(doc, source, None).map(Some)
+}
+
+/// How many tracked changes there are in the file a document came from that
+/// Kernova has no place for, such as those to the cells of a table or the
+/// settings of a section. They stay in the file as they are, so nobody can
+/// accept or reject them here.
+pub fn kept_changes(doc: &Document) -> usize {
+    let read = doc
+        .source()
+        .map(|source| import::read(source.bytes(), false));
+    read.map_or(0, |read| read.map_or(0, |read| read.kept_changes))
 }
 
 /// Whether the file a document came from holds macros.

@@ -812,6 +812,12 @@ impl Workspace {
             .collect();
         group("styles", "样式", IconName::Palette)
             .fold_order(1)
+            .launcher(
+                "样式窗格 (Ctrl+Alt+Shift+S)",
+                cx.listener(|this, _, window, cx| {
+                    this.show_styles(!this.shows_styles(), window, cx)
+                }),
+            )
             .child(
                 RibbonGallery::new("styles", "样式")
                     .visible(STYLES_SHOWN)

@@ -23,6 +23,7 @@ mod names;
 mod notes;
 mod objects;
 mod out;
+mod people;
 mod props;
 mod ranges;
 mod sections;
@@ -46,7 +47,7 @@ use kernova_ooxml::tree::{Elem, Item, Scope, Tree};
 use notes::Refs;
 use out::{Out, Shared};
 use props::FileIds;
-use ranges::Thread;
+use ranges::{MoveNames, Thread};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use weave::{Weaver, Woven};
@@ -58,7 +59,14 @@ pub(crate) fn patch(
     source: &SourceFile,
     kind: Option<FileKind>,
 ) -> Result<(Exported, Vec<u64>), DocxError> {
-    let read = read(source.bytes(), true)?;
+    let now = &*now.for_file();
+    let mut read = read(source.bytes(), true)?;
+    // What the file says of people where it is to say nothing of them is
+    // no difference.
+    let is_unnamed = read.document.settings().remove_personal_information;
+    if is_unnamed {
+        read.unname();
+    }
     let base = Base::new(&read, source.ids(), now);
     let mut editor = Editor::open(source.bytes())?;
     let convert =
@@ -93,9 +101,13 @@ pub(crate) fn patch(
         texts: HashMap::new(),
         refs: (Refs::default(), Refs::default()),
         threads: HashMap::new(),
+        moves: base.moves(),
     };
     let is_changed = patch.run()? || convert;
     let mut editor = patch.shared.editor;
+    if now.settings().remove_personal_information && !is_unnamed {
+        people::take_out(&mut editor, &read.main)?;
+    }
     if is_changed {
         editor.sweep()?;
     }
@@ -140,6 +152,7 @@ struct Patch<'p, 't> {
     refs: (Refs, Refs),
     /// The marks that the threads of comments have in the body.
     threads: HashMap<StoryId, Thread>,
+    moves: MoveNames,
 }
 
 /// The paragraphs of cells, by the cells' rows and columns.
@@ -221,10 +234,10 @@ impl<'p> Patch<'p, '_> {
             .map(|(name, _, new)| (*name, new.as_deref()))
             .collect();
         self.shared.editor.set_core_properties(&changes)?;
-        let differ = self.now.settings().different_even_pages;
-        let is_other = was.settings().different_even_pages != differ;
+        let (old, new) = (was.settings(), self.now.settings());
+        let is_other = old != new;
         if is_other {
-            self.even_pages(differ)?;
+            self.settings(old, new)?;
         }
         Ok(is_other || !changes.is_empty())
     }
@@ -305,7 +318,7 @@ impl<'p> Patch<'p, '_> {
         if !new.gone.is_empty() || is_body && !self.threads.is_empty() {
             ranges::clean(&mut root, &new.gone);
         }
-        ranges::number_changes(&mut root, text.root);
+        ranges::finish_changes(&mut root, text.root, &mut self.moves);
         let now = Refs::of(&root);
         let mut tree = (*self.base.read.trace.texts[text.index].tree).clone();
         tree.root = root;

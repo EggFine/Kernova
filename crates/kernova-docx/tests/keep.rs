@@ -225,7 +225,6 @@ fn what_the_file_holds_is_told() {
     assert_eq!(
         imported.kept,
         [
-            "修订 3 处",
             "脚注 1 条",
             "尾注 1 条",
             "图表 1 个",
