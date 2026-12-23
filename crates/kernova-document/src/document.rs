@@ -490,7 +490,7 @@ impl Document {
     }
 
     /// Copies the content of a range as standalone paragraphs, for the
-    /// clipboard or for an AI tool.
+    /// clipboard or for an AI tool. A copy is no end of something moved.
     pub fn copy_fragment(&self, range: Range) -> Result<Vec<Paragraph>, EditError> {
         let (start, end) = self.ordered(range)?;
         let (start_index, start_paragraph) = self.checked(start)?;
@@ -499,8 +499,16 @@ impl Document {
             runs: paragraph.slice(from..to),
             ..paragraph.clone()
         };
+        let unmoved = |mut fragment: Vec<Paragraph>| {
+            fragment.iter_mut().for_each(Paragraph::forget_moves);
+            fragment
+        };
         if start_index == end_index {
-            return Ok(vec![partial(start_paragraph, start.offset, end.offset)]);
+            return Ok(unmoved(vec![partial(
+                start_paragraph,
+                start.offset,
+                end.offset,
+            )]));
         }
         let mut fragment = vec![partial(
             start_paragraph,
@@ -514,7 +522,7 @@ impl Document {
                 .cloned(),
         );
         fragment.push(partial(end_paragraph, 0, end.offset));
-        Ok(fragment)
+        Ok(unmoved(fragment))
     }
 
     /// The range's ends in reading order.
@@ -777,6 +785,10 @@ impl Document {
 
     pub(crate) fn lists_mut(&mut self) -> &mut BTreeMap<ListId, ListDef> {
         &mut self.lists
+    }
+
+    pub(crate) fn tables_mut(&mut self) -> &mut BTreeMap<TableId, TableDef> {
+        &mut self.tables
     }
 
     pub(crate) fn table_mut(&mut self, id: TableId) -> Option<&mut TableDef> {
