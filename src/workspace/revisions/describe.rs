@@ -7,6 +7,7 @@ use kernova_document::{
     ParagraphProps, RunProps, StyleId, TrackedChange, TrackedKind,
 };
 use kernova_editor::layout::DEFAULT_FONT_SIZE_PT;
+use kernova_mcp::tools::rows_of_change;
 
 /// How much of the text that was put in or taken out is said.
 const MOST: usize = 60;
@@ -16,6 +17,8 @@ pub(crate) fn describe(doc: &Document, change: &TrackedChange) -> String {
     match change.kind {
         TrackedKind::Inserted => format!("插入了{}", what(doc, change)),
         TrackedKind::Deleted => format!("删除了{}", what(doc, change)),
+        TrackedKind::MovedAway => format!("已移动{}，原来在这里", what(doc, change)),
+        TrackedKind::MovedHere => format!("已移动{}到这里", what(doc, change)),
         TrackedKind::Formatted => formatted("设置了格式", text_formats(doc, change)),
         TrackedKind::ParagraphFormatted => {
             formatted("设置了段落格式", paragraph_formats(doc, change))
@@ -26,7 +29,7 @@ pub(crate) fn describe(doc: &Document, change: &TrackedChange) -> String {
 /// Who had put the text in that a change took out, if that was not the one
 /// who did.
 pub(super) fn put_in_by(doc: &Document, change: &TrackedChange) -> Option<String> {
-    if change.kind != TrackedKind::Deleted {
+    if !matches!(change.kind, TrackedKind::Deleted | TrackedKind::MovedAway) {
         return None;
     }
     let mut runs = runs_of(doc, change).into_iter();
@@ -95,6 +98,11 @@ fn runs_of<'a>(
 
 /// The text a change is on, in quotes, or what else is there.
 fn what(doc: &Document, change: &TrackedChange) -> String {
+    match rows_of_change(doc, change) {
+        Some((rows, true)) => return format!("一张表格（{rows} 行）"),
+        Some((rows, false)) => return format!("表格的 {rows} 行"),
+        None => {}
+    }
     let mut text = String::new();
     let mut last: Option<*const Paragraph> = None;
     let mut pictures = 0;

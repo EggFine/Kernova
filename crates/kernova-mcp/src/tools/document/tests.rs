@@ -572,6 +572,30 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     png
 }
 
+/// A chart of a Word file is a picture Kernova drew, which says so to an
+/// agent, and stays that picture when the agent writes the paragraph anew.
+#[test]
+fn a_picture_that_stands_for_something_says_for_what() {
+    let mut doc = doc("正文\n");
+    let card = kernova_ooxml::cards::draw(kernova_format::Card::Chart, (60, 40), "1");
+    let data = kernova_document::base64::encode(&card);
+    edit(
+        &mut doc,
+        "insert_image",
+        json!({ "data": data, "after": "start" }),
+    );
+    let format = json!({ "format": "markdown" });
+    let first = &read(&doc, "read_paragraphs", format.clone())["paragraphs"][0];
+    assert_eq!(first["markdown"], "![chart](kernova:img1)");
+    assert_eq!(first["images"][0]["stands_for"], "chart");
+
+    let after = json!({ "markdown": "见图 ![chart](kernova:img1)" });
+    edit(&mut doc, "insert_paragraphs", after);
+    let last = read(&doc, "read_paragraphs", format)["paragraphs"][2].clone();
+    assert_eq!(last["markdown"], "见图 ![chart](kernova:img1)");
+    assert_eq!(doc.images().len(), 1);
+}
+
 #[test]
 fn pictures_are_inserted_read_and_shown_again_by_markdown() {
     let mut doc = doc("正文\n");

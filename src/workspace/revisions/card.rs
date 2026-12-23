@@ -6,7 +6,7 @@ use crate::workspace::byline::Byline;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
-use kernova_document::TrackedChange;
+use kernova_document::{TrackedChange, TrackedKind};
 use kernova_editor::{Editor, EditorEvent, Resolved, SCROLLBAR_WIDTH};
 use neo_ui::Button;
 use std::time::Duration;
@@ -173,6 +173,16 @@ impl ChangeCard {
         cx.notify();
     }
 
+    /// Goes to the other end of what was moved, and shows its card there.
+    fn go_to(&mut self, change: TrackedChange, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_hovered = false;
+        self.editor.update(cx, |editor, cx| {
+            editor.go_to_change(&change, window, cx);
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        self.show_by_text(change, cx);
+    }
+
     fn draw(&self, change: &TrackedChange, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let editor = self.editor.read(cx);
@@ -184,6 +194,21 @@ impl ChangeCard {
             said += &format!("，{}", written.short);
         }
         let before = put_in_by(doc, change);
+        let other_end = editor.other_end(change);
+        let go = other_end.map(|other| {
+            let label = match change.kind {
+                TrackedKind::MovedAway => "转到新处",
+                _ => "转到原处",
+            };
+            Button::new("go-to-other-end")
+                .ghost()
+                .xsmall()
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_to(other.clone(), window, cx);
+                }))
+        });
+        let both = go.is_some().then_some("接受或拒绝时，两处会一起处理。");
         let muted = theme.muted_foreground;
         v_flex()
             .id("change-card")
@@ -206,6 +231,7 @@ impl ChangeCard {
             .child(by.draw("change-time", cx))
             .child(div().text_sm().whitespace_normal().child(did))
             .children(before.map(|before| div().text_xs().text_color(muted).child(before)))
+            .children(both.map(|both| div().text_xs().text_color(muted).child(both)))
             .child(
                 h_flex()
                     .gap_2()
@@ -228,7 +254,8 @@ impl ChangeCard {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.resolve(false, window, cx)),
                             ),
-                    ),
+                    )
+                    .children(go),
             )
             .test_support()
             .into_any_element()

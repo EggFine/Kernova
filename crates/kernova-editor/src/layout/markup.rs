@@ -1,7 +1,12 @@
 //! How tracked changes show, and the colours that say whose they are.
 
 use gpui_kit::{Hsla, rgb};
-use kernova_document::{Author, Block, Document, Paragraph, Stamp, View};
+use kernova_document::{
+    Author, Block, Document, LineId, MoveId, Paragraph, Stamp, TableDef, TableId, TableRow,
+    TrackedChange, TrackedEdit, View,
+};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 /// How the tracked changes of a text show, as Word names them.
@@ -43,6 +48,7 @@ impl Markup {
 pub struct Look {
     pub markup: Markup,
     pub authors: AuthorColors,
+    pub moves: Moves,
 }
 
 impl Look {
@@ -51,7 +57,62 @@ impl Look {
         Look {
             markup,
             authors: AuthorColors::of(doc, 0),
+            moves: Moves::of(&doc.tracked_changes()),
         }
+    }
+
+    /// Whether what was put in or taken out was moved.
+    pub(crate) fn is_moved(&self, edit: &TrackedEdit) -> bool {
+        edit.moved.is_some_and(|id| self.moves.0.contains(&id))
+    }
+
+    /// The colour of what was put in or taken out: that of who did it, or if
+    /// it was moved, one that says so.
+    pub(crate) fn color_of(&self, edit: &TrackedEdit) -> Hsla {
+        match self.is_moved(edit) {
+            true => rgb(MOVED_COLOR).into(),
+            false => self.authors.color(&edit.by.author),
+        }
+    }
+}
+
+/// What was moved, of which both ends are there. If one is gone, the other
+/// is text that was put in or taken out as any other.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moves(Rc<BTreeSet<MoveId>>);
+
+impl Moves {
+    pub fn of(changes: &[TrackedChange]) -> Self {
+        Moves(Rc::new(
+            changes.iter().filter_map(|change| change.moved).collect(),
+        ))
+    }
+
+    /// Whether a block has text of something that is in only one of the two.
+    pub(super) fn tell_apart(&self, other: &Moves, block: &Block) -> bool {
+        let Some(paragraph) = block.as_paragraph().filter(|_| self != other) else {
+            return false;
+        };
+        let mut moved = edits_of(paragraph).filter_map(|edit| edit.moved);
+        moved.any(|id| self.0.contains(&id) != other.0.contains(&id))
+    }
+}
+
+/// The green of what was moved, as in Word.
+const MOVED_COLOR: u32 = 0x007A33;
+
+/// What is behind the rows of a table that were put in, and behind those
+/// that were taken out: the light blue and pink of Word. Text in the
+/// colours of the authors can be read on both.
+const INSERTED_ROW: u32 = 0xE3F0FC;
+const DELETED_ROW: u32 = 0xFCE8EC;
+
+/// What is behind a row of a table, if it was put in or taken out.
+pub(super) fn row_tint(row: &TableRow) -> Option<Hsla> {
+    match (row.deleted(), row.inserted()) {
+        (Some(_), _) => Some(rgb(DELETED_ROW).into()),
+        (None, Some(_)) => Some(rgb(INSERTED_ROW).into()),
+        (None, None) => None,
     }
 }
 
@@ -59,7 +120,7 @@ impl Look {
 /// come. On white each has a contrast of at least 4.5 to 1, and two that
 /// follow each other can be told apart without seeing red and green.
 pub(crate) const AUTHOR_COLORS: [u32; 8] = [
-    0x307E6E, 0x4D2489, 0xB93131, 0x14527B, 0x603010, 0x951863, 0x71601E, 0x9E31B9,
+    0x2B7364, 0x4D2489, 0xB93131, 0x14527B, 0x603010, 0x951863, 0x71601E, 0x9E31B9,
 ];
 
 /// One of the authors' colours: on the paper, and where a card says who it
@@ -91,6 +152,9 @@ impl AuthorColors {
         for (_, paragraph) in doc.all_paragraphs() {
             colors.meet_all(paragraph);
         }
+        for table in doc.tables().values() {
+            colors.meet_rows(table);
+        }
         colors
     }
 
@@ -118,6 +182,17 @@ impl AuthorColors {
         }
     }
 
+    /// Takes in whoever put in rows of a table or took them out.
+    pub(crate) fn meet_rows(&mut self, table: &TableDef) {
+        let edits = table
+            .rows
+            .iter()
+            .flat_map(|row| [row.inserted(), row.deleted()]);
+        for edit in edits.flatten() {
+            self.meet(&edit.by.author);
+        }
+    }
+
     /// The colour of an author. Someone who has written nothing has the one
     /// they would get.
     pub fn color(&self, author: &Author) -> Hsla {
@@ -131,23 +206,79 @@ impl AuthorColors {
     }
 }
 
-/// Who made the tracked changes of a paragraph.
-fn made_by(paragraph: &Paragraph) -> impl Iterator<Item = &Stamp> {
+/// What was put in or taken out of a paragraph: its text and the mark that
+/// ends it.
+fn edits_of(paragraph: &Paragraph) -> impl Iterator<Item = &TrackedEdit> {
     let marks = [paragraph.mark_inserted(), paragraph.mark_deleted()];
-    let marks = marks.into_iter().flatten().map(|edit| &edit.by);
-    let formatted = paragraph.formatted().map(|was| &was.by);
-    let runs = paragraph.runs.iter().flat_map(|run| {
-        let edits = [run.props.inserted(), run.props.deleted()];
-        let formatted = run.props.formatted().map(|was| &was.by);
-        let edits = edits.into_iter().flatten().map(|edit| &edit.by);
-        edits.chain(formatted)
-    });
-    runs.chain(marks).chain(formatted)
+    let runs = paragraph.runs.iter();
+    let runs = runs.flat_map(|run| [run.props.inserted(), run.props.deleted()]);
+    runs.chain(marks).flatten()
 }
 
-/// The blocks among `blocks` that have tracked changes.
+/// Who made the tracked changes of a paragraph.
+fn made_by(paragraph: &Paragraph) -> impl Iterator<Item = &Stamp> {
+    let edits = edits_of(paragraph).map(|edit| &edit.by);
+    let runs = paragraph.runs.iter();
+    let formatted = runs.filter_map(|run| Some(&run.props.formatted()?.by));
+    let of_paragraph = paragraph.formatted().map(|was| &was.by);
+    edits.chain(formatted).chain(of_paragraph)
+}
+
+/// Whether a block has tracked changes of its own.
 pub(super) fn is_tracked(block: &Block) -> bool {
     block.as_paragraph().is_some_and(Paragraph::has_tracked)
+}
+
+/// The rows of the tables of a document that were put in or taken out, seen
+/// to for a table once something asks for it.
+pub(super) struct TrackedRows<'a> {
+    doc: &'a Document,
+    known: RefCell<HashMap<TableId, Rc<HashMap<LineId, &'a TableRow>>>>,
+}
+
+impl<'a> TrackedRows<'a> {
+    pub fn new(doc: &'a Document) -> Self {
+        TrackedRows {
+            doc,
+            known: RefCell::default(),
+        }
+    }
+
+    pub fn table(&self, id: TableId) -> Option<&'a TableDef> {
+        self.doc.table(id)
+    }
+
+    fn of(&self, id: TableId) -> Rc<HashMap<LineId, &'a TableRow>> {
+        let mut known = self.known.borrow_mut();
+        let rows = known.entry(id).or_insert_with(|| {
+            let rows = self.table(id).into_iter().flat_map(|table| &table.rows);
+            let tracked = rows.filter(|row| !row.tracked.is_empty());
+            Rc::new(tracked.map(|row| (row.id, row)).collect())
+        });
+        rows.clone()
+    }
+
+    /// The tables with any.
+    pub fn tables(&self) -> impl Iterator<Item = TableId> {
+        let all = self.doc.tables().keys().copied();
+        all.filter(|id| self.has_any(*id))
+    }
+
+    /// Whether any row of a table is one.
+    pub fn has_any(&self, id: TableId) -> bool {
+        !self.of(id).is_empty()
+    }
+
+    /// The row a block is in, if it is one.
+    pub fn row(&self, block: &Block) -> Option<&'a TableRow> {
+        let cell = block.as_paragraph()?.cell?;
+        self.of(cell.table).get(&cell.row).copied()
+    }
+
+    /// Whether a view does not show all of a table.
+    pub fn leaves_out(&self, id: TableId, view: View) -> bool {
+        self.of(id).values().any(|row| !row.is_shown(view))
+    }
 }
 
 #[cfg(test)]
@@ -209,12 +340,17 @@ mod tests {
     }
 
     #[test]
-    fn authors_colors_can_be_read_on_paper() {
-        for color in AUTHOR_COLORS {
+    fn authors_colors_can_be_read_on_paper_and_in_tracked_rows() {
+        let light = |color| {
             let [r, g, b] = parts(color);
-            let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            let contrast = 1.05 / (light + 0.05);
-            assert!(contrast >= 4.5, "{color:06X}: {contrast:.2}");
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        for color in AUTHOR_COLORS.into_iter().chain([MOVED_COLOR]) {
+            for behind in [0xFFFFFF, INSERTED_ROW, DELETED_ROW] {
+                let contrast = (light(behind) + 0.05) / (light(color) + 0.05);
+                let on = format!("{color:06X} on {behind:06X}");
+                assert!(contrast >= 4.5, "{on}: {contrast:.2}");
+            }
         }
     }
 

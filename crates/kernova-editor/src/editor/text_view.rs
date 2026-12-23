@@ -106,6 +106,18 @@ impl TextView {
         (&self.layout.pages[page].cells, self.corner())
     }
 
+    /// The first paragraph of the cell at a point on a page, if its row shows
+    /// as one that was put in or taken out.
+    pub fn tracked_cell_at(&self, page: usize, at: Point<Pixels>) -> Option<BlockId> {
+        let (cells, corner) = self.cells(page);
+        let at = at - corner;
+        let cell = cells.iter().find(|cell| cell.bounds.contains(&at))?;
+        cell.tint?;
+        let page = if self.on.is_some() { 0 } else { page };
+        let line = self.layout.pages[page].lines.get(cell.lines.start)?;
+        Some(line.block)
+    }
+
     /// Rectangles covering the text between two positions in the order of
     /// the text, on the pages `pages`.
     pub fn range_rects(

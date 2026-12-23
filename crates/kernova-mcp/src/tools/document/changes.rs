@@ -10,8 +10,8 @@ use super::styles::text_info;
 use super::text::char_offset;
 use super::*;
 use kernova_document::{
-    IMAGE_CHAR, ListRef, Moment, ParagraphFormat, Position, RunProps, Shown, Stamp, TrackedChange,
-    TrackedKind, View,
+    IMAGE_CHAR, ListRef, Moment, ParagraphFormat, Position, RunProps, Shown, Stamp, TableRow,
+    TrackedChange, TrackedKind, View,
 };
 use serde_json::Map;
 use std::cmp::Ordering;
@@ -27,7 +27,7 @@ pub(super) const TOOLS: &[Tool<Document>] = &[
     Tool {
         name: "get_changes",
         title: "Read tracked changes",
-        description: "Lists the document's tracked changes in the order of the text: what was inserted, deleted or formatted, by whom and when, and which are still to be accepted or rejected. Every other tool shows and edits the text as it is with all of them accepted, so deleted text is only seen here. Each has an id for resolve_changes, which holds until the text it is on changes. Also tells whether changes are being tracked now.",
+        description: "Lists the document's tracked changes in the order of the text: what was inserted, deleted, moved or formatted, by whom and when, and which are still to be accepted or rejected. Every other tool shows and edits the text as it is with all of them accepted, so deleted text is only seen here. Something moved has two ends, moved_away and moved_here, each with the id of the other: accepting or rejecting one does both. Rows of a table put in or taken out have table_rows. Each has an id for resolve_changes, which holds until the text it is on changes. Also tells whether changes are being tracked now.",
         properties: || {
             json!({
                 "author": { "type": "string", "description": "List only the changes of the person with this name." },
@@ -207,6 +207,8 @@ fn kind_name(kind: TrackedKind) -> &'static str {
     match kind {
         TrackedKind::Inserted => "inserted",
         TrackedKind::Deleted => "deleted",
+        TrackedKind::MovedAway => "moved_away",
+        TrackedKind::MovedHere => "moved_here",
         TrackedKind::Formatted => "formatted",
         TrackedKind::ParagraphFormatted => "paragraph_formatted",
     }
@@ -229,12 +231,13 @@ fn get_changes(args: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     let doc = open.whole;
     let author = args.str("author")?.map(str::trim);
     let from = args.integer("from", 0, u64::MAX)?.unwrap_or(0) as usize;
-    let changes = doc.tracked_changes().into_iter();
-    let changes: Vec<TrackedChange> = changes
+    let all = doc.tracked_changes();
+    let changes = all.iter();
+    let changes: Vec<&TrackedChange> = changes
         .filter(|change| author.is_none_or(|author| change.by.author.name() == author))
         .collect();
     let listed = changes.iter().skip(from).take(MOST_LISTED);
-    let listed: Vec<Value> = listed.map(|change| describe(doc, change)).collect();
+    let listed: Vec<Value> = listed.map(|change| describe(doc, &all, change)).collect();
     let mut answer = json!({
         "tracking": doc.settings().track_changes,
         "total": changes.len(),
@@ -246,7 +249,31 @@ fn get_changes(args: &Args, open: &OpenDocument) -> Result<Value, ToolError> {
     Ok(answer)
 }
 
-fn describe(doc: &Document, change: &TrackedChange) -> Value {
+/// How many rows of a table a change put in or took out, if that is all it
+/// did, and whether they are all of the table.
+pub fn rows_of_change(doc: &Document, change: &TrackedChange) -> Option<(usize, bool)> {
+    let cell = |at: Position| doc.paragraph(at.block)?.cell;
+    let (first, last) = (cell(change.range.start)?, cell(change.range.end)?);
+    let table = doc
+        .table(first.table)
+        .filter(|_| first.table == last.table)?;
+    let rows = table.row_index(first.row)?..=table.row_index(last.row)?;
+    let is_by = |row: &TableRow| {
+        let edit = match change.kind {
+            TrackedKind::Inserted => row.inserted(),
+            TrackedKind::Deleted => row.deleted(),
+            _ => None,
+        };
+        edit.is_some_and(|edit| edit.by.author == change.by.author)
+    };
+    let count = table.rows.get(rows)?.iter().map(is_by);
+    let count = count
+        .map(|is_by| is_by.then_some(1))
+        .sum::<Option<usize>>()?;
+    Some((count, count == table.rows.len()))
+}
+
+fn describe(doc: &Document, all: &[TrackedChange], change: &TrackedChange) -> Value {
     let start = change.range.start;
     let mut told = Map::new();
     told.insert("id".into(), json!(change_id(change)));
@@ -271,7 +298,18 @@ fn describe(doc: &Document, change: &TrackedChange) -> Value {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,
     };
-    if text.trim_matches('\n').is_empty() && change.kind != TrackedKind::ParagraphFormatted {
+    let rows = rows_of_change(doc, change);
+    if let Some((rows, _)) = rows {
+        told.insert("table_rows".into(), json!(rows));
+    }
+    let is_of_other = |other: &&TrackedChange| {
+        change.moved.is_some() && other.moved == change.moved && other.kind != change.kind
+    };
+    if let Some(other) = all.iter().find(is_of_other) {
+        told.insert("other_end".into(), json!(change_id(other)));
+    }
+    let is_mark = rows.is_none() && change.kind != TrackedKind::ParagraphFormatted;
+    if is_mark && text.trim_matches('\n').is_empty() {
         told.insert("paragraph_mark".into(), json!(true));
     } else {
         told.insert("text".into(), json!(text));

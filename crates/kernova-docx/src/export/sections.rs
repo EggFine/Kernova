@@ -110,6 +110,12 @@ pub(super) fn write_section(w: &mut Writer, section: &Section, pages: &PageTexts
             }
         }
     }
+    write_section_settings(w, section);
+    w.close("w:sectPr");
+}
+
+/// What a `w:sectPr` says besides its headers and footers.
+pub(crate) fn write_section_settings(w: &mut Writer, section: &Section) {
     let start = match section.start {
         SectionStart::NextPage => None,
         SectionStart::Continuous => Some("continuous"),
@@ -154,5 +160,4 @@ pub(super) fn write_section(w: &mut Writer, section: &Section, pages: &PageTexts
     if section.different_first_page {
         w.empty("w:titlePg", &[]);
     }
-    w.close("w:sectPr");
 }

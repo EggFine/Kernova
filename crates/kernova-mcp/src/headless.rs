@@ -7,7 +7,7 @@
 
 use crate::tools::{self, Args, Open, PdfMarks, Prepared, ToolError};
 use kernova_document::{Document, History, Origin, Range};
-use kernova_format::Format;
+use kernova_format::{FileStamp, Format};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,8 @@ pub(crate) struct HeadlessDocument {
     /// What could not be imported from the file, which saving over it
     /// would lose.
     dropped: Vec<String>,
+    /// The file as it was when it was opened or saved here.
+    stamp: Option<FileStamp>,
 }
 
 impl HeadlessDocument {
@@ -49,6 +51,7 @@ impl HeadlessDocument {
             file: None,
             modified: false,
             dropped: Vec::new(),
+            stamp: None,
         }
     }
 
@@ -203,6 +206,7 @@ impl HeadlessDocument {
         if is_pdf(&path) {
             return self.open_pdf(&path);
         }
+        let stamp = FileStamp::of(&path);
         match kernova_format::open(&path) {
             Err(error) => (
                 Err(format!("Could not open {}: {error}", path.display())),
@@ -212,13 +216,20 @@ impl HeadlessDocument {
                 self.doc = imported.document;
                 self.history.clear();
                 self.modified = false;
-                self.dropped = imported.warnings.clone();
-                let answer = json!({
+                self.dropped = format.lost_on_saving(&imported.warnings);
+                self.stamp = stamp;
+                let mut answer = json!({
                     "opened": path.display().to_string(),
                     "format": format_name(format),
                     "paragraphs": self.doc.blocks().len(),
                     "warnings": imported.warnings,
                 });
+                if !imported.kept.is_empty() {
+                    answer["not_shown"] = json!(imported.kept);
+                    answer["note"] = json!(
+                        "What is listed in `not_shown` is in the file but not in this document. Saving as .docx or .knd keeps it."
+                    );
+                }
                 self.file = Some((path, format));
                 (Ok(answer), true)
             }
@@ -246,6 +257,7 @@ impl HeadlessDocument {
         self.modified = true;
         self.dropped = imported.warnings.clone();
         self.file = None;
+        self.stamp = None;
         let answer = json!({
             "opened": path.display().to_string(),
             "format": "pdf",
@@ -303,12 +315,26 @@ impl HeadlessDocument {
                 false,
             );
         }
-        if let Err(error) = kernova_format::save(&path, format, &self.doc) {
+        let is_outdated = |stamp: &FileStamp| stamp.is_outdated(&path);
+        if self.is_own_file(&path) && self.stamp.as_ref().is_some_and(is_outdated) && !overwrite {
             return (
-                Err(format!("Could not save {}: {error}", path.display())),
+                Err(format!(
+                    "{} was changed by another program since it was opened here. Save to another path, or pass overwrite: true to replace it anyway.",
+                    path.display()
+                )),
                 false,
             );
         }
+        let loses_macros = kernova_format::loses_macros(&path, format, &self.doc);
+        let saved = match kernova_format::save(&path, format, &self.doc) {
+            Ok(saved) => saved,
+            Err(error) => {
+                return (
+                    Err(format!("Could not save {}: {error}", path.display())),
+                    false,
+                );
+            }
+        };
         let mut answer = json!({
             "saved": path.display().to_string(),
             "format": format_name(format),
@@ -318,6 +344,22 @@ impl HeadlessDocument {
                 "This format cannot hold all of Kernova's formatting; save as .knd to keep everything."
             );
         }
+        let mut lost = Vec::new();
+        if loses_macros {
+            lost.push("the macros, which only .docm and .dotm files can hold");
+        }
+        if saved.signature_removed {
+            lost.push("the digital signature, which was for the file before its changes");
+        }
+        if !lost.is_empty() {
+            answer["left_out"] = json!(lost);
+        }
+        if let Some(what) = saved.look_lost {
+            answer["looks_different"] = json!(format!(
+                "All of the content is in the file, but some formatting will look different when it is opened again ({what}); save as .knd to keep everything."
+            ));
+        }
+        self.stamp = FileStamp::of(&path);
         self.file = Some((path, format));
         self.modified = false;
         self.dropped.clear();
@@ -417,7 +459,7 @@ mod tests {
         let target = dir.join("报告.docx");
         let saved = ok(session.call("save_document", &json!({ "path": target.to_str() })));
         assert_eq!(saved["format"], "docx");
-        assert!(saved["note"].is_string());
+        assert!(saved.get("note").is_none() && saved.get("looks_different").is_none());
         // Saving again goes to the same file, which is now the document's own.
         ok(session.call("save_document", &json!({})));
         ok(session.call("save_document", &json!({ "path": target.to_str() })));

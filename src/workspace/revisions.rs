@@ -47,6 +47,7 @@ pub(super) fn kind_name(kind: TrackedKind) -> &'static str {
     match kind {
         TrackedKind::Inserted => "插入",
         TrackedKind::Deleted => "删除",
+        TrackedKind::MovedAway | TrackedKind::MovedHere => "移动",
         TrackedKind::Formatted | TrackedKind::ParagraphFormatted => "格式更改",
     }
 }

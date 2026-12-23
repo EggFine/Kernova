@@ -1,7 +1,6 @@
 //! Reading a PPTX package into a presentation.
 
 pub(crate) mod backgrounds;
-pub(crate) mod cards;
 pub(crate) mod images;
 pub(crate) mod looks;
 pub(crate) mod master;

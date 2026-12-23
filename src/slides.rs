@@ -1074,16 +1074,23 @@ impl PresentationWindow {
                             let known = file.stamp.clone();
                             return this.write_now(file, known, true, window, cx);
                         }
-                        if then_close {
+                        // The window stays open for them to decide.
+                        if let Some(message) = saved.look_message("knp") {
+                            this.notify(Toast::warning(message), window, cx);
+                        } else if then_close {
                             this.closing = true;
                             window.remove_window();
                         }
                     }
-                    Err(error) => this.notify(
-                        Toast::error(error.to_string()).title("保存失败"),
-                        window,
-                        cx,
-                    ),
+                    Err(error) => {
+                        this.notify(
+                            Toast::error(error.to_string()).title("保存失败"),
+                            window,
+                            cx,
+                        );
+                        // What could not be saved is not to wait for a copy.
+                        this.autosave(cx);
+                    }
                 }
                 cx.notify();
             });

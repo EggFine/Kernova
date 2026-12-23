@@ -3,12 +3,12 @@
 //! something on.
 
 use super::fields::FieldValues;
-use super::markup::{AuthorColors, Look, is_tracked};
+use super::markup::{AuthorColors, Look, TrackedRows, is_tracked};
 use super::pages::{Flow, FlowPoint, PageGeometry, PageStart};
 use super::paragraph::Context;
 use super::places::LineRef;
 use super::sections::{Edges, PAGE_KINDS, SectionLayout, Sheet};
-use super::shown::{ShownText, changed_in};
+use super::shown::{ShownText, Unit, changed_in, shown_table};
 use super::stories::Stories;
 use super::table::TableLayout;
 use super::{BlockLayout, CellPlace, DocumentLayout, ParagraphLayout, State};
@@ -65,7 +65,7 @@ impl DocumentLayout {
             text_system,
             look: &look,
         };
-        let shown = (look.markup.view()).map(|view| ShownText::new(doc.blocks(), view));
+        let shown = (look.markup.view()).map(|view| ShownText::new(doc, doc.blocks(), view));
         let len = shown.as_ref().map_or(doc.blocks(), |shown| &shown.blocks);
         let changes = all_new(len.len());
         layout.follow(source, shown, &changes);
@@ -109,7 +109,7 @@ impl DocumentLayout {
             look: &look,
         };
         let mut shown = self.shown.take();
-        let followed = (shown.as_mut()).map(|shown| shown.follow(doc.blocks(), changes));
+        let followed = (shown.as_mut()).map(|shown| shown.follow(doc, doc.blocks(), changes));
         self.follow(source, shown, followed.as_ref().unwrap_or(changes))
     }
 
@@ -138,22 +138,29 @@ impl DocumentLayout {
         let mut changes = Changes::default();
         let mut shown = self.shown.take();
         let view = look.markup.view();
+        let rows = TrackedRows::new(doc);
         if view != old.markup.view() {
-            let whole = vec![1; doc.blocks().len()];
-            let other = view.map(|view| ShownText::new(doc.blocks(), view));
-            let sizes = |shown: &Option<ShownText>| -> Vec<usize> {
-                let sizes = shown.as_ref().map(|shown| shown.sizes().to_vec());
-                sizes.unwrap_or_else(|| whole.clone())
+            let other = view.map(|view| ShownText::new(doc, doc.blocks(), view));
+            let whole = vec![Unit::BLOCK; doc.blocks().len()];
+            let units = |shown: &Option<ShownText>| -> Vec<Unit> {
+                let units = shown.as_ref().map(|shown| shown.units().to_vec());
+                units.unwrap_or_else(|| whole.clone())
             };
-            let (from, to) = (sizes(&shown), sizes(&other));
-            changes.blocks = ShownText::compare(doc.blocks(), &from, &to);
+            let (from, to) = (units(&shown), units(&other));
+            changes.blocks = ShownText::compare(&rows, doc.blocks(), &from, &to);
+            changes.tables = rows.tables().collect();
             // One can end where text is left out.
             changes.sections = !doc.sections().is_empty();
             shown = other;
-        } else if view.is_none() && !old.authors.is_within(&look.authors) {
+        } else if view.is_none() && old != look {
+            let has_new_colors = !old.authors.is_within(&look.authors);
+            let looks_other = |block: &Block| {
+                let is_tracked = || is_tracked(block) || rows.row(block).is_some();
+                has_new_colors && is_tracked() || look.moves.tell_apart(&old.moves, block)
+            };
             let blocks = doc.blocks().iter().enumerate();
-            let tracked = blocks.filter(|(_, block)| is_tracked(block));
-            changes.blocks = tracked
+            let changed = blocks.filter(|(_, block)| looks_other(block));
+            changes.blocks = changed
                 .map(|(index, _)| BlocksReplaced {
                     index,
                     removed: 1,
@@ -226,7 +233,7 @@ impl Source<'_> {
     ) -> DocumentLayout {
         let mut layout = DocumentLayout::empty(self.doc, self.look.clone());
         let view = self.look.markup.view();
-        let shown = view.map(|view| ShownText::new(blocks, view));
+        let shown = view.map(|view| ShownText::new(self.doc, blocks, view));
         let blocks = shown.as_ref().map_or(blocks, |shown| &shown.blocks);
         let changes = all_new(blocks.len());
         let mut update = Update::new(&mut layout, self, blocks, &changes);
@@ -307,6 +314,7 @@ impl<'a> Update<'a> {
     /// Lays out what is marked, places it, and says how much it was.
     fn lay_out(mut self, changes: &Changes) -> Relaid {
         self.take_in_blocks();
+        self.show_rows(&changes.tables);
         if self.lists {
             self.number(changes);
         }
@@ -540,6 +548,27 @@ impl<'a> Update<'a> {
         }
     }
 
+    /// Marks the text of tables that rows may have been put in or taken out
+    /// of, which shows on the text there.
+    fn show_rows(&mut self, tables: &BTreeSet<TableId>) {
+        if self.shown.is_some() || tables.is_empty() {
+            return;
+        }
+        let rows = TrackedRows::new(self.doc);
+        let has_tint = |id: &TableId| {
+            let old = self.layout.tables.get(id);
+            old.is_some_and(|old| old.rows.iter().any(|row| row.tint.is_some()))
+        };
+        let is_tracked = |id: &&TableId| rows.has_any(**id) || has_tint(id);
+        let tables: BTreeSet<TableId> = tables.iter().filter(is_tracked).copied().collect();
+        for (block, content) in self.layout.blocks.iter_mut().zip(self.blocks) {
+            let cell = content.as_paragraph().and_then(|paragraph| paragraph.cell);
+            if cell.is_some_and(|cell| tables.contains(&cell.table)) {
+                block.state = State::Stale;
+            }
+        }
+    }
+
     /// Counts the list items again, and marks those whose number changed.
     fn number(&mut self, changes: &Changes) {
         let mut counter = Counter::default();
@@ -594,10 +623,14 @@ impl<'a> Update<'a> {
             let cells = self.blocks[range.clone()]
                 .iter()
                 .filter_map(|block| block.as_paragraph()?.cell);
-            let table = self
-                .doc
-                .table(id)
-                .and_then(|grid| TableLayout::new(grid, cells, width));
+            let table = self.doc.table(id).and_then(|grid| {
+                let view = self.shown.map(|shown| shown.view);
+                let mut table = TableLayout::new(&shown_table(grid, view), cells, width)?;
+                if view.is_none() {
+                    table.tint(grid);
+                }
+                Some(table)
+            });
             let Some(table) = table else {
                 // No such table: its paragraphs are laid out as any others.
                 for block in &mut self.layout.blocks[range] {
@@ -636,6 +669,7 @@ impl<'a> Update<'a> {
     fn lay_out_paragraphs(&mut self) -> usize {
         let empty = Paragraph::default();
         let shown = self.shown;
+        let rows = TrackedRows::new(self.doc);
         let mut count = 0;
         for (block, content) in self.layout.blocks.iter_mut().zip(self.blocks) {
             if block.state != State::Stale {
@@ -653,11 +687,13 @@ impl<'a> Update<'a> {
                 let list = self.doc.list(item.list.list)?;
                 Some(marker(list, item))
             });
+            let row = rows.row(content);
             let context = Context {
                 doc: self.doc,
                 fonts: self.source.fonts,
                 text_system: self.source.text_system,
-                authors: &self.source.look.authors,
+                look: self.source.look,
+                row: row.filter(|_| shown.is_none()),
                 width: block.cell.map_or(block.room.width, |cell| cell.width),
                 height: block.room.height,
             };
@@ -673,7 +709,7 @@ impl<'a> Update<'a> {
             };
             match shown {
                 Some(shown) => mark_changed(shown.changed(content.id), &mut layout),
-                None => mark_changed(&changed_in(paragraph), &mut layout),
+                None => mark_changed(&changed_in(paragraph, row.is_some()), &mut layout),
             }
             layout.shift(block.cell.map_or(px(0.), |cell| cell.left));
             if self.story.is_some() {

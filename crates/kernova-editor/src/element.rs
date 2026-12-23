@@ -488,6 +488,11 @@ impl<'a> Painted<'a> {
     /// it all.
     fn paint(&self, frame: &Frame, page: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let repeated = self.page.repeated.iter().flat_map(|rows| &rows.cells);
+        for cell in self.page.cells.iter().chain(repeated.clone()) {
+            if let Some(tint) = cell.tint {
+                window.paint_quad(fill(self.view.bounds(cell.bounds), tint));
+            }
+        }
         for cell in self.page.cells.iter().chain(repeated) {
             paint_cell_edges(cell, self.view.bounds(cell.bounds), window);
         }

@@ -46,7 +46,7 @@ pub use editor::{
     TableCommand, TablePlace, change_case, comment_text, count_words, goes_round, new_style_id,
     next_case, next_font_size, style_to_look,
 };
-pub use layout::{AuthorColors, Look, Markup, author_color};
+pub use layout::{AuthorColors, Look, Markup, Moves, author_color};
 pub use style_sample::style_sample;
 
 /// Registers the editor's key bindings. Call once at startup.

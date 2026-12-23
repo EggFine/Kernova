@@ -7,7 +7,7 @@ use super::{
 };
 use crate::actions::*;
 use crate::element;
-use crate::layout::{self, AuthorColors, DocumentLayout, Markup, PageStory, pt};
+use crate::layout::{self, DocumentLayout, Look, Markup, PageStory, pt};
 use gpui_kit::{Bounds, Context, Hsla, Pixels, Point, Window, point, px};
 use kernova_document::{
     BlockId, Document, ImageId, PageEdge, Paragraph, Position, Range, RunProps, SectionStart,
@@ -429,7 +429,7 @@ impl Editor {
                 {
                     let marks = entry.insert(paragraph_marks(&self.doc, paragraph));
                     if self.look.markup == Markup::All {
-                        marks.show_change(paragraph, &self.look.authors);
+                        marks.show_change(paragraph, &self.look);
                     }
                     marks.section_break = paragraph.section.and_then(|id| {
                         let mut spans = self.doc.section_spans().into_iter();
@@ -556,7 +556,7 @@ pub(crate) fn paragraph_marks(doc: &Document, paragraph: &Paragraph) -> Paragrap
 
 impl ParagraphMarks {
     /// Shows what was done to the mark that ends a paragraph, as to text.
-    fn show_change(&mut self, paragraph: &Paragraph, authors: &AuthorColors) {
+    fn show_change(&mut self, paragraph: &Paragraph, look: &Look) {
         let (inserted, deleted) = (paragraph.mark_inserted(), paragraph.mark_deleted());
         let done = match (deleted, inserted) {
             (Some(edit), _) => Some((TrackedKind::Deleted, edit)),
@@ -565,7 +565,7 @@ impl ParagraphMarks {
         };
         if let Some((kind, edit)) = done {
             self.end_changed = Some(kind);
-            self.end.color = authors.color(&edit.by.author);
+            self.end.color = look.color_of(edit);
         }
     }
 }

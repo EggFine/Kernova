@@ -1,6 +1,6 @@
 //! Breaking a paragraph into shaped lines.
 
-use super::markup::AuthorColors;
+use super::markup::Look;
 use super::shaped::{char_xs, slice_runs};
 use super::{DEFAULT_FONT_SIZE_PT, pt, to_hsla};
 use crate::breaking::{self, BreakWidths, Item, LineEnd, can_break_between, is_east_asian};
@@ -11,7 +11,7 @@ use gpui_kit::{
     WindowTextSystem, px,
 };
 use kernova_document::{
-    Alignment, Document, IMAGE_CHAR, ImageId, LineSpacing, Paragraph, RunProps, StyleId,
+    Alignment, Document, IMAGE_CHAR, ImageId, LineSpacing, Paragraph, RunProps, StyleId, TableRow,
     TrackedEdit, VerticalAlign,
 };
 use std::ops::Range;
@@ -283,7 +283,8 @@ pub fn text_metrics(
         doc,
         fonts,
         text_system,
-        authors: &AuthorColors::default(),
+        look: &Look::default(),
+        row: None,
         width: px(0.),
         height: px(0.),
     };
@@ -296,8 +297,11 @@ pub(super) struct Context<'a> {
     pub doc: &'a Document,
     pub fonts: &'a FontBook,
     pub text_system: &'a WindowTextSystem,
-    /// In which colours tracked changes show.
-    pub authors: &'a AuthorColors,
+    /// How tracked changes show.
+    pub look: &'a Look,
+    /// The row of a table that what is laid out is in, if that shows as one
+    /// that was put in or taken out.
+    pub row: Option<&'a TableRow>,
     /// The width of what they are in: the page's text or a table cell.
     pub width: Pixels,
     /// The most height an image can take.
@@ -423,11 +427,12 @@ impl Context<'_> {
         // who took it out by the line through it. If only that was done, by
         // its colour too.
         let color = props.color.map_or(gpui_kit::black(), to_hsla);
-        let by = |edit: Option<&TrackedEdit>| Some(self.authors.color(&edit?.by.author));
-        let (inserted, deleted) = (run.inserted(), run.deleted());
+        let by = |edit: Option<&TrackedEdit>| Some(self.look.color_of(edit?));
+        let (inserted, deleted) = self.edits(run);
         let (inserted_by, deleted_by) = (by(inserted), by(deleted));
         let tracked = inserted_by.or(deleted_by);
-        let is_moved = |edit: Option<&TrackedEdit>| edit.is_some_and(|edit| edit.moved.is_some());
+        let is_moved =
+            |edit: Option<&TrackedEdit>| edit.is_some_and(|edit| self.look.is_moved(edit));
         let color = tracked.unwrap_or(color);
         let line = |is_set: Option<bool>| (is_set == Some(true)).then_some(color);
         TextStyle {
@@ -446,13 +451,25 @@ impl Context<'_> {
         }
     }
 
+    /// Who put text in, and who took it out: that alone, or the row of a
+    /// table that it is in.
+    fn edits<'b>(
+        &'b self,
+        run: &'b RunProps,
+    ) -> (Option<&'b TrackedEdit>, Option<&'b TrackedEdit>) {
+        let of_row = |edit: fn(&TableRow) -> Option<&TrackedEdit>| edit(self.row?);
+        (
+            run.inserted().or(of_row(TableRow::inserted)),
+            run.deleted().or(of_row(TableRow::deleted)),
+        )
+    }
+
     /// How an image shows that it was put in or taken out.
     fn image_mark(&self, paragraph: &Paragraph, offset: usize) -> Option<ImageMark> {
-        let props = run_at(paragraph, offset)?;
-        let deleted = props.deleted();
-        let edit = deleted.or(props.inserted())?;
+        let (inserted, deleted) = self.edits(run_at(paragraph, offset)?);
+        let edit = deleted.or(inserted)?;
         Some(ImageMark {
-            color: self.authors.color(&edit.by.author),
+            color: self.look.color_of(edit),
             is_deleted: deleted.is_some(),
         })
     }

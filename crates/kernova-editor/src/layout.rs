@@ -48,7 +48,7 @@ mod table;
 mod update;
 
 pub(crate) use markup::AUTHOR_COLORS;
-pub use markup::{AuthorColors, Look, Markup, author_color};
+pub use markup::{AuthorColors, Look, Markup, Moves, author_color};
 pub use pages::{Page, PageGeometry, PlacedLine, Region, RepeatedRows};
 pub use paragraph::{
     ImageMark, LineLayout, Marker, ParagraphLayout, PlacedImage, TextPiece, text_metrics,

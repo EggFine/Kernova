@@ -11,13 +11,13 @@
 //! Reading on moves the cursor, which brings the next pages into it.
 
 use super::{Editor, Selection};
-use crate::layout::{DocumentLayout, LineRef, Markup, PlacedLine};
+use crate::layout::{DocumentLayout, LineRef, Look, Markup, PlacedLine};
 use gpui_kit::accesskit::{self, Action, ActionData, Node, NodeId, Role, TextDirection};
 use gpui_kit::prelude::*;
 use gpui_kit::{A11ySubtreeBuilder, Bounds, Context, Div, Pixels, Point, Stateful, Window};
 use kernova_document::{
     BlockId, Document, IMAGE_CHAR, LINE_BREAK, PAGE_BREAK, PageEdge, Paragraph, Position, TableId,
-    TrackedKind,
+    TableRow, TrackedKind,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -157,7 +157,14 @@ impl AccessibleText {
     /// Adds the text of a page. Pages are added in order.
     fn add_page(&mut self, doc: &Document, layout: &DocumentLayout, page: usize, view: &View) {
         let content = &layout.pages[page];
+        // Where the changes are marked they are read out; elsewhere the text
+        // is as it shows.
+        let marks_changes = layout.look().markup == Markup::All;
         for (index, line) in content.lines.iter().enumerate() {
+            let shown = layout.shown_paragraph(line.block);
+            let shown = shown.or_else(|| doc.paragraph(line.block));
+            let in_row = shown.filter(|_| marks_changes);
+            let row_kind = in_row.and_then(|paragraph| row_kind(doc, paragraph));
             let cell = line.cell.map(|cell| {
                 let place = &content.cells[cell];
                 let bounds = view.rect(place.bounds);
@@ -168,10 +175,18 @@ impl AccessibleText {
                 let cell = self.node(key, Role::Cell, Some(row));
                 if let Some(grid) = doc.table(place.table) {
                     let node = &mut self.nodes[table].node;
-                    node.set_row_count(grid.rows.len());
+                    let view = layout.look().markup.view();
+                    let is_shown = |row: &&TableRow| view.is_none_or(|view| row.is_shown(view));
+                    node.set_row_count(grid.rows.iter().filter(is_shown).count());
                     node.set_column_count(grid.columns.len());
                 }
                 self.nodes[row].node.set_row_index(place.row);
+                if let Some(kind) = row_kind {
+                    self.nodes[row].node.set_description(match kind {
+                        TrackedKind::Deleted => "已删除的行",
+                        _ => "已插入的行",
+                    });
+                }
                 let node = &mut self.nodes[cell].node;
                 node.set_row_index(place.row);
                 node.set_column_index(place.column);
@@ -182,8 +197,6 @@ impl AccessibleText {
                 }
                 cell
             });
-            let shown = layout.shown_paragraph(line.block);
-            let shown = shown.or_else(|| doc.paragraph(line.block));
             let level = shown.and_then(|paragraph| doc.heading_level(paragraph));
             let role = match level {
                 Some(_) => Role::Heading,
@@ -193,11 +206,10 @@ impl AccessibleText {
             if let Some(level) = level {
                 self.nodes[paragraph].node.set_level(usize::from(level));
             }
-            // Where the changes are marked they are read out; elsewhere the
-            // text is as it shows.
-            let marks_changes = layout.look().markup == Markup::All;
-            let tracked = shown.filter(|shown| marks_changes && shown.has_tracked());
-            let tracked = tracked.map_or_else(Vec::new, tracked_text);
+            let tracked = shown.filter(|_| marks_changes);
+            let tracked = tracked.map_or_else(Vec::new, |shown| {
+                tracked_text(shown, row_kind, layout.look())
+            });
             let at = LineRef { page, line: index };
             self.add_line(at, layout, line, paragraph, &tracked, view);
         }
@@ -293,6 +305,8 @@ impl AccessibleText {
                     offset,
                     spoken: match kind {
                         Some(TrackedKind::Deleted) => "已删除：",
+                        Some(TrackedKind::MovedAway) => "已移走：",
+                        Some(TrackedKind::MovedHere) => "已移到这里：",
                         Some(_) => "已插入：",
                         None => "（改动结束）",
                     },
@@ -484,19 +498,37 @@ struct Character<'a> {
 
 /// What of a paragraph's text was put in or taken out, in order. Of text
 /// that was both it is said that it is gone.
-fn tracked_text(paragraph: &Paragraph) -> Vec<(Range<usize>, TrackedKind)> {
+fn tracked_text(
+    paragraph: &Paragraph,
+    row: Option<TrackedKind>,
+    look: &Look,
+) -> Vec<(Range<usize>, TrackedKind)> {
     let mut at = 0;
     let runs = paragraph.runs.iter().filter_map(|run| {
         let range = at..at + run.text.len();
         at = range.end;
         let kind = match (run.props.deleted(), run.props.inserted()) {
+            (Some(edit), _) if look.is_moved(edit) => TrackedKind::MovedAway,
             (Some(_), _) => TrackedKind::Deleted,
+            (None, Some(edit)) if look.is_moved(edit) => TrackedKind::MovedHere,
             (None, Some(_)) => TrackedKind::Inserted,
-            (None, None) => return None,
+            (None, None) => row?,
         };
         Some((range, kind))
     });
     runs.collect()
+}
+
+/// What was done to the row of a table that a cell's paragraph is in.
+fn row_kind(doc: &Document, paragraph: &Paragraph) -> Option<TrackedKind> {
+    let cell = paragraph.cell?;
+    let mut rows = doc.table(cell.table)?.rows.iter();
+    let row = rows.find(|row| row.id == cell.row)?;
+    match (row.deleted(), row.inserted()) {
+        (Some(_), _) => Some(TrackedKind::Deleted),
+        (None, Some(_)) => Some(TrackedKind::Inserted),
+        (None, None) => None,
+    }
 }
 
 /// The text to read out for a character of the document.
@@ -836,7 +868,7 @@ mod tests {
                 gpui_kit::platform::current_text_system(),
             )));
             let fonts = FontBook::new(text_system.all_font_names());
-            let look = crate::layout::Look::of(&doc, markup);
+            let look = Look::of(&doc, markup);
             let layout = DocumentLayout::with_look(&doc, look, &fonts, &text_system);
             let mut text = describe(&doc, &layout, 0..1);
             text.select(&layout, Selection::collapsed(Position::new(first, 9)));
@@ -857,6 +889,45 @@ mod tests {
         assert_eq!((simple.as_str(), next.as_str()), ("一五三四六\n", "三"));
         let (original, next) = read(Markup::Original);
         assert_eq!((original.as_str(), next.as_str()), ("一二三四\n六\n", "三"));
+    }
+
+    #[test]
+    fn what_was_moved_and_rows_put_in_or_taken_out_are_read_out_as_such() {
+        let mut builder = Document::builder();
+        for text in ["一", "二", "三"] {
+            builder.push(Paragraph::with_text(text));
+        }
+        let mut doc = builder.build();
+        let ids: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+        doc.edit(Origin::User, |tx| {
+            let grid = TableDef::new(2, 1, 200.0);
+            tx.insert_table(Position::new(ids[2], 3), grid)?;
+            let cell = tx
+                .doc()
+                .paragraphs()
+                .filter(|(_, p)| p.cell.is_some())
+                .nth(1);
+            let cell = Position::new(cell.unwrap().0, 0);
+            tx.insert_text(cell, "四")?;
+            tx.update_settings(|settings| settings.track_changes = true)
+        })
+        .unwrap();
+        let cells: Vec<_> = (doc.paragraphs())
+            .filter_map(|(_, paragraph)| paragraph.cell)
+            .collect();
+        let by = Stamp::new("甲", Moment::new(0, 0));
+        doc.edit_by(Origin::User, by, |tx| {
+            tx.move_blocks(ids[0], ids[0], Some(ids[1]))?;
+            tx.remove_rows(cells[1].table, &[cells[1].row])
+        })
+        .unwrap();
+        let layout = lay_out(&doc);
+        let mut text = describe(&doc, &layout, 0..1);
+        let tree = tree(&mut text);
+        let all = tree.state().root().document_range().text();
+        let moved = "已移走：一\n二\n已移到这里：一\n三\n";
+        assert!(all.starts_with(moved), "{all}");
+        assert!(all.contains("已删除：四"), "{all}");
     }
 
     #[test]

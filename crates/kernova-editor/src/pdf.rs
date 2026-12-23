@@ -205,6 +205,13 @@ impl<'a> Writer<'a> {
 
     fn lines(&mut self, surface: &mut Surface<'_>, cells: &[CellBox], lines: &[PlacedLine]) {
         for cell in cells {
+            if let Some(tint) = cell.tint {
+                let (x, y) = (pt(cell.bounds.left()), pt(cell.bounds.top()));
+                let (w, h) = (pt(cell.bounds.size.width), pt(cell.bounds.size.height));
+                rect(surface, x, y, w, h, fill(tint));
+            }
+        }
+        for cell in cells {
             self.cell_edges(surface, cell);
         }
         for line in lines {

@@ -159,8 +159,11 @@ pub struct RecoverySession {
 impl RecoverySession {
     /// Writes a copy of the document, replacing the last one.
     pub fn save(&self, doc: &Document, info: &RecoveryInfo) -> io::Result<()> {
-        kernova_format::save(&self.dir.path(&self.id, "knd"), Format::Native, doc)
-            .map_err(io::Error::other)?;
+        kernova_format::save_copy(
+            &self.dir.path(&self.id, CopyKind::Document.extension()),
+            doc,
+        )
+        .map_err(io::Error::other)?;
         self.note(&RecoveryInfo {
             kind: CopyKind::Document,
             ..info.clone()

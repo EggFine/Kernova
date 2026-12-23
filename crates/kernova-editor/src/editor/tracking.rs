@@ -2,7 +2,7 @@
 //! which there are, and going through them to accept or reject them.
 
 use super::{Editor, EditorEvent, Selection, per_block::PerBlock};
-use crate::layout::{Look, Markup};
+use crate::layout::{Look, Markup, Moves};
 use gpui_kit::{App, Bounds, Context, Pixels, Point, Window, px};
 use kernova_document::{
     Author, Block, Changes, EditError, Origin, Paragraph, Position, Range, Shown, Stamp, StoryId,
@@ -83,8 +83,8 @@ fn tracked_on(block: &Block) -> Vec<TrackedRange> {
 /// more than who had put it in, and either more than how it looks.
 fn is_over(kind: TrackedKind) -> u8 {
     match kind {
-        TrackedKind::Deleted => 3,
-        TrackedKind::Inserted => 2,
+        TrackedKind::Deleted | TrackedKind::MovedAway => 3,
+        TrackedKind::Inserted | TrackedKind::MovedHere => 2,
         TrackedKind::Formatted => 1,
         TrackedKind::ParagraphFormatted => 0,
     }
@@ -253,6 +253,10 @@ impl Editor {
         for (_, paragraph) in self.doc.all_paragraphs() {
             self.look.authors.meet_all(paragraph);
         }
+        for table in self.doc.tables().values() {
+            self.look.authors.meet_rows(table);
+        }
+        self.look.moves = Moves::default();
         if self.doc.has_tracked_changes() {
             self.tracking.by_block = Some(PerBlock::new(&self.doc, tracked_on));
             self.line_up_tracked();
@@ -275,6 +279,12 @@ impl Editor {
             if is_tracked(paragraph) {
                 has_new = true;
                 self.look.authors.meet_all(paragraph);
+            }
+        }
+        for table in &changes.tables {
+            if let Some(table) = self.doc.table(*table) {
+                has_new |= table.rows.iter().any(|row| !row.tracked.is_empty());
+                self.look.authors.meet_rows(table);
             }
         }
         for story in &changes.stories {
@@ -312,6 +322,7 @@ impl Editor {
         if changes.is_empty() {
             self.tracking.by_block = None;
         }
+        self.look.moves = Moves::of(&changes);
         self.tracking.changes = changes.into();
     }
 
@@ -374,10 +385,31 @@ impl Editor {
         }
     }
 
-    /// The change on the character at a point of the window.
+    /// The change on the character at a point of the window, or else on the
+    /// row of a table there.
     fn change_at(&self, at: Point<Pixels>) -> Option<TrackedChange> {
-        let (start, end) = self.character_at(at)?;
-        self.change_between(start, end, true)
+        let on_text = self.character_at(at);
+        let on_text = on_text.and_then(|(start, end)| self.change_between(start, end, true));
+        on_text.or_else(|| self.row_change_at(at))
+    }
+
+    fn row_change_at(&self, at: Point<Pixels>) -> Option<TrackedChange> {
+        if !self.viewport.contains(&at) {
+            return None;
+        }
+        let layout = self.layout.as_ref()?;
+        let (page, at) = self.on_page(layout, self.to_content(at));
+        let block = self.text_view()?.tracked_cell_at(page, at)?;
+        let end = Position::new(block, self.doc.paragraph(block)?.len());
+        self.change_between(Position::new(block, 0), end, true)
+    }
+
+    /// The other end of what was moved, for one.
+    pub fn other_end(&self, change: &TrackedChange) -> Option<TrackedChange> {
+        let id = change.moved?;
+        let mut changes = self.tracking.changes.iter();
+        let other = changes.find(|other| other.moved == Some(id) && other.kind != change.kind);
+        other.cloned()
     }
 
     /// Where in the window the text of a change is that shows: its part on
@@ -396,14 +428,16 @@ impl Editor {
             let size = rect.size.map(|side| side * self.zoom());
             Bounds::new(corner + rect.origin * self.zoom(), size)
         });
-        in_window.min_by(|a, b| {
+        let nearest = in_window.min_by(|a, b| {
             let far = |rect: &Bounds<Pixels>| {
                 let x = (rect.left() - near.x).max(near.x - rect.right());
                 let y = (rect.top() - near.y).max(near.y - rect.bottom());
                 f32::from(x).max(0.).hypot(f32::from(y).max(0.))
             };
             far(a).total_cmp(&far(b))
-        })
+        });
+        // An empty cell has no text to have a place.
+        nearest.or_else(|| self.window_caret(change.range.start))
     }
 
     /// Accepts or rejects changes, and goes to the next one if it was one

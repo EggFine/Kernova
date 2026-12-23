@@ -14,6 +14,7 @@ use kernova_document::{
 };
 use kernova_editor::fonts::FontBook;
 use kernova_editor::layout::{DocumentLayout, LineRef, Look, Markup, PlacedLine, TextPiece};
+use std::collections::HashSet;
 
 /// Small pages, so that a short document has many of them.
 fn small_page(numbers: &mut Numbers) -> PageSetup {
@@ -119,14 +120,15 @@ fn some_section(doc: &Document, numbers: &mut Numbers) -> SectionId {
     spans[numbers.below(spans.len())].id
 }
 
+const FIELDS: [FieldKind; 4] = [
+    FieldKind::PageNumber,
+    FieldKind::PageCount,
+    FieldKind::SectionPageCount,
+    FieldKind::SectionNumber,
+];
+
 fn some_field(numbers: &mut Numbers) -> FieldKind {
-    let kinds = [
-        FieldKind::PageNumber,
-        FieldKind::PageCount,
-        FieldKind::SectionPageCount,
-        FieldKind::SectionNumber,
-    ];
-    kinds[numbers.below(4)]
+    FIELDS[numbers.below(4)]
 }
 
 /// The text of a header or footer: a few lines, with a field in it.
@@ -196,14 +198,20 @@ fn change_sections(tx: &mut Tx<'_>, numbers: &mut Numbers) -> Result<(), EditErr
     Ok(())
 }
 
-/// One change of any kind a person or a program makes.
-fn change(tx: &mut Tx<'_>, lists: &[ListId], numbers: &mut Numbers) -> Result<(), EditError> {
+/// One change of any kind a person or a program makes. `fields` are those it
+/// can put in the text.
+fn change(
+    tx: &mut Tx<'_>,
+    lists: &[ListId],
+    fields: &[FieldKind],
+    numbers: &mut Numbers,
+) -> Result<(), EditError> {
     let at = somewhere(tx.doc(), numbers);
     let block: BlockId = at.block;
     match numbers.below(29) {
         24..=27 => change_sections(tx, numbers)?,
         28 => {
-            tx.insert_field(at, some_field(numbers).into())?;
+            tx.insert_field(at, fields[numbers.below(fields.len())].into())?;
         }
         0..=4 => {
             let length = 1 + numbers.below(12);
@@ -336,15 +344,16 @@ fn assert_same_pieces(a: &TextPiece, b: &TextPiece) {
     assert_eq!(glyphs(a), glyphs(b));
 }
 
-fn assert_same_lines(updated: &[PlacedLine], fresh: &[PlacedLine]) {
+fn assert_same_lines(updated: &[PlacedLine], fresh: &[PlacedLine], new: &HashSet<BlockId>) {
     let places = |lines: &[PlacedLine]| -> Vec<_> {
         lines
             .iter()
-            .map(|line| (line.block, line.line, line.at, line.cell))
+            .map(|line| (line.line, line.at, line.cell))
             .collect()
     };
     assert_eq!(places(updated), places(fresh));
     for (a, b) in updated.iter().zip(fresh) {
+        assert!(a.block == b.block || new.contains(&b.block));
         if a.line == 0 {
             assert_eq!(a.paragraph.text, b.paragraph.text);
             assert_eq!(a.paragraph.lines.len(), b.paragraph.lines.len());
@@ -396,6 +405,10 @@ fn assert_same_pages(
     [(doc, updated), (other, fresh)]: [(&Document, &DocumentLayout); 2],
     (text_system, fonts): &(WindowTextSystem, FontBook),
 ) {
+    // A cell that is there only because those above it that it was merged
+    // with are not has another id in a document without those.
+    let ids = other.paragraphs().map(|(id, _)| id);
+    let new: HashSet<BlockId> = ids.filter(|id| doc.paragraph(*id).is_none()).collect();
     assert_eq!(updated.page_count(), fresh.page_count());
     assert_eq!(
         (updated.width(), updated.height()),
@@ -421,14 +434,14 @@ fn assert_same_pages(
         for (a, b) in stories.iter().zip(&fresh_stories) {
             assert_eq!((a.story, a.edge, a.at), (b.story, b.edge, b.at));
             assert_eq!(a.layout.page_count(), 1);
-            assert_same_lines(&a.layout.pages[0].lines, &b.layout.pages[0].lines);
+            assert_same_lines(&a.layout.pages[0].lines, &b.layout.pages[0].lines, &new);
         }
         assert_eq!(a.cells, b.cells, "cells of page {page}");
-        assert_same_lines(&a.lines, &b.lines);
+        assert_same_lines(&a.lines, &b.lines, &new);
         assert_eq!(a.repeated.len(), b.repeated.len(), "page {page}");
         for (a, b) in a.repeated.iter().zip(&b.repeated) {
             assert_eq!(a.cells, b.cells, "repeated cells of page {page}");
-            assert_same_lines(&a.lines, &b.lines);
+            assert_same_lines(&a.lines, &b.lines, &new);
         }
     }
 }
@@ -454,7 +467,7 @@ fn edits_agree(seed: u64, steps: usize) {
                 continue;
             }
             // Some changes do not fit where they fall, and change nothing.
-            let edit = doc.edit(Origin::User, |tx| change(tx, &lists, &mut numbers));
+            let edit = doc.edit(Origin::User, |tx| change(tx, &lists, &FIELDS, &mut numbers));
             if let Ok((_, transaction)) = edit {
                 changes.append(transaction.changes(&doc));
                 done.push(transaction);
@@ -503,12 +516,14 @@ fn random_edits_agree_with_a_whole_layout_4() {
 /// Checks that what a layout shows is where it says it is in the document.
 fn assert_places(doc: &Document, layout: &DocumentLayout, view: View) {
     for (id, paragraph) in doc.paragraphs() {
+        let in_shown_row = doc.shows(id, view);
         let mut start = 0;
         for run in &paragraph.runs {
-            let is_shown = match view {
-                View::Final => run.props.deleted().is_none(),
-                View::Original => run.props.inserted().is_none(),
-            };
+            let is_shown = in_shown_row
+                && match view {
+                    View::Final => run.props.deleted().is_none(),
+                    View::Original => run.props.inserted().is_none(),
+                };
             for (at, c) in run.text.char_indices() {
                 let pos = Position::new(id, start + at);
                 let after = Position::new(id, start + at + c.len_utf8());
@@ -561,17 +576,21 @@ fn views_agree(seed: u64, steps: usize) {
         tx.update_settings(|settings| settings.track_changes = true)
     })
     .unwrap();
+    // Whether text fits on a page can hang on the number there, so that it is
+    // as right on that one as on the next. The two ways to get there compared
+    // here need not find the same one.
+    let fields = [FieldKind::SectionNumber];
     let look = |doc: &Document, markup| Look::of(doc, markup);
     let views = [Markup::Simple, Markup::Original];
     let mut layouts =
         views.map(|markup| DocumentLayout::with_look(&doc, look(&doc, markup), fonts, text_system));
     let mut turned = DocumentLayout::new(&doc, fonts, text_system);
-    let mut joined = 0;
+    let (mut joined, mut stood_in, mut moved, mut left_out) = (0, 0, 0, 0);
     for step in 0..steps {
         let mut changes = Changes::default();
         for _ in 0..1 + numbers.below(3) {
             let by = Stamp::new(["甲", "乙", "丙"][numbers.below(3)], Moment::new(0, 0));
-            let pick = numbers.below(14);
+            let pick = numbers.below(16);
             let edit = match pick {
                 0 | 1 => doc.edit(Origin::User, |tx| {
                     let at = somewhere(tx.doc(), &mut numbers);
@@ -583,7 +602,33 @@ fn views_agree(seed: u64, steps: usize) {
                         tx.reject_in(range)
                     }
                 }),
-                _ => doc.edit_by(Origin::User, by, |tx| change(tx, &lists, &mut numbers)),
+                2 | 3 => doc.edit_by(Origin::User, by, |tx| {
+                    let blocks = tx.doc().blocks();
+                    let first = numbers.below(blocks.len());
+                    let last = (first + numbers.below(3)).min(blocks.len() - 1);
+                    let after = numbers.below(blocks.len());
+                    let (first, last) = (blocks[first].id, blocks[last].id);
+                    let after = (after > 0).then(|| blocks[after].id);
+                    tx.move_blocks(first, last, after)
+                }),
+                // The top of cells that are one goes, and the rest stays.
+                4 => doc.edit_by(Origin::User, by, |tx| {
+                    let Some(id) = some_table(tx.doc(), &mut numbers) else {
+                        return Ok(());
+                    };
+                    let table = tx.doc().table(id).unwrap();
+                    let (rows, columns) = (table.rows.len(), table.columns.len());
+                    if rows < 3 {
+                        return Ok(());
+                    }
+                    let (row, column) = (numbers.below(rows - 1), numbers.below(columns));
+                    tx.merge_cells(id, row..row + 2, column..column + 1)?;
+                    let top = tx.doc().table(id).unwrap().rows[row].id;
+                    tx.remove_rows(id, &[top])
+                }),
+                _ => doc.edit_by(Origin::User, by, |tx| {
+                    change(tx, &lists, &fields, &mut numbers)
+                }),
             };
             if let Ok((_, transaction)) = edit {
                 changes.append(transaction.changes(&doc));
@@ -592,6 +637,12 @@ fn views_agree(seed: u64, steps: usize) {
         let ids: Vec<BlockId> = doc.blocks().iter().map(|block| block.id).collect();
         joined += (ids.iter())
             .filter(|id| doc.runs_on(**id, View::Final))
+            .count();
+        left_out += (ids.iter())
+            .filter(|id| !doc.shows(**id, View::Final))
+            .count();
+        moved += (doc.tracked_changes().iter())
+            .filter(|change| change.moved.is_some())
             .count();
         let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             for (layout, markup) in layouts.iter_mut().zip(views) {
@@ -605,7 +656,12 @@ fn views_agree(seed: u64, steps: usize) {
                 let shown = doc.shown(view);
                 for (id, paragraph) in shown.paragraphs() {
                     let made = layout.shown_paragraph(id).map(formatting);
-                    assert_eq!(made, Some(formatting(paragraph)));
+                    // A cell can be there only because those above it that
+                    // it was merged with are not.
+                    let is_new = doc.paragraph(id).is_none();
+                    assert!(!is_new || paragraph.is_empty() && paragraph.cell.is_some());
+                    assert!(is_new || made == Some(formatting(paragraph)));
+                    stood_in += usize::from(is_new);
                 }
                 let whole = DocumentLayout::new(&shown, fonts, text_system);
                 assert_same_pages([(&doc, layout), (&shown, &whole)], &system);
@@ -634,6 +690,9 @@ fn views_agree(seed: u64, steps: usize) {
         }
     }
     assert!(joined > steps, "paragraphs go on in each other: {joined}");
+    assert!(moved > steps, "text is moved: {moved}");
+    assert!(left_out > steps, "rows are left out: {left_out}");
+    assert!(stood_in > 0, "merged cells lose their tops");
 }
 
 #[test]

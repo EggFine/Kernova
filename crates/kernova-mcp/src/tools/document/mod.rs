@@ -61,6 +61,7 @@ impl File for Document {
 }
 
 pub(crate) use changes::agent_now;
+pub use changes::rows_of_change;
 
 type OpenDocument<'a> = Open<'a, Document>;
 type PreparedEdit = registry::PreparedEdit<Document>;
@@ -93,7 +94,7 @@ fn add_properties(properties: &mut Value, more: Value) {
 fn markdown_input() -> Value {
     json!({
         "type": "string",
-        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code`, [links](url), images: ![](kernova:img3) shows a picture the document has, ![](data:image/png;base64,...) a new one, and GitHub tables (| a | b |, then | --- | --- |), whose first row becomes a heading row and where <br> starts a new paragraph within a cell. Each other block becomes one paragraph.",
+        "description": "Markdown: # to ###### headings, - and 1. list items, > quotes, ``` code blocks, --- rules, **bold**, *italic*, ~~strikethrough~~, `code`, [links](url), images: ![](kernova:img3) shows a picture the document has, ![](data:image/png;base64,...) a new one, ![chart](kernova:img4) with a word in the brackets stands for something of a Word file that Kernova keeps but does not show, and GitHub tables (| a | b |, then | --- | --- |), whose first row becomes a heading row and where <br> starts a new paragraph within a cell. Each other block becomes one paragraph.",
     })
 }
 
