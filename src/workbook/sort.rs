@@ -173,7 +173,8 @@ impl WorkbookWindow {
         let result = self.grid.update(cx, |grid, cx| {
             let book = grid.delegate_mut();
             let sheet = book.sheet;
-            let result = book.edit(|tx| tx.sort(sheet, range, &options));
+            let whole = book.sorts(range);
+            let result = whole.and_then(|()| book.edit(|tx| tx.sort(sheet, range, &options)));
             if result.is_ok() {
                 let start = super::grid::to_cell(range.start);
                 let end = super::grid::to_cell(range.end);
@@ -191,7 +192,7 @@ impl WorkbookWindow {
     /// 排序: Excel's dialog, its levels starting from the active cell's
     /// column.
     pub(super) fn ask_sort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let (sheet, range, active) = self.sort_target(cx);
         let book = self.sheet_grid(cx);
         let filter = book
@@ -383,7 +384,7 @@ impl WorkbookWindow {
     /// The column's list of values and its conditions, for the active
     /// cell's column of the 筛选 (Alt+↓ on its heading, as in Excel).
     pub(super) fn ask_column_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let book = self.sheet_grid(cx);
         let sheet = book.sheet;
         let active = to_ref(self.grid.read(cx).selection().active());

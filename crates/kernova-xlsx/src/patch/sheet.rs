@@ -118,13 +118,14 @@ pub(super) fn update_props(
     id: SheetId,
     base: &SheetProps,
     now: &SheetProps,
+    has_theme: bool,
 ) {
     let scope = root.scope().clone();
     if base.tab_color != now.tab_color {
         let pr = root.child_or_insert("x:sheetPr", WORKSHEET);
         match now.tab_color {
             Some(color) => pr.put(
-                Elem::new(&scope, "x:tabColor").with("rgb", format!("FF{}", color.to_hex())),
+                super::styles::colored(&scope, "x:tabColor", color, has_theme),
                 SHEET_PR,
             ),
             None => pr.remove("x:tabColor"),

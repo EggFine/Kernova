@@ -1,17 +1,11 @@
 //! Weeks and working days.
 
 use super::plain_day;
-use crate::format::{LAST_DAY, month_start, serial_to_date};
+use crate::format::{from_monday, last_day, month_start, serial_to_date};
 use crate::formula::eval::{Calc, Item};
 use crate::formula::functions::Args;
 use crate::formula::value::{Res, Val, to_number};
 use crate::{CellError, Value};
-
-/// The day of the week, 0 for Monday to 6 for Sunday, as Excel's calendar
-/// has them.
-fn from_monday(serial: f64) -> f64 {
-    (serial + 5.0).rem_euclid(7.0)
-}
 
 /// The day a week starts with by the codes 11 to 17, 0 for Monday.
 fn week_start(code: f64) -> Option<f64> {
@@ -161,10 +155,10 @@ impl Workdays {
         } else {
             self.up_to(start - 1.0) + days + 1.0
         };
-        if wanted <= 0.0 || wanted > self.up_to(LAST_DAY) {
+        if wanted <= 0.0 || wanted > self.up_to(last_day()) {
             return Err(CellError::Num);
         }
-        let (mut low, mut high) = (0.0, LAST_DAY);
+        let (mut low, mut high) = (0.0, last_day());
         while low < high {
             let middle = ((low + high) / 2.0f64).floor();
             if self.up_to(middle) >= wanted {

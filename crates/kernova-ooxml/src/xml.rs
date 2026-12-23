@@ -173,6 +173,10 @@ const NAMESPACES: &[(&str, &str)] = &[
         "x15",
     ),
     (
+        "http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray",
+        "xda",
+    ),
+    (
         "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments",
         "x18tc",
     ),

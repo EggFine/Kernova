@@ -73,8 +73,16 @@ fn reference(book: &Workbook, rng: &mut Rng) -> String {
 }
 
 fn formula(book: &Workbook, rng: &mut Rng) -> String {
-    let one = reference(book, rng);
-    match rng.below(4) {
+    let mut one = reference(book, rng);
+    let kind = rng.below(4);
+    let place = one.rsplit('!').next().unwrap_or_default();
+    let whole = !place.contains(|c: char| c.is_ascii_digit())
+        || !place.contains(|c: char| c.is_ascii_alphabetic());
+    if kind > 1 && whole {
+        // It would spill over the whole sheet, which takes its time.
+        one = format!("MAX({one})");
+    }
+    match kind {
         0 => format!("SUM({one})+1"),
         1 => format!("COUNT({one},{})", reference(book, rng)),
         2 => format!("IF({one}=1,\"A1\",0)"),
@@ -89,6 +97,13 @@ fn put(tx: &mut Tx<'_>, sheet: SheetId, at: CellRef, rng: &mut Rng) -> Result<()
         let one = reference(tx.workbook(), rng).to_lowercase();
         let text = format!("SUM( 表1[[#This Row],[A1]] ,{one};\"B2\")");
         return tx.set_cell(sheet, at, Cell::formula(text));
+    }
+    if rng.below(12) == 0 {
+        let end = CellRef::new(at.row + rng.below(3), at.col + rng.below(3));
+        let text = formula(tx.workbook(), rng);
+        let entered = tx.set_array_formula(sheet, CellRange::new(at, end), &text);
+        // Not over a part of another.
+        return entered.or(Ok(()));
     }
     let text = cell_text(tx.workbook(), rng);
     tx.set_input(sheet, at, &text)
@@ -107,13 +122,85 @@ fn cell_text(book: &Workbook, rng: &mut Rng) -> String {
     }
 }
 
+/// Something said about a cell.
+fn random_comment(tx: &mut Tx<'_>, sheet: SheetId, rng: &mut Rng) -> Result<(), EditError> {
+    let some_text = |rng: &mut Rng| format!("说{}", rng.below(4));
+    let by = |rng: &mut Rng| {
+        let author = ["Ada", "Ben"][rng.below(2) as usize];
+        Stamp::new(author, Moment::new(i64::from(rng.below(3)), 0))
+    };
+    let book = tx.workbook();
+    let on = book.sheet(sheet).expect("a sheet");
+    let comments: Vec<(CommentId, CellRef)> = on
+        .props()
+        .comments
+        .iter()
+        .map(|(id, comment)| (*id, comment.on))
+        .collect();
+    let some = |rng: &mut Rng| comments.get(rng.below(comments.len().max(1) as u32) as usize);
+    let at = match some(rng) {
+        Some((_, at)) if rng.below(3) > 0 => *at,
+        _ => rng.cell(),
+    };
+    match (rng.below(12), some(rng)) {
+        (0 | 1, Some((id, _))) => tx.set_comment_text(sheet, *id, &some_text(rng)),
+        (2, Some((id, _))) => tx.resolve_comment(sheet, *id, rng.below(3) > 0),
+        (3 | 4, Some((id, _))) => tx.remove_comment(sheet, *id),
+        (5..=7, _) => {
+            let mut note = on.note(at).cloned().unwrap_or_default();
+            match rng.below(5) {
+                0 => return tx.set_note(sheet, at, None),
+                1 => note.shown = !note.shown,
+                2 => {
+                    note.frame = Some(Anchor::Cell {
+                        from: Corner {
+                            cell: rng.cell(),
+                            ..Corner::default()
+                        },
+                        width: 10,
+                        height: 10,
+                    })
+                }
+                _ => note.text = kernova_shapes::text::TextBody::from_text(&some_text(rng)),
+            }
+            tx.set_note(sheet, at, Some(note))
+        }
+        _ => {
+            let id = CommentId((0..4).fold(0, |id, _| id << 30 | u128::from(rng.below(1 << 30))));
+            let comment = Comment::new(at, by(rng), some_text(rng));
+            tx.put_comment(sheet, id, at, comment)
+        }
+    }
+}
+
+/// The same edits, mostly of comments and of where cells are.
+pub(crate) fn random_comment_edit(book: &mut Workbook, rng: &mut Rng, mark: &str) -> Transaction {
+    edit_of(book, rng, |tx, rng| match rng.below(4) {
+        0 => random_change(tx, rng, mark),
+        _ => {
+            let sheet = some_sheet(tx.workbook(), rng);
+            random_comment(tx, sheet, rng)
+        }
+    })
+}
+
+/// A workbook with some comments.
+pub(crate) fn random_comments(rng: &mut Rng) -> Workbook {
+    let mut book = random_workbook(rng);
+    for _ in 0..4 {
+        random_comment_edit(&mut book, rng, "");
+    }
+    book
+}
+
 /// One of the things a person does. `mark` tells names given on one side
 /// from those on the other, now and then.
 fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditError> {
     let sheet = some_sheet(tx.workbook(), rng);
     let (at, range) = (rng.cell(), rng.range());
     let count = 1 + rng.below(3);
-    match rng.below(46) {
+    match rng.below(50) {
+        46..=49 => random_comment(tx, sheet, rng),
         0..=7 => {
             for _ in 0..=rng.below(4) {
                 let at = rng.cell();
@@ -161,7 +248,8 @@ fn random_change(tx: &mut Tx<'_>, rng: &mut Rng, mark: &str) -> Result<(), EditE
             tx.move_range(sheet, range, to, at)
         }
         23 => tx.copy_range(sheet, range, sheet, at),
-        24 | 25 => tx.merge(sheet, range),
+        // Not over an array formula.
+        24 | 25 => tx.merge(sheet, range).or(Ok(())),
         26 => tx.unmerge(sheet, range),
         27 => tx.set_column_width(sheet, at.col, Some(f64::from(rng.below(30)))),
         28 => tx.set_row_height(sheet, at.row, (rng.below(3) > 0).then_some(20.0)),
@@ -529,7 +617,10 @@ fn edit_of(
         Ok(())
     });
     match made {
-        Ok(((), transaction)) => transaction,
+        Ok(((), transaction)) => {
+            assert_calculated(book);
+            transaction
+        }
         Err(_) => {
             assert!(*book == before, "a refused edit changes nothing");
             Transaction::default()
@@ -567,4 +658,19 @@ pub(crate) fn is_sound(book: &Workbook) -> bool {
         }
         back == *book
     })
+}
+
+/// Fails if a formula gives something else than when everything is
+/// calculated from the start.
+fn assert_calculated(book: &Workbook) {
+    let mut afresh = book.clone();
+    afresh.engine = Default::default();
+    afresh.recalculate();
+    for (now, right) in book.sheets().iter().zip(afresh.sheets()) {
+        let spills = |book: &Workbook| book.spills(now.id()).collect::<Vec<_>>();
+        assert_eq!(spills(book), spills(&afresh), "{}", now.name());
+        for ((at, now), (_, right)) in now.cells().zip(right.cells()) {
+            assert_eq!(now.content, right.content, "{at}");
+        }
+    }
 }

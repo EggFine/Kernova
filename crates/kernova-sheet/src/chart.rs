@@ -7,7 +7,7 @@
 use crate::format::date_kind;
 use crate::formula::Template;
 use crate::object::{Object, ObjectId, ObjectKind};
-use crate::{CellError, CellRange, CellRef, Sheet, SheetId, Value, Workbook, same_sheet_name};
+use crate::{CellError, CellRange, CellRef, SheetId, Value, Workbook, same_sheet_name};
 use kernova_chart::model::{Categories, Name, Numbers, Sourced};
 use kernova_chart::{Chart, ChartKind, Family, Table};
 use kernova_shapes::Geometry;
@@ -68,13 +68,19 @@ impl Read {
 }
 
 impl Workbook {
-    /// A chart with what its cells hold now, and in the theme's fonts where
-    /// it follows them, as whoever draws it needs it; `None` if the object is no chart. What comes from another workbook
-    /// is as the file has it.
+    /// A chart as whoever draws it needs it; `None` if the object is no
+    /// chart.
     pub fn chart(&self, id: ObjectId) -> Option<Chart> {
         let (sheet, object) = self.object(id)?;
         let mut chart = object.chart()?.clone();
-        self.fill_chart(&mut chart, sheet.id);
+        self.dress_chart(&mut chart, sheet.id);
+        Some(chart)
+    }
+
+    /// Gives a chart what its cells hold now, and the theme's fonts where it
+    /// follows them. What comes from another workbook is as the file has it.
+    pub fn dress_chart(&self, chart: &mut Chart, on: SheetId) {
+        self.fill_chart(chart, on);
         // Text may name one of the theme's fonts.
         let fonts = &self.theme().fonts;
         chart.each_text(&mut |text| {
@@ -85,12 +91,13 @@ impl Workbook {
                 *font = fonts.resolve(font).to_owned();
             }
         });
-        Some(chart)
     }
 
     /// Reads what a chart shows from the cells its formulas name, those
-    /// that name no sheet being of the sheet `on`.
+    /// that name no sheet being of the sheet `on`, and the day its dates
+    /// count from.
     pub fn fill_chart(&self, chart: &mut Chart, on: SheetId) {
+        chart.date1904 = self.calculation().from_1904;
         let hidden = chart.hidden_cells;
         chart.each_source(&mut |sourced| {
             if let Some(read) = self.read(sourced.formula(), on, hidden) {
@@ -131,6 +138,7 @@ impl Workbook {
     /// What a source gives, or `None` if it is not of this workbook.
     /// Hidden rows and columns are left out unless `hidden`.
     fn read(&self, formula: &str, on: SheetId, hidden: bool) -> Option<Read> {
+        let _dates = self.dates();
         let sheet = |name: &str| {
             let mut sheets = self.sheets.iter();
             Some(sheets.find(|s| same_sheet_name(s.name(), name))?.id)
@@ -157,7 +165,7 @@ impl Workbook {
         let mut blocks = Vec::new();
         for (id, range) in ranges {
             let sheet = self.sheet(id)?;
-            let range = used_part(sheet, range);
+            let range = self.used_part(id, range);
             if range.len() > MAX_POINTS {
                 return None;
             }
@@ -168,13 +176,18 @@ impl Workbook {
                 .filter(|col| hidden || sheet.column_width(*col) > 0.0)
                 .collect();
             let point = |at: CellRef| {
+                let value = self.value(id, at);
                 let Some(cell) = sheet.cell(at) else {
-                    return Point::default();
+                    return Point {
+                        shown: crate::format::format_value(&value, "General"),
+                        value,
+                        format: String::new(),
+                    };
                 };
                 let format = self.style(cell.style).format_code();
                 Point {
-                    value: cell.computed().clone(),
-                    shown: crate::format::format_value(cell.computed(), format),
+                    shown: crate::format::format_value(&value, format),
+                    value,
                     format: format.to_owned(),
                 }
             };
@@ -186,6 +199,22 @@ impl Workbook {
             blocks.push(rows.map(row).collect());
         }
         Some(Read { blocks })
+    }
+
+    /// A range that takes whole rows or columns, cut to the part with
+    /// cells in it.
+    fn used_part(&self, sheet: SheetId, range: CellRange) -> CellRange {
+        if range.len() <= MAX_POINTS / 16 {
+            return range;
+        }
+        let Some(used) = self.used_range(sheet) else {
+            return CellRange::cell(range.start);
+        };
+        let end = CellRef::new(
+            range.end.row.min(used.end.row).max(range.start.row),
+            range.end.col.min(used.end.col).max(range.start.col),
+        );
+        CellRange::new(range.start, end)
     }
 
     /// Empties what an object of the sheet `on` keeps of cells that the
@@ -201,22 +230,6 @@ impl Workbook {
     }
 }
 
-/// A range that takes whole rows or columns, cut to the part with cells in
-/// it.
-fn used_part(sheet: &Sheet, range: CellRange) -> CellRange {
-    if range.len() <= MAX_POINTS / 16 {
-        return range;
-    }
-    let Some(used) = sheet.used_range() else {
-        return CellRange::cell(range.start);
-    };
-    let end = CellRef::new(
-        range.end.row.min(used.end.row).max(range.start.row),
-        range.end.col.min(used.end.col).max(range.start.col),
-    );
-    CellRange::new(range.start, end)
-}
-
 fn number(point: &Point) -> Option<f64> {
     match &point.value {
         Value::Empty | Value::Error(CellError::Na) => None,
@@ -227,12 +240,14 @@ fn number(point: &Point) -> Option<f64> {
     }
 }
 
-/// The number format of the first cell that has one of its own.
+/// The number format of the first number, as Excel takes it for all of them;
+/// empty for one without.
 fn format_of(points: &[Point]) -> String {
-    let mut formats = points.iter().map(|point| &point.format);
-    formats
-        .find(|format| !format.is_empty() && *format != "General")
-        .cloned()
+    let is_number = |point: &&Point| matches!(point.value, Value::Number(_));
+    let first = points.iter().find(is_number);
+    first
+        .map(|point| point.format.clone())
+        .filter(|format| format != "General")
         .unwrap_or_default()
 }
 
@@ -321,7 +336,7 @@ impl Workbook {
         kind: ChartKind,
     ) -> Option<ChartRange> {
         let on = self.sheet(sheet)?;
-        let used = on.used_range()?;
+        let used = self.used_range(sheet)?;
         let range = CellRange::new(
             range.start,
             CellRef::new(
@@ -334,14 +349,13 @@ impl Workbook {
         }
         let value = |row: u32, col: u32| {
             let at = CellRef::new(range.start.row + row, range.start.col + col);
-            let cell = on.cell(at);
-            (
-                cell.map_or(&Value::Empty, |cell| cell.computed()),
-                cell.map_or("", |cell| self.style(cell.style).format_code()),
-            )
+            let format = on
+                .cell(at)
+                .map_or("", |cell| self.style(cell.style).format_code());
+            (self.value(sheet, at), format)
         };
         let (rows, cols) = (range.rows(), range.cols());
-        let blank_corner = *value(0, 0).0 == Value::Empty;
+        let blank_corner = value(0, 0).0 == Value::Empty;
         // What stands in a line of names: words, nothing, and dates; and any
         // number, where the corner between two such lines is left empty.
         let names = |any: bool, cells: &mut dyn Iterator<Item = (u32, u32)>| {
@@ -361,7 +375,7 @@ impl Workbook {
         // though Excel draws them as one more series.
         let counts = |col: u32| {
             let numbers = (1..rows).map(|row| match value(row, col).0 {
-                Value::Number(number) => Some(*number),
+                Value::Number(number) => Some(number),
                 _ => None,
             });
             let numbers: Option<Vec<f64>> = numbers.collect();
@@ -394,7 +408,53 @@ impl Workbook {
             return None;
         }
         let one_series = matches!(kind.family(), Family::Histogram) && left == 0;
-        let series_in = if rows - top >= cols - left || one_series {
+        // Whether every line of values, along the rows or down the columns,
+        // is all in percent or not at all. The first lines say enough.
+        const LOOKED: u32 = 60;
+        let alike = |lines: std::ops::Range<u32>, along: std::ops::Range<u32>, down: bool| {
+            let (lines, along) = (
+                lines.start..lines.end.min(lines.start + LOOKED),
+                along.start..along.end.min(along.start + LOOKED),
+            );
+            lines.into_iter().all(|line| {
+                let mut shares = along.clone().filter_map(|at| {
+                    let (row, col) = if down { (at, line) } else { (line, at) };
+                    let (value, format) = value(row, col);
+                    matches!(value, Value::Number(_)).then(|| format.contains('%'))
+                });
+                let first = shares.next();
+                shares.all(|share| Some(share) == first)
+            })
+        };
+        // Days follow each other along the category axis, however few.
+        let days = |cells: &mut dyn Iterator<Item = (u32, u32)>| {
+            let mut some = false;
+            let all = cells.take(LOOKED as usize).all(|(row, col)| {
+                let (value, format) = value(row, col);
+                some = true;
+                matches!(value, Value::Number(_)) && date_kind(format).is_some()
+            });
+            some && all
+        };
+        let days_down = left > 0 && days(&mut (top..rows).map(|row| (row, left - 1)));
+        let days_along = top > 0 && days(&mut (left..cols).map(|col| (top - 1, col)));
+        let by_columns = alike(left..cols, top..rows, true);
+        let by_rows = alike(top..rows, left..cols, false);
+        let series_in = if one_series {
+            SeriesIn::Columns
+        } else if by_columns != by_rows {
+            // Amounts and percentages in one series would say nothing. Excel
+            // goes by the shape of the table alone.
+            match by_columns {
+                true => SeriesIn::Columns,
+                false => SeriesIn::Rows,
+            }
+        } else if days_down != days_along {
+            match days_down {
+                true => SeriesIn::Columns,
+                false => SeriesIn::Rows,
+            }
+        } else if rows - top >= cols - left {
             SeriesIn::Columns
         } else {
             SeriesIn::Rows
@@ -463,6 +523,11 @@ impl Workbook {
             series: series.collect(),
         };
         let mut chart = Chart::new(kind, &table, size);
+        if kind == ChartKind::Waterfall {
+            // Which of its columns stand on their own the values say.
+            self.fill_chart(&mut chart, of.sheet);
+            chart = Chart::new(kind, &chart.table(), size);
+        }
         let several = chart.series().count() > 1;
         let by_category = matches!(
             kind.family(),

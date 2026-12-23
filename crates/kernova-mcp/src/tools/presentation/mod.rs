@@ -42,6 +42,7 @@ impl File for Presentation {
         text::TOOLS,
         tables::TOOLS,
         Files::<Self>::TOOLS,
+        Files::<Self>::HEADLESS,
     ];
 
     fn make(&mut self, edit: registry::PreparedEdit<Self>) -> Result<Value, EditError> {

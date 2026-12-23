@@ -111,8 +111,20 @@ fn searched_text(
         return workbook.display(sheet, at);
     }
     match &cell.content {
-        CellContent::Formula { text, .. } => format!("={text}"),
-        CellContent::Value(value) => value.display(),
+        CellContent::Value(Value::Text(text)) => text.clone(),
+        _ => workbook.typed(sheet, at),
+    }
+}
+
+/// What is typed into a cell for its text to become `new`: text that is no
+/// number for the `'` before it, such as `001`, stays text.
+fn retyped(workbook: &Workbook, sheet: SheetId, at: CellRef, cell: &Cell, new: String) -> String {
+    let marked = matches!(&cell.content, CellContent::Value(Value::Text(text))
+        if workbook.typed(sheet, at) != *text);
+    if marked && !new.is_empty() {
+        format!("'{new}")
+    } else {
+        new
     }
 }
 
@@ -275,31 +287,35 @@ pub(super) fn current_region(sheet: &Sheet, at: CellRef) -> CellRange {
     let Some(used) = sheet.used_range() else {
         return range;
     };
+    let around = |start: u32, end: u32| start.saturating_sub(1)..=end + 1;
     loop {
-        let (top, left) = (
-            range.start.row.saturating_sub(1),
-            range.start.col.saturating_sub(1),
-        );
-        let (bottom, right) = (range.end.row + 1, range.end.col + 1);
-        let row_filled = |row: u32| (left..=right).any(|c| filled(sheet, CellRef::new(row, c)));
-        let col_filled = |col: u32| (top..=bottom).any(|r| filled(sheet, CellRef::new(r, col)));
-        let mut grown = range;
-        if range.start.row > 0 && row_filled(top) {
-            grown.start.row = top;
+        let before = range;
+        // Each way as far as it goes before the other is looked at again:
+        // a long list would otherwise be gone through once for every row.
+        let row_filled = |row: u32| {
+            let mut cols = around(before.start.col, before.end.col);
+            cols.any(|col| filled(sheet, CellRef::new(row, col)))
+        };
+        while range.start.row > 0 && row_filled(range.start.row - 1) {
+            range.start.row -= 1;
         }
-        if bottom <= used.end.row && row_filled(bottom) {
-            grown.end.row = bottom;
+        while range.end.row < used.end.row && row_filled(range.end.row + 1) {
+            range.end.row += 1;
         }
-        if range.start.col > 0 && col_filled(left) {
-            grown.start.col = left;
+        let rows = (range.start.row, range.end.row);
+        let col_filled = |col: u32| {
+            let mut rows = around(rows.0, rows.1);
+            rows.any(|row| filled(sheet, CellRef::new(row, col)))
+        };
+        while range.start.col > 0 && col_filled(range.start.col - 1) {
+            range.start.col -= 1;
         }
-        if right <= used.end.col && col_filled(right) {
-            grown.end.col = right;
+        while range.end.col < used.end.col && col_filled(range.end.col + 1) {
+            range.end.col += 1;
         }
-        if grown == range {
+        if range == before {
             return range;
         }
-        range = grown;
     }
 }
 
@@ -343,9 +359,9 @@ pub(super) fn special_cells(
         } else {
             cells.extend(
                 sheet
-                    .cells()
+                    .cells_in(range)
                     .map(|(at, _)| at)
-                    .filter(|at| range.contains(*at) && picked(*at)),
+                    .filter(|at| picked(*at)),
             );
         }
     }
@@ -474,7 +490,9 @@ impl WorkbookWindow {
     /// Shows a cell found, on its sheet, the focus staying in the bar as
     /// it stays in Excel's dialog.
     pub(super) fn show_found(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_sheet(found.sheet, window, cx);
+        if !self.select_sheet(found.sheet, window, cx) {
+            return;
+        }
         let at = to_cell(found.at);
         self.grid.update(cx, |grid, cx| {
             grid.set_selection(GridSelection::cell(at), cx)
@@ -503,9 +521,12 @@ impl WorkbookWindow {
             .workbook
             .sheet(sheet)
             .and_then(|s| s.cell(active))
-            .map(|cell| searched_text(&book.workbook, sheet, active, cell, false));
-        if let Some(text) = typed.filter(|text| matches(text, &query)) {
-            let new = replaced(&text, &query, &with);
+            .and_then(|cell| {
+                let text = searched_text(&book.workbook, sheet, active, cell, false);
+                let new = matches(&text, &query).then(|| replaced(&text, &query, &with))?;
+                Some(retyped(&book.workbook, sheet, active, cell, new))
+            });
+        if let Some(new) = typed {
             let result = self.grid.update(cx, |grid, cx| {
                 let result = grid
                     .delegate_mut()
@@ -538,7 +559,9 @@ impl WorkbookWindow {
             .filter_map(|found| {
                 let cell = book.workbook.sheet(found.sheet)?.cell(found.at)?;
                 let text = searched_text(&book.workbook, found.sheet, found.at, cell, false);
-                Some((found.sheet, found.at, replaced(&text, &query, &with)))
+                let new = replaced(&text, &query, &with);
+                let new = retyped(&book.workbook, found.sheet, found.at, cell, new);
+                Some((found.sheet, found.at, new))
             })
             .collect();
         if changes.is_empty() {
@@ -622,7 +645,7 @@ impl WorkbookWindow {
 
     /// 定位: a reference to go to, such as B3, B3:D7 or 汇总!A1.
     pub(super) fn ask_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_typing(window, cx);
+        self.before_dialog(window, cx);
         let form = cx.new(|cx| GoToForm {
             input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("例如 B3、B3:D7 或 汇总!A1")),
@@ -720,8 +743,10 @@ impl WorkbookWindow {
             .ok()
             .or_else(|| place.parse::<CellRef>().ok().map(CellRange::cell))
             .ok_or_else(wrong)?;
-        if let Some(sheet) = sheet {
-            self.select_sheet(sheet, window, cx);
+        if let Some(sheet) = sheet
+            && !self.select_sheet(sheet, window, cx)
+        {
+            return Ok(());
         }
         let (start, end) = (to_cell(range.start), to_cell(range.end));
         self.grid.update(cx, |grid, cx| {
@@ -735,6 +760,7 @@ impl WorkbookWindow {
     /// 定位条件: empty cells, constants, formulas, the current region or
     /// the last cell.
     pub(super) fn ask_go_to_special(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.before_dialog(window, cx);
         let form = cx.new(|_| SpecialForm {
             special: Special::Constants,
         });

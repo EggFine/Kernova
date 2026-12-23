@@ -15,6 +15,17 @@ gpui_kit::assets::icon_assets!(
         ArrowUp,
         ArrowUpLeft,
         ArrowUpRight,
+        // 图表.
+        ChartGantt,
+        ChartCandlestick,
+        ChartColumn,
+        ChartColumnBig,
+        ChartColumnIncreasing,
+        ChartLine,
+        ChartNoAxesCombined,
+        ChartPie,
+        ChartScatter,
+        LayoutDashboard,
         Ellipsis,
         LineStyle,
         // 切换's effects and 计时.
@@ -181,6 +192,9 @@ gpui_kit::assets::icon_assets!(
         SquareFunction,
         Sigma,
         Eye,
+        // 公式's 计算.
+        Calculator,
+        Sheet,
         // 公式's 定义的名称.
         Tag,
         BookOpen,
@@ -249,5 +263,55 @@ impl AssetSource for Assets {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    /// Puts together the icons that the sources in a folder name.
+    fn named(folder: &Path, found: &mut BTreeSet<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                named(&path, found);
+            } else if path.extension().is_some_and(|kind| kind == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                found.extend(source.split("IconName::").skip(1).filter_map(|rest| {
+                    let name = rest.split(|c: char| !c.is_ascii_alphanumeric()).next()?;
+                    name.starts_with(|c: char| c.is_ascii_uppercase())
+                        .then(|| name.to_owned())
+                }));
+            }
+        }
+    }
+
+    /// One that is left out of the list above shows as nothing at all.
+    #[test]
+    fn every_icon_named_is_there() {
+        let mut wanted = BTreeSet::new();
+        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        named(&sources, &mut wanted);
+        assert!(wanted.len() > 50, "{wanted:?}");
+        // icons/grid-2x2.svg is Grid2x2.
+        let there: BTreeSet<String> = Assets
+            .list("")
+            .unwrap()
+            .iter()
+            .filter_map(|path| path.strip_suffix(".svg")?.rsplit('/').next())
+            .map(|name| {
+                let words = name.split('-');
+                let word = |word: &str| {
+                    let (first, rest) = word.split_at(word.len().min(1));
+                    first.to_uppercase() + rest
+                };
+                words.map(word).collect()
+            })
+            .collect();
+        let missing: Vec<&String> = wanted.difference(&there).collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }

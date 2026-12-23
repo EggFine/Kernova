@@ -18,6 +18,7 @@ mod layer;
 mod pane;
 #[cfg(test)]
 mod tests;
+mod trial;
 
 use super::WorkbookWindow;
 use crate::frame_edit::{FrameBox, Item, Kind, Preview, Pt};
@@ -30,9 +31,11 @@ use kernova_sheet::{
     Arrange, EMU_PER_PIXEL, EditError, Frame, Object, ObjectId, ObjectKind, Sheet, Tx,
 };
 use neo_ui::Toast;
-use pane::{Pane, ScrollBars};
+pub(super) use pane::Pane;
+use pane::ScrollBars;
 use std::cell::RefCell;
 use std::rc::Rc;
+pub(super) use trial::Trial;
 
 actions!(
     kernova_workbook_objects,
@@ -100,6 +103,8 @@ pub(super) struct Objects {
     chosen: Vec<ObjectId>,
     drag: Option<ObjectDrag>,
     preview: Option<Preview>,
+    /// A chart shown where it would go, before it is put in.
+    pub(super) trial: Option<Trial>,
     /// Where the parts of the grid were last drawn.
     panes: Rc<RefCell<Vec<Pane>>>,
     bars: Rc<RefCell<ScrollBars>>,
@@ -116,6 +121,7 @@ impl Objects {
             chosen: Vec::new(),
             drag: None,
             preview: None,
+            trial: None,
             panes: Rc::default(),
             bars: Rc::default(),
             pictures: Rc::default(),
@@ -130,6 +136,11 @@ impl Objects {
         self.chosen.clear();
         self.drag = None;
         self.preview = None;
+        self.trial = None;
+    }
+
+    pub(super) fn fonts(&self) -> Rc<FontBook> {
+        self.fonts.clone()
     }
 
     /// For another workbook in the window.
@@ -149,7 +160,7 @@ fn emu(pixels: f64) -> i64 {
 }
 
 /// An object's frame on the sheet, in pixels.
-fn frame_box(frame: &Frame) -> FrameBox {
+pub(super) fn frame_box(frame: &Frame) -> FrameBox {
     FrameBox {
         x: pixels(frame.x),
         y: pixels(frame.y),
@@ -246,7 +257,7 @@ impl WorkbookWindow {
         items
     }
 
-    fn edit_objects<T>(
+    pub(super) fn edit_objects<T>(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

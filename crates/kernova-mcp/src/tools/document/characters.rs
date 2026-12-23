@@ -2,7 +2,7 @@
 
 use super::styles::style_named;
 use super::*;
-use kernova_document::{Color, Paragraph, Position, RunProps, StyleId, StyleKind, VerticalAlign};
+use kernova_document::{Color, Paragraph, RunProps, StyleId, StyleKind, VerticalAlign};
 
 /// The tools of this file.
 pub(super) const TOOLS: &[Tool<Document>] = &[Tool {
@@ -192,8 +192,11 @@ fn format_text(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolErr
         {
             tx.set_style(add.clone())?;
         }
+        let ranges = ranges.into_iter();
+        let ranges: Vec<Range> = ranges
+            .flat_map(|range| tracked::whole(tx.doc(), id, range))
+            .collect();
         for range in ranges {
-            let range = Range::new(Position::new(id, range.start), Position::new(id, range.end));
             tx.format_text(range, |props| {
                 if let Some(style) = &style {
                     props.style = style.as_ref().map(|(id, _)| id.clone());

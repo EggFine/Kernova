@@ -7,9 +7,9 @@
 //! theme's body fonts in 11 point, from the top left. Charts are laid out
 //! once and kept in [`LaidCharts`] for as long as they show the same.
 
-use crate::drawing::TextSystemFonts;
+use crate::chart_view::lay_out;
 use crate::shape_draw::{Loaded, ShapeCanvas, ShapePainter, TextDefaults, draw_text};
-use kernova_chart::{Chart, Env, Numerals, Phrases};
+use kernova_chart::{Chart, Numerals};
 use kernova_drawing::Scene;
 use kernova_sheet::{Frame, ObjectId, ObjectKind, Palette, Sheet, SheetShape, Workbook};
 use kernova_slides::{Alignment, Spacing, VerticalAnchor};
@@ -20,11 +20,15 @@ use std::rc::Rc;
 /// The size of a shape's text where it says none, in points.
 const TEXT_SIZE: f32 = 11.0;
 
-/// A workbook's number formats, for the charts in it.
-struct SheetNumerals;
+/// A workbook's number formats, for the charts in it, with the day it
+/// counts dates from.
+pub(crate) struct SheetNumerals {
+    pub(crate) from_1904: bool,
+}
 
 impl Numerals for SheetNumerals {
     fn format(&self, value: f64, code: &str) -> String {
+        let _dates = kernova_sheet::format::Dates::from_1904(self.from_1904);
         kernova_sheet::format::format_number(value, code)
     }
 }
@@ -164,18 +168,14 @@ impl ObjectPainter<'_> {
             laid.state = self.state;
             return laid.picture.clone();
         }
-        let env = Env {
-            fonts: &TextSystemFonts {
-                fonts: self.shapes.fonts,
-                text_system: self.shapes.text_system,
-            },
-            numerals: &SheetNumerals,
-            family: &family.0,
-            east_asian: &family.1,
-            phrases: &Phrases::chinese(),
-            palette: &palette,
-        };
-        let picture = Rc::new(chart.lay_out(size.0, size.1, &env));
+        let picture = Rc::new(lay_out(
+            &chart,
+            size,
+            &palette,
+            (&family.0, &family.1),
+            self.shapes.fonts,
+            self.shapes.text_system,
+        ));
         let laid = Laid {
             state: self.state,
             chart,

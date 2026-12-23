@@ -1,11 +1,14 @@
-//! The layer over the grid that draws a sheet's objects.
+//! The layer over the grid that draws a sheet's objects, and the corners
+//! of cells.
 
 use super::super::WorkbookWindow;
 use super::super::grid::SheetGrid;
+use super::super::marks::paint_corners;
 use super::pane::{Pane, ScrollBars, panes_of};
 use super::{
     CopyObjects, CutObjects, NUDGE, NudgeDown, NudgeDownLittle, NudgeLeft, NudgeLeftLittle,
-    NudgeRight, NudgeRightLittle, NudgeUp, NudgeUpLittle, OBJECTS, PasteObjects, sheet_frame,
+    NudgeRight, NudgeRightLittle, NudgeUp, NudgeUpLittle, OBJECTS, PasteObjects, Trial, frame_box,
+    sheet_frame,
 };
 use crate::frame_edit::{self, FrameBox, Item, Look, Pt};
 use gpui_kit::*;
@@ -70,7 +73,7 @@ impl WorkbookWindow {
             guide: gpui_kit::hsla(0.0, 0.8, 0.55, 1.0),
             marquee: gpui_kit::hsla(0.0, 0.0, 0.5, 0.14),
         };
-        let any = !shown.is_empty();
+        let trial = self.objects.trial.clone();
         let layer = Layer {
             book: cx.entity(),
             grid: self.grid.clone(),
@@ -80,6 +83,7 @@ impl WorkbookWindow {
             fonts: self.objects.fonts.clone(),
             version,
             shown,
+            trial,
             framed,
             handles: !dragging,
             dragging: self.objects.drag.is_some(),
@@ -117,13 +121,15 @@ impl WorkbookWindow {
             .left_0()
             .size_full()
             .child(keys)
-            .children(any.then(|| {
+            // Also with no object on the sheet: a new one goes by where the
+            // panes are.
+            .child(
                 canvas(
                     move |area, window, cx| laid.prepaint(area, window, cx),
                     move |_, laid, window, cx| layer.paint(laid, window, cx),
                 )
-                .size_full()
-            }))
+                .size_full(),
+            )
             .into_any_element()
     }
 }
@@ -160,6 +166,7 @@ struct Layer {
     version: u64,
     /// The objects from back to front, where they are or a drag has them.
     shown: Vec<(Item, Frame)>,
+    trial: Option<Trial>,
     /// Those with a frame around them.
     framed: Vec<Item>,
     handles: bool,
@@ -204,8 +211,12 @@ impl Layer {
     fn paint(&self, laid: Laid, window: &mut Window, cx: &mut App) {
         for (pane, handles) in &laid.panes {
             window.with_content_mask(Some(ContentMask { bounds: pane.clip }), |window| {
+                paint_corners(pane, &self.grid, window, cx);
                 self.paint_pane(pane, handles, window, cx)
             });
+        }
+        if self.shown.is_empty() {
+            return;
         }
         let (book, area) = (self.book.clone(), laid.area);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -251,6 +262,12 @@ impl Layer {
             if !pane.shows(item) {
                 continue;
             }
+            if let Some(trial) = &self.trial
+                && trial.instead == Some(ObjectId(item.key))
+            {
+                trial.paint(&item.frame, pane, &self.fonts, window, cx);
+                continue;
+            }
             let local = pane.local(item).frame;
             let origin = pane.view.screen(Pt::new(local.x, local.y));
             self.grid.update(cx, |grid, cx| {
@@ -263,6 +280,11 @@ impl Layer {
                 let zoom = pane.view.scale;
                 objects.paint(ObjectId(item.key), frame, origin, zoom, window, cx);
             });
+        }
+        if let Some(trial) = &self.trial
+            && trial.instead.is_none()
+        {
+            trial.paint(&frame_box(&trial.frame), pane, &self.fonts, window, cx);
         }
         let framed: Vec<Item> = self.framed.iter().map(|item| pane.local(item)).collect();
         frame_edit::paint_selection(

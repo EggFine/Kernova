@@ -1,5 +1,12 @@
 //! When something was done, and by whom, as comments and tracked changes
-//! say it.
+//! say it, and comments in plain text.
+//!
+//! The comments of a document are its own: they are written in text with a
+//! format. Those of workbooks and presentations are [`Comment`]s.
+
+mod comment;
+
+pub use comment::{Comment, CommentChange, CommentId, InvalidCommentId, Thread, threads};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use std::fmt;

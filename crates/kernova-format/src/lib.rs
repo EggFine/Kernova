@@ -17,7 +17,7 @@ pub use kernova_docx::DocxError;
 pub use kernova_pdf::PdfError;
 pub use kernova_pptx::{ImportedPresentation, PptxError};
 pub use kernova_sheet::csv::CsvError;
-pub use kernova_xlsx::{ImportedWorkbook, XlsxError};
+pub use kernova_xlsx::{Fault as XlsxFault, ImportedWorkbook, XlsxError};
 pub use native::{NativeError, PackageKind};
 pub use presentation::PresentationFormat;
 pub use stamp::FileStamp;

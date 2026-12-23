@@ -22,7 +22,7 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
         "FORECAST.ETS",
         Statistical,
         "target_date 要预测的日期或时间点，不早于已知数据的最后一个|values 已知的值|timeline 每个值对应的日期或数字，间隔必须相同|[seasonality] 季节长度，1 或省略为自动检测，0 为没有季节性|[data_completion] 缺少的点怎样补：1 或省略用相邻点的平均值，0 当作零|[aggregation] 同一时间有几个值时怎样合并：1 或省略为平均值，2 计数，3 非空计数，4 最大值，5 中位数，6 最小值，7 求和",
-        "用带趋势和季节的指数平滑法，根据已有数据预测未来的值。",
+        "用带趋势和季节的指数平滑法，根据已有数据预测未来的值。微软没有公布平滑参数的选法，数据有波动时结果和 Excel 略有不同。",
         Call::Mixed("vrrv", |calc, a| {
             Val::from(forecast(calc, a).map(number))
         }),
@@ -32,7 +32,7 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
         "FORECAST.ETS.CONFINT",
         Statistical,
         "target_date 要预测的日期或时间点，不早于已知数据的最后一个|values 已知的值|timeline 每个值对应的日期或数字，间隔必须相同|[confidence_level] 置信度，在 0 和 1 之间，省略为 0.95|[seasonality] 季节长度，1 或省略为自动检测，0 为没有季节性|[data_completion] 缺少的点怎样补：1 或省略用相邻点的平均值，0 当作零|[aggregation] 同一时间有几个值时怎样合并：1 或省略为平均值，2 计数，3 非空计数，4 最大值，5 中位数，6 最小值，7 求和",
-        "返回 FORECAST.ETS 预测值的置信区间的一半宽度。",
+        "返回 FORECAST.ETS 预测值的置信区间的一半宽度。微软没有公布平滑参数的选法，数据有波动时结果和 Excel 略有不同。",
         Call::Mixed("vrrv", |calc, a| {
             Val::from(interval(calc, a).map(number))
         }),
@@ -55,7 +55,7 @@ pub(in crate::formula::functions) const FUNCS: &[Func] = &[
         "FORECAST.ETS.STAT",
         Statistical,
         "values 已知的值|timeline 每个值对应的日期或数字，间隔必须相同|statistic_type 要哪一项：1 Alpha，2 Beta，3 Gamma，4 MASE，5 SMAPE，6 MAE，7 RMSE，8 检测到的步长|[seasonality] 季节长度，1 或省略为自动检测，0 为没有季节性|[data_completion] 缺少的点怎样补：1 或省略用相邻点的平均值，0 当作零|[aggregation] 同一时间有几个值时怎样合并：1 或省略为平均值，2 计数，3 非空计数，4 最大值，5 中位数，6 最小值，7 求和",
-        "返回指数平滑预测的一项统计值：平滑参数、误差或时间步长。",
+        "返回指数平滑预测的一项统计值：平滑参数、误差或时间步长。微软没有公布平滑参数的选法，数据有波动时结果和 Excel 略有不同。",
         Call::Mixed("rrv", |calc, a| {
             Val::from(statistic(calc, a).map(number))
         }),

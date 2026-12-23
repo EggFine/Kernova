@@ -16,6 +16,9 @@ use std::sync::Arc;
 pub(crate) enum Coord {
     At(u32),
     By(i32),
+    /// So far from the formula's cell, or at the end of the sheet if that
+    /// is nearer. No reference as it is written has one.
+    Upto(i32),
 }
 
 impl Coord {
@@ -34,7 +37,17 @@ impl Coord {
         match self {
             Coord::At(index) => index,
             Coord::By(by) => (own as i32 + by).rem_euclid(max as i32) as u32,
+            Coord::Upto(by) => (own as i32 + by).clamp(0, max as i32 - 1) as u32,
         }
+    }
+}
+
+/// Whether the first end of a reference is before the last.
+fn own_ahead((first, last): (Coord, Coord)) -> bool {
+    match (first, last) {
+        (Coord::At(a), Coord::At(b)) => a <= b,
+        (Coord::By(a), Coord::By(b)) => a <= b,
+        _ => false,
     }
 }
 
@@ -53,10 +66,10 @@ pub(crate) enum SheetRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct AreaRef {
     pub sheet: SheetRef,
-    top: Coord,
-    left: Coord,
-    bottom: Coord,
-    right: Coord,
+    pub top: Coord,
+    pub left: Coord,
+    pub bottom: Coord,
+    pub right: Coord,
 }
 
 impl AreaRef {
@@ -72,6 +85,33 @@ impl AreaRef {
                 self.right.from(own.col, MAX_COLS),
             ),
         )
+    }
+
+    /// The cells from its start that are as many as `other` has, as far as
+    /// the sheet goes, if that is the same number for every formula.
+    pub fn sized_as(&self, other: &AreaRef) -> Option<AreaRef> {
+        let end = |own: (Coord, Coord), other: (Coord, Coord), max: u32| {
+            let more = |(first, last): (Coord, Coord)| match (first, last) {
+                (Coord::At(a), Coord::At(b)) => Some(b as i32 - a as i32),
+                (Coord::By(a), Coord::By(b)) => Some(b - a),
+                _ => None,
+            };
+            // Ends the wrong way round are not worth the trouble.
+            let more = more(own)
+                .and(more(other))
+                .filter(|more| *more >= 0 && own_ahead(own))?;
+            Some(match own.0 {
+                Coord::At(at) => Coord::At((at as i32 + more).min(max as i32 - 1) as u32),
+                Coord::By(by) | Coord::Upto(by) => Coord::Upto(by + more),
+            })
+        };
+        let bottom = end((self.top, self.bottom), (other.top, other.bottom), MAX_ROWS)?;
+        let right = end((self.left, self.right), (other.left, other.right), MAX_COLS)?;
+        Some(AreaRef {
+            bottom,
+            right,
+            ..*self
+        })
     }
 
     /// The sheets and cells it covers, for a formula in `own`.
@@ -102,11 +142,12 @@ pub(crate) enum Node {
     Unary(UnaryOp, Box<Node>),
     Percent(Box<Node>),
     Spilled(Box<Node>),
-    Binary(BinaryOp, Box<Node>, Box<Node>),
+    /// Values with operators between them, worked out from the left.
+    Chain(Box<Node>, Box<[(BinaryOp, Node)]>),
     /// A sum or a difference that is the last step of the whole formula:
     /// one that comes to nothing but the error of binary fractions is 0,
     /// as `=1.1-1-0.1` is in Excel (and `=(1.1-1-0.1)` is not).
-    Last(BinaryOp, Box<Node>, Box<Node>),
+    Last(Box<Node>, Box<[(BinaryOp, Node)]>),
     Call(&'static Func, Box<[Node]>),
     Apply(Box<Node>, Box<[Node]>),
     Let(Box<[(Arc<str>, Node)]>, Box<Node>),
@@ -134,8 +175,10 @@ pub(crate) fn compile(expr: &Expr, own: CellRef, names: &Names) -> Option<Node> 
     }
     .node(expr)?;
     Some(match (expr, node) {
-        (Expr::Binary(..), Node::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b)) => {
-            Node::Last(op, a, b)
+        (Expr::Chain(..), Node::Chain(first, rest))
+            if matches!(rest.last(), Some((BinaryOp::Add | BinaryOp::Sub, _))) =>
+        {
+            Node::Last(first, rest)
         }
         (_, node) => node,
     })
@@ -158,6 +201,10 @@ impl Compiler<'_> {
     }
 
     fn node(&mut self, expr: &Expr) -> Option<Node> {
+        super::with_stack(|| self.made(expr))
+    }
+
+    fn made(&mut self, expr: &Expr) -> Option<Node> {
         Some(match expr {
             Expr::Number(n) => Node::Value(Value::Number(*n)),
             Expr::Text(text) => Node::Value(Value::Text(text.clone())),
@@ -169,7 +216,11 @@ impl Compiler<'_> {
             Expr::Unary(op, e) => Node::Unary(*op, self.boxed(e)?),
             Expr::Percent(e) => Node::Percent(self.boxed(e)?),
             Expr::Spilled(e) => Node::Spilled(self.boxed(e)?),
-            Expr::Binary(op, a, b) => Node::Binary(*op, self.boxed(a)?, self.boxed(b)?),
+            Expr::Chain(first, rest) => {
+                let first = self.boxed(first)?;
+                let rest = rest.iter().map(|(op, next)| Some((*op, self.node(next)?)));
+                Node::Chain(first, rest.collect::<Option<_>>()?)
+            }
             Expr::Paren(e) => self.node(e)?,
             Expr::Missing => Node::Missing,
             Expr::Optional(_) => return None,

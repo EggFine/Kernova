@@ -212,6 +212,17 @@ pub fn loses_macros(path: &Path, format: WorkbookFormat, workbook: &Workbook) ->
     format == WorkbookFormat::Xlsx && !is_macro_enabled(path) && kernova_xlsx::has_macros(workbook)
 }
 
+/// Whether saving as CSV loses anything but the active sheet's plain
+/// values: other sheets, formulas, or formatting.
+pub fn loses_in_csv(workbook: &Workbook) -> bool {
+    workbook.sheets().len() > 1
+        || workbook.sheets().iter().any(|sheet| {
+            sheet
+                .cells()
+                .any(|(_, cell)| cell.formula_text().is_some() || !cell.style.is_default())
+        })
+}
+
 /// Saves a workbook as a `.kns` file to read back after a crash; see
 /// [`native::export_workbook_copy`].
 pub fn save_copy(path: &Path, workbook: &Workbook) -> Result<(), FormatError> {

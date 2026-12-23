@@ -7,7 +7,7 @@
 
 use super::super::scope::{Alone, Scope, Untold};
 use super::address;
-use kernova_sheet::formula::{Addr, Area, Expr, Reference, is_known, parse};
+use kernova_sheet::formula::{Addr, Area, Expr, Reference, going_out, is_known, parse};
 use kernova_sheet::{
     Cell, CellContent, CellRange, CellRef, Object, Sheet, SheetId, SheetProps, StyleId, Value,
     Workbook,
@@ -52,7 +52,8 @@ const GONE: &str = "The sheet the user brought along is not in the workbook any 
 
 /// Functions that fetch something from outside the workbook, or send
 /// something there, when a program works them out or the user follows them,
-/// whether or not Kernova does; and INFO, which tells of the computer.
+/// and that Kernova does not have. Those it has are marked where they are:
+/// see [`is_fetching`].
 const FETCHING: &[&str] = &[
     "CALL",
     "COPILOT",
@@ -66,22 +67,24 @@ const FETCHING: &[&str] = &[
     "DDE",
     "DETECTLANGUAGE",
     "EXEC",
-    "HYPERLINK",
-    "IMAGE",
     "IMPORTDATA",
     "IMPORTFEED",
     "IMPORTHTML",
     "IMPORTRANGE",
     "IMPORTXML",
-    "INFO",
     "PY",
     "REGISTER.ID",
     "RTD",
     "SQL.REQUEST",
     "STOCKHISTORY",
     "TRANSLATE",
-    "WEBSERVICE",
 ];
+
+/// Whether a function fetches or sends something, or tells of the computer,
+/// by its name in upper case.
+fn is_fetching(function: &str) -> bool {
+    FETCHING.contains(&function) || going_out().any(|name| name == function)
+}
 
 /// What files put before the names of newer functions.
 const PREFIXES: &[&str] = &["_XLFN.", "_XLWS.", "_XLUDF."];
@@ -142,9 +145,20 @@ impl WorkbookPart {
                         .zip(now.cells())
                         .all(|(was, now)| was.0 == now.0 && same_input(Some(was.1), Some(now.1)))
             }
-            WorkbookPart::Cells(cells) => cells.rest_kept(was, now),
+            WorkbookPart::Cells(cells) => {
+                cells.rest_kept(was, now, &self.spilled_outside(before, own))
+            }
             _ => true,
         })
+    }
+
+    /// What formulas outside the part fill beside their own cells. Those
+    /// cells hold nothing themselves, but what they show is not of the part.
+    fn spilled_outside(&self, workbook: &Workbook, on: SheetId) -> Vec<CellRange> {
+        workbook
+            .spills(on)
+            .filter(|range| !self.contains(on, range.start))
+            .collect()
     }
 
     /// The names that are not of the part.
@@ -314,13 +328,21 @@ impl WorkbookPart {
         let open = |at: CellRef| {
             self.contains(on, at) || !is_filled(now.cell(at)) || !is_filled(was.cell(at))
         };
-        match area.len() <= now.cell_count() as u64 {
+        let filled = match area.len() <= now.cell_count() as u64 {
             true => area.iter().all(open),
             false => now
                 .cells()
                 .filter(|(at, _)| area.contains(*at))
                 .all(|(at, _)| open(at)),
-        }
+        };
+        let mut spilled = [before, after]
+            .into_iter()
+            .flat_map(|workbook| self.spilled_outside(workbook, on));
+        filled
+            && spilled.all(|range| match (self, range.shared(area)) {
+                (WorkbookPart::Cells(cells), Some(shared)) => cells.contains_range(shared),
+                _ => true,
+            })
     }
 }
 
@@ -368,11 +390,15 @@ impl Scope<Workbook> for WorkbookPart {
             .filter(|(at, cell)| is_filled(Some(cell)) && !self.contains(own, *at))
             .map(|(at, _)| at)
             .collect();
+        let spilled = self.spilled_outside(before, own);
+        let is_open = move |at: CellRef| {
+            !filled.contains(&at) && !spilled.iter().any(|range| range.contains(at))
+        };
         Untold::entries(move |entry| {
             let word = |key: &str| entry.get(key).and_then(serde_json::Value::as_str);
             let own = |cell: &str| {
                 let at = cell.strip_prefix(sheet.as_deref()?)?;
-                Some(at.parse().is_ok_and(|at| !filled.contains(&at)))
+                Some(at.parse().is_ok_and(&is_open))
             };
             word("id").is_some_and(|id| others.contains(id))
                 || word("cell").is_some_and(|cell| cell.contains('!') && own(cell) != Some(true))
@@ -392,6 +418,12 @@ impl Scope<Workbook> for WorkbookPart {
             .map(|(at, _)| at)
             .filter(|at| !cells.contains(*at))
             .collect();
+        // What a new one gives beside its own cell comes with it.
+        for range in after.spills(cells.sheet) {
+            if new.contains(&range.start) && range.len() <= 100_000 {
+                cells.added.extend(range.iter());
+            }
+        }
         cells.added.extend(new);
     }
 }
@@ -412,7 +444,9 @@ impl Cells {
 
     /// Whether the sheet is as it was apart from these cells, the ones that
     /// were empty, and the sizes of the rows and columns these are in.
-    fn rest_kept(&self, was: &Sheet, now: &Sheet) -> bool {
+    /// `spilled` are not empty though they hold nothing: formulas elsewhere
+    /// fill them.
+    fn rest_kept(&self, was: &Sheet, now: &Sheet, spilled: &[CellRange]) -> bool {
         let sizes_kept = |was: &BTreeMap<u32, f64>, now: &BTreeMap<u32, f64>, line: Line| {
             let lines: BTreeSet<&u32> = was.keys().chain(now.keys()).collect();
             lines
@@ -431,7 +465,9 @@ impl Cells {
             )
             .all(|merge| {
                 let mut filled = was.cells().filter(|(at, _)| merge.contains(*at));
+                let mut spilled = spilled.iter().filter_map(|range| range.shared(*merge));
                 filled.all(|(at, cell)| self.contains(at) || !is_filled(Some(cell)))
+                    && spilled.all(|range| self.contains_range(range))
             });
         let others = |props: &SheetProps| SheetProps {
             columns: BTreeMap::new(),
@@ -447,6 +483,12 @@ impl Cells {
             && merges_kept
             && others(old) == others(new)
             && was.cells().all(|(at, _)| kept(at))
+            && now.cells().all(|(at, cell)| {
+                self.contains(at)
+                    || !is_filled(Some(cell))
+                    || is_filled(was.cell(at))
+                    || !spilled.iter().any(|range| range.contains(at))
+            })
             && self.objects_kept(was, now)
     }
 
@@ -517,7 +559,7 @@ struct Reads {
     anywhere: bool,
     /// Nor which others of the sheets it names.
     finds: bool,
-    /// It has one of the [`FETCHING`] functions.
+    /// It has a function that [fetches](is_fetching) something.
     fetches: bool,
     /// Another file.
     file: bool,
@@ -583,7 +625,7 @@ impl Reads {
         formula.visit_calls(&mut |name| names.push((true, name.to_owned())));
         for (called, name) in names {
             let function = bare(&name);
-            self.fetches |= FETCHING.contains(&function.as_str());
+            self.fetches |= is_fetching(&function);
             self.anywhere |= READING_ANYWHERE.contains(&function.as_str());
             let Some(defined) = workbook.defined_name(&name) else {
                 self.unknown |= called && !is_known(&function);
@@ -631,6 +673,7 @@ impl Reads {
 /// they send along, and those that read another file.
 fn sent(workbook: &Workbook) -> HashSet<Used> {
     let mut sent = HashSet::new();
+    let fetching: Vec<&str> = FETCHING.iter().copied().chain(going_out()).collect();
     // Whether it is one.
     let mut add = |on: SheetId, text: &str| {
         let Ok(formula) = parse(text) else {
@@ -663,7 +706,7 @@ fn sent(workbook: &Workbook) -> HashSet<Used> {
             let upper = text.to_uppercase();
             if upper.contains(['[', '\\', '|'])
                 || upper.contains('\'') && upper.contains('/')
-                || FETCHING.iter().any(|name| upper.contains(name))
+                || fetching.iter().any(|name| upper.contains(name))
                 || names.iter().any(|name| upper.contains(name))
             {
                 add(sheet.id(), text);

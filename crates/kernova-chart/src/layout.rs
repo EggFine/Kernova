@@ -107,6 +107,19 @@ pub(crate) struct Layout<'a> {
 impl Chart {
     /// Lays the chart out at a size in points.
     pub fn lay_out(&self, width: f32, height: f32, env: &Env) -> Picture {
+        if self
+            .groups
+            .iter()
+            .any(|group| group.series.len() > 1 && group.kind.shows_one())
+        {
+            let mut shown = self.clone();
+            for group in &mut shown.groups {
+                if group.kind.shows_one() {
+                    group.series.truncate(1);
+                }
+            }
+            return shown.lay_out(width, height, env);
+        }
         let size = |length: f32| {
             if length.is_finite() {
                 length.clamp(0.0, 20_000.0)

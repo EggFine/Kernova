@@ -102,6 +102,14 @@ pub enum BinaryOp {
 }
 
 impl BinaryOp {
+    /// Whether it makes one reference of two.
+    pub fn joins_references(self) -> bool {
+        matches!(
+            self,
+            BinaryOp::Range | BinaryOp::Union | BinaryOp::Intersect
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             BinaryOp::Add => "+",
@@ -142,7 +150,10 @@ pub enum Expr {
     Percent(Box<Expr>),
     /// `A1#`: the cells the array formula in a cell spreads into.
     Spilled(Box<Expr>),
-    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    /// Values with operators of one precedence between them, worked out from
+    /// the left: `1+2-3` is one chain, and `1+2*3` one in another. However
+    /// long a sum is, the tree is no deeper.
+    Chain(Box<Expr>, Vec<(BinaryOp, Expr)>),
     /// A function call; the name is in upper case, without Excel's
     /// `_xlfn.` prefix. A function Kernova does not know keeps the name as
     /// it was written.
@@ -183,10 +194,13 @@ fn names_given(name: &str, args: &[Expr]) -> Vec<(usize, String)> {
 
 impl Expr {
     /// The parts of an expression, in order.
-    fn parts(&self) -> Vec<&Expr> {
+    pub(super) fn parts(&self) -> Vec<&Expr> {
         match self {
             Expr::Unary(_, e) | Expr::Percent(e) | Expr::Paren(e) | Expr::Spilled(e) => vec![e],
-            Expr::Binary(_, a, b) => vec![a, b],
+            Expr::Chain(first, rest) => {
+                let rest = rest.iter().map(|(_, next)| next);
+                std::iter::once(&**first).chain(rest).collect()
+            }
             Expr::Call(_, args) => args.iter().collect(),
             Expr::Apply(e, args) => std::iter::once(&**e).chain(args).collect(),
             Expr::Number(_)
@@ -201,10 +215,13 @@ impl Expr {
         }
     }
 
-    fn parts_mut(&mut self) -> Vec<&mut Expr> {
+    pub(crate) fn parts_mut(&mut self) -> Vec<&mut Expr> {
         match self {
             Expr::Unary(_, e) | Expr::Percent(e) | Expr::Paren(e) | Expr::Spilled(e) => vec![e],
-            Expr::Binary(_, a, b) => vec![a, b],
+            Expr::Chain(first, rest) => {
+                let rest = rest.iter_mut().map(|(_, next)| next);
+                std::iter::once(&mut **first).chain(rest).collect()
+            }
             Expr::Call(_, args) => args.iter_mut().collect(),
             Expr::Apply(e, args) => std::iter::once(&mut **e).chain(args).collect(),
             Expr::Number(_)
@@ -296,8 +313,12 @@ impl Expr {
     /// Whether it takes in cells that none of its references names, as
     /// `A1:INDEX(B:B,5)` and `A1#` do.
     pub fn finds_cells(&self) -> bool {
-        matches!(self, Expr::Spilled(_) | Expr::Binary(BinaryOp::Range, _, _))
-            || self.parts().into_iter().any(Expr::finds_cells)
+        let finds = match self {
+            Expr::Spilled(_) => true,
+            Expr::Chain(_, rest) => matches!(rest.first(), Some((BinaryOp::Range, _))),
+            _ => false,
+        };
+        finds || self.parts().into_iter().any(Expr::finds_cells)
     }
 
     /// Whether Kernova can evaluate the formula: every function is one it
@@ -540,10 +561,12 @@ impl Expr {
                 e.write_in(out, in_file, given);
                 out.push('#');
             }
-            Expr::Binary(op, a, b) => {
-                a.write_in(out, in_file, given);
-                out.push_str(op.as_str());
-                b.write_in(out, in_file, given);
+            Expr::Chain(first, rest) => {
+                first.write_in(out, in_file, given);
+                for (op, next) in rest {
+                    out.push_str(op.as_str());
+                    next.write_in(out, in_file, given);
+                }
             }
             Expr::Call(name, args) => {
                 if !in_file {
