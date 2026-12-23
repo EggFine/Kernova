@@ -1588,7 +1588,9 @@ fn no_argument_breaks_a_tool() {
     }
     let calls = working_calls();
     let mut worked = 0;
-    for tool in tools_for::<Presentation>() {
+    // Without those that open and save files, which nothing here does.
+    let tools = tools_for::<Presentation>().filter(|tool| tool.reach() != Reach::Headless);
+    for tool in tools {
         let call = &calls[tool.name()];
         let schema = tool.schema();
         let properties = schema["properties"].as_object().unwrap();

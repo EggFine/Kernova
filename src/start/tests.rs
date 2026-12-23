@@ -125,8 +125,12 @@ async fn the_start_page_shows_new_and_the_files_used_lately_newest_first(cx: &mu
         cx,
     );
     let plan = dir.join("规划.knp");
-    kernova_format::presentation::save(&plan, PresentationFormat::Native, &crate::slides::blank())
-        .expect("save");
+    kernova_format::presentation::save(
+        &plan,
+        PresentationFormat::Native,
+        &kernova_format::presentation::blank(),
+    )
+    .expect("save");
     std::fs::write(dir.join("报表.kns"), b"").expect("write");
     let (window, page) = open_start(cx).await;
     let folder = dir.display().to_string();
@@ -260,8 +264,12 @@ async fn empty_files_open_blank_from_the_list_and_save_back(cx: &mut TestAppCont
 async fn files_dropped_on_the_start_page_open_and_it_closes(cx: &mut TestAppContext) {
     let dir = folder("drop", &[], cx);
     let plan = dir.join("规划.knp");
-    kernova_format::presentation::save(&plan, PresentationFormat::Native, &crate::slides::blank())
-        .expect("save");
+    kernova_format::presentation::save(
+        &plan,
+        PresentationFormat::Native,
+        &kernova_format::presentation::blank(),
+    )
+    .expect("save");
     let (window, page) = open_start(cx).await;
     // A folder or a file that is not there opens nothing.
     cx.update_window(window, |_, window, cx| {
@@ -312,8 +320,12 @@ async fn tab_and_the_arrow_keys_go_through_the_start_page(cx: &mut TestAppContex
         cx,
     );
     let plan = dir.join("规划.knp");
-    kernova_format::presentation::save(&plan, PresentationFormat::Native, &crate::slides::blank())
-        .expect("save");
+    kernova_format::presentation::save(
+        &plan,
+        PresentationFormat::Native,
+        &kernova_format::presentation::blank(),
+    )
+    .expect("save");
     std::fs::write(dir.join("报表.kns"), b"").expect("write");
     let row = |name: &str| format!("{name}，{}", dir.display());
     let gone = format!("{}，找不到文件", row("旧的.kns"));

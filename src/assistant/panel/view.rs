@@ -1,7 +1,7 @@
 //! How the sidebar is drawn: its title and model at the top, the
 //! conversation, and the message box with what goes along under it.
 
-use super::{Answer, Assistant, Doing, End, Entry, Part};
+use super::{Answer, Assistant, Doing, End, Entry, Part, kept_said};
 use crate::assistant::surface::{Bring, Step, StepKind};
 use crate::assistant::{ServiceForm, keys, prefs};
 use crate::settings::{SettingsPage, open_settings};
@@ -518,7 +518,13 @@ impl Assistant {
                 );
                 (None, Some(said.into()))
             }
-            _ => (None, Some("这次修改已经撤销。".into())),
+            _ => {
+                let said = match kept_said(answer.kept) {
+                    Some(kept) => format!("这次修改已经撤销，{kept}"),
+                    None => "这次修改已经撤销。".into(),
+                };
+                (None, Some(said.into()))
+            }
         }
     }
 
