@@ -1,7 +1,9 @@
 //! Writing comments: the parts that hold them, and the marks in the body
 //! that say what they are on.
 
-use super::{Context, Links, NAMESPACES, NumberingIds, Pictures, SidePart, beside_the_body};
+use super::{
+    Context, Links, NAMESPACES, NumberingIds, Pictures, SidePart, Tracked, beside_the_body,
+};
 use crate::vocab::*;
 use crate::xml::Writer;
 use kernova_document::{
@@ -74,13 +76,18 @@ impl ParagraphNames<'_> {
 
 /// `w:date`, which holds what the clock on the wall showed but is written
 /// as if that were universal time, and what universal time really was.
-fn dates(at: Option<Moment>) -> (Option<String>, Option<String>) {
+pub(super) fn dates(at: Option<Moment>) -> (Option<String>, Option<String>) {
     let text = |moment: Moment| format!("{}Z", moment.clock_text());
     (at.map(text), at.and_then(|at| at.universal()).map(text))
 }
 
 impl Comments {
-    pub fn new(doc: &Document, numbering: &NumberingIds, pictures: &mut Pictures) -> Self {
+    pub fn new(
+        doc: &Document,
+        numbering: &NumberingIds,
+        tracked: &Tracked,
+        pictures: &mut Pictures,
+    ) -> Self {
         let threads = doc.comment_threads();
         if threads.is_empty() {
             return Comments::default();
@@ -139,7 +146,7 @@ impl Comments {
                         comment: id,
                         given: Vec::new(),
                     }),
-                    ..beside_the_body(doc, numbering, &mut links, pictures)
+                    ..beside_the_body(doc, numbering, tracked, &mut links, pictures)
                 };
                 super::write_paragraphs(&mut w, &paragraphs, &mut context);
                 let last = context.names.and_then(|mut names| names.given.pop());
