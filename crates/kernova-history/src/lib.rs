@@ -28,8 +28,8 @@ mod order;
 mod origin;
 mod request;
 
-pub use attribute::{Attribute, Change, make};
-pub use diff::text_changes;
+pub use attribute::{Attribute, Change, changes_after, make, push_change};
+pub use diff::{kept_text, text_changes};
 pub use history::{History, Revision, Undoable};
 pub use meet::{Clash, Meets, Met, Priority, Side, carry, meet, meet_or_drop};
 pub use order::merged_order;

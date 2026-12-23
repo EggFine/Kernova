@@ -1,7 +1,7 @@
 use crate::blocks::Blocks;
 use crate::header_footer::OldHeaderFooter;
 use crate::id::IdCounter;
-use crate::step::Part;
+use crate::step::{Lines, Part};
 use crate::story::{END, SavedStory};
 use crate::{
     AreaGrid, BlockId, CellRef, Comment, EditError, ImageData, ImageId, LineId, ListDef, ListId,
@@ -10,6 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Descriptive information about a document.
@@ -148,7 +149,7 @@ pub struct Document {
 
 /// What gives out the document's ids. None is given out twice, not even
 /// after what it named was removed or its adding undone.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Ids {
     session: u32,
     blocks: IdCounter,
@@ -156,6 +157,26 @@ struct Ids {
     images: IdCounter,
     tables: IdCounter,
     sections: IdCounter,
+    /// For the rows and for the columns of each table that has lost or got
+    /// any.
+    rows: HashMap<TableId, IdCounter>,
+    columns: HashMap<TableId, IdCounter>,
+}
+
+impl Ids {
+    /// `count` ids of one of the counters for lines, none of which is one of
+    /// `used`.
+    fn line_ids<'a>(
+        &'a mut self,
+        count: usize,
+        used: impl IntoIterator<Item = LineId>,
+        counter: impl FnOnce(&'a mut Ids) -> Entry<'a, TableId, IdCounter>,
+    ) -> Vec<LineId> {
+        let start = IdCounter::new(self.session, []);
+        let counter = counter(self).or_insert(start);
+        used.into_iter().for_each(|id| counter.note(id));
+        (0..count).map(|_| counter.next()).collect()
+    }
 }
 
 impl Document {
@@ -626,6 +647,8 @@ impl Document {
             images: IdCounter::new(session, self.images.keys().map(|id| id.0)),
             tables: IdCounter::new(session, self.tables.keys().map(|id| id.0)),
             sections: IdCounter::new(session, self.sections.keys().map(|id| id.0)),
+            rows: HashMap::new(),
+            columns: HashMap::new(),
         };
     }
 
@@ -649,14 +672,26 @@ impl Document {
         SectionId(self.ids.sections.next())
     }
 
-    /// Ids for `count` new rows or columns of a table that has `lines`.
-    pub(crate) fn line_ids(
-        &self,
-        lines: impl IntoIterator<Item = LineId>,
-        count: usize,
-    ) -> Vec<LineId> {
-        let mut ids = IdCounter::new(self.ids.session, lines);
-        (0..count).map(|_| ids.next()).collect()
+    /// Ids for `count` new rows of a table.
+    pub(crate) fn alloc_row_ids(&mut self, id: TableId, count: usize) -> Vec<LineId> {
+        let rows = self.tables.get(&id).map(|table| &table.rows);
+        let ids = rows.into_iter().flatten().map(|row| row.id);
+        self.ids.line_ids(count, ids, |ids| ids.rows.entry(id))
+    }
+
+    /// Ids for `count` new columns of a table.
+    pub(crate) fn alloc_column_ids(&mut self, id: TableId, count: usize) -> Vec<LineId> {
+        let columns = self.tables.get(&id).map(|table| &table.columns);
+        let ids = columns.into_iter().flatten().map(|column| column.id);
+        self.ids.line_ids(count, ids, |ids| ids.columns.entry(id))
+    }
+
+    /// Makes sure the ids of rows or columns that go are not given out again.
+    pub(crate) fn note_lines(&mut self, id: TableId, lines: &Lines) {
+        self.ids.line_ids(0, lines.ids(), |ids| match lines {
+            Lines::Rows(_) => ids.rows.entry(id),
+            Lines::Columns(_) => ids.columns.entry(id),
+        });
     }
 
     pub(crate) fn block_mut(&mut self, id: BlockId) -> Option<&mut Block> {

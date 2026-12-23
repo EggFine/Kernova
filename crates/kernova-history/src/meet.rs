@@ -56,6 +56,13 @@ pub trait Meets: Clone {
 
     fn inverted(&self) -> Self;
 
+    /// Whether the two can be told at a glance to have nothing to do with
+    /// each other, so that both stay as they are. An edit of a long document
+    /// may have to pass thousands of such.
+    fn are_apart(&self, _other: &Self) -> bool {
+        false
+    }
+
     /// Puts a step at the end of others, as a part of the last one where it
     /// can be.
     fn push(steps: &mut Vec<Self>, step: Self) {
@@ -103,13 +110,18 @@ impl<S> Default for Met<S> {
 }
 
 impl<S> Met<S> {
-    /// Two steps that have nothing to do with each other.
-    pub fn both(a: S, b: S) -> Met<S> {
+    /// Two steps that hold as well after each other, told anew.
+    pub fn new(a: impl Into<Vec<S>>, b: impl Into<Vec<S>>) -> Met<S> {
         Met {
-            a: vec![a],
-            b: vec![b],
+            a: a.into(),
+            b: b.into(),
             lost: (false, false),
         }
+    }
+
+    /// Two steps that have nothing to do with each other.
+    pub fn both(a: S, b: S) -> Met<S> {
+        Met::new([a], [b])
     }
 
     /// Two that set the same thing, each as it is after the other: only the
@@ -124,6 +136,14 @@ impl<S> Met<S> {
         Met { a, b, lost }
     }
 
+    /// The same, but something each did does not hold after the other.
+    pub fn losing(self) -> Met<S> {
+        Met {
+            lost: (true, true),
+            ..self
+        }
+    }
+
     /// The same with the two edits the other way round.
     pub fn swapped(self) -> Met<S> {
         Met {
@@ -136,15 +156,15 @@ impl<S> Met<S> {
 
 /// Takes the steps of two edits past each other.
 pub fn meet<S: Meets>(a: &[S], b: &[S], priority: Priority) -> Result<Met<S>, Clash> {
-    let mut met = Met {
-        a: Vec::new(),
-        b: b.to_vec(),
-        lost: (false, false),
-    };
+    let mut met = Met::new([], b);
     for step in a {
         let mut one = vec![step.clone()];
-        let mut rest = Vec::new();
+        let mut rest = Vec::with_capacity(met.b.len());
         for next in std::mem::take(&mut met.b) {
+            if one.iter().all(|step| step.are_apart(&next)) {
+                S::push(&mut rest, next);
+                continue;
+            }
             let past = match one.as_slice() {
                 [step] if step.rank() <= next.rank() => step.meet(&next, priority)?,
                 [step] => {

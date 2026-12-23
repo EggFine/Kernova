@@ -4,10 +4,10 @@
 //! step of its own would cost many times what was typed. What is undone
 //! within a burst, such as a letter typed and deleted again, leaves nothing.
 
-use crate::attributes::{Attribute, Change};
 use crate::diff::{push_stretch, trimmed_format};
 use crate::step::{Setting, Step, Stretch, runs_len};
 use crate::{BlockId, Paragraph, Run};
+use kernova_history::{Change, push_change};
 
 /// How far back a step looks for one to join, past steps about other things.
 /// Dragging a slider changes each selected paragraph again and again.
@@ -145,7 +145,7 @@ fn joined(first: &Step, second: &Step) -> Option<Option<Step>> {
             for (stretch, more) in stretches.iter().zip(more) {
                 let mut changes = stretch.changes.clone();
                 for change in &more.changes {
-                    push_change(&mut changes, change);
+                    push_change(&mut changes, change.clone());
                 }
                 let len = stretch.len;
                 push_stretch(&mut both, Stretch { len, changes });
@@ -234,30 +234,15 @@ fn text_of(runs: &[Run]) -> Paragraph {
     }
 }
 
-/// Adds a change to changes of settings of the same thing made before it.
-fn push_change<A: Attribute>(changes: &mut Vec<Change<A>>, next: &Change<A>) {
-    let same = |change: &Change<A>| change.new.is_same_setting(&next.new);
-    match changes.iter().position(same) {
-        None => changes.push(next.clone()),
-        Some(index) => {
-            changes[index].new = next.new.clone();
-            if changes[index].old == changes[index].new {
-                changes.remove(index);
-            }
-        }
-    }
-}
-
 impl Setting {
     /// A setting changed twice, as one change: `Some(None)` if it is as it
     /// was at first, `None` if the two are different settings.
     fn joined(&self, next: &Setting) -> Option<Option<Setting>> {
         macro_rules! same {
             ($change:ident, $next:ident, $make:expr) => {
-                $change.new.is_same_setting(&$next.new).then(|| {
-                    let changes = $change.old != $next.new;
-                    changes.then(|| $make(Change::new($change.old.clone(), $next.new.clone())))
-                })
+                $change
+                    .is_of_same_setting($next)
+                    .then(|| $change.joined($next).map($make))
             };
         }
         match (self, next) {
@@ -313,14 +298,14 @@ impl Setting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Rng, random_document, random_edit};
+    use crate::testing::{Rng, random_document, random_edit, seeds};
     use crate::{Document, Origin, Position, Transaction};
     use kernova_history::Undoable;
 
     #[test]
     fn joined_edits_do_what_each_did() {
         let mut fewer = 0;
-        for seed in 0..3000 {
+        for seed in seeds(3000) {
             let mut rng = Rng::new(seed);
             let doc = random_document(&mut rng);
             let mut edited = doc.clone();

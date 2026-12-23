@@ -54,8 +54,10 @@ impl Undoable for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Rng, looks_right, random_document, random_edit};
-    use crate::{Origin, Paragraph, Position, Range, RequestId, RequestState, StyleId, Tx};
+    use crate::testing::{Rng, looks_right, random_document, random_edit, seeds};
+    use crate::{
+        Origin, Paragraph, Position, Range, RequestId, RequestState, StyleId, TableDef, TableId, Tx,
+    };
     use std::collections::HashMap;
 
     fn type_text(doc: &mut Document, text: &str) -> Transaction {
@@ -230,6 +232,56 @@ mod tests {
         assert_eq!(doc, before);
     }
 
+    /// A document with a table of two rows and two columns.
+    fn table() -> (Document, TableId) {
+        let mut doc = Document::new();
+        let start = doc.start();
+        let grid = TableDef::new(2, 2, 400.0);
+        let added = doc.edit(Origin::User, |tx| tx.insert_table(start, grid));
+        let id = added.unwrap().0.0;
+        (doc, id)
+    }
+
+    /// The new row is another one than the one that went.
+    #[test]
+    fn a_row_comes_back_beside_one_added_since() {
+        let (mut doc, id) = table();
+        let (mut history, request) = (History::default(), RequestId::new());
+        let rows = |doc: &Document| -> Vec<_> {
+            let rows = doc.table(id).unwrap().rows.iter();
+            rows.map(|row| row.id).collect()
+        };
+        let old = rows(&doc);
+        let removed = doc.edit(Origin::Ai, |tx| tx.remove_rows(id, &old[1..]));
+        history.record_for(request, removed.unwrap().1);
+        let added = doc.edit(Origin::User, |tx| tx.insert_rows(id, 1, 1));
+        let (new, added) = added.unwrap();
+        history.record(added);
+        assert_eq!(history.request_state(request), RequestState::Ready);
+        assert!(history.take_back(request, &mut doc).unwrap().is_some());
+        let all = rows(&doc);
+        assert_eq!((all.len(), all[0]), (3, old[0]));
+        assert!(all.contains(&old[1]) && all.contains(&new[0]));
+    }
+
+    #[test]
+    fn a_table_goes_with_its_last_columns() {
+        let (mut doc, id) = table();
+        let (mut history, request) = (History::default(), RequestId::new());
+        let columns = doc.table(id).unwrap().columns.iter();
+        let old: Vec<_> = columns.map(|column| column.id).collect();
+        let added = doc.edit(Origin::Ai, |tx| tx.insert_columns(id, 2, 1));
+        history.record_for(request, added.unwrap().1);
+        let removed = doc.edit(Origin::User, |tx| tx.remove_columns(id, &old));
+        history.record(removed.unwrap().1);
+        let before = doc.clone();
+        assert!(history.take_back(request, &mut doc).unwrap().is_some());
+        assert!(doc.tables().is_empty());
+        assert!(doc.paragraphs().all(|(_, one)| one.cell.is_none()));
+        history.undo(&mut doc).unwrap();
+        assert_eq!(doc, before);
+    }
+
     /// Whether every table and style is as it must be, which is so if there
     /// is nothing to settle.
     fn is_settled(doc: &Document) -> bool {
@@ -239,7 +291,7 @@ mod tests {
     #[test]
     fn a_thousand_random_edits_follow_the_snapshots() {
         let (mut taken_back, mut covered, mut known) = (0, 0, 0);
-        for seed in 0..10 {
+        for seed in seeds(10) {
             let mut rng = Rng::new(seed);
             let mut doc = random_document(&mut rng);
             let mut history = History::default();
