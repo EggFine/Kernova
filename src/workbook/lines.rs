@@ -404,7 +404,7 @@ impl WorkbookWindow {
             .map(|col| {
                 let pixels = self
                     .sheet_grid(cx)
-                    .widest_in(col, None, window)
+                    .widest_in(col, None, window, cx)
                     .map_or_else(
                         || column_pixels(DEFAULT_COLUMN_WIDTH),
                         |width| (width + FIT_ROOM).ceil(),
@@ -462,7 +462,6 @@ impl WorkbookWindow {
                 CellRef::new(*rows.start(), col),
                 CellRef::new(*rows.end(), col),
             );
-            let mut letters = grid::Widths::default();
             let mut widest = (0f32, String::new(), CellStyle::default());
             for (_, cell) in sheet.cells_in(cells) {
                 if !matches!(cell.computed(), Value::Number(_)) {
@@ -472,13 +471,14 @@ impl WorkbookWindow {
                 f(&mut style);
                 let text =
                     kernova_sheet::format::format_value(cell.computed(), style.format_code());
-                let about = letters.about(window, &book.workbook, &text, &style);
+                let about = book.letters.about(&book.workbook, &text, &style, cx);
+                let about = about.unwrap_or(text.len() as f32);
                 if about > widest.0 {
                     widest = (about, text, style);
                 }
             }
             let (_, text, style) = &widest;
-            let widest = grid::text_width(window, &book.workbook, text, style);
+            let widest = book.letters.width(window, &book.workbook, text, style);
             let needed = (widest + FIT_ROOM).ceil();
             if widest > 0. && needed > column_pixels(now) {
                 let chars = column_chars(needed).min(MAX_COLUMN_WIDTH);

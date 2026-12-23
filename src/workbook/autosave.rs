@@ -160,7 +160,8 @@ impl WorkbookWindow {
         });
         self.views.clear();
         self.grid.update(cx, |grid, cx| {
-            let mut book = SheetGrid::new(workbook);
+            let letters = grid.delegate().letters.clone();
+            let mut book = SheetGrid::new(workbook).with_letters(letters);
             book.mark_modified();
             *grid.delegate_mut() = book;
             SheetGrid::push_shape(grid, cx);

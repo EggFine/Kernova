@@ -23,6 +23,7 @@ use crate::pdf::{GlyphWriter, PdfError, PdfFile, fill};
 use crate::text_box::{BoxParagraph, BoxRun, BoxStyle, TextBox, draw_text_box, layout_text_box};
 use gpui_kit::WindowTextSystem;
 use kernova_document::{Alignment, Color};
+use kernova_sheet::format::{general_in, is_general};
 use kernova_sheet::{
     BorderKind, BorderLine, CellRange, CellRef, CellStyle, DEFAULT_FONT_SIZE, HAlign, PageScale,
     PageSetup, Sheet, SheetId, VAlign, Value, Workbook,
@@ -324,7 +325,6 @@ impl<'a> SheetLayout<'a> {
             if shown.is_empty() {
                 continue;
             }
-            let number = matches!(*value, Value::Number(_));
             let align = match style.h_align {
                 HAlign::Left | HAlign::Fill => Alignment::Left,
                 HAlign::Center | HAlign::CenterAcross => Alignment::Center,
@@ -344,37 +344,39 @@ impl<'a> SheetLayout<'a> {
             };
             let inner = (width - 2.0 * PAD).max(1.0);
             let boxed = box_style(workbook, style);
-            let mut text = layout_text_box(
-                &[paragraph(&shown, &boxed, align)],
-                inner,
-                style.wrap,
-                fonts,
-                text_system,
-            );
-            if number && !style.wrap && text.width > inner + 0.5 {
-                // Excel shows a number too wide for its column as #s.
-                let hash = layout_text_box(
-                    &[paragraph("#", &boxed, align)],
-                    inner,
-                    false,
-                    fonts,
-                    text_system,
-                );
-                let count = (inner / hash.width.max(1.0)).floor().max(1.0) as usize;
-                text = layout_text_box(
-                    &[paragraph(&"#".repeat(count), &boxed, align)],
-                    inner,
-                    false,
-                    fonts,
-                    text_system,
-                );
+            let line = |text: &str| {
+                let text = [paragraph(text, &boxed, align)];
+                layout_text_box(&text, inner, style.wrap, fonts, text_system)
+            };
+            // Its own width, and not how far right it reaches.
+            let fits = |text: &TextBox| {
+                let widths = text.lines.iter().map(|line| line.width);
+                widths.fold(0.0, f32::max) <= inner + 0.5
+            };
+            let mut text = line(&shown);
+            if let Value::Number(n) = *value
+                && !style.wrap
+                && !fits(&text)
+            {
+                // Excel shows a number too wide for its column with fewer
+                // decimals in 常规, and else as #s.
+                let narrower = (1..shown.len())
+                    .rev()
+                    .filter(|_| is_general(style.format_code()))
+                    .map_while(|most| general_in(n, most))
+                    .map(|text| line(&text))
+                    .find(|text| fits(text));
+                text = narrower.unwrap_or_else(|| {
+                    let hash = line("#").lines.first().map_or(1.0, |line| line.width);
+                    let count = (inner / hash.max(1.0)).floor().max(1.0) as usize;
+                    line(&"#".repeat(count))
+                });
             }
             if merge.is_none() && !sheet.props().rows.contains_key(&at.row) {
                 let entry = grown.entry(at.row).or_insert(0.0);
                 *entry = entry.max(text.height + 2.0 * 1.5);
             }
             let overflow = !style.wrap
-                && !number
                 && merge.is_none()
                 && align == Alignment::Left
                 && matches!(*value, Value::Text(_));

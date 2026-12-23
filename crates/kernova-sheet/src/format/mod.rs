@@ -25,7 +25,7 @@ pub use calendar::{date_to_serial, days_in_month, serial_to_date, serial_to_time
 use code::{Body, Code, Field, Part, Section};
 use decimal::Decimal;
 pub(crate) use decimal::fixed;
-pub use decimal::{general, round_half_away, round15, scientific};
+pub use decimal::{general, general_in, round_half_away, round15, scientific};
 pub(crate) use numerals::{Numerals, digit_string, number_string};
 
 /// What a cell shows for a date no calendar has.
@@ -55,7 +55,7 @@ fn kept(code: &str) -> Rc<Option<Code>> {
     })
 }
 
-pub(crate) fn is_general(code: &str) -> bool {
+pub fn is_general(code: &str) -> bool {
     code.is_empty() || code.eq_ignore_ascii_case("general")
 }
 

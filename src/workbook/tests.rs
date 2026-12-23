@@ -1290,16 +1290,16 @@ async fn columns_fit_their_text_and_number_formats_widen_them(cx: &mut TestAppCo
     // A number that fits as it is, made currency, widens its column
     // instead of turning into #s, in the same step.
     go_to(window, &book, "B2", cx);
-    type_cell(window, "1234567", cx);
+    type_cell(window, "123456", cx);
     go_to(window, &book, "B2", cx);
     assert_eq!(column_width(&book, 1, cx), None);
     click_label(window, "货币格式", cx);
-    assert_eq!(shown(&book, "B2", cx), "¥1,234,567.00");
+    assert_eq!(shown(&book, "B2", cx), "¥123,456.00");
     let widened = column_width(&book, 1, cx).expect("widened");
     assert!(widened > kernova_sheet::DEFAULT_COLUMN_WIDTH, "{widened}");
     press(window, "ctrl-z", cx);
     assert_eq!(column_width(&book, 1, cx), None);
-    assert_eq!(shown(&book, "B2", cx), "1234567");
+    assert_eq!(shown(&book, "B2", cx), "123456");
     // A format that still fits leaves the width alone.
     go_to(window, &book, "D2", cx);
     type_cell(window, "0.5", cx);
@@ -2703,6 +2703,8 @@ async fn colours_picked_from_the_theme_change_with_it(cx: &mut TestAppContext) {
     let before = looked(cx);
     act_book(window, &book, cx, |book, _, cx| {
         book.grid.update(cx, |grid, cx| {
+            // Whatever fonts this computer has.
+            grid.delegate_mut().set_letters(std::rc::Rc::default());
             let mut theme = kernova_sheet::Theme::default();
             theme.colors.accents[0] = kernova_sheet::Color::rgb(0xC0, 0x10, 0x10);
             theme.fonts.body.latin = "Georgia".to_owned();

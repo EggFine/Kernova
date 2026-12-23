@@ -16,6 +16,7 @@ mod formulas;
 mod functions;
 mod grid;
 mod keys;
+mod letters;
 mod lines;
 mod marks;
 mod names;
@@ -42,7 +43,7 @@ use grid::SheetGrid;
 use kernova_format::{FileKind, FileStamp, WorkbookFormat};
 #[cfg(test)]
 use kernova_sheet::{CellRange, CellRef};
-use kernova_sheet::{Revision, SheetId, Workbook};
+use kernova_sheet::{CellStyle, Revision, SheetId, Workbook};
 use neo_ui::chrome::Titlebar;
 use neo_ui::grid::{DataGrid, EditMode, FormulaBar, GridEvent, GridSelection, GridViewState};
 use neo_ui::{Button, SheetTab, SheetTabs, Toast, ZoomControl};
@@ -221,8 +222,13 @@ pub struct WorkbookWindow {
 
 impl WorkbookWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let letters = Rc::new(letters::Letters::of(window));
         let grid = cx.new(|cx| {
-            let mut grid = DataGrid::new(SheetGrid::new(Workbook::new()), window, cx);
+            let usual = letters.usual();
+            let book = SheetGrid::new(Workbook::new()).with_letters(letters);
+            let mut grid = DataGrid::new(book, window, cx);
+            let size = letters::text_size(&CellStyle::default());
+            grid.set_default_font(usual, px(size), cx);
             SheetGrid::push_shape(&mut grid, cx);
             grid
         });
@@ -649,7 +655,9 @@ impl WorkbookWindow {
                         this.views.clear();
                         this.objects.reset();
                         this.grid.update(cx, |grid, cx| {
-                            *grid.delegate_mut() = SheetGrid::new(imported.workbook);
+                            let letters = grid.delegate().letters.clone();
+                            let book = SheetGrid::new(imported.workbook);
+                            *grid.delegate_mut() = book.with_letters(letters);
                             SheetGrid::push_shape(grid, cx);
                             grid.set_selection(GridSelection::cell(Default::default()), cx);
                             grid.refresh(cx);

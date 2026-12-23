@@ -104,3 +104,43 @@ async fn enter_on_a_cell_left_as_it_is_changes_nothing(cx: &mut TestAppContext) 
     });
     assert_eq!(value_at(&book, "A3", cx), text("008"));
 }
+
+#[gpui_kit::test]
+async fn numbers_give_up_decimals_before_they_turn_to_hashes(cx: &mut TestAppContext) {
+    let (window, book) = open_book(cx).await;
+    let width = |book: &Entity<WorkbookWindow>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let sheet = book.read(cx).sheet_grid(cx).current_sheet();
+            sheet.column_width(1)
+        })
+    };
+    let usual = width(&book, cx);
+    go_to(window, &book, "B1", cx);
+    type_cell(window, "=1/3", cx);
+    // A formula's value takes the room there is.
+    assert_eq!(width(&book, cx), usual);
+    let less = shown(&book, "B1", cx);
+    assert!(less.starts_with("0.33") && less.len() < 11, "{less}");
+    // A number typed in makes the column as wide as it needs.
+    go_to(window, &book, "B2", cx);
+    type_cell(window, "1234567.8912", cx);
+    let wide = width(&book, cx);
+    assert!(wide > usual);
+    assert_eq!(shown(&book, "B2", cx), "1234567.891");
+    assert_eq!(shown(&book, "B1", cx), "0.333333333");
+    // And wider still, until someone sets its width.
+    go_to(window, &book, "B3", cx);
+    type_cell(window, "¥123,456,789.12", cx);
+    assert!(width(&book, cx) > wide);
+    act_book(window, &book, cx, |this, _, cx| {
+        this.grid.update(cx, |grid, _| {
+            let book = grid.delegate_mut();
+            let sheet = book.sheet;
+            book.edit(|tx| tx.set_column_width(sheet, 1, Some(5.0)))
+                .unwrap();
+        });
+    });
+    go_to(window, &book, "B4", cx);
+    type_cell(window, "123456", cx);
+    assert_eq!(width(&book, cx), 5.0);
+}

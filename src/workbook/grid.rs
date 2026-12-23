@@ -3,9 +3,9 @@
 //! for made through `Workbook::edit`, so that it can be undone.
 
 use super::arrays::PART_OF_ARRAY;
+use super::letters::{Letters, has_chinese, text_size};
 use crate::file_window::By;
 use gpui_kit::*;
-use kernova_editor::breaking::is_east_asian;
 use kernova_sheet::{
     BorderKind, BorderLine, Calculation, CellContent, CellRange, CellRef, CellStyle, Color,
     EditError, HAlign, History, Origin, PasteOptions, PasteWhat, RequestId, RequestState, Revision,
@@ -17,7 +17,8 @@ use neo_ui::grid::{
     GridSelection, tsv,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The most cells one copy, paste, fill or Ctrl+Enter takes, so that a
@@ -72,6 +73,10 @@ pub(crate) struct SheetGrid {
     /// What was last selected and its [`Summary`], until something changes:
     /// the status bar asks each time the window is drawn.
     summed: RefCell<Option<(SheetId, GridSelection, Summary)>>,
+    /// The columns that were made wider for a number typed into them.
+    widened: Widened,
+    /// How wide letters are, and what stands in for fonts there are not.
+    pub(super) letters: Rc<Letters>,
 }
 
 impl SheetGrid {
@@ -99,10 +104,41 @@ impl SheetGrid {
             spill_colour: Hsla::default(),
             entering: None,
             summed: RefCell::default(),
+            widened: Widened::default(),
+            letters: Rc::default(),
         };
         grid.rebuild_looks();
         grid.rebuild_completions();
         grid
+    }
+
+    /// The same, drawn in the fonts there are.
+    pub(super) fn with_letters(mut self, letters: Rc<Letters>) -> Self {
+        self.set_letters(letters);
+        self
+    }
+
+    pub(super) fn set_letters(&mut self, letters: Rc<Letters>) {
+        self.letters = letters;
+        self.rebuild_looks();
+    }
+
+    /// A number in 常规 as its column has room for it: Excel shows fewer
+    /// decimals before it shows #s.
+    fn narrowed(&self, at: CellRef, number: f64, full: &str, cx: &App) -> Option<String> {
+        let style = self.workbook.cell_style(self.sheet, at);
+        if !kernova_sheet::format::is_general(style.format_code()) {
+            return None;
+        }
+        let sheet = self.current_sheet();
+        let cols = sheet
+            .merge_at(at)
+            .map_or(at.col..=at.col, |merge| merge.start.col..=merge.end.col);
+        let width: f32 = cols.map(|col| column_pixels(sheet.column_width(col))).sum();
+        // The line beside the cell takes a pixel.
+        let room = width - 2. * CELL_PAD - 1.;
+        self.letters
+            .narrowed(&self.workbook, (number, full), style, room, cx)
     }
 
     /// The formula, with its `=`, whose value spilled over a cell shows
@@ -327,7 +363,9 @@ impl SheetGrid {
             .workbook
             .styles()
             .iter()
-            .map(|style| (!style.is_default()).then(|| Looks::of(&self.workbook, style)))
+            .map(|style| {
+                (!style.is_default()).then(|| Looks::of(&self.letters, &self.workbook, style))
+            })
             .collect();
         self.themed = self.workbook.theme().clone();
     }
@@ -604,8 +642,6 @@ pub(super) fn row_points(pixels: f32) -> f64 {
     (f64::from(pixels) * 72.0 / 96.0 * 4.0).round() / 4.0
 }
 
-/// The grid's own text size where a style names none, as neo-ui draws it.
-const GRID_TEXT: f32 = 14.;
 /// The padding either side of a cell's text, and the line height, as
 /// neo-ui's grid lays them out.
 const CELL_PAD: f32 = 2.;
@@ -617,126 +653,6 @@ pub(super) const FIT_ROOM: f32 = 2. * CELL_PAD + 3.;
 /// How many of the texts that look widest are laid out to fit a column.
 const MEASURED: usize = 12;
 
-/// A style's text size in logical pixels.
-fn text_size(style: &CellStyle) -> f32 {
-    style
-        .font_size
-        .map_or(GRID_TEXT, |points| points * 96. / 72.)
-}
-
-/// The font a style's text is drawn in, `None` for the window's. One of
-/// the theme's is two fonts: text with Chinese in it takes the second, as
-/// a cell is drawn in one.
-fn family_of(workbook: &Workbook, style: &CellStyle, chinese: bool) -> Option<SharedString> {
-    style.font.as_ref()?;
-    let (latin, other) = workbook.fonts_of(style);
-    let other = other.filter(|name| chinese && !name.is_empty());
-    Some(other.unwrap_or(latin).to_owned().into())
-}
-
-fn has_chinese(text: &str) -> bool {
-    text.chars().any(is_east_asian)
-}
-
-/// The run a style's text is drawn in.
-fn text_run(window: &Window, workbook: &Workbook, text: &str, style: &CellStyle) -> TextRun {
-    let family = family_of(workbook, style, has_chinese(text));
-    let family = family.unwrap_or_else(|| window.text_style().font_family.clone());
-    let mut font = gpui_kit::font(family);
-    if style.bold {
-        font.weight = FontWeight::BOLD;
-    }
-    if style.italic {
-        font.style = FontStyle::Italic;
-    }
-    TextRun {
-        len: text.len(),
-        font,
-        color: Hsla::default(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    }
-}
-
-/// About how wide texts are, letter by letter, to find the widest of many
-/// without laying each of them out.
-#[derive(Default)]
-pub(super) struct Widths {
-    /// By font, weight and slope, how wide a character is at size 1.
-    letters: HashMap<(Option<SharedString>, bool, bool, char), f32>,
-}
-
-impl Widths {
-    pub fn about(
-        &mut self,
-        window: &mut Window,
-        workbook: &Workbook,
-        text: &str,
-        style: &CellStyle,
-    ) -> f32 {
-        let family = family_of(workbook, style, has_chinese(text));
-        let mut width = 0.;
-        for letter in text.chars() {
-            let key = (family.clone(), style.bold, style.italic, letter);
-            width += *self.letters.entry(key).or_insert_with(|| {
-                let alone = CellStyle {
-                    font: family.as_ref().map(|name| name.to_string()),
-                    font_size: Some(72.),
-                    ..style.clone()
-                };
-                text_width(window, workbook, letter.encode_utf8(&mut [0; 4]), &alone) / 96.
-            });
-        }
-        width * text_size(style)
-    }
-}
-
-/// How wide `text` is on one line in a style's font, in logical pixels at
-/// 100%.
-pub(super) fn text_width(
-    window: &mut Window,
-    workbook: &Workbook,
-    text: &str,
-    style: &CellStyle,
-) -> f32 {
-    let line = text.replace(['\n', '\r'], " ");
-    let run = text_run(window, workbook, &line, style);
-    f32::from(
-        window
-            .text_system()
-            .layout_line(&line, px(text_size(style)), &[run], None)
-            .width,
-    )
-}
-
-/// How many lines `text` takes wrapped to `room` pixels.
-pub(super) fn wrapped_lines(
-    window: &mut Window,
-    workbook: &Workbook,
-    text: &str,
-    style: &CellStyle,
-    room: f32,
-) -> usize {
-    let run = text_run(window, workbook, text, style);
-    window
-        .text_system()
-        .shape_text(
-            SharedString::from(text.to_owned()),
-            px(text_size(style)),
-            &[run],
-            Some(px(room)),
-            None,
-        )
-        .map_or(1, |lines| {
-            lines
-                .iter()
-                .map(|line| line.wrap_boundaries().len() + 1)
-                .sum::<usize>()
-                .max(1)
-        })
-}
-
 impl SheetGrid {
     /// The widest text in column `col` of the sheet shown, among the rows
     /// `rows` when given; `None` when it holds nothing there.
@@ -745,13 +661,13 @@ impl SheetGrid {
         col: u32,
         rows: Option<std::ops::RangeInclusive<u32>>,
         window: &mut Window,
+        cx: &App,
     ) -> Option<f32> {
         let merges = &self.current_sheet().props().merges;
         let (first, last) = rows.map_or((0, kernova_sheet::MAX_ROWS - 1), |rows| {
             (*rows.start(), *rows.end())
         });
         let range = CellRange::new(CellRef::new(first, col), CellRef::new(last, col));
-        let mut widths = Widths::default();
         // The few that look widest are laid out to find out.
         let mut wide: Vec<(f32, CellRef, String)> = Vec::new();
         for (at, _) in self.workbook.filled_in(self.sheet, range) {
@@ -763,7 +679,8 @@ impl SheetGrid {
             }
             let style = self.workbook.cell_style(self.sheet, at);
             for line in self.workbook.display(self.sheet, at).split('\n') {
-                let about = widths.about(window, &self.workbook, line, style);
+                let about = self.letters.about(&self.workbook, line, style, cx);
+                let about = about.unwrap_or(line.len() as f32);
                 if wide.len() == MEASURED && wide[MEASURED - 1].0 >= about {
                     continue;
                 }
@@ -775,10 +692,48 @@ impl SheetGrid {
         wide.iter()
             .map(|(_, at, line)| {
                 let style = self.workbook.cell_style(self.sheet, *at);
-                text_width(window, &self.workbook, line, style)
+                self.letters.width(window, &self.workbook, line, style)
             })
             .reduce(f32::max)
     }
+}
+
+/// Columns that nobody chose a width for, though they have one: they were
+/// made wider for what was typed into them.
+#[derive(Clone, Default)]
+struct Widened(HashMap<(SheetId, u32), f64>);
+
+impl Widened {
+    /// Whether a column's width may be changed for what is typed into it:
+    /// not if someone has chosen it.
+    fn takes(&self, workbook: &Workbook, sheet: SheetId, col: u32) -> bool {
+        let own = workbook
+            .sheet(sheet)
+            .and_then(|sheet| sheet.props().columns.get(&col).copied());
+        own.is_none_or(|width| self.0.get(&(sheet, col)) == Some(&width))
+    }
+}
+
+/// The width a column needs, in characters, to show the number just typed
+/// into a cell, if it is too narrow for that.
+fn room_for(
+    workbook: &Workbook,
+    letters: &Letters,
+    sheet: SheetId,
+    at: CellRef,
+    window: &mut Window,
+) -> Option<f64> {
+    let there = workbook.sheet(sheet)?;
+    let cell = there.cell(at)?;
+    if !matches!(cell.content, CellContent::Value(Value::Number(_))) || there.merge_at(at).is_some()
+    {
+        return None;
+    }
+    let style = workbook.style(cell.style);
+    let text = workbook.display(sheet, at);
+    let needed = (letters.width(window, workbook, &text, style) + FIT_ROOM).ceil();
+    let now = column_pixels(there.column_width(at.col));
+    (needed > now).then(|| column_chars(needed).min(kernova_sheet::MAX_COLUMN_WIDTH))
 }
 
 pub(super) fn to_ref(at: GridCell) -> CellRef {
@@ -849,9 +804,11 @@ struct Looks {
 }
 
 impl Looks {
-    fn of(workbook: &Workbook, style: &CellStyle) -> Looks {
-        let font = family_of(workbook, style, false);
-        let other = family_of(workbook, style, true).filter(|other| Some(other) != font.as_ref());
+    fn of(letters: &Letters, workbook: &Workbook, style: &CellStyle) -> Looks {
+        let font = letters.family(workbook, style, false);
+        let other = letters
+            .family(workbook, style, true)
+            .filter(|other| Some(other) != font.as_ref());
         let look = |font| {
             Arc::new(CellLook {
                 font,
@@ -924,7 +881,7 @@ fn too_many(range: GridRange) -> bool {
 }
 
 impl GridDelegate for SheetGrid {
-    fn cell(&self, at: GridCell, _: &App) -> Option<CellView> {
+    fn cell(&self, at: GridCell, cx: &App) -> Option<CellView> {
         let place = to_ref(at);
         let cell = self.current_sheet().cell(place);
         let value = self.workbook.value(self.sheet, place);
@@ -950,6 +907,11 @@ impl GridDelegate for SheetGrid {
             },
             _ => (self.workbook.display(self.sheet, place), kind),
         };
+        let narrowed = match &value {
+            Value::Number(n) if !self.show_formulas => self.narrowed(place, *n, &text, cx),
+            _ => None,
+        };
+        let text = narrowed.unwrap_or(text);
         let looks = cell.and_then(|cell| self.looks.get(cell.style.0 as usize)?.as_ref());
         let look = looks.map(|looks| looks.for_text(&text));
         let mut view = CellView::text(text).kind(kind);
@@ -983,7 +945,7 @@ impl GridDelegate for SheetGrid {
     fn commit(
         &mut self,
         commit: CellCommit,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut Context<DataGrid<Self>>,
     ) -> Result<(), SharedString> {
         if let Some(done) = self.commit_array(&commit) {
@@ -1018,16 +980,31 @@ impl GridDelegate for SheetGrid {
             true => commit.ranges.iter().map(|r| to_cell_range(*r)).collect(),
             false => Vec::new(),
         };
-        self.keeps_arrays(sheet, &ranges)
-            .and_then(|()| {
-                self.edit(|tx| {
-                    for at in cells {
-                        tx.set_input(sheet, to_ref(at), &commit.text)?;
+        let letters = self.letters.clone();
+        let mut widened = self.widened.clone();
+        let done = self.keeps_arrays(sheet, &ranges).and_then(|()| {
+            self.edit(|tx| {
+                for at in &cells {
+                    tx.set_input(sheet, to_ref(*at), &commit.text)?;
+                }
+                let cols: BTreeSet<u32> = cells.iter().map(|at| at.col).collect();
+                for col in cols {
+                    let at = cells.iter().find(|at| at.col == col).copied();
+                    let at = to_ref(at.unwrap_or(commit.cell));
+                    if let Some(width) = room_for(tx.workbook(), &letters, sheet, at, window)
+                        && widened.takes(tx.workbook(), sheet, col)
+                    {
+                        tx.set_column_width(sheet, col, Some(width))?;
+                        widened.0.insert((sheet, col), width);
                     }
-                    Ok(())
-                })
+                }
+                Ok(())
             })
-            .map_err(|error| SharedString::from(error.to_string()))
+        });
+        if done.is_ok() {
+            self.widened = widened;
+        }
+        done.map_err(|error| SharedString::from(error.to_string()))
     }
 
     fn used_range(&self, _: &App) -> Option<GridRange> {
@@ -1129,9 +1106,9 @@ impl GridDelegate for SheetGrid {
         &mut self,
         col: u32,
         window: &mut Window,
-        _: &mut Context<DataGrid<Self>>,
+        cx: &mut Context<DataGrid<Self>>,
     ) -> Option<Pixels> {
-        let widest = self.widest_in(col, None, window);
+        let widest = self.widest_in(col, None, window, cx);
         Some(px(widest.map_or_else(
             || column_pixels(kernova_sheet::DEFAULT_COLUMN_WIDTH),
             |width| (width + FIT_ROOM).ceil(),
@@ -1170,7 +1147,8 @@ impl GridDelegate for SheetGrid {
                         .copied()
                         .unwrap_or(kernova_sheet::DEFAULT_COLUMN_WIDTH),
                 ) - 2. * CELL_PAD;
-                wrapped_lines(window, &self.workbook, &text, style, room.max(1.))
+                self.letters
+                    .lines(window, &self.workbook, &text, style, room.max(1.))
             } else {
                 1
             };
