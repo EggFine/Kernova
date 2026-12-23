@@ -21,7 +21,8 @@ impl Patch<'_, '_> {
             .collect();
         let mut used = BTreeSet::new();
         for (_, paragraph) in self.now.all_paragraphs() {
-            used.extend(paragraph.list.map(|list| list.list));
+            let was = paragraph.formatted().and_then(|was| was.format.list);
+            used.extend(paragraph.list.into_iter().chain(was).map(|list| list.list));
         }
         let anew: Vec<(ListId, &ListDef)> = (used.into_iter())
             .filter_map(|id| Some((id, self.now.list(id)?)))

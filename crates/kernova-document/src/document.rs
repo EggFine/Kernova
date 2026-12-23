@@ -425,6 +425,15 @@ impl Document {
             .filter_map(|block| Some((block.id, block.as_paragraph()?)))
     }
 
+    /// The formatting of every run in the body and the stories, and of every
+    /// style.
+    pub fn run_props(&self) -> impl Iterator<Item = &RunProps> {
+        let paragraphs = self.all_paragraphs();
+        let runs = paragraphs.flat_map(|(_, paragraph)| &paragraph.runs);
+        let styles = self.styles.iter().map(|style| &style.run);
+        runs.map(|run| &run.props).chain(styles)
+    }
+
     /// The body's text, one line per paragraph.
     pub fn plain_text(&self) -> String {
         let lines: Vec<String> = self.paragraphs().map(|(_, p)| p.text()).collect();

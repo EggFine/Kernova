@@ -9,11 +9,9 @@ use crate::PptxError;
 use crate::export::slide::{SlideRels, background_fill};
 use crate::xml::Writer;
 use kernova_ooxml::shapes::Spelled;
+use kernova_ooxml::theme;
 use kernova_ooxml::tree::{Elem, Item};
-use kernova_slides::{Color, FontPair, SlideSize};
-
-/// The children of `a:majorFont` and `a:minorFont`.
-const FONTS: &[&str] = &["a:latin", "a:ea", "a:cs", "a:font", "a:extLst"];
+use kernova_slides::SlideSize;
 
 impl Patch<'_, '_> {
     /// Changes the theme and the slide size. Tells whether either did.
@@ -41,36 +39,11 @@ impl Patch<'_, '_> {
         if let Some(part) = self.editor.related(&master, "/theme")?
             && let Some(mut tree) = self.editor.tree(&part, &[])?
         {
-            let root = &mut tree.root;
-            if was.name != now.name {
-                root.set_attr("name", &now.name);
-            }
-            if let Some(scheme) = root.at_mut(&["a:themeElements", "a:clrScheme"]) {
-                let slots = was.colors.slots().into_iter().zip(now.colors.slots());
-                let mut changed = false;
-                for ((slot, was), (_, now)) in slots {
-                    if was != now {
-                        changed = true;
-                        set_color(scheme, slot, now);
-                    }
-                }
-                if changed {
-                    scheme.set_attr("name", &now.name);
-                }
-            }
-            if let Some(scheme) = root.at_mut(&["a:themeElements", "a:fontScheme"])
-                && was.fonts != now.fonts
-            {
-                scheme.set_attr("name", &now.name);
-                for (name, was, now) in [
-                    ("a:majorFont", &was.fonts.heading, &now.fonts.heading),
-                    ("a:minorFont", &was.fonts.body, &now.fonts.body),
-                ] {
-                    if let Some(fonts) = scheme.child_mut(name) {
-                        set_fonts(fonts, was, now);
-                    }
-                }
-            }
+            theme::change(
+                &mut tree.root,
+                (&was.colors, &was.fonts),
+                (&now.name, &now.colors, &now.fonts),
+            );
             self.editor.put_tree(&part, &tree)?;
         }
         if let Some(mut tree) = self.editor.tree(&master, &[])? {
@@ -198,46 +171,6 @@ fn each_shape(tree: &mut Elem, f: &mut dyn FnMut(&mut Elem)) {
         };
         if let Some(xfrm) = xfrm {
             f(xfrm);
-        }
-    }
-}
-
-fn set_color(scheme: &mut Elem, slot: &str, color: Color) {
-    let name = format!("a:{slot}");
-    const ORDER: &[&str] = &[
-        "a:dk1",
-        "a:lt1",
-        "a:dk2",
-        "a:lt2",
-        "a:accent1",
-        "a:accent2",
-        "a:accent3",
-        "a:accent4",
-        "a:accent5",
-        "a:accent6",
-        "a:hlink",
-        "a:folHlink",
-        "a:extLst",
-    ];
-    let slot = scheme.child_or_insert(&name, ORDER);
-    let color = Elem::new(slot.scope(), "a:srgbClr").with("val", color.to_hex());
-    *slot.items_mut() = vec![color.into()];
-}
-
-fn set_fonts(fonts: &mut Elem, was: &FontPair, now: &FontPair) {
-    if was.latin != now.latin {
-        let latin = Elem::new(fonts.scope(), "a:latin").with("typeface", &now.latin);
-        fonts.put(latin, FONTS);
-    }
-    if was.east_asian != now.east_asian {
-        let font = Elem::new(fonts.scope(), "a:ea").with("typeface", &now.east_asian);
-        fonts.put(font, FONTS);
-        // Office takes the font for the language of the text first where
-        // the one for all of East Asia is not named.
-        for font in fonts.elements_mut() {
-            if font.is("a:font") && font.attr("script") == Some("Hans") {
-                font.set_attr("typeface", &now.east_asian);
-            }
         }
     }
 }

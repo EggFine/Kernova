@@ -25,7 +25,7 @@ pub(super) fn retry(id: u64) -> ElementId {
     action("assistant-failed", id, "retry")
 }
 
-fn action(message: &'static str, id: u64, name: &'static str) -> ElementId {
+pub(super) fn action(message: &'static str, id: u64, name: &'static str) -> ElementId {
     ElementId::from((ElementId::from((message, id)), name))
 }
 
@@ -337,7 +337,7 @@ impl Seat {
             };
             let steps = answer.parts.iter().filter_map(|part| match part {
                 Part::Steps { steps, .. } => Some(steps.iter().map(|step| step.said.to_string())),
-                Part::Text(_) => None,
+                Part::Text(_) | Part::Outside(_) => None,
             });
             (
                 answer.end.clone(),

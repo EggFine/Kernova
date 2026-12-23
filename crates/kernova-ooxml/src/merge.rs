@@ -17,6 +17,9 @@ pub struct Rules {
     /// Whether an element is changed as a whole, from the first to the
     /// second, and not by what in it differs.
     pub whole: fn(&Elem, &Elem) -> bool,
+    /// Whether an element only holds settings, so that what the file has in
+    /// one stays beside new ones even where none of it was known.
+    pub settings: fn(&str) -> bool,
     /// The attributes of an element that say the same as one of its others,
     /// or overrule it, and go when that changes.
     pub rivals: fn(&str, &str) -> &'static [&'static str],
@@ -39,7 +42,7 @@ impl Rules {
             if was.attr(name) != now.attr(name) {
                 file.put_attr(name, now.attr(name));
                 for rival in (self.rivals)(now.name(), name) {
-                    file.remove_attr(rival);
+                    file.put_attr(rival, now.attr(rival));
                 }
             }
         }
@@ -71,8 +74,9 @@ impl Rules {
             // What the file says in attributes that Kernova does not know
             // stays beside what is new.
             let is_simple = |elem: &Elem| elem.items().is_empty();
-            if old.is_none() && is_simple(own) && is_simple(now) {
-                self.merge(own, &Elem::new(now.scope(), name), now, &[]);
+            if old.is_none() && (is_simple(own) && is_simple(now) || (self.settings)(name)) {
+                let nothing = Elem::new(now.scope(), name);
+                self.merge(own, &nothing, now, (self.order)(name));
                 return;
             }
         }

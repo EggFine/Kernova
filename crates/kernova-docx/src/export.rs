@@ -1,41 +1,53 @@
 //! Writing a document as a DOCX package.
 
 use crate::package::PackageWriter;
+use crate::theme::{self, FILL_COLOR, TEXT_COLOR};
 use crate::units::{MAX_TWIPS, half_points, line_240ths, twips, unsigned_twips};
 use crate::vocab::*;
 use crate::xml::Writer;
 use crate::{DocxError, FileKind};
 use comments::{Comments, ParagraphNames};
 use kernova_document::{
-    Alignment, BlockId, Document, Field, ImageId, InlineImage, LineSpacing, ListDef, ListId,
-    ListKind, Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style, StyleId,
-    StyleKind, StyleListing, TableDef, VerticalAlign,
+    Alignment, BlockId, Color, Document, Field, ImageId, InlineImage, LineSpacing, ListDef, ListId,
+    ListKind, ListRef, Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style,
+    StyleId, StyleKind, StyleListing, TableDef, VerticalAlign,
 };
 use sections::{PageTexts, write_section};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use tracked::Tracked;
 
 pub(crate) mod comments;
 pub(crate) mod sections;
+pub(crate) mod tracked;
 
 pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxError> {
+    let doc = &*doc.for_file();
+    let doc = &*doc.with_rows_marked(|_, _, _| true);
     let numbering = NumberingIds::new(doc);
+    let tracked = Tracked::new(doc);
     let mut links = Links::default();
     let mut pictures = Pictures::new(doc);
-    let page_texts = PageTexts::new(doc, &numbering, &mut pictures);
-    let comments = Comments::new(doc, &numbering, &mut pictures);
+    let page_texts = PageTexts::new(doc, &numbering, &tracked, &mut pictures);
+    let comments = Comments::new(doc, &numbering, &tracked, &mut pictures);
     let body = Body {
         pages: &page_texts,
         comments: &comments,
     };
-    let document_xml = document_part(doc, &numbering, &mut links, &mut pictures, body);
+    let document_xml = document_part(doc, &numbering, &tracked, &mut links, &mut pictures, body);
     let pages = page_texts.parts.iter().map(|page| &page.part);
     let parts: Vec<&SidePart> = pages.chain(&comments.parts).collect();
     let has_numbering = !numbering.ids.is_empty();
+    let has_theme = theme::is_needed(doc);
 
     let mut package = PackageWriter::new();
     package.add(
         "[Content_Types].xml",
-        &content_types(kind, has_numbering, &pictures.formats(doc), &parts),
+        &content_types(
+            kind,
+            (has_numbering, has_theme),
+            &pictures.formats(doc),
+            &parts,
+        ),
     )?;
     package.add("_rels/.rels", &package_rels())?;
     package.add("docProps/core.xml", &core_properties(doc))?;
@@ -43,7 +55,7 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
     package.add("word/document.xml", &document_xml)?;
     package.add(
         "word/_rels/document.xml.rels",
-        &document_rels(has_numbering, &links, &pictures, &parts),
+        &document_rels((has_numbering, has_theme), &links, &pictures, &parts),
     )?;
     for part in parts {
         package.add(&format!("word/{}", part.name), &part.xml)?;
@@ -60,6 +72,9 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
     package.add("word/settings.xml", &settings_part(doc))?;
     if has_numbering {
         package.add("word/numbering.xml", &numbering_part(doc, &numbering))?;
+    }
+    if has_theme {
+        package.add("word/theme/theme1.xml", &theme::part(doc))?;
     }
     Ok(package.finish()?)
 }
@@ -83,6 +98,7 @@ struct SidePart {
 const RID_STYLES: &str = "rId1";
 const RID_SETTINGS: &str = "rId2";
 const RID_NUMBERING: &str = "rId3";
+const RID_THEME: &str = "rId4";
 
 /// External hyperlink targets and their relationship ids.
 #[derive(Default)]
@@ -181,7 +197,7 @@ impl NumberingIds {
 
 fn content_types(
     kind: FileKind,
-    has_numbering: bool,
+    (has_numbering, has_theme): (bool, bool),
     pictures: &BTreeMap<&str, &str>,
     parts: &[&SidePart],
 ) -> String {
@@ -215,6 +231,9 @@ fn content_types(
     ];
     if has_numbering {
         named.push(("/word/numbering.xml", format!("{MAIN}.numbering+xml")));
+    }
+    if has_theme {
+        named.push(("/word/theme/theme1.xml", theme::CONTENT_TYPE.to_owned()));
     }
     let names: Vec<String> = parts.iter().map(|p| format!("/word/{}", p.name)).collect();
     for (part, name) in parts.iter().zip(&names) {
@@ -261,7 +280,7 @@ fn package_rels() -> String {
 }
 
 fn document_rels(
-    has_numbering: bool,
+    (has_numbering, has_theme): (bool, bool),
     links: &Links,
     pictures: &Pictures,
     parts: &[&SidePart],
@@ -272,6 +291,9 @@ fn document_rels(
     ];
     if has_numbering {
         rels.push((RID_NUMBERING, REL_NUMBERING, "numbering.xml", false));
+    }
+    if has_theme {
+        rels.push((RID_THEME, REL_THEME, "theme/theme1.xml", false));
     }
     let links = links.rels();
     rels.extend(
@@ -349,6 +371,13 @@ fn app_properties() -> String {
 pub(crate) fn settings_part(doc: &Document) -> String {
     let mut w = Writer::new();
     w.open("w:settings", &[("xmlns:w", NS_W)]);
+    if doc.settings().remove_personal_information {
+        w.empty("w:removePersonalInformation", &[]);
+        w.empty("w:removeDateAndTime", &[]);
+    }
+    if doc.settings().track_changes {
+        w.empty("w:trackRevisions", &[]);
+    }
     w.empty("w:defaultTabStop", &[("w:val", "420")]);
     if doc.settings().different_even_pages {
         w.empty("w:evenAndOddHeaders", &[]);
@@ -374,17 +403,18 @@ pub(crate) fn settings_part(doc: &Document) -> String {
 fn document_part(
     doc: &Document,
     numbering: &NumberingIds,
+    tracked: &Tracked,
     links: &mut Links,
     pictures: &mut Pictures,
     body: Body,
 ) -> String {
     let mut w = Writer::new();
-    w.open("w:document", &NAMESPACES);
+    w.open("w:document", &tracked.namespaces());
     w.open("w:body", &[]);
     let paragraphs: Vec<(BlockId, &Paragraph)> = doc.paragraphs().collect();
     let mut context = Context {
         body: Some(body),
-        ..beside_the_body(doc, numbering, links, pictures)
+        ..beside_the_body(doc, numbering, tracked, links, pictures)
     };
     write_paragraphs(&mut w, &paragraphs, &mut context);
     if let Some(last) = doc.section(SectionId::LAST) {
@@ -436,6 +466,7 @@ fn write_paragraphs(w: &mut Writer, paragraphs: &[(BlockId, &Paragraph)], contex
 struct Context<'a> {
     doc: &'a Document,
     numbering: &'a NumberingIds,
+    tracked: &'a Tracked,
     links: &'a mut Links,
     pictures: &'a mut Pictures,
     /// What only the body has.
@@ -456,12 +487,14 @@ struct Body<'a> {
 fn beside_the_body<'a>(
     doc: &'a Document,
     numbering: &'a NumberingIds,
+    tracked: &'a Tracked,
     links: &'a mut Links,
     pictures: &'a mut Pictures,
 ) -> Context<'a> {
     Context {
         doc,
         numbering,
+        tracked,
         links,
         pictures,
         body: None,
@@ -540,9 +573,12 @@ fn write_table(
     let grid = table.area_grid();
     for (row_index, row) in table.rows.iter().enumerate() {
         w.open("w:tr", &[]);
-        if row.header {
+        if row.header || !row.tracked.is_empty() {
             w.open("w:trPr", &[]);
-            w.empty("w:tblHeader", &[]);
+            if row.header {
+                w.empty("w:tblHeader", &[]);
+            }
+            context.tracked.write_row(w, row);
             w.close("w:trPr");
         }
         for (column_index, column) in table.columns.iter().enumerate() {
@@ -596,10 +632,10 @@ fn write_table(
 fn write_paragraph(w: &mut Writer, block: BlockId, paragraph: &Paragraph, context: &mut Context) {
     let is_first = context.names.as_ref().is_some_and(|names| names.is_first());
     open_paragraph(w, context);
-    let style = (paragraph.style != StyleId::NORMAL).then_some(&paragraph.style);
-    let list = paragraph
-        .list
-        .and_then(|list| Some((*context.numbering.ids.get(&list.list)?, list.level.min(8))));
+    let tracked = context.tracked;
+    let list_id =
+        |list: ListRef| Some((*context.numbering.ids.get(&list.list)?, list.level.min(8)));
+    let (mark, was) = tracked.paragraph(paragraph, list_id);
     let section = (paragraph.section.zip(context.body)).and_then(|(id, body)| {
         let mut section = Writer::fragment();
         write_section(&mut section, context.doc.section(id)?, body.pages);
@@ -609,9 +645,11 @@ fn write_paragraph(w: &mut Writer, block: BlockId, paragraph: &Paragraph, contex
         w,
         &paragraph.props,
         ParagraphExtras {
-            style,
-            list,
+            style: written_style(&paragraph.style),
+            list: paragraph.list.and_then(list_id),
+            mark,
             section,
+            was,
             ..Default::default()
         },
     );
@@ -620,15 +658,20 @@ fn write_paragraph(w: &mut Writer, block: BlockId, paragraph: &Paragraph, contex
     }
     let comments = context.body.map(|body| body.comments);
     let comments = comments.filter(|comments| !comments.is_empty());
-    let mut offset = 0;
+    let (mut offset, mut at) = (0, 0);
     // What comments are on begins and ends where runs do.
     let mut write_run = |w: &mut Writer, run: Option<&Run>, pictures: &mut Pictures| {
+        if run.is_some() {
+            tracked.write_starts(w, block, at);
+        }
         if let Some(comments) = comments {
             comments.write_starts(w, Position::new(block, offset));
         }
         if let Some(run) = run {
-            write_run(w, run, pictures);
+            tracked.around(w, &run.props, |w| write_run(w, run, tracked, pictures));
             offset += run.text.len();
+            tracked.write_ends(w, block, at);
+            at += 1;
         }
         if let Some(comments) = comments {
             comments.write_ends(w, Position::new(block, offset));
@@ -663,13 +706,31 @@ fn write_paragraph(w: &mut Writer, block: BlockId, paragraph: &Paragraph, contex
         w.close("w:hyperlink");
         i = end;
     }
+    tracked.write_starts(w, block, runs.len());
     w.close("w:p");
+    tracked.write_ends(w, block, runs.len());
+}
+
+/// Whether text is taken out, and says so in the name of its element. Text
+/// that was moved away from there does not.
+pub(crate) fn is_cut(props: &RunProps) -> bool {
+    props.deleted().is_some_and(|edit| edit.moved.is_none())
+}
+
+/// The style to name on a paragraph: none for the usual one.
+fn written_style(style: &StyleId) -> Option<&StyleId> {
+    (*style != StyleId::NORMAL).then_some(style)
 }
 
 /// A field as Word writes it: its instruction and its result between marks,
 /// each in a run that looks like the field. Word works out the result again
 /// when it lays out the pages. `look` writes how its runs look.
-pub(crate) fn write_field(w: &mut Writer, field: Field, look: &dyn Fn(&mut Writer)) {
+pub(crate) fn write_field(
+    w: &mut Writer,
+    field: Field,
+    is_deleted: bool,
+    look: &dyn Fn(&mut Writer),
+) {
     let format = field.format;
     let instruction = format!(
         " {}{} ",
@@ -686,22 +747,31 @@ pub(crate) fn write_field(w: &mut Writer, field: Field, look: &dyn Fn(&mut Write
     let mark =
         |kind: &'static str| move |w: &mut Writer| w.empty("w:fldChar", &[("w:fldCharType", kind)]);
     let preserve = [("xml:space", "preserve")];
+    let [instruction_name, text_name] = match is_deleted {
+        true => ["w:delInstrText", "w:delText"],
+        false => ["w:instrText", "w:t"],
+    };
     run(&mark("begin"));
-    run(&|w| w.text_element("w:instrText", &preserve, &instruction));
+    run(&|w| w.text_element(instruction_name, &preserve, &instruction));
     run(&mark("separate"));
-    run(&|w| w.text_element("w:t", &preserve, &result));
+    run(&|w| w.text_element(text_name, &preserve, &result));
     run(&mark("end"));
 }
 
-fn write_run(w: &mut Writer, run: &Run, pictures: &mut Pictures) {
+fn write_run(w: &mut Writer, run: &Run, tracked: &Tracked, pictures: &mut Pictures) {
     if let Some(field) = run.props.field {
         for _ in run.text.chars() {
-            write_field(w, field, &|w| write_run_props(w, &run.props, true));
+            let look = |w: &mut Writer| write_run_props(w, &run.props, true, Some(tracked));
+            write_field(w, field, is_cut(&run.props), &look);
         }
         return;
     }
+    let text_name = match is_cut(&run.props) {
+        true => "w:delText",
+        false => "w:t",
+    };
     w.open("w:r", &[]);
-    write_run_props(w, &run.props, true);
+    write_run_props(w, &run.props, true, Some(tracked));
     if let Some(image) = &run.props.image {
         for _ in run.text.chars() {
             write_drawing(w, image, pictures);
@@ -712,7 +782,7 @@ fn write_run(w: &mut Writer, run: &Run, pictures: &mut Pictures) {
     let mut text = String::new();
     let flush = |w: &mut Writer, text: &mut String| {
         if !text.is_empty() {
-            w.text_element("w:t", &[("xml:space", "preserve")], text);
+            w.text_element(text_name, &[("xml:space", "preserve")], text);
             text.clear();
         }
     };
@@ -746,8 +816,12 @@ pub(crate) struct ParagraphExtras<'a> {
     pub list: Option<(usize, u8)>,
     pub bottom_border: bool,
     pub outline_level: Option<u8>,
+    /// What is said of the mark that ends it, written.
+    pub mark: Option<Writer>,
     /// The settings of the section it ends, written.
     pub section: Option<Writer>,
+    /// How it was formatted before, written.
+    pub was: Option<Writer>,
 }
 
 fn on_off(w: &mut Writer, name: &str, value: Option<bool>) {
@@ -852,8 +926,9 @@ pub(crate) fn write_paragraph_props(
     if let Some(level) = extras.outline_level {
         p.empty("w:outlineLvl", &[("w:val", &level.min(8).to_string())]);
     }
-    if let Some(section) = extras.section {
-        p.raw(section);
+    let last = [extras.mark, extras.section, extras.was];
+    for written in last.into_iter().flatten() {
+        p.raw(written);
     }
     if !p.is_empty() {
         w.open("w:pPr", &[]);
@@ -941,19 +1016,30 @@ pub(crate) fn write_picture(w: &mut Writer, image: &InlineImage, rel: &str, file
 }
 
 /// Writes `w:rPr`, in the child order the schema demands, or nothing if
-/// there is nothing to say.
-pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool) {
+/// there is nothing to say. `tracked` says how it was before, if that is
+/// tracked.
+pub(crate) fn write_run_props(
+    w: &mut Writer,
+    props: &RunProps,
+    with_style: bool,
+    tracked: Option<&Tracked>,
+) {
     let mut r = Writer::fragment();
     if with_style && let Some(style) = &props.style {
         r.empty("w:rStyle", &[("w:val", style.as_str())]);
     }
     let mut fonts = Vec::new();
     if let Some(font) = &props.font_family {
-        fonts.push(("w:ascii", font.as_str()));
-        fonts.push(("w:hAnsi", font.as_str()));
+        match theme::font_name(font) {
+            Some(font) => fonts.extend([("w:asciiTheme", font), ("w:hAnsiTheme", font)]),
+            None => fonts.extend([("w:ascii", font.as_str()), ("w:hAnsi", font.as_str())]),
+        }
     }
     if let Some(font) = &props.font_family_east_asia {
-        fonts.push(("w:eastAsia", font.as_str()));
+        fonts.push(match theme::font_name(font) {
+            Some(font) => ("w:eastAsiaTheme", font),
+            None => ("w:eastAsia", font.as_str()),
+        });
     }
     if !fonts.is_empty() {
         r.empty("w:rFonts", &fonts);
@@ -964,7 +1050,10 @@ pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool
     on_off(&mut r, "w:iCs", props.italic);
     on_off(&mut r, "w:strike", props.strikethrough);
     if let Some(color) = props.color {
-        r.empty("w:color", &[("w:val", &color.to_hex())]);
+        let (look, names) = (color.to_hex(), theme::color_names(color, TEXT_COLOR));
+        let mut color = vec![("w:val", look.as_str())];
+        color.extend(names.iter().map(|(name, value)| (*name, value.as_str())));
+        r.empty("w:color", &color);
     }
     if let Some(size) = props.font_size {
         let size = half_points(size).to_string();
@@ -972,7 +1061,10 @@ pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool
         r.empty("w:szCs", &[("w:val", &size)]);
     }
     // Styles have no highlight, but shading does the same.
-    let name = |color| highlight_name(color).filter(|_| with_style);
+    let name = |color: Color| {
+        let is_fixed = color.theme_color().is_none();
+        highlight_name(color).filter(|_| with_style && is_fixed)
+    };
     let highlight = props.highlight.map(|color| (color, name(color)));
     if let Some((_, Some(name))) = highlight {
         r.empty("w:highlight", &[("w:val", name)]);
@@ -983,14 +1075,10 @@ pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool
         None => {}
     }
     if let Some((color, None)) = highlight {
-        r.empty(
-            "w:shd",
-            &[
-                ("w:val", "clear"),
-                ("w:color", "auto"),
-                ("w:fill", &color.to_hex()),
-            ],
-        );
+        let (look, names) = (color.to_hex(), theme::color_names(color, FILL_COLOR));
+        let mut shading = vec![("w:val", "clear"), ("w:color", "auto"), ("w:fill", &look)];
+        shading.extend(names.iter().map(|(name, value)| (*name, value.as_str())));
+        r.empty("w:shd", &shading);
     }
     if let Some(align) = props.vertical_align {
         let value = match align {
@@ -999,6 +1087,9 @@ pub(crate) fn write_run_props(w: &mut Writer, props: &RunProps, with_style: bool
             VerticalAlign::Subscript => "subscript",
         };
         r.empty("w:vertAlign", &[("w:val", value)]);
+    }
+    if let Some(tracked) = tracked {
+        tracked.write_was(&mut r, props);
     }
     if !r.is_empty() {
         w.open("w:rPr", &[]);
@@ -1128,7 +1219,7 @@ pub(crate) fn write_style(
             },
         );
     }
-    write_run_props(w, &style.run, false);
+    write_run_props(w, &style.run, false, None);
     w.close("w:style");
 }
 
@@ -1242,7 +1333,7 @@ mod tests {
             highlight: Some(kernova_document::Color::rgb(1, 2, 3)),
             ..RunProps::default()
         };
-        write_run_props(&mut w, &props, true);
+        write_run_props(&mut w, &props, true, None);
         assert_eq!(
             w.finish(),
             "<w:rPr><w:rStyle w:val=\"InlineCode\"/>\

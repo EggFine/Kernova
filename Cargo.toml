@@ -7,11 +7,14 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+async-channel.workspace = true
 gpui-kit.workspace = true
 # The local time, for when the documents in 文件's list were changed.
 jiff = "1"
 # The AI assistant: the services the user has a key to.
 kernova-ai.workspace = true
+# The tools of servers the user added for it.
+kernova-connect.workspace = true
 kernova-chart.workspace = true
 kernova-document.workspace = true
 kernova-drawing.workspace = true
@@ -61,6 +64,7 @@ hayro-interpret = "0.10"
 interprocess = "2.4"
 kernova-ai = { path = "crates/kernova-ai" }
 kernova-chart = { path = "crates/kernova-chart" }
+kernova-connect = { path = "crates/kernova-connect" }
 kernova-document = { path = "crates/kernova-document" }
 kernova-docx = { path = "crates/kernova-docx" }
 kernova-drawing = { path = "crates/kernova-drawing" }

@@ -47,6 +47,8 @@ pub(super) struct Marks {
     pub edges: Vec<(AtomAt, Edge)>,
     /// The letters that were a link by a field that goes.
     pub unlinked: HashSet<At>,
+    /// The fields that stay: their marks, and the letters in each.
+    pub fields: Vec<(Vec<AtomAt>, Vec<At>)>,
 }
 
 /// What has to be known of the letters.
@@ -89,10 +91,12 @@ pub(super) fn any(elem: &Elem) -> bool {
 
 fn is_mark(elem: &Elem) -> bool {
     let name = elem.name();
-    matches!(name, "w:fldChar" | "w:instrText" | "w:commentReference")
-        || RANGES
-            .iter()
-            .any(|(start, end)| *start == name || *end == name)
+    matches!(
+        name,
+        "w:fldChar" | "w:instrText" | "w:delInstrText" | "w:commentReference"
+    ) || RANGES
+        .iter()
+        .any(|(start, end)| *start == name || *end == name)
 }
 
 /// The mark an element of a paragraph is, or the only thing a run in it
@@ -112,8 +116,8 @@ fn mark_in(item: &Item) -> Option<&Elem> {
 
 /// Whether an element is of a field, but for its end.
 pub(super) fn is_field_mark(item: &Item) -> bool {
-    mark_in(item).is_some_and(|mark| mark.is("w:fldChar") || mark.is("w:instrText"))
-        && !ends_field(item)
+    let names = ["w:fldChar", "w:instrText", "w:delInstrText"];
+    mark_in(item).is_some_and(|mark| names.contains(&mark.name())) && !ends_field(item)
 }
 
 /// Whether an element is the end of a field.
@@ -163,7 +167,7 @@ impl Marks {
                             marks.field(field, mark, letters);
                         }
                     }
-                    ("w:instrText", _) => {
+                    ("w:instrText" | "w:delInstrText", _) => {
                         if let Some(field) = fields.last_mut().filter(|field| !field.has_result) {
                             field.start.push(mark);
                             field.instruction.push_str(&elem.text());
@@ -227,6 +231,9 @@ impl Marks {
             self.gone.insert(end.atom);
             return;
         }
+        let atoms = field.start.iter().chain([&end]).map(|mark| mark.atom);
+        self.fields
+            .push((atoms.collect(), between(from, end.at, letters).collect()));
         self.pair(&field.start, &[end], letters);
     }
 
@@ -293,7 +300,7 @@ impl Marks {
 
 /// The letters from one place to before another. The ends of paragraphs
 /// count only where there is nothing else.
-fn between(from: At, to: At, letters: &dyn Letters) -> impl Iterator<Item = At> {
+pub(super) fn between(from: At, to: At, letters: &dyn Letters) -> impl Iterator<Item = At> {
     let mut found = Vec::new();
     let mut ends = Vec::new();
     for b in from.0..=to.0 {

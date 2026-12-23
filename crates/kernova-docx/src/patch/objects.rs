@@ -1,7 +1,7 @@
 //! Pictures, charts and other things that stand in text as one letter.
 
-use super::props::{FileIds, look, made, restyle};
-use crate::export::{write_field, write_run_props};
+use super::props::{FileIds, made, restyle};
+use crate::export::{is_cut, write_field};
 use kernova_document::{Field, InlineImage, RunProps};
 use kernova_ooxml::tree::{Elem, Scope};
 use std::collections::HashMap;
@@ -161,22 +161,14 @@ pub(super) fn field(
     props: &RunProps,
     ids: &FileIds,
 ) -> Vec<Elem> {
-    let mut plain = look(props);
-    let style = plain.style.take();
     let holder = made(scope, "w:p", |w| {
         w.open("w:p", &[]);
-        write_field(w, field, &|w| write_run_props(w, &plain, false));
+        write_field(w, field, is_cut(props), &|_| {});
         w.close("w:p");
     });
     let mut runs: Vec<Elem> = holder.elements().cloned().collect();
-    if let Some(style) = style {
-        let styled = RunProps {
-            style: Some(style),
-            ..RunProps::default()
-        };
-        for run in &mut runs {
-            restyle(run, &RunProps::default(), &styled, ids);
-        }
+    for run in &mut runs {
+        restyle(run, &RunProps::default(), props, ids);
     }
     runs
 }

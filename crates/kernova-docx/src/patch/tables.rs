@@ -3,14 +3,14 @@
 use super::arrange::{Node, arrange, end_with_paragraph, last_paragraph};
 use super::atoms::is_head;
 use super::base::{BaseTable, BaseText};
-use super::props::{made, order_in};
+use super::props::{SIDES, edit_elem, made, order_in};
 use super::weave::start;
 use super::{Cells, NewText, Patch};
 use crate::DocxError;
 use crate::export::{write_table_borders, write_table_props};
 use crate::import::trace::CellTrace;
 use crate::units::unsigned_twips;
-use kernova_document::{AreaGrid, LineId, TableDef, TableId};
+use kernova_document::{AreaGrid, LineId, TableDef, TableId, TableRow};
 use kernova_ooxml::tree::{Elem, Item};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -532,6 +532,31 @@ impl<'r, 't> Row<'r, 't> {
                     .with("w:w", now.1.to_string())
                     .with("w:type", "dxa");
                 props.items_mut().splice(0..0, [count.into(), width.into()]);
+            }
+        }
+        // A row that is like another says nothing of its own yet.
+        let was = trace.filter(|(origin, _, _)| !origin.is_second);
+        let was = was.map(|(origin, index, _)| &origin.was.rows[index]);
+        let row = &self.now.rows[self.index];
+        let edits = [
+            (was.and_then(TableRow::inserted), row.inserted()),
+            (was.and_then(TableRow::deleted), row.deleted()),
+        ];
+        for (side, (was, now)) in SIDES.iter().zip(edits) {
+            if was == now {
+                continue;
+            }
+            is_same = false;
+            let props = elem.child_or_insert("w:trPr", &ORDER);
+            side.iter().for_each(|name| props.remove(name));
+            if let Some(edit) = now {
+                let after = |item: &Item| {
+                    let is_out = side == &SIDES[0] && (item.is("w:del") || item.is("w:moveFrom"));
+                    is_out || item.is("w:trPrChange")
+                };
+                let at = props.items().iter().position(after);
+                let at = at.unwrap_or(props.items().len());
+                (props.items_mut()).insert(at, edit_elem(&scope, side, edit).into());
             }
         }
         if elem

@@ -3,7 +3,7 @@
 
 use super::keys::{self, Keys};
 use super::{ServiceForm, prefs};
-use crate::settings::SettingsPage;
+use crate::settings::{SettingsPage, SettingsWindow};
 use crate::state::StateStore;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, SharedString, TestAppContext};
@@ -39,7 +39,7 @@ pub(crate) fn init(keys: Keys, cx: &mut TestAppContext) -> PathBuf {
     dir
 }
 
-fn settle(cx: &mut TestAppContext) {
+pub(super) fn settle(cx: &mut TestAppContext) {
     for _ in 0..6 {
         for window in cx.windows() {
             let _ = cx.update_window(window, |_, window, cx| window.render_frame(cx));
@@ -49,7 +49,11 @@ fn settle(cx: &mut TestAppContext) {
 }
 
 fn open(cx: &mut TestAppContext) -> AnyWindowHandle {
-    cx.update(|cx| crate::settings::open_settings(Some(SettingsPage::Assistant), cx));
+    open_at(SettingsPage::Assistant, cx)
+}
+
+pub(super) fn open_at(page: SettingsPage, cx: &mut TestAppContext) -> AnyWindowHandle {
+    cx.update(|cx| crate::settings::open_settings(Some(page), cx));
     settle(cx);
     let window = cx.windows().pop().expect("the settings window");
     cx.simulate_window_resize(
@@ -60,26 +64,33 @@ fn open(cx: &mut TestAppContext) -> AnyWindowHandle {
     window
 }
 
-fn form(window: AnyWindowHandle, cx: &mut TestAppContext) -> Entity<ServiceForm> {
+/// The settings in their window.
+pub(super) fn settings(window: AnyWindowHandle, cx: &mut TestAppContext) -> Entity<SettingsWindow> {
     let root = window
         .downcast::<gpui_kit::base::Root>()
         .and_then(|root| root.root(cx).ok())
         .expect("the window's root");
     let view = cx.update(|cx| root.read(cx).view().clone());
-    let settings = view
-        .downcast::<crate::settings::SettingsWindow>()
-        .expect("the settings");
+    view.downcast::<SettingsWindow>().expect("the settings")
+}
+
+fn form(window: AnyWindowHandle, cx: &mut TestAppContext) -> Entity<ServiceForm> {
+    let settings = settings(window, cx);
     cx.update(|cx| settings.read(cx).assistant().expect("the form"))
 }
 
-fn click(window: AnyWindowHandle, id: impl Into<ElementId>, cx: &mut TestAppContext) {
+pub(super) fn click(window: AnyWindowHandle, id: impl Into<ElementId>, cx: &mut TestAppContext) {
     let id = id.into();
     cx.update_window(window, |_, window, cx| window.click(id, cx))
         .expect("window is open");
     settle(cx);
 }
 
-fn has(window: AnyWindowHandle, id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
+pub(super) fn has(
+    window: AnyWindowHandle,
+    id: impl Into<ElementId>,
+    cx: &mut TestAppContext,
+) -> bool {
     let id = id.into();
     cx.update_window(window, |_, window, _| window.try_find(id).is_some())
         .expect("window is open")

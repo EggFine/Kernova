@@ -8,19 +8,19 @@ const MAX_LINE: u64 = 16 * 1024 * 1024;
 
 /// One event: its name, empty when the server gave none, and its data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Event {
-    pub(crate) name: String,
-    pub(crate) data: String,
+pub struct Event {
+    pub name: String,
+    pub data: String,
 }
 
 /// Reads events from a stream as they come.
-pub(crate) struct Events<R> {
+pub struct Events<R> {
     reader: BufReader<R>,
     line: Vec<u8>,
 }
 
 impl<R: Read> Events<R> {
-    pub(crate) fn new(reader: R) -> Self {
+    pub fn new(reader: R) -> Self {
         Events {
             reader: BufReader::new(reader),
             line: Vec::new(),
@@ -30,7 +30,7 @@ impl<R: Read> Events<R> {
     /// The next event with data, or `None` once the stream has ended. An
     /// event the stream ended in the middle of is left out, as the format
     /// asks.
-    pub(crate) fn next(&mut self) -> io::Result<Option<Event>> {
+    pub fn next_event(&mut self) -> io::Result<Option<Event>> {
         let mut event = Event::default();
         let mut has_data = false;
         loop {
@@ -86,7 +86,7 @@ mod tests {
     fn events(text: &str) -> Vec<(String, String)> {
         let mut events = Events::new(text.as_bytes());
         let mut all = Vec::new();
-        while let Some(event) = events.next().unwrap() {
+        while let Some(event) = events.next_event().unwrap() {
             all.push((event.name, event.data));
         }
         all
@@ -134,6 +134,6 @@ mod tests {
     #[test]
     fn characters_split_across_reads_stay_whole() {
         let mut events = Events::new(Slowly("data: 中文字\n\n".as_bytes()));
-        assert_eq!(events.next().unwrap().unwrap().data, "中文字");
+        assert_eq!(events.next_event().unwrap().unwrap().data, "中文字");
     }
 }

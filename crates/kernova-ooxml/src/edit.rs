@@ -240,7 +240,9 @@ impl<'a> Editor<'a> {
     /// Gives a part new content. The same content as before is no change.
     pub fn put(&mut self, part: &str, bytes: Vec<u8>) -> Result<(), OpcError> {
         let id = key(part);
-        if !self.removed.contains(&id) && self.read(part)?.as_deref() == Some(&bytes) {
+        // What is there may be broken.
+        let is_same = matches!(self.read(part), Ok(Some(old)) if old == bytes);
+        if !self.removed.contains(&id) && is_same {
             return Ok(());
         }
         self.removed.remove(&id);
