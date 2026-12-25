@@ -73,13 +73,17 @@ jobs:
           $name = "Kernova-$label-windows-x64"
           New-Item -ItemType Directory -Path "dist/$name" | Out-Null
           Copy-Item target/release/kernova.exe "dist/$name/Kernova.exe"
-          Copy-Item README.md "dist/$name/README.md"
+          # The Windows licence and notice have .txt extensions.
+          $readme = Get-Content -Raw -Encoding utf8 README.md
+          $readme.Replace('(LICENSE)', '(LICENSE.txt)').Replace('href="LICENSE"', 'href="LICENSE.txt"').Replace('(NOTICE)', '(NOTICE.txt)') |
+            Set-Content -NoNewline -Encoding utf8 "dist/$name/README.md"
           Copy-Item docs "dist/$name/docs" -Recurse
           Copy-Item CONTRIBUTING.md,CLA.md "dist/$name/"
           # The licence goes with the program: GPL-3.0, and the commercial
           # licence on offer.
           Copy-Item LICENSE "dist/$name/LICENSE.txt"
           Copy-Item NOTICE "dist/$name/NOTICE.txt"
+          Copy-Item licenses "dist/$name/licenses" -Recurse
           Copy-Item COMMERCIAL.md "dist/$name/COMMERCIAL.md"
           "name=$name" >> $env:GITHUB_OUTPUT
       - name: Upload

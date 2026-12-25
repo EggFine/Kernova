@@ -16,7 +16,7 @@ English speakers are welcome too: write issues and pull requests in English if t
 - 其他平台的要求见 [GPUI Kit 文档](https://gpui-kit.com)。
 
 ```sh
-cargo run                 # 新建文档
+cargo run                 # 打开开始页
 cargo run -- 报告.docx     # 打开文件
 ```
 
