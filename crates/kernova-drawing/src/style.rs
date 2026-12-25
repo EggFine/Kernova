@@ -63,7 +63,9 @@ pub enum Fill {
     Solid(Color),
     Gradient(Gradient),
     Pattern(PatternFill),
-    Picture(PictureFill),
+    /// Boxed, since it says much more than the others, which there are
+    /// thousands of on a chart.
+    Picture(Box<PictureFill>),
 }
 
 impl From<Color> for Fill {
@@ -242,6 +244,8 @@ pub struct PictureFill {
     pub mode: PictureMode,
     #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
     pub alpha: f32,
+    #[serde(default, skip_serializing_if = "PictureColors::is_none")]
+    pub colors: PictureColors,
     /// Whether it turns with the shape.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub turns: bool,
@@ -263,8 +267,53 @@ impl From<PictureId> for PictureFill {
             crop: Insets::default(),
             mode: PictureMode::default(),
             alpha: 1.0,
+            colors: PictureColors::default(),
             turns: true,
         }
+    }
+}
+
+/// How a picture's colours are changed as it is drawn: Office's 校正 and
+/// 重新着色, the first before the second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PictureColors {
+    /// From -1 to 1; 0 is as the picture is.
+    #[serde(skip_serializing_if = "is_default")]
+    pub brightness: f32,
+    /// From -1, one grey all over, to 1, black and white.
+    #[serde(skip_serializing_if = "is_default")]
+    pub contrast: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recolor: Option<Recolor>,
+}
+
+/// What a picture is made of in place of its own colours.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Recolor {
+    Grayscale,
+    /// Black where it is darker than the threshold, white elsewhere.
+    BlackAndWhite {
+        threshold: f32,
+    },
+    /// Its shades between one colour and another.
+    Duotone {
+        dark: Color,
+        light: Color,
+    },
+}
+
+impl PictureColors {
+    /// PowerPoint's 冲蚀: so pale that text over it can be read.
+    pub const WASHOUT: PictureColors = PictureColors {
+        brightness: 0.7,
+        contrast: -0.7,
+        recolor: None,
+    };
+
+    pub fn is_none(&self) -> bool {
+        *self == PictureColors::default()
     }
 }
 
@@ -684,4 +733,12 @@ pub struct ShapeStyle {
     pub outline: Option<Outline>,
     #[serde(skip_serializing_if = "Effects::is_none")]
     pub effects: Effects,
+    /// What is behind a fill that lets something through, a picture above
+    /// all.
+    #[serde(skip_serializing_if = "Fill::is_none")]
+    pub behind: Fill,
+    /// Whether the outline goes around the shape, as a picture's does,
+    /// rather than half over it.
+    #[serde(skip_serializing_if = "is_default")]
+    pub line_outside: bool,
 }

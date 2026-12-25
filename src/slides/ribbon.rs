@@ -4,7 +4,7 @@
 //! 删除), 字体 and 段落 (for the text being edited, or all the text of the
 //! selected shapes) and 绘图's 排列 (the order, alignment and turning of the
 //! selected shapes). 插入 is in `insert`, 设计 in `design`, 幻灯片放映 in
-//! `show`, 形状格式 in `shape_format`.
+//! `show`, 形状格式 in `shape_format`, 图片格式 in `picture_format`.
 
 use super::insert::{
     HeaderFooter, InsertLink, InsertPicture, InsertTableDialog, InsertTextBox, Placing, SHAPES,
@@ -124,6 +124,8 @@ pub(super) struct TextTools {
     pub(super) shape: super::shape_format::ShapeTools,
     /// 设置形状格式 down the right side.
     pub(super) pane: super::format_pane::PaneState,
+    /// The menu of 图片格式 that is open, if one is.
+    pub(super) picture: Option<super::picture_format::PictureTool>,
 }
 
 impl TextTools {
@@ -145,6 +147,7 @@ impl TextTools {
             background_open: false,
             shape: Default::default(),
             pane: Default::default(),
+            picture: None,
         }
     }
 }
@@ -183,14 +186,21 @@ const LINE_SPACINGS: [f32; 6] = [1.0, 1.5, 2.0, 2.5, 3.0, 0.9];
 
 impl PresentationWindow {
     pub(super) fn ribbon(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        use super::picture_format::PICTURE_FORMAT;
         use super::shape_format::SHAPE_FORMAT;
-        // 形状格式 goes with the shapes it is for.
+        // 形状格式 goes with the shapes it is for, and 图片格式 with the
+        // pictures.
         let shapes = self.shape_format_shown();
-        if self.home.tab == SHAPE_FORMAT && !shapes {
+        let pictures = self.picture_format_shown();
+        if (self.home.tab == SHAPE_FORMAT && !shapes)
+            || (self.home.tab == PICTURE_FORMAT && !pictures)
+        {
             self.home.tab = HOME;
         }
         let groups = if self.home.tab == SHAPE_FORMAT {
             self.shape_format_groups(cx)
+        } else if self.home.tab == PICTURE_FORMAT {
+            self.picture_format_groups(cx)
         } else if self.home.tab == INSERT {
             self.insert_groups(cx)
         } else if self.home.tab == DESIGN {
@@ -224,6 +234,11 @@ impl PresentationWindow {
                     .contextual()
                     .hidden(!shapes),
             )
+            .tab(
+                RibbonTab::new(PICTURE_FORMAT, "图片格式")
+                    .contextual()
+                    .hidden(!pictures),
+            )
             .selected(self.home.tab)
             // 文件 opens the backstage, at 打开.
             .on_app(move |_, window, cx| {
@@ -239,6 +254,7 @@ impl PresentationWindow {
                     SHOW => SHOW,
                     super::view::VIEW => super::view::VIEW,
                     SHAPE_FORMAT => SHAPE_FORMAT,
+                    PICTURE_FORMAT => PICTURE_FORMAT,
                     _ => HOME,
                 };
                 window.focus(&this.focus, cx);

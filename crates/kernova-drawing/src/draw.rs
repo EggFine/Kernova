@@ -69,7 +69,14 @@ pub fn draw_shape(
         canvas.pop();
         return;
     }
-    let reach = style.outline.as_ref().map_or(0.0, line::reach);
+    let reach = style.outline.as_ref().map_or(0.0, |outline| {
+        let outside = if style.line_outside {
+            line::width(outline) / 2.0
+        } else {
+            0.0
+        };
+        line::reach(outline) + outside
+    });
     let bounds = |through: Affine| {
         let paths = drawn.paths.iter();
         paths
@@ -81,7 +88,16 @@ pub fn draw_shape(
         bounds: &bounds,
         draw: &|canvas| draw_body(canvas, drawn, size, style, scene),
         key: match scene.kept {
-            Some(_) => look_key(&(&drawn.paths, size, &style.fill, &style.outline)),
+            Some(_) => {
+                // A picture that is not read yet looks unlike itself.
+                let read = style
+                    .fill
+                    .picture()
+                    .and_then(|own| scene.pictures.picture(own));
+                let line = (&style.outline, style.line_outside);
+                let read = read.map(|bitmap| bitmap.id());
+                look_key(&(&drawn.paths, size, &style.fill, &style.behind, line, read))
+            }
             None => 0,
         },
     };
@@ -102,9 +118,13 @@ pub(crate) fn draw_body(
         paint_of(&outline.ink, around, canvas.density(), None, scene).map(|ink| (outline, ink))
     });
     for part in &drawn.paths {
+        fill_part(canvas, part, whole, &style.behind, scene);
         fill_part(canvas, part, whole, &style.fill, scene);
         if let (true, Some((outline, ink))) = (part.outlined, &ink) {
-            line::draw(canvas, &part.path, outline, ink);
+            match style.line_outside {
+                true => line::draw_outside(canvas, &part.path, outline, ink),
+                false => line::draw(canvas, &part.path, outline, ink),
+            }
         }
     }
 }
@@ -140,9 +160,35 @@ fn fill_part(canvas: &mut dyn Canvas, part: &ShapePath, whole: Rect, fill: &Fill
             Paint::Picture { .. } => veil = Some(Paint::Solid(toward.faded(share))),
         }
     }
+    // Around a picture that does not reach the shape's sides is nothing.
+    let around = match (fill, &paint) {
+        (
+            Fill::Picture(_),
+            Paint::Picture {
+                bitmap,
+                place,
+                tiled: false,
+                ..
+            },
+        ) => {
+            let (wide, high) = (bitmap.width() as f32, bitmap.height() as f32);
+            let covered = Rect::new(0.0, 0.0, wide, high).transformed(*place);
+            let slack = covered.grow(0.01);
+            let covers =
+                slack.contains(whole.x, whole.y) && slack.contains(whole.right(), whole.bottom());
+            (!covers).then_some(covered)
+        }
+        _ => None,
+    };
+    if let Some(covered) = around {
+        canvas.push_clip(&Path::rect(covered));
+    }
     canvas.fill(&part.path, &paint);
     if let Some(veil) = veil {
         canvas.fill(&part.path, &veil);
+    }
+    if around.is_some() {
+        canvas.pop();
     }
 }
 
@@ -180,7 +226,7 @@ pub fn paint_of(
                 alpha: 1.0,
             })
         }
-        Fill::Picture(picture) => picture_paint(picture, whole, scene),
+        Fill::Picture(picture) => picture_paint(picture, whole, density, scene),
     }
 }
 
@@ -395,9 +441,34 @@ pub fn color_at(stops: &[(f32, Rgba)], at: f32) -> Rgba {
     }
 }
 
-fn picture_paint(fill: &PictureFill, whole: Rect, scene: &Scene) -> Option<Paint> {
+/// The picture with its colours as the fill changes them, made no finer
+/// than `wanted` dots call for.
+fn coloured(
+    fill: &PictureFill,
+    bitmap: Arc<Bitmap>,
+    wanted: (f32, f32),
+    scene: &Scene,
+) -> Option<Arc<Bitmap>> {
+    if fill.colors.is_none() {
+        return Some(bitmap);
+    }
+    let mut bitmap = bitmap;
+    while bitmap.width().min(bitmap.height()) > 1
+        && (bitmap.width() / 2) as f32 >= wanted.0
+        && (bitmap.height() / 2) as f32 >= wanted.1
+    {
+        bitmap = kept(scene, &("half", &bitmap), || Some(bitmap.halved()))?;
+    }
+    let mut look = fill.colors;
+    let mut colors = Vec::new();
+    look.each_color(&mut |color| colors.push(Rgba::of(*color, scene.palette)));
+    kept(scene, &("coloured", &bitmap, look, colors), || {
+        fill.colors.applied(&bitmap, scene.palette)
+    })
+}
+
+fn picture_paint(fill: &PictureFill, whole: Rect, density: f32, scene: &Scene) -> Option<Paint> {
     let bitmap = scene.pictures.picture(fill.picture)?;
-    let (dots_x, dots_y) = (bitmap.width() as f32, bitmap.height() as f32);
     match fill.mode {
         PictureMode::Stretch { into } => {
             let at = Rect::new(
@@ -411,6 +482,9 @@ fn picture_paint(fill: &PictureFill, whole: Rect, scene: &Scene) -> Option<Paint
             let kept_x = (1.0 - fill.crop.left - fill.crop.right).max(1e-3);
             let kept_y = (1.0 - fill.crop.top - fill.crop.bottom).max(1e-3);
             let (width, height) = (at.width / kept_x, at.height / kept_y);
+            let wanted = (width.abs() * density, height.abs() * density);
+            let bitmap = coloured(fill, bitmap, wanted, scene)?;
+            let (dots_x, dots_y) = (bitmap.width() as f32, bitmap.height() as f32);
             Some(Paint::Picture {
                 place: Affine::translate(
                     at.x - fill.crop.left * width,
@@ -436,6 +510,8 @@ fn picture_paint(fill: &PictureFill, whole: Rect, scene: &Scene) -> Option<Paint
             if !(width.abs() > 0.1 && height.abs() > 0.1) {
                 return None;
             }
+            let (dots_x, dots_y) = (bitmap.width() as f32, bitmap.height() as f32);
+            let bitmap = coloured(fill, bitmap, (f32::INFINITY, f32::INFINITY), scene)?;
             let bitmap = match mirror {
                 Mirror::None => bitmap,
                 _ => kept(scene, &(&bitmap, mirror), || mirrored(&bitmap, mirror))?,

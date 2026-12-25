@@ -16,6 +16,7 @@ mod insert;
 mod notes;
 mod objects;
 mod operations;
+mod picture_format;
 mod presenter;
 mod print;
 mod ribbon;

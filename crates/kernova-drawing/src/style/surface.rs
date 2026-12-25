@@ -3,7 +3,7 @@
 
 use super::{
     Cap, Compound, Dash, Effects, Fill, Gradient, GradientShape, Insets, Join, LineEnd, Outline,
-    PatternFill, PictureFill, PictureId, PictureMode, Stop,
+    PatternFill, PictureColors, PictureFill, PictureId, PictureMode, Recolor, Stop,
 };
 use crate::color::Rgba;
 use crate::draw::color_at;
@@ -38,7 +38,7 @@ impl From<PatternFill> for Fill {
 
 impl From<PictureFill> for Fill {
     fn from(picture: PictureFill) -> Self {
-        Fill::Picture(picture)
+        Fill::Picture(Box::new(picture))
     }
 }
 
@@ -77,7 +77,8 @@ impl Fill {
     /// Goes through its colours.
     pub fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
         match self {
-            Fill::None | Fill::Picture(_) => {}
+            Fill::None => {}
+            Fill::Picture(picture) => picture.colors.each_color(f),
             Fill::Solid(color) => f(color),
             Fill::Gradient(gradient) => {
                 gradient
@@ -137,6 +138,7 @@ impl Fill {
                     && crop.left + crop.right < 1.0
                     && crop.top + crop.bottom < 1.0
                     && (0.0..=1.0).contains(&picture.alpha)
+                    && picture.colors.is_sound()
             }
         }
     }
@@ -149,18 +151,57 @@ impl Fill {
         match self {
             Fill::Gradient(gradient) => gradient.repair(),
             Fill::Picture(picture) => {
-                let alpha = picture.alpha;
-                *picture = PictureFill {
-                    alpha: if alpha.is_finite() {
-                        alpha.clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    },
+                picture.colors.repair();
+                **picture = PictureFill {
+                    alpha: within(picture.alpha, 0.0, 1.0),
+                    colors: picture.colors,
                     turns: picture.turns,
                     ..picture.picture.into()
                 };
             }
             _ => {}
+        }
+    }
+}
+
+/// A number brought between two others; one that is none is the upper.
+pub(crate) fn within(number: f32, low: f32, high: f32) -> f32 {
+    match number.is_finite() {
+        true => number.clamp(low, high),
+        false => high,
+    }
+}
+
+impl PictureColors {
+    /// Goes through its colours.
+    pub fn each_color(&mut self, f: &mut dyn FnMut(&mut Color)) {
+        if let Some(Recolor::Duotone { dark, light }) = &mut self.recolor {
+            f(dark);
+            f(light);
+        }
+    }
+
+    /// Whether every number in it is one that can be drawn.
+    pub fn is_sound(&self) -> bool {
+        let share = -1.0..=1.0;
+        share.contains(&self.brightness)
+            && share.contains(&self.contrast)
+            && match self.recolor {
+                Some(Recolor::BlackAndWhite { threshold }) => (0.0..=1.0).contains(&threshold),
+                _ => true,
+            }
+    }
+
+    /// Makes [`PictureColors::is_sound`] true, changing as little as it can.
+    pub fn repair(&mut self) {
+        for share in [&mut self.brightness, &mut self.contrast] {
+            *share = match share.is_finite() {
+                true => share.clamp(-1.0, 1.0),
+                false => 0.0,
+            };
+        }
+        if let Some(Recolor::BlackAndWhite { threshold }) = &mut self.recolor {
+            *threshold = within(*threshold, 0.0, 1.0);
         }
     }
 }
@@ -488,7 +529,7 @@ mod tests {
             })
         };
         let picture = |crop: Insets, alpha: f32| {
-            Fill::Picture(PictureFill {
+            Fill::from(PictureFill {
                 crop,
                 alpha,
                 ..PictureId(1).into()

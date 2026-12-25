@@ -8,6 +8,8 @@
 //! Ctrl+V and Ctrl+D cut, copy, paste and duplicate them. Each is one step
 //! to undo.
 //!
+//! In the chart selected a click picks one of its parts, see `parts`.
+//!
 //! The grid draws the cells and knows nothing of this: a layer over it
 //! draws the objects, in each part of the grid that scrolls by itself, and
 //! takes the pointer where one of them is.
@@ -16,6 +18,7 @@ mod clipboard;
 mod drag;
 mod layer;
 mod pane;
+mod parts;
 #[cfg(test)]
 mod tests;
 mod trial;
@@ -25,6 +28,7 @@ use crate::frame_edit::{FrameBox, Item, Kind, Preview, Pt};
 pub(super) use clipboard::on_clipboard;
 use drag::ObjectDrag;
 use gpui_kit::*;
+use kernova_chart::pick::Step;
 use kernova_editor::fonts::FontBook;
 use kernova_editor::sheet_view::SheetPictures;
 use kernova_sheet::{
@@ -33,6 +37,7 @@ use kernova_sheet::{
 use neo_ui::Toast;
 pub(super) use pane::Pane;
 use pane::ScrollBars;
+use parts::{EnterPart, Parts, TypeInPart};
 use std::cell::RefCell;
 use std::rc::Rc;
 pub(super) use trial::Trial;
@@ -78,6 +83,8 @@ pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", ClearObjects, on),
         KeyBinding::new(key("cmd-a", "ctrl-a"), SelectAllObjects, on),
+        KeyBinding::new("enter", EnterPart, on),
+        KeyBinding::new("f2", TypeInPart, on),
         KeyBinding::new("tab", NextObject, on),
         KeyBinding::new("shift-tab", PreviousObject, on),
         KeyBinding::new("delete", DeleteObjects, on),
@@ -103,6 +110,8 @@ pub(super) struct Objects {
     chosen: Vec<ObjectId>,
     drag: Option<ObjectDrag>,
     preview: Option<Preview>,
+    /// What is picked inside the chart selected.
+    parts: Parts,
     /// A chart shown where it would go, before it is put in.
     pub(super) trial: Option<Trial>,
     /// Where the parts of the grid were last drawn.
@@ -121,6 +130,7 @@ impl Objects {
             chosen: Vec::new(),
             drag: None,
             preview: None,
+            parts: Parts::default(),
             trial: None,
             panes: Rc::default(),
             bars: Rc::default(),
@@ -134,6 +144,7 @@ impl Objects {
     /// For another sheet: nothing on it is selected.
     pub(super) fn leave(&mut self) {
         self.chosen.clear();
+        self.parts.leave();
         self.drag = None;
         self.preview = None;
         self.trial = None;
@@ -231,6 +242,9 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.objects.chosen != objects {
+            self.objects.parts.leave();
+        }
         self.objects.chosen = objects;
         self.focus_sheet(window, cx);
         cx.notify();
@@ -279,13 +293,19 @@ impl WorkbookWindow {
     // ----- The keys --------------------------------------------------------
 
     fn clear_objects(&mut self, _: &ClearObjects, window: &mut Window, cx: &mut Context<Self>) {
-        // A drag goes back first, with the objects still selected.
+        // A drag goes back first, with the objects still selected, and then
+        // what is picked in a chart.
+        if self.drop_part(cx) {
+            return;
+        }
         if self.objects.drag.take().is_some() {
             self.objects.preview = None;
             cx.notify();
             return;
         }
-        self.choose_objects(Vec::new(), window, cx);
+        if !self.leave_part(window, cx) {
+            self.choose_objects(Vec::new(), window, cx);
+        }
     }
 
     fn select_all_objects(
@@ -330,6 +350,19 @@ impl WorkbookWindow {
     }
 
     fn nudge(&mut self, (dx, dy): (f64, f64), window: &mut Window, cx: &mut Context<Self>) {
+        let little = dx.abs().max(dy.abs()) < NUDGE;
+        let step = match (dx, dy) {
+            (0.0, up) if up < 0.0 => Step::Up,
+            (0.0, _) => Step::Down,
+            (left, _) if left < 0.0 => Step::Left,
+            _ => Step::Right,
+        };
+        // With a part of a chart picked the keys are its.
+        if (little && self.nudge_part((dx, dy), window, cx))
+            || (!little && self.step_part(step, window, cx))
+        {
+            return;
+        }
         let items = self.chosen_items(cx);
         let bounds = items.iter().map(|item| item.frame.bounds());
         let (left, top) = bounds.fold((f64::MAX, f64::MAX), |(left, top), bounds| {
@@ -347,6 +380,9 @@ impl WorkbookWindow {
     }
 
     fn delete_objects(&mut self, _: &DeleteObjects, window: &mut Window, cx: &mut Context<Self>) {
+        if self.delete_part(window, cx) {
+            return;
+        }
         let chosen = self.chosen_objects(cx);
         if chosen.is_empty() {
             return;

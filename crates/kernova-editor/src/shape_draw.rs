@@ -15,11 +15,13 @@ use gpui_kit::WindowTextSystem;
 use kernova_drawing::canvas::{Bitmap, Canvas};
 use kernova_drawing::geometry::Drawn;
 use kernova_drawing::style::{self, ShapeStyle};
-use kernova_drawing::{Affine, PictureCache, Pictures, Rect, Scene, draw_shape, presets};
+use kernova_drawing::{
+    Affine, PictureCache, Pictures, Rect, Scene, draw_form, draw_picture, draw_shape,
+};
 use kernova_slides::{
     Alignment, Bullet, Color, Crop, Fill, Frame, Geometry, ImageData, ImageId, Palette, Picture,
     PictureId, RunFormat, Spacing, TextBody, TextParagraph, ThemeFonts, VerticalAlign,
-    VerticalAnchor, image_of,
+    VerticalAnchor, image_of, picture_fill,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -79,18 +81,13 @@ pub(crate) fn place(frame: &Frame) -> kernova_drawing::Frame {
 
 /// What a freeform, or a shape's preset with its adjustments, draws at a
 /// size; a preset Kernova does not know is drawn as its rectangle.
-pub(crate) fn drawn(geometry: &Geometry, (width, height): (f32, f32)) -> Drawn {
-    if let Some(custom) = &geometry.custom {
-        return custom.definition().draw(width, height, []);
-    }
-    let adjustments = geometry
-        .adjustments
-        .iter()
-        .map(|adjustment| (adjustment.name.as_str(), adjustment.value));
-    presets::preset(&geometry.preset)
-        .or_else(|| presets::preset("rect"))
-        .map(|definition| definition.draw(width, height, adjustments))
-        .unwrap_or_default()
+pub(crate) fn drawn(geometry: &Geometry, size: (f32, f32)) -> Drawn {
+    draw_form(
+        &geometry.preset,
+        &geometry.adjustments,
+        geometry.custom.as_ref(),
+        size,
+    )
 }
 
 /// How a shape looks, for `kernova-drawing`.
@@ -99,6 +96,7 @@ pub(crate) fn shape_style(geometry: &Geometry) -> ShapeStyle {
         fill: geometry.fill.clone(),
         outline: geometry.outline.clone(),
         effects: geometry.effects.clone(),
+        ..ShapeStyle::default()
     }
 }
 
@@ -190,7 +188,8 @@ impl ShapePainter<'_> {
         );
     }
 
-    /// Draws a picture in its frame, what its crop leaves of it.
+    /// Draws a picture in its frame, what its crop leaves of it, looking as
+    /// it is set to.
     pub(crate) fn picture(
         &self,
         canvas: &mut impl ShapeCanvas,
@@ -201,6 +200,19 @@ impl ShapePainter<'_> {
             return;
         }
         let size = frame.size();
+        if !picture.look.is_plain() {
+            let itself = Fill::from(picture_fill(picture.image));
+            let fills = picture.look.fills().chain([&itself]);
+            let scene = Scene {
+                palette: &self.palette,
+                pictures: &Loaded::of(self.images, canvas, fills),
+                kept: self.kept,
+            };
+            let shown = (PictureId(picture.image.0), picture.crop.into());
+            let place = frame.transform();
+            draw_picture(canvas.canvas(), shown, &picture.look, size, place, &scene);
+            return;
+        }
         let Crop {
             left,
             top,
@@ -867,7 +879,7 @@ pub(crate) mod tests {
         assert_eq!((bounds.width, bounds.height), (40.0, 20.0));
         // And every preset a presentation may have is one Kernova draws.
         for name in kernova_slides::PRESET_GEOMETRIES {
-            assert!(presets::preset(name).is_some(), "{name}");
+            assert!(kernova_drawing::presets::preset(name).is_some(), "{name}");
         }
     }
 }

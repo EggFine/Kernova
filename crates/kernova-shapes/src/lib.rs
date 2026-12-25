@@ -20,12 +20,13 @@ mod testing;
 pub mod text;
 
 pub use attribute::{
-    BodyAttribute, Form, FrameAttribute, GeometryAttribute, ParagraphAttribute, PictureAttribute,
+    BodyAttribute, FrameAttribute, GeometryAttribute, ParagraphAttribute, PictureAttribute,
     RunAttribute,
 };
 pub use delta::{Piece, TextDelta, TextOp, TextsMet, meet_texts};
 pub use error::ShapeError;
 pub use geometry::{
-    Adjustment, Crop, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH,
-    PRESET_GEOMETRIES, Picture, check_fill, image_of, is_preset_geometry, picture_fill,
+    Crop, Frame, Geometry, MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH, PRESET_GEOMETRIES,
+    Picture, check_fill, image_of, is_preset_geometry, picture_fill,
 };
+pub use kernova_drawing::{Adjustment, Form, PictureLook};

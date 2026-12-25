@@ -379,10 +379,7 @@ fn random_object(tx: &mut Tx<'_>, sheet: SheetId, rng: &mut Rng) -> Result<(), E
                     bytes: data.into(),
                 };
                 let image = tx.add_image(image)?;
-                ObjectKind::Picture(Box::new(Picture {
-                    image,
-                    crop: Crop::default(),
-                }))
+                ObjectKind::Picture(Box::new(Picture::from(image)))
             }
             1 => ObjectKind::Shape(Box::new(SheetShape {
                 text_from: reference(tx.workbook(), rng),
@@ -452,7 +449,17 @@ fn random_setting(object: &mut Object, from: &str, rng: &mut Rng) {
     let which = rng.below(9);
     match &mut object.kind {
         ObjectKind::Picture(picture) => {
-            picture.crop.left = f64::from(which) / 20.0;
+            match which {
+                0 => picture.look.fill = color.into(),
+                1 => {
+                    let line = kernova_drawing::style::Outline::new(color, 12_700);
+                    picture.look.outline = Some(line);
+                }
+                2 => picture.look.form = Form::preset("ellipse"),
+                3 => picture.look.colors.contrast = 0.25,
+                4 => picture.look.alpha = 0.5,
+                _ => picture.crop.left = f64::from(which) / 20.0,
+            }
             object.rotation = f64::from(rng.below(3)) * 90.0;
         }
         ObjectKind::Shape(shape) => {

@@ -301,7 +301,7 @@ impl Handle {
 }
 
 /// Handles on the screen: drawn this large, and caught a little wider.
-const HANDLE_RADIUS: f32 = 4.5;
+pub const HANDLE_RADIUS: f32 = 4.5;
 const HANDLE_REACH: f32 = 7.0;
 /// How far above the top edge the rotation handle stands.
 const ROTATE_GAP: f32 = 22.0;
@@ -957,7 +957,13 @@ fn circle(builder: &mut PathBuilder, centre: Point<Pixels>, radius: f32) {
     builder.close();
 }
 
-fn paint_circle(centre: Point<Pixels>, radius: f32, inside: Hsla, rim: Hsla, window: &mut Window) {
+pub fn paint_circle(
+    centre: Point<Pixels>,
+    radius: f32,
+    inside: Hsla,
+    rim: Hsla,
+    window: &mut Window,
+) {
     let mut fill = PathBuilder::fill();
     circle(&mut fill, centre, radius);
     if let Ok(path) = fill.build() {

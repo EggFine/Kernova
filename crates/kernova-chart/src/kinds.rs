@@ -76,10 +76,37 @@ pub(crate) const SECOND_VALUE_AXIS: u32 = 4;
 const SERIES_AXIS: u32 = 5;
 
 /// The grey of gridlines and axis lines.
-fn hairline() -> Outline {
+pub(crate) fn hairline() -> Outline {
     Outline {
         cap: Cap::Flat,
         ..Outline::new(soft_text(0.15), 3 * POINT / 4)
+    }
+}
+
+/// A title whose words are still to be typed, in Office's plain weight.
+pub(crate) fn new_title(size: f32) -> Title {
+    Title {
+        text: TextLook {
+            size: Some((size * 2.0).round() / 2.0),
+            bold: Some(false),
+            ..TextLook::default()
+        },
+        ..Title::default()
+    }
+}
+
+/// The bars from the first series to the last, light where it rises.
+pub(crate) fn up_down_bars() -> UpDownBars {
+    let grey = Outline::new(soft_text(0.65), 3 * POINT / 4);
+    let look = |fill: Color| Look {
+        fill: Some(fill.into()),
+        line: Some(grey.clone()),
+        ..Look::default()
+    };
+    UpDownBars {
+        gap: 1.5,
+        up: look(paper()),
+        down: look(Color::theme(ThemeSlot::Text1).lit(0.75, 0.25)),
     }
 }
 
@@ -267,14 +294,7 @@ impl Chart {
             smooth,
         };
         let mut chart = Chart {
-            title: Some(Title {
-                text: TextLook {
-                    size: Some((size * 14.0 / 9.0 * 2.0).round() / 2.0),
-                    bold: Some(false),
-                    ..TextLook::default()
-                },
-                ..Title::default()
-            }),
+            title: Some(new_title(size * 14.0 / 9.0)),
             legend: Some(Legend {
                 side: LegendSide::Bottom,
                 ..Legend::default()
@@ -752,24 +772,11 @@ fn stock(chart: &mut Chart, kind: ChartKind, all: impl Fn(Dress) -> Vec<Series>)
             },
         };
     }
-    let grey = Outline::new(soft_text(0.65), 3 * POINT / 4);
     groups.push(Group {
         kind: Kind::Line(Lines {
             stock: true,
             high_low_lines: Some(Look::lined(dark)),
-            up_down_bars: with_open.then(|| UpDownBars {
-                gap: 1.5,
-                up: Look {
-                    fill: Some(paper().into()),
-                    line: Some(grey.clone()),
-                    ..Look::default()
-                },
-                down: Look {
-                    fill: Some(Color::theme(ThemeSlot::Text1).lit(0.75, 0.25).into()),
-                    line: Some(grey.clone()),
-                    ..Look::default()
-                },
-            }),
+            up_down_bars: with_open.then(up_down_bars),
             ..Lines::default()
         }),
         series,

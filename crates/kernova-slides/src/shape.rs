@@ -467,8 +467,8 @@ impl Shape {
         self.placeholder.is_some_and(|p| p.kind.is_title())
     }
 
-    /// Everything its surfaces are filled with: the shape, its line and its
-    /// table's cells.
+    /// Everything its surfaces are filled with: the shape or what is behind
+    /// the picture, its line, and its table's cells.
     pub fn fills(&self) -> Vec<&Fill> {
         match &self.kind {
             ShapeKind::Geometry(geometry) => geometry.fills().collect(),
@@ -476,7 +476,7 @@ impl Shape {
                 let cells = table.rows.iter().flat_map(|row| &row.cells);
                 cells.filter_map(|cell| cell.fill.as_ref()).collect()
             }
-            ShapeKind::Picture(_) => Vec::new(),
+            ShapeKind::Picture(picture) => picture.look.fills().collect(),
         }
     }
 
@@ -487,7 +487,7 @@ impl Shape {
                 let cells = table.rows.iter_mut().flat_map(|row| &mut row.cells);
                 cells.filter_map(|cell| cell.fill.as_mut()).collect()
             }
-            ShapeKind::Picture(_) => Vec::new(),
+            ShapeKind::Picture(picture) => picture.look.fills_mut().collect(),
         }
     }
 
@@ -522,7 +522,7 @@ impl Shape {
         self.frame.check()?;
         match &self.kind {
             ShapeKind::Geometry(geometry) => Ok(geometry.check()?),
-            ShapeKind::Picture(picture) => Ok(picture.crop.check()?),
+            ShapeKind::Picture(picture) => Ok(picture.check()?),
             ShapeKind::Table(table) => {
                 if self.frame.rotation != 0.0 || self.frame.flip_h || self.frame.flip_v {
                     return Err(EditError::Invalid("a table cannot be turned or mirrored"));

@@ -287,13 +287,13 @@ pub fn full_presentation() -> Presentation {
             ..Frame::new(5_000_000, 3_000_000, 762_000, 381_000)
         },
         ShapeKind::Picture(Picture {
-            image,
             crop: Crop {
                 left: 0.1,
                 top: 0.0,
                 right: 0.25,
                 bottom: -0.05,
             },
+            ..image.into()
         }),
     ));
     let mut table = Table::new(3, 3, 3_657_600, 1_111_250);
@@ -340,10 +340,7 @@ pub fn full_presentation() -> Presentation {
         ShapeId(0),
         "Picture Placeholder 4",
         Frame::new(100, 200, 300, 400),
-        ShapeKind::Picture(Picture {
-            image,
-            crop: Crop::default(),
-        }),
+        ShapeKind::Picture(Picture::from(image)),
     );
     picture.placeholder = Some(Placeholder {
         kind: PlaceholderKind::Picture,

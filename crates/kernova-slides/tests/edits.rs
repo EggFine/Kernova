@@ -240,10 +240,8 @@ fn a_failed_edit_changes_nothing() {
         Box::new(move |tx| tx.update_shape(title, |shape| shape.id = ShapeId(1234))),
         Box::new(move |tx| {
             tx.update_shape(title, |shape| {
-                shape.kind = ShapeKind::Picture(kernova_slides::Picture {
-                    image: kernova_slides::ImageId(7),
-                    crop: Crop::default(),
-                })
+                shape.kind =
+                    ShapeKind::Picture(kernova_slides::Picture::from(kernova_slides::ImageId(7)))
             })
         }),
         Box::new(move |tx| tx.set_cell_text(title, 0, 0, "x")),
@@ -564,10 +562,7 @@ fn builder_numbers_and_repairs() {
             ShapeId(7),
             "p",
             Frame::new(0, 0, 10, 10),
-            ShapeKind::Picture(kernova_slides::Picture {
-                image,
-                crop: Crop::default(),
-            }),
+            ShapeKind::Picture(kernova_slides::Picture::from(image)),
         )
     };
     slide.shapes.push(picture(image));

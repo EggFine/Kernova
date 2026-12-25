@@ -7,9 +7,9 @@ use kernova_editor::drawing::page::{SlideDrawing, SlideImage};
 use kernova_editor::fonts::FontBook;
 use kernova_editor::slide_view::SlidePictures;
 use kernova_slides::{
-    Color, Crop, Effects, Fill, Frame, Geometry, Gradient, ImageData, Layout, Origin, Pattern,
-    PatternFill, Picture, Presentation, RunFormat, Shadow, Shape, ShapeId, ShapeKind, TextBody,
-    TextParagraph, TextRun, picture_fill,
+    Color, Effects, Fill, Form, Frame, Geometry, Gradient, ImageData, Layout, Origin, Outline,
+    Pattern, PatternFill, Picture, PictureColors, PictureLook, Presentation, Recolor, RunFormat,
+    Shadow, Shape, ShapeId, ShapeKind, TextBody, TextParagraph, TextRun, picture_fill,
 };
 use std::sync::Arc;
 
@@ -85,10 +85,7 @@ fn a_slide_is_drawn_whole_on_another_thread() {
                 rotation: 180.0,
                 ..Frame::new(400 * EMU, 100 * EMU, 80 * EMU, 40 * EMU)
             };
-            let picture = Picture {
-                image,
-                crop: Crop::default(),
-            };
+            let picture = Picture::from(image);
             tx.add_shape(slide, shape(frame, ShapeKind::Picture(picture)))?;
             Ok(())
         })
@@ -114,6 +111,52 @@ fn a_slide_is_drawn_whole_on_another_thread() {
     let bytes = image.image.as_bytes(0).unwrap();
     assert_eq!(bytes[..4], [30, 60, 10, 255]);
     assert!(image.png().unwrap().starts_with(b"\x89PNG"));
+}
+
+#[test]
+fn a_dressed_picture_shows_its_line_its_form_and_its_colours() {
+    let mut presentation = Presentation::new();
+    let green = Color::rgb(0, 160, 0);
+    let dressed = |image, turned: f64, y: i64| {
+        let picture = Picture {
+            look: PictureLook {
+                form: Form::preset("ellipse"),
+                outline: Some(Outline::new(green, 10 * EMU)),
+                colors: PictureColors {
+                    recolor: Some(Recolor::Duotone {
+                        dark: Color::BLACK,
+                        light: Color::BLACK,
+                    }),
+                    ..PictureColors::default()
+                },
+                ..PictureLook::default()
+            },
+            ..Picture::from(image)
+        };
+        let mut frame = Frame::new(100 * EMU, y * EMU, 200 * EMU, 100 * EMU);
+        frame.rotation = turned;
+        Shape::new(ShapeId(0), "Picture", frame, ShapeKind::Picture(picture))
+    };
+    presentation
+        .edit(Origin::User, |tx| {
+            let image = tx.add_image(ImageData::from_bytes(halves()).unwrap())?;
+            let slide = tx.add_slide(0, Layout::Blank)?;
+            tx.add_shape(slide, dressed(image, 0.0, 50))?;
+            tx.add_shape(slide, dressed(image, 180.0, 250))
+        })
+        .unwrap();
+    let image = drawn(&presentation);
+    let at = |x, y| dot(&image.bitmap, x, y);
+    for y in [50, 250] {
+        // Its corner is cut off, its colours are changed, and its line goes
+        // around it.
+        assert_eq!(at(104, y + 4), [255, 255, 255, 255]);
+        assert_eq!(at(200, y + 50), [0, 0, 0, 255]);
+        assert_eq!(at(200, y + 4), [0, 0, 0, 255]);
+        assert_eq!(at(200, y - 5), [0, 160, 0, 255]);
+        assert_eq!(at(95, y + 50), [0, 160, 0, 255]);
+        assert_eq!(at(200, y - 13), [255, 255, 255, 255]);
+    }
 }
 
 #[test]

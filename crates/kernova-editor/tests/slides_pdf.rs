@@ -242,11 +242,11 @@ fn showcase() -> Presentation {
         8,
         inches(0.5, 4.8, 1.5, 1.5),
         ShapeKind::Picture(Picture {
-            image,
             crop: Crop {
                 left: 0.25,
                 ..Crop::default()
             },
+            ..image.into()
         }),
     );
     let mut table = Table::new(3, 3, 0, 0);

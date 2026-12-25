@@ -9,7 +9,7 @@ use kernova_drawing::style::{Effects, Fill, Gradient, Outline, Shadow};
 use kernova_drawing::{Affine, Canvas, Paint, Path, Rect, Rgba};
 use kernova_format::workbook::save_copy;
 use kernova_sheet::{
-    Anchor, CellRange, Color, Corner, Crop, EMU_PER_PIXEL, Geometry, ImageData, Object, ObjectKind,
+    Anchor, CellRange, Color, Corner, EMU_PER_PIXEL, Geometry, ImageData, Object, ObjectKind,
     Origin, PageScale, PageSetup, Picture, SheetId, SheetShape, ThemeSlot, Workbook,
 };
 
@@ -142,10 +142,7 @@ fn main() {
             tx.add_object(sheet, Object::new("", over(at.0, at.1), kind))?;
         }
         tx.add_object(sheet, arrow)?;
-        let picture = Picture {
-            image: tx.add_image(image)?,
-            crop: Crop::default(),
-        };
+        let picture = Picture::from(tx.add_image(image)?);
         let kind = ObjectKind::Picture(Box::new(picture));
         let from = Corner {
             cell: "A13".parse().unwrap(),

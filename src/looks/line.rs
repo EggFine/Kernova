@@ -10,7 +10,7 @@ use gpui_kit::*;
 use kernova_slides::{
     Cap, Color, Compound, Dash, Fill, Gradient, Join, Outline, Share, ThemeColor, ThemeSlot,
 };
-use neo_ui::{Button, Segmented};
+use neo_ui::{Button, DropdownMenu as _, MenuItem, Segmented};
 
 /// EMU in a point.
 const PT: i64 = 12_700;
@@ -47,6 +47,55 @@ pub(crate) const JOINS: [(Join, &str); 3] = [
     (Join::Bevel, "棱台"),
     (Join::Miter(8.0), "斜接"),
 ];
+
+/// The line weights 粗细 offers, in points, as PowerPoint's.
+const WEIGHTS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0];
+
+/// 粗细: `button` with a menu of line weights under it.
+pub(crate) fn line_weights(
+    button: Button,
+    now: Option<&Outline>,
+    on_change: OnChange<Option<Outline>>,
+) -> impl IntoElement + use<> {
+    let now = now.map(|line| line.width);
+    let button = button.ghost().compact().label("粗细");
+    button
+        .icon(gpui_kit::component::Icon::default().path(crate::assets::LINE_WEIGHT))
+        .dropdown_menu(move |menu, _, _| {
+            WEIGHTS.into_iter().fold(menu, |menu, points| {
+                let on_change = on_change.clone();
+                let width = (points * PT as f32).round() as i64;
+                let item = MenuItem::new(format!("{points} 磅")).checked(now == Some(width));
+                menu.item(item.on_click(move |_, window, cx| {
+                    let edit = move |line: &mut _| some_line(line).width = width;
+                    on_change(Change::new(edit, true), window, cx)
+                }))
+            })
+        })
+}
+
+/// 虚线: `button` with a menu of dashes under it.
+pub(crate) fn line_dashes(
+    button: Button,
+    now: Option<&Outline>,
+    on_change: OnChange<Option<Outline>>,
+) -> impl IntoElement + use<> {
+    let now = now.map(|line| line.dash.clone());
+    let button = button.ghost().compact().label("虚线");
+    button
+        .icon(IconName::Ellipsis)
+        .dropdown_menu(move |menu, _, _| {
+            DASHES.into_iter().fold(menu, |menu, (dash, label)| {
+                let on_change = on_change.clone();
+                let item = MenuItem::new(label).checked(now.as_ref() == Some(&dash));
+                menu.item(item.on_click(move |_, window, cx| {
+                    let dash = dash.clone();
+                    let edit = move |line: &mut _| some_line(line).dash = dash.clone();
+                    on_change(Change::new(edit, true), window, cx)
+                }))
+            })
+        })
+}
 
 /// Which of `JOINS` a join is.
 pub(crate) fn join_index(join: Join) -> usize {

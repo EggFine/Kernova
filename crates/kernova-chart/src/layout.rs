@@ -2,6 +2,7 @@
 //! axes around the plot, and everything in it.
 
 use crate::axes::{self, Rulers};
+use crate::labels::Spot;
 use crate::legend;
 use crate::look::visible;
 use crate::model::{Chart, LegendSide, Place, TextLook, Title, Words, no_line};
@@ -102,6 +103,10 @@ pub(crate) struct Layout<'a> {
     pub marks: Vec<Mark>,
     /// What labels keep clear of.
     pub taken: Taken,
+    /// Where the title and the legend are.
+    pub boxes: Vec<(Part, Rect)>,
+    /// Where each point is.
+    pub spots: Vec<Spot>,
 }
 
 impl Chart {
@@ -134,6 +139,8 @@ impl Chart {
             height: size(height),
             marks: Vec::new(),
             taken: Taken::default(),
+            boxes: Vec::new(),
+            spots: Vec::new(),
         };
         let plot = layout.run();
         Picture {
@@ -141,6 +148,8 @@ impl Chart {
             height: layout.height,
             marks: layout.marks,
             plot,
+            boxes: layout.boxes,
+            spots: layout.spots,
         }
     }
 }
@@ -186,7 +195,8 @@ impl<'a> Layout<'a> {
         solid::settle(self, &mut rulers, room);
         if let Some(wanted) = &chart.legend {
             let entries = legend::entries(self, &rulers, wanted);
-            legend::place(self, wanted, entries, &mut room, &mut over);
+            let at = legend::place(self, wanted, entries, &mut room, &mut over);
+            self.boxes.extend(at.map(|at| (Part::Legend, at)));
         }
 
         let plot = if rulers.is_empty() {
@@ -277,6 +287,7 @@ impl<'a> Layout<'a> {
             }),
             own,
         );
+        self.boxes.push((Part::Title, at));
         push_look(over, Part::Title, at.grow(3.0), look);
         let height = block.height;
         block.place_at(Part::Title, at.x, at.y, Flush::Center, over);

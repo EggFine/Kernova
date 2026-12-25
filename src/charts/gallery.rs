@@ -6,13 +6,12 @@ use super::names::{kind_name, kind_use};
 use super::tiles::ChartTiles;
 use super::{ChartHost, Choice, MOST_TRIED, Purpose, REST, Start, fitting, put, size_of};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
 use gpui_kit::*;
 use kernova_chart::ChartKind::{self, *};
 use kernova_chart::Family;
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
-use neo_ui::{Button, HoverRow, Popover, RowSurface};
+use neo_ui::{Button, HoverRow, Popover, RowSurface, keyboard_focus};
 
 /// A button of the ribbon and the kinds its gallery offers.
 struct Sort {
@@ -259,19 +258,24 @@ fn panel<H: ChartHost>(
     let colors = host.chart_look(Purpose::Insert, cx).colors;
     let tiles = host.chart_menus().tiles.clone();
     let muted = cx.theme().muted_foreground;
+    let mut said = host.chart_menus().pointed;
     let mut groups = Vec::new();
     for (name, kinds) in sort.kinds {
         let kinds = kinds.iter().map(|kind| {
             let kind = *kind;
-            let said = format!("{}\n{}", kind_name(kind), kind_use(kind));
-            HoverRow::new(("chart-kind", kind as usize), window, cx)
+            let id = ("chart-kind", kind as usize);
+            let (focus, ringed) = keyboard_focus(&id.into(), window, cx);
+            if ringed && said.is_none() {
+                said = Some(kind);
+            }
+            HoverRow::new(id, window, cx)
                 .surface(RowSurface::Page)
                 .hover_fill(under_the_pointer(cx))
-                .focusable()
+                .track_focus(&focus.tab_stop(true))
                 .w_auto()
                 .p_1()
                 .aria_label(kind_name(kind))
-                .tooltip(move |window, cx| Tooltip::new(said.clone()).build(window, cx))
+                .aria_description(kind_use(kind))
                 .child(tiles.tile(kind, &colors, window, cx))
                 .on_hover(cx.listener(move |host, on: &bool, window, cx| {
                     point_at(host, kind, *on, window, cx)
@@ -299,14 +303,33 @@ fn panel<H: ChartHost>(
             let start = Start::Family(sort.family);
             super::open_dialog(host, Purpose::Insert, start, window, cx);
         }));
+    // What the kind pointed at is for: at the foot, where it hides no other.
+    let (name, says) = match said {
+        Some(kind) => (Some(kind_name(kind)), kind_use(kind)),
+        None => (None, "指着哪一种，这里就说明它适合什么，表里也先画出来看。"),
+    };
+    let line = || div().h(px(1.0)).flex_none().bg(cx.theme().border);
     v_flex()
-        .id("chart-gallery")
         .w(px(284.0))
-        .max_h((window.viewport_size().height - px(220.0)).max(px(200.0)))
-        .overflow_y_scroll()
         .gap_2()
-        .children(groups)
-        .child(div().h(px(1.0)).flex_none().bg(cx.theme().border))
+        .child(
+            v_flex()
+                .id("chart-gallery")
+                .max_h((window.viewport_size().height - px(300.0)).max(px(160.0)))
+                .overflow_y_scroll()
+                .gap_2()
+                .children(groups),
+        )
+        .child(line())
+        .child(
+            v_flex()
+                .px_1()
+                .h(px(60.0))
+                .text_xs()
+                .children(name.map(|name| div().h(px(20.0)).font_medium().child(name)))
+                .child(div().text_color(muted).child(says)),
+        )
+        .child(line())
         .child(div().flex().child(more))
 }
 
@@ -337,10 +360,12 @@ fn point_at<H: ChartHost>(
     if !on {
         if menus.pointed == Some(kind) {
             leave(host, cx);
+            cx.notify();
         }
         return;
     }
     menus.pointed = Some(kind);
+    cx.notify();
     menus.resting = Some(cx.spawn_in(window, async move |host, cx| {
         cx.background_executor().timer(REST).await;
         let _ = host.update_in(cx, |host, window, cx| {

@@ -128,10 +128,7 @@ impl KindAttribute {
             KindAttribute::Shape(_) | KindAttribute::TextFrom(_) => {
                 ObjectKind::Shape(Box::default())
             }
-            KindAttribute::Picture(_) => ObjectKind::Picture(Box::new(kernova_shapes::Picture {
-                image: ImageId(0),
-                crop: kernova_shapes::Crop::default(),
-            })),
+            KindAttribute::Picture(_) => ObjectKind::Picture(Box::new(ImageId(0).into())),
             KindAttribute::Chart(setting) => ObjectKind::Chart(Box::new(setting.alone())),
         };
         self.put(&mut kind);

@@ -85,6 +85,36 @@ pub(crate) fn draw(canvas: &mut dyn Canvas, path: &Path, outline: &Outline, ink:
     }
 }
 
+/// Draws an outline around a shape rather than half over it, as a
+/// picture's is.
+pub(crate) fn draw_outside(canvas: &mut dyn Canvas, path: &Path, outline: &Outline, ink: &Paint) {
+    let width = width(outline);
+    if let Some(rect) = path.as_rect() {
+        draw(canvas, &Path::rect(rect.grow(width / 2.0)), outline, ink);
+        return;
+    }
+    let is_simple = outline.compound == Compound::Single;
+    let Some(bounds) = path.bounds().filter(|_| is_simple) else {
+        draw(canvas, path, outline, ink);
+        return;
+    };
+    // Twice as wide, without the half that is over the shape.
+    let mut around = Path::rect(bounds.grow(reach(outline) * 2.0 + 1.0));
+    around.extend(path);
+    canvas.push_clip(&around);
+    canvas.stroke(
+        path,
+        &Stroke {
+            width: width * 2.0,
+            cap: outline.cap,
+            join: outline.join,
+            dashes: outline.dash.lengths().iter().map(|l| l * width).collect(),
+        },
+        ink,
+    );
+    canvas.pop();
+}
+
 /// How far lines reach beyond their path, at most: half their width, or an
 /// arrowhead, or a pointed corner.
 pub(crate) fn reach(outline: &Outline) -> f32 {

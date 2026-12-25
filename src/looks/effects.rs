@@ -268,6 +268,8 @@ impl EffectsGallery {
             .ghost()
             .xsmall()
             .p_0p5()
+            // A button is lower than the picture by itself.
+            .h(px(TILE.1 + 6.0))
             .tooltip(name.clone())
             .accessibility_label(name)
             .selected(chosen)

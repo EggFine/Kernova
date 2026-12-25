@@ -339,6 +339,87 @@ fn table(tx: Made, slide: SlideId, image: ImageId) {
     .unwrap();
 }
 
+/// The picture, dressed as 图片格式 can.
+fn pictures(tx: Made, slide: SlideId, image: ImageId) {
+    let plain = PictureLook::default;
+    let form = |name: &str| PictureLook {
+        form: Form::preset(name),
+        ..plain()
+    };
+    let shadow = || Effects {
+        shadow: Some(Shadow::default()),
+        ..Effects::default()
+    };
+    let recolored = |recolor: Recolor| PictureLook {
+        colors: PictureColors {
+            recolor: Some(recolor),
+            ..PictureColors::default()
+        },
+        ..plain()
+    };
+    let toned = |brightness: f32, contrast: f32| PictureLook {
+        colors: PictureColors {
+            brightness,
+            contrast,
+            recolor: None,
+        },
+        ..plain()
+    };
+    let looks: [PictureLook; 12] = [
+        PictureLook {
+            outline: Some(Outline::new(Color::WHITE, 7 * POINT)),
+            effects: shadow(),
+            ..plain()
+        },
+        PictureLook {
+            outline: Some(Outline::new(Color::BLACK, 6 * POINT)),
+            ..form("roundRect")
+        },
+        PictureLook {
+            effects: Effects {
+                soft_edge: Some(12 * POINT),
+                ..Effects::default()
+            },
+            ..form("ellipse")
+        },
+        PictureLook {
+            effects: Effects {
+                reflection: Some(Reflection::default()),
+                ..Effects::default()
+            },
+            ..form("round2DiagRect")
+        },
+        toned(0.4, 0.0),
+        toned(0.0, 0.4),
+        toned(-0.4, -0.4),
+        PictureLook {
+            colors: PictureColors::WASHOUT,
+            ..plain()
+        },
+        recolored(Recolor::Grayscale),
+        recolored(Recolor::BlackAndWhite { threshold: 0.5 }),
+        recolored(Recolor::Duotone {
+            dark: Color::BLACK,
+            light: lighter(1, 0.4),
+        }),
+        PictureLook {
+            alpha: 0.4,
+            fill: accent(3).into(),
+            ..plain()
+        },
+    ];
+    for (place, look) in looks.into_iter().enumerate() {
+        let picture = Picture {
+            look,
+            ..image.into()
+        };
+        let kind = ShapeKind::Picture(picture);
+        let frame = at(place % 4, place / 4);
+        tx.add_shape(slide, Shape::new(ShapeId(0), "图片", frame, kind))
+            .unwrap();
+    }
+}
+
 fn main() {
     let mut words = std::env::args().skip(1);
     let folder = words.next().expect("a folder to write to");
@@ -384,6 +465,8 @@ fn main() {
             };
             tx.set_background(sixth, Some(faint.into()))?;
             shape(tx, sixth, 5, "rect", "淡化的图片背景");
+            let seventh = slide(tx);
+            pictures(tx, seventh, image);
             Ok(())
         })
         .unwrap();

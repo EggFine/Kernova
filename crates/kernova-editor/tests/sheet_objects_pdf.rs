@@ -4,13 +4,14 @@
 use gpui_kit::{TextSystem, WindowTextSystem};
 use kernova_chart::ChartKind;
 use kernova_drawing::raster::{RasterCanvas, png};
+use kernova_drawing::style::{Outline, PictureColors, Recolor};
 use kernova_drawing::{Affine, Canvas, Paint, Path, Rect, Rgba};
 use kernova_editor::fonts::FontBook;
 use kernova_editor::pdf::PdfFile;
 use kernova_editor::sheet_pdf::export_workbook_pdf;
 use kernova_sheet::{
-    Anchor, CellRef, CellStyle, Corner, Crop, Geometry, ImageData, Object, ObjectKind, Origin,
-    Picture, SheetId, SheetShape, Workbook,
+    Anchor, CellRef, CellStyle, Color, Corner, Geometry, ImageData, Object, ObjectKind, Origin,
+    Picture, PictureLook, SheetId, SheetShape, Workbook,
 };
 use std::sync::Arc;
 
@@ -163,7 +164,7 @@ fn a_picture_is_in_the_file_once_however_often_it_prints() {
         }
     }
     let image = ImageData::from_bytes(png(&canvas.finish().unwrap()).unwrap()).unwrap();
-    let size_with = |copies: u32| {
+    let size_with = |copies: u32, look: &PictureLook| {
         let mut workbook = Workbook::new();
         let sheet = workbook.active();
         workbook
@@ -172,10 +173,8 @@ fn a_picture_is_in_the_file_once_however_often_it_prints() {
                 for copy in 0..copies {
                     let row = copy * 6 + 1;
                     let anchor = over(&format!("A{row}"), &format!("C{}", row + 5));
-                    let picture = Picture {
-                        image,
-                        crop: Crop::default(),
-                    };
+                    let mut picture = Picture::from(image);
+                    picture.look = look.clone();
                     tx.add_object(
                         sheet,
                         Object::new("", anchor, ObjectKind::Picture(Box::new(picture))),
@@ -186,9 +185,19 @@ fn a_picture_is_in_the_file_once_however_often_it_prints() {
             .unwrap();
         print(&workbook).unwrap().bytes.len()
     };
-    let (one, eight) = (size_with(1), size_with(8));
-    assert!(one > 5_000, "{one}");
-    assert!(eight < one * 2, "{eight} beside {one}");
+    let grey = PictureLook {
+        colors: PictureColors {
+            recolor: Some(Recolor::Grayscale),
+            ..PictureColors::default()
+        },
+        outline: Some(Outline::new(Color::BLACK, 12_700)),
+        ..PictureLook::default()
+    };
+    for look in [PictureLook::default(), grey] {
+        let (one, eight) = (size_with(1, &look), size_with(8, &look));
+        assert!(one > 5_000, "{one}");
+        assert!(eight < one * 2, "{eight} beside {one}");
+    }
 }
 
 #[test]

@@ -100,14 +100,9 @@ fn a_gradient_runs_from_its_first_colour_to_its_last() {
 #[test]
 fn a_cropped_picture_shows_only_what_is_left() {
     let fill = |crop| {
-        filled(Fill::Picture(PictureFill {
-            picture: PictureId(1),
+        filled(Fill::from(PictureFill {
             crop,
-            mode: PictureMode::Stretch {
-                into: Insets::default(),
-            },
-            alpha: 1.0,
-            turns: true,
+            ..PictureId(1).into()
         }))
     };
     let whole = picture("rect", 0.0, &fill(Insets::default()), None);
@@ -124,6 +119,107 @@ fn a_cropped_picture_shows_only_what_is_left() {
     );
     assert_eq!(dot(&right, 40, 30), [0, 255, 0, 255]);
     assert_eq!(dot(&right, 40, 50), [255; 4]);
+}
+
+/// The photo's own dots, dressed.
+fn dressed(look: &PictureLook, crop: Insets) -> Bitmap {
+    let palette = Palette::default();
+    let scene = Scene {
+        palette: &palette,
+        pictures: &photo(),
+        kept: None,
+    };
+    let mut canvas = RasterCanvas::new(120, 80, Affine::IDENTITY).unwrap();
+    let place = Affine::translate(20.0, 10.0);
+    draw_picture(
+        &mut canvas,
+        (PictureId(1), crop),
+        look,
+        (80.0, 60.0),
+        place,
+        &scene,
+    );
+    canvas.finish().unwrap()
+}
+
+#[test]
+fn a_picture_s_line_goes_around_it() {
+    let line = Outline::new(Color::BLACK, 12_700 * 8);
+    let mut look = PictureLook {
+        outline: Some(line),
+        ..PictureLook::default()
+    };
+    for form in ["rect", "ellipse"] {
+        look.form = Form::preset(form);
+        let made = dressed(&look, Insets::default());
+        // Up to the picture's edge, and nothing over it.
+        assert_eq!(dot(&made, 16, 36), [0, 0, 0, 255], "{form}");
+        assert_eq!(dot(&made, 23, 36), [255, 0, 0, 255], "{form}");
+        assert_eq!(dot(&made, 8, 36), [0; 4], "{form}");
+    }
+    // Cut to an ellipse, its corners are gone.
+    assert_eq!(dot(&dressed(&look, Insets::default()), 21, 11), [0; 4]);
+}
+
+#[test]
+fn a_picture_s_colours_change_and_its_data_do_not() {
+    let shown = |colors: PictureColors, alpha: f32| {
+        let look = PictureLook {
+            colors,
+            alpha,
+            ..PictureLook::default()
+        };
+        let made = dressed(&look, Insets::default());
+        [dot(&made, 40, 25), dot(&made, 80, 25)]
+    };
+    let none = PictureColors::default();
+    assert_eq!(shown(none, 1.0), [[255, 0, 0, 255], [0, 255, 0, 255]]);
+    let half = shown(none, 0.5)[0];
+    assert!(near(half, [128, 0, 0, 128], 1), "{half:?}");
+    let grey = PictureColors {
+        recolor: Some(Recolor::Grayscale),
+        ..none
+    };
+    assert_eq!(shown(grey, 1.0), [[76, 76, 76, 255], [149, 149, 149, 255]]);
+    let two = PictureColors {
+        recolor: Some(Recolor::BlackAndWhite { threshold: 0.5 }),
+        ..none
+    };
+    assert_eq!(shown(two, 1.0), [[0, 0, 0, 255], [255; 4]]);
+    let blue = PictureColors {
+        recolor: Some(Recolor::Duotone {
+            dark: Color::rgb(0, 0, 200),
+            light: Color::WHITE,
+        }),
+        ..none
+    };
+    let [dark, light] = shown(blue, 1.0);
+    assert!(
+        dark[2] > dark[0] + 100 && light[0] > dark[0],
+        "{dark:?} {light:?}"
+    );
+    let bright = PictureColors {
+        brightness: 0.4,
+        ..none
+    };
+    assert_eq!(shown(bright, 1.0)[0], [255, 51, 51, 255]);
+    let [pale, _] = shown(PictureColors::WASHOUT, 1.0);
+    assert!(near(pale, [255, 179, 179, 255], 1), "{pale:?}");
+}
+
+#[test]
+fn space_around_a_picture_shows_what_is_behind_it() {
+    let look = PictureLook {
+        fill: Color::rgb(0, 0, 255).into(),
+        ..PictureLook::default()
+    };
+    let crop = Insets {
+        left: -1.0,
+        ..Insets::default()
+    };
+    let made = dressed(&look, crop);
+    assert_eq!(dot(&made, 40, 25), [0, 0, 255, 255]);
+    assert_eq!(dot(&made, 70, 25), [255, 0, 0, 255]);
 }
 
 #[test]

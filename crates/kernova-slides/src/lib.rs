@@ -73,7 +73,8 @@ pub use kernova_drawing::custom::{CustomGeometry, Freeform};
 pub use kernova_drawing::style::{
     Cap, Compound, Corner, Dash, Effects, EndSize, Fill, Glow, Gradient, GradientShape,
     InnerShadow, Insets, Join, LineEnd, LineEndKind, MAX_STOPS, Mirror, Outline, Pattern,
-    PatternFill, PictureFill, PictureId, PictureMode, Reflection, Shadow, Stop,
+    PatternFill, PictureColors, PictureFill, PictureId, PictureMode, Recolor, Reflection, Shadow,
+    Stop,
 };
 pub use kernova_history::{Attribute, Change, Priority, RequestId, RequestState, Revision};
 pub use kernova_review::{Author, Comment, CommentChange, CommentId, Moment, Stamp, Thread};
@@ -84,7 +85,7 @@ pub use kernova_shapes::text::{
 pub use kernova_shapes::{
     Adjustment, BodyAttribute, Crop, Form, Frame, FrameAttribute, Geometry, GeometryAttribute,
     MAX_ADJUSTMENTS, MAX_COORDINATE, MAX_LINE_WIDTH, PRESET_GEOMETRIES, ParagraphAttribute,
-    Picture, PictureAttribute, Piece, RunAttribute, TextDelta, TextOp, image_of,
+    Picture, PictureAttribute, PictureLook, Piece, RunAttribute, TextDelta, TextOp, image_of,
     is_preset_geometry, picture_fill,
 };
 pub use kernova_theme::{

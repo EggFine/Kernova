@@ -152,6 +152,8 @@ pub(crate) struct PictureFile {
     pub(crate) image: Arc<Image>,
     /// `Some(None)` once it is found that it cannot be read.
     dots: Mutex<Option<Option<Arc<Bitmap>>>>,
+    /// The same small, for the galleries of what can be done to it.
+    small: Mutex<Option<Arc<Bitmap>>>,
 }
 
 impl PictureFile {
@@ -159,7 +161,22 @@ impl PictureFile {
         PictureFile {
             image: Arc::new(image),
             dots: Mutex::default(),
+            small: Mutex::default(),
         }
+    }
+
+    /// It with as few dots as a picture `size` dots large needs, `None`
+    /// until it is decoded.
+    pub(crate) fn sample(&self, size: (u32, u32)) -> Option<Arc<Bitmap>> {
+        let mut small = self.small.lock().ok()?;
+        if small.is_none() {
+            let mut sample = self.dots.lock().ok()?.clone().flatten()?;
+            while sample.width() / 2 >= size.0 && sample.height() / 2 >= size.1 {
+                sample = Arc::new(sample.halved());
+            }
+            *small = Some(sample);
+        }
+        small.clone()
     }
 
     /// Its dots, decoded if they are not here yet.

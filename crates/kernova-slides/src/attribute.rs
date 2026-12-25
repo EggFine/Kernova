@@ -129,7 +129,7 @@ impl ShapeAttribute {
     /// The pictures it shows.
     pub(crate) fn images(&self) -> Vec<ImageId> {
         match self {
-            A::Picture(PictureAttribute::Image(image)) => vec![*image],
+            A::Picture(picture) => picture.image().into_iter().collect(),
             A::Geometry(geometry) => geometry.image().into_iter().collect(),
             A::CellFill(_, _, Some(fill)) => image_of(fill).into_iter().collect(),
             A::Kind(kind) => {

@@ -72,6 +72,7 @@ impl Lying {
 }
 
 /// Somewhere a label can be.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Spot {
     pub at: SeriesAt,
     pub point: usize,
@@ -83,7 +84,7 @@ pub(crate) struct Spot {
 /// How far labels keep from their points.
 const AWAY: f32 = 3.0;
 
-fn labels_of<'a>(group: &'a Group, series: &'a Series) -> Option<&'a DataLabels> {
+pub(crate) fn labels_of<'a>(group: &'a Group, series: &'a Series) -> Option<&'a DataLabels> {
     series.labels.as_ref().or(group.labels.as_ref())
 }
 
@@ -96,7 +97,7 @@ fn is_pie(kind: &Kind) -> bool {
     matches!(kind, Kind::Pie(_) | Kind::PieOfPie(_))
 }
 
-fn own_side(kind: &Kind) -> LabelSide {
+pub(crate) fn own_side(kind: &Kind) -> LabelSide {
     match kind {
         Kind::Bar(bars) if bars.grouping == Grouping::Standard => LabelSide::OutsideEnd,
         Kind::Bar(_) | Kind::Area(_) => LabelSide::Center,

@@ -315,10 +315,7 @@ impl<'s> ShapeReader<'s> {
     /// Puts a card where the file has something Kernova has no shape for.
     fn card(&mut self, card: Card, name: String, placeholder: Option<Placeholder>, frame: Frame) {
         if let Some(image) = self.images.card(card, frame.width, frame.height) {
-            let picture = Picture {
-                image,
-                crop: Crop::default(),
-            };
+            let picture = Picture::from(image);
             self.push(name, placeholder, frame, ShapeKind::Picture(picture));
             if let Some(source) = self.sources.last_mut() {
                 source.card = true;
@@ -553,7 +550,10 @@ impl<'s> ShapeReader<'s> {
                 }
             })
             .unwrap_or_default();
-        Some(Picture { image, crop })
+        Some(Picture {
+            crop,
+            ..image.into()
+        })
     }
 
     fn group(&mut self, element: &Element) {

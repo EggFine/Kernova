@@ -10,8 +10,12 @@ use super::{
     NudgeRight, NudgeRightLittle, NudgeUp, NudgeUpLittle, OBJECTS, PasteObjects, Trial, frame_box,
     sheet_frame,
 };
-use crate::frame_edit::{self, FrameBox, Item, Look, Pt};
+use crate::charts;
+use crate::frame_edit::{self, FrameBox, Item, Look, Pt, View};
 use gpui_kit::*;
+use kernova_chart::Part;
+use kernova_chart::pick::Around;
+use kernova_drawing::Rect;
 use kernova_editor::fonts::FontBook;
 use kernova_editor::sheet_view::{SheetObjects, SheetPictures};
 use kernova_sheet::{Frame, ObjectId};
@@ -86,7 +90,11 @@ impl WorkbookWindow {
             trial,
             framed,
             handles: !dragging,
-            dragging: self.objects.drag.is_some(),
+            dragging: self.objects.drag.is_some() || self.objects.parts.drag.is_some(),
+            picked: self
+                .picked_part(cx)
+                .filter(|(_, part)| *part != Part::Area && !self.objects.parts.types()),
+            pulled: self.objects.parts.pulled(),
             look,
         };
         let layer = Rc::new(layer);
@@ -97,6 +105,8 @@ impl WorkbookWindow {
             .track_focus(&self.objects.focus)
             .on_action(cx.listener(Self::clear_objects))
             .on_action(cx.listener(Self::select_all_objects))
+            .on_action(cx.listener(Self::enter_part))
+            .on_action(cx.listener(Self::type_in_picked))
             .on_action(cx.listener(Self::next_object))
             .on_action(cx.listener(Self::previous_object))
             .on_action(cx.listener(Self::delete_objects))
@@ -130,6 +140,7 @@ impl WorkbookWindow {
                 )
                 .size_full(),
             )
+            .children(self.over_parts(cx))
             .into_any_element()
     }
 }
@@ -171,14 +182,35 @@ struct Layer {
     framed: Vec<Item>,
     handles: bool,
     dragging: bool,
+    /// The part picked in the chart selected, and where a drag has it.
+    picked: Option<(ObjectId, Part)>,
+    pulled: Option<Rect>,
     look: Look,
 }
 
 /// Where the layer was laid out: the panes, with the selected objects'
 /// handles in each, and what of the grid the objects take the pointer from.
 struct Laid {
-    panes: Vec<(Pane, Vec<(Hitbox, CursorStyle)>)>,
+    panes: Vec<LaidPane>,
     area: Hitbox,
+    /// What shows the part picked in the chart selected.
+    around: Option<(Item, Around)>,
+}
+
+type Handles = Vec<(Hitbox, CursorStyle)>;
+
+/// A pane, with the handles of the objects and of the part picked in it.
+struct LaidPane {
+    pane: Pane,
+    objects: Handles,
+    part: Handles,
+}
+
+/// Where the points of the chart `item` stands for are on the screen.
+fn chart_view(item: &Item, pane: &Pane) -> View {
+    let frame = pane.local(item).frame;
+    let origin = pane.view.screen(Pt::new(frame.x, frame.y));
+    charts::chart_view(origin, pane.view.scale)
 }
 
 impl Layer {
@@ -199,26 +231,73 @@ impl Layer {
                 frame_edit::handle_hitboxes(&items, &pane.view, window)
             })
         };
+        let around = self.around(window, cx);
+        let part = |pane: &Pane, window: &mut Window| {
+            let Some((item, around)) = around.as_ref().filter(|_| self.handles) else {
+                return Vec::new();
+            };
+            window.with_content_mask(Some(ContentMask { bounds: pane.clip }), |window| {
+                charts::hitboxes(around, &chart_view(item, pane), window)
+            })
+        };
+        let panes = panes.into_iter().map(|pane| LaidPane {
+            pane,
+            objects: handles(&pane, window),
+            part: part(&pane, window),
+        });
         Laid {
-            panes: panes
-                .into_iter()
-                .map(|pane| (pane, handles(&pane, window)))
-                .collect(),
+            panes: panes.collect(),
             area: hitbox,
+            around,
         }
     }
 
+    /// The chart a part is picked in, and what shows that it is.
+    fn around(&self, window: &Window, cx: &App) -> Option<(Item, Around)> {
+        let (id, part) = self.picked?;
+        let mut shown = self.shown.iter().rev();
+        let (item, _) = shown.find(|(item, _)| item.key == id.0)?;
+        let instead = self.trial.as_ref();
+        let around = if let Some(trial) = instead.filter(|trial| trial.instead == Some(id)) {
+            trial.sketch.picture().around(part)
+        } else if let Some(to) = self.pulled {
+            Around {
+                frames: vec![to],
+                ..Around::default()
+            }
+        } else {
+            let objects = SheetObjects {
+                workbook: &self.grid.read(cx).delegate().workbook,
+                state: self.version,
+                pictures: &self.pictures,
+                fonts: &self.fonts,
+            };
+            objects.chart(id, window)?.1.around(part)
+        };
+        Some((*item, around))
+    }
+
     fn paint(&self, laid: Laid, window: &mut Window, cx: &mut App) {
-        for (pane, handles) in &laid.panes {
+        for LaidPane {
+            pane,
+            objects,
+            part,
+        } in &laid.panes
+        {
             window.with_content_mask(Some(ContentMask { bounds: pane.clip }), |window| {
                 paint_corners(pane, &self.grid, window, cx);
-                self.paint_pane(pane, handles, window, cx)
+                self.paint_pane(pane, objects, window, cx);
+                if let Some((item, around)) =
+                    laid.around.as_ref().filter(|(item, _)| pane.shows(item))
+                {
+                    charts::paint(around, part, &chart_view(item, pane), &self.look, window);
+                }
             });
         }
         if self.shown.is_empty() {
             return;
         }
-        let (book, area) = (self.book.clone(), laid.area);
+        let (book, area) = (self.book.clone(), laid.area.clone());
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             // Not under a menu open over the sheet. The layer is over the
             // grid, so it hears of a press first.
@@ -230,6 +309,14 @@ impl Layer {
             }
         });
         if !self.dragging {
+            let (book, area) = (self.book.clone(), laid.area);
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    let over = area.is_hovered(window) && event.pressed_button.is_none();
+                    let at = event.position;
+                    book.update(cx, |this, cx| this.part_hover(at, over, window, cx));
+                }
+            });
             return;
         }
         let book = self.book.clone();

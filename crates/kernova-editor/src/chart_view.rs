@@ -70,6 +70,11 @@ impl ChartSketch {
         }
     }
 
+    /// The chart as it is laid out.
+    pub fn picture(&self) -> &Picture {
+        &self.picture
+    }
+
     /// Its size in pixels at 100%.
     pub fn size(&self) -> (f32, f32) {
         (self.size.0 * PX_PER_PT, self.size.1 * PX_PER_PT)

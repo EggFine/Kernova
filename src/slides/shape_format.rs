@@ -5,7 +5,9 @@
 
 use super::PresentationWindow;
 use super::ribbon::arrange_menu;
-use crate::looks::{Change, DASHES, EffectsMenu, FillMenu, LineMenu, LooksTheme};
+use crate::looks::{
+    Change, EffectsMenu, FillMenu, LineMenu, LooksTheme, OnChange, line_dashes, line_weights,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use kernova_slides::{Effects, Fill, LineEndKind, Outline, Shape, ShapeId, ShapeKind};
@@ -15,9 +17,6 @@ use std::rc::Rc;
 
 /// The tab's id.
 pub(super) const SHAPE_FORMAT: &str = "shape-format";
-
-/// The line weights 粗细 offers, in points, as PowerPoint's.
-const WEIGHTS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0];
 
 /// The ends 箭头 offers a line: what its start and its end look like.
 pub(super) const ARROWS: [(LineEndKind, LineEndKind, &str); 8] = [
@@ -60,12 +59,6 @@ pub(super) fn takes_fill(shape: &Shape) -> bool {
 /// Whether a shape takes 形状轮廓: any shape drawn from a geometry.
 pub(super) fn takes_outline(shape: &Shape) -> bool {
     matches!(shape.kind, ShapeKind::Geometry(_))
-}
-
-/// How a weight is written: 0.25 磅, 1 磅.
-fn weight_text(points: f32) -> String {
-    let text = format!("{points}");
-    format!("{text} 磅")
 }
 
 impl PresentationWindow {
@@ -487,57 +480,13 @@ impl PresentationWindow {
             )
             .p_2()
             .child(effects_menu);
-        let shown = cx.entity().downgrade();
-        let width_now = outline.as_ref().map(|line| line.width);
-        let weight = Button::new("shape-weight")
-            .ghost()
-            .compact()
-            .icon(gpui_kit::component::Icon::default().path(crate::assets::LINE_WEIGHT))
-            .label("粗细")
-            .tooltip("粗细：所选形状线条的宽度")
-            .disabled(!lines)
-            .dropdown_menu(move |menu, _, _| {
-                WEIGHTS.into_iter().fold(menu, |menu, points| {
-                    let shown = shown.clone();
-                    let width = (points * 12_700.0).round() as i64;
-                    menu.item(
-                        MenuItem::new(weight_text(points))
-                            .checked(width_now == Some(width))
-                            .on_click(move |_, window, cx| {
-                                let _ = shown.update(cx, |this, cx| {
-                                    this.outline_shapes(window, cx, move |outline| {
-                                        Self::some_line(outline).width = width
-                                    })
-                                });
-                            }),
-                    )
-                })
-            });
-        let shown = cx.entity().downgrade();
-        let dash_now = outline.as_ref().map(|line| line.dash.clone());
-        let dash = Button::new("shape-dash")
-            .ghost()
-            .compact()
-            .icon(IconName::Ellipsis)
-            .label("虚线")
-            .tooltip("虚线：所选形状线条的样式")
-            .disabled(!lines)
-            .dropdown_menu(move |menu, _, _| {
-                DASHES.into_iter().fold(menu, |menu, (dash, label)| {
-                    let shown = shown.clone();
-                    menu.item(
-                        MenuItem::new(label)
-                            .checked(dash_now.as_ref() == Some(&dash))
-                            .on_click(move |_, window, cx| {
-                                let _ = shown.update(cx, |this, cx| {
-                                    this.outline_shapes(window, cx, |outline| {
-                                        Self::some_line(outline).dash = dash.clone()
-                                    })
-                                });
-                            }),
-                    )
-                })
-            });
+        let on_line: OnChange<Option<Outline>> = Rc::new(move |change, window, cx| {
+            let _ = shown.update(cx, |this, cx| this.change_outlines(change, window, cx));
+        });
+        let weight = Button::new("shape-weight").tooltip("粗细：所选形状线条的宽度");
+        let weight = line_weights(weight.disabled(!lines), outline.as_ref(), on_line.clone());
+        let dash = Button::new("shape-dash").tooltip("虚线：所选形状线条的样式");
+        let dash = line_dashes(dash.disabled(!lines), outline.as_ref(), on_line);
         let shown = cx.entity().downgrade();
         let ends_now = outline.map(|line| (line.head.kind, line.tail.kind));
         let arrows = Button::new("shape-arrows")
@@ -579,7 +528,7 @@ impl PresentationWindow {
     }
 
     /// 排列, as 开始's 绘图 has it.
-    fn shape_arrange_group(&self, cx: &mut Context<Self>) -> RibbonGroup {
+    pub(super) fn shape_arrange_group(&self, cx: &mut Context<Self>) -> RibbonGroup {
         let shown = cx.entity().downgrade();
         let arrange = Button::new("shape-arrange")
             .ghost()

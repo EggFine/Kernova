@@ -99,7 +99,7 @@ pub use workbook::{DefinedName, Workbook, WorkbookBuilder, is_valid_name};
 pub use kernova_chart::Chart;
 pub use kernova_document::{ImageData, ImageFormat, ImageId, Metadata, Origin, SourceFile};
 pub use kernova_review::{Author, Comment, CommentId, Moment, Stamp, Thread};
-pub use kernova_shapes::{Crop, Frame, Geometry, Picture, ShapeError};
+pub use kernova_shapes::{Crop, Form, Frame, Geometry, Picture, PictureLook, ShapeError};
 pub use kernova_theme::{
     Color, FontPair, Palette, Share, Theme, ThemeColor, ThemeColors, ThemeFonts, ThemeSlot,
 };
