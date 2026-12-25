@@ -55,10 +55,13 @@ async fn arguments_are_filled_in_and_say_what_they_give(cx: &mut TestAppContext)
     act_book(window, &book, cx, |book, window, cx| {
         book.insert_function("COUNTIF", window, cx)
     });
+    assert_eq!(pane(&book, cx).unwrap().2, "还要填 range、criteria");
     // Cells picked with the mouse; other ones take their place.
     drag(window, &book, ("B2", "B3"), cx);
     assert_eq!(formula(&book, cx), "=COUNTIF(B2:B3)");
+    assert_eq!(bar_text(&book, cx), "=COUNTIF(B2:B3)");
     drag(window, &book, ("B2", "B5"), cx);
+    assert_eq!(pane(&book, cx).unwrap().2, "还要填 criteria");
     // The box has the keys again.
     press(window, "tab", cx);
     type_text(window, ">1000", cx);
@@ -67,6 +70,7 @@ async fn arguments_are_filled_in_and_say_what_they_give(cx: &mut TestAppContext)
     assert_eq!(gives, ["{1200;860;640;1530}", "\">1000\""]);
     assert_eq!(result, "2");
     assert_eq!(shown(&book, "G2", cx), "");
+    assert_eq!(bar_text(&book, cx), "=COUNTIF(B2:B5,\">1000\")");
     press(window, "enter", cx);
     assert!(pane(&book, cx).is_none());
     assert_eq!(formula_at(&book, "G2", cx), "COUNTIF(B2:B5,\">1000\")");
@@ -80,6 +84,7 @@ async fn arguments_are_filled_in_and_say_what_they_give(cx: &mut TestAppContext)
     assert_eq!(self::formula(&book, cx), "=COUNTIF(C2,\">1000\")");
     press(window, "escape", cx);
     assert_eq!(formula_at(&book, "G2", cx), "COUNTIF(B2:B5,\">1000\")");
+    assert_eq!(bar_text(&book, cx), "=COUNTIF(B2:B5,\">1000\")");
     assert_eq!(active(&book, cx), "G2".parse().unwrap());
 }
 

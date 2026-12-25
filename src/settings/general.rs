@@ -1,13 +1,14 @@
 //! 常规: whose name comments and tracked changes made here have, as Word's
-//! 选项 has 用户名 and 缩写 on its own 常规.
+//! 选项 has 用户名 and 缩写 on its own 常规, and what typing in a sheet does
+//! beside the cell typed into.
 
 use crate::author;
 use crate::state;
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
-use neo_ui::Input;
 use neo_ui::settings::SettingRow;
+use neo_ui::{Input, Switch, separator};
 
 /// The most characters initials have, as in Word.
 const INITIALS: usize = 9;
@@ -78,7 +79,7 @@ impl GeneralForm {
 }
 
 impl Render for GeneralForm {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // As the settings' own pages do, a name and its control share a line
         // where there is room.
         let wide = window.viewport_size().width >= window.rem_size() * 46.;
@@ -101,6 +102,22 @@ impl Render for GeneralForm {
                 SettingRow::new("缩写")
                     .note("显示在批注的头像里。不填就从用户名里取。")
                     .control(field(&self.initials, "缩写"))
+                    .wide(wide),
+            )
+            .child(separator(cx))
+            .child(
+                SettingRow::new("表格接着往下带格式和公式")
+                    .note("在表格下面或右边接着输入时，格式跟前面几格一样；这一行填齐以后，自动补上同一列的公式。")
+                    .control(
+                        Switch::new("tables-go-on")
+                            .checked(state::current(cx).typing.tables_go_on)
+                            .accessibility_label("表格接着往下带格式和公式")
+                            .on_click(|on: &bool, _, cx| {
+                                let on = *on;
+                                state::update(cx, |state| state.typing.tables_go_on = on);
+                                cx.refresh_windows();
+                            }),
+                    )
                     .wide(wide),
             )
     }

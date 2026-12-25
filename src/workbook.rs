@@ -29,6 +29,7 @@ mod sheets;
 mod sort;
 #[cfg(test)]
 mod tests;
+mod typing;
 mod unsaved;
 mod view;
 
@@ -51,6 +52,7 @@ use neo_ui::{Button, SheetTab, SheetTabs, Toast, ZoomControl};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+pub use typing::TypingPrefs;
 
 actions!(
     kernova_workbook,
@@ -269,8 +271,8 @@ impl WorkbookWindow {
         let edit = grid.read(cx).edit();
         let typed = cx.observe(&edit, |this, edit, cx| {
             // Typing into a cell leaves the pane for it.
-            if edit.read(cx).is_editing() {
-                this.arguments = None;
+            if edit.read(cx).is_editing() && this.arguments.take().is_some() {
+                this.show_in_bar(None, cx);
             }
             cx.notify();
         });

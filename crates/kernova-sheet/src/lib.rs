@@ -40,6 +40,7 @@ mod excerpt;
 pub mod format;
 pub mod formula;
 mod history;
+mod inherit;
 mod input;
 mod lay;
 mod meet;

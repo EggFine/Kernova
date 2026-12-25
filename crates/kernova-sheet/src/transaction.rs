@@ -213,6 +213,10 @@ impl Workbook {
     }
 }
 
+fn read_formula(text: &str) -> Result<Expr, EditError> {
+    parse(text).map_err(|error| EditError::InvalidFormula(error.to_string()))
+}
+
 /// Changes a workbook within [`Workbook::edit`], recording each step.
 pub struct Tx<'a> {
     wb: &'a mut Workbook,
@@ -291,7 +295,8 @@ impl Tx<'_> {
     }
 
     /// Sets a cell from what a person typed, as Excel reads it: a formula
-    /// after `=`, a number (setting a percent, thousands or date format
+    /// after `=` (a cell with no number format takes that of what the
+    /// formula is made of), a number (setting a percent, thousands or date format
     /// when the cell has none), a logical value, an error, text after a
     /// leading `'`, or text. A cell formatted as text keeps what is typed
     /// as it is, and one in percent takes `15` for 15%. Empty text clears
@@ -300,7 +305,17 @@ impl Tx<'_> {
         let style_id = self.style_of(sheet, at)?;
         let style = self.wb.style(style_id);
         match parse_input_in(text, style.format_code()) {
-            Input::Formula(formula) => self.set_formula(sheet, at, &formula),
+            Input::Formula(formula) => {
+                let expr = read_formula(&formula)?;
+                let usual = style.number_format.is_none();
+                let taken = usual.then(|| self.wb.format_for(sheet, &expr)).flatten();
+                let style = style.clone();
+                let style = match taken {
+                    Some(code) => self.add_style(style.with_format(&code))?,
+                    None => style_id,
+                };
+                self.put_formula(sheet, at, &expr, style)
+            }
             Input::Value(value) => self.set_value(sheet, at, value),
             Input::Formatted(value, code) => {
                 let style = style.clone();
@@ -357,13 +372,23 @@ impl Tx<'_> {
         at: CellRef,
         text: &str,
     ) -> Result<(), EditError> {
-        let expr = parse(text).map_err(|error| EditError::InvalidFormula(error.to_string()))?;
-        let cached = if self.wb.works_out(&expr) {
+        let expr = read_formula(text)?;
+        let style = self.style_of(sheet, at)?;
+        self.put_formula(sheet, at, &expr, style)
+    }
+
+    fn put_formula(
+        &mut self,
+        sheet: SheetId,
+        at: CellRef,
+        expr: &Expr,
+        style: StyleId,
+    ) -> Result<(), EditError> {
+        let cached = if self.wb.works_out(expr) {
             Value::Empty
         } else {
             Value::Error(CellError::Name)
         };
-        let style = self.style_of(sheet, at)?;
         self.set_cell(
             sheet,
             at,
@@ -767,8 +792,7 @@ impl Tx<'_> {
             return self.set_name(key, None);
         };
         let own = self.sheet(sheet)?.name().to_owned();
-        let mut expr =
-            parse(refers_to).map_err(|error| EditError::InvalidFormula(error.to_string()))?;
+        let mut expr = read_formula(refers_to)?;
         expr.map_refs(&mut |reference| {
             let mut reference = reference.clone();
             if reference.sheet.is_none() {
