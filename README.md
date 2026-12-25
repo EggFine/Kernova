@@ -64,7 +64,7 @@
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/EggFine/Kernova/releases/latest) 下载 Windows x64 压缩包。0.3.0 对应 `Kernova-v0.3.0-windows-x64.zip`。
+1. 从 [GitHub Releases](https://github.com/EggFine/Kernova/releases/latest) 下载 Windows x64 压缩包。0.3.1 对应 [`Kernova-v0.3.1-windows-x64.zip`](https://github.com/EggFine/Kernova/releases/download/v0.3.1/Kernova-v0.3.1-windows-x64.zip)。
 2. 解压后运行 `Kernova.exe`。当前程序没有代码签名，若 Windows 提示未知发布者，请先核实下载来源。
 3. 在开始页新建文件，或把文件拖进窗口。「设置 → 关于」里可以检查更新，也可以关闭每日自动检查。
 
@@ -80,7 +80,7 @@
 
 可以另存为 DOCX、XLSX 或 PPTX 与他人交换。继续在 Kernova 里编辑时，建议保留一份原生格式的副本。CSV 只保存一张工作表中的显示值。
 
-**旧版 Word 文档（源码版，v0.3.0 尚未包含）**　可直接打开 Word 97–2003 的 `.doc` 文件，无需安装 Word 或 LibreOffice。按 `Ctrl+S` 会提示另存为 `.docx`，保留原文件。复杂排版和自定义编号可能变化，宏不会导入。暂不支持加密文档及 Word 6.0/95。
+**旧版 Word 文档**　从 0.3.1 起，可直接打开并编辑 Word 97–2003 的 `.doc` 文件，无需安装 Word 或 LibreOffice。按 `Ctrl+S` 会提示另存为 `.docx`，保留原文件。复杂排版和自定义编号可能变化，宏不会导入。暂不支持加密文档及 Word 6.0/95。
 
 ## AI 助手
 
