@@ -78,6 +78,11 @@ fn export_then_import_gives_the_workbook_back() {
         imported.workbook.value(first, at("B4")),
         Value::Number(1235.0)
     );
+    // SUM and the formulas on the other sheet inherit B2's number format.
+    let second = imported.workbook.sheets()[1].id();
+    assert_eq!(imported.workbook.display(first, at("B4")), "1,235.00");
+    assert_eq!(imported.workbook.display(second, at("A1")), "2,470.00");
+    assert_eq!(imported.workbook.display(second, at("A2")), "2,471.00");
     assert_eq!(
         imported.workbook.value(first, at("G4")),
         Value::Error(CellError::Name)
@@ -285,11 +290,17 @@ fn libreoffice_opens_the_export() {
     assert_eq!(lines[1], "苹果,\"1,234.50\",,,,,");
     assert_eq!(lines[2], "香蕉,50%,,,,,");
     // LibreOffice shows a circular reference as Err:522.
-    assert_eq!(lines[3], ",1235,苹果x1235,#DIV/0!,Err:522,TRUE,#NAME?");
+    assert_eq!(
+        lines[3],
+        ",\"1,235.00\",苹果x1235,#DIV/0!,Err:522,TRUE,#NAME?"
+    );
     assert_eq!(lines[4], "2024-01-15,TRUE,#N/A,,,,");
     assert_eq!(lines[6], "合并,,,,,,");
     let other = std::fs::read_to_string(dir.join("out-Other Sheet.csv")).unwrap();
-    assert_eq!(other.lines().collect::<Vec<_>>(), ["2470", "2471"]);
+    assert_eq!(
+        other.lines().collect::<Vec<_>>(),
+        ["\"2,470.00\"", "\"2,471.00\""]
+    );
     // It prints too.
     let printed = Command::new("soffice")
         .args(["--headless", "--convert-to", "pdf", "--outdir"])
