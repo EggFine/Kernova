@@ -96,12 +96,28 @@ fn replies_and_what_is_resolved_are_said() {
 
 #[test]
 fn comments_too_many_for_the_room_beside_a_page_follow_after_it() {
-    let doc = commented(30, |index| {
+    use kernova_document::{LineSpacing, Origin};
+
+    let mut doc = commented(30, |index| {
         let lines = (0..4).map(|line| Paragraph::with_text(format!("意见{index}之{line}。")));
         lines.collect()
     });
+    // Only the comments should spill. With font-dependent line heights,
+    // the last paragraph can start a new page and have room beside it.
+    let body: Vec<_> = doc.paragraphs().map(|(id, _)| id).collect();
+    doc.edit(Origin::User, |tx| {
+        for id in body {
+            tx.update_paragraph(id, |paragraph| {
+                paragraph.props.line_spacing = Some(LineSpacing::Exact(18.0));
+                paragraph.props.space_after = Some(0.0);
+            })?;
+        }
+        Ok(())
+    })
+    .unwrap();
     let (plain, _) = pdf(&doc, false);
     let (with, text) = pdf(&doc, true);
+    assert_eq!(plain.pages, 1);
     assert!(with.pages > plain.pages);
     for index in 0..30 {
         for line in 0..4 {

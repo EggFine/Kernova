@@ -70,12 +70,15 @@ fn prints_values_as_shown() {
     let pdf = export_workbook_pdf(&wb, &fonts, &text_system).unwrap();
     assert_eq!(pdf.pages, 1);
     let text = pdf_text(&pdf.bytes);
+    // The product inherits the amount's thousands separator and decimals.
+    let product = wb.display(sheet, at("B3"));
+    assert_eq!(product, "2,469.00");
     for expected in [
         "产品",
         "金额",
         "苹果",
         "1,234.50",
-        "2469",
+        &product,
         "#DIV/0!",
         "50%",
         "合并标题",
