@@ -54,11 +54,17 @@ pub(super) trait OnDisk: File {
     fn write(&self, path: &Path, format: Self::Format) -> Result<Vec<String>, FormatError>;
 }
 
+/// Keep the source extension for the client even if the document must
+/// be saved under a new name.
+pub(super) enum Source<T> {
+    Writable(T),
+    Imported(&'static str),
+}
+
 /// A file read from disk.
 pub(super) struct Read<F: OnDisk> {
     pub(super) content: F,
-    /// `None` for one that Kernova cannot write back.
-    pub(super) format: Option<F::Format>,
+    pub(super) source: Source<F::Format>,
     /// What is otherwise than in the file.
     pub(super) warnings: Vec<String>,
     /// Of that, what saving over the file would lose.
@@ -97,15 +103,14 @@ impl OnDisk for Document {
     }
 
     fn format_of(path: &Path) -> Option<Format> {
-        Format::from_path(path)
+        Format::from_path(path).filter(|format| format.can_save())
     }
 
     fn extension(format: Format) -> &'static str {
         format.extension()
     }
 
-    /// Reads a PDF's text as a new document, since Kernova does not write
-    /// PDFs back.
+    /// PDFs and binary Word files open as new, unsaved documents.
     fn read(path: &Path) -> Result<Read<Self>, FormatError> {
         let (format, imported) = if is_pdf(path) {
             (None, kernova_format::import_pdf(&std::fs::read(path)?)?)
@@ -113,13 +118,21 @@ impl OnDisk for Document {
             let (format, imported) = kernova_format::open(path)?;
             (Some(format), imported)
         };
-        let dropped = match format {
-            Some(format) => format.lost_on_saving(&imported.warnings),
-            None => imported.warnings.clone(),
+        let source = match format {
+            None => Source::Imported("pdf"),
+            Some(format) if !format.can_save() => Source::Imported(format.extension()),
+            Some(format) => Source::Writable(format),
+        };
+        let dropped = match source {
+            Source::Writable(format) => format.lost_on_saving(&imported.warnings),
+            Source::Imported(_) => Vec::new(),
         };
         let note = match format {
             None => Some(
                 "The PDF's text was read into a new, unsaved document. Save it with save_document and a .knd, .docx or .md path.",
+            ),
+            Some(Format::Doc) => Some(
+                "Imported a Word 97–2003 document. Check the layout and save with a new .docx, .knd or .md path. Macros are not imported.",
             ),
             Some(_) if !imported.kept.is_empty() => Some(
                 "What is listed in `not_shown` is in the file but not in this document. Saving as .docx or .knd keeps it.",
@@ -128,7 +141,7 @@ impl OnDisk for Document {
         };
         Ok(Read {
             content: imported.document,
-            format,
+            source,
             dropped,
             warnings: imported.warnings,
             not_shown: imported.kept,
@@ -204,7 +217,7 @@ impl OnDisk for Workbook {
         let (format, imported) = workbook::open(path)?;
         Ok(Read {
             content: imported.workbook,
-            format: Some(format),
+            source: Source::Writable(format),
             dropped: guessed(WorkbookFormat::from_path(path), &imported.warnings),
             warnings: imported.warnings,
             not_shown: imported.kept,
@@ -276,7 +289,7 @@ impl OnDisk for Presentation {
         let (format, imported) = presentation::open(path)?;
         Ok(Read {
             content: imported.presentation,
-            format: Some(format),
+            source: Source::Writable(format),
             dropped: guessed(PresentationFormat::from_path(path), &imported.warnings),
             warnings: imported.warnings,
             not_shown: imported.kept,

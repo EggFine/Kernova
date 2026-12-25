@@ -410,7 +410,7 @@ impl<W: FileWindow> Desk for WeakEntity<W> {
                 }),
             Prepared::ExportPdf { path, marks } => {
                 let pdf = file.update(cx, |file, cx| file.pdf_with(marks, window, cx))?;
-                std::fs::write(&path, &pdf.bytes)
+                kernova_format::save_pdf(&path, pdf.bytes)
                     .map(|()| tools::pdf_exported(&path, Some(pdf.pages)))
                     .map_err(|error| format!("Could not write {}: {error}", path.display()))
             }

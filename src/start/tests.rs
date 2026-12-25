@@ -7,7 +7,9 @@ use crate::state::StateStore;
 use crate::workbook::WorkbookWindow;
 use crate::workspace::Workspace;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, MouseButton, TestAppContext, Window};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Entity, MouseButton, TestAppContext, Window, px, size,
+};
 use kernova_format::PresentationFormat;
 use neo_look::{Look, Motion};
 use std::path::{Path, PathBuf};
@@ -111,6 +113,50 @@ fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| window.press(keys, cx))
         .expect("window is open");
     settle(cx);
+}
+
+#[gpui_kit::test]
+async fn new_files_and_recent_rows_share_the_width_when_resized(cx: &mut TestAppContext) {
+    let name = format!("{}.doc", "会议纪要".repeat(14));
+    let dir = folder("resize", &[Path::new(&name)], cx);
+    let (window, page) = open_start(cx).await;
+    let row = cx.update(|cx| page.read(cx).recent[0].id("row"));
+    let mut last_width = px(0.);
+    for (width, height) in [
+        (560., 420.),
+        (740., 600.),
+        (750., 620.),
+        (980., 680.),
+        (1600., 900.),
+        (2015., 1248.),
+    ] {
+        cx.simulate_window_resize(window, size(px(width), px(height)));
+        settle(cx);
+        cx.update_window(window, |_, window, _| {
+            let tiles = ["new-blank", "new-workbook", "new-presentation"]
+                .map(|id| window.find(id).bounds());
+            let recent = window.find(row.clone()).bounds();
+            let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| {
+                assert!((a - b).abs() < px(2.), "{a:?} vs {b:?} at {width}");
+            };
+            near(recent.center().x, window.viewport_size().width / 2.);
+            near(tiles[0].left(), recent.left());
+            near(tiles[2].right(), recent.right());
+            for pair in tiles.windows(2) {
+                near(pair[0].size.width, pair[1].size.width);
+                near(pair[0].top(), pair[1].top());
+                assert!(pair[0].right() < pair[1].left());
+            }
+            assert!(recent.left() > px(0.));
+            assert!(recent.size.width >= last_width);
+            last_width = recent.size.width;
+            assert!(recent.top() > tiles[0].bottom());
+            assert!(recent.bottom() <= window.viewport_size().height);
+            assert!(window.find("open-other").bounds().right() <= recent.right() + px(1.));
+        })
+        .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[gpui_kit::test]

@@ -60,6 +60,38 @@ fn a_session_opens_edits_and_saves_files() {
 }
 
 #[test]
+fn binary_word_opens_as_an_import_and_requires_a_new_name() {
+    let dir = dir("word97");
+    let source = dir.join("报告.DOC");
+    let bytes = include_bytes!("../../../kernova-format/tests/fixtures/word97.doc");
+    std::fs::write(&source, bytes).unwrap();
+    let mut session = HeadlessFiles::new();
+    let opened = ok(session.call("open_document", &json!({ "path": source })));
+    assert_eq!(opened["format"], "doc");
+    assert!(opened["note"].as_str().unwrap().contains(".docx"));
+    assert!(refused(session.call("save_document", &json!({}))).contains("no file yet"));
+    assert!(
+        refused(session.call(
+            "save_document",
+            &json!({ "path": source, "overwrite": true })
+        ))
+        .contains(".docx")
+    );
+    let output = source.with_extension("docx");
+    ok(session.call("save_document", &json!({ "path": output })));
+    assert!(
+        kernova_format::open(&output)
+            .unwrap()
+            .1
+            .document
+            .plain_text()
+            .contains("会议纪要")
+    );
+    assert_eq!(std::fs::read(source).unwrap(), bytes);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_pdf_opens_as_a_new_document_to_save_elsewhere() {
     let dir = dir("pdf");
     let pdf = Path::new(env!("CARGO_MANIFEST_DIR"))

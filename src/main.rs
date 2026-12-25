@@ -165,7 +165,7 @@ fn open_printable(path: &std::path::Path) -> Result<Printable, String> {
 
 /// `kernova convert <in> <out>`: saves a file in another format of the same
 /// kind, chosen by the output's extension: a document as `.knd`, `.docx` or
-/// `.md` (from those or from a PDF's text), a workbook as `.kns`, `.xlsx` or
+/// `.md` (also from a binary `.doc` or a PDF's text), a workbook as `.kns`, `.xlsx` or
 /// `.csv`, a presentation as `.knp` or `.pptx`. Exits 0 once written, 1
 /// after saying on stderr what went wrong, 2 for wrong arguments.
 fn convert(paths: Vec<PathBuf>) -> ! {
@@ -234,7 +234,7 @@ fn convert(paths: Vec<PathBuf>) -> ! {
             })
         }
         _ => {
-            let Some(format) = Format::from_path(output) else {
+            let Some(format) = Format::from_path(output).filter(|format| format.can_save()) else {
                 fail(format!(
                     "文档可以存为 .knd、.docx 或 .md，不能存为 {}；PDF 请用 export-pdf。",
                     output.display()
@@ -335,7 +335,7 @@ fn export_pdf(mut paths: Vec<PathBuf>) -> ! {
             }
         };
         let code = match written {
-            Ok(pdf) => match std::fs::write(&output, pdf.bytes) {
+            Ok(pdf) => match kernova_format::save_pdf(&output, pdf.bytes) {
                 Ok(()) => {
                     // `kernova mcp --headless` reads the page count.
                     println!("pages: {}", pdf.pages);

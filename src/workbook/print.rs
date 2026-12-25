@@ -290,7 +290,7 @@ impl WorkbookWindow {
                 if let Some(directory) = path.parent() {
                     std::fs::create_dir_all(directory)?;
                 }
-                std::fs::write(&path, pdf.bytes)
+                kernova_format::save_pdf(&path, pdf.bytes)
             }
         });
         cx.spawn_in(window, async move |this, cx| {

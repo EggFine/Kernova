@@ -72,6 +72,33 @@ fn kept(path: &Path) -> Vec<String> {
 }
 
 #[gpui_kit::test]
+async fn saving_a_binary_word_file_asks_for_a_new_path(cx: &mut TestAppContext) {
+    let dir = folder("doc", cx);
+    let source = dir.join("会议纪要.DOC");
+    let original = include_bytes!("../../crates/kernova-format/tests/fixtures/word97.doc");
+    std::fs::write(&source, original).unwrap();
+    let (window, workspace) = open(1100., cx).await;
+    load(window, &workspace, &source, cx);
+    assert_eq!(
+        cx.read(|cx| workspace.read(cx).file_name()),
+        Some("会议纪要.DOC".into())
+    );
+    write_text(window, "已修改", cx);
+    press(window, "ctrl-s", cx);
+    assert!(cx.did_prompt_for_new_path());
+    let copy = source.with_extension("docx");
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    settle(window, cx);
+    assert!(!is_modified(&workspace, cx));
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    let (format, opened) = kernova_format::open(&copy).unwrap();
+    assert_eq!(format, Format::Docx);
+    assert!(opened.document.plain_text().contains("已修改"));
+    assert!(opened.document.plain_text().contains("文末。"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
 async fn macros_go_only_when_the_user_says_so(cx: &mut TestAppContext) {
     let dir = folder("macros", cx);
     let source = dir.join("报告.docm");

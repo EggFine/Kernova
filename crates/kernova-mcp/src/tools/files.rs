@@ -62,7 +62,7 @@ impl<F: File> Files<F> {
             },
             description: match F::KIND {
                 Kind::Document => {
-                    "Headless only: opens a .knd, .docx or .md file as the document these tools work on. A .pdf is read as text into a new, unsaved document, to save under a new name. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."
+                    "Headless only: opens a .knd, .docx or .md file as the document these tools work on. Word 97–2003 .doc files and the text of PDFs open as new, unsaved documents. Save them to a new .docx, .knd or .md path. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."
                 }
                 Kind::Workbook => {
                     "Headless only: opens a .kns, .xlsx, .xlsm or .csv file as the workbook these tools work on. `not_shown` in the answer lists what the file holds that these tools do not show, which stays in it when it is saved. Fails if the current workbook has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."

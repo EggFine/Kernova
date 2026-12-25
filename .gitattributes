@@ -1,5 +1,6 @@
 * text=auto eol=lf
 *.docx binary
+*.doc binary
 *.png binary
 *.webp binary
 *.knd binary

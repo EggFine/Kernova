@@ -18,7 +18,7 @@ use kernova_format::{FileKind, FileStamp};
 use kernova_history::{History, Revision, Undoable};
 use kernova_sheet::Workbook;
 use kernova_slides::Presentation;
-use on_disk::OnDisk;
+use on_disk::{OnDisk, Source};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -325,9 +325,13 @@ impl<F: OnDisk> Worked<F> {
         self.dropped = read.dropped;
         self.not_shown = read.not_shown;
         let (what, holds) = self.content.outline();
+        let (extension, writable) = match read.source {
+            Source::Writable(format) => (F::extension(format), Some(format)),
+            Source::Imported(ext) => (ext, None),
+        };
         let mut answer = json!({
             "opened": path.display().to_string(),
-            "format": read.format.map_or("pdf", F::extension),
+            "format": extension,
             what: holds,
             "warnings": read.warnings,
         });
@@ -339,8 +343,8 @@ impl<F: OnDisk> Worked<F> {
         }
         // One without a file to save it to counts as changed, so that it is
         // not dropped unasked.
-        self.saved = read.format.map(|_| self.history.revision());
-        self.file = read.format.map(|format| OwnFile {
+        self.saved = writable.map(|_| self.history.revision());
+        self.file = writable.map(|format| OwnFile {
             path,
             format,
             stamp,

@@ -100,6 +100,10 @@ pub(crate) fn new_buttons(
     pick: impl Fn(NewKind, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
     h_flex()
+        .w_full()
+        // The backstage also has a navigation column and can be much
+        // narrower than the smallest start window.
+        .when(own.is_some(), |row| row.flex_wrap())
         .gap_3()
         .children(NewKind::ALL.map(|kind| new_tile(kind, own, pick.clone())))
 }
@@ -126,7 +130,10 @@ fn new_tile(
             .accessibility_label(kind.label())
             .tooltip(tooltip)
             .h(rems(7.))
-            .w(rems(10.))
+            .map(|button| match own {
+                None => button.flex_1().min_w_0().px_1(),
+                Some(_) => button.w(rems(10.)),
+            })
             .child(
                 v_flex()
                     .items_center()
@@ -306,9 +313,10 @@ pub(crate) fn recent_row(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .items_start()
+                                .overflow_hidden()
                                 .child(
                                     div()
+                                        .w_full()
                                         .text_size(BODY)
                                         .truncate()
                                         .when(missing, |name| name.text_color(muted))
@@ -316,6 +324,7 @@ pub(crate) fn recent_row(
                                 )
                                 .child(
                                     div()
+                                        .w_full()
                                         .text_caption()
                                         .text_color(muted)
                                         .truncate()
@@ -702,6 +711,15 @@ impl Render for StartPage {
             .tooltip("打开其他文件 (Ctrl+O)")
             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx)));
         let heading = |text: &'static str| div().text_size(HEADING).child(text);
+        // Both sections share the same edges. Let the scroll container
+        // fill the viewport even when the content reaches its reading width.
+        let section = || v_flex().w_full().max_w(rems(76.)).flex_shrink_0();
+        let viewport = window.viewport_size();
+        // Grow the margins gradually so widening the window never makes
+        // the tiles narrower at a breakpoint.
+        let rem = window.rem_size();
+        let pad_x = ((viewport.width / rem - 24.) * 0.1).clamp(1., 2.5);
+        let pad_y = ((viewport.height / rem - 18.) * 0.1).clamp(0.75, 2.);
         v_flex()
             .id("start-page")
             .key_context(CONTEXT)
@@ -732,16 +750,16 @@ impl Render for StartPage {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_10()
-                    .py_8()
-                    .gap_6()
+                    .items_center()
+                    .px(rems(pad_x))
+                    .py(rems(pad_y))
+                    .gap(rems(pad_y.min(1.5)))
                     .child(
-                        v_flex()
+                        section()
                             .gap_3()
                             .child(
                                 h_flex()
                                     .justify_between()
-                                    .max_w(rems(52.))
                                     .child(heading("新建"))
                                     // After the page's own buttons for Tab.
                                     .child(
@@ -756,9 +774,8 @@ impl Render for StartPage {
                             .child(new),
                     )
                     .child(
-                        v_flex()
+                        section()
                             .gap_1()
-                            .max_w(rems(52.))
                             .child(
                                 h_flex()
                                     .pb_1()

@@ -1051,6 +1051,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfb"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8a4f8e55be323b378facfcf1f06aa97f6ec17cf4ac84fb17325093aaf62da41"
+dependencies = [
+ "byteorder",
+ "fnv",
+ "uuid",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4346,6 +4357,7 @@ dependencies = [
 name = "kernova-format"
 version = "0.3.0"
 dependencies = [
+ "cfb",
  "kernova-chart",
  "kernova-document",
  "kernova-docx",
@@ -4358,6 +4370,7 @@ dependencies = [
  "kernova-sheet",
  "kernova-slides",
  "kernova-xlsx",
+ "rwml",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -7036,6 +7049,21 @@ dependencies = [
  "unicode-ccc",
  "unicode-properties",
  "unicode-script",
+]
+
+[[package]]
+name = "rwml"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8522f8d552b8da42c48fb3632e7ccba259c375f0bcb0078ccb48e4fece33c82c"
+dependencies = [
+ "cfb",
+ "encoding_rs",
+ "flate2",
+ "quick-xml 0.41.0",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "zip",
 ]
 
 [[package]]

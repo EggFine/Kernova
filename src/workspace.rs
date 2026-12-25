@@ -555,7 +555,9 @@ impl Workspace {
                             .update(cx, |editor, cx| editor.set_document(imported.document, cx));
                         this.update_title(window, cx);
                         this.focus_editor(window, cx);
-                        let told = if format == Format::Docx {
+                        let told = if format == Format::Doc {
+                            Some(Toast::warning(imported.warnings.join("\n")).title("Word 97–2003"))
+                        } else if format == Format::Docx {
                             told_on_opening(&imported.kept, &imported.warnings)
                         } else {
                             let message = imported.warnings.join("\n");
@@ -595,7 +597,7 @@ impl Workspace {
 
     /// Saves to the current file, or asks for one, then carries on.
     fn save(&mut self, next: Option<AfterSave>, window: &mut Window, cx: &mut Context<Self>) {
-        match self.file.clone() {
+        match self.file.clone().filter(|file| file.format.can_save()) {
             Some(file) => self.write(file, next, window, cx),
             None => self.choose_save_path(next, window, cx),
         }
@@ -610,8 +612,13 @@ impl Workspace {
         let name = self
             .file
             .as_ref()
-            .and_then(|file| file.path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
+            .and_then(|file| {
+                let mut name = PathBuf::from(file.path.file_name()?);
+                if file.format == Format::Doc {
+                    name.set_extension(Format::Docx.extension());
+                }
+                Some(name.to_string_lossy().into_owned())
+            })
             .unwrap_or_else(|| "未命名文档.knd".to_owned());
         self.choose_save_path_as(&name, next, window, cx);
     }
@@ -639,6 +646,14 @@ impl Workspace {
                 Format::Native
             });
             let _ = this.update_in(cx, |this, window, cx| {
+                if !format.can_save() {
+                    this.notify(
+                        Toast::warning(kernova_format::FormatError::ImportOnly.to_string()),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 let file = FileInfo {
                     path,
                     format,
@@ -1196,6 +1211,7 @@ fn format_label(format: Format) -> &'static str {
     match format {
         Format::Native => "Kernova 文档",
         Format::Docx => "Word 文档",
+        Format::Doc => "Word 97–2003（另存为）",
         Format::Markdown => "Markdown",
     }
 }

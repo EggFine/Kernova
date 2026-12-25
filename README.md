@@ -74,11 +74,13 @@
 
 | 类型 | Kernova 格式 | 其他可打开的格式 |
 | --- | --- | --- |
-| 文档 | `.knd` | `.docx`、`.docm`、`.dotx`、`.dotm`、`.md`、`.markdown`、PDF 文字 |
+| 文档 | `.knd` | `.doc`（仅导入）、`.docx`、`.docm`、`.dotx`、`.dotm`、`.md`、`.markdown`、PDF 文字 |
 | 表格 | `.kns` | `.xlsx`、`.xlsm`、`.csv` |
 | 演示文稿 | `.knp` | `.pptx`、`.pptm`、`.ppsx`、`.ppsm` |
 
 可以另存为 DOCX、XLSX 或 PPTX 与他人交换。继续在 Kernova 里编辑时，建议保留一份原生格式的副本。CSV 只保存一张工作表中的显示值。
+
+**旧版 Word 文档（源码版，v0.3.0 尚未包含）**　可直接打开 Word 97–2003 的 `.doc` 文件，无需安装 Word 或 LibreOffice。按 `Ctrl+S` 会提示另存为 `.docx`，保留原文件。复杂排版和自定义编号可能变化，宏不会导入。暂不支持加密文档及 Word 6.0/95。
 
 ## AI 助手
 

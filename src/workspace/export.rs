@@ -129,7 +129,7 @@ impl Workspace {
                 if let Some(directory) = path.parent() {
                     std::fs::create_dir_all(directory)?;
                 }
-                std::fs::write(&path, bytes)
+                kernova_format::save_pdf(&path, bytes)
             }
         });
         cx.spawn_in(window, async move |this, cx| {

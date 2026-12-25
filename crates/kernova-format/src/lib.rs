@@ -1,12 +1,13 @@
 //! Reading and writing Kernova's files: documents in its own `.knd`
-//! format, DOCX and Markdown; spreadsheets ([`workbook`]) in `.kns`, XLSX
-//! and CSV; presentations ([`presentation`]) in `.knp` and PPTX; and the
-//! text of PDFs ([`import_pdf`]).
+//! format, DOCX and Markdown, spreadsheets ([`workbook`]) in `.kns`, XLSX
+//! and CSV, and presentations ([`presentation`]) in `.knp` and PPTX.
+//! Word 97–2003 documents and PDF text ([`import_pdf`]) can be imported.
 //!
 //! [`open`] and [`save`] pick a document's format from the file name;
 //! [`import`] and [`export`] work on bytes in a given [`Format`].
 //! [`FileKind::detect`] tells which of the three kinds a file holds.
 
+mod legacy_word;
 pub mod native;
 pub mod presentation;
 mod stamp;
@@ -32,7 +33,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// A file format Kernova reads and writes.
+/// A document format Kernova reads. Legacy Word files are import-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     /// Kernova's own format; keeps everything.
@@ -40,13 +41,20 @@ pub enum Format {
     /// Word's Office Open XML format. A `.docm` may hold macros, which are
     /// kept but never run, and `.dotx` and `.dotm` are templates.
     Docx,
+    /// Binary Word 97–2003. Save edits in a new file.
+    Doc,
     /// CommonMark with the GitHub extensions; keeps structure and basic
     /// formatting.
     Markdown,
 }
 
 impl Format {
-    pub const ALL: [Format; 3] = [Format::Native, Format::Docx, Format::Markdown];
+    pub const ALL: [Format; 4] = [Format::Native, Format::Docx, Format::Doc, Format::Markdown];
+
+    /// Whether Kernova can write this format as well as read it.
+    pub fn can_save(self) -> bool {
+        self != Format::Doc
+    }
 
     /// The extension new files get, without a dot.
     pub fn extension(self) -> &'static str {
@@ -58,6 +66,7 @@ impl Format {
         match self {
             Format::Native => &["knd"],
             Format::Docx => &["docx", "docm", "dotx", "dotm"],
+            Format::Doc => &["doc"],
             Format::Markdown => &["md", "markdown"],
         }
     }
@@ -79,9 +88,12 @@ impl Format {
     }
 
     /// The format of a file, judged by its content: a Kernova package, a
-    /// Word package (DOCX), or UTF-8 text (Markdown). Excel workbooks and
-    /// PowerPoint presentations are none of these.
+    /// Word file (DOCX or binary DOC), or UTF-8 text (Markdown). Excel
+    /// workbooks and PowerPoint presentations are none of these.
     pub fn sniff(bytes: &[u8]) -> Option<Format> {
+        if legacy_word::is_word(bytes) {
+            return Some(Format::Doc);
+        }
         if !bytes.starts_with(b"PK\x03\x04") {
             return std::str::from_utf8(bytes)
                 .is_ok()
@@ -101,6 +113,7 @@ impl Format {
         match self {
             Format::Native => "Kernova Document",
             Format::Docx => "Word Document",
+            Format::Doc => "Word 97–2003 Document",
             Format::Markdown => "Markdown",
         }
     }
@@ -108,6 +121,7 @@ impl Format {
     pub fn mime_type(self) -> &'static str {
         match self {
             Format::Native => native::MIME_TYPE,
+            Format::Doc => "application/msword",
             Format::Docx => {
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             }
@@ -121,7 +135,7 @@ impl Format {
     pub fn lost_on_saving(self, warnings: &[String]) -> Vec<String> {
         match self {
             Format::Docx => Vec::new(),
-            Format::Native | Format::Markdown => warnings.to_vec(),
+            Format::Native | Format::Markdown | Format::Doc => warnings.to_vec(),
         }
     }
 
@@ -146,6 +160,10 @@ pub enum FormatError {
     Native(#[from] NativeError),
     #[error(transparent)]
     Docx(#[from] DocxError),
+    #[error("无法导入 Word 97–2003 文档（.doc）。{0}")]
+    LegacyWord(&'static str),
+    #[error("旧版 Word 文档（.doc）只支持导入，请另存为 .docx、.knd 或 .md。")]
+    ImportOnly,
     #[error(transparent)]
     Xlsx(#[from] XlsxError),
     #[error(transparent)]
@@ -155,13 +173,13 @@ pub enum FormatError {
     #[error(transparent)]
     Pdf(#[from] PdfError),
     #[error(
-        "Kernova 无法识别“{}”的格式。可以打开的有 Kernova 文档（.knd）、Word 文档（.docx）和 Markdown（.md）。",
+        "Kernova 无法识别“{}”的格式。可以打开的有 Kernova 文档（.knd）、Word 文档（.docx、.doc）和 Markdown（.md）。",
         file_name(.0)
     )]
     UnknownFormat(PathBuf),
     /// A spreadsheet or a presentation, opened as a document.
     #[error(
-        "“{}”是 {}，不是文档。可以作为文档打开的有 Kernova 文档（.knd）、Word 文档（.docx）和 Markdown（.md）。",
+        "“{}”是 {}，不是文档。可以作为文档打开的有 Kernova 文档（.knd）、Word 文档（.docx、.doc）和 Markdown（.md）。",
         file_name(.0),
         .1
     )]
@@ -188,7 +206,7 @@ pub enum FormatError {
 /// Which of Kernova's three kinds of file a file holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileKind {
-    /// A document: `.knd`, `.docx`, `.md`, or the text of a PDF.
+    /// A document: `.knd`, `.docx`, `.doc`, `.md`, or the text of a PDF.
     Document,
     /// A spreadsheet: `.kns`, `.xlsx`, `.xlsm` or `.csv`.
     Workbook,
@@ -289,6 +307,7 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Imported, FormatError> {
     match format {
         Format::Native => Ok(native::import(bytes)?),
         Format::Docx => Ok(kernova_docx::import(bytes)?),
+        Format::Doc => legacy_word::import(bytes),
         Format::Markdown => Ok(import_markdown(bytes, None)),
     }
 }
@@ -298,6 +317,7 @@ pub fn export(format: Format, doc: &Document) -> Result<Vec<u8>, FormatError> {
     match format {
         Format::Native => Ok(native::export(doc)?),
         Format::Docx => Ok(kernova_docx::export(doc)?),
+        Format::Doc => Err(FormatError::ImportOnly),
         Format::Markdown => Ok(markdown(doc).into_bytes()),
     }
 }
@@ -323,8 +343,12 @@ fn markdown(doc: &Document) -> String {
 /// A format judged by content comes with a warning that saving writes the
 /// file in that format, which may not be what it was.
 pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
+    let extension = Format::from_path(path);
+    if extension == Some(Format::Doc) {
+        legacy_word::check_size(fs::metadata(path)?.len())?;
+    }
     let bytes = fs::read(path)?;
-    let (format, guessed) = match Format::from_path(path) {
+    let (format, guessed) = match extension {
         Some(format) => (format, false),
         None => match Format::sniff(&bytes) {
             Some(format) => (format, true),
@@ -353,7 +377,7 @@ pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
     } else {
         import(format, &bytes)?
     };
-    if guessed {
+    if guessed && format.can_save() {
         imported.warnings.insert(
             0,
             format!(
@@ -405,6 +429,7 @@ fn format_label(format: Format) -> &'static str {
     match format {
         Format::Native => "Kernova 文档",
         Format::Docx => "Word 文档",
+        Format::Doc => "Word 97–2003 文档",
         Format::Markdown => "Markdown",
     }
 }
@@ -418,6 +443,9 @@ fn format_label(format: Format) -> &'static str {
 /// A Word file says of itself what kind it is, and Word opens it only if
 /// its name says the same, so the kind is that of the name.
 pub fn save(path: &Path, format: Format, doc: &Document) -> Result<Saved, FormatError> {
+    if !format.can_save() {
+        return Err(FormatError::ImportOnly);
+    }
     let mut saved = Saved::default();
     save_with(path, || {
         if format != Format::Docx {
@@ -443,6 +471,12 @@ pub fn save_copy(path: &Path, doc: &Document) -> Result<(), FormatError> {
     save_with(path, || Ok(native::export_copy(doc)?))
 }
 
+/// Writes a rendered PDF with the same protections as a regular save.
+/// In particular, exporting must not overwrite an imported Word file.
+pub fn save_pdf(path: &Path, bytes: Vec<u8>) -> Result<(), FormatError> {
+    save_with(path, || Ok(bytes))
+}
+
 /// The kind of Word file a name says a file is.
 fn word_kind(path: &Path) -> kernova_docx::FileKind {
     let extension = path.extension().and_then(|extension| extension.to_str());
@@ -461,6 +495,12 @@ pub(crate) fn save_with(
     export: impl FnOnce() -> Result<Vec<u8>, FormatError>,
 ) -> Result<(), FormatError> {
     let target = save_target(path);
+    // A new .docx name can itself be a link to the imported .doc.
+    if Format::from_path(path) == Some(Format::Doc)
+        || (target != path && Format::from_path(&target) == Some(Format::Doc))
+    {
+        return Err(FormatError::ImportOnly);
+    }
     if fs::metadata(&target).is_ok_and(|meta| meta.is_file() && meta.permissions().readonly()) {
         return Err(FormatError::ReadOnly(path.to_owned()));
     }
@@ -587,7 +627,7 @@ mod tests {
         assert_eq!(Format::from_extension("KND"), Some(Format::Native));
         assert_eq!(Format::from_extension("kn"), None);
         assert_eq!(Format::from_extension("kernova"), None);
-        assert_eq!(Format::from_extension("doc"), None);
+        assert_eq!(Format::from_extension(".DoC"), Some(Format::Doc));
         assert_eq!(
             Format::from_path(Path::new("notes/报告.MD")),
             Some(Format::Markdown)
@@ -603,6 +643,7 @@ mod tests {
         for (name, kind) in [
             ("a.knd", FileKind::Document),
             ("a.DOCX", FileKind::Document),
+            ("a.DOC", FileKind::Document),
             ("a.md", FileKind::Document),
             ("a.pdf", FileKind::Document),
             ("a.kns", FileKind::Workbook),
