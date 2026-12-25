@@ -28,6 +28,7 @@ fn main() {
     }
     let is_modern = does("modern");
     let mut has_shaken = false;
+    let mut waiting = None;
     let mut lines = std::io::stdin().lines();
     while let Some(Ok(line)) = lines.next() {
         let asked: Value = serde_json::from_str(&line).expect("a message a line");
@@ -55,6 +56,12 @@ fn main() {
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "stand-in", "version": "1" },
                 }));
+            }
+            "notifications/cancelled"
+                if waiting.as_ref() == Some(&asked["params"]["requestId"]) =>
+            {
+                eprintln!("{line}");
+                std::process::exit(3);
             }
             _ if id.is_null() => {}
             _ if is_modern != (*meta == "2026-07-28") || !is_modern && !has_shaken => {
@@ -89,12 +96,9 @@ fn main() {
                         answer(text(format!("{} {}", key(), json!(env))));
                     }
                     "child" => answer(text(child().to_string())),
-                    // Until it is told to stop, which it then says.
-                    "wait" => {
-                        let told = lines.next().and_then(Result::ok).unwrap_or_default();
-                        eprintln!("{told}");
-                        std::process::exit(3);
-                    }
+                    // Other calls can arrive before this one is cancelled.
+                    // Keep answering them until its own notification arrives.
+                    "wait" => waiting = Some(id.clone()),
                     "ask_back" => {
                         for method in ["ping", "sampling/createMessage"] {
                             say(&json!({ "jsonrpc": "2.0", "id": method, "method": method }));
