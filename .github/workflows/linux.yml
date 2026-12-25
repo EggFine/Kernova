@@ -42,4 +42,20 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
+        shell: bash
+        run: |
+          # Keep the full log and surface the failing tests on the commit.
+          log="$RUNNER_TEMP/kernova-tests.log"
+          cargo test --workspace --locked --no-fail-fast --color never | tee "$log" || {
+            result=$?
+            python3 - "$log" <<'PY'
+          import pathlib, re, sys
+          log = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+          for name in re.findall(r"^test (.+) \.\.\. FAILED$", log, re.M):
+              print(f"::error title=Rust test failed::{name}")
+          for panic in re.findall(r"^thread .* panicked at .*(?:\n.+){0,3}", log, re.M):
+              detail = panic[:800].replace("%", "%25").replace("\n", "%0A")
+              print(f"::error title=Rust panic::{detail}")
+          PY
+            exit "$result"
+          }
