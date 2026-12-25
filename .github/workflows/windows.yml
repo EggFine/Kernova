@@ -29,7 +29,18 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test --workspace --locked
+        shell: pwsh
+        run: |
+          # Show failed test names on the commit as well as in the runner log.
+          $log = Join-Path $env:RUNNER_TEMP "kernova-tests.log"
+          cargo test --workspace --locked --color never | Tee-Object -FilePath $log
+          $result = $LASTEXITCODE
+          if ($result -ne 0) {
+            Select-String -Path $log -Pattern '^test (.+) \.\.\. FAILED$' | ForEach-Object {
+              Write-Output "::error title=Rust test failed::$($_.Matches[0].Groups[1].Value)"
+            }
+          }
+          exit $result
 
   package:
     name: Package
@@ -63,6 +74,8 @@ jobs:
           New-Item -ItemType Directory -Path "dist/$name" | Out-Null
           Copy-Item target/release/kernova.exe "dist/$name/Kernova.exe"
           Copy-Item README.md "dist/$name/README.md"
+          Copy-Item docs "dist/$name/docs" -Recurse
+          Copy-Item CONTRIBUTING.md,CLA.md "dist/$name/"
           # The licence goes with the program: GPL-3.0, and the commercial
           # licence on offer.
           Copy-Item LICENSE "dist/$name/LICENSE.txt"
