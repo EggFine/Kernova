@@ -272,6 +272,61 @@ async fn groups_fold_from_the_right_as_the_window_narrows_and_still_work(cx: &mu
 }
 
 #[gpui_kit::test]
+async fn picture_tab_keeps_the_selection_and_applies_dimensions_in_cm(cx: &mut TestAppContext) {
+    let (window, workspace) = open(1200., cx).await;
+    let editor = cx.update(|cx| workspace.read(cx).editor.clone());
+    cx.update_window(window, |_,window,cx| {
+        assert!(window.try_find("ribbon-tab-picture-format").is_none());
+        editor.update(cx,|editor,cx| {
+            let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+            let bytes = kernova_document::base64::decode(png).unwrap();
+            editor.insert_picture(kernova_document::ImageData::from_bytes(bytes).unwrap(),window,cx);
+            editor.select_previous_picture(window,cx);
+            editor.resize_picture(144.,72.,window,cx);
+        });
+    }).unwrap();
+    settle(window, cx);
+    let width = cx.update(|cx| workspace.read(cx).ribbon.picture.fields[0].clone());
+    let enter = |value: &str, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                window.find("ribbon-tab-picture-format").selected(),
+                Some(true)
+            );
+            width.update(cx, |input, cx| {
+                input.set_value(value.to_owned(), window, cx);
+                input.focus(window, cx);
+            });
+            window.press("enter", cx);
+        })
+        .unwrap();
+        settle(window, cx);
+        cx.update(|cx| {
+            let picture = editor.read(cx).selected_picture().unwrap();
+            (
+                picture.width,
+                picture.height,
+                width.read(cx).value().to_string(),
+            )
+        })
+    };
+    assert_eq!(enter("2.54", cx), (72., 36., "2.54".into()));
+    assert_eq!(enter("0", cx), (72., 36., "2.54".into()));
+    click("picture-lock", window, cx);
+    assert_eq!(enter("5.08", cx), (144., 36., "5.08".into()));
+    click("picture-crop", window, cx);
+    cx.update(|cx| assert!(editor.read(cx).cropping()));
+    press(window, "escape", cx);
+    cx.update(|cx| assert!(!editor.read(cx).cropping()));
+    press(window, "right", cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("ribbon-tab-picture-format").is_none());
+        assert_eq!(window.find("ribbon-tab-home").selected(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 async fn the_table_tab_comes_with_the_cursor_and_does_not_take_the_selection(
     cx: &mut TestAppContext,
 ) {

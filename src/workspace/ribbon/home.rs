@@ -83,8 +83,9 @@ pub(crate) fn font_options(fonts: &FontBook, chinese: bool) -> Rc<[SelectOption<
         .filter(|family| !chinese || fonts::is_chinese_family(family))
         .map(|family| {
             let title = fonts::display_name(&family).to_owned();
-            let alias = (title != family.as_ref()).then(|| family.clone());
-            SelectOption::new(family, title).search_aliases(alias)
+            let aliases = std::iter::once(family.clone())
+                .chain(fonts::alias(&family).map(SharedString::from));
+            SelectOption::new(family, title).search_aliases(aliases)
         })
         .collect()
 }
@@ -261,13 +262,14 @@ impl Workspace {
         let selecting = !editor.selection().is_collapsed();
         let format = &mut self.format;
         format.selecting = selecting;
-        format.family_shown = if formatting.east_asian {
-            format
-                .fonts
-                .east_asian(formatting.font_family_east_asia.as_deref())
+        let requested = if formatting.east_asian {
+            formatting.font_family_east_asia.as_deref()
         } else {
-            format.fonts.latin(formatting.font_family.as_deref())
+            formatting.font_family.as_deref()
         };
+        format.family_shown = format
+            .fonts
+            .document_family(requested, formatting.east_asian);
         format.size_shown = formatting.font_size;
         format.size_chosen = size_choice(formatting.font_size, format.size_chosen);
     }
@@ -436,23 +438,37 @@ impl Workspace {
         let grow: EditorCommand = |e, w, cx| e.grow_font(&editor_actions::GrowFont, w, cx);
         let shrink: EditorCommand = |e, w, cx| e.shrink_font(&editor_actions::ShrinkFont, w, cx);
         let clear: EditorCommand = |e, w, cx| e.clear_all_formatting(w, cx);
+        let name = fonts::display_name(&self.format.family_shown);
+        let tip = self
+            .format
+            .fonts
+            .substitute(&self.format.family_shown, formatting.east_asian)
+            .map_or_else(
+                || name.to_owned(),
+                |actual| format!("未安装{name}，当前用{}显示", fonts::display_name(&actual)),
+            );
         let first_row = ribbon_row()
             // A select fills its parent, so each sits in a box of its width.
             .child(
-                div().flex_none().w(rems(7.5)).child(
-                    Select::new("font-family", self.format.font_options.clone())
-                        .size(SelectSize::Compact)
-                        .searchable(true)
-                        .menu_width(rems(15.))
-                        .selected(
-                            (!self.format.selecting).then(|| self.format.family_shown.clone()),
-                        )
-                        .shown_text(fonts::display_name(&self.format.family_shown).to_owned())
-                        .accessibility_label("字体")
-                        .on_change(cx.listener(|this, family: &SharedString, window, cx| {
-                            this.choose_font(family, window, cx)
-                        })),
-                ),
+                div()
+                    .id("font-name-hint")
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .flex_none()
+                    .w(rems(8.5))
+                    .child(
+                        Select::new("font-family", self.format.font_options.clone())
+                            .size(SelectSize::Compact)
+                            .searchable(true)
+                            .menu_width(rems(15.))
+                            .selected(
+                                (!self.format.selecting).then(|| self.format.family_shown.clone()),
+                            )
+                            .shown_text(fonts::display_name(&self.format.family_shown).to_owned())
+                            .accessibility_label("字体")
+                            .on_change(cx.listener(|this, family: &SharedString, window, cx| {
+                                this.choose_font(family, window, cx)
+                            })),
+                    ),
             )
             .child(
                 div().flex_none().w(rems(4.5)).child(

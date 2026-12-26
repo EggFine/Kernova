@@ -115,6 +115,9 @@ impl Editor {
     ) {
         window.focus(&self.focus_handle, cx);
         self.commit_composition();
+        if self.click_picture(at, window, cx) {
+            return;
+        }
         let Some((pos, upstream)) = self.window_hit(at) else {
             return;
         };

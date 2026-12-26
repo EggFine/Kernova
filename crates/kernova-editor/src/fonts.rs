@@ -6,7 +6,7 @@
 //! platform's default, so a document shows in the closest font the system
 //! has instead of whatever the text system falls back to.
 
-use gpui_kit::SharedString;
+use gpui_kit::{FontFallbacks, SharedString};
 use std::collections::HashMap;
 
 /// Families that stand in for one another, best first. A name in a group is
@@ -24,6 +24,8 @@ const EQUIVALENTS: &[&[&str]] = &[
         "Source Han Serif SC",
         "思源宋体",
         "AR PL UMing CN",
+        "Songti TC",
+        "PMingLiU",
     ],
     &[
         "SimHei",
@@ -44,6 +46,8 @@ const EQUIVALENTS: &[&[&str]] = &[
         "Noto Sans CJK SC",
         "Source Han Sans SC",
         "WenQuanYi Micro Hei",
+        "Microsoft YaHei UI",
+        "Microsoft YaHei Light",
     ],
     &[
         "DengXian",
@@ -52,6 +56,8 @@ const EQUIVALENTS: &[&[&str]] = &[
         "PingFang SC",
         "Noto Sans CJK SC",
         "Source Han Sans SC",
+        "DengXian Light",
+        "WenQuanYi Zen Hei",
     ],
     &[
         "KaiTi",
@@ -62,6 +68,9 @@ const EQUIVALENTS: &[&[&str]] = &[
         "华文楷体",
         "Kaiti SC",
         "AR PL UKai CN",
+        "AR PL KaitiM GB",
+        "DFKai-SB",
+        "BiauKai",
     ],
     &[
         "FangSong",
@@ -70,6 +79,75 @@ const EQUIVALENTS: &[&[&str]] = &[
         "仿宋_GB2312",
         "STFangsong",
         "华文仿宋",
+        "FangSong SC",
+        "Noto Serif CJK SC",
+        "SimSun",
+    ],
+    &["STZhongsong", "Songti SC", "SimSun", "Noto Serif CJK SC"],
+    &["STXihei", "Heiti SC", "SimHei", "Noto Sans CJK SC"],
+    &["STXingkai", "STKaiti", "KaiTi", "AR PL UKai CN"],
+    &["STXinwei", "STKaiti", "KaiTi", "AR PL UKai CN"],
+    &["LiSu", "STLiti", "KaiTi", "Kaiti SC", "AR PL UKai CN"],
+    &[
+        "YouYuan",
+        "Yuanti SC",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+    ],
+    &[
+        "Microsoft JhengHei",
+        "PingFang TC",
+        "Noto Sans CJK TC",
+        "Microsoft YaHei",
+    ],
+    &[
+        "MingLiU",
+        "PMingLiU",
+        "Songti TC",
+        "Noto Serif CJK TC",
+        "SimSun",
+    ],
+    &[
+        "MS Mincho",
+        "Yu Mincho",
+        "Hiragino Mincho ProN",
+        "Noto Serif CJK JP",
+    ],
+    &[
+        "MS Gothic",
+        "Yu Gothic",
+        "Meiryo",
+        "Hiragino Sans",
+        "Noto Sans CJK JP",
+    ],
+    &[
+        "Malgun Gothic",
+        "Gulim",
+        "Apple SD Gothic Neo",
+        "Noto Sans CJK KR",
+    ],
+    &["Batang", "AppleMyungjo", "Noto Serif CJK KR"],
+    &[
+        "Aptos",
+        "Aptos Display",
+        "Calibri",
+        "Carlito",
+        "Arial",
+        "Liberation Sans",
+    ],
+    &[
+        "Calibri Light",
+        "Calibri",
+        "Carlito",
+        "Arial",
+        "Liberation Sans",
+    ],
+    &[
+        "Cambria Math",
+        "Cambria",
+        "STIX Two Math",
+        "Latin Modern Math",
+        "DejaVu Math TeX Gyre",
     ],
     &[
         "Consolas",
@@ -115,6 +193,28 @@ const EQUIVALENTS: &[&[&str]] = &[
         "Cousine",
         "DejaVu Sans Mono",
     ],
+    &[
+        "Arial Narrow",
+        "Liberation Sans Narrow",
+        "DejaVu Sans Condensed",
+        "Arial",
+        "Liberation Sans",
+    ],
+    &["Georgia", "Gelasio", "Times New Roman", "Liberation Serif"],
+    &[
+        "Verdana",
+        "Tahoma",
+        "DejaVu Sans",
+        "Arial",
+        "Liberation Sans",
+    ],
+    &[
+        "Segoe UI",
+        "Segoe UI Variable",
+        "Noto Sans",
+        "Arial",
+        "Liberation Sans",
+    ],
 ];
 
 #[cfg(target_os = "windows")]
@@ -142,6 +242,9 @@ const EAST_ASIAN_DEFAULTS: &[&str] = &[
     "WenQuanYi Zen Hei",
     "Noto Serif CJK SC",
     "Droid Sans Fallback",
+    "AR PL UMing CN",
+    "AR PL UKai CN",
+    "SimSun",
 ];
 
 /// Chinese fonts by their English family name and their Chinese name, as
@@ -155,6 +258,7 @@ const CHINESE_NAMES: &[(&str, &str)] = &[
     ("FangSong", "仿宋"),
     ("DengXian", "等线"),
     ("NSimSun", "新宋体"),
+    ("SimSun-ExtB", "宋体-ExtB"),
     ("Microsoft YaHei UI", "微软雅黑 UI"),
     ("Microsoft YaHei Light", "微软雅黑 Light"),
     ("DengXian Light", "等线 Light"),
@@ -177,6 +281,11 @@ const CHINESE_NAMES: &[(&str, &str)] = &[
     ("FZYaoti", "方正姚体"),
     ("Microsoft JhengHei", "微軟正黑體"),
     ("MingLiU", "細明體"),
+    ("PMingLiU", "新細明體"),
+    ("DFKai-SB", "標楷體"),
+    ("PingFang TC", "苹方-繁"),
+    ("Songti TC", "宋体-繁"),
+    ("Yuanti SC", "圆体-简"),
     ("PingFang SC", "苹方-简"),
     ("Songti SC", "宋体-简"),
     ("Heiti SC", "黑体-简"),
@@ -197,7 +306,7 @@ pub fn display_name(family: &str) -> &str {
 }
 
 /// The family's other name in [`CHINESE_NAMES`], if it has one.
-fn alias(family: &str) -> Option<&'static str> {
+pub fn alias(family: &str) -> Option<&'static str> {
     CHINESE_NAMES.iter().find_map(|(english, chinese)| {
         if english.eq_ignore_ascii_case(family) {
             Some(*chinese)
@@ -207,6 +316,29 @@ fn alias(family: &str) -> Option<&'static str> {
             None
         }
     })
+}
+
+/// Word may store the vertical GDI name or write the GB suffix using a
+/// space or hyphen. These spellings do not change the font in the file.
+fn family_name(name: &str) -> &str {
+    let name = name.trim().trim_start_matches('@').trim();
+    for (canonical, stem) in [
+        ("KaiTi_GB2312", "KaiTi"),
+        ("楷体_GB2312", "楷体"),
+        ("FangSong_GB2312", "FangSong"),
+        ("仿宋_GB2312", "仿宋"),
+    ] {
+        if name
+            .get(..stem.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(stem))
+            && name[stem.len()..]
+                .trim_start_matches([' ', '-', '_'])
+                .eq_ignore_ascii_case("gb2312")
+        {
+            return canonical;
+        }
+    }
+    name
 }
 
 /// Where a family comes in the font list: common Chinese fonts in the order
@@ -230,6 +362,10 @@ pub fn is_chinese_family(family: &str) -> bool {
         .iter()
         .any(|(name, chinese)| name.eq_ignore_ascii_case(family) || *chinese == family)
         || family.contains("CJK")
+        || family.starts_with("AR PL ")
+        || family.starts_with("Source Han ")
+        || family.starts_with("Noto Sans SC")
+        || family.starts_with("Noto Serif SC")
         || family.chars().any(crate::breaking::is_east_asian)
 }
 
@@ -240,6 +376,9 @@ pub struct FontBook {
     installed: HashMap<String, SharedString>,
     latin_default: SharedString,
     east_asian_default: SharedString,
+    /// Known sources of extra glyphs, shared across runs. These supplement
+    /// the primary family even when that family itself is installed.
+    pub(crate) fallbacks: Option<FontFallbacks>,
 }
 
 impl FontBook {
@@ -247,7 +386,8 @@ impl FontBook {
     pub fn new(installed_names: impl IntoIterator<Item = String>) -> Self {
         let installed: HashMap<String, SharedString> = installed_names
             .into_iter()
-            .map(|name| (name.to_lowercase(), SharedString::from(name)))
+            .filter(|name| !name.trim().is_empty() && !name.starts_with('@'))
+            .map(|name| (family_name(&name).to_lowercase(), SharedString::from(name)))
             .collect();
         let lookup = |name: &str| {
             installed
@@ -263,10 +403,32 @@ impl FontBook {
         };
         let latin_default = pick(LATIN_DEFAULTS);
         let east_asian_default = pick(EAST_ASIAN_DEFAULTS);
+        let glyphs = [
+            "SimSun-ExtB",
+            "SimSun-ExtG",
+            "MingLiU-ExtB",
+            "Microsoft YaHei",
+            "Noto Sans CJK SC",
+            "Source Han Sans SC",
+            "SimSun",
+            "Segoe UI Symbol",
+            "Noto Sans Symbols 2",
+            "Cambria Math",
+            "STIX Two Math",
+            "Segoe UI Emoji",
+            "Apple Color Emoji",
+            "Noto Color Emoji",
+        ]
+        .into_iter()
+        .filter_map(lookup)
+        .map(|name| name.to_string())
+        .collect::<Vec<_>>();
+        let fallbacks = (!glyphs.is_empty()).then(|| FontFallbacks::from_fonts(glyphs));
         FontBook {
             installed,
             latin_default,
             east_asian_default,
+            fallbacks,
         }
     }
 
@@ -296,8 +458,39 @@ impl FontBook {
             .filter(|name| !name.starts_with('@') && !name.starts_with('.'))
             .cloned()
             .collect();
-        families.sort_by_cached_key(|name| (rank(name), display_name(name).to_lowercase()));
+        families.sort_by_cached_key(|name| {
+            (
+                rank(name),
+                display_name(name).to_lowercase(),
+                name.to_string(),
+            )
+        });
+        families.dedup_by(|a, b| display_name(a) == display_name(b));
         families
+    }
+
+    /// Family shown in the ribbon and font dialog. Keep a missing font's
+    /// name visible, even when its glyphs have to come from another face.
+    pub fn document_family(&self, requested: Option<&str>, east: bool) -> SharedString {
+        match requested.map(family_name).filter(|s| !s.is_empty()) {
+            Some(name) => self
+                .exact(name)
+                .unwrap_or_else(|| SharedString::from(name.to_owned())),
+            None if east => self.east_asian_default.clone(),
+            None => self.latin_default.clone(),
+        }
+    }
+
+    pub fn substitute(&self, name: &str, east: bool) -> Option<SharedString> {
+        if self.exact(family_name(name)).is_some() {
+            return None;
+        }
+        let drawn = if east {
+            self.east_asian(Some(name))
+        } else {
+            self.latin(Some(name))
+        };
+        (drawn.as_ref() != name).then_some(drawn)
     }
 
     /// The installed family that stands for `requested`, as [`Self::latin`]
@@ -307,24 +500,33 @@ impl FontBook {
         self.find(requested)
     }
 
+    fn exact(&self, name: &str) -> Option<SharedString> {
+        self.installed
+            .get(&name.to_lowercase())
+            .or_else(|| alias(name).and_then(|s| self.installed.get(&s.to_lowercase())))
+            .cloned()
+    }
+
     fn find(&self, requested: &str) -> Option<SharedString> {
-        let requested = requested.trim();
-        if let Some(name) = self.installed.get(&requested.to_lowercase()) {
-            return Some(name.clone());
+        let requested = family_name(requested);
+        if let Some(name) = self.exact(requested) {
+            return Some(name);
         }
-        let alias = alias(requested).and_then(|other| self.installed.get(&other.to_lowercase()));
-        if let Some(name) = alias {
-            return Some(name.clone());
-        }
-        EQUIVALENTS
+        let other = alias(requested);
+        let matches = |name: &str| {
+            name.eq_ignore_ascii_case(requested)
+                || other.is_some_and(|s| name.eq_ignore_ascii_case(s))
+        };
+        // A family may also occur as a fallback for a different family.
+        // Prefer its own list, e.g. Arial → Liberation Sans, before Calibri.
+        let first = EQUIVALENTS.iter().filter(|g| matches(g[0]));
+        let others = EQUIVALENTS
             .iter()
-            .filter(|group| {
-                group
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(requested))
-            })
-            .flat_map(|group| group.iter())
-            .find_map(|name| self.installed.get(&name.to_lowercase()).cloned())
+            .filter(|g| !matches(g[0]) && g.iter().any(|n| matches(n)));
+        first
+            .chain(others)
+            .flat_map(|g| g.iter())
+            .find_map(|name| self.exact(name))
     }
 }
 
@@ -334,6 +536,44 @@ mod tests {
 
     fn book(names: &[&str]) -> FontBook {
         FontBook::new(names.iter().map(|name| name.to_string()))
+    }
+
+    #[test]
+    fn glyph_fallbacks_use_only_installed_faces_in_preference_order() {
+        let fonts = book(&["Cambria Math", "宋体", "SimSun-ExtB", "Arial"]);
+        assert_eq!(
+            fonts.fallbacks.as_ref().unwrap().fallback_list(),
+            ["SimSun-ExtB", "宋体", "Cambria Math"]
+        );
+        assert_eq!(fonts.latin(Some("Arial")).as_ref(), "Arial");
+        assert!(book(&["Arial"]).fallbacks.is_none());
+    }
+
+    #[test]
+    fn office_names_fallback_without_changing_the_font_shown() {
+        let fonts = book(&[
+            "宋体",
+            "楷体",
+            "Calibri",
+            "Liberation Sans",
+            "DengXian",
+            "等线",
+        ]);
+        let name = fonts.document_family(Some(" @KaiTi-GB2312 "), true);
+        assert_eq!(display_name(&name), "楷体_GB2312");
+        assert_eq!(fonts.substitute(&name, true).as_deref(), Some("楷体"));
+        assert_eq!(fonts.substitute("SimSun", true), None);
+        assert_eq!(fonts.latin(Some("Arial")).as_ref(), "Liberation Sans");
+        assert_eq!(fonts.latin(Some("Aptos")).as_ref(), "Calibri");
+        assert_eq!(
+            fonts
+                .families()
+                .iter()
+                .filter(|f| display_name(f) == "等线")
+                .count(),
+            1
+        );
+        assert!(is_chinese_family("AR PL UKai CN"));
     }
 
     #[test]

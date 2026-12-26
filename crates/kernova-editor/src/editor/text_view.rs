@@ -2,7 +2,7 @@
 //! one is being edited, a page's header or footer.
 
 use crate::layout::{Caret, CellBox, DocumentLayout, LineRef, PageStory};
-use gpui_kit::{Bounds, Pixels, Point, point, px};
+use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 use kernova_document::{BlockId, Position};
 use std::ops::Range;
 use std::rc::Rc;
@@ -39,6 +39,32 @@ impl TextView {
     /// Where the layout's pages have their corners on the document's.
     pub fn corner(&self) -> Point<Pixels> {
         self.on.map_or(Point::default(), |(_, corner)| corner)
+    }
+
+    /// Pictures in page coordinates, including the offset of a header or
+    /// footer. Two copies of the same image can be next to each other.
+    pub(super) fn pictures_on(
+        &self,
+        page: usize,
+    ) -> impl Iterator<Item = (Position, Bounds<Pixels>)> + '_ {
+        let page = match self.on {
+            Some((on, _)) => (on == page).then_some(0),
+            None => Some(page),
+        };
+        let corner = self.corner();
+        page.and_then(|i| self.layout.pages.get(i))
+            .into_iter()
+            .flat_map(|page| &page.lines)
+            .flat_map(move |placed| {
+                let line = placed.layout();
+                line.images.iter().map(move |image| {
+                    let pos = self.layout.position_of(placed.block, image.offset);
+                    let at = corner
+                        + placed.at
+                        + point(line.left + image.x, line.baseline - image.height);
+                    (pos, Bounds::new(at, size(image.width, image.height)))
+                })
+            })
     }
 
     fn page(&self, page: usize) -> usize {

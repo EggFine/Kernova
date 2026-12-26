@@ -238,7 +238,7 @@ impl Shaping {
         let font = |family: SharedString| Font {
             family,
             features: FontFeatures::default(),
-            fallbacks: None,
+            fallbacks: fonts.fallbacks.clone(),
             weight: if style.bold {
                 FontWeight::BOLD
             } else {

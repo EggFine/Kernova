@@ -7,6 +7,7 @@ mod home;
 mod insert;
 mod layout;
 mod page_text;
+mod pictures;
 mod review;
 mod revisions;
 mod table;
@@ -40,10 +41,11 @@ pub(super) enum RibbonTabId {
     PageText,
     /// Word's 表布局, shown while the cursor is in a table.
     TableLayout,
+    PictureFormat,
 }
 
 impl RibbonTabId {
-    const ALL: [RibbonTabId; 7] = [
+    const ALL: [RibbonTabId; 8] = [
         RibbonTabId::Home,
         RibbonTabId::Insert,
         RibbonTabId::Layout,
@@ -51,6 +53,7 @@ impl RibbonTabId {
         RibbonTabId::View,
         RibbonTabId::PageText,
         RibbonTabId::TableLayout,
+        RibbonTabId::PictureFormat,
     ];
 
     fn id(self) -> &'static str {
@@ -62,6 +65,7 @@ impl RibbonTabId {
             RibbonTabId::View => "view",
             RibbonTabId::PageText => "page-text",
             RibbonTabId::TableLayout => "table-layout",
+            RibbonTabId::PictureFormat => "picture-format",
         }
     }
 
@@ -74,12 +78,16 @@ impl RibbonTabId {
             RibbonTabId::View => "视图",
             RibbonTabId::PageText => "页眉和页脚",
             RibbonTabId::TableLayout => "表布局",
+            RibbonTabId::PictureFormat => "图片格式",
         }
     }
 
     /// Whether it shows only while there is something for it to work on.
     fn is_contextual(self) -> bool {
-        matches!(self, RibbonTabId::PageText | RibbonTabId::TableLayout)
+        matches!(
+            self,
+            RibbonTabId::PageText | RibbonTabId::TableLayout | RibbonTabId::PictureFormat
+        )
     }
 
     fn from_id(id: &str) -> Option<RibbonTabId> {
@@ -95,6 +103,8 @@ pub(super) struct RibbonState {
     pub(super) before_page_text: Option<RibbonTabId>,
     /// 位置 on 页眉和页脚.
     position: PageTextPosition,
+    picture: pictures::PictureControls,
+    before_picture: Option<RibbonTabId>,
 }
 
 impl RibbonState {
@@ -104,6 +114,8 @@ impl RibbonState {
             collapsed: false,
             before_page_text: None,
             position: PageTextPosition::new(window, cx),
+            picture: pictures::PictureControls::new(window, cx),
+            before_picture: None,
         }
     }
 }
@@ -113,10 +125,21 @@ impl Workspace {
     /// shows goes back to 开始, as in Word.
     pub(super) fn sync_ribbon(&mut self, cx: &App) {
         let editor = self.editor.read(cx);
+        let selected = editor.selected_picture().is_some();
+        if !selected
+            && let Some(before) = self.ribbon.before_picture.take()
+            && self.ribbon.tab == RibbonTabId::PictureFormat
+        {
+            self.ribbon.tab = before;
+        }
         self.sync_page_text_tab(editor.is_editing_page_text());
         let in_table = editor.formatting().table.is_some();
         if !in_table && self.ribbon.tab == RibbonTabId::TableLayout {
             self.ribbon.tab = RibbonTabId::Home;
+        }
+        if selected && self.ribbon.before_picture.is_none() {
+            self.ribbon.before_picture = Some(self.ribbon.tab);
+            self.ribbon.tab = RibbonTabId::PictureFormat;
         }
     }
 
@@ -146,6 +169,7 @@ impl Workspace {
             RibbonTabId::View => self.view_groups(cx),
             RibbonTabId::PageText => self.page_text_groups(window, cx),
             RibbonTabId::TableLayout => self.table_groups(&formatting, cx),
+            RibbonTabId::PictureFormat => self.picture_groups(window, cx),
         };
         let workspace = cx.entity().downgrade();
         Ribbon::new("ribbon")
@@ -160,6 +184,10 @@ impl Workspace {
                 [
                     (RibbonTabId::PageText, in_page_text),
                     (RibbonTabId::TableLayout, in_table),
+                    (
+                        RibbonTabId::PictureFormat,
+                        self.editor.read(cx).selected_picture().is_some(),
+                    ),
                 ]
                 .map(|(tab, shown)| {
                     let tab = RibbonTab::new(tab.id(), tab.label());

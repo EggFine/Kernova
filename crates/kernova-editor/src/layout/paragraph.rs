@@ -146,6 +146,8 @@ pub struct Marker {
 /// An inline image laid out on a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedImage {
+    /// Byte offset of this occurrence in the laid-out paragraph.
+    pub offset: usize,
     pub image: ImageId,
     /// Distance from the line's start to the image's left edge.
     pub x: Pixels,
@@ -211,6 +213,8 @@ impl LineLayout {
 #[derive(Debug, Default)]
 pub struct ParagraphLayout {
     pub lines: Vec<LineLayout>,
+    /// Width left for inline objects after indents, column gaps and cell padding.
+    pub available_width: Pixels,
     pub space_before: Pixels,
     pub space_after: Pixels,
     pub page_break_before: bool,
@@ -419,7 +423,7 @@ impl Context<'_> {
         let font = |family: SharedString| Font {
             family,
             features: FontFeatures::default(),
-            fallbacks: None,
+            fallbacks: self.fonts.fallbacks.clone(),
             weight,
             style,
         };
@@ -540,6 +544,7 @@ impl Context<'_> {
                 (
                     offset,
                     PlacedImage {
+                        offset,
                         image: image.image,
                         x: px(0.),
                         width,
@@ -807,6 +812,7 @@ impl Context<'_> {
 
         ParagraphLayout {
             lines,
+            available_width: available,
             space_before: pt(props.space_before.unwrap_or(0.0)),
             space_after: pt(props.space_after.unwrap_or(0.0)),
             page_break_before: props.page_break_before == Some(true),

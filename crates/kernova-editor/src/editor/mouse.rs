@@ -18,6 +18,7 @@ const DRAGS_FROM: f64 = 4.;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Drag {
     Text,
+    Picture(super::pictures::PictureDrag),
     /// Selected text, pressed at a point in the window and not dragged yet.
     Held {
         at: Point<Pixels>,
@@ -117,6 +118,10 @@ impl Editor {
             self.autoscroll = false;
             return;
         }
+        if let Some(drag) = self.picture_drag(event.position) {
+            self.drag = Some(Drag::Picture(drag));
+            return;
+        }
         if let Some(border) = self.column_border_at(event.position) {
             self.drag = Some(Drag::Column {
                 border,
@@ -139,6 +144,10 @@ impl Editor {
                 return;
             }
             self.end_page_text_edit(window, cx);
+        }
+        if !event.modifiers.shift && self.click_picture(event.position, window, cx) {
+            self.drag = Some(Drag::Held { at: event.position });
+            return;
         }
         let Some((pos, upstream)) = self.window_hit(event.position) else {
             return;
@@ -193,6 +202,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         let Some(drag) = self.drag else {
+            let picture = self.picture_pointer(event.position);
+            if self.picture_cursor != picture {
+                self.picture_cursor = picture;
+                cx.notify();
+            }
             let hover = self.column_border_at(event.position);
             if hover != self.column_hover {
                 self.column_hover = hover;
@@ -236,6 +250,10 @@ impl Editor {
             return;
         }
         match drag {
+            Drag::Picture(drag) => {
+                self.drag = Some(Drag::Picture(drag.update(event.position)));
+                cx.notify();
+            }
             Drag::Held { at } if (event.position - at).magnitude() < DRAGS_FROM => {}
             Drag::Held { .. } | Drag::Selected { .. } => {
                 let Some((to, upstream)) = self.window_hit(event.position) else {
@@ -287,6 +305,9 @@ impl Editor {
         let mut drag = self.drag.take();
         // Selected text that was only clicked on is no longer selected.
         if let Some(Drag::Held { at }) = drag {
+            if self.selected_picture().is_some() {
+                return;
+            }
             if let Some((pos, upstream)) = self.window_hit(at) {
                 self.move_head(pos, upstream, false, window, cx);
                 self.autoscroll = false;
@@ -294,6 +315,10 @@ impl Editor {
             drag = Some(Drag::Text);
         }
         match drag {
+            Some(Drag::Picture(drag)) => {
+                drag.update(event.position).finish(self, window, cx);
+                cx.notify();
+            }
             Some(Drag::Selected { to, .. }) => {
                 let copies = event.modifiers.secondary(cx);
                 self.drop_selected(to, copies, window, cx);
@@ -321,6 +346,13 @@ impl Editor {
     /// Leaves selected text that is being dragged where it is. Returns
     /// whether there is any.
     pub(super) fn stop_dragging_text(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cropping || matches!(self.drag, Some(Drag::Picture(_))) {
+            self.cropping = false;
+            self.drag = None;
+            cx.emit(EditorEvent::SelectionChanged);
+            cx.notify();
+            return true;
+        }
         let is_text = matches!(self.drag, Some(Drag::Held { .. } | Drag::Selected { .. }));
         if is_text {
             self.drag = None;

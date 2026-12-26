@@ -991,6 +991,61 @@ fn page_numbers_go_in_and_come_out_again(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn picture_edits_change_one_occurrence_and_undo_its_resource(cx: &mut TestAppContext) {
+    use kernova_document::{ImageData, ImageFormat, InlineImage, Run, RunProps};
+    let image = || {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(80, 40)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        ImageData::new(ImageFormat::Png, png.into_inner())
+    };
+    let mut builder = Document::builder();
+    let id = builder.add_image(image());
+    let picture = InlineImage {
+        image: id,
+        width: 60.,
+        height: 30.,
+    };
+    let props = RunProps {
+        image: Some(picture),
+        ..RunProps::default()
+    };
+    builder.push(Paragraph::new().with_run(Run::styled(IMAGE_CHAR.to_string().repeat(2), props)));
+    let (editor, cx) = open(cx, builder.build());
+    cx.simulate_keystrokes("ctrl-end shift-left");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.selected_picture(), Some(picture));
+            editor.resize_picture(120., 60., window, cx);
+            editor.replace_picture(image(), window, cx);
+            let new = editor.selected_picture().unwrap();
+            assert_eq!((new.width, new.height), (120., 60.));
+            assert_ne!(new.image, id);
+            assert_eq!(editor.document().images().len(), 2);
+            let paragraph = editor
+                .document()
+                .paragraph(editor.selection().head.block)
+                .unwrap();
+            assert_eq!(paragraph.images().next(), Some((0, picture)));
+        })
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.document().images().len(), 1);
+        let shown = editor.selected_picture().unwrap();
+        assert_eq!((shown.image, shown.width, shown.height), (id, 120., 60.));
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.selected_picture()),
+        Some(picture)
+    );
+    cx.simulate_keystrokes("ctrl-y ctrl-y ctrl-a");
+    assert!(editor.read_with(cx, |e, _| e.selected_picture()).is_none());
+}
+
+#[gpui_kit::test]
 fn headers_hold_tables_and_pictures(cx: &mut TestAppContext) {
     let (editor, cx) = open(cx, doc_of(vec![Paragraph::with_text("正文")], &[]));
     edit_header(&editor, 0, cx);
