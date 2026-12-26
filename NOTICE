@@ -15,8 +15,10 @@ Kernova uses neo-ui (https://github.com/EggFine/neo-ui), Copyright (C)
 2026 EggFine, under GPL-3.0-only, and third-party crates, each under its
 own license, which Cargo.lock lists.
 
-Word 97–2003 import uses rwml and cfb under the MIT license.
-See licenses/rwml-MIT.txt and licenses/cfb-MIT.txt.
+Word 97–2003 support uses rwml, cfb, uuid and md-5 under the MIT license.
+See licenses/rwml-MIT.txt, licenses/cfb-MIT.txt, licenses/uuid-MIT.txt
+and licenses/md-5-MIT.txt. Windows builds use embed-resource under the
+MIT license (licenses/embed-resource-MIT.txt).
 
 Parts of the worksheet functions are ported from IronCalc
 (https://github.com/ironcalc/IronCalc), Copyright 2023 EqualTo GmbH,

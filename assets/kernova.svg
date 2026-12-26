@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 282 282">
+    <defs>
+     <linearGradient id="spine" x1=".6" y1="0" x2=".4" y2="1"><stop stop-color="#88eee1"/><stop offset=".32" stop-color="#2ab6b6"/><stop offset=".78" stop-color="#096c9c"/><stop offset="1" stop-color="#124875"/></linearGradient>
+     <linearGradient id="fold" x1=".78" y1=".04" x2=".2" y2=".83"><stop stop-color="#79eed6"/><stop offset=".43" stop-color="#29c7b5"/><stop offset=".78" stop-color="#007e9a"/><stop offset="1" stop-color="#01577a"/></linearGradient>
+     <linearGradient id="leaf" x1="0" y1=".3" x2="1" y2="1"><stop stop-color="#0e6592"/><stop offset=".42" stop-color="#188ac0"/><stop offset=".79" stop-color="#41becd"/><stop offset="1" stop-color="#8cf2e2"/></linearGradient>
+     <linearGradient id="rim" x1=".1" y1=".1" x2=".4" y2="1"><stop stop-color="white" stop-opacity=".9"/><stop offset=".54" stop-color="#dcffff" stop-opacity=".13"/><stop offset=".95" stop-color="white" stop-opacity=".69"/></linearGradient>
+    </defs>
+     <g transform="translate(0 8)" stroke="url(#rim)" stroke-width="1.6">
+       <path d="M8 50 Q8 30 29 24 L78 9 Q94 5 94 23 V217 Q94 237 74 243 L24 258 Q8 262 8 245Z" fill="url(#spine)"/>
+       <path d="M109 132 L176 93 L269 225 Q278 240 260 240 H196 Q177 240 167 225Z" fill="url(#leaf)"/>
+       <path d="M109 184 V102 Q109 87 119 76 L172 19 Q181 9 197 9 H264 Q283 9 271 25 L128 179 Q119 188 109 197Z" fill="url(#fold)"/>
+     </g>
+</svg>

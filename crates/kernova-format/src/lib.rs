@@ -1,7 +1,7 @@
 //! Reading and writing Kernova's files: documents in its own `.knd`
-//! format, DOCX and Markdown, spreadsheets ([`workbook`]) in `.kns`, XLSX
+//! format, DOC, DOCX and Markdown, spreadsheets ([`workbook`]) in `.kns`, XLSX
 //! and CSV, and presentations ([`presentation`]) in `.knp` and PPTX.
-//! Word 97–2003 documents and PDF text ([`import_pdf`]) can be imported.
+//! PDF text ([`import_pdf`]) can be imported.
 //!
 //! [`open`] and [`save`] pick a document's format from the file name;
 //! [`import`] and [`export`] work on bytes in a given [`Format`].
@@ -33,7 +33,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// A document format Kernova reads. Legacy Word files are import-only.
+/// A document format Kernova reads and writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     /// Kernova's own format; keeps everything.
@@ -41,7 +41,7 @@ pub enum Format {
     /// Word's Office Open XML format. A `.docm` may hold macros, which are
     /// kept but never run, and `.dotx` and `.dotm` are templates.
     Docx,
-    /// Binary Word 97–2003. Save edits in a new file.
+    /// Binary Word 97–2003.
     Doc,
     /// CommonMark with the GitHub extensions; keeps structure and basic
     /// formatting.
@@ -53,7 +53,7 @@ impl Format {
 
     /// Whether Kernova can write this format as well as read it.
     pub fn can_save(self) -> bool {
-        self != Format::Doc
+        true
     }
 
     /// The extension new files get, without a dot.
@@ -162,8 +162,10 @@ pub enum FormatError {
     Docx(#[from] DocxError),
     #[error("无法导入 Word 97–2003 文档（.doc）。{0}")]
     LegacyWord(&'static str),
-    #[error("旧版 Word 文档（.doc）只支持导入，请另存为 .docx、.knd 或 .md。")]
-    ImportOnly,
+    #[error("无法写入 Word 97–2003 文档（.doc）。{0}")]
+    WriteDoc(&'static str),
+    #[error("保存格式和目标文件的扩展名不匹配。请用 .doc 保存 Word 97–2003 文档。")]
+    WrongDocTarget,
     #[error(transparent)]
     Xlsx(#[from] XlsxError),
     #[error(transparent)]
@@ -317,7 +319,7 @@ pub fn export(format: Format, doc: &Document) -> Result<Vec<u8>, FormatError> {
     match format {
         Format::Native => Ok(native::export(doc)?),
         Format::Docx => Ok(kernova_docx::export(doc)?),
-        Format::Doc => Err(FormatError::ImportOnly),
+        Format::Doc => legacy_word::export(doc),
         Format::Markdown => Ok(markdown(doc).into_bytes()),
     }
 }
@@ -443,11 +445,8 @@ fn format_label(format: Format) -> &'static str {
 /// A Word file says of itself what kind it is, and Word opens it only if
 /// its name says the same, so the kind is that of the name.
 pub fn save(path: &Path, format: Format, doc: &Document) -> Result<Saved, FormatError> {
-    if !format.can_save() {
-        return Err(FormatError::ImportOnly);
-    }
     let mut saved = Saved::default();
-    save_with(path, || {
+    save_as(path, format == Format::Doc, || {
         if format != Format::Docx {
             return export(format, doc);
         }
@@ -462,7 +461,9 @@ pub fn save(path: &Path, format: Format, doc: &Document) -> Result<Saved, Format
 /// Whether saving under this name leaves out macros of the Word file the
 /// document came from: only `.docm` and `.dotm` may hold them.
 pub fn loses_macros(path: &Path, format: Format, doc: &Document) -> bool {
-    format == Format::Docx && !word_kind(path).has_macros() && kernova_docx::has_macros(doc)
+    matches!(format, Format::Docx | Format::Doc)
+        && !word_kind(path).has_macros()
+        && kernova_docx::has_macros(doc)
 }
 
 /// Saves a document as a `.knd` file to read back after a crash; see
@@ -494,12 +495,20 @@ pub(crate) fn save_with(
     path: &Path,
     export: impl FnOnce() -> Result<Vec<u8>, FormatError>,
 ) -> Result<(), FormatError> {
+    save_as(path, false, export)
+}
+
+fn save_as(
+    path: &Path,
+    binary_word: bool,
+    export: impl FnOnce() -> Result<Vec<u8>, FormatError>,
+) -> Result<(), FormatError> {
     let target = save_target(path);
-    // A new .docx name can itself be a link to the imported .doc.
-    if Format::from_path(path) == Some(Format::Doc)
-        || (target != path && Format::from_path(&target) == Some(Format::Doc))
-    {
-        return Err(FormatError::ImportOnly);
+    // The name and the link's destination must both match the bytes.
+    for name in [path, &target] {
+        if (Format::from_path(name) == Some(Format::Doc)) != binary_word {
+            return Err(FormatError::WrongDocTarget);
+        }
     }
     if fs::metadata(&target).is_ok_and(|meta| meta.is_file() && meta.permissions().readonly()) {
         return Err(FormatError::ReadOnly(path.to_owned()));

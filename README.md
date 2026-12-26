@@ -74,13 +74,26 @@
 
 | 类型 | Kernova 格式 | 其他可打开的格式 |
 | --- | --- | --- |
-| 文档 | `.knd` | `.doc`（仅导入）、`.docx`、`.docm`、`.dotx`、`.dotm`、`.md`、`.markdown`、PDF 文字 |
+| 文档 | `.knd` | `.doc`、`.docx`、`.docm`、`.dotx`、`.dotm`、`.md`、`.markdown`、PDF 文字 |
 | 表格 | `.kns` | `.xlsx`、`.xlsm`、`.csv` |
 | 演示文稿 | `.knp` | `.pptx`、`.pptm`、`.ppsx`、`.ppsm` |
 
-可以另存为 DOCX、XLSX 或 PPTX 与他人交换。继续在 Kernova 里编辑时，建议保留一份原生格式的副本。CSV 只保存一张工作表中的显示值。
+可以另存为 DOC、DOCX、XLSX 或 PPTX 与他人交换。继续在 Kernova 里编辑时，建议保留一份原生格式的副本。CSV 只保存一张工作表中的显示值。
 
-**旧版 Word 文档**　从 0.3.1 起，可直接打开并编辑 Word 97–2003 的 `.doc` 文件，无需安装 Word 或 LibreOffice。按 `Ctrl+S` 会提示另存为 `.docx`，保留原文件。复杂排版和自定义编号可能变化，宏不会导入。暂不支持加密文档及 Word 6.0/95。
+### Word 97–2003 文档
+
+**开发版** 可以直接打开、编辑并保存 `.doc`，无需安装 Microsoft Word 或 LibreOffice。按 `Ctrl+S` 保存到原文件，按 `F12` 另存为 `.doc`、`.docx` 或 `.knd`。已发布的 0.3.1 仅支持导入 `.doc`。
+
+支持等宽分栏、手动分栏符、表格、列表、内嵌图片、页眉页脚、单段纯文字脚注和尾注、常见文字批注和插入或删除修订。窗口能容纳两页同尺寸纸张时会并排显示，可在「视图」中选择「单页」。
+
+```sh
+kernova convert "报告.doc" "报告.docx"
+kernova convert "报告.docx" "兼容版.doc"
+```
+
+保存到 `.doc` 时，PNG、JPEG、TIFF 保留原编码，静态 GIF、BMP 和 WebP 转为 PNG。遇到动图、复杂脚注、部分修订等无法完整写入的内容时，Kernova 会停止保存并提示另存。
+
+含宏、复杂浮动对象或自定义编号的文件，建议先按 `F12` 保留副本。编辑后重写 `.doc` 会移除宏。缺少原字体时，换行和分页可能变化。暂不支持加密文档及 Word 6.0/95。
 
 ## AI 助手
 

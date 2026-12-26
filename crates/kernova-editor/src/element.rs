@@ -502,8 +502,17 @@ impl<'a> Painted<'a> {
                 window.paint_quad(fill(self.view.bounds(cell.bounds), tint));
             }
         }
+        let editing = self
+            .page
+            .lines
+            .iter()
+            .find(|line| line.block == frame.selection.head.block)
+            .and_then(|line| self.page.cells.get(line.cell?))
+            .map(|cell| cell.table);
         for cell in self.page.cells.iter().chain(repeated) {
-            paint_cell_edges(cell, self.view.bounds(cell.bounds), window);
+            if cell.borders || frame.marks.is_some() || editing == Some(cell.table) {
+                paint_cell_edges(cell, self.view.bounds(cell.bounds), window);
+            }
         }
         self.paint_change_bars(frame.layout.look().markup, window);
         for line in &self.lines {
@@ -675,6 +684,9 @@ fn paint_marks(marks: &ParagraphMarks, shown: &Line<'_>, window: &mut Window, cx
             '\u{3000}' => paint("□", look, middle(), true, None, window, cx),
             '\t' => paint("→", look, start, false, None, window, cx),
             kernova_document::LINE_BREAK => paint("↵", look, start, false, None, window, cx),
+            kernova_document::COLUMN_BREAK => {
+                paint("······分栏符······", look, start, false, None, window, cx)
+            }
             kernova_document::PAGE_BREAK => {
                 paint("······分页符······", look, start, false, None, window, cx)
             }

@@ -1157,7 +1157,7 @@ impl<'w, 't> Weaver<'w, 't> {
             return Ok(());
         }
         match letter {
-            Letter::Char(ch) if !matches!(ch, '\n' | '\t' | '\u{c}' | '\r') => {
+            Letter::Char(ch) if !matches!(ch, '\n' | '\t' | '\u{c}' | '\u{e}' | '\r') => {
                 self.write(text, leaves, chain, ch, None);
             }
             Letter::End => {}
@@ -1166,6 +1166,7 @@ impl<'w, 't> Weaver<'w, 't> {
                 let scope = self.text.scope();
                 let elem = match ch {
                     '\t' => Elem::new(scope, "w:tab"),
+                    '\u{e}' => Elem::new(scope, "w:br").with("w:type", "column"),
                     '\u{c}' => Elem::new(scope, "w:br").with("w:type", "page"),
                     '\n' => Elem::new(scope, "w:br"),
                     _ => return Ok(()),

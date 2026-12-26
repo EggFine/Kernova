@@ -261,6 +261,14 @@ impl DocumentLayout {
         let mut best_distance = (f32::MAX, f32::MAX);
         for index in lines {
             let placed = &content.lines[index];
+            if cell.is_none()
+                && placed
+                    .cell
+                    .and_then(|i| content.cells.get(i))
+                    .is_some_and(|cell| cell.bounds.right() <= content.geometry.margin_left)
+            {
+                continue;
+            }
             let dy = distance_outside(at.y, placed.at.y, placed.at.y + placed.layout().height);
             let (left, right) = span(content, placed);
             let dx = distance_outside(at.x, left, right);

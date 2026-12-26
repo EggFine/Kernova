@@ -196,6 +196,8 @@ pub enum LineEnd {
     LineBreak,
     /// A page break character ended it; the next line starts a new page.
     PageBreak,
+    /// The next line starts the next column (or page if this is the last).
+    ColumnBreak,
 }
 
 /// A line found by [`break_lines`].
@@ -227,9 +229,7 @@ pub struct BreakWidths {
     pub tab_interval: f32,
 }
 
-const LINE_BREAK: char = '\n';
-const PAGE_BREAK: char = '\u{c}';
-const TAB: char = '\t';
+use kernova_document::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK, TAB};
 
 /// Breaks a paragraph's items into lines. Every paragraph has at least one
 /// line, and a paragraph that ends with a line or page break gets an empty
@@ -275,13 +275,13 @@ fn break_line(items: &[Item], start: usize, widths: BreakWidths, first: bool) ->
     let mut ends_with = LineEnd::Wrap;
 
     while let Some(item) = items.get(index) {
-        if item.ch == LINE_BREAK || item.ch == PAGE_BREAK {
+        if matches!(item.ch, LINE_BREAK | PAGE_BREAK | COLUMN_BREAK) {
             xs.push(x);
             index += 1;
-            ends_with = if item.ch == LINE_BREAK {
-                LineEnd::LineBreak
-            } else {
-                LineEnd::PageBreak
+            ends_with = match item.ch {
+                PAGE_BREAK => LineEnd::PageBreak,
+                COLUMN_BREAK => LineEnd::ColumnBreak,
+                _ => LineEnd::LineBreak,
             };
             break;
         }

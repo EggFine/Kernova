@@ -79,6 +79,7 @@ impl DocumentLayout {
             pages: Vec::new(),
             tops: Vec::new(),
             widest: px(0.),
+            uniform_paper: true,
             starts: Vec::new(),
             sheets: Vec::new(),
             blocks: Vec::new(),
@@ -434,6 +435,16 @@ impl<'a> Update<'a> {
             let section = doc.section(span.id)?;
             let geometry = PageGeometry::new(&section.page);
             let mut layout = SectionLayout::new(span.blocks.clone(), geometry);
+            if let Some(columns) = section.columns
+                && let Some(width) = columns.width(&section.page)
+            {
+                layout.columns = (0..columns.count)
+                    .map(|i| {
+                        let left = super::pt(f32::from(i) * (width + columns.gap));
+                        left..left + super::pt(width)
+                    })
+                    .collect();
+            }
             layout.start = section.start;
             layout.first_page_number = section.first_page_number;
             layout.number_format = section.page_number_format;
@@ -620,9 +631,10 @@ impl<'a> Update<'a> {
         let mut updates = Vec::new();
         for (id, range) in self.table_blocks() {
             let width = self.layout.blocks[range.start].room.width;
-            let cells = self.blocks[range.clone()]
-                .iter()
-                .filter_map(|block| block.as_paragraph()?.cell);
+            let cells = self.blocks[range.clone()].iter().filter_map(|block| {
+                let p = block.as_paragraph()?;
+                Some((p.cell?, !p.is_empty()))
+            });
             let table = self.doc.table(id).and_then(|grid| {
                 let view = self.shown.map(|shown| shown.view);
                 let mut table = TableLayout::new(&shown_table(grid, view), cells, width)?;
@@ -641,7 +653,7 @@ impl<'a> Update<'a> {
                 continue;
             };
             for (index, cell) in table.cells.iter().enumerate() {
-                let (left, width) = cell.text_place();
+                let (left, width) = cell.text_place(table.borders);
                 for offset in cell.blocks.clone() {
                     let block = &mut self.layout.blocks[range.start + offset];
                     let place = CellPlace {
@@ -877,7 +889,11 @@ impl<'a> Update<'a> {
         let mut top = 0.0;
         layout.tops.clear();
         layout.widest = px(0.);
+        layout.uniform_paper = true;
         for page in &layout.pages {
+            let first = &layout.pages[0].geometry;
+            layout.uniform_paper &=
+                page.geometry.width == first.width && page.geometry.height == first.height;
             layout.tops.push(px(top as f32));
             top += f64::from(f32::from(page.geometry.height));
             layout.widest = layout.widest.max(page.geometry.width);
@@ -910,7 +926,7 @@ impl<'a> Update<'a> {
 fn keep_on_one_page(paragraph: &mut ParagraphLayout) {
     paragraph.page_break_before = false;
     for line in &mut paragraph.lines {
-        if line.ends_with == LineEnd::PageBreak {
+        if matches!(line.ends_with, LineEnd::PageBreak | LineEnd::ColumnBreak) {
             line.ends_with = LineEnd::LineBreak;
         }
     }

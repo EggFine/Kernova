@@ -14,9 +14,8 @@
 //! edit's [`Changes`](kernova_document::Changes) where to look.
 //!
 //! A page has a paper of its own and is made of [`Region`]s, the parts of it
-//! that text runs down: one between its margins, or one below the other for
-//! sections that share the page. Columns, footnotes and frames are to be
-//! others. Everything on a page is placed from the page's top-left corner,
+//! that text runs down: one per column, one below the other for sections
+//! that share the page. Everything is placed from the page's top-left corner,
 //! so only filling pages, and finding the text at a point, know of regions.
 //!
 //! Headers and footers are texts of their own, each laid out like a document
@@ -81,6 +80,8 @@ pub struct DocumentLayout {
     tops: Vec<Pixels>,
     /// The width of the widest page.
     widest: Pixels,
+    /// Whether pages can share a row without changing its height or width.
+    pub(crate) uniform_paper: bool,
     /// Where each page starts and how far it looked, by the same indices.
     starts: Vec<pages::PageStart>,
     /// Which page of the document each one is, by the same indices.

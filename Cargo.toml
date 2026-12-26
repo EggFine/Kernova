@@ -32,6 +32,9 @@ neo-ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 # Puts parts into Office files that Kernova itself does not write.

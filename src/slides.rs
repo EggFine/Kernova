@@ -1137,8 +1137,7 @@ impl PresentationWindow {
 impl PresentationWindow {
     fn title_bar(&self, cx: &mut Context<Self>) -> Titlebar {
         let theme = cx.theme();
-        let (foreground, muted, primary) =
-            (theme.foreground, theme.muted_foreground, theme.primary);
+        let (foreground, muted) = (theme.foreground, theme.muted_foreground);
         let (modified, can_undo, can_redo) = (
             self.is_modified(),
             self.history.can_undo(),
@@ -1163,9 +1162,7 @@ impl PresentationWindow {
             .when(modified, |row| {
                 row.child(div().flex_shrink_0().text_color(muted).child("· 已修改"))
             });
-        let mark = gpui_kit::component::Icon::new(IconName::Presentation)
-            .size_5()
-            .text_color(primary);
+        let mark = crate::assets::app_icon().size_5();
         let save = Button::new("quick-save")
             .ghost()
             .icon(IconName::Save)

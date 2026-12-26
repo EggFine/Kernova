@@ -235,11 +235,21 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+const APP_ICON: &str = "icons/kernova.svg";
+
+/// Use a full-colour image so the title bar keeps the gradients of the app icon.
+pub fn app_icon() -> gpui_kit::Img {
+    gpui_kit::img(APP_ICON)
+}
+
 /// Kernova's own icons, for what Lucide has no icon for.
-const OWN_ICONS: [(&str, &[u8]); 1] = [(
-    LINE_WEIGHT,
-    br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M4 4.5h16" stroke-width="1"/><path d="M4 10.5h16" stroke-width="2.5"/><path d="M4 18h16" stroke-width="4.5"/></svg>"#,
-)];
+const OWN_ICONS: [(&str, &[u8]); 2] = [
+    (APP_ICON, include_bytes!("../assets/kernova.svg")),
+    (
+        LINE_WEIGHT,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M4 4.5h16" stroke-width="1"/><path d="M4 10.5h16" stroke-width="2.5"/><path d="M4 18h16" stroke-width="4.5"/></svg>"#,
+    ),
+];
 
 /// 粗细: three lines, thin to thick.
 pub const LINE_WEIGHT: &str = "icons/kernova/line-weight.svg";

@@ -7,7 +7,7 @@
 use super::{Find, SaveDocument, Workspace};
 use crate::file_window::undo_tooltip;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use neo_ui::Button;
@@ -24,8 +24,7 @@ pub(crate) fn titlebar_options() -> TitlebarOptions {
 impl Workspace {
     pub(super) fn title_bar(&self, cx: &mut Context<Self>) -> Titlebar {
         let theme = cx.theme();
-        let (foreground, muted, primary) =
-            (theme.foreground, theme.muted_foreground, theme.primary);
+        let (foreground, muted) = (theme.foreground, theme.muted_foreground);
         let modified = self.editor.read(cx).is_modified();
         let name = h_flex_center()
             .id("document-title")
@@ -42,7 +41,7 @@ impl Workspace {
             .when(modified, |row| {
                 row.child(div().flex_shrink_0().text_color(muted).child("· 已修改"))
             });
-        let mark = Icon::new(IconName::FileText).size_5().text_color(primary);
+        let mark = crate::assets::app_icon().size_5();
         let find = Button::new("find")
             .ghost()
             .icon(IconName::Search)

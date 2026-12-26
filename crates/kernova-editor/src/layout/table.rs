@@ -46,6 +46,7 @@ pub struct CellBox {
 /// A table's cells and rows, before they are placed on pages.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TableLayout {
+    pub margin: Option<kernova_document::MarginTable>,
     /// How many blocks the table's cells hold.
     pub blocks: usize,
     /// The cells that hold them, in reading order.
@@ -74,8 +75,11 @@ pub(super) struct TableCell {
 
 impl TableCell {
     /// The left edge and the width of its text, clear of its edges.
-    pub fn text_place(&self) -> (Pixels, Pixels) {
+    pub fn text_place(&self, borders: bool) -> (Pixels, Pixels) {
         let padding = pt(CELL_PADDING_PT);
+        if !borders {
+            return (self.left, (self.width - padding).max(px(1.)));
+        }
         (self.left + padding, (self.width - padding * 2.).max(px(1.)))
     }
 
@@ -107,14 +111,27 @@ impl TableLayout {
     /// `None` if a block names a cell the table does not have.
     pub fn new(
         grid: &TableDef,
-        blocks: impl Iterator<Item = CellRef>,
+        blocks: impl Iterator<Item = (CellRef, bool)> + Clone,
         content_width: Pixels,
     ) -> Option<Self> {
         let areas = grid.area_grid();
-        let columns = column_edges(grid, content_width);
+        // Borderless forms sometimes extend past the right margin with
+        // empty spacer columns. Let those give up width before wrapping
+        // the labels and values, retaining room to edit every cell.
+        let used = if !grid.borders && pt(grid.width()) > content_width && grid.merges.is_empty() {
+            blocks
+                .clone()
+                .filter(|(_, filled)| *filled)
+                .filter_map(|(cell, _)| areas.cell_index(cell).map(|(_, col)| col + 1))
+                .max()
+                .unwrap_or(grid.columns.len())
+        } else {
+            grid.columns.len()
+        };
+        let columns = column_edges(grid, content_width, used);
         let mut cells: Vec<TableCell> = Vec::new();
         let mut count = 0;
-        for cell in blocks {
+        for (cell, _) in blocks {
             let (row, column) = areas.cell_index(cell)?;
             match cells.last_mut() {
                 Some(last) if (last.row, last.column) == (row, column) => last.blocks.end += 1,
@@ -149,6 +166,7 @@ impl TableLayout {
         // Heading rows repeat only if they stand apart from the rest.
         let apart = headings > 0 && headings < rows && !joined[headings - 1];
         Some(TableLayout {
+            margin: grid.margin,
             blocks: count,
             rows: (0..rows)
                 .map(|row| TableRow {
@@ -306,19 +324,27 @@ fn sum_heights(rows: &[TableRow]) -> Pixels {
 
 /// The left edge and width of each column of a table, from the content
 /// area's left edge. A table wider than the page's text shrinks to fit it.
-fn column_edges(table: &TableDef, content_width: Pixels) -> Vec<(Pixels, Pixels)> {
+fn column_edges(table: &TableDef, content_width: Pixels, used: usize) -> Vec<(Pixels, Pixels)> {
     let total = pt(table.width());
-    let fit = if total > content_width {
-        content_width / total
-    } else {
-        1.0
-    };
-    let mut x = px(0.);
-    table
+    let mut excess = (total - content_width).max(px(0.));
+    let mut widths: Vec<_> = table
         .columns
         .iter()
-        .map(|column| {
-            let width = pt(column.width) * fit;
+        .map(|column| pt(column.width))
+        .collect();
+    for width in widths[used..].iter_mut().rev() {
+        let cut = (*width - pt(CELL_PADDING_PT * 2. + 1.))
+            .max(px(0.))
+            .min(excess);
+        *width -= cut;
+        excess -= cut;
+    }
+    let fit = content_width / (content_width + excess);
+    let mut x = px(0.);
+    widths
+        .into_iter()
+        .map(|width| {
+            let width = width * fit;
             let edge = (x, width);
             x += width;
             edge

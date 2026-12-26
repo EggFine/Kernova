@@ -97,7 +97,8 @@ impl Editor {
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         let zoom = (zoom * 20.0).round() / 20.0;
         let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
-        if zoom != self.zoom {
+        if zoom != self.zoom || self.single_page {
+            self.single_page = false;
             let ratio = zoom / self.zoom;
             self.scroll = point(self.scroll.x * ratio, self.scroll.y * ratio);
             self.zoom = zoom;
@@ -118,14 +119,39 @@ impl Editor {
             .map_or(1, |page| page + 1)
     }
 
+    /// A spread is a view choice only. Keep the same page indices, paper
+    /// coordinates and pagination at every zoom level.
+    fn pages_per_row(&self, layout: &DocumentLayout) -> usize {
+        if !self.single_page
+            && layout.uniform_paper
+            && layout.page_count() > 1
+            && self.comment_room() == px(0.)
+            && self.viewport.size.width
+                >= layout.width() * self.zoom * 2. + PAGE_GAP * 3. + SCROLLBAR_WIDTH
+        {
+            2
+        } else {
+            1
+        }
+    }
+
     /// Top of a page in content coordinates (before scrolling).
     fn page_top(&self, layout: &DocumentLayout, page: usize) -> Pixels {
-        PAGE_GAP * (page + 1) as f32 + layout.page_top(page) * self.zoom
+        let row = page / self.pages_per_row(layout);
+        PAGE_GAP * (row + 1) as f32 + layout.page_top(row) * self.zoom
     }
 
     /// Left of a page in content coordinates: pages are centred in the view,
     /// or below the widest one if that does not fit.
     fn page_left(&self, layout: &DocumentLayout, page: usize) -> Pixels {
+        if self.pages_per_row(layout) == 2 {
+            let center = self.viewport.size.width / 2.;
+            return if page.is_multiple_of(2) {
+                center - PAGE_GAP / 2. - layout.width() * self.zoom
+            } else {
+                center + PAGE_GAP / 2.
+            };
+        }
         let room = self
             .viewport
             .size
@@ -136,37 +162,39 @@ impl Editor {
     }
 
     pub(super) fn content_size(&self, layout: &DocumentLayout) -> gpui_kit::Size<Pixels> {
+        let across = self.pages_per_row(layout) as f32;
         gpui_kit::size(
-            layout.width() * self.zoom + PAGE_GAP * 2. + self.comment_room(),
+            (layout.width() * self.zoom + PAGE_GAP) * across + PAGE_GAP + self.comment_room(),
             self.pages_height(layout).max(self.comment_reach()),
         )
     }
 
     /// How high all the pages are, with the gaps around them.
     pub(super) fn pages_height(&self, layout: &DocumentLayout) -> Pixels {
-        let gaps = PAGE_GAP * (layout.page_count() + 1) as f32;
-        layout.height() * self.zoom + gaps
+        let last = layout.page_count() - 1;
+        self.page_top(layout, last) + layout.pages[last].geometry.height * self.zoom + PAGE_GAP
     }
 
-    /// The last page that starts at or above a height in content
-    /// coordinates, or the first page.
-    fn page_at(&self, layout: &DocumentLayout, y: Pixels) -> usize {
-        let (mut page, mut end) = (0, layout.page_count());
-        while end - page > 1 {
-            let middle = page + (end - page) / 2;
-            if self.page_top(layout, middle) <= y {
-                page = middle;
+    /// First page of the row at a height in content coordinates.
+    fn row_start(&self, layout: &DocumentLayout, y: Pixels) -> usize {
+        let across = self.pages_per_row(layout);
+        let (mut row, mut end) = (0, layout.page_count().div_ceil(across));
+        while end - row > 1 {
+            let middle = row + (end - row) / 2;
+            if self.page_top(layout, middle * across) <= y {
+                row = middle;
             } else {
                 end = middle;
             }
         }
-        page
+        row * across
     }
 
     /// The pages in view.
     pub(super) fn visible_pages(&self, layout: &DocumentLayout) -> std::ops::Range<usize> {
         let bottom = self.scroll.y + self.viewport.size.height;
-        self.page_at(layout, self.scroll.y)..self.page_at(layout, bottom) + 1
+        let end = self.row_start(layout, bottom) + self.pages_per_row(layout);
+        self.row_start(layout, self.scroll.y)..end.min(layout.page_count())
     }
 
     /// A point in window coordinates in content coordinates.
@@ -182,7 +210,13 @@ impl Editor {
         layout: &DocumentLayout,
         at: Point<Pixels>,
     ) -> (usize, Point<Pixels>) {
-        let page = self.page_at(layout, at.y);
+        let mut page = self.row_start(layout, at.y);
+        if self.pages_per_row(layout) == 2
+            && page + 1 < layout.page_count()
+            && at.x >= self.viewport.size.width / 2.
+        {
+            page += 1;
+        }
         let corner = self.page_corner(layout, page);
         (page, (at - corner) * (1.0 / self.zoom))
     }
@@ -328,8 +362,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Frame {
-        self.viewport = bounds;
         let layout = self.laid_out(window);
+        self.resize_view(&layout, bounds);
         let fonts = self.font_book(window);
         let text = (self.text_view()).unwrap_or_else(|| TextView::body(layout.clone()));
         let caret_metrics = self
@@ -483,6 +517,28 @@ impl Editor {
             .collect()
     }
 
+    /// Keep the same page at the top when resizing across the threshold
+    /// between a single page and a spread.
+    fn resize_view(&mut self, layout: &DocumentLayout, bounds: Bounds<Pixels>) {
+        let previous = self.pages_per_row(layout);
+        if self.viewport.size.width != bounds.size.width && !self.autoscroll {
+            let first = self.row_start(layout, self.scroll.y);
+            let selected = self.current_page().saturating_sub(1);
+            let page = if (first..first + previous).contains(&selected) {
+                selected
+            } else {
+                first
+            };
+            let old = self.page_top(layout, page);
+            self.viewport = bounds;
+            if previous != self.pages_per_row(layout) {
+                self.scroll.y += self.page_top(layout, page) - old;
+            }
+        } else {
+            self.viewport = bounds;
+        }
+    }
+
     pub fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
         self.set_zoom(self.zoom + 0.1, cx);
     }
@@ -500,7 +556,7 @@ impl Editor {
         let room = self.viewport.size.width - PAGE_GAP * 2. - SCROLLBAR_WIDTH;
         let page = self.page_size_here().width;
         if room > px(0.) && page > px(0.) {
-            self.fit_zoom(room / page, cx);
+            self.fit_zoom(room / page, false, cx);
         }
     }
 
@@ -509,7 +565,7 @@ impl Editor {
         let room = self.viewport.size - gpui_kit::size(PAGE_GAP * 2., PAGE_GAP * 2.);
         let gpui_kit::Size { width, height } = self.page_size_here();
         if room.width > px(0.) && room.height > px(0.) && width > px(0.) && height > px(0.) {
-            self.fit_zoom((room.width / width).min(room.height / height), cx);
+            self.fit_zoom((room.width / width).min(room.height / height), true, cx);
         }
     }
 
@@ -522,9 +578,10 @@ impl Editor {
 
     /// Sets a zoom worked out to fit the view, a whole per cent below it so
     /// that what is meant to fit does.
-    fn fit_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+    fn fit_zoom(&mut self, zoom: f32, single_page: bool, cx: &mut Context<Self>) {
         let zoom = ((zoom * 100.0).floor() / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
-        if zoom != self.zoom {
+        if zoom != self.zoom || single_page != self.single_page {
+            self.single_page = single_page;
             let ratio = zoom / self.zoom;
             self.scroll = point(self.scroll.x * ratio, self.scroll.y * ratio);
             self.zoom = zoom;
@@ -539,7 +596,11 @@ impl Editor {
 fn has_mark(c: char) -> bool {
     matches!(
         c,
-        ' ' | '\u{3000}' | '\t' | kernova_document::LINE_BREAK | kernova_document::PAGE_BREAK
+        ' ' | '\u{3000}'
+            | '\t'
+            | kernova_document::LINE_BREAK
+            | kernova_document::PAGE_BREAK
+            | kernova_document::COLUMN_BREAK
     )
 }
 
@@ -589,6 +650,42 @@ impl ParagraphMarks {
 mod tests {
     use super::*;
     use kernova_document::{Color, IMAGE_CHAR, InlineImage, Run};
+
+    #[gpui_kit::test]
+    fn two_page_rows_hit_the_correct_sheet_and_keep_an_odd_last_page(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(cx);
+        });
+        let mut builder = Document::builder();
+        builder.push(Paragraph::with_text("甲\u{c}乙\u{c}丙"));
+        let doc = builder.build();
+        let (editor, cx) = cx.add_window_view(|_, cx| Editor::new(doc, cx));
+        cx.run_until_parked();
+        editor.update(cx, |editor, _| {
+            let layout = editor.layout.clone().unwrap();
+            assert_eq!(layout.page_count(), 3);
+            editor.zoom = 0.5;
+            editor.viewport.size = gpui_kit::size(px(1600.), px(300.));
+            editor.scroll = point(px(0.), px(0.));
+            assert_eq!(editor.visible_pages(&layout), 0..2);
+            let p = point(px(50.), px(71.));
+            for index in 0..3 {
+                let at = editor.in_content(&layout, index, p);
+                assert_eq!(editor.on_page(&layout, at), (index, p));
+            }
+            editor.scroll.y = editor.page_top(&layout, 2);
+            assert_eq!(editor.visible_pages(&layout), 2..3);
+            let mut narrow = editor.viewport;
+            narrow.size.width = px(600.);
+            editor.autoscroll = false;
+            editor.resize_view(&layout, narrow);
+            assert_eq!(editor.visible_pages(&layout), 2..3);
+            assert!(editor.page_top(&layout, 1) > editor.page_top(&layout, 0));
+        });
+    }
 
     #[test]
     fn formatting_marks_take_their_characters_size_and_colour() {

@@ -231,7 +231,7 @@ impl ParagraphLayout {
     /// if there is one.
     pub(super) fn unbroken(&self, from: usize) -> Range<usize> {
         let broken = (self.lines.iter().skip(from))
-            .position(|line| line.ends_with == LineEnd::PageBreak)
+            .position(|line| matches!(line.ends_with, LineEnd::PageBreak | LineEnd::ColumnBreak))
             .map(|at| from + at + 1);
         // A line always follows a page break, if only an empty one.
         from..broken.unwrap_or(self.lines.len()).min(self.lines.len())
@@ -480,7 +480,19 @@ impl Context<'_> {
         marker: Option<&str>,
         fields: &[SharedString],
     ) -> ParagraphLayout {
-        let props = self.doc.effective_paragraph_props(paragraph);
+        let mut props = self.doc.effective_paragraph_props(paragraph);
+        let vertical = paragraph
+            .cell
+            .and_then(|cell| self.doc.table(cell.table))
+            .is_some_and(|grid| grid.margin.is_some() && grid.columns.len() == 1)
+            && fields.is_empty()
+            && paragraph.images().next().is_none();
+        if vertical {
+            props.indent_left = None;
+            props.indent_right = None;
+            props.first_line_indent = None;
+            props.alignment = Some(Alignment::Center);
+        }
         let mut left = pt(props.indent_left.unwrap_or(0.0));
         let right = pt(props.indent_right.unwrap_or(0.0));
         let mut first_line = pt(props.first_line_indent.unwrap_or(0.0));
@@ -604,7 +616,23 @@ impl Context<'_> {
             first_offset: f32::from(first_line),
             tab_interval: f32::from(pt(TAB_INTERVAL_PT)),
         };
-        let broken = breaking::break_lines(&items, widths);
+        // A narrow margin note runs down the page. Keep the byte offsets
+        // of the original text for selection and editing.
+        let broken = if vertical && !items.is_empty() {
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| breaking::BrokenLine {
+                    start: index,
+                    end: index + 1,
+                    xs: vec![0., item.advance],
+                    width: item.advance,
+                    ends_with: LineEnd::Wrap,
+                })
+                .collect()
+        } else {
+            breaking::break_lines(&items, widths)
+        };
         let line_count = broken.len();
 
         let mut cursors: Vec<_> = shaped.iter().map(ShapedLine::cursor).collect();
@@ -746,11 +774,18 @@ impl Context<'_> {
                         )
                     })
             };
+            let text_height = ascent + descent;
             let ascent = line_images
                 .iter()
                 .fold(ascent, |ascent, image| ascent.max(image.height));
             let natural = ascent + descent;
             let height = match line_spacing {
+                _ if vertical => width.max(px(1.)),
+                // Extra leading follows the text size. A tall inline
+                // picture expands the line only as much as it needs.
+                LineSpacing::Multiple(multiple) if !line_images.is_empty() => {
+                    natural.max(text_height * multiple.max(0.1))
+                }
                 LineSpacing::Multiple(multiple) => natural * multiple.max(0.1),
                 LineSpacing::Exact(points) => pt(points),
                 LineSpacing::AtLeast(points) => natural.max(pt(points)),

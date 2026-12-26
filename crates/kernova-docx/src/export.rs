@@ -513,6 +513,17 @@ fn open_paragraph(w: &mut Writer, context: &mut Context) {
 /// How a table is as a whole.
 pub(crate) fn write_table_props(w: &mut Writer, table: &TableDef) {
     w.open("w:tblPr", &[]);
+    if let Some(margin) = table.margin {
+        w.empty(
+            "w:tblpPr",
+            &[
+                ("w:horzAnchor", "margin"),
+                ("w:vertAnchor", "margin"),
+                ("w:tblpX", &twips(margin.x).to_string()),
+                ("w:tblpY", &twips(margin.y).to_string()),
+            ],
+        );
+    }
     w.empty("w:tblW", &[("w:w", "0"), ("w:type", "auto")]);
     write_table_borders(w, table.borders);
     w.empty("w:tblLayout", &[("w:type", "fixed")]);
@@ -602,6 +613,9 @@ fn write_table(
                 } else {
                     w.empty("w:vMerge", &[]);
                 }
+            }
+            if table.margin.is_some() {
+                w.empty("w:textDirection", &[("w:val", "tbRl")]);
             }
             w.close("w:tcPr");
             // Below its first row a merged cell holds only an empty paragraph.
@@ -795,6 +809,10 @@ fn write_run(w: &mut Writer, run: &Run, tracked: &Tracked, pictures: &mut Pictur
             '\t' => {
                 flush(w, &mut text);
                 w.empty("w:tab", &[]);
+            }
+            '\u{e}' => {
+                flush(w, &mut text);
+                w.empty("w:br", &[("w:type", "column")]);
             }
             '\u{c}' => {
                 flush(w, &mut text);

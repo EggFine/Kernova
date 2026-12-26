@@ -4237,6 +4237,7 @@ version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "gpui-kit",
  "jiff 1.1.1",
  "kernova-ai",
@@ -4358,6 +4359,7 @@ name = "kernova-format"
 version = "0.3.1"
 dependencies = [
  "cfb",
+ "image",
  "kernova-chart",
  "kernova-document",
  "kernova-docx",
@@ -4370,10 +4372,12 @@ dependencies = [
  "kernova-sheet",
  "kernova-slides",
  "kernova-xlsx",
+ "md-5",
  "rwml",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "uuid",
  "zip",
 ]
 

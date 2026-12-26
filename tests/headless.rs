@@ -140,3 +140,40 @@ fn headless_work_keeps_no_state_of_the_window() {
     assert!(kept.is_empty(), "headless work left {kept:?}");
     let _ = std::fs::remove_dir_all(data);
 }
+
+#[test]
+fn doc97_convert_writes_binary_word_and_can_convert_back() {
+    use kernova_format::{Format, open};
+    let data = app_data("doc97");
+    let md = data.join("记录.md");
+    let doc = data.join("旧版.DOC");
+    let docx = data.join("新版.docx");
+    std::fs::write(&md, "# 记录\n\n第一行 **核对** 明细\n").unwrap();
+    for (from, to) in [(&md, &doc), (&doc, &docx)] {
+        let result = kernova(&data)
+            .arg("convert")
+            .arg(from)
+            .arg(to)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    assert_eq!(
+        Format::sniff(&std::fs::read(&doc).unwrap()),
+        Some(Format::Doc)
+    );
+    for path in [&doc, &docx] {
+        let document = open(path).unwrap().1.document;
+        assert!(document.plain_text().contains("第一行 核对 明细"));
+        assert!(document.paragraphs().any(|(_, p)| {
+            p.runs
+                .iter()
+                .any(|r| r.text == "核对" && r.props.bold == Some(true))
+        }));
+    }
+    let _ = std::fs::remove_dir_all(data);
+}

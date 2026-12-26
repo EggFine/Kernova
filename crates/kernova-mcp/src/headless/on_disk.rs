@@ -79,7 +79,7 @@ impl OnDisk for Document {
     type Transaction = kernova_document::Transaction;
 
     const NATIVE: Format = Format::Native;
-    const EXTENSIONS: &'static str = ".knd, .docx, .docm, .dotx, .dotm or .md";
+    const EXTENSIONS: &'static str = ".knd, .doc, .docx, .docm, .dotx, .dotm or .md";
     const EXAMPLE: &'static str = "report.docx";
 
     fn blank() -> Self {
@@ -103,14 +103,14 @@ impl OnDisk for Document {
     }
 
     fn format_of(path: &Path) -> Option<Format> {
-        Format::from_path(path).filter(|format| format.can_save())
+        Format::from_path(path)
     }
 
     fn extension(format: Format) -> &'static str {
         format.extension()
     }
 
-    /// PDFs and binary Word files open as new, unsaved documents.
+    /// PDFs open as new, unsaved documents.
     fn read(path: &Path) -> Result<Read<Self>, FormatError> {
         let (format, imported) = if is_pdf(path) {
             (None, kernova_format::import_pdf(&std::fs::read(path)?)?)
@@ -120,7 +120,6 @@ impl OnDisk for Document {
         };
         let source = match format {
             None => Source::Imported("pdf"),
-            Some(format) if !format.can_save() => Source::Imported(format.extension()),
             Some(format) => Source::Writable(format),
         };
         let dropped = match source {
@@ -129,10 +128,10 @@ impl OnDisk for Document {
         };
         let note = match format {
             None => Some(
-                "The PDF's text was read into a new, unsaved document. Save it with save_document and a .knd, .docx or .md path.",
+                "The PDF's text was read into a new, unsaved document. Save it with save_document and a .knd, .doc, .docx or .md path.",
             ),
             Some(Format::Doc) => Some(
-                "Imported a Word 97–2003 document. Check the layout and save with a new .docx, .knd or .md path. Macros are not imported.",
+                "Word 97–2003 document. Save in place or use a new path. Complex layout can change. For best fidelity use .docx or .knd.",
             ),
             Some(_) if !imported.kept.is_empty() => Some(
                 "What is listed in `not_shown` is in the file but not in this document. Saving as .docx or .knd keeps it.",

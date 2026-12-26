@@ -75,6 +75,7 @@ pub use paragraph::{Paragraph, Run};
 pub use search::find_in_text;
 pub use section::{
     PageEdge, PageKind, PageStories, Section, SectionId, SectionSpan, SectionStart, Settings,
+    TextColumns,
 };
 pub use source::SourceFile;
 pub use step::{Lines, Part, Setting, Step, Stretch};
@@ -84,8 +85,8 @@ pub use style::{
     StyleListing, Styles, VerticalAlign,
 };
 pub use table::{
-    Area, AreaGrid, CellMerge, CellRef, LineId, MAX_TABLE_SIZE, TableColumn, TableDef, TableId,
-    TableRow,
+    Area, AreaGrid, CellMerge, CellRef, LineId, MAX_TABLE_SIZE, MarginTable, TableColumn, TableDef,
+    TableId, TableRow,
 };
 pub use tracked::{
     MoveId, NO_ONE, ParagraphFormat, ParagraphMark, ParagraphWas, Rare, RareAttribute, TextWas,
@@ -111,3 +112,5 @@ pub const LINE_BREAK: char = '\n';
 pub const TAB: char = '\t';
 /// The page-break character in run text.
 pub const PAGE_BREAK: char = '\u{c}';
+/// The column-break character in run text.
+pub const COLUMN_BREAK: char = '\u{e}';

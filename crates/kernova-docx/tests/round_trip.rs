@@ -174,7 +174,7 @@ fn full_document() -> Document {
             .with_run(Run::styled("中文链接", link("https://例子.cn/路径?q=中文"))),
     );
     builder.push(Paragraph::with_text(
-        "  Lines\nand\ttabs\u{c}after a page break, 中文 <tags> & \"quotes\" 'apos'  ",
+        "  Lines\nand\ttabs\u{c}after a page break\u{e}after a column break, 中文 <tags> & \"quotes\" 'apos'  ",
     ));
     builder.push(Paragraph::with_text("\u{c}"));
     builder.push(Paragraph::new());
@@ -728,6 +728,10 @@ fn sectioned_document() -> Document {
     wide.margins.left = 36.0;
     let wide = builder.add_section(Section {
         page: wide,
+        columns: Some(kernova_document::TextColumns {
+            count: 2,
+            gap: 21.25,
+        }),
         start: SectionStart::OddPage,
         headers: PageStories {
             usual: Some(texts[2]),
@@ -834,4 +838,39 @@ fn merged_cells_round_trip() {
         .map(|(_, p)| p.text())
         .collect();
     assert_eq!(texts, ["合并", "", "", "", "底行"]);
+}
+
+#[test]
+fn landscape_columns_and_a_vertical_margin_table_round_trip() {
+    use kernova_document::{MarginTable, TextColumns};
+    let mut builder = Document::builder();
+    builder.last_section.page = builder.last_section.page.rotated();
+    let columns = TextColumns {
+        count: 2,
+        gap: 21.25,
+    };
+    builder.last_section.columns = Some(columns);
+    builder.push(Paragraph::with_text("标题"));
+    let margin = MarginTable { x: -40., y: -5. };
+    let mut grid = TableDef::new(1, 1, 22.);
+    grid.margin = Some(margin);
+    grid.borders = false;
+    let table = builder.add_table(grid.clone());
+    builder.push(Paragraph::with_text("左边").with_cell(grid.cell_at(table, 0, 0).unwrap()));
+    builder.push(Paragraph::with_text("左栏\u{e}右栏"));
+    let bytes = kernova_docx::export(&builder.build()).unwrap();
+    let imported = kernova_docx::import(&bytes).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let doc = imported.document;
+    assert_eq!(doc.section(SectionId::LAST).unwrap().columns, Some(columns));
+    assert_eq!(doc.tables().values().next().unwrap().margin, Some(margin));
+    assert!(doc.plain_text().contains("左栏\u{e}右栏"));
+    assert!(
+        TextColumns {
+            count: 45,
+            gap: 100.
+        }
+        .width(doc.page())
+        .is_none()
+    );
 }

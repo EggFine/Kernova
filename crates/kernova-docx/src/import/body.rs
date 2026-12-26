@@ -388,6 +388,27 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             known.iter().sum::<f32>() / known.len() as f32
         };
         let table = TableDef {
+            margin: properties.and_then(|props| {
+                let at = props.child("w:tblpPr")?;
+                if columns != 1
+                    || at.attr("w:horzAnchor")? != "margin"
+                    || at.attr("w:vertAnchor")? != "margin"
+                    || !rows.iter().all(|r| {
+                        r.cells[0]
+                            .cell
+                            .child("w:tcPr")
+                            .and_then(|pr| pr.child("w:textDirection"))
+                            .and_then(|dir| dir.attr("w:val"))
+                            == Some("tbRl")
+                    })
+                {
+                    return None;
+                }
+                let x = parse_length(at.attr("w:tblpX")?, 20.0)?;
+                let y = parse_length(at.attr("w:tblpY")?, 20.0)?;
+                (x.is_finite() && y.is_finite() && x + grid.first()? <= 0.0)
+                    .then_some(kernova_document::MarginTable { x, y })
+            }),
             columns: (0..columns)
                 .map(|index| TableColumn {
                     id: index as u64,
@@ -1024,6 +1045,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             "w:br" => {
                 let text = match child.attr("w:type").map(str::trim) {
                     Some("page") => "\u{c}",
+                    Some("column") => "\u{e}",
                     _ => "\n",
                 };
                 self.emit(out, text, props, link);

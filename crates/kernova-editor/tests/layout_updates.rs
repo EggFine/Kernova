@@ -847,3 +847,66 @@ fn the_rows_of_a_table_kept_with_the_next_stay_with_it() {
         assert!(together.len() == 8 && together.clone().all(|block| page(block) == page(filling)));
     }
 }
+
+#[test]
+fn equal_columns_flow_around_margin_text_and_respect_explicit_breaks() {
+    use kernova_document::{MarginTable, TextColumns};
+    use kernova_editor::layout::pt;
+    let mut builder = Document::builder();
+    builder.last_section.columns = Some(TextColumns {
+        count: 2,
+        gap: 21.25,
+    });
+    let page = builder.last_section.page;
+    let mut grid = TableDef::new(1, 1, 24.);
+    grid.borders = false;
+    grid.margin = Some(MarginTable { x: -44., y: 0. });
+    let id = builder.add_table(grid.clone());
+    builder.push(Paragraph::with_text("封面"));
+    builder.push(Paragraph::with_text("装订线").with_cell(grid.cell_at(id, 0, 0).unwrap()));
+    builder.push(Paragraph::with_text("第一栏\u{e}第二栏\u{c}次页"));
+    let doc = builder.build();
+    let (system, fonts) = common::text_system();
+    let layout = DocumentLayout::new(&doc, &fonts, &system);
+    assert_eq!(layout.page_count(), 2);
+    let first = &layout.pages[0];
+    assert_eq!(first.regions.len(), 2);
+    let gap = first.regions[1].bounds.left() - first.regions[0].bounds.right();
+    assert!((gap - pt(21.25)).abs() < gpui_kit::px(0.01));
+    assert!(first.cells[0].bounds.right() <= pt(page.margins.left));
+    assert_eq!(first.cells[0].lines.len(), 3);
+    let right = first.lines.last().unwrap();
+    assert_eq!(right.at.x, first.regions[1].bounds.left());
+    assert_eq!(layout.hit(0, right.at).unwrap().0.block, doc.blocks()[2].id);
+    assert_eq!(layout.pages[1].lines[0].at.x, pt(page.margins.left));
+}
+
+#[test]
+fn large_inline_pictures_do_not_get_an_extra_half_picture_of_leading() {
+    use kernova_document::TextColumns;
+    let mut builder = Document::builder();
+    builder.last_section.columns = Some(TextColumns { count: 2, gap: 24. });
+    let image = builder.add_image(ImageData::new(ImageFormat::Png, vec![0; 64]));
+    let height = builder.last_section.page.content_height() * 0.41;
+    for _ in 0..4 {
+        let mut p = Paragraph::new().with_run(Run::styled(
+            IMAGE_CHAR.to_string(),
+            RunProps {
+                image: Some(InlineImage {
+                    image,
+                    width: 120.,
+                    height,
+                }),
+                ..RunProps::default()
+            },
+        ));
+        p.props.line_spacing = Some(LineSpacing::Multiple(1.5));
+        builder.push(p);
+    }
+    let doc = builder.build();
+    let (system, fonts) = common::text_system();
+    let layout = DocumentLayout::new(&doc, &fonts, &system);
+    assert_eq!(layout.page_count(), 1);
+    assert_eq!(layout.pages[0].regions[0].lines, 0..2);
+    assert_eq!(layout.pages[0].regions[1].lines, 2..4);
+}

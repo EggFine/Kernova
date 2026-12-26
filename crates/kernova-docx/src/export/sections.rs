@@ -160,6 +160,15 @@ pub(crate) fn write_section_settings(w: &mut Writer, section: &Section) {
     if !numbers.is_empty() {
         w.empty("w:pgNumType", &numbers);
     }
+    if let Some(columns) = section.columns.filter(|c| c.width(&section.page).is_some()) {
+        w.empty(
+            "w:cols",
+            &[
+                ("w:num", &columns.count.to_string()),
+                ("w:space", &unsigned_twips(columns.gap).to_string()),
+            ],
+        );
+    }
     if section.different_first_page {
         w.empty("w:titlePg", &[]);
     }

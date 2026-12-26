@@ -20,6 +20,9 @@ pub struct SourceFile(Arc<Inner>);
 struct Inner {
     bytes: Vec<u8>,
     ids: Vec<u64>,
+    /// Original Word 97 binary, when `bytes` is its converted OOXML.
+    /// Used for unchanged saves and verified text edits, never serialized into another format.
+    binary_word: Option<Vec<u8>>,
 }
 
 impl SourceFile {
@@ -33,7 +36,23 @@ impl SourceFile {
     /// Opening a file numbers them afresh; one of Kernova's own files keeps
     /// the ids its document had.
     pub fn with_ids(bytes: Vec<u8>, ids: Vec<u64>) -> Self {
-        SourceFile(Arc::new(Inner { bytes, ids }))
+        SourceFile(Arc::new(Inner {
+            bytes,
+            ids,
+            binary_word: None,
+        }))
+    }
+
+    pub fn from_binary_word(converted: Vec<u8>, original: Vec<u8>) -> Self {
+        Self(Arc::new(Inner {
+            bytes: converted,
+            ids: Vec::new(),
+            binary_word: Some(original),
+        }))
+    }
+
+    pub fn binary_word(&self) -> Option<&[u8]> {
+        self.0.binary_word.as_deref()
     }
 
     pub fn bytes(&self) -> &[u8] {

@@ -622,9 +622,7 @@ impl StartPage {
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> Titlebar {
-        let mark = gpui_kit::component::Icon::new(IconName::FilePlus)
-            .size_5()
-            .text_color(cx.theme().primary);
+        let mark = crate::assets::app_icon().size_5();
         let title = div()
             .id("start-title")
             .text_sm()

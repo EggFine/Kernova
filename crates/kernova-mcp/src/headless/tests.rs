@@ -60,7 +60,7 @@ fn a_session_opens_edits_and_saves_files() {
 }
 
 #[test]
-fn binary_word_opens_as_an_import_and_requires_a_new_name() {
+fn binary_word_opens_writable_and_saves_to_either_word_format() {
     let dir = dir("word97");
     let source = dir.join("报告.DOC");
     let bytes = include_bytes!("../../../kernova-format/tests/fixtures/word97.doc");
@@ -69,14 +69,11 @@ fn binary_word_opens_as_an_import_and_requires_a_new_name() {
     let opened = ok(session.call("open_document", &json!({ "path": source })));
     assert_eq!(opened["format"], "doc");
     assert!(opened["note"].as_str().unwrap().contains(".docx"));
-    assert!(refused(session.call("save_document", &json!({}))).contains("no file yet"));
-    assert!(
-        refused(session.call(
-            "save_document",
-            &json!({ "path": source, "overwrite": true })
-        ))
-        .contains(".docx")
-    );
+    ok(session.call("save_document", &json!({})));
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    let binary = dir.join("copy.doc");
+    ok(session.call("save_document", &json!({"path":binary})));
+    assert_eq!(std::fs::read(&binary).unwrap(), bytes);
     let output = source.with_extension("docx");
     ok(session.call("save_document", &json!({ "path": output })));
     assert!(
@@ -148,7 +145,7 @@ fn edits_undo_and_new_documents_start_empty() {
     assert!(refused(session.call("save_document", &json!({}))).contains("no file yet"));
     assert!(
         refused(session.call("save_document", &json!({ "path": "报告.txt" })))
-            .contains(".knd, .docx, .docm, .dotx, .dotm or .md")
+            .contains(".knd, .doc, .docx, .docm, .dotx, .dotm or .md")
     );
     ok(session.call("new_document", &json!({ "discard_changes": true })));
     let overview = ok(session.call("get_document", &json!({})));

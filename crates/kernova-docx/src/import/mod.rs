@@ -59,7 +59,7 @@ impl Warning {
             Warning::MergedCells => "有的合并单元格互相重叠，显示成拆开的。",
             Warning::NestedTables => "表格里的表格先显示成它所在格子里的段落。",
             Warning::FloatingImages => "浮动的图片先显示成随文字排列。",
-            Warning::PageLayout => "分栏、页面边框、行号和竖排先不显示，这些页面按普通页面排。",
+            Warning::PageLayout => "暂不支持不等宽分栏、分隔线、页面边框、行号和竖排。",
             Warning::UnreadablePageTexts => "有的页眉或页脚无法读取，先不显示。",
             Warning::UnreadableComments => "无法读取批注，先不显示。",
             Warning::HiddenText => "隐藏文字在这里看得见。",

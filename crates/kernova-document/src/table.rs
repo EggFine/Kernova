@@ -99,11 +99,21 @@ pub struct CellMerge {
 /// A rectangle of a table's grid, as ranges of row and column indices.
 pub type Area = (Range<usize>, Range<usize>);
 
+/// A single column of vertical text anchored outside the left text margin.
+/// Offsets are in points from the page's left and top text margins.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MarginTable {
+    pub x: f32,
+    pub y: f32,
+}
+
 /// A table's grid. Rows and columns have ids of their own, so that adding or
 /// removing one leaves the cells of the others as they are.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableDef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<MarginTable>,
     pub columns: Vec<TableColumn>,
     pub rows: Vec<TableRow>,
     /// Lines around every cell. Without them the editor shows faint grid
@@ -129,6 +139,7 @@ impl TableDef {
         let columns = columns.max(1);
         let column_width = width / columns as f32;
         TableDef {
+            margin: None,
             columns: (0..columns)
                 .map(|id| TableColumn {
                     id: id as LineId,

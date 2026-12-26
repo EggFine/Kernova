@@ -164,8 +164,8 @@ fn open_printable(path: &std::path::Path) -> Result<Printable, String> {
 }
 
 /// `kernova convert <in> <out>`: saves a file in another format of the same
-/// kind, chosen by the output's extension: a document as `.knd`, `.docx` or
-/// `.md` (also from a binary `.doc` or a PDF's text), a workbook as `.kns`, `.xlsx` or
+/// kind, chosen by the output's extension: a document as `.knd`, `.doc`, `.docx` or
+/// `.md` (also from a PDF's text), a workbook as `.kns`, `.xlsx` or
 /// `.csv`, a presentation as `.knp` or `.pptx`. Exits 0 once written, 1
 /// after saying on stderr what went wrong, 2 for wrong arguments.
 fn convert(paths: Vec<PathBuf>) -> ! {
@@ -234,9 +234,9 @@ fn convert(paths: Vec<PathBuf>) -> ! {
             })
         }
         _ => {
-            let Some(format) = Format::from_path(output).filter(|format| format.can_save()) else {
+            let Some(format) = Format::from_path(output) else {
                 fail(format!(
-                    "文档可以存为 .knd、.docx 或 .md，不能存为 {}；PDF 请用 export-pdf。",
+                    "文档可以存为 .knd、.doc、.docx 或 .md，不能存为 {}；PDF 请用 export-pdf。",
                     output.display()
                 ))
             };
@@ -246,12 +246,12 @@ fn convert(paths: Vec<PathBuf>) -> ! {
                 kernova_format::open(input).map(|(_, imported)| imported)
             };
             imported.and_then(|imported| {
-                // A Word file and a Kernova one take along what Kernova does
-                // not show; Markdown has no place for it.
                 if format == Format::Markdown && !imported.kept.is_empty() {
                     eprintln!("Markdown 里没有写进去：{}。", imported.kept.join("、"));
                 }
-                if format == Format::Markdown || Format::from_path(input) != Some(Format::Docx) {
+                if matches!(format, Format::Doc | Format::Markdown)
+                    || Format::from_path(input) != Some(Format::Docx)
+                {
                     warn(&imported.warnings);
                 }
                 if kernova_format::loses_macros(output, format, &imported.document) {

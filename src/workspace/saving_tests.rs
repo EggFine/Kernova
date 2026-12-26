@@ -72,7 +72,7 @@ fn kept(path: &Path) -> Vec<String> {
 }
 
 #[gpui_kit::test]
-async fn saving_a_binary_word_file_asks_for_a_new_path(cx: &mut TestAppContext) {
+async fn binary_word_saves_in_place_and_can_be_saved_as_docx(cx: &mut TestAppContext) {
     let dir = folder("doc", cx);
     let source = dir.join("会议纪要.DOC");
     let original = include_bytes!("../../crates/kernova-format/tests/fixtures/word97.doc");
@@ -85,12 +85,22 @@ async fn saving_a_binary_word_file_asks_for_a_new_path(cx: &mut TestAppContext) 
     );
     write_text(window, "已修改", cx);
     press(window, "ctrl-s", cx);
+    assert!(!cx.did_prompt_for_new_path());
+    assert!(!is_modified(&workspace, cx));
+    let saved = std::fs::read(&source).unwrap();
+    assert_ne!(saved, original);
+    assert_eq!(Format::sniff(&saved), Some(Format::Doc));
+    let doc = kernova_format::open(&source).unwrap().1.document;
+    assert!(doc.plain_text().contains("已修改"));
+    assert!(doc.plain_text().contains("文末。"));
+    assert_eq!(doc.tables().len(), 1);
+    press(window, "f12", cx);
     assert!(cx.did_prompt_for_new_path());
     let copy = source.with_extension("docx");
     cx.simulate_new_path_selection(|_| Some(copy.clone()));
     settle(window, cx);
     assert!(!is_modified(&workspace, cx));
-    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(std::fs::read(&source).unwrap(), saved);
     let (format, opened) = kernova_format::open(&copy).unwrap();
     assert_eq!(format, Format::Docx);
     assert!(opened.document.plain_text().contains("已修改"));

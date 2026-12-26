@@ -273,6 +273,18 @@ impl Document {
         self.images.get(&id)
     }
 
+    /// Transcodes pictures on a copy prepared for export. The references and
+    /// the sizes at which the pictures are shown stay the same.
+    pub fn transcode_images<E>(
+        &mut self,
+        mut transcode: impl FnMut(&ImageData) -> Result<ImageData, E>,
+    ) -> Result<(), E> {
+        for picture in self.images.values_mut() {
+            *picture = transcode(picture)?;
+        }
+        Ok(())
+    }
+
     /// The pictures some paragraph shows, which are the ones worth saving.
     pub fn referenced_images(&self) -> BTreeSet<ImageId> {
         self.all_paragraphs()

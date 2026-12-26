@@ -3,10 +3,11 @@
 
 use crate::{
     Alignment, CellRef, Color, Comment, CommentMark, Field, InlineImage, LineSpacing, ListDef,
-    ListKind, ListRef, Margins, Metadata, NumberFormat, PageSetup, PageStories, Paragraph,
-    ParagraphProps, RareAttribute, RunProps, Section, SectionId, SectionStart, Settings, Stamp,
-    StoryId, Style, StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow,
-    TrackedParagraphAttribute, TrackedRowAttribute, TrackedTextAttribute, VerticalAlign,
+    ListKind, ListRef, MarginTable, Margins, Metadata, NumberFormat, PageSetup, PageStories,
+    Paragraph, ParagraphProps, RareAttribute, RunProps, Section, SectionId, SectionStart, Settings,
+    Stamp, StoryId, Style, StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow,
+    TextColumns, TrackedParagraphAttribute, TrackedRowAttribute, TrackedTextAttribute,
+    VerticalAlign,
 };
 use kernova_history::attributes;
 use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
@@ -124,10 +125,11 @@ attributes! {
 attributes! {
     /// A setting of a section.
     SectionAttribute of Section, all Section {
-        page, start, first_page_number, page_number_format, different_first_page, headers,
+        page, columns, start, first_page_number, page_number_format, different_first_page, headers,
         footers,
     } =>
     Start(SectionStart) = start;
+    Columns(Option<TextColumns>) = columns;
     FirstPageNumber(Option<u32>) = first_page_number;
     PageNumberFormat(NumberFormat) = page_number_format;
     DifferentFirstPage(bool) = different_first_page;
@@ -173,8 +175,9 @@ attributes! {
 attributes! {
     /// A setting of a table as a whole. Its rows, columns and merged cells
     /// are recorded by themselves.
-    TableAttribute of TableDef, all TableDef { columns: _, rows: _, borders, merges: _ } =>
+    TableAttribute of TableDef, all TableDef { columns: _, rows: _, borders, margin, merges: _ } =>
     Borders(bool) = borders;
+    Margin(Option<MarginTable>) = margin;
 }
 
 attributes! {

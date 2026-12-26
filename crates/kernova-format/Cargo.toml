@@ -1,6 +1,6 @@
 [package]
 name = "kernova-format"
-description = "Reading and writing Kernova files: .knd, .kns, .knp, DOCX, Markdown, XLSX, CSV and PPTX, with imports from DOC and PDF"
+description = "Reading and writing Kernova files: .knd, .kns, .knp, DOC, DOCX, Markdown, XLSX, CSV and PPTX, with imports from PDF"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 cfb = "0.10"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "webp", "png"] }
 kernova-document.workspace = true
 kernova-docx.workspace = true
 kernova-markdown.workspace = true
@@ -17,10 +18,12 @@ kernova-pptx.workspace = true
 kernova-sheet.workspace = true
 kernova-slides.workspace = true
 kernova-xlsx.workspace = true
+md-5 = "0.11"
 rwml = "0.1.6"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid = "1"
 zip.workspace = true
 
 [dev-dependencies]

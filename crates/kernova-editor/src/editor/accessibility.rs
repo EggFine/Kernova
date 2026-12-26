@@ -560,6 +560,7 @@ fn spoken(grapheme: &str) -> &str {
         // What Word gives screen readers for a line break in a paragraph.
         Some(LINE_BREAK) => "\u{b}",
         Some(PAGE_BREAK) => "\u{c}",
+        Some(kernova_document::COLUMN_BREAK) => "\u{e}",
         Some(IMAGE_CHAR) => PICTURE,
         // More bytes than a run can say a character has.
         _ if grapheme.len() > usize::from(u8::MAX) => "\u{fffd}",

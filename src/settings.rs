@@ -21,7 +21,7 @@ use crate::state;
 use general::GeneralForm;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use neo_look::{Accent, CAPTION, Hex, Look, Mode, Motion, Roundness, Scale, Tone};
@@ -456,9 +456,7 @@ impl SettingsWindow {
     }
 
     fn title_bar(&self, cx: &mut Context<Self>) -> Titlebar {
-        let mark = Icon::new(IconName::Settings)
-            .size_5()
-            .text_color(cx.theme().primary);
+        let mark = crate::assets::app_icon().size_5();
         let title = div()
             .id("settings-title")
             .text_sm()
@@ -577,11 +575,7 @@ impl SettingsWindow {
             .items_center()
             .justify_center()
             .bg(theme.primary.opacity(0.12))
-            .child(
-                Icon::new(IconName::FilePlus)
-                    .size_7()
-                    .text_color(theme.primary),
-            );
+            .child(crate::assets::app_icon().size_7());
         let data = state::data_dir();
         let mut about = About::new(AboutIcon::from_element(icon), "Kernova", version_label())
             .website_url(REPOSITORY)

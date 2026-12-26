@@ -416,6 +416,9 @@ impl Filling<'_> {
             return Next::Break(Ended::Region(next));
         }
         if end < paragraph.lines.len() {
+            if paragraph.lines[end - 1].ends_with == crate::breaking::LineEnd::ColumnBreak {
+                return Next::Break(Ended::Region(next));
+            }
             return Next::Break(Ended::Page(Some(next)));
         }
         self.y += paragraph.space_after;
@@ -533,6 +536,49 @@ impl Filling<'_> {
     fn table(&mut self, id: TableId, table: &TableLayout, first: usize, mut row: usize) -> Next {
         let flow = self.flow;
         let blocks = &flow.blocks[first..first + table.blocks];
+        if row == 0
+            && let Some(margin) = table.margin
+        {
+            let page = &mut self.filled.page;
+            let paper = page.geometry;
+            let at = point(
+                paper.margin_left + pt(margin.x),
+                paper.margin_top + pt(margin.y),
+            );
+            let height = table.height_of(0..table.rows.len());
+            // Out-of-range anchors (or a note that has grown too long)
+            // flow as an ordinary table so its contents remain reachable.
+            if at.x >= px(0.)
+                && at.y >= px(0.)
+                && at.y + height <= paper.height
+                && table
+                    .cells
+                    .iter()
+                    .all(|cell| at.x + cell.left + cell.width <= paper.margin_left)
+            {
+                let first_line = page.lines.len();
+                table.place(
+                    id,
+                    0..table.rows.len(),
+                    at,
+                    blocks,
+                    &mut page.lines,
+                    &mut page.cells,
+                );
+                let mut block = first;
+                for (index, line) in page.lines.iter().enumerate().skip(first_line) {
+                    if line.line == 0 {
+                        self.filled.first_lines.push((block, index));
+                        block += 1;
+                    }
+                }
+                self.look_at(first + table.blocks - 1);
+                return Next::Continue(FlowPoint {
+                    block: first + table.blocks,
+                    line: 0,
+                });
+            }
+        }
         if row > 0 && row >= table.repeated && table.repeated > 0 {
             let mut repeated = RepeatedRows::default();
             table.place(

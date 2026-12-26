@@ -47,12 +47,34 @@ pub enum SectionStart {
     OddPage,
 }
 
+/// Equal-width text columns. The gap between neighbours is in points.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextColumns {
+    pub count: u8,
+    pub gap: f32,
+}
+
+impl TextColumns {
+    /// Word supports at most 45 columns. Fall back to a single column
+    /// when the margins or the gaps leave no room for text.
+    pub fn width(self, page: &PageSetup) -> Option<f32> {
+        if !(2..=45).contains(&self.count) || self.gap < 0.0 {
+            return None;
+        }
+        let count = f32::from(self.count);
+        let width = (page.content_width() - self.gap * (count - 1.0)) / count;
+        (width >= 1.0 && width.is_finite()).then_some(width)
+    }
+}
+
 /// What the pages of a section are like.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Section {
     /// Paper and margins.
     pub page: PageSetup,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<TextColumns>,
     #[serde(rename = "sectionStart", skip_serializing_if = "is_default")]
     pub start: SectionStart,
     /// The number of its first page. `None` goes on from the section before.

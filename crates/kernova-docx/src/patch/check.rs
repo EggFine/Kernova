@@ -205,7 +205,7 @@ fn comment_difference(
 /// Whether a file can hold a character.
 fn is_kept(ch: &char) -> bool {
     !ch.is_control() && !matches!(ch, '\u{fffe}' | '\u{ffff}')
-        || matches!(ch, '\n' | '\t' | '\u{c}')
+        || matches!(ch, '\n' | '\t' | '\u{c}' | '\u{e}')
 }
 
 type Paragraphs<'d> = Vec<Numbered<'d>>;

@@ -5,7 +5,7 @@ use super::{Warning, Warnings};
 use crate::units::parse_length;
 use crate::vocab::number_format;
 use crate::xml::Element;
-use kernova_document::{PageEdge, PageKind, PageSetup, Section, SectionStart};
+use kernova_document::{PageEdge, PageKind, PageSetup, Section, SectionStart, TextColumns};
 
 /// What a `w:sectPr` says, but for the headers and footers it names.
 pub(crate) fn section(element: &Element, warnings: &mut Warnings) -> Section {
@@ -14,8 +14,30 @@ pub(crate) fn section(element: &Element, warnings: &mut Warnings) -> Section {
     if has_unknown_layout(element) {
         warnings.add(Warning::PageLayout);
     }
+    let page = page_setup(element);
+    let columns = element.child("w:cols").and_then(|cols| {
+        if matches!(cols.attr("w:equalWidth"), Some("false" | "off" | "0")) {
+            warnings.add(Warning::PageLayout);
+            return None;
+        }
+        let count = cols.attr("w:num")?.trim().parse().unwrap_or(0);
+        if count == 1 {
+            return None;
+        }
+        let gap = cols
+            .attr("w:space")
+            .and_then(|v| parse_length(v, 20.0))
+            .unwrap_or(36.0);
+        let columns = TextColumns { count, gap };
+        if columns.width(&page).is_none() {
+            warnings.add(Warning::PageLayout);
+            return None;
+        }
+        Some(columns)
+    });
     Section {
-        page: page_setup(element),
+        page,
+        columns,
         start: match element.child("w:type").and_then(value).as_deref() {
             Some("continuous" | "nextColumn") => SectionStart::Continuous,
             Some("evenPage") => SectionStart::EvenPage,
@@ -56,10 +78,9 @@ pub(crate) fn page_texts(
 
 /// Whether the pages have more to them than Kernova shows.
 fn has_unknown_layout(element: &Element) -> bool {
-    let columns = element.child("w:cols").is_some_and(|columns| {
-        let count = columns.attr("w:num").and_then(|n| n.trim().parse().ok());
-        count.unwrap_or(1) > 1
-    });
+    let separator = element
+        .child("w:cols")
+        .is_some_and(|cols| matches!(cols.attr("w:sep"), Some("true" | "on" | "1")));
     let turned = element
         .child("w:textDirection")
         .and_then(|direction| direction.attr("w:val"))
@@ -67,7 +88,7 @@ fn has_unknown_layout(element: &Element) -> bool {
     let borders = (element.child("w:pgBorders"))
         .and_then(super::styles::borders_drawn)
         .unwrap_or(false);
-    columns || turned || borders || element.child("w:lnNumType").is_some()
+    separator || turned || borders || element.child("w:lnNumType").is_some()
 }
 
 /// Page size and margins from a `w:sectPr`; what it leaves out stays as in

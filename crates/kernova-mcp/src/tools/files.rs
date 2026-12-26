@@ -62,7 +62,7 @@ impl<F: File> Files<F> {
             },
             description: match F::KIND {
                 Kind::Document => {
-                    "Headless only: opens a .knd, .docx or .md file as the document these tools work on. Word 97–2003 .doc files and the text of PDFs open as new, unsaved documents. Save them to a new .docx, .knd or .md path. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."
+                    "Headless only: opens a .knd, .doc, .docx or .md file as the document these tools work on. PDF text opens as a new, unsaved document. Fails if the current document has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."
                 }
                 Kind::Workbook => {
                     "Headless only: opens a .kns, .xlsx, .xlsm or .csv file as the workbook these tools work on. `not_shown` in the answer lists what the file holds that these tools do not show, which stays in it when it is saved. Fails if the current workbook has unsaved changes, unless discard_changes is true. In the Kernova window the user opens files."
@@ -115,7 +115,7 @@ impl<F: File> Files<F> {
             },
             description: match F::KIND {
                 Kind::Document => {
-                    "Headless only: saves the document, to its file or to `path`. The format follows the extension: .knd keeps everything; .docx, .docm, .dotx and .dotm keep what the Word file it came from holds, also what Kernova does not show, and only .docm and .dotm hold macros; .md drops much of the formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import or another program has changed it since. In the Kernova window the user saves."
+                    "Headless only: saves the document, to its file or to `path`. The format follows the extension: .knd keeps everything; .doc writes Word 97–2003 with limitations on complex content; .docx, .docm, .dotx and .dotm keep what the Word file it came from holds, also what Kernova does not show, and only .docm and .dotm hold macros; .md drops much of the formatting. Unless overwrite is true, refuses to replace another existing file, or the document's own file when opening it lost content Kernova could not import or another program has changed it since. In the Kernova window the user saves."
                 }
                 Kind::Workbook => {
                     "Headless only: saves the workbook, to its file or to `path`. The format follows the extension: .kns, .xlsx, .xlsm, which alone keeps the macros of an .xlsm, or .csv, which holds only the values on one sheet. Unless overwrite is true, refuses to replace another existing file, or the workbook's own file when another program has changed it since. In the Kernova window the user saves."

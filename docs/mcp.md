@@ -54,7 +54,7 @@ Antigravity（`~/.gemini/config/mcp_config.json`，已有配置时将 `kernova` 
 
 | 文件 | 打开、新建、保存 | 格式 |
 | --- | --- | --- |
-| 文档 | `open_document` / `new_document` / `save_document` | `.knd`、`.docx`、`.docm`、`.dotx`、`.dotm`、`.md`、`.markdown`。可导入 Word 97–2003 文档（`.doc`）或提取 PDF 文字，生成的新文档需另存为 `.knd`、`.docx` 或 `.md` |
+| 文档 | `open_document` / `new_document` / `save_document` | `.knd`、`.doc`、`.docx`、`.docm`、`.dotx`、`.dotm`、`.md`、`.markdown`。Word 97–2003 文档可直接保存到原路径。提取 PDF 文字后需另存为新文档 |
 | 表格 | `open_workbook` / `new_workbook` / `save_workbook` | `.kns`、`.xlsx`、`.xlsm`、`.csv` |
 | 演示文稿 | `open_presentation` / `new_presentation` / `save_presentation` | `.knp`、`.pptx`、`.pptm`、`.ppsx`、`.ppsm` |
 
