@@ -953,6 +953,7 @@ mod tests {
             .edit(Origin::Mcp, |tx| {
                 let image = tx.add_image(data.clone())?;
                 let shown = InlineImage {
+                    placement: None,
                     image,
                     width: 30.0,
                     height: 20.0,
@@ -969,6 +970,7 @@ mod tests {
             vec![(
                 "前".len(),
                 InlineImage {
+                    placement: None,
                     image,
                     width: 30.0,
                     height: 20.0
@@ -992,11 +994,12 @@ mod tests {
         let missing = Paragraph::new().with_run(Run::styled(
             IMAGE_CHAR.to_string(),
             RunProps {
-                image: Some(InlineImage {
+                image: Some(Box::new(InlineImage {
+                    placement: None,
                     image: ImageId(99),
                     width: 1.0,
                     height: 1.0,
-                }),
+                })),
                 ..Default::default()
             },
         ));
@@ -1018,6 +1021,7 @@ mod tests {
     #[test]
     fn text_given_an_image_keeps_it_only_on_image_characters() {
         let image = InlineImage {
+            placement: None,
             image: ImageId(1),
             width: 1.0,
             height: 1.0,
@@ -1026,7 +1030,7 @@ mod tests {
         paragraph.push(Run::styled(
             format!("a{IMAGE_CHAR}b"),
             RunProps {
-                image: Some(image),
+                image: Some(Box::new(image)),
                 bold: Some(true),
                 ..Default::default()
             },

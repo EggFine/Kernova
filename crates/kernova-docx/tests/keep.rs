@@ -575,6 +575,7 @@ fn a_new_comment_can_hold_a_picture() {
         tx.insert_image(
             at,
             InlineImage {
+                placement: None,
                 image,
                 width: 10.0,
                 height: 5.0,
@@ -709,6 +710,113 @@ fn a_text_box_keeps_both_ways_it_is_drawn() {
 }
 
 #[test]
+fn floating_an_existing_picture_keeps_the_graphic_and_uses_word_positions() {
+    use kernova_document::{PicturePlacement, PictureWrap};
+    let mut file = Changed::new();
+    let at = file.before("图片");
+    let picture = Range::new(Position::new(at.block, 0), at);
+    let pos = PicturePlacement::on_page(72., 36., PictureWrap::Square);
+    file.edit(|tx| {
+        tx.format_text(picture, |props| {
+            props.image.as_mut().unwrap().placement = Some(pos);
+        })
+    });
+    let now = file.save();
+    assert_eq!(file.changed(&now), set(&[BODY]));
+    let own = paragraph(&now[BODY], "图片</w:t>");
+    for fragment in [
+        "<wp:anchor ",
+        "<wp:wrapSquare",
+        "<wp:posOffset>914400</wp:posOffset>",
+        "<wp:posOffset>457200</wp:posOffset>",
+        r#"<a:srcRect l="10000" r="10000"/>"#,
+        r#"descr="说明 2""#,
+    ] {
+        assert!(own.contains(fragment), "{own}");
+    }
+    assert!(!own.contains("wp:inline"));
+}
+
+#[test]
+fn a_hand_edited_wrap_outline_survives_resizing_moving_and_switching_modes() {
+    use kernova_document::{PicturePlacement, PictureWrap, WrapPolygon, WrapSide};
+    let mut file = Changed::new();
+    let at = file.before("图片");
+    let range = Range::new(Position::new(at.block, 0), at);
+    let mut pos = PicturePlacement::on_page(72., 32., PictureWrap::Tight);
+    pos.side = WrapSide::Largest;
+    let poly =
+        WrapPolygon::try_from(vec![(0, 0), (11777, 243), (21600, 21600), (0, 21600)]).unwrap();
+    file.edit(|tx| {
+        tx.format_text(range, |p| {
+            p.image.as_mut().unwrap().placement = Some(pos);
+            p.wrap_polygon = Some(poly.clone().into());
+        })
+    });
+    let mut file = Changed::from(export_as(&file.doc, FileKind::Document).unwrap().bytes);
+    let at = file.before("图片");
+    let range = Range::new(Position::new(at.block, 0), at);
+    file.edit(|tx| {
+        tx.format_text(range, |p| {
+            assert_eq!(p.wrap_polygon.as_deref(), Some(&poly));
+            let picture = p.image.as_mut().unwrap();
+            picture.width *= 1.5;
+            let placement = picture.placement.as_mut().unwrap();
+            assert_eq!(placement.side, WrapSide::Largest);
+            placement.horizontal.1 = kernova_document::PictureOffset::Points(90.);
+            placement.wrap = PictureWrap::Through;
+        })
+    });
+    let parts = file.save();
+    let drawing = paragraph(&parts[BODY], "图片</w:t>");
+    for text in [
+        "wp:wrapThrough",
+        r#"wrapText="largest""#,
+        r#"edited="1""#,
+        r#"x="11777""#,
+        r#"y="243""#,
+        r#"descr="说明 2""#,
+    ] {
+        assert!(drawing.contains(text), "{drawing}");
+    }
+}
+
+#[test]
+fn changing_a_pictures_layer_and_wrap_rewrites_just_the_word_frame() {
+    use kernova_document::{PicturePlacement, PictureWrap};
+    let mut file = Changed::new();
+    let at = file.before("图片");
+    let range = Range::new(Position::new(at.block, 0), at);
+    let mut pos = PicturePlacement::on_page(48., 72., PictureWrap::Tight);
+    pos.distances = [6., 3., 12., 9.];
+    file.edit(|tx| tx.format_text(range, |p| p.image.as_mut().unwrap().placement = Some(pos)));
+    let bytes = export_as(&file.doc, FileKind::Document).unwrap().bytes;
+    let mut file = Changed::from(bytes);
+    assert!(file.before[BODY].contains("wp:wrapTight"));
+    let at = file.before("图片");
+    let range = Range::new(Position::new(at.block, 0), at);
+    pos.layer += 17;
+    pos.wrap = PictureWrap::Through;
+    file.edit(|tx| tx.format_text(range, |p| p.image.as_mut().unwrap().placement = Some(pos)));
+    let parts = file.save();
+    let drawing = paragraph(&parts[BODY], "图片</w:t>");
+    assert!(!drawing.contains("wp:wrapTight"));
+    for key in [
+        r#"relativeHeight="251658257""#,
+        r#"distR="152400""#,
+        "<wp:wrapThrough",
+        "<wp:wrapPolygon",
+        "<wp:start ",
+        "<wp:lineTo ",
+        r#"descr="说明 2""#,
+        r#"<a:srcRect l="10000" r="10000"/>"#,
+    ] {
+        assert!(drawing.contains(key), "{drawing}");
+    }
+    assert_eq!(file.changed(&parts), set(&[BODY]));
+}
+
+#[test]
 fn pictures_keep_how_they_are_drawn() {
     let mut file = Changed::new();
     let at = file.before("图片");
@@ -733,6 +841,7 @@ fn pictures_keep_how_they_are_drawn() {
     file.edit(|tx| {
         let image = tx.add_image(png())?;
         let image = InlineImage {
+            placement: None,
             image,
             width: 10.0,
             height: 5.0,

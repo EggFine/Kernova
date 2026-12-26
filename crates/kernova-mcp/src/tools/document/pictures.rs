@@ -62,7 +62,7 @@ fn insert_image(args: &Args, open: &OpenDocument) -> Result<PreparedEdit, ToolEr
         let mut paragraph = Paragraph::new().with_run(TextRun::styled(
             IMAGE_CHAR.to_string(),
             RunProps {
-                image: Some(shown),
+                image: Some(Box::new(shown)),
                 ..Default::default()
             },
         ));

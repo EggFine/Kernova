@@ -183,12 +183,13 @@ pub fn long_document(what: Long) -> Document {
             pictures += 1;
             let id = builder.add_image(ImageData::new(ImageFormat::Png, vec![pictures as u8; 64]));
             let image = InlineImage {
+                placement: None,
                 image: id,
                 width: 300.0,
                 height: 120.0 + numbers.below(160) as f32,
             };
             let props = RunProps {
-                image: Some(image),
+                image: Some(Box::new(image)),
                 ..RunProps::default()
             };
             let mut paragraph =

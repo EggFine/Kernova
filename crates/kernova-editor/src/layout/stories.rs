@@ -34,8 +34,10 @@ pub(super) struct Stories(RefCell<HashMap<Shown, Rc<DocumentLayout>>>);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Shown {
     story: StoryId,
-    /// The bits of the width.
-    width: u32,
+    edge: PageEdge,
+    // A shared header may appear on sheets of equal text width but
+    // different heights, page margins and distances from the paper edge.
+    geometry: [u32; 8],
     fields: Vec<SharedString>,
 }
 
@@ -59,6 +61,7 @@ impl Stories {
     pub fn get(
         &self,
         story: StoryId,
+        edge: PageEdge,
         geometry: &PageGeometry,
         values: FieldValues,
         source: Source<'_>,
@@ -67,7 +70,18 @@ impl Stories {
         let paragraphs = blocks.iter().filter_map(Block::as_paragraph);
         let shown = Shown {
             story,
-            width: f32::from(geometry.content_width).to_bits(),
+            edge,
+            geometry: [
+                geometry.width,
+                geometry.height,
+                geometry.margin_left,
+                geometry.margin_top,
+                geometry.content_width,
+                geometry.content_height,
+                geometry.header,
+                geometry.footer,
+            ]
+            .map(|length| f32::from(length).to_bits()),
             fields: paragraphs
                 .flat_map(|paragraph: &Paragraph| values.texts(paragraph))
                 .collect(),
@@ -75,7 +89,7 @@ impl Stories {
         if let Some(layout) = self.0.borrow().get(&shown) {
             return Some(layout.clone());
         }
-        let layout = Rc::new(source.story(blocks, geometry, values));
+        let layout = Rc::new(source.story(blocks, geometry, values, Some(edge)));
         let mut kept = self.0.borrow_mut();
         if kept.len() >= MOST_KEPT {
             kept.clear();
@@ -91,7 +105,7 @@ impl Source<'_> {
             content_width: width,
             ..PageGeometry::new(self.doc.page())
         };
-        self.story(blocks, &page, FieldValues::SAMPLE)
+        self.story(blocks, &page, FieldValues::SAMPLE, None)
     }
 }
 
@@ -155,7 +169,7 @@ impl DocumentLayout {
                 text_system,
                 look: &self.look,
             };
-            let Some(layout) = self.stories.get(story, geometry, values, source) else {
+            let Some(layout) = self.stories.get(story, edge, geometry, values, source) else {
                 continue;
             };
             let top = match edge {
@@ -186,10 +200,11 @@ impl DocumentLayout {
     pub(super) fn story_height(
         &self,
         story: StoryId,
+        edge: PageEdge,
         geometry: &PageGeometry,
         source: Source<'_>,
     ) -> Pixels {
-        let layout = (self.stories).get(story, geometry, FieldValues::SAMPLE, source);
+        let layout = (self.stories).get(story, edge, geometry, FieldValues::SAMPLE, source);
         layout.map_or(px(0.), |layout| layout.height())
     }
 }

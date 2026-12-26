@@ -356,6 +356,7 @@ fn random_change(tx: &mut Tx<'_>, kind: usize, rng: &mut Rng) -> Result<(), Edit
             let data = ImageData::from_bytes(crate::image::tests::tiny_png()).unwrap();
             let image = tx.add_image(data)?;
             let shown = InlineImage {
+                placement: None,
                 image,
                 width: 10.0,
                 height: 10.0,

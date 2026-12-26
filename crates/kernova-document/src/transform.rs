@@ -1187,7 +1187,11 @@ impl Part {
     /// Whether text names it.
     fn is_in_runs(&self, runs: &[Run]) -> bool {
         runs.iter().any(|run| match self {
-            Part::Image(id, _) => run.props.image.is_some_and(|image| image.image == *id),
+            Part::Image(id, _) => run
+                .props
+                .image
+                .as_ref()
+                .is_some_and(|image| image.image == *id),
             _ => run.props.style.as_ref().is_some_and(|id| self.is_style(id)),
         })
     }

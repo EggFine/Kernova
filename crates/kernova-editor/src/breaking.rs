@@ -258,7 +258,12 @@ pub fn break_lines(items: &[Item], widths: BreakWidths) -> Vec<BrokenLine> {
     lines
 }
 
-fn break_line(items: &[Item], start: usize, widths: BreakWidths, first: bool) -> BrokenLine {
+pub(crate) fn break_line(
+    items: &[Item],
+    start: usize,
+    widths: BreakWidths,
+    first: bool,
+) -> BrokenLine {
     let (available, offset) = if first {
         (widths.first, widths.first_offset)
     } else {

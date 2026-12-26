@@ -1128,11 +1128,25 @@ impl<'w, 't> Weaver<'w, 't> {
                     }
                     let mut leaf = self.kept_leaf((*b, index)).within(chain);
                     self.restyle_leaf(&mut leaf, source.props(*at), props);
-                    if let (Some(was), Some(now)) = (source.props(*at).image, props.image)
+                    if let (Some(was), Some(now)) = (source.props(*at).picture(), props.picture())
                         && let Item::Elem(elem) = &mut leaf.item
-                        && !is_same_size(&was, &now)
+                        && (!is_same_size(&was, &now)
+                            || was.placement != now.placement
+                            || source.props(*at).wrap_polygon != props.wrap_polygon)
                     {
-                        super::objects::resize(elem, &was, &now);
+                        if !is_same_size(&was, &now) {
+                            super::objects::resize(elem, &was, &now);
+                        }
+                        if was.placement != now.placement
+                            || source.props(*at).wrap_polygon != props.wrap_polygon
+                        {
+                            super::objects::reframe(
+                                elem,
+                                &now,
+                                props.wrap_polygon.as_deref(),
+                                out.now,
+                            );
+                        }
                         leaf.atom = None;
                     }
                     leaves.push(leaf);
@@ -1179,11 +1193,11 @@ impl<'w, 't> Weaver<'w, 't> {
             }
             Letter::Image(id) => {
                 self.finish(text, leaves);
-                let Some(image) = props.image else {
+                let Some(image) = props.picture() else {
                     return Ok(());
                 };
                 let mut chain = chain;
-                let item = match self.copy_of(id, image, out)? {
+                let item = match self.copy_of(id, image, props, out)? {
                     Some((is_in_run, item)) => {
                         // A picture is in a run, or stands beside the runs.
                         if !is_in_run {
@@ -1191,7 +1205,11 @@ impl<'w, 't> Weaver<'w, 't> {
                         }
                         item
                     }
-                    None => match out.new_drawing(self.text.scope(), image)? {
+                    None => match out.new_drawing(
+                        self.text.scope(),
+                        image,
+                        props.wrap_polygon.as_deref(),
+                    )? {
                         Some(elem) => elem.into(),
                         None => return Ok(()),
                     },
@@ -1226,6 +1244,7 @@ impl<'w, 't> Weaver<'w, 't> {
         &mut self,
         id: ImageId,
         now: InlineImage,
+        props: &RunProps,
         out: &mut Out<'_, '_>,
     ) -> Result<Option<(bool, Item)>, DocxError> {
         let Some((text, b, letter)) = self.base.shows(id, self.text.index) else {
@@ -1238,7 +1257,7 @@ impl<'w, 't> Weaver<'w, 't> {
         let Item::Elem(elem) = atom.item else {
             return Ok(None);
         };
-        let Some(was) = source.props(letter).image else {
+        let Some(was) = source.props(letter).picture() else {
             return Ok(None);
         };
         let inline = (atom.chain.last())
@@ -1252,6 +1271,10 @@ impl<'w, 't> Weaver<'w, 't> {
         };
         if !is_same_size(&was, &now) {
             super::objects::resize(&mut copy, &was, &now);
+        }
+        if was.placement != now.placement || source.props(letter).wrap_polygon != props.wrap_polygon
+        {
+            super::objects::reframe(&mut copy, &now, props.wrap_polygon.as_deref(), out.now);
         }
         Ok(Some((inline, copy.into())))
     }

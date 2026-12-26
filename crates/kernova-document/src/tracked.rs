@@ -301,6 +301,7 @@ impl RunProps {
         RunProps {
             link: None,
             image: None,
+            wrap_polygon: None,
             field: None,
             comments: Default::default(),
             tracked: Default::default(),
@@ -312,7 +313,8 @@ impl RunProps {
     pub(crate) fn formatted_as(&self, formatting: &RunProps) -> RunProps {
         RunProps {
             link: self.link.clone(),
-            image: self.image,
+            image: self.image.clone(),
+            wrap_polygon: self.wrap_polygon.clone(),
             field: self.field,
             comments: self.comments.clone(),
             tracked: self.tracked.clone(),

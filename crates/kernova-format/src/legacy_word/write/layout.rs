@@ -2,6 +2,7 @@
 //! as theme links, original style ids and sub-twip sizes. There is no second
 //! text or image payload: references point into the standard Word streams.
 //! Ignore stale metadata if another editor has changed any of those streams.
+use super::binary::ImageLocation;
 use super::{Document, File, Writer};
 use kernova_document::IMAGE_CHAR;
 use serde_json::{Value, json};
@@ -93,7 +94,7 @@ fn unpack(bytes: &[u8]) -> Option<String> {
                 }
             }
             '\x15' => {}
-            '\x01' => text.push(IMAGE_CHAR),
+            '\x01' | '\x08' => text.push(IMAGE_CHAR),
             '\x0b' => text.push('\n'),
             c => text.push(c),
         }
@@ -125,7 +126,7 @@ pub(in crate::legacy_word) fn restore(bytes: &[u8]) -> Option<Document> {
     let data = read("Data", bytes.len()).unwrap_or_default();
     let (mut model, images): (
         Value,
-        std::collections::BTreeMap<kernova_document::ImageId, (usize, usize)>,
+        std::collections::BTreeMap<kernova_document::ImageId, ImageLocation>,
     ) = serde_json::from_slice(&layout).ok()?;
     let mut room = word.len();
     walk(&mut model, |_, _, text| {
@@ -139,11 +140,15 @@ pub(in crate::legacy_word) fn restore(bytes: &[u8]) -> Option<Document> {
     if images.len() != doc.images().len() {
         return None;
     }
-    let mut room = data.len();
-    for (id, (at, len)) in images {
+    let mut room = data.len() + word.len();
+    for (id, location) in images {
+        let (stream, at, len) = match location {
+            ImageLocation::Data(at, len) => (&data, at, len),
+            ImageLocation::Word { at, len } => (&word, at, len),
+        };
         room = room.checked_sub(len)?;
         doc.image(id)?;
-        doc.set_image_bytes(id, data.get(at..)?.get(..len)?);
+        doc.set_image_bytes(id, stream.get(at..)?.get(..len)?);
     }
     // A stale side stream must never mask an external edit, even one
     // changing only the formatting or the headers.

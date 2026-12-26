@@ -7,6 +7,7 @@
 //! localized style names that Chinese-locale Word and WPS write, and reports
 //! what it had to drop or approximate as warnings.
 
+mod anchor;
 mod export;
 mod import;
 mod patch;
@@ -16,6 +17,20 @@ mod vocab;
 
 use kernova_document::{Document, Imported, SourceFile};
 use kernova_ooxml::{OpcError, package, xml};
+
+/// A drawing fragment for a picture whose relationship belongs to the
+/// caller's package, used by the legacy Word converter.
+pub fn picture_drawing(
+    image: &kernova_document::InlineImage,
+    rel: &str,
+    name: &str,
+    id: u32,
+    outline: Option<&kernova_document::WrapPolygon>,
+) -> String {
+    let mut writer = xml::Writer::fragment();
+    export::write_picture(&mut writer, image, rel, name, id, None, outline);
+    writer.finish()
+}
 
 /// Why a DOCX file could not be read or written.
 ///

@@ -10,7 +10,7 @@ license.workspace = true
 kernova-history.workspace = true
 kernova-review.workspace = true
 kernova-theme.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 thiserror.workspace = true
 
 [dev-dependencies]

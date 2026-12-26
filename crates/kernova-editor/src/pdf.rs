@@ -97,8 +97,17 @@ pub fn export_pdf(
         if let Some(comments) = &comments {
             comments.begin_page(&mut surface, index, &page.geometry);
         }
+        let stories = layout.page_stories(index, doc, fonts, text_system);
+        // Watermarks anchored in a header belong under the body as well.
+        for story in &stories {
+            let corner = Transform::from_translate(pt(story.at.x), pt(story.at.y));
+            surface.push_transform(&corner);
+            writer.floating(&mut surface, &story.layout.pages[0], true);
+            surface.pop();
+        }
+        writer.floating(&mut surface, page, true);
         writer.page(&mut surface, page, markup);
-        for story in layout.page_stories(index, doc, fonts, text_system) {
+        for story in &stories {
             let corner = Transform::from_translate(pt(story.at.x), pt(story.at.y));
             surface.push_transform(&corner);
             writer.page(&mut surface, &story.layout.pages[0], markup);
@@ -201,6 +210,32 @@ impl<'a> Writer<'a> {
         for repeated in &page.repeated {
             self.lines(surface, &repeated.cells, &repeated.lines);
         }
+        self.floating(surface, page, false);
+    }
+
+    fn floating(&mut self, surface: &mut Surface<'_>, page: &Page, behind: bool) {
+        for pic in page.floating.iter().filter(|pic| pic.behind() == behind) {
+            self.draw_picture(surface, pic.image, pic.bounds, pic.mark);
+        }
+    }
+
+    fn draw_picture(
+        &mut self,
+        surface: &mut Surface<'_>,
+        id: ImageId,
+        rect: gpui_kit::Bounds<Pixels>,
+        mark: Option<ImageMark>,
+    ) {
+        let (w, h) = (pt(rect.size.width), pt(rect.size.height));
+        let (Some(image), Some(size)) = (self.image(id), Size::from_wh(w, h)) else {
+            return;
+        };
+        surface.push_transform(&Transform::from_translate(pt(rect.left()), pt(rect.top())));
+        surface.draw_image(image, size);
+        if let Some(mark) = mark {
+            image_mark(surface, mark, w, h);
+        }
+        surface.pop();
     }
 
     fn lines(&mut self, surface: &mut Surface<'_>, cells: &[CellBox], lines: &[PlacedLine]) {
@@ -229,22 +264,11 @@ impl<'a> Writer<'a> {
             self.glyphs.piece(surface, piece, text, left, baseline);
         }
         for image in &line.images {
-            let Some(picture) = self.image(image.image) else {
-                continue;
-            };
-            let (Some(size), x, y) = (
-                Size::from_wh(pt(image.width), pt(image.height)),
-                pt(left + image.x),
-                pt(baseline - image.height),
-            ) else {
-                continue;
-            };
-            surface.push_transform(&Transform::from_translate(x, y));
-            surface.draw_image(picture, size);
-            if let Some(mark) = image.mark {
-                image_mark(surface, mark, pt(image.width), pt(image.height));
-            }
-            surface.pop();
+            let rect = gpui_kit::Bounds::new(
+                gpui_kit::point(left + image.x, baseline - image.height),
+                gpui_kit::size(image.width, image.height),
+            );
+            self.draw_picture(surface, image.image, rect, image.mark);
         }
         if placed.line == 0 {
             if let Some(marker) = &paragraph.marker {

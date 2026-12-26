@@ -51,6 +51,8 @@ impl PageGeometry {
 /// is while the document changes around it.
 #[derive(Clone, Debug)]
 pub struct Page {
+    /// In drawing order within each layer, in unzoomed page coordinates.
+    pub floating: Vec<super::FloatingPicture>,
     /// Its paper and margins.
     pub geometry: PageGeometry,
     /// The parts of the page that text runs down, in reading order. There is
@@ -168,6 +170,7 @@ pub(super) struct Filled {
 
 /// The text to place on pages.
 pub(super) struct Flow<'a> {
+    pub floating: &'a [super::FloatingPicture],
     pub blocks: &'a [BlockLayout],
     pub tables: &'a HashMap<TableId, Rc<TableLayout>>,
     pub sections: &'a [SectionLayout],
@@ -198,6 +201,7 @@ impl Flow<'_> {
             flow: self,
             filled: Filled {
                 page: Page {
+                    floating: self.floating.to_vec(),
                     geometry,
                     regions: Vec::new(),
                     lines: Vec::new(),
@@ -398,6 +402,7 @@ impl Filling<'_> {
         let unbroken = paragraph.unbroken(at.line);
         let end = self.lines_here(paragraph, unbroken.clone());
         for (index, line) in paragraph.lines[..end].iter().enumerate().skip(at.line) {
+            self.y = self.line_top(self.y, line);
             if index == 0 {
                 let place = (at.block, self.filled.page.lines.len());
                 self.filled.first_lines.push(place);
@@ -429,6 +434,19 @@ impl Filling<'_> {
         })
     }
 
+    fn line_top(&self, y: Pixels, line: &super::LineLayout) -> Pixels {
+        if self.flow.floating.is_empty() {
+            return y;
+        }
+        let at = self.region.origin + point(px(0.), y);
+        let (top, _) = self.filled.page.line_room(at, line, None);
+        if top == at.y {
+            y
+        } else {
+            top - self.region.top()
+        }
+    }
+
     /// Up to which of a paragraph's lines go here: as many as fit, unless
     /// the paragraph has rules against breaking there. A page that has no
     /// place to break by the rules breaks where it is full.
@@ -436,6 +454,7 @@ impl Filling<'_> {
         let mut y = self.y;
         let fit = (paragraph.lines[lines.clone()].iter())
             .take_while(|line| {
+                y = self.line_top(y, line);
                 let fits = y == self.top || y + line.height <= self.region.size.height;
                 y += line.height;
                 fits
@@ -600,6 +619,23 @@ impl Filling<'_> {
             let height = table.height_of(band.clone());
             let start = first + table.first_block(row);
             self.look_at(first + table.first_block(band.end).max(1) - 1);
+            if !self.flow.floating.is_empty() {
+                let here = self.here();
+                let top = self
+                    .filled
+                    .page
+                    .table_top(here, self.region.size.width, height);
+                if top > here.y {
+                    self.y += top - here.y;
+                    if self.overflows(height) {
+                        ended = Some(FlowPoint {
+                            block: start,
+                            line: 0,
+                        });
+                        break;
+                    }
+                }
+            }
             if !starts_page
                 && (self.overflows(height) || !self.kept && !self.has_room_to_keep(start))
             {
@@ -660,6 +696,8 @@ mod tests {
     /// `broken`th.
     fn paragraph(id: u64, lines: usize, broken: Option<usize>) -> BlockLayout {
         let line = |index| LineLayout {
+            cell_gap: px(0.),
+            indents: px(0.)..px(400.),
             range: index..index + 1,
             left: px(0.),
             positions: vec![(index, px(0.)), (index + 1, px(10.))],
@@ -707,6 +745,7 @@ mod tests {
     /// The first page from `from` on.
     fn fill(blocks: &[BlockLayout], sections: &[SectionLayout], from: FlowPoint) -> Filled {
         let flow = Flow {
+            floating: &[],
             blocks,
             tables: &HashMap::new(),
             sections,
@@ -922,6 +961,7 @@ mod tests {
             let mut before = None;
             let tables = HashMap::new();
             let flow = Flow {
+                floating: &[],
                 blocks,
                 tables: &tables,
                 sections,

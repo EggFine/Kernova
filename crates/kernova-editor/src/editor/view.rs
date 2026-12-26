@@ -365,6 +365,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Frame {
         let layout = self.laid_out(window);
+        let previous_view = (self.viewport, self.scroll);
         self.resize_view(&layout, bounds);
         let fonts = self.font_book(window);
         let text = (self.text_view()).unwrap_or_else(|| TextView::body(layout.clone()));
@@ -388,6 +389,11 @@ impl Editor {
             self.reveal(&layout, self.selection.head, self.selection.upstream);
         }
         self.clamp_scroll(&layout);
+        // The sibling layout button was positioned before this prepaint.
+        // Invalidate it after the frame so resize cannot consume the update.
+        if previous_view != (self.viewport, self.scroll) && self.can_float_picture() {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let pages = (layout.page_count(), self.current_page());
         if pages != self.pages_reported {
             self.pages_reported = pages;
@@ -434,7 +440,13 @@ impl Editor {
             caret_metrics,
             images: self.gpui_images(),
             picture: self.picture_frame(),
-            picture_cursor: self.picture_cursor,
+            picture_cursor: match self.drag {
+                Some(Drag::MovePicture(drag)) if drag.copies => {
+                    Some(gpui_kit::CursorStyle::DragCopy)
+                }
+                Some(Drag::MovePicture(_)) => Some(gpui_kit::CursorStyle::ClosedHand),
+                _ => self.picture_cursor,
+            },
             editing,
             page_stories,
             edge_marks,
@@ -700,11 +712,12 @@ mod tests {
             ..RunProps::default()
         };
         let picture = RunProps {
-            image: Some(InlineImage {
+            image: Some(Box::new(InlineImage {
+                placement: None,
                 image: ImageId(1),
                 width: 300.0,
                 height: 200.0,
-            }),
+            })),
             ..RunProps::default()
         };
         let mut builder = Document::builder();

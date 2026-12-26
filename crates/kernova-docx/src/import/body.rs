@@ -663,6 +663,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             Some(field) => {
                 field.shown = true;
                 props.image = None;
+                props.wrap_polygon = None;
                 props.field = field.shows;
                 Run::styled(IMAGE_CHAR.to_string(), props)
             }
@@ -803,11 +804,12 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             return;
         };
         let mut props = props.clone();
-        props.image = Some(InlineImage {
+        props.image = Some(Box::new(InlineImage {
+            placement: None,
             image: self.builder.add_image(data),
             width: width.min(MAX_EXTENT) as f32,
             height: height.min(MAX_EXTENT) as f32,
-        });
+        }));
         self.emit(out, &IMAGE_CHAR.to_string(), &props, link);
     }
 
@@ -834,12 +836,20 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 .and_then(|data| data.child("pic:pic"))
                 .and_then(|picture| descendant(picture, "a:blip"))
                 .and_then(|blip| blip.attr("r:embed").or_else(|| blip.attr("r:link")));
-            let shown = picture.and_then(|id| self.show_picture(id, size, out, props, link));
+            let placement = floating.then(|| crate::anchor::read(frame)).flatten();
+            let mut drawing_props = props.clone();
+            if placement.is_some_and(|pos| pos.wrap.uses_contour()) {
+                drawing_props.wrap_polygon = crate::anchor::edited_outline(frame).map(Arc::new);
+            }
+            let shown = picture
+                .and_then(|id| self.show_picture(id, size, placement, out, &drawing_props, link));
             if shown.is_some() && descendant(frame, "a:srcRect").is_some_and(cropped) {
                 self.warnings.add(Warning::CroppedPictures);
             }
             match shown {
-                Some(()) if floating => self.warnings.add(Warning::FloatingImages),
+                Some(()) if floating && placement.is_none() => {
+                    self.warnings.add(Warning::FloatingImages)
+                }
                 Some(()) => {}
                 None => self.card(frame, size, floating, out, props, link),
             }
@@ -860,7 +870,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         let size = shape.and_then(|shape| vml_size(shape.attr("style")?));
         let shown = data
             .and_then(|data| data.attr("r:id"))
-            .and_then(|id| self.show_picture(id, size, out, props, link));
+            .and_then(|id| self.show_picture(id, size, None, out, props, link));
         if shown.is_none() {
             let shape = (pict.elements()).find(|shape| shape.attr("style").is_some());
             // A definition that nothing uses is not to be seen.
@@ -884,6 +894,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         &mut self,
         id: &str,
         size: Option<(f64, f64)>,
+        placement: Option<kernova_document::PicturePlacement>,
         out: &mut Paragraph,
         props: &RunProps,
         link: Option<&str>,
@@ -907,11 +918,12 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                 |(w, h)| (w.min(MAX_EXTENT) as f32, h.min(MAX_EXTENT) as f32),
             );
         let mut props = props.clone();
-        props.image = Some(InlineImage {
+        props.image = Some(Box::new(InlineImage {
+            placement,
             image,
             width,
             height,
-        });
+        }));
         self.emit(out, &IMAGE_CHAR.to_string(), &props, link);
         Some(())
     }

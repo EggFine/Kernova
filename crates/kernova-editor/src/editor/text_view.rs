@@ -41,18 +41,38 @@ impl TextView {
         self.on.map_or(Point::default(), |(_, corner)| corner)
     }
 
+    /// The active story's own page for this sheet of the document.
+    pub(super) fn sheet(&self, page: usize) -> Option<&crate::layout::Page> {
+        let page = match self.on {
+            Some((on, _)) => (on == page).then_some(0),
+            None => Some(page),
+        };
+        self.layout.pages.get(page?).map(Rc::as_ref)
+    }
+
     /// Pictures in page coordinates, including the offset of a header or
     /// footer. Two copies of the same image can be next to each other.
     pub(super) fn pictures_on(
         &self,
         page: usize,
     ) -> impl Iterator<Item = (Position, Bounds<Pixels>)> + '_ {
-        let page = match self.on {
-            Some((on, _)) => (on == page).then_some(0),
-            None => Some(page),
-        };
         let corner = self.corner();
-        page.and_then(|i| self.layout.pages.get(i))
+        let page = self.sheet(page);
+        let floating = move |behind| {
+            page.into_iter().flat_map(move |page| {
+                page.floating
+                    .iter()
+                    .rev()
+                    .filter(move |pic| pic.behind() == behind)
+                    .map(move |pic| {
+                        (
+                            self.layout.position_of(pic.block, pic.offset),
+                            Bounds::new(pic.bounds.origin + corner, pic.bounds.size),
+                        )
+                    })
+            })
+        };
+        let inline = page
             .into_iter()
             .flat_map(|page| &page.lines)
             .flat_map(move |placed| {
@@ -64,7 +84,9 @@ impl TextView {
                         + point(line.left + image.x, line.baseline - image.height);
                     (pos, Bounds::new(at, size(image.width, image.height)))
                 })
-            })
+            });
+        // Hit testing goes from the frontmost layer towards the paper.
+        floating(false).chain(inline).chain(floating(true))
     }
 
     fn page(&self, page: usize) -> usize {

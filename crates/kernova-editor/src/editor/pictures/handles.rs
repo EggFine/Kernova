@@ -6,7 +6,9 @@ use gpui_kit::{fill, outline, rgb, rgba};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PictureFrame {
-    bounds: Bounds<Pixels>,
+    pub(crate) moving: Option<ImageId>,
+    guides: [Option<Bounds<Pixels>>; 2],
+    pub(crate) bounds: Bounds<Pixels>,
     crop: bool,
     preview: Option<Bounds<Pixels>>,
 }
@@ -96,6 +98,9 @@ impl PictureFrame {
     }
 
     pub(crate) fn paint(self, window: &mut Window) {
+        for line in self.guides.into_iter().flatten() {
+            window.paint_quad(fill(line, rgb(0x09ae84)));
+        }
         let bounds = self.preview.unwrap_or(self.bounds);
         let color = if self.crop {
             rgb(0x192624)
@@ -195,13 +200,27 @@ impl PictureDrag {
         } else {
             let points =
                 |length: Pixels| f32::from(length) / crate::layout::PX_PER_PT / editor.zoom;
-            editor.resize_picture(points(new.size.width), points(new.size.height), window, cx);
+            if self.picture.placement.is_some() {
+                editor.resize_floating(new, self.picture, window, cx);
+            } else {
+                editor.resize_picture(points(new.size.width), points(new.size.height), window, cx);
+            }
         }
     }
 }
 
 impl Editor {
     pub(in crate::editor) fn picture_frame(&self) -> Option<PictureFrame> {
+        if let Some(Drag::MovePicture(drag)) = self.drag {
+            let preview = drag.preview(self)?;
+            return Some(PictureFrame {
+                moving: Some(preview.image),
+                bounds: preview.bounds,
+                guides: preview.guides,
+                crop: false,
+                preview: None,
+            });
+        }
         if let Some(Drag::Picture(drag)) = self.drag {
             return Some(drag.frame);
         }
@@ -218,6 +237,8 @@ impl Editor {
                 );
                 if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
                     return Some(PictureFrame {
+                        moving: None,
+                        guides: [None, None],
                         bounds,
                         crop: self.cropping,
                         preview: None,
@@ -243,9 +264,35 @@ impl Editor {
     fn hit_picture(&self, at: Point<Pixels>) -> Option<Position> {
         let layout = self.layout.as_ref()?;
         let (page, pos) = self.on_page(layout, self.to_content(at));
-        self.text_view()?
-            .pictures_on(page)
-            .find(|(_, rect)| rect.contains(&pos))
+        let text = self.text_view()?;
+        let sheet = text.sheet(page)?;
+        let local = pos - text.corner();
+        // A line may pass through the opening of a picture or in front
+        // of a watermark. Let those glyphs receive the click and caret.
+        let mut over_text = None;
+        text.pictures_on(page)
+            .find(|(at, rect)| {
+                if !rect.contains(&pos) {
+                    return false;
+                }
+                if !sheet.floating.iter().any(|pic| {
+                    (pic.wrap.uses_contour() || pic.behind())
+                        && text.layout().position_of(pic.block, pic.offset) == *at
+                }) {
+                    return true;
+                }
+                !*over_text.get_or_insert_with(|| {
+                    sheet.lines.iter().any(|line| {
+                        let row = line.layout();
+                        local.y >= line.at.y
+                            && local.y < line.at.y + row.height
+                            && row.pieces.iter().any(|piece| {
+                                let left = line.at.x + row.left + piece.x;
+                                local.x >= left && local.x < left + piece.glyphs.width
+                            })
+                    })
+                })
+            })
             .map(|(pos, _)| pos)
     }
 
@@ -254,7 +301,7 @@ impl Editor {
             return Some(handle.cursor());
         }
         self.picture_at(self.hit_picture(at)?)?;
-        Some(CursorStyle::Arrow)
+        Some(CursorStyle::OpenHand)
     }
 
     pub(in crate::editor) fn click_picture(

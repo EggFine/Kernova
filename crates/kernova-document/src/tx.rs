@@ -606,7 +606,7 @@ impl<'a> Tx<'a> {
     ) -> Result<Position, EditError> {
         let (_, paragraph) = self.doc.checked(at)?;
         let mut props = paragraph.props_at(at.offset);
-        props.image = Some(image);
+        props.image = Some(Box::new(image));
         self.insert_text_with(at, &IMAGE_CHAR.to_string(), props)
     }
 

@@ -211,6 +211,9 @@ impl Editor {
     }
 
     pub(super) fn move_left(&mut self, _: &MoveLeft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nudge_picture(-1., 0., window, cx) {
+            return;
+        }
         self.horizontal(false, false, false, window, cx);
     }
 
@@ -220,14 +223,23 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.nudge_picture(1., 0., window, cx) {
+            return;
+        }
         self.horizontal(true, false, false, window, cx);
     }
 
     pub(super) fn move_up(&mut self, _: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nudge_picture(0., -1., window, cx) {
+            return;
+        }
         self.vertical(-1, false, window, cx);
     }
 
     pub(super) fn move_down(&mut self, _: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nudge_picture(0., 1., window, cx) {
+            return;
+        }
         self.vertical(1, false, window, cx);
     }
 

@@ -36,9 +36,18 @@ pub(super) fn put32(bytes: &mut [u8], at: usize, n: u32) {
     bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
 }
 
+/// Existing inline references are two-element arrays in the layout stream.
+/// Delayed OfficeArt blips instead have offsets in WordDocument.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub(super) enum ImageLocation {
+    Data(usize, usize),
+    Word { at: usize, len: usize },
+}
+
 #[derive(Default)]
 pub(super) struct File {
-    pub images: BTreeMap<ImageId, (usize, usize)>,
+    pub images: BTreeMap<ImageId, ImageLocation>,
     pub spans: BTreeMap<u64, Vec<(usize, usize)>>,
     pub word: Vec<u8>,
     pub table: Vec<u8>,

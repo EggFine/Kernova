@@ -20,6 +20,86 @@ fn emu(points: f32) -> f64 {
     }
 }
 
+/// Change only the positioning of the existing drawing. Keep its original
+/// graphic, relationship, crop, alternative text, effects and extension data.
+pub(super) fn reframe(
+    elem: &mut Elem,
+    now: &InlineImage,
+    outline: Option<&kernova_document::WrapPolygon>,
+    doc: &kernova_document::Document,
+) {
+    elem.walk_mut(&mut |frame| {
+        if !(frame.is("wp:anchor") || frame.is("wp:inline")) {
+            return;
+        }
+        let name = if now.placement.is_some() {
+            "wp:anchor"
+        } else {
+            "wp:inline"
+        };
+        let template = made(frame.scope(), name, |w| {
+            let name = crate::anchor::open(
+                w,
+                now.placement,
+                doc.image(now.image).map(|data| &data.bytes),
+                outline,
+                "0",
+                "0",
+            );
+            w.close(name);
+        });
+        frame.rename(name);
+        if now.placement.is_none() {
+            for attr in [
+                "simplePos",
+                "relativeHeight",
+                "behindDoc",
+                "locked",
+                "layoutInCell",
+                "allowOverlap",
+                "hidden",
+            ] {
+                frame.remove_attr(attr);
+            }
+        }
+        for (key, value) in template.attrs() {
+            frame.set_attr(key, value);
+        }
+        for child in [
+            "wp:simplePos",
+            "wp:positionH",
+            "wp:positionV",
+            "wp:wrapSquare",
+            "wp:wrapTopAndBottom",
+            "wp:wrapNone",
+            "wp:wrapTight",
+            "wp:wrapThrough",
+        ] {
+            frame.remove(child);
+            if let Some(value) = template.child(child) {
+                frame.insert_ordered(
+                    value.clone(),
+                    &[
+                        "wp:simplePos",
+                        "wp:positionH",
+                        "wp:positionV",
+                        "wp:extent",
+                        "wp:effectExtent",
+                        "wp:wrapSquare",
+                        "wp:wrapTight",
+                        "wp:wrapThrough",
+                        "wp:wrapTopAndBottom",
+                        "wp:wrapNone",
+                        "wp:docPr",
+                        "wp:cNvGraphicFramePr",
+                        "a:graphic",
+                    ],
+                );
+            }
+        }
+    });
+}
+
 /// Makes the element that shows a picture or an object as large as `now`,
 /// where it was as large as `was`.
 pub(super) fn resize(elem: &mut Elem, was: &InlineImage, now: &InlineImage) {

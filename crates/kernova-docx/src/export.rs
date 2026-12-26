@@ -63,10 +63,8 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
             package.add(&format!("word/_rels/{}.rels", part.name), rels)?;
         }
     }
-    for (id, (_, part)) in &pictures.parts {
-        if let Some(image) = doc.image(*id) {
-            package.add_stored(&format!("word/{part}"), &image.bytes)?;
-        }
+    for part in pictures.parts.values() {
+        package.add_stored(&format!("word/{}", part.path), &part.bytes)?;
     }
     package.add("word/styles.xml", &styles_part(doc, !comments.is_empty()))?;
     package.add("word/settings.xml", &settings_part(doc))?;
@@ -134,18 +132,24 @@ impl Links {
             .iter()
             .map(|(id, kind, target, external)| (*id, *kind, target.as_str(), *external));
         let images = images.iter().filter_map(|image| {
-            let (id, part) = pictures.parts.get(image)?;
-            Some((id.as_str(), REL_IMAGE, part.as_str(), false))
+            let part = pictures.parts.get(image)?;
+            Some((part.rel.as_str(), REL_IMAGE, part.path.as_str(), false))
         });
         let rels: Vec<_> = links.chain(images).collect();
         (!rels.is_empty()).then(|| relationships(rels))
     }
 }
 
+struct PicturePart {
+    rel: String,
+    path: String,
+    bytes: std::sync::Arc<[u8]>,
+}
+
 /// The pictures the document shows, each a part of the package.
 struct Pictures {
     /// The relationship id and the part name, from `word/`, of each picture.
-    parts: BTreeMap<ImageId, (String, String)>,
+    parts: BTreeMap<ImageId, PicturePart>,
     /// The last `wp:docPr` id given; each drawing needs its own.
     last_drawing: u32,
 }
@@ -159,7 +163,14 @@ impl Pictures {
             .zip(1..)
             .map(|((id, image), n)| {
                 let part = format!("media/image{n}.{}", image.format.extension());
-                (id, (format!("rIdImage{n}"), part))
+                (
+                    id,
+                    PicturePart {
+                        rel: format!("rIdImage{n}"),
+                        path: part,
+                        bytes: image.bytes.clone(),
+                    },
+                )
             })
             .collect();
         Pictures {
@@ -301,8 +312,8 @@ fn document_rels(
             .iter()
             .map(|(id, kind, target, external)| (*id, *kind, target.as_str(), *external)),
     );
-    for (id, part) in pictures.parts.values() {
-        rels.push((id, REL_IMAGE, part, false));
+    for part in pictures.parts.values() {
+        rels.push((&part.rel, REL_IMAGE, &part.path, false));
     }
     for part in parts {
         rels.push((&part.id, part.relation, &part.name, false));
@@ -788,7 +799,7 @@ fn write_run(w: &mut Writer, run: &Run, tracked: &Tracked, pictures: &mut Pictur
     write_run_props(w, &run.props, true, Some(tracked));
     if let Some(image) = &run.props.image {
         for _ in run.text.chars() {
-            write_drawing(w, image, pictures);
+            write_drawing(w, image, run.props.wrap_polygon.as_deref(), pictures);
         }
         w.close("w:r");
         return;
@@ -967,18 +978,39 @@ const MAX_EXTENT_EMU: u64 = 27_273_042_316_900;
 
 /// An inline image as DrawingML, in the form Word writes a picture placed
 /// in line with text.
-fn write_drawing(w: &mut Writer, image: &InlineImage, pictures: &mut Pictures) {
-    let Some((rel, part)) = pictures.parts.get(&image.image).cloned() else {
+fn write_drawing(
+    w: &mut Writer,
+    image: &InlineImage,
+    outline: Option<&kernova_document::WrapPolygon>,
+    pictures: &mut Pictures,
+) {
+    let Some(part) = pictures.parts.get(&image.image) else {
         return;
     };
     pictures.last_drawing += 1;
-    let file = part.rsplit('/').next().unwrap_or_default();
-    write_picture(w, image, &rel, file, pictures.last_drawing);
+    let file = part.path.rsplit('/').next().unwrap_or_default();
+    write_picture(
+        w,
+        image,
+        &part.rel,
+        file,
+        pictures.last_drawing,
+        Some(&part.bytes),
+        outline,
+    );
 }
 
 /// The same for the picture related as `rel`, whose file is called `file`.
 /// `id` is the number of the drawing.
-pub(crate) fn write_picture(w: &mut Writer, image: &InlineImage, rel: &str, file: &str, id: u32) {
+pub(crate) fn write_picture(
+    w: &mut Writer,
+    image: &InlineImage,
+    rel: &str,
+    file: &str,
+    id: u32,
+    bytes: Option<&std::sync::Arc<[u8]>>,
+    outline: Option<&kernova_document::WrapPolygon>,
+) {
     let id = id.to_string();
     // DrawingML extents run from 0 to 27 273 042 316 900; Word refuses the
     // file over anything else, NaN and infinity included.
@@ -990,16 +1022,7 @@ pub(crate) fn write_picture(w: &mut Writer, image: &InlineImage, rel: &str, file
     let (cx, cy) = (emu(image.width), emu(image.height));
     let name = format!("图片 {id}");
     w.open("w:drawing", &[]);
-    w.open(
-        "wp:inline",
-        &[
-            ("distT", "0"),
-            ("distB", "0"),
-            ("distL", "0"),
-            ("distR", "0"),
-        ],
-    );
-    w.empty("wp:extent", &[("cx", &cx), ("cy", &cy)]);
+    let frame = crate::anchor::open(w, image.placement, bytes, outline, &cx, &cy);
     w.empty("wp:docPr", &[("id", &id), ("name", &name)]);
     w.open("wp:cNvGraphicFramePr", &[]);
     w.empty("a:graphicFrameLocks", &[("noChangeAspect", "1")]);
@@ -1029,7 +1052,7 @@ pub(crate) fn write_picture(w: &mut Writer, image: &InlineImage, rel: &str, file
     w.close("pic:pic");
     w.close("a:graphicData");
     w.close("a:graphic");
-    w.close("wp:inline");
+    w.close(frame);
     w.close("w:drawing");
 }
 
