@@ -64,7 +64,7 @@
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/EggFine/Kernova/releases/latest) 下载 Windows x64 压缩包。0.3.1 对应 [`Kernova-v0.3.1-windows-x64.zip`](https://github.com/EggFine/Kernova/releases/download/v0.3.1/Kernova-v0.3.1-windows-x64.zip)。
+1. 从 [GitHub Releases](https://github.com/EggFine/Kernova/releases/latest) 下载 Windows x64 压缩包。0.3.2 对应 [`Kernova-v0.3.2-windows-x64.zip`](https://github.com/EggFine/Kernova/releases/download/v0.3.2/Kernova-v0.3.2-windows-x64.zip)。
 2. 解压后运行 `Kernova.exe`。当前程序没有代码签名，若 Windows 提示未知发布者，请先核实下载来源。
 3. 在开始页新建文件，或把文件拖进窗口。「设置 → 关于」里可以检查更新，也可以关闭每日自动检查。
 
@@ -82,7 +82,7 @@
 
 ### Word 97–2003 文档
 
-**开发版** 可以直接打开、编辑并保存 `.doc`，无需安装 Microsoft Word 或 LibreOffice。按 `Ctrl+S` 保存到原文件，按 `F12` 另存为 `.doc`、`.docx` 或 `.knd`。已发布的 0.3.1 仅支持导入 `.doc`。
+从 **0.3.2** 起，可以直接打开、编辑并保存 `.doc`，无需安装 Microsoft Word 或 LibreOffice。按 `Ctrl+S` 保存到原文件，按 `F12` 另存为 `.doc`、`.docx` 或 `.knd`。
 
 支持等宽分栏、手动分栏符、表格、列表、内嵌图片、页眉页脚、单段纯文字脚注和尾注、常见文字批注和插入或删除修订。窗口能容纳两页同尺寸纸张时会并排显示，可在「视图」中选择「单页」。
 
