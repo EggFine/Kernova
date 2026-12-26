@@ -72,7 +72,7 @@
 
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/EggFine/Kernova/releases/latest) 下载 Windows x64 压缩包。0.3.3 对应 [`Kernova-v0.3.3-windows-x64.zip`](https://github.com/EggFine/Kernova/releases/download/v0.3.3/Kernova-v0.3.3-windows-x64.zip)。
+1. 从 [GitHub Releases](https://github.com/EggFine/Kernova/releases/latest) 下载 Windows x64 压缩包。0.3.4 对应 [`Kernova-v0.3.4-windows-x64.zip`](https://github.com/EggFine/Kernova/releases/download/v0.3.4/Kernova-v0.3.4-windows-x64.zip)。
 2. 解压后运行 `Kernova.exe`。当前程序没有代码签名，若 Windows 提示未知发布者，请先核实下载来源。
 3. 在开始页新建文件，或把文件拖进窗口。「设置 → 关于」里可以检查更新，也可以关闭每日自动检查。
 
