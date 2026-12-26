@@ -4233,7 +4233,7 @@ dependencies = [
 
 [[package]]
 name = "kernova"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4261,7 +4261,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-ai"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-channel",
  "rustls",
@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-chart"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-drawing",
  "kernova-history",
@@ -4281,7 +4281,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-connect"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-channel",
  "kernova-ai",
@@ -4293,7 +4293,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-document"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-history",
  "kernova-review",
@@ -4305,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-docx"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-document",
  "kernova-ooxml",
@@ -4316,7 +4316,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-drawing"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "fontdb 0.24.0",
  "kernova-theme",
@@ -4329,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-editor"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "accesskit_consumer 0.39.3",
  "fontdb 0.24.0",
@@ -4357,7 +4357,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-format"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "cfb",
  "image",
@@ -4384,14 +4384,14 @@ dependencies = [
 
 [[package]]
 name = "kernova-history"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "kernova-markdown"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-document",
  "pulldown-cmark",
@@ -4399,7 +4399,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-mcp"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-channel",
  "interprocess",
@@ -4418,7 +4418,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-ooxml"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "flate2",
  "kernova-drawing",
@@ -4430,7 +4430,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-pdf"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "flate2",
  "hayro-interpret",
@@ -4440,7 +4440,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-pptx"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-drawing",
  "kernova-ooxml",
@@ -4451,7 +4451,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-review"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-history",
  "serde",
@@ -4460,7 +4460,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-shapes"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-document",
  "kernova-drawing",
@@ -4473,7 +4473,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-sheet"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "encoding_rs",
  "fancy-regex",
@@ -4495,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-slides"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-document",
  "kernova-drawing",
@@ -4510,7 +4510,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-theme"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4518,7 +4518,7 @@ dependencies = [
 
 [[package]]
 name = "kernova-xlsx"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "kernova-document",
  "kernova-ooxml",
