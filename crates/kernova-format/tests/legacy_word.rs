@@ -8,6 +8,270 @@ use std::path::Path;
 const WORD: &[u8] = include_bytes!("fixtures/word97.doc");
 
 #[test]
+fn floating_pictures_round_trip_in_native_doc_and_docx() {
+    use kernova_document::{
+        Document, ImageData, InlineImage, Origin, PictureOffset, PicturePlacement,
+        PictureReference, PictureWrap,
+    };
+    let mut doc = Document::new();
+    let bytes = kernova_document::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==").unwrap();
+    let start = doc.start();
+    doc.edit(Origin::User, |tx| {
+        let image = tx.add_image(ImageData::from_bytes(bytes).unwrap())?;
+        let mut at = tx.insert_text(start, "图前")?;
+        for mode in [
+            PictureWrap::Square,
+            PictureWrap::TopBottom,
+            PictureWrap::Front,
+            PictureWrap::Behind,
+            PictureWrap::Tight,
+            PictureWrap::Through,
+        ] {
+            let mut pos = PicturePlacement::on_page(48., 72., mode);
+            if mode == PictureWrap::Behind {
+                pos.horizontal = (PictureReference::Margin, PictureOffset::End);
+                pos.vertical = (PictureReference::Paragraph, PictureOffset::Points(-12.));
+                pos.distances = [6., 3., 8., 3.];
+            }
+            at = tx.insert_image(
+                at,
+                InlineImage {
+                    image,
+                    width: 18.,
+                    height: 24.,
+                    placement: Some(pos),
+                },
+            )?;
+        }
+        tx.insert_text(at, "图后")
+    })
+    .unwrap();
+    let positions = |doc: &Document| {
+        doc.paragraphs()
+            .flat_map(|(_, p)| p.images().map(|(_, pic)| pic.placement))
+            .collect::<Vec<_>>()
+    };
+    for format in [Format::Native, Format::Doc, Format::Docx] {
+        let bytes = export(format, &doc).unwrap();
+        let reopened = import(format, &bytes).unwrap();
+        assert!(
+            reopened.warnings.is_empty(),
+            "{format:?} {:?}",
+            reopened.warnings
+        );
+        let back = reopened.document;
+        assert_eq!(positions(&back), positions(&doc), "{format:?}");
+        assert_eq!(doc.plain_text(), back.plain_text());
+        assert_eq!(back.images().len(), 1);
+        if format == Format::Doc {
+            let standard = standard_streams(bytes);
+            let raw = import(format, &standard).unwrap();
+            assert_eq!(
+                positions(&raw.document),
+                positions(&doc),
+                "{:?}",
+                raw.warnings
+            );
+            assert_eq!(raw.document.plain_text(), doc.plain_text());
+            assert_eq!(raw.document.images().len(), 1);
+
+            // Writer sets fBehindDocument only in the primary shape
+            // properties, with unrelated flags in the tertiary table.
+            // Clear the duplicate flag in the fourth SPA to exercise it.
+            let mut ole = cfb::CompoundFile::open(Cursor::new(standard)).unwrap();
+            {
+                use std::io::Read;
+                let mut word = ole.open_stream("/WordDocument").unwrap();
+                word.seek(SeekFrom::Start(154 + 40 * 8)).unwrap();
+                let mut offset = [0; 4];
+                word.read_exact(&mut offset).unwrap();
+                drop(word);
+                let mut table = ole.open_stream("/1Table").unwrap();
+                let spa = u64::from(u32::from_le_bytes(offset)) + 7 * 4 + 3 * 26;
+                table.seek(SeekFrom::Start(spa + 20)).unwrap();
+                table.write_all(&0x74u16.to_le_bytes()).unwrap();
+            }
+            let external = import(format, &ole.into_inner().into_inner()).unwrap();
+            assert_eq!(positions(&external.document), positions(&doc));
+        }
+    }
+}
+
+#[test]
+fn edited_outlines_stay_with_their_own_anchor_in_all_three_formats() {
+    use kernova_document::{
+        Document, IMAGE_CHAR, ImageData, InlineImage, Paragraph, PicturePlacement, PictureWrap,
+        Run, RunProps, WrapPolygon, WrapSide,
+    };
+    let mut builder = Document::builder();
+    let bytes = kernova_document::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==").unwrap();
+    let image = builder.add_image(ImageData::from_bytes(bytes).unwrap());
+    let mut paragraph = Paragraph::new();
+    for (i, side) in [WrapSide::Left, WrapSide::Right, WrapSide::Largest]
+        .into_iter()
+        .enumerate()
+    {
+        let mut pos = PicturePlacement::on_page(72., 48. + 100. * i as f32, PictureWrap::Through);
+        pos.side = side;
+        let path =
+            WrapPolygon::try_from(vec![(-12, 0), (21600, 0), (3600 + i as i32, 21600)]).unwrap();
+        paragraph.push(Run::styled(
+            IMAGE_CHAR.to_string(),
+            RunProps {
+                image: Some(Box::new(InlineImage {
+                    image,
+                    width: 144.,
+                    height: 72.,
+                    placement: Some(pos),
+                })),
+                wrap_polygon: Some(path.into()),
+                ..Default::default()
+            },
+        ));
+        paragraph.push(Run::new("图"));
+    }
+    builder.push(paragraph);
+    let doc = builder.build();
+    let paths = |doc: &Document| {
+        doc.paragraphs()
+            .flat_map(|(_, p)| {
+                p.runs.iter().filter_map(|r| {
+                    Some((
+                        r.props.picture()?.placement?.side,
+                        r.props.wrap_polygon.clone()?,
+                    ))
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paths(&doc).len(), 3);
+    for format in [Format::Docx, Format::Doc, Format::Native] {
+        let bytes = export(format, &doc).unwrap();
+        let loaded = import(format, &bytes).unwrap().document;
+        assert_eq!(paths(&loaded), paths(&doc), "{format:?}");
+        if format == Format::Doc {
+            let raw = import(format, &standard_streams(bytes)).unwrap().document;
+            assert_eq!(paths(&raw), paths(&doc));
+        }
+    }
+}
+
+#[test]
+fn floating_header_and_footer_pictures_use_their_own_word_drawing() {
+    use kernova_document::{
+        Document, IMAGE_CHAR, ImageData, InlineImage, Paragraph, PicturePlacement, PictureWrap,
+        Run, RunProps, SectionId, StoryKind,
+    };
+    for with_body in [false, true] {
+        let mut builder = Document::builder();
+        let png = kernova_document::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==").unwrap();
+        let image = builder.add_image(ImageData::from_bytes(png).unwrap());
+        let picture = |label: &str, y| {
+            Paragraph::with_text(label).with_run(Run::styled(
+                IMAGE_CHAR.to_string(),
+                RunProps {
+                    image: Some(Box::new(InlineImage {
+                        image,
+                        placement: Some(PicturePlacement::on_page(48., y, PictureWrap::Behind)),
+                        width: 90.,
+                        height: 36.,
+                    })),
+                    ..Default::default()
+                },
+            ))
+        };
+        builder.last_section.headers.usual =
+            Some(builder.add_story(StoryKind::Header, vec![picture("页眉", 18.)]));
+        builder.last_section.footers.usual =
+            Some(builder.add_story(StoryKind::Footer, vec![picture("页脚", 700.)]));
+        builder.push(if with_body {
+            picture("正文", 200.)
+        } else {
+            Paragraph::with_text("正文")
+        });
+        let doc = builder.build();
+        for format in [Format::Doc, Format::Docx] {
+            let mut bytes = export(format, &doc).unwrap();
+            if format == Format::Doc {
+                assert_eq!(import(format, &bytes).unwrap().document, doc);
+                bytes = standard_streams(bytes);
+            }
+            let file = import(format, &bytes).unwrap();
+            let read = file.document;
+            assert_eq!(
+                read.plain_text(),
+                doc.plain_text(),
+                "{format:?} {:?}",
+                file.warnings
+            );
+            let section = read.section(SectionId::LAST).unwrap();
+            for (story, y) in [(section.headers.usual, 18.), (section.footers.usual, 700.)] {
+                let images = read
+                    .story(story.unwrap())
+                    .unwrap()
+                    .iter()
+                    .filter_map(|b| b.as_paragraph())
+                    .flat_map(|p| p.images())
+                    .map(|(_, pic)| pic.placement)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    images,
+                    [Some(PicturePlacement::on_page(48., y, PictureWrap::Behind))],
+                    "{format:?} {:?}",
+                    file.warnings
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn reordering_doc97_shapes_does_not_move_their_text_anchors() {
+    use kernova_document::{
+        Document, ImageData, InlineImage, Origin, PicturePlacement, PictureWrap,
+    };
+    let mut doc = Document::new();
+    let start = doc.start();
+    let bytes=kernova_document::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==").unwrap();
+    doc.edit(Origin::User, |tx| {
+        let image = tx.add_image(ImageData::from_bytes(bytes).unwrap())?;
+        let mut at = start;
+        for (i, layer) in [30, 10, 20].into_iter().enumerate() {
+            at = tx.insert_text(at, "图")?;
+            let mut pos = PicturePlacement::on_page(100., 100., PictureWrap::Front);
+            pos.layer = layer;
+            at = tx.insert_image(
+                at,
+                InlineImage {
+                    image,
+                    width: 90. + i as f32,
+                    height: 72.,
+                    placement: Some(pos),
+                },
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let bytes = standard_streams(export(Format::Doc, &doc).unwrap());
+    let raw = import(Format::Doc, &bytes).unwrap().document;
+    assert_eq!(doc.plain_text(), raw.plain_text());
+    let mut views = raw
+        .paragraphs()
+        .flat_map(|(_, p)| p.images().map(|(_, pic)| pic))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        views.iter().map(|p| p.width).collect::<Vec<_>>(),
+        [90., 91., 92.]
+    );
+    views.sort_by_key(|p| p.placement.unwrap().layer);
+    assert_eq!(
+        views.iter().map(|p| p.width).collect::<Vec<_>>(),
+        [91., 92., 90.]
+    );
+}
+
+#[test]
 fn binary_word_is_editable_after_import_and_can_be_saved_as_docx() {
     assert_eq!(FileKind::sniff(WORD), Some(FileKind::Document));
     assert_eq!(Format::sniff(WORD), Some(Format::Doc));
@@ -191,11 +455,12 @@ fn doc97_unicode_many_formatting_pages_and_pictures() {
     let run = Run::styled(
         IMAGE_CHAR.to_string(),
         RunProps {
-            image: Some(InlineImage {
+            image: Some(Box::new(InlineImage {
+                placement: None,
                 image,
                 width: 65.,
                 height: 42.,
-            }),
+            })),
             ..Default::default()
         },
     );
@@ -286,11 +551,12 @@ fn doc97_static_bmp_gif_and_webp_become_lossless_inline_png() {
         builder.push(Paragraph::with_text("图").with_run(Run::styled(
             IMAGE_CHAR.to_string(),
             RunProps {
-                image: Some(InlineImage {
+                image: Some(Box::new(InlineImage {
+                    placement: None,
                     image: id,
                     width: 60.,
                     height: 40.,
-                }),
+                })),
                 ..Default::default()
             },
         )));

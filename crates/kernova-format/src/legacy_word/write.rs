@@ -1,6 +1,7 @@
 //! A Word 97 binary writer. No installed office suite or conversion process.
 //! All visible content is in WordDocument, 1Table and Data.
 mod binary;
+mod floating;
 mod formatting;
 mod layout;
 mod notes;
@@ -96,9 +97,18 @@ pub(crate) fn export(doc: &Document) -> Result<Vec<u8>> {
     if !notes.is_empty() {
         let read = super::import(&content)?;
         let actual = read.document;
+        let floating = |doc: &Document| {
+            doc.paragraphs()
+                .flat_map(|(_, p)| {
+                    p.images()
+                        .filter_map(|(_, image)| Some(image.placement?.wrap))
+                })
+                .collect::<Vec<_>>()
+        };
         if !read.warnings.is_empty()
             || doc.plain_text() != actual.plain_text()
             || notes::read(&actual)? != notes
+            || floating(&actual) != floating(&doc)
         {
             return Err(COMPLEX);
         }
@@ -115,6 +125,7 @@ struct Writer<'a> {
     lists: Vec<ListId>,
     fields: Vec<(u32, [u8; 2])>,
     picture_count: u32,
+    drawings: Vec<floating::Drawing>,
     review: review::Review,
     note_marks: Vec<u32>,
 }
@@ -143,6 +154,7 @@ impl<'a> Writer<'a> {
             lists: Vec::new(),
             fields: Vec::new(),
             picture_count: 0,
+            drawings: Vec::new(),
             review: review::Review::new(doc)?,
             note_marks: Vec::new(),
         };
@@ -154,14 +166,19 @@ impl<'a> Writer<'a> {
             sections.push((out.file.cp(), section));
         }
         let main = out.file.cp();
+        let drawing_count = out.drawings.len();
         out.field_table(16, 0);
         if out.note_marks.len() != notes.len() {
             return Err(COMPLEX);
         }
         let foot = out.note_story(notes, false)?;
+        if out.drawings.len() != drawing_count {
+            return Err(COMPLEX);
+        }
         let header_start = out.file.cp();
         out.headers(&sections)?;
         let headers = out.file.cp() - header_start;
+        let with_headers = out.drawings.len();
         out.field_table(17, header_start);
         let annotation_start = out.file.cp();
         out.annotations(main)?;
@@ -209,6 +226,17 @@ impl<'a> Writer<'a> {
             out.file.word.extend(props);
         }
         out.file.part(6, &plc);
+        if out.drawings.len() != with_headers {
+            return Err(COMPLEX);
+        }
+        floating::write(
+            &mut out.file,
+            doc,
+            &out.drawings,
+            drawing_count,
+            header_start,
+            limit,
+        )?;
         out.file.finish()?;
         Ok(out.file)
     }
@@ -310,7 +338,7 @@ impl<'a> Writer<'a> {
             let style = self.doc.effective_run_props(p, &run.props);
             let mut chp = self.character(&style)?;
             self.review.revisions(&run.props, &mut chp)?;
-            if let Some(pic) = style.image {
+            if let Some(pic) = style.picture() {
                 let data = self.doc.image(pic.image).ok_or(COMPLEX)?;
                 use kernova_ooxml::cards::Card;
                 let card = Card::of(&data.bytes);
@@ -324,12 +352,28 @@ impl<'a> Writer<'a> {
                         return Err(COMPLEX);
                     }
                     let mut chp = chp.clone();
+                    if let Some(pos) = pic.placement {
+                        self.drawings.push(floating::Drawing {
+                            cp: self.file.cp(),
+                            pic,
+                            pos,
+                            outline: style.wrap_polygon.clone(),
+                        });
+                        chp.property(0x6a03, 0u32.to_le_bytes());
+                        chp.property(0x0855, [1]);
+                        self.file.word.word(8);
+                        self.chpx.push(self.file.word.len(), chp);
+                        continue;
+                    }
                     chp.property(0x6a03, (self.file.data.len() as u32).to_le_bytes());
                     chp.property(0x0855, [1]);
                     self.picture_count += 1;
                     let pos =
                         pictures::picture(&mut self.file.data, self.picture_count, data, pic)?;
-                    self.file.images.insert(pic.image, (pos, data.bytes.len()));
+                    self.file.images.insert(
+                        pic.image,
+                        binary::ImageLocation::Data(pos, data.bytes.len()),
+                    );
                     self.file.word.word(1);
                     self.chpx.push(self.file.word.len(), chp);
                 }

@@ -703,7 +703,12 @@ impl<'t> BaseText<'t> {
             .find_map(|(b, paragraph)| {
                 let mut letter = 0;
                 for piece in paragraph.pieces.iter() {
-                    if piece.props.image.is_some_and(|image| image.image == id) {
+                    if piece
+                        .props
+                        .image
+                        .as_ref()
+                        .is_some_and(|image| image.image == id)
+                    {
                         return Some((b, letter));
                     }
                     letter += piece.text.chars().count();

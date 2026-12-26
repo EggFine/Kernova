@@ -318,6 +318,60 @@ async fn picture_tab_keeps_the_selection_and_applies_dimensions_in_cm(cx: &mut T
     cx.update(|cx| assert!(editor.read(cx).cropping()));
     press(window, "escape", cx);
     cx.update(|cx| assert!(!editor.read(cx).cropping()));
+    click("picture-wrap", window, cx);
+    click_label("四周型", window, cx);
+    let wrap = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            editor
+                .read(cx)
+                .selected_picture()
+                .unwrap()
+                .placement
+                .map(|pos| pos.wrap)
+        })
+    };
+    assert_eq!(wrap(cx), Some(kernova_document::PictureWrap::Square));
+    click("picture-quick-layout", window, cx);
+    click_label("紧密型", window, cx);
+    assert_eq!(wrap(cx), Some(kernova_document::PictureWrap::Tight));
+    click("picture-quick-layout", window, cx);
+    click_label("穿越型", window, cx);
+    assert_eq!(wrap(cx), Some(kernova_document::PictureWrap::Through));
+    let gap = cx.update(|cx| workspace.read(cx).ribbon.picture.fields[4].clone());
+    cx.update_window(window, |_, window, cx| {
+        gap.update(cx, |input, cx| {
+            input.set_value("1.27".to_owned(), window, cx);
+            input.focus(window, cx);
+        });
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(window, cx);
+    cx.update(|cx| {
+        let p = editor.read(cx).selected_picture().unwrap();
+        assert_eq!(p.placement.unwrap().distances, [36., 0., 9., 0.]);
+    });
+    click("picture-place", window, cx);
+    click_label("页面居中", window, cx);
+    let pos = |cx: &mut TestAppContext| cx.update(|cx| editor.read(cx).picture_position().unwrap());
+    let before = pos(cx);
+    press(window, "right", cx);
+    assert!((pos(cx).0 - before.0 - 1.).abs() < 0.001);
+    press(window, "ctrl-z", cx);
+    assert_eq!(pos(cx), before);
+    for (label, follows) in [("随文字移动", true), ("固定在页面上", false)] {
+        click("picture-wrap", window, cx);
+        click_label(label, window, cx);
+        cx.update(|cx| {
+            let selected = editor.read(cx).selected_picture().unwrap();
+            assert_eq!(selected.placement.unwrap().moves_with_text(), follows);
+        });
+        let (x, y) = pos(cx);
+        assert!((x - before.0).abs() < 0.001 && (y - before.1).abs() < 0.001);
+    }
+    click("picture-wrap", window, cx);
+    click_label("嵌入型", window, cx);
+    assert_eq!(wrap(cx), None);
     press(window, "right", cx);
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find("ribbon-tab-picture-format").is_none());

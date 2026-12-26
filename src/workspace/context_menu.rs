@@ -57,6 +57,10 @@ impl Workspace {
         let formatting = editor.formatting();
         let place = formatting.table;
         let picture = editor.selected_picture().is_some();
+        let can_float = editor.can_float_picture();
+        let floating = editor
+            .selected_picture()
+            .is_some_and(|p| p.placement.is_some());
         let transforms = editor.can_transform_picture();
         let collapsed = editor.selection().is_collapsed();
         let link = editor.link_here();
@@ -116,6 +120,23 @@ impl Workspace {
                 }))
                 .separator();
             if picture {
+                if can_float {
+                    let wrap = editor.clone();
+                    let position = editor.clone();
+                    menu = menu
+                        .submenu("文字环绕", move |menu, _, cx| {
+                            kernova_editor::picture_menu::wrap_menu(menu, &wrap, cx)
+                        })
+                        .submenu("位置", move |menu, _, cx| {
+                            kernova_editor::picture_menu::position_menu(menu, &position, cx)
+                        });
+                    if floating {
+                        let order = editor.clone();
+                        menu = menu.submenu("图层顺序", move |menu, _, cx| {
+                            kernova_editor::picture_menu::layer_menu(menu, &order, cx)
+                        });
+                    }
+                }
                 menu = menu
                     .item(on_editor("复制为图片", |e, _, cx| e.copy_picture(cx)))
                     .item(on_workspace("另存为图片…", Workspace::save_picture))

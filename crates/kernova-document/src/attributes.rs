@@ -16,7 +16,7 @@ attributes! {
     /// A setting of text.
     RunAttribute of RunProps, all RunProps {
         style, bold, italic, underline, strikethrough, vertical_align, font_family,
-        font_family_east_asia, font_size, color, highlight, link, image, field, comments, tracked,
+        font_family_east_asia, font_size, color, highlight, link, image, wrap_polygon, field, comments, tracked,
     } =>
     Style(Option<StyleId>) = style;
     Bold(Option<bool>) = bold;
@@ -30,7 +30,8 @@ attributes! {
     Color(Option<Color>) = color;
     Highlight(Option<Color>) = highlight;
     Link(Option<String>) = link;
-    Image(Option<InlineImage>) = image;
+    Image(Option<Box<InlineImage>>) = image;
+    WrapPolygon(Option<std::sync::Arc<crate::WrapPolygon>>) = wrap_polygon;
     Field(Option<Field>) = field;
     @in Comment(CommentMark) = comments;
     @in Tracked(RareAttribute<TrackedTextAttribute>) = tracked;

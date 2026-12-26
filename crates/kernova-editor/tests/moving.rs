@@ -150,6 +150,133 @@ fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>, with
 }
 
 #[gpui_kit::test]
+fn picture_drag_uses_zoom_and_grab_point_and_commits_only_at_drop(cx: &mut TestAppContext) {
+    use kernova_document::{ImageData, InlineImage, PictureWrap};
+    let mut doc = Document::new();
+    let at = doc.start();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+    doc.edit(Origin::User, |tx| {
+        let data = ImageData::from_bytes(kernova_document::base64::decode(png).unwrap()).unwrap();
+        let image = tx.add_image(data)?;
+        let after = tx.insert_image(
+            at,
+            InlineImage {
+                image,
+                width: 90.,
+                height: 60.,
+                placement: None,
+            },
+        )?;
+        tx.insert_text(after, "正文随图片位置重新排列。")
+    })
+    .unwrap();
+    let (editor, cx) = open_document(cx, doc);
+    editor.update(cx, |editor, cx| editor.set_zoom(0.75, cx));
+    cx.run_until_parked();
+    // At 75%, one screen pixel is one typographic point.
+    let from = place(&editor, cx, 0, 0) + point(px(18.), px(3.));
+    let to = from + point(px(130.), px(36.));
+    let pos = |cx: &VisualTestContext| editor.read_with(cx, |e, _| e.picture_position().unwrap());
+    let current =
+        |cx: &VisualTestContext| editor.read_with(cx, |e, _| e.selected_picture().unwrap());
+    let count = |cx: &VisualTestContext| {
+        editor.read_with(cx, |e, _| {
+            e.document()
+                .paragraphs()
+                .map(|(_, p)| p.images().count())
+                .sum::<usize>()
+        })
+    };
+    let none = Modifiers::default();
+    cx.simulate_mouse_down(from, MouseButton::Left, none);
+    let initial = pos(cx);
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), none);
+    assert!(current(cx).placement.is_none());
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert_eq!(pos(cx), initial);
+    drag(cx, from, to, none);
+    let after = pos(cx);
+    assert!((after.0 - initial.0 - 130.).abs() < 0.01 && (after.1 - initial.1 - 36.).abs() < 0.01);
+    assert_eq!(current(cx).placement.unwrap().wrap, PictureWrap::Square);
+    let copies = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    drag(cx, to, to + point(px(36.), px(94.)), copies);
+    assert_eq!(count(cx), 2);
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(count(cx), 1);
+    assert_eq!(pos(cx), after);
+    cx.simulate_keystrokes("ctrl-z");
+    assert!(current(cx).placement.is_none());
+    assert_eq!(pos(cx), initial);
+
+    // A drag landing three screen pixels from the left text margin
+    // snaps back to the margin. Alt keeps the exact pointer coordinate.
+    let near = from + point(px(3.), px(84.));
+    drag(cx, from, near, none);
+    assert!((pos(cx).0 - initial.0).abs() < 0.01);
+    cx.simulate_keystrokes("ctrl-z");
+    drag(cx, from, near, Modifiers { alt: true, ..none });
+    assert!((pos(cx).0 - initial.0 - 3.).abs() < 0.01);
+}
+
+#[gpui_kit::test]
+fn picture_layer_commands_keep_the_anchor_and_are_atomic(cx: &mut TestAppContext) {
+    use kernova_document::{IMAGE_CHAR, ImageData, InlineImage, PicturePlacement, PictureWrap};
+    use kernova_editor::PictureOrder;
+    let mut doc = Document::new();
+    let mut at = doc.start();
+    let bytes = kernova_document::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==").unwrap();
+    doc.edit(Origin::User, |tx| {
+        let image = tx.add_image(ImageData::from_bytes(bytes).unwrap())?;
+        for _ in 0..3 {
+            at = tx.insert_image(
+                at,
+                InlineImage {
+                    image,
+                    width: 120.,
+                    height: 90.,
+                    placement: Some(PicturePlacement::on_page(75., 110., PictureWrap::Front)),
+                },
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let (editor, cx) = open_document(cx, doc);
+    select(&editor, cx, (0, 0), (0, IMAGE_CHAR.len_utf8()));
+    let stack = |cx: &VisualTestContext| {
+        editor.read_with(cx, |e, _| {
+            let mut layers = e
+                .document()
+                .paragraphs()
+                .next()
+                .unwrap()
+                .1
+                .images()
+                .map(|(at, p)| (p.placement.unwrap().layer, at / IMAGE_CHAR.len_utf8()))
+                .collect::<Vec<_>>();
+            layers.sort();
+            layers.into_iter().map(|(_, at)| at).collect::<Vec<_>>()
+        })
+    };
+    for (order, expected) in [
+        (PictureOrder::Forward, [1, 0, 2]),
+        (PictureOrder::Front, [1, 2, 0]),
+        (PictureOrder::Backward, [1, 0, 2]),
+        (PictureOrder::Back, [0, 1, 2]),
+    ] {
+        cx.update(|w, cx| editor.update(cx, |e, cx| e.reorder_picture(order, w, cx)));
+        cx.run_until_parked();
+        assert_eq!(stack(cx), expected);
+        assert_eq!(editor.read_with(cx, |e, _| e.selection().anchor.offset), 0);
+    }
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(stack(cx), [1, 0, 2]);
+    cx.simulate_keystrokes("ctrl-y");
+    assert_eq!(stack(cx), [0, 1, 2]);
+}
+
+#[gpui_kit::test]
 fn paragraphs_move_past_their_neighbours(cx: &mut TestAppContext) {
     let (editor, cx) = open(cx, &["一", "二", "三", "四"]);
     select(&editor, cx, (1, 3), (1, 3));

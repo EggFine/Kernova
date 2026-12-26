@@ -115,11 +115,12 @@ fn picture_extents_stay_finite_and_in_range() {
         paragraph.push(Run::styled(
             kernova_document::IMAGE_CHAR.to_string(),
             RunProps {
-                image: Some(InlineImage {
+                image: Some(Box::new(InlineImage {
+                    placement: None,
                     image,
                     width,
                     height,
-                }),
+                })),
                 ..Default::default()
             },
         ));

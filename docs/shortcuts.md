@@ -12,6 +12,9 @@ macOS 上通常用 Cmd 代替 Ctrl。
 | 打印 | Ctrl+P（后台视图的“打印”页） |
 | 关闭后台视图 | Esc |
 | 撤销 / 重做 | Ctrl+Z / Ctrl+Y |
+| 移动正文图片 / 复制一份 | 拖动图片中间 / Ctrl+拖动，松手前按 Esc 取消 |
+| 临时关闭图片对齐吸附 | 拖动时按住 Alt |
+| 微调浮动图片 | 选中后按方向键，每次移动 1 磅 |
 | 查找 / 替换 | Ctrl+F / Ctrl+H（macOS 上是 Cmd+F / Cmd+Alt+F） |
 | 打开或关闭 AI 助手 | Alt+I（macOS 上是 Cmd+Option+I），三种窗口都一样 |
 | 下一个 / 上一个匹配 | 查找栏开着时 Ctrl+PageDown / Ctrl+PageUp，Shift+F4 重复查找，或在查找框里按 Enter / Shift+Enter（macOS 上是 Cmd+G / Cmd+Shift+G） |

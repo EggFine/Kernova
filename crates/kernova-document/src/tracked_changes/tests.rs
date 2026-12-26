@@ -566,7 +566,7 @@ impl Change {
                     _ => {
                         // What it shows is no formatting.
                         *props = RunProps {
-                            image: props.image,
+                            image: props.image.clone(),
                             field: props.field,
                             ..RunProps::default()
                         }

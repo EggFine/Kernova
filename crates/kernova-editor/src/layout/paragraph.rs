@@ -1,5 +1,6 @@
 //! Breaking a paragraph into shaped lines.
 
+use super::floating::{Anchor, Anchors, Spans};
 use super::markup::Look;
 use super::shaped::{char_xs, slice_runs};
 use super::{DEFAULT_FONT_SIZE_PT, pt, to_hsla};
@@ -20,6 +21,60 @@ use std::ops::Range;
 const LIST_INDENT_PT: f32 = 21.0;
 /// Distance between default tab stops: two Chinese characters at 10.5 pt.
 const TAB_INTERVAL_PT: f32 = 21.0;
+
+/// Break independently into each free span, then join spans on the same
+/// baseline. The character positions include the gaps, so mouse hit testing
+/// and keyboard navigation still use a single line.
+fn wrap_lines(
+    items: &[Item],
+    widths: BreakWidths,
+    spans: &Spans,
+    offsets: &[usize],
+    splits: &mut Vec<usize>,
+) -> Vec<breaking::BrokenLine> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    loop {
+        let line = if let Some(row) = spans.rows.get(&lines.len()) {
+            let fit = |slot: &Range<Pixels>, start| {
+                let available = BreakWidths {
+                    first: f32::from(slot.end - slot.start),
+                    first_offset: if lines.is_empty() {
+                        widths.first_offset
+                    } else {
+                        0.
+                    },
+                    ..widths
+                };
+                breaking::break_line(items, start, available, true)
+            };
+            let mut part = fit(&row[0], start);
+            for slot in &row[1..] {
+                if part.end >= items.len() || part.ends_with != LineEnd::Wrap {
+                    break;
+                }
+                let next = fit(slot, part.end);
+                let x = f32::from(slot.start - row[0].start);
+                splits.push(offsets[part.end]);
+                part.xs.pop();
+                part.xs
+                    .extend(next.xs.into_iter().map(|advance| x + advance));
+                part.end = next.end;
+                part.ends_with = next.ends_with;
+                part.width = x + next.width;
+            }
+            part
+        } else {
+            breaking::break_line(items, start, widths, lines.is_empty())
+        };
+        start = line.end;
+        let done = start == items.len() && line.ends_with == LineEnd::Wrap;
+        lines.push(line);
+        if done {
+            return lines;
+        }
+    }
+}
 
 /// Text on a line in one font size, as glyphs.
 ///
@@ -168,6 +223,9 @@ pub struct ImageMark {
 /// One visual line of a paragraph.
 #[derive(Debug)]
 pub struct LineLayout {
+    pub(super) cell_gap: Pixels,
+    /// Horizontal interval before alignment or wrapping, in the column.
+    pub(super) indents: Range<Pixels>,
     /// Bytes of the paragraph on this line, including a break character
     /// that ends it.
     pub range: Range<usize>,
@@ -212,6 +270,11 @@ impl LineLayout {
 /// A paragraph laid out into lines.
 #[derive(Debug, Default)]
 pub struct ParagraphLayout {
+    pub(super) anchors: Anchors,
+    pub(crate) column_x: Pixels,
+    pub(super) cell_height: Pixels,
+    pub(super) column_width: Pixels,
+    pub(super) wrapped: bool,
     pub lines: Vec<LineLayout>,
     /// Width left for inline objects after indents, column gaps and cell padding.
     pub available_width: Pixels,
@@ -262,6 +325,7 @@ impl ParagraphLayout {
 
     /// Moves the text right by `x`, as for a table cell.
     pub(super) fn shift(&mut self, x: Pixels) {
+        self.column_x += x;
         for line in &mut self.lines {
             line.left += x;
         }
@@ -483,6 +547,8 @@ impl Context<'_> {
         paragraph: &Paragraph,
         marker: Option<&str>,
         fields: &[SharedString],
+        spans: Option<&Spans>,
+        body: bool,
     ) -> ParagraphLayout {
         let mut props = self.doc.effective_paragraph_props(paragraph);
         let vertical = paragraph
@@ -532,8 +598,26 @@ impl Context<'_> {
 
         let text = paragraph.text();
         // Images too large for the page shrink to fit, keeping their shape.
+        let mut anchors = Anchors::new();
         let images: Vec<(usize, PlacedImage)> = paragraph
             .images()
+            .filter(|&(offset, image)| {
+                if body && image.placement.is_some() {
+                    let outline = run_at(paragraph, offset)
+                        .and_then(|run| run.wrap_polygon.as_ref())
+                        .and_then(|poly| kernova_ooxml::wrap::Contour::from_polygon(poly.points()))
+                        .map(std::sync::Arc::new);
+                    anchors.push(Anchor {
+                        offset,
+                        image,
+                        mark: self.image_mark(paragraph, offset),
+                        outline,
+                    });
+                    false
+                } else {
+                    true
+                }
+            })
             .map(|(offset, image)| {
                 let (mut width, mut height) = (pt(image.width), pt(image.height));
                 let fit = (available / width.max(px(0.01)))
@@ -623,6 +707,7 @@ impl Context<'_> {
         };
         // A narrow margin note runs down the page. Keep the byte offsets
         // of the original text for selection and editing.
+        let mut splits = Vec::new();
         let broken = if vertical && !items.is_empty() {
             items
                 .iter()
@@ -635,6 +720,8 @@ impl Context<'_> {
                     ends_with: LineEnd::Wrap,
                 })
                 .collect()
+        } else if let Some(spans) = spans {
+            wrap_lines(&items, widths, spans, &offsets, &mut splits)
         } else {
             breaking::break_lines(&items, widths)
         };
@@ -649,11 +736,14 @@ impl Context<'_> {
             let is_first = line_index == 0;
             let is_last = line_index + 1 == line_count;
             let byte_range = offsets[line.start]..offsets[line.end];
-            let line_available = if is_first {
-                available - first_line
-            } else {
-                available
-            };
+            let indent = left + if is_first { first_line } else { px(0.) };
+            let indents = indent..self.width - right;
+            let slots = spans.and_then(|all| all.rows.get(&line_index));
+            let start = slots.and_then(|s| s.first()).unwrap_or(&indents);
+            let line_available = start.end - start.start;
+            if is_first && let Some(marker) = &mut marker_piece {
+                marker.piece.x += start.start - indent;
+            }
             let width = px(line.width);
             let slack = (line_available - width).max(px(0.));
             let justify =
@@ -663,7 +753,7 @@ impl Context<'_> {
                 Alignment::Right => slack,
                 _ => px(0.),
             };
-            let line_left = left + if is_first { first_line } else { px(0.) } + shift;
+            let line_left = start.start + shift;
 
             // Justification spreads the slack over the places a line could
             // break, which in Chinese text is between every two characters.
@@ -713,29 +803,41 @@ impl Context<'_> {
                 if from >= to {
                     continue;
                 }
-                let start = segment.range.start;
-                if cursor_at[index] < from - start {
-                    cursors[index].take_until(from - start);
-                }
-                let shaped = cursors[index].take_until(to - start);
-                cursor_at[index] = to - start;
-                let mut piece = TextPiece {
-                    range: from..to,
-                    baseline_shift: segment.baseline_shift,
-                    moved: segment.moved_in(from - start..to - start),
-                    ..TextPiece::new(
-                        x_at(from),
-                        &shaped,
-                        slice_runs(&segment.runs, from - start..to - start),
-                    )
-                };
-                let inside: Vec<usize> = gap_offsets
+                // Separate pieces keep underlines, highlights and glyphs
+                // out of the gap between spans on the same baseline.
+                let mut from = from;
+                let first = splits.partition_point(|&at| at <= from);
+                for to in splits[first..]
                     .iter()
-                    .filter(|&&gap| gap > from && gap < to)
-                    .map(|gap| gap - from)
-                    .collect();
-                piece.spread(&inside, px(per_gap));
-                pieces.push(piece);
+                    .copied()
+                    .take_while(|&at| at < to)
+                    .chain([to])
+                {
+                    let start = segment.range.start;
+                    if cursor_at[index] < from - start {
+                        cursors[index].take_until(from - start);
+                    }
+                    let shaped = cursors[index].take_until(to - start);
+                    cursor_at[index] = to - start;
+                    let mut piece = TextPiece {
+                        range: from..to,
+                        baseline_shift: segment.baseline_shift,
+                        moved: segment.moved_in(from - start..to - start),
+                        ..TextPiece::new(
+                            x_at(from),
+                            &shaped,
+                            slice_runs(&segment.runs, from - start..to - start),
+                        )
+                    };
+                    let inside: Vec<usize> = gap_offsets
+                        .iter()
+                        .filter(|&&gap| gap > from && gap < to)
+                        .map(|gap| gap - from)
+                        .collect();
+                    piece.spread(&inside, px(per_gap));
+                    pieces.push(piece);
+                    from = to;
+                }
             }
 
             for field in &fields {
@@ -796,6 +898,11 @@ impl Context<'_> {
                 LineSpacing::AtLeast(points) => natural.max(pt(points)),
             };
             lines.push(LineLayout {
+                cell_gap: spans
+                    .and_then(|all| all.gaps.get(&line_index))
+                    .copied()
+                    .unwrap_or_default(),
+                indents,
                 range: byte_range,
                 left: line_left,
                 positions,
@@ -811,6 +918,11 @@ impl Context<'_> {
         }
 
         ParagraphLayout {
+            anchors,
+            column_x: px(0.),
+            cell_height: spans.map_or(px(0.), |all| all.cell_height),
+            column_width: self.width,
+            wrapped: spans.is_some(),
             lines,
             available_width: available,
             space_before: pt(props.space_before.unwrap_or(0.0)),

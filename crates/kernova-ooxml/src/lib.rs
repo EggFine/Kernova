@@ -15,6 +15,7 @@ pub mod shapes;
 pub mod theme;
 pub mod tree;
 pub mod values;
+pub mod wrap;
 pub mod xml;
 
 pub use package::{Package, PackageWriter, Parts, Relationship, Relationships, is_legacy_office};

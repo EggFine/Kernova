@@ -468,6 +468,7 @@ fn pictures_round_trip() {
         let image = tx.add_image(ImageData::from_bytes(png.clone()).unwrap())?;
         let at = tx.insert_text(start, "图前")?;
         let shown = InlineImage {
+            placement: None,
             image,
             width: 120.0,
             height: 60.0,
@@ -629,11 +630,12 @@ fn sectioned_document() -> Document {
     png.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
     let picture = builder.add_image(ImageData::new(ImageFormat::Png, png));
     let picture = RunProps {
-        image: Some(InlineImage {
+        image: Some(Box::new(InlineImage {
+            placement: None,
             image: picture,
             width: 60.0,
             height: 20.0,
-        }),
+        })),
         ..RunProps::default()
     };
     let link = RunProps {

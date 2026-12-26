@@ -89,6 +89,7 @@ impl Out<'_, '_> {
         &mut self,
         scope: &Arc<Scope>,
         image: InlineImage,
+        outline: Option<&kernova_document::WrapPolygon>,
     ) -> Result<Option<Elem>, DocxError> {
         let Some(id) = self.image(image.image)? else {
             return Ok(None);
@@ -96,7 +97,15 @@ impl Out<'_, '_> {
         let number = self.next_drawing();
         let name = format!("image{number}");
         Ok(Some(made(scope, "w:drawing", |w| {
-            write_picture(w, &image, &id, &name, number)
+            write_picture(
+                w,
+                &image,
+                &id,
+                &name,
+                number,
+                self.now.image(image.image).map(|data| &data.bytes),
+                outline,
+            )
         })))
     }
 

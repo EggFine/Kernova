@@ -40,6 +40,7 @@ mod style_sample;
 mod table_style;
 pub mod text_box;
 
+pub use editor::pictures::{PictureOrder, options as picture_menu};
 pub use editor::{
     CardColumn, CaseChange, CommentAnchor, CommentPlaces, CopiedFormat, EditBy, Editor,
     EditorEvent, Formatting, MAX_FONT_SIZE, MAX_ZOOM, MIN_FONT_SIZE, MIN_ZOOM, NoteAnchor,

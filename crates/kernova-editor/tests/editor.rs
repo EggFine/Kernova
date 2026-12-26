@@ -1003,12 +1003,13 @@ fn picture_edits_change_one_occurrence_and_undo_its_resource(cx: &mut TestAppCon
     let mut builder = Document::builder();
     let id = builder.add_image(image());
     let picture = InlineImage {
+        placement: None,
         image: id,
         width: 60.,
         height: 30.,
     };
     let props = RunProps {
-        image: Some(picture),
+        image: Some(Box::new(picture)),
         ..RunProps::default()
     };
     builder.push(Paragraph::new().with_run(Run::styled(IMAGE_CHAR.to_string().repeat(2), props)));
@@ -1043,6 +1044,54 @@ fn picture_edits_change_one_occurrence_and_undo_its_resource(cx: &mut TestAppCon
     );
     cx.simulate_keystrokes("ctrl-y ctrl-y ctrl-a");
     assert!(editor.read_with(cx, |e, _| e.selected_picture()).is_none());
+}
+
+#[gpui_kit::test]
+fn a_header_picture_can_be_positioned_on_the_second_sheet_and_undone(cx: &mut TestAppContext) {
+    use kernova_document::{ImageData, PictureWrap, WrapSide};
+    let (editor, cx) = open(
+        cx,
+        doc_of(vec![Paragraph::with_text("第一页\u{c}第二页")], &[]),
+    );
+    edit_header(&editor, 1, cx);
+    let bytes = kernova_document::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==").unwrap();
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.insert_picture(ImageData::from_bytes(bytes).unwrap(), window, cx);
+            editor.select_previous_picture(window, cx);
+            editor.resize_picture(60., 30., window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert!(editor.can_float_picture());
+            editor.set_picture_wrap(Some(PictureWrap::Square), window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_picture_wrap_side(WrapSide::Right, window, cx);
+            editor.position_picture(92., 130., window, cx);
+        })
+    });
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let (x, y) = editor.picture_position().unwrap();
+        assert!(
+            (x - 92.).abs() < 0.01 && (y - 130.).abs() < 0.01,
+            "{x}, {y}"
+        );
+        assert_eq!(
+            editor.selected_picture().unwrap().placement.unwrap().side,
+            WrapSide::Right
+        );
+        assert!(editor.is_editing_page_text());
+        assert_eq!(editor.document().plain_text(), "第一页\u{c}第二页");
+    });
+    cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-z");
+    assert!(editor.read_with(cx, |e, _| e.selected_picture().unwrap().placement.is_none()));
 }
 
 #[gpui_kit::test]

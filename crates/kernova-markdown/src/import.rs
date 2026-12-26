@@ -397,7 +397,7 @@ impl<'a> Importer<'a> {
                     let max_width = self.builder.last_section.page.content_width();
                     let id = self.builder.add_image(picture.clone());
                     let mut props = outside.clone();
-                    props.image = Some(InlineImage::fitting(id, picture, max_width));
+                    props.image = Some(Box::new(InlineImage::fitting(id, picture, max_width)));
                     self.text(&IMAGE_CHAR.to_string(), props);
                 } else {
                     self.warn(Warning::Image);

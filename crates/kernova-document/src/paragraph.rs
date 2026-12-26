@@ -217,7 +217,7 @@ impl Paragraph {
         self.runs.iter().flat_map(move |run| {
             let run_start = start;
             start += run.text.len();
-            run.props.image.into_iter().flat_map(move |image| {
+            run.props.picture().into_iter().flat_map(move |image| {
                 run.text
                     .char_indices()
                     .map(move |(at, _)| (run_start + at, image))

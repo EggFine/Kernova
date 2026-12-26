@@ -180,6 +180,10 @@ impl Element for DocumentElement {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             paint_pages(&state.frame, bounds, focused, window, cx);
             if let Some(picture) = state.frame.picture {
+                if let Some(image) = picture.moving {
+                    paint_image(&state.frame, image, picture.bounds, window, cx);
+                    window.paint_quad(fill(picture.bounds, gpui_kit::rgba(0xd5f5f444)));
+                }
                 picture.paint(window);
             }
             paint_scrollbars(&state.frame, bounds, window, cx);
@@ -501,6 +505,21 @@ impl<'a> Painted<'a> {
     /// highlights, pictures, what is found and selected, and the text over
     /// it all.
     fn paint(&self, frame: &Frame, page: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let pictures = |behind, window: &mut Window, cx: &mut App| {
+            for pic in self
+                .page
+                .floating
+                .iter()
+                .filter(|pic| pic.behind() == behind)
+            {
+                let bounds = self.view.bounds(pic.bounds);
+                paint_image(frame, pic.image, bounds, window, cx);
+                if let Some(mark) = pic.mark {
+                    paint_image_mark(mark, bounds, self.view.zoom, window);
+                }
+            }
+        };
+        pictures(true, window, cx);
         let repeated = self.page.repeated.iter().flat_map(|rows| &rows.cells);
         for cell in self.page.cells.iter().chain(repeated.clone()) {
             if let Some(tint) = cell.tint {
@@ -544,6 +563,7 @@ impl<'a> Painted<'a> {
                 line.paint_text(window);
             }
         });
+        pictures(false, window, cx);
         if let Some(marks) = &frame.marks {
             for line in &self.lines {
                 if let Some(marks) = marks.get(&line.placed.block) {

@@ -10,8 +10,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod handles;
+mod layers;
+pub mod options;
+mod placement;
 mod transform;
 pub(crate) use handles::{PictureDrag, PictureFrame};
+pub use layers::PictureOrder;
+pub(crate) use placement::PictureMove;
 pub use transform::PictureOperation;
 
 impl Editor {
@@ -198,13 +203,24 @@ impl Editor {
             return;
         }
         self.cropping = false;
+        let floating = picture.placement.is_some();
         self.edit(EditKind::Other, window, cx, move |tx, selection| {
             if let Some(data) = data {
                 picture.image = tx.add_image(data)?;
             }
-            tx.format_text(selection.range(), |props| props.image = Some(picture))?;
+            tx.format_text(selection.range(), |props| {
+                if props.picture().is_none_or(|old| old.image != picture.image)
+                    || !picture.placement.is_some_and(|p| p.wrap.uses_contour())
+                {
+                    props.wrap_polygon = None;
+                }
+                props.image = Some(Box::new(picture))
+            })?;
             Ok(selection)
         });
+        if floating {
+            self.autoscroll = false;
+        }
     }
 }
 

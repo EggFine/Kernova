@@ -170,6 +170,7 @@ mod tests {
             .unwrap();
         let data = ImageData::new(ImageFormat::Png, bytes.into_inner());
         let picture = InlineImage {
+            placement: None,
             image: ImageId(1),
             width: 72.,
             height: 36.,

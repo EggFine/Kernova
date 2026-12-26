@@ -76,7 +76,11 @@ pub struct RunProps {
     /// The picture this run shows. Such a run's text is
     /// [`IMAGE_CHAR`](crate::IMAGE_CHAR)s only, one per image.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub image: Option<crate::InlineImage>,
+    pub image: Option<Box<crate::InlineImage>>,
+    /// Word's edited wrap path belongs to this occurrence, not to the media
+    /// part. Keep it shared across undo snapshots and copies of the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_polygon: Option<std::sync::Arc<crate::WrapPolygon>>,
     /// What this run works out to show. Such a run's text is
     /// [`IMAGE_CHAR`](crate::IMAGE_CHAR)s only, one per field.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,6 +100,12 @@ impl RunProps {
         *self == RunProps::default()
     }
 
+    /// The picture occurrence, if any. Its dimensions and placement are
+    /// boxed so ordinary text and its undo records only pay for a pointer.
+    pub fn picture(&self) -> Option<crate::InlineImage> {
+        self.image.as_deref().copied()
+    }
+
     /// Whether each character of the run is an image or a field.
     pub fn is_object(&self) -> bool {
         self.image.is_some() || self.field.is_some()
@@ -104,6 +114,7 @@ impl RunProps {
     /// The formatting alone: without an image or a field.
     pub fn without_object(mut self) -> Self {
         self.image = None;
+        self.wrap_polygon = None;
         self.field = None;
         self
     }
@@ -160,6 +171,9 @@ impl RunProps {
         merge_field(&mut self.color, &over.color);
         merge_field(&mut self.highlight, &over.highlight);
         merge_field(&mut self.link, &over.link);
+        if over.image.is_some() {
+            self.wrap_polygon.clone_from(&over.wrap_polygon);
+        }
         merge_field(&mut self.image, &over.image);
         merge_field(&mut self.field, &over.field);
     }

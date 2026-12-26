@@ -817,6 +817,7 @@ mod tests {
             tx.insert_image(
                 start,
                 kernova_document::InlineImage {
+                    placement: None,
                     image,
                     width: 3.0,
                     height: 2.25,

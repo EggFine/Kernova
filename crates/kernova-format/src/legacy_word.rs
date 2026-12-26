@@ -69,8 +69,13 @@ pub(super) fn import(bytes: &[u8]) -> Result<Imported, FormatError> {
             kept: Vec::new(),
         });
     }
+    let records = Records::read(bytes);
+    let marked = records
+        .as_ref()
+        .and_then(|r| r.drawings.marked(bytes, &r.edge_drawings));
+    let input = marked.as_deref().unwrap_or(bytes);
     let package =
-        std::panic::catch_unwind(|| rwml::Document::open(bytes).map(|document| document.to_docx()))
+        std::panic::catch_unwind(|| rwml::Document::open(input).map(|document| document.to_docx()))
             .map_err(|_| DAMAGED)?
             .map_err(|error| match error {
                 rwml::Error::Encrypted { .. } => {
@@ -81,7 +86,7 @@ pub(super) fn import(bytes: &[u8]) -> Result<Imported, FormatError> {
                 }
                 _ => DAMAGED,
             })?;
-    let (package, warnings) = repair(bytes, &package).map_err(|_| DAMAGED)?;
+    let (package, warnings) = repair(records, &package, marked.is_some()).map_err(|_| DAMAGED)?;
     let mut imported = kernova_docx::import(&package)?;
     imported.warnings.extend(warnings);
     imported
@@ -112,12 +117,16 @@ pub(super) fn import(bytes: &[u8]) -> Result<Imported, FormatError> {
     Ok(imported)
 }
 
-fn repair(bytes: &[u8], package: &[u8]) -> Result<(Vec<u8>, Vec<String>), OpcError> {
+fn repair(
+    records: Option<Records>,
+    package: &[u8],
+    marked: bool,
+) -> Result<(Vec<u8>, Vec<String>), OpcError> {
     const PART: &str = "word/document.xml";
     let mut editor = Editor::open(package)?;
     list_starts(&mut editor)?;
     let mut warnings = Vec::new();
-    if let Some(records) = Records::read(bytes)
+    if let Some(records) = records
         && let Some(mut tree) = editor.tree(PART, &[])?
         && let Some(body) = tree.root.child_mut("w:body")
     {
@@ -137,6 +146,12 @@ fn repair(bytes: &[u8], package: &[u8]) -> Result<(Vec<u8>, Vec<String>), OpcErr
         }
         restore_tables(body, &records.rows);
         restore_runs(body, &records, &sizes);
+        if marked && !records.drawings.restore(&mut editor, body)? {
+            warnings.push("部分浮动图片的锚点无法恢复，请保留原文件。".into());
+        }
+        if marked && !records.edge_drawings.restore_edges(&mut editor)? {
+            warnings.push("部分页眉或页脚图片无法恢复，请保留原文件。".into());
+        }
         restore_body(body, &records);
         if records.note_counts != [0, 0] {
             let mut marks = [0, 0];

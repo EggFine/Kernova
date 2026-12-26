@@ -22,7 +22,7 @@ pub(super) fn letters<'t>(
     text: &'t str,
     props: &'t RunProps,
 ) -> impl Iterator<Item = Letter> + use<'t> {
-    text.chars().map(|ch| match (props.image, props.field) {
+    text.chars().map(|ch| match (props.picture(), props.field) {
         (Some(image), _) => Letter::Image(image.image),
         (None, Some(field)) => Letter::Field(field),
         (None, None) => Letter::Char(ch),

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 flate2.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "gif", "webp", "tiff"] }
 kernova-drawing.workspace = true
 kernova-theme.workspace = true
 quick-xml.workspace = true

@@ -1007,6 +1007,7 @@ impl DocumentBuilder {
             paragraph.runs.retain(|run| {
                 run.props
                     .image
+                    .as_ref()
                     .is_none_or(|image| images.contains_key(&image.image))
             });
             paragraph.normalize();

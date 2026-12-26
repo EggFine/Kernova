@@ -31,11 +31,12 @@ fn small_page(numbers: &mut Numbers) -> PageSetup {
 fn picture(numbers: &mut Numbers, builder: &mut kernova_document::DocumentBuilder) -> Paragraph {
     let id = builder.add_image(ImageData::new(ImageFormat::Png, vec![1; 64]));
     let props = RunProps {
-        image: Some(InlineImage {
+        image: Some(Box::new(InlineImage {
+            placement: None,
             image: id,
             width: 40.0 + numbers.below(200) as f32,
             height: 20.0 + numbers.below(280) as f32,
-        }),
+        })),
         ..RunProps::default()
     };
     Paragraph::new().with_run(Run::styled(IMAGE_CHAR.to_string(), props))
@@ -882,6 +883,378 @@ fn equal_columns_flow_around_margin_text_and_respect_explicit_breaks() {
 }
 
 #[test]
+fn floating_pictures_reflow_both_sides_and_restore_the_line_when_removed() {
+    use kernova_document::{PicturePlacement, PictureWrap};
+    use kernova_editor::layout::pt;
+    let system = text_system();
+    let mut builder = Document::builder();
+    let page = PageSetup::a4();
+    builder.last_section.page = page;
+    let x = page.margins.left + (page.content_width() - 94.) / 2.;
+    let y = page.margins.top;
+    let id = builder.add_image(ImageData::new(ImageFormat::Png, vec![1; 64]));
+    let props = RunProps {
+        image: Some(Box::new(InlineImage {
+            placement: Some(PicturePlacement::on_page(x, y, PictureWrap::Square)),
+            image: id,
+            width: 94.,
+            height: 80.,
+        })),
+        ..Default::default()
+    };
+    builder.push(
+        Paragraph::new()
+            .with_run(Run::styled(IMAGE_CHAR.to_string(), props))
+            .with_run(Run::styled(
+                "文字绕着图片排列".repeat(80),
+                RunProps::default(),
+            )),
+    );
+    let mut doc = builder.build();
+    let mut layout = DocumentLayout::new(&doc, &system.1, &system.0);
+    let first = &layout.pages[0];
+    assert_eq!(first.floating.len(), 1);
+    let rect = first.floating[0].bounds;
+    assert_eq!((rect.left(), rect.top()), (pt(x), pt(y)));
+    let mut adjacent = 0;
+    for placed in &first.lines {
+        let row = placed.layout();
+        assert!(row.images.is_empty());
+        if placed.at.y >= rect.bottom() {
+            break;
+        }
+        adjacent += 1;
+        assert!(row.pieces.len() >= 2);
+        for piece in &row.pieces {
+            let left = placed.at.x + row.left + piece.x;
+            assert!(left >= rect.right() || left + piece.glyphs.width <= rect.left());
+        }
+    }
+    assert!(adjacent > 1);
+    let at = doc.start();
+    let picture = Range::new(at, Position::new(at.block, IMAGE_CHAR.len_utf8()));
+    for wrap in [
+        Some(PictureWrap::TopBottom),
+        Some(PictureWrap::Front),
+        Some(PictureWrap::Behind),
+        None,
+    ] {
+        update(&mut doc, &mut layout, &system, |tx| {
+            tx.format_text(picture, |props| {
+                props.image.as_mut().unwrap().placement =
+                    wrap.map(|mode| PicturePlacement::on_page(x, y, mode));
+            })
+        });
+        let first = &layout.pages[0];
+        let line = &first.lines[0];
+        assert_eq!(first.floating.first().map(|pic| pic.wrap), wrap);
+        assert_eq!(line.layout().images.len(), usize::from(wrap.is_none()));
+        if wrap == Some(PictureWrap::TopBottom) {
+            assert!(line.at.y >= rect.bottom());
+        } else {
+            assert!(line.at.y < rect.bottom());
+        }
+        assert_same(
+            &doc,
+            &layout,
+            &DocumentLayout::new(&doc, &system.1, &system.0),
+            &system,
+        );
+    }
+}
+
+#[test]
+fn hand_drawn_picture_bounds_and_single_sided_wrap_control_each_line() {
+    use kernova_document::{PicturePlacement, PictureWrap, WrapPolygon, WrapSide};
+    use kernova_editor::layout::pt;
+    let mut builder = Document::builder();
+    let page = builder.last_section.page;
+    let image = builder.add_image(ImageData::new(ImageFormat::Jpeg, vec![1; 64]));
+    let x = page.margins.left + 80.;
+    let mut pos = PicturePlacement::on_page(x, page.margins.top, PictureWrap::Tight);
+    pos.distances = [0.; 4];
+    // Only the inner half of a solid picture was outlined in Word.
+    let outline =
+        WrapPolygon::try_from(vec![(5400, 0), (16200, 0), (16200, 21600), (5400, 21600)]).unwrap();
+    let props = RunProps {
+        image: Some(Box::new(InlineImage {
+            image,
+            placement: Some(pos),
+            width: 160.,
+            height: 100.,
+        })),
+        wrap_polygon: Some(outline.into()),
+        ..Default::default()
+    };
+    builder.push(
+        Paragraph::new()
+            .with_run(Run::styled(IMAGE_CHAR.to_string(), props))
+            .with_run(Run::new("环绕文字".repeat(90))),
+    );
+    let mut doc = builder.build();
+    let system = text_system();
+    let mut layout = DocumentLayout::new(&doc, &system.1, &system.0);
+    let first = doc.start();
+    let range = Range::new(first, Position::new(first.block, IMAGE_CHAR.len_utf8()));
+    for side in [
+        WrapSide::Both,
+        WrapSide::Right,
+        WrapSide::Left,
+        WrapSide::Largest,
+    ] {
+        if side != WrapSide::Both {
+            update(&mut doc, &mut layout, &system, |tx| {
+                tx.format_text(range, |p| {
+                    p.image.as_mut().unwrap().placement.as_mut().unwrap().side = side
+                })
+            });
+        }
+        let placed = &layout.pages[0].lines[0];
+        let line = placed.layout();
+        assert_eq!(
+            line.pieces.len(),
+            if side == WrapSide::Both { 2 } else { 1 },
+            "{side:?}"
+        );
+        let last = line.pieces.last().unwrap();
+        let left = placed.at.x + line.left + last.x;
+        if side == WrapSide::Left {
+            assert!(left + last.glyphs.width <= pt(x + 40.));
+        } else {
+            assert!((left - pt(x + 120.)).abs() < pt(0.01), "{side:?} {left:?}");
+        }
+    }
+}
+
+#[test]
+fn repeated_header_and_footer_pictures_use_the_real_sheet() {
+    use kernova_document::{PicturePlacement, PictureWrap, StoryKind};
+    use kernova_editor::layout::pt;
+    let mut builder = Document::builder();
+    let image = builder.add_image(ImageData::new(ImageFormat::Png, vec![1; 64]));
+    let picture = |y| {
+        Paragraph::new().with_run(Run::styled(
+            IMAGE_CHAR.to_string(),
+            RunProps {
+                image: Some(Box::new(InlineImage {
+                    image,
+                    placement: Some(PicturePlacement::on_page(38., y, PictureWrap::Behind)),
+                    width: 118.,
+                    height: 85.,
+                })),
+                ..Default::default()
+            },
+        ))
+    };
+    builder.last_section.headers.usual =
+        Some(builder.add_story(StoryKind::Header, vec![picture(130.)]));
+    builder.last_section.footers.usual =
+        Some(builder.add_story(StoryKind::Footer, vec![picture(610.)]));
+    builder.push(Paragraph::with_text("第一页\u{c}第二页"));
+    let doc = builder.build();
+    let (system, fonts) = text_system();
+    let layout = DocumentLayout::new(&doc, &fonts, &system);
+    assert_eq!(layout.page_count(), 2);
+    for index in 0..2 {
+        let stories = layout.page_stories(index, &doc, &fonts, &system);
+        assert_eq!(stories.len(), 2);
+        for story in stories {
+            let p = &story.layout.pages[0];
+            assert_eq!(p.floating.len(), 1);
+            let bounds = p.floating[0].bounds;
+            assert!((story.at.x + bounds.left() - pt(38.)).abs() < pt(0.01));
+            let y = if story.edge == PageEdge::Header {
+                130.
+            } else {
+                610.
+            };
+            assert!((story.at.y + bounds.top() - pt(y)).abs() < pt(0.01));
+            assert_eq!(bounds.size.height, pt(85.));
+            assert!(p.geometry.height < pt(85.));
+        }
+    }
+}
+
+#[test]
+fn a_floating_picture_in_a_cell_grows_only_its_row_and_wraps_only_its_text() {
+    use kernova_document::{PicturePlacement, PictureReference, PictureWrap};
+    use kernova_editor::layout::pt;
+    for wrap in [PictureWrap::Square, PictureWrap::TopBottom] {
+        let mut builder = Document::builder();
+        let grid = TableDef::new(2, 2, 340.);
+        let table = builder.add_table(grid.clone());
+        let image = builder.add_image(ImageData::new(ImageFormat::Png, vec![1; 64]));
+        let mut pos = PicturePlacement::on_page(0., 0., wrap);
+        pos.horizontal.0 = PictureReference::Column;
+        pos.vertical.0 = PictureReference::Paragraph;
+        let props = RunProps {
+            image: Some(Box::new(InlineImage {
+                image,
+                placement: Some(pos),
+                width: 60.,
+                height: 86.,
+            })),
+            ..Default::default()
+        };
+        builder.push(Paragraph::with_text("左边").with_cell(grid.cell_at(table, 0, 0).unwrap()));
+        builder.push(
+            Paragraph::new()
+                .with_run(Run::styled(IMAGE_CHAR.to_string(), props))
+                .with_run(Run::new("图旁文字"))
+                .with_cell(grid.cell_at(table, 0, 1).unwrap()),
+        );
+        for i in 0..2 {
+            builder
+                .push(Paragraph::with_text("下一行").with_cell(grid.cell_at(table, 1, i).unwrap()));
+        }
+        let doc = builder.build();
+        let (system, fonts) = text_system();
+        let layout = DocumentLayout::new(&doc, &fonts, &system);
+        assert_eq!(layout.page_count(), 1);
+        let page = &layout.pages[0];
+        let img = page.floating[0].bounds;
+        let line = &page.lines[page.cells[1].lines.start];
+        assert!(img.left() >= page.cells[1].bounds.left());
+        assert!(page.cells[2].bounds.top() >= img.bottom());
+        assert!(page.cells[2].bounds.size.height < pt(86.));
+        assert!(page.lines[0].at.y < img.bottom());
+        if wrap == PictureWrap::Square {
+            assert!(line.at.x + line.layout().left + line.layout().pieces[0].x >= img.right());
+        } else {
+            assert!(line.at.y >= img.bottom());
+        }
+    }
+}
+
+#[test]
+fn transparent_picture_wrap_respects_holes_and_asymmetric_clearances() {
+    use kernova_document::{PicturePlacement, PictureWrap};
+    use kernova_editor::layout::pt;
+    let mut png = std::io::Cursor::new(Vec::new());
+    // Two opaque bars, with transparent margins and a wide central gap.
+    let mask = image::RgbaImage::from_fn(16, 16, |x, _| {
+        image::Rgba([
+            4,
+            85,
+            118,
+            if matches!(x,2..=3 | 12..=13) { 255 } else { 0 },
+        ])
+    });
+    mask.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut builder = Document::builder();
+    let page = builder.last_section.page;
+    let image = builder.add_image(ImageData::from_bytes(png.into_inner()).unwrap());
+    let x = page.margins.left + (page.content_width() - 240.) / 2.;
+    let mut position = PicturePlacement::on_page(x, page.margins.top, PictureWrap::Square);
+    position.distances = [6., 0., 12., 0.];
+    let props = RunProps {
+        image: Some(Box::new(InlineImage {
+            image,
+            placement: Some(position),
+            width: 240.,
+            height: 120.,
+        })),
+        ..Default::default()
+    };
+    builder.push(
+        Paragraph::new()
+            .with_run(Run::styled(IMAGE_CHAR.to_string(), props))
+            .with_run(Run::new("每一行都要避开有颜色的区域".repeat(60))),
+    );
+    let mut doc = builder.build();
+    let system = text_system();
+    let mut layout = DocumentLayout::new(&doc, &system.1, &system.0);
+    let starts = |layout: &DocumentLayout| {
+        let line = &layout.pages[0].lines[0];
+        let row = line.layout();
+        row.pieces
+            .iter()
+            .map(|piece| line.at.x + row.left + piece.x)
+            .collect::<Vec<_>>()
+    };
+    let square = starts(&layout);
+    assert_eq!(square.len(), 2);
+    assert!((square[1] - pt(x + 252.)).abs() < pt(0.01));
+    let at = doc.start();
+    let range = Range::new(at, Position::new(at.block, IMAGE_CHAR.len_utf8()));
+    for mode in [PictureWrap::Tight, PictureWrap::Through] {
+        update(&mut doc, &mut layout, &system, |tx| {
+            tx.format_text(range, |props| {
+                props
+                    .image
+                    .as_mut()
+                    .unwrap()
+                    .placement
+                    .as_mut()
+                    .unwrap()
+                    .wrap = mode;
+            })
+        });
+        let spans = starts(&layout);
+        assert_eq!(spans.len(), if mode == PictureWrap::Tight { 2 } else { 3 });
+        assert!((*spans.last().unwrap() - pt(x + 222.)).abs() < pt(0.01));
+        if mode == PictureWrap::Through {
+            assert!((spans[1] - pt(x + 72.)).abs() < pt(0.01));
+            let row = layout.pages[0].lines[0].layout();
+            assert!(spans[1] + row.pieces[1].glyphs.width <= pt(x + 174.));
+        }
+        assert_same(
+            &doc,
+            &layout,
+            &DocumentLayout::new(&doc, &system.1, &system.0),
+            &system,
+        );
+    }
+}
+
+#[test]
+fn a_narrow_space_next_to_a_picture_can_create_many_more_rows() {
+    use kernova_document::{PicturePlacement, PictureWrap};
+    use kernova_editor::layout::pt;
+    let (system, fonts) = text_system();
+    let mut builder = Document::builder();
+    let page = PageSetup::a4();
+    builder.last_section.page = page;
+    let image = builder.add_image(ImageData::new(ImageFormat::Png, vec![1; 64]));
+    let props = RunProps {
+        image: Some(Box::new(InlineImage {
+            image,
+            placement: Some(PicturePlacement::on_page(
+                page.margins.left,
+                page.margins.top,
+                PictureWrap::Square,
+            )),
+            width: page.content_width() - 35.,
+            height: 350.,
+        })),
+        ..Default::default()
+    };
+    builder.push(
+        Paragraph::new()
+            .with_run(Run::styled(IMAGE_CHAR.to_string(), props))
+            .with_run(Run::styled(
+                "图文".repeat(24),
+                RunProps {
+                    font_size: Some(12.),
+                    ..Default::default()
+                },
+            )),
+    );
+    let layout = DocumentLayout::new(&builder.build(), &fonts, &system);
+    let first = &layout.pages[0];
+    let pic = first.floating[0].bounds;
+    let mut beside = 0;
+    for line in &first.lines {
+        if line.at.y >= pic.bottom() {
+            break;
+        }
+        beside += 1;
+        assert!(line.at.x + line.layout().left >= pic.right() + pt(8.99));
+    }
+    assert!(beside > 12, "only {beside} rows beside the picture");
+}
+
+#[test]
 fn large_inline_pictures_do_not_get_an_extra_half_picture_of_leading() {
     use kernova_document::TextColumns;
     let mut builder = Document::builder();
@@ -892,11 +1265,12 @@ fn large_inline_pictures_do_not_get_an_extra_half_picture_of_leading() {
         let mut p = Paragraph::new().with_run(Run::styled(
             IMAGE_CHAR.to_string(),
             RunProps {
-                image: Some(InlineImage {
+                image: Some(Box::new(InlineImage {
+                    placement: None,
                     image,
                     width: 120.,
                     height,
-                }),
+                })),
                 ..RunProps::default()
             },
         ));

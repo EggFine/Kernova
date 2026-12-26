@@ -188,6 +188,10 @@ impl DocumentLayout {
         // The later pages it goes on on start with it.
         let mut page = first.page + 1;
         while let Some(next) = self.starts.get(page + 1) {
+            if self.pages[page].lines.is_empty() {
+                page += 1;
+                continue;
+            }
             let same = self.pages[page + 1].lines.first().map(|line| line.block) == Some(block.id);
             if !same || next.from.line > line {
                 break;
@@ -287,15 +291,19 @@ impl DocumentLayout {
                 ..at
             });
         }
-        let page = at.page + 1;
-        (page < self.pages.len()).then_some(LineRef { page, line: 0 })
+        // One or more pages can be occupied entirely by a drawing.
+        let page =
+            (at.page + 1..self.pages.len()).find(|&page| !self.pages[page].lines.is_empty())?;
+        Some(LineRef { page, line: 0 })
     }
 
     fn line_before(&self, at: LineRef) -> Option<LineRef> {
         if let Some(line) = at.line.checked_sub(1) {
             return Some(LineRef { line, ..at });
         }
-        let page = at.page.checked_sub(1)?;
+        let page = (0..at.page)
+            .rev()
+            .find(|&page| !self.pages[page].lines.is_empty())?;
         let line = self.pages[page].lines.len().checked_sub(1)?;
         Some(LineRef { page, line })
     }

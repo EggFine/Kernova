@@ -3,6 +3,7 @@
 //! something on.
 
 use super::fields::FieldValues;
+use super::floating::{self, Drawings, Spans};
 use super::markup::{AuthorColors, Look, TrackedRows, is_tracked};
 use super::pages::{Flow, FlowPoint, PageGeometry, PageStart};
 use super::paragraph::Context;
@@ -231,6 +232,7 @@ impl Source<'_> {
         blocks: &[Block],
         page: &PageGeometry,
         values: FieldValues,
+        edge: Option<PageEdge>,
     ) -> DocumentLayout {
         let mut layout = DocumentLayout::empty(self.doc, self.look.clone());
         let view = self.look.markup.view();
@@ -240,6 +242,7 @@ impl Source<'_> {
         let mut update = Update::new(&mut layout, self, blocks, &changes);
         update.shown = shown.as_ref();
         update.story = Some(values);
+        update.story_frame = edge.map(|edge| (*page, edge));
         for replaced in &changes.blocks {
             update.replace_blocks(*replaced);
         }
@@ -267,6 +270,9 @@ fn all_new(blocks: usize) -> Changes {
 type TableUpdate = (TableId, TableLayout, Range<usize>);
 
 struct Update<'a> {
+    floating: Drawings,
+    wraps: HashMap<BlockId, Spans>,
+    reflow: bool,
     layout: &'a mut DocumentLayout,
     source: Source<'a>,
     doc: &'a Document,
@@ -277,6 +283,7 @@ struct Update<'a> {
     /// For a story, what its fields show. Those of the body show what the
     /// page they are on says.
     story: Option<FieldValues>,
+    story_frame: Option<(PageGeometry, PageEdge)>,
     /// Whether items came, went or changed, so that numbers may differ.
     lists: bool,
     /// Tables to lay out again.
@@ -298,12 +305,16 @@ impl<'a> Update<'a> {
         changes: &Changes,
     ) -> Self {
         Update {
+            floating: Drawings::default(),
+            wraps: HashMap::new(),
+            reflow: false,
             layout,
             source,
             doc: source.doc,
             blocks,
             shown: None,
             story: None,
+            story_frame: None,
             lists: !changes.lists.is_empty(),
             tables: changes.tables.clone(),
             renamed: false,
@@ -321,6 +332,25 @@ impl<'a> Update<'a> {
         }
         let mut relaid = Relaid::default();
         for round in 0..=FIELD_ROUNDS {
+            // Start with the natural positions. A moved or deleted picture
+            // can affect an earlier paragraph, even on another column.
+            self.reflow = self
+                .layout
+                .pages
+                .iter()
+                .any(|page| !page.floating.is_empty());
+            if self.reflow {
+                self.floating.clear();
+                self.wraps.clear();
+                for block in &mut self.layout.blocks {
+                    if block.paragraph.wrapped {
+                        block.state = State::Stale;
+                        if let Some(cell) = block.cell {
+                            self.tables.insert(cell.table);
+                        }
+                    }
+                }
+            }
             let tables = self.lay_out_tables();
             relaid.paragraphs += self.lay_out_paragraphs();
             self.measure_tables(tables, changes);
@@ -331,6 +361,14 @@ impl<'a> Update<'a> {
             self.tables.clear();
             self.end_moved = false;
             self.renumbered = false;
+            if self
+                .layout
+                .blocks
+                .iter()
+                .any(|b| !b.paragraph.anchors.is_empty())
+            {
+                self.wrap_pictures(&mut relaid);
+            }
             if self.story.is_some() || round == FIELD_ROUNDS || !self.renew_fields() {
                 break;
             }
@@ -340,6 +378,40 @@ impl<'a> Update<'a> {
         }
         self.finish();
         relaid
+    }
+
+    fn wrap_pictures(&mut self, relaid: &mut Relaid) {
+        self.floating = floating::drawings(&self.layout.pages, self.doc, self.story_frame);
+        self.reflow = true;
+        // A shorter line may move the next one to a different column or
+        // create more lines inside the band. Bound feedback from keep rules
+        // and unusually tall inline objects. Only reshape changed spans.
+        for _ in 0..12 {
+            relaid.pages += self.fill_pages();
+            floating::follow_cells(&mut self.layout.pages, &self.floating);
+            let next = floating::spans(&self.layout.pages);
+            if next == self.wraps {
+                return;
+            }
+            for block in &mut self.layout.blocks {
+                if next.get(&block.id) != self.wraps.get(&block.id) {
+                    block.state = State::Stale;
+                    if let Some(cell) = block.cell {
+                        self.tables.insert(cell.table);
+                    }
+                }
+            }
+            self.wraps = next;
+            let tables = self.lay_out_tables();
+            relaid.paragraphs += self.lay_out_paragraphs();
+            self.measure_tables(tables, &Changes::default());
+            self.tables.clear();
+            for block in &mut self.layout.blocks {
+                block.state = State::Clean;
+            }
+        }
+        relaid.pages += self.fill_pages();
+        floating::follow_cells(&mut self.layout.pages, &self.floating);
     }
 
     /// Puts blocks still to lay out in the place of others.
@@ -459,16 +531,20 @@ impl<'a> Update<'a> {
                     continue;
                 }
                 let story = |edge| doc.page_story(&spans, index, edge, kind);
-                let height = |story: Option<StoryId>| {
+                let height = |story: Option<StoryId>, edge| {
                     story.map_or(px(0.), |story| {
-                        self.layout.story_height(story, &geometry, self.source)
+                        self.layout
+                            .story_height(story, edge, &geometry, self.source)
                     })
                 };
                 let edges = Edges {
                     header: story(PageEdge::Header),
                     footer: story(PageEdge::Footer),
                 };
-                let (header, footer) = (height(edges.header), height(edges.footer));
+                let (header, footer) = (
+                    height(edges.header, PageEdge::Header),
+                    height(edges.footer, PageEdge::Footer),
+                );
                 layout.set_edges(kind, edges, header, footer);
             }
             Some(layout)
@@ -713,7 +789,13 @@ impl<'a> Update<'a> {
                 let values = self.story.unwrap_or(FieldValues::SAMPLE);
                 block.fields = values.texts(paragraph);
             }
-            let mut layout = context.layout_paragraph(paragraph, marker.as_deref(), &block.fields);
+            let mut layout = context.layout_paragraph(
+                paragraph,
+                marker.as_deref(),
+                &block.fields,
+                self.wraps.get(&block.id),
+                self.story.is_none() || self.story_frame.is_some(),
+            );
             let mark_changed = |changed: &[Range<usize>], layout: &mut ParagraphLayout| {
                 changed
                     .iter()
@@ -774,7 +856,7 @@ impl<'a> Update<'a> {
         if self.end_moved {
             marked.push(layout.blocks.len());
         }
-        if marked.is_empty() && !self.renumbered {
+        if marked.is_empty() && !self.renumbered && !self.reflow {
             return 0;
         }
         // A page is as it was if nothing it looked at changed.
@@ -783,7 +865,7 @@ impl<'a> Update<'a> {
             marked.get(next).is_none_or(|&index| index > start.reach)
         };
         let first = match marked.first() {
-            Some(&marked) if !self.renumbered => {
+            Some(&marked) if !self.renumbered && !self.reflow => {
                 let mut starts = layout.starts.iter();
                 starts.position(|start| start.reach >= marked).unwrap_or(0)
             }
@@ -808,13 +890,15 @@ impl<'a> Update<'a> {
                 old += 1;
             }
             let flow = Flow {
+                floating: self.floating.get(&page).map_or(&[], |v| v.as_slice()),
                 blocks: &layout.blocks,
                 tables: &layout.tables,
                 sections: &layout.sections,
             };
             let keeps_space = flow.keeps_space(from, sheet);
             let same = |start: &&PageStart| {
-                (start.from, start.keeps_space) == (from, keeps_space)
+                !self.reflow
+                    && (start.from, start.keeps_space) == (from, keeps_space)
                     && kept(start)
                     && start.frame == frame
             };

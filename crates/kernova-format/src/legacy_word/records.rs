@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
+mod floating;
 mod review;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -14,6 +15,8 @@ pub(super) struct Faces {
 
 #[derive(Default)]
 pub(super) struct Records {
+    pub drawings: floating::Drawings,
+    pub edge_drawings: floating::Drawings,
     pub review: Option<review::Review>,
     pub has_review: bool,
     /// Reference counts from PlcffndRef and PlcfendRef, respectively.
@@ -138,6 +141,20 @@ impl Records {
         if let Some(clx) = part(33) {
             if let Some((at, main)) = piece(&word, clx, 0, offset(&word, 76)?) {
                 records.main = body_parts(main, at);
+                if let Some((plc, art)) = part(40).zip(part(50))
+                    && !plc.is_empty()
+                {
+                    records.drawings =
+                        floating::Drawings::read(&word, at, main, plc, art, 0).unwrap_or_default();
+                }
+            }
+            if let Some((plc, art)) = part(41).zip(part(50))
+                && !plc.is_empty()
+                && let Some(cp) = offset(&word, 76)?.checked_add(offset(&word, 80)?)
+                && let Some((at, text)) = piece(&word, clx, cp, offset(&word, 84)?)
+            {
+                records.edge_drawings =
+                    floating::Drawings::read(&word, at, text, plc, art, 1).unwrap_or_default();
             }
             records.margin = part(40)
                 .zip(part(56))
@@ -239,7 +256,7 @@ impl Records {
                 0x0800 | 0x0801 if value == [1] => self.has_review = true,
                 0x4a4f => faces.latin = short(value, 0),
                 0x4a50 => faces.east_asia = short(value, 0),
-                0x6a03 => {
+                0x6a03 if !text.starts_with(&[8, 0]) => {
                     if let Some(picture) = offset(value, 0).and_then(|at| picture(&self.data, at)) {
                         self.pictures.push(picture);
                     }

@@ -205,14 +205,20 @@ impl TableLayout {
         for cell in by_span {
             let rows = cell.rows(self.rows.len());
             let have = sum_heights(&self.rows[rows.clone()]);
-            let need = blocks[cell.blocks.clone()]
+            let contents = &blocks[cell.blocks.clone()];
+            let pictures = contents.iter().fold(px(0.), |height, block| {
+                height.max(block.paragraph.cell_height)
+            });
+            let need = contents
                 .iter()
                 .map(|block| {
                     let paragraph = &block.paragraph;
-                    paragraph.space_before + paragraph.lines_height() + paragraph.space_after
+                    let gaps: Pixels = paragraph.lines.iter().map(|line| line.cell_gap).sum();
+                    paragraph.space_before + gaps + paragraph.lines_height() + paragraph.space_after
                 })
                 .fold(px(0.), |sum, height| sum + height)
                 + padding * 2.;
+            let need = need.max(pictures + padding);
             if need > have
                 && let Some(last) = self.rows.get_mut(rows.end.saturating_sub(1))
             {
@@ -306,6 +312,7 @@ fn place_lines(
     lines: &mut Vec<PlacedLine>,
 ) -> Pixels {
     for (index, line) in paragraph.lines.iter().enumerate() {
+        at.y += line.cell_gap;
         lines.push(PlacedLine {
             block,
             paragraph: paragraph.clone(),

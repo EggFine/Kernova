@@ -772,11 +772,12 @@ mod tests {
         builder.push(Paragraph::with_text("大标题").with_style(StyleId::heading(2)));
         builder.push(Paragraph::with_text("第一行\n第二行 two words"));
         let picture = RunProps {
-            image: Some(InlineImage {
+            image: Some(Box::new(InlineImage {
+                placement: None,
                 image,
                 width: 40.0,
                 height: 30.0,
-            }),
+            })),
             ..RunProps::default()
         };
         builder.push(

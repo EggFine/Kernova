@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 mod fields;
+mod floating;
 mod markup;
 mod pages;
 mod paragraph;
@@ -46,6 +47,7 @@ mod stories;
 mod table;
 mod update;
 
+pub use floating::FloatingPicture;
 pub(crate) use markup::AUTHOR_COLORS;
 pub use markup::{AuthorColors, Look, Markup, Moves, author_color};
 pub use pages::{Page, PageGeometry, PlacedLine, Region, RepeatedRows};

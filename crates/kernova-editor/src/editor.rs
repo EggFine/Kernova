@@ -682,7 +682,7 @@ impl Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let context = match self.is_editing_page_text() {
             true => format!("{CONTEXT} {PAGE_TEXT_CONTEXT}"),
             false => CONTEXT.to_owned(),
@@ -774,10 +774,12 @@ impl Render for Editor {
             .on_action(cx.listener(Self::unhang_indent))
             .child(DocumentElement::new(cx.entity()));
         let link_tip = self.link_tip(cx);
+        let layout_button = self.quick_layout(window, cx);
         div()
             .relative()
             .size_full()
             .child(editor)
+            .when_some(layout_button, |this, button| this.child(button))
             .when_some(link_tip, |this, tip| this.child(tip))
     }
 }

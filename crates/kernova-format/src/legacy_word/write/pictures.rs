@@ -52,19 +52,14 @@ pub(super) fn compatible(image: &ImageData) -> Result<ImageData> {
     Ok(ImageData::new(ImageFormat::Png, output.into_inner()))
 }
 
-fn header(dst: &mut Vec<u8>, version: u16, instance: u16, kind: u16, size: usize) {
+pub(super) fn header(dst: &mut Vec<u8>, version: u16, instance: u16, kind: u16, size: usize) {
     dst.word((instance << 4) | version);
     dst.word(kind);
     dst.long(size as u32);
 }
 
-pub(super) fn picture(
-    dst: &mut Vec<u8>,
-    id: u32,
-    image: &ImageData,
-    place: InlineImage,
-) -> Result<usize> {
-    let (kind, tag, instance) = match image.format {
+pub(super) fn encoding(image: &ImageData) -> Result<(u8, u16, u16)> {
+    Ok(match image.format {
         ImageFormat::Jpeg => (5u8, 0xf01d, 0x46a),
         ImageFormat::Png => (6, 0xf01e, 0x6e0),
         ImageFormat::Tiff => (17, 0xf029, 0x6e4),
@@ -73,7 +68,16 @@ pub(super) fn picture(
                 "此图片格式无法直接写入旧版 Word，请改用 PNG、JPEG 或另存为 .docx。",
             ));
         }
-    };
+    })
+}
+
+pub(super) fn picture(
+    dst: &mut Vec<u8>,
+    id: u32,
+    image: &ImageData,
+    place: InlineImage,
+) -> Result<usize> {
+    let (kind, tag, instance) = encoding(image)?;
     let bytes = &image.bytes;
     if bytes.is_empty() || dst.len() + bytes.len() + 256 > super::MAX_FILE_SIZE as usize {
         return Err(LIMIT);

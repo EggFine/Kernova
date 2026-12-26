@@ -1,4 +1,4 @@
-//! 图片格式 is available while one inline picture is selected.
+//! 图片格式 is available while one picture is selected.
 
 use super::home::workspace_button;
 use super::{Small, group};
@@ -8,14 +8,17 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use kernova_document::{ImageData, InlineImage};
+use kernova_document::{ImageData, InlineImage, PictureWrap};
+use kernova_editor::picture_menu::{WRAPS, layer_menu, position_menu, wrap_menu};
 use kernova_editor::{Editor, PictureOperation as Op, Selection, actions};
-use neo_ui::ribbon::{RibbonGroup, ribbon_row, ribbon_rows};
-use neo_ui::{Checkbox, Input, Toast};
+use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
+use neo_ui::{Checkbox, DropdownMenu as _, Input, Toast};
 use std::sync::Arc;
 
 pub(super) struct PictureControls {
-    pub(super) fields: [Entity<InputState>; 2],
+    // Width, height, page x/y, then clearances in document order (L,T,R,B).
+    pub(super) fields: [Entity<InputState>; 8],
+    position: Option<(f32, f32)>,
     locked: bool,
     shown: Option<(Selection, InlineImage)>,
     _subscriptions: Vec<Subscription>,
@@ -30,7 +33,7 @@ impl PictureControls {
             .map(|(index, input)| {
                 cx.subscribe_in(input, window, move |this, _, event, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        this.set_picture_size(index, window, cx);
+                        this.edit_picture_measurement(index, window, cx);
                     }
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.focus_editor(window, cx);
@@ -40,6 +43,7 @@ impl PictureControls {
             .collect();
         Self {
             fields,
+            position: None,
             locked: true,
             shown: None,
             _subscriptions,
@@ -110,6 +114,13 @@ impl Workspace {
             return Vec::new();
         };
         let enabled = editor.can_transform_picture();
+        let can_float = editor.can_float_picture();
+        let wrap = picture.placement.map(|pos| pos.wrap);
+        let floating = wrap.is_some() && can_float;
+        let mode = WRAPS
+            .iter()
+            .find(|(_, mode)| *mode == wrap)
+            .map_or("嵌入型", |&(label, _)| label);
         let cropping = editor.cropping();
         let selection = editor.selection();
         let edit = |id, icon, label, command, cx: &mut Context<Self>| {
@@ -232,10 +243,45 @@ impl Workspace {
                 Editor::reset_picture_size,
                 cx,
             )));
+        let menu_editor = self.editor.downgrade();
+        let positions = self.editor.downgrade();
+        let layers = self.editor.downgrade();
+        let arrange = group("picture-arrange", "排列", IconName::TextWrap)
+            .child(
+                RibbonButton::new("picture-wrap", IconName::TextWrap, "文字环绕")
+                    .caret()
+                    .disabled(!can_float)
+                    .tooltip("直接拖动图片即可浮动，按住 Alt 暂停吸附，按 Esc 取消")
+                    .dropdown_menu(move |menu, _, cx| wrap_menu(menu, &menu_editor, cx)),
+            )
+            .child(
+                RibbonButton::new("picture-place", IconName::Grid3x3, "位置")
+                    .caret()
+                    .disabled(!can_float)
+                    .tooltip("以页边距为基准定位，浮动图片可用方向键微调")
+                    .dropdown_menu(move |menu, _, cx| position_menu(menu, &positions, cx)),
+            )
+            .child(
+                RibbonButton::new("picture-layers", IconName::Layers, "图层顺序")
+                    .caret()
+                    .disabled(!floating)
+                    .tooltip("调整同页浮动图片的前后顺序，或选中被遮挡的图片")
+                    .dropdown_menu(move |menu, _, cx| layer_menu(menu, &layers, cx)),
+            );
+        let position = floating
+            .then(|| self.editor.update(cx, |e, _| e.picture_position_in(window)))
+            .flatten();
         let controls = &mut self.ribbon.picture;
-        if controls.shown != Some((selection, picture)) {
+        if controls.shown != Some((selection, picture)) || controls.position != position {
             controls.shown = Some((selection, picture));
-            for (field, points) in controls.fields.iter().zip([picture.width, picture.height]) {
+            controls.position = position;
+            let (x, y) = position.unwrap_or_default();
+            let distances = picture.placement.map_or([0.; 4], |p| p.distances);
+            for (field, points) in controls.fields.iter().zip(
+                [picture.width, picture.height, x, y]
+                    .into_iter()
+                    .chain(distances),
+            ) {
                 field.update(cx, |input, cx| input.set_value(cm_text(points), window, cx));
             }
         }
@@ -252,6 +298,16 @@ impl Workspace {
                 ),
             )
         };
+        let alignment = if floating {
+            group("picture-coordinates", "相对纸张", IconName::Grid3x3).child(
+                ribbon_rows()
+                    .child(row(2, "距左"))
+                    .child(row(3, "距上"))
+                    .child(ribbon_row().child(div().text_sm().child(mode))),
+            )
+        } else {
+            group("picture-position", "段落对齐", IconName::TextAlignCenter).child(alignment)
+        };
         let fields = ribbon_rows()
             .child(row(1, "高度"))
             .child(row(0, "宽度"))
@@ -267,7 +323,7 @@ impl Workspace {
                         })),
                 ),
             );
-        vec![
+        let mut groups = vec![
             group("picture-adjust", "调整", IconName::Image)
                 .child(workspace_button(
                     "picture-change",
@@ -281,14 +337,29 @@ impl Workspace {
             group("picture-orientation", "旋转和翻转", IconName::RotateCw)
                 .child(rotate)
                 .child(flip),
-            group("picture-position", "段落对齐", IconName::TextAlignCenter).child(alignment),
+            arrange,
+            alignment,
             group("picture-size", "大小", IconName::Ratio)
                 .child(sizes)
                 .child(fields),
-        ]
+        ];
+        if floating && wrap.is_some_and(PictureWrap::wraps_text) {
+            let mut spacing = group("picture-spacing", "与文字的距离", IconName::TextWrap)
+                .child(ribbon_rows().child(row(5, "上方")).child(row(7, "下方")));
+            if wrap != Some(PictureWrap::TopBottom) {
+                spacing = spacing.child(ribbon_rows().child(row(4, "左侧")).child(row(6, "右侧")));
+            }
+            groups.push(spacing);
+        }
+        groups
     }
 
-    fn set_picture_size(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_picture_measurement(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let controls = &mut self.ribbon.picture;
         let Some((selection, picture)) = controls.shown else {
             return;
@@ -300,6 +371,42 @@ impl Workspace {
         }
         let mut points = [picture.width, picture.height];
         let typed = controls.fields[index].read(cx).value();
+        if index >= 4 {
+            let Some(mut distances) = picture.placement.map(|pos| pos.distances) else {
+                return;
+            };
+            let edge = index - 4;
+            if typed == cm_text(distances[edge]) {
+                return;
+            }
+            controls.shown = None;
+            if let Some(value) = typed_cm(&typed).map(points_from_cm) {
+                distances[edge] = value;
+                self.editor.update(cx, |editor, cx| {
+                    editor.set_picture_distances(distances, window, cx)
+                });
+            }
+            cx.notify();
+            return;
+        }
+        if index >= 2 {
+            let Some((x, y)) = controls.position else {
+                return;
+            };
+            let mut coords = [x, y];
+            if typed == cm_text(coords[index - 2]) {
+                return;
+            }
+            controls.shown = None;
+            if let Some(value) = typed_cm(&typed).map(points_from_cm) {
+                coords[index - 2] = value;
+                self.editor.update(cx, |editor, cx| {
+                    editor.position_picture(coords[0], coords[1], window, cx)
+                });
+            }
+            cx.notify();
+            return;
+        }
         if typed == cm_text(points[index]) {
             return;
         }

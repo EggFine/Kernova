@@ -155,12 +155,150 @@ impl ImageData {
     }
 }
 
-/// An image in text: the picture and the size it is shown at, in points.
+/// How the text flows around a picture anchored to a character in the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PictureWrap {
+    Square,
+    /// Exclude each row's outer silhouette, filling holes.
+    Tight,
+    /// Leave wide enough transparent gaps within the silhouette available.
+    Through,
+    TopBottom,
+    Behind,
+    Front,
+}
+
+impl PictureWrap {
+    pub fn uses_contour(self) -> bool {
+        matches!(self, Self::Tight | Self::Through)
+    }
+
+    pub fn wraps_text(self) -> bool {
+        !matches!(self, Self::Behind | Self::Front)
+    }
+}
+
+/// Side of a square, tight or through drawing on which Word permits text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WrapSide {
+    #[default]
+    Both,
+    Left,
+    Right,
+    Largest,
+}
+
+/// An outline edited in Word, in 21600ths of the picture dimensions. The
+/// vertices are relative to the frame, so moving and resizing preserve them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<(i32, i32)>")]
+pub struct WrapPolygon(Vec<(i32, i32)>);
+
+impl WrapPolygon {
+    pub const MAX_POINTS: usize = 4096;
+
+    pub fn points(&self) -> &[(i32, i32)] {
+        &self.0
+    }
+}
+
+impl TryFrom<Vec<(i32, i32)>> for WrapPolygon {
+    type Error = &'static str;
+
+    fn try_from(mut points: Vec<(i32, i32)>) -> Result<Self, Self::Error> {
+        if !(3..=Self::MAX_POINTS).contains(&points.len()) {
+            return Err("invalid wrap polygon length");
+        }
+        if points.first() != points.last() {
+            if points.len() == Self::MAX_POINTS {
+                return Err("too many wrap points");
+            }
+            points.push(points[0]);
+        }
+        let (x, y) = points[0];
+        let Some(&(a, b)) = points.iter().find(|&&p| p != (x, y)) else {
+            return Err("empty wrap polygon");
+        };
+        let diff = |u: i32, v: i32| i128::from(u) - i128::from(v);
+        if points
+            .iter()
+            .all(|&(u, v)| diff(u, x) * diff(b, y) == diff(v, y) * diff(a, x))
+        {
+            return Err("collinear wrap points");
+        }
+        Ok(Self(points))
+    }
+}
+
+/// Reference for one axis of a Word drawing. Interactive placement uses the
+/// page. Imported drawings can also follow their paragraph, line or column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PictureReference {
+    Page,
+    Margin,
+    Column,
+    Paragraph,
+    Character,
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PictureOffset {
+    Points(f32),
+    Start,
+    Center,
+    End,
+}
+
+/// All lengths are in points. Offsets and distances belong to an occurrence,
+/// never to the shared bitmap. The anchor stays in the text for undo and copy.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PicturePlacement {
+    pub horizontal: (PictureReference, PictureOffset),
+    pub vertical: (PictureReference, PictureOffset),
+    pub wrap: PictureWrap,
+    #[serde(default)]
+    pub side: WrapSide,
+    /// DrawingML relativeHeight. Equal values are ordered by anchor.
+    #[serde(default = "PicturePlacement::default_layer")]
+    pub layer: u32,
+    /// Clearances on the left, top, right and bottom, respectively.
+    pub distances: [f32; 4],
+}
+
+impl PicturePlacement {
+    pub const fn default_layer() -> u32 {
+        251_658_240
+    }
+
+    pub fn moves_with_text(&self) -> bool {
+        matches!(
+            self.vertical.0,
+            PictureReference::Paragraph | PictureReference::Line
+        )
+    }
+
+    pub fn on_page(x: f32, y: f32, wrap: PictureWrap) -> Self {
+        Self {
+            horizontal: (PictureReference::Page, PictureOffset::Points(x)),
+            vertical: (PictureReference::Page, PictureOffset::Points(y)),
+            wrap,
+            side: WrapSide::Both,
+            layer: Self::default_layer(),
+            distances: [9., 0., 9., 0.],
+        }
+    }
+}
+
+/// A picture occurrence and its size in points. Without a placement it
+/// occupies space on the baseline, as in older native documents.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InlineImage {
     pub image: ImageId,
     pub width: f32,
     pub height: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PicturePlacement>,
 }
 
 impl InlineImage {
@@ -173,6 +311,7 @@ impl InlineImage {
             width = max_width;
         }
         InlineImage {
+            placement: None,
             image,
             width,
             height,

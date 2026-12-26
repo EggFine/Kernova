@@ -158,6 +158,7 @@ fn a_picture_goes_from_a_header_to_the_text() {
         tx.insert_image(
             at,
             kernova_document::InlineImage {
+                placement: None,
                 image,
                 width,
                 height,
@@ -169,7 +170,7 @@ fn a_picture_goes_from_a_header_to_the_text() {
     let picture = doc
         .all_paragraphs()
         .flat_map(|(_, paragraph)| &paragraph.runs)
-        .find_map(|run| run.props.image)
+        .find_map(|run| run.props.picture())
         .unwrap();
     let at = doc.start();
     doc.edit(Origin::User, |tx| tx.insert_image(at, picture))
