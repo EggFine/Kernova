@@ -478,6 +478,11 @@ pub fn save_pdf(path: &Path, bytes: Vec<u8>) -> Result<(), FormatError> {
     save_with(path, || Ok(bytes))
 }
 
+/// Save an embedded picture without re-encoding its original bytes.
+pub fn save_picture(path: &Path, picture: &kernova_document::ImageData) -> Result<(), FormatError> {
+    save_with(path, || Ok(picture.bytes.to_vec()))
+}
+
 /// The kind of Word file a name says a file is.
 fn word_kind(path: &Path) -> kernova_docx::FileKind {
     let extension = path.extension().and_then(|extension| extension.to_str());

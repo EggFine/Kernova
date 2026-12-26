@@ -10,8 +10,10 @@ license.workspace = true
 # Finds the files of the fonts the layout used, to embed them in PDFs.
 fontdb = "0.24"
 gpui-kit.workspace = true
-# Turns BMP and TIFF pictures into pixels for PDFs, which cannot hold them.
-image = { version = "0.25", default-features = false, features = ["bmp", "tiff"] }
+# Picture editing, and converting BMP and TIFF pictures for PDFs.
+image = { version = "0.25", default-features = false, features = ["bmp", "tiff", "png", "jpeg"] }
+# Distinguish Office object placeholders from editable pictures.
+kernova-ooxml.workspace = true
 # Charts, for laying them out.
 kernova-chart.workspace = true
 kernova-document.workspace = true

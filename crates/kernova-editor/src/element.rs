@@ -163,6 +163,8 @@ impl Element for DocumentElement {
             CursorStyle::ResizeLeftRight
         } else if state.frame.link_cursor {
             CursorStyle::PointingHand
+        } else if let Some(cursor) = state.frame.picture_cursor {
+            cursor
         } else if let Some(copies) = state.frame.selected_cursor {
             match copies {
                 true => CursorStyle::DragCopy,
@@ -177,6 +179,9 @@ impl Element for DocumentElement {
         window.paint_quad(fill(bounds, desk_color(cx)));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             paint_pages(&state.frame, bounds, focused, window, cx);
+            if let Some(picture) = state.frame.picture {
+                picture.paint(window);
+            }
             paint_scrollbars(&state.frame, bounds, window, cx);
         });
 
@@ -308,7 +313,7 @@ fn paint_pages(
     let origin = bounds.origin - frame.scroll;
 
     let on_pages = |start, end| text.range_rects(start, end, frame.pages.clone());
-    let selection_rects = if frame.selection.is_collapsed() {
+    let selection_rects = if frame.selection.is_collapsed() || frame.picture.is_some() {
         Vec::new()
     } else {
         let (start, end) = ordered(frame, frame.selection.anchor, frame.selection.head);

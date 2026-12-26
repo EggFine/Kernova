@@ -256,17 +256,18 @@ impl Records {
         {
             return;
         }
-        if let Some(text) = utf16(text)
-            && !text.chars().any(char::is_control)
-        {
-            let existing = self.runs.get_mut(&text);
-            if let Some(seen) = existing {
-                if *seen != Some(faces) {
-                    *seen = None;
-                }
-            } else if faces != Faces::default() {
-                self.runs.insert(text, Some(faces));
-            }
+        let Some(text) = utf16(text) else { return };
+        // End-of-paragraph and end-of-cell marks can share the previous
+        // character's CHPX. They aren't part of the corresponding w:t.
+        let text = text.trim_end_matches(['\r', '\x07']);
+        if text.is_empty() || text.chars().any(char::is_control) {
+            return;
+        }
+        // Remember default runs too. A conflicting occurrence is ambiguous
+        // regardless of which one appeared first.
+        let seen = self.runs.entry(text.to_owned()).or_insert(Some(faces));
+        if *seen != Some(faces) {
+            *seen = None;
         }
     }
 
@@ -648,6 +649,31 @@ fn chinese_lists(defs: &[u8], mut levels: &[u8], overrides: &[u8]) -> Option<Has
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formatting_at_paragraph_and_cell_ends_is_only_used_for_unambiguous_text() {
+        let mut records = Records {
+            fonts: vec!["SimSun".into(), "KaiTi".into()],
+            ..Records::default()
+        };
+        let utf16 = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let kai = [0x50, 0x4a, 1, 0];
+        records.characters(&utf16("标题\r"), &kai);
+        records.characters(&utf16("姓名\x07"), &kai);
+        for name in ["标题", "姓名"] {
+            assert_eq!(records.runs[name].unwrap().east_asia, Some(1));
+        }
+        records.characters(&utf16("标题"), &[]);
+        records.characters(&utf16("正文"), &[]);
+        records.characters(&utf16("正文\r"), &kai);
+        assert!(records.runs["标题"].is_none() && records.runs["正文"].is_none());
+        records.characters(&utf16("不要\x13拆分"), &kai);
+        assert_eq!(records.runs.len(), 3);
+    }
 
     #[test]
     fn picture_goals_have_independent_scales_and_checked_lengths() {

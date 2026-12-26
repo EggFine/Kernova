@@ -54,8 +54,8 @@ impl Font {
             font.map(|font| theme.resolve(font).to_owned())
         };
         Font {
-            east_asian: fonts.east_asian(named(&run.font_family_east_asia).as_deref()),
-            latin: fonts.latin(named(&run.font_family).as_deref()),
+            east_asian: fonts.document_family(named(&run.font_family_east_asia).as_deref(), true),
+            latin: fonts.document_family(named(&run.font_family).as_deref(), false),
             bold: run.bold == Some(true),
             italic: run.italic == Some(true),
             size: run.font_size.unwrap_or(DEFAULT_FONT_SIZE_PT),
@@ -163,6 +163,7 @@ pub(super) struct FontForm {
     /// Whether it shows a sample of the font, which a style's dialog does
     /// itself.
     has_preview: bool,
+    fonts: FontBook,
     before: Font,
     now: Font,
     east_asian_options: Rc<[SelectOption<SharedString>]>,
@@ -185,6 +186,7 @@ impl FontForm {
     ) -> Self {
         FontForm {
             has_preview: true,
+            fonts: fonts.clone(),
             before: font.clone(),
             size_chosen: size_choice(font.size, None),
             now: font,
@@ -301,8 +303,11 @@ impl FontForm {
             // The page, white as in Word, whatever the theme.
             .bg(to_hsla(Color::rgb(0xFF, 0xFF, 0xFF)))
             .text_color(to_hsla(font.color.unwrap_or(Color::BLACK)))
-            .child(piece("微软卓越", &font.east_asian))
-            .child(piece("AaBbCc", &font.latin))
+            .child(piece(
+                "微软卓越",
+                &self.fonts.east_asian(Some(&font.east_asian)),
+            ))
+            .child(piece("AaBbCc", &self.fonts.latin(Some(&font.latin))))
     }
 }
 
@@ -313,6 +318,9 @@ impl Render for FontForm {
             .position(|(_, bold, italic)| *bold == self.now.bold && *italic == self.now.italic)
             .unwrap_or(0);
         let vertical = self.now.vertical;
+        let common = self.now.east_asian == self.now.latin
+            && self.fonts.substitute(&self.now.east_asian, true)
+                == self.fonts.substitute(&self.now.latin, false);
         // Laid out as Word's dialog is: the fonts beside the size and the
         // colour, then the font style, the effects in a row and the preview.
         let column = |label: &'static str, control: AnyElement| {
@@ -455,6 +463,34 @@ impl Render for FontForm {
                     )
                     .into_any_element(),
             ))
+            .children(
+                [(&self.now.east_asian, true), (&self.now.latin, false)]
+                    .into_iter()
+                    .filter_map(|(name, east)| {
+                        if !east && common {
+                            return None;
+                        }
+                        let fallback = self.fonts.substitute(name, east)?;
+                        let label = if common {
+                            ""
+                        } else if east {
+                            "中文"
+                        } else {
+                            "西文"
+                        };
+                        Some(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "未安装{}字体“{}”，用“{}”显示。",
+                                    label,
+                                    display_name(name),
+                                    display_name(&fallback)
+                                )),
+                        )
+                    }),
+            )
             .when(self.has_preview, |form| {
                 form.child(column("预览", self.preview(cx).into_any_element()))
             })
@@ -488,8 +524,8 @@ impl Workspace {
     pub(super) fn edit_font(&mut self, _: &EditFont, window: &mut Window, cx: &mut Context<Self>) {
         let formatting = self.editor.read(cx).formatting();
         let fonts = self.format.fonts.clone();
-        let east_asian = fonts.east_asian(formatting.font_family_east_asia.as_deref());
-        let latin = fonts.latin(formatting.font_family.as_deref());
+        let east_asian = fonts.document_family(formatting.font_family_east_asia.as_deref(), true);
+        let latin = fonts.document_family(formatting.font_family.as_deref(), false);
         let font = Font::from_formatting(&formatting, east_asian, latin);
         let palette = self.editor.read(cx).document().theme().palette();
         let recent = self.format.recent_colors.clone();
@@ -544,6 +580,25 @@ mod tests {
             strikethrough: false,
             vertical: None,
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn changing_size_preserves_both_missing_word_fonts() {
+        let fonts = FontBook::new(["KaiTi".to_owned(), "Liberation Serif".to_owned()]);
+        let mut run = RunProps {
+            font_family_east_asia: Some("楷体_GB2312".into()),
+            font_family: Some("Times New Roman".into()),
+            ..RunProps::default()
+        };
+        let before = Font::of(&run, &fonts, &ThemeFonts::default());
+        assert_eq!(before.east_asian.as_ref(), "楷体_GB2312");
+        assert_eq!(before.latin.as_ref(), "Times New Roman");
+        let mut after = before.clone();
+        after.size = 22.;
+        Change::between(&before, &after).apply(&mut run);
+        assert_eq!(run.font_size, Some(22.));
+        assert_eq!(run.font_family_east_asia.as_deref(), Some("楷体_GB2312"));
+        assert_eq!(run.font_family.as_deref(), Some("Times New Roman"));
     }
 
     #[::core::prelude::v1::test]

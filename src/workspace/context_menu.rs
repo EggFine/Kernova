@@ -56,6 +56,8 @@ impl Workspace {
         let editor = self.editor.read(cx);
         let formatting = editor.formatting();
         let place = formatting.table;
+        let picture = editor.selected_picture().is_some();
+        let transforms = editor.can_transform_picture();
         let collapsed = editor.selection().is_collapsed();
         let link = editor.link_here();
         let can_comment = editor.can_comment();
@@ -113,7 +115,18 @@ impl Workspace {
                     e.paste_text_only(&editor_actions::PasteTextOnly, w, cx)
                 }))
                 .separator();
+            if picture {
+                menu = menu
+                    .item(on_editor("复制为图片", |e, _, cx| e.copy_picture(cx)))
+                    .item(on_workspace("另存为图片…", Workspace::save_picture))
+                    .item(on_workspace("更改图片…", Workspace::change_picture))
+                    .item(on_editor("裁剪", |e, _, cx| e.toggle_crop(cx)).disabled(!transforms))
+                    .item(on_editor("适应栏宽", Editor::fit_picture))
+                    .item(on_editor("重设图片大小", Editor::reset_picture_size))
+                    .separator();
+            }
             menu = match place {
+                None if picture => menu,
                 Some(place) => {
                     let insert = table.clone();
                     let delete = table.clone();

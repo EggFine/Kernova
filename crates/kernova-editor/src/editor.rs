@@ -34,7 +34,7 @@ mod navigation;
 mod page_text;
 mod paragraphs;
 mod per_block;
-mod pictures;
+pub(crate) mod pictures;
 mod requests;
 mod search;
 mod sections;
@@ -53,6 +53,7 @@ use input::Composition;
 use mouse::Drag;
 use page_text::PageTextEdit;
 use per_block::{PerBlock, words};
+pub use pictures::PictureOperation;
 use search::Search;
 use tables::ColumnBorder;
 use tracking::Tracking;
@@ -140,6 +141,8 @@ pub enum EditorEvent {
     CommentClicked(StoryId),
     /// The pointer went onto the text of a tracked change, or off it.
     ChangeHovered,
+    /// A picture edit could not be applied to the selected image.
+    PictureError(&'static str),
     /// Something was to be changed while the text shows as it was
     /// [before the changes](Editor::shows_original), where nothing can be.
     EditRefused,
@@ -175,6 +178,8 @@ pub struct Editor {
     viewport: Bounds<Pixels>,
     autoscroll: bool,
     drag: Option<Drag>,
+    cropping: bool,
+    picture_cursor: Option<gpui_kit::CursorStyle>,
     /// The column edge under the pointer, which a press would drag.
     column_hover: Option<ColumnBorder>,
     /// Whether the pointer is on selected text, which a press would drag.
@@ -246,6 +251,8 @@ impl Editor {
             viewport: Bounds::default(),
             autoscroll: true,
             drag: None,
+            cropping: false,
+            picture_cursor: None,
             column_hover: None,
             selected_hover: false,
             bar_hover: false,
@@ -281,6 +288,9 @@ impl Editor {
     /// Replaces the document, as when a file is opened, and forgets the
     /// undo history.
     pub fn set_document(&mut self, doc: Document, cx: &mut Context<Self>) {
+        self.cropping = false;
+        self.drag = None;
+        self.picture_cursor = None;
         self.selection = Selection::collapsed(doc.start());
         self.doc = doc;
         self.page_text = None;
@@ -390,6 +400,8 @@ impl Editor {
     }
 
     fn select(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        self.cropping = false;
+        self.picture_cursor = None;
         self.selection = selection;
         self.pending = None;
         self.last_typing = None;
@@ -469,6 +481,7 @@ impl Editor {
                 cx.emit(EditorEvent::LeftUntracked);
             }
         }
+        self.cropping = false;
         self.selection = after;
         self.last_typing = (kind == EditKind::Typing).then(|| (after.head, Instant::now()));
         self.last_formatting =

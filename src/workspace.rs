@@ -278,6 +278,9 @@ impl Workspace {
                     this.update_title(window, cx);
                 }
                 EditorEvent::EditRefused => this.tell_original(window, cx),
+                EditorEvent::PictureError(message) => {
+                    this.notify(Toast::warning(*message), window, cx)
+                }
                 EditorEvent::LeftUntracked => this.tell_untracked(cx),
                 // Nothing here shows what the pointer is on.
                 EditorEvent::ChangeHovered => return,
@@ -955,6 +958,7 @@ impl Workspace {
             let pictures = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let mut unreadable = Vec::new();
+                let before = this.editor.read(cx).revision();
                 for (name, picture) in pictures {
                     match picture {
                         Some(picture) => this
@@ -962,6 +966,9 @@ impl Workspace {
                             .update(cx, |editor, cx| editor.insert_picture(picture, window, cx)),
                         None => unreadable.push(name),
                     }
+                }
+                if this.editor.read(cx).revision() != before {
+                    this.editor.update(cx, |editor,cx| editor.select_previous_picture(window,cx));
                 }
                 if !unreadable.is_empty() {
                     this.notify(

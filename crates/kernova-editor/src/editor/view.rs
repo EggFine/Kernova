@@ -41,6 +41,8 @@ pub(crate) struct Frame {
     pub caret_metrics: Option<(Pixels, Pixels)>,
     /// The pictures images show, ready for GPUI to decode and draw.
     pub images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
+    pub picture: Option<super::pictures::PictureFrame>,
+    pub picture_cursor: Option<gpui_kit::CursorStyle>,
     /// The header or footer being edited, and the page it is edited on.
     pub editing: Option<(usize, PageEdge)>,
     /// The header and footer of each page in view.
@@ -431,6 +433,8 @@ impl Editor {
             comments,
             caret_metrics,
             images: self.gpui_images(),
+            picture: self.picture_frame(),
+            picture_cursor: self.picture_cursor,
             editing,
             page_stories,
             edge_marks,
