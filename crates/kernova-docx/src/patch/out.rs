@@ -65,6 +65,7 @@ impl Out<'_, '_> {
         let Some(image) = self.now.image(id) else {
             return Ok(None);
         };
+        let (image, _) = image.word_source();
         let known = self
             .shared
             .media
@@ -103,7 +104,7 @@ impl Out<'_, '_> {
                 &id,
                 &name,
                 number,
-                self.now.image(image.image).map(|data| &data.bytes),
+                self.now.image(image.image),
                 outline,
             )
         })))

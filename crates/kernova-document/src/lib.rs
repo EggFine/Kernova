@@ -35,6 +35,7 @@ mod list;
 mod number;
 mod page;
 mod paragraph;
+pub mod photo;
 mod search;
 mod section;
 mod settle;

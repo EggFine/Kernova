@@ -30,6 +30,7 @@ pub(crate) struct Pictures<'p, 'b> {
     /// The bytes read so far.
     total: u64,
     limit: u64,
+    preview_pixels: u64,
 }
 
 impl<'p, 'b> Pictures<'p, 'b> {
@@ -43,6 +44,7 @@ impl<'p, 'b> Pictures<'p, 'b> {
             parts: HashMap::new(),
             total: 0,
             limit,
+            preview_pixels: 0,
         }
     }
 
@@ -64,6 +66,28 @@ impl<'p, 'b> Pictures<'p, 'b> {
         read
     }
 
+    // Limit decoding work even for a document repeatedly transforming
+    // the same image. An unrenderable effect falls back to its source.
+    pub fn preview(
+        &mut self,
+        data: &ImageData,
+        fx: kernova_document::photo::Effects,
+    ) -> Option<ImageData> {
+        let pixels = u64::from(data.width)
+            .checked_mul(u64::from(data.height))?
+            .max(4096);
+        if self.preview_pixels.saturating_add(pixels) > 64_000_000 {
+            return None;
+        }
+        self.preview_pixels += pixels;
+        let result = data.with_effects(fx)?;
+        let next = self.total + result.bytes.len() as u64;
+        if next > self.limit {
+            return None;
+        }
+        self.total = next;
+        Some(result)
+    }
     fn read(&mut self, part: &str, warnings: &mut Warnings) -> Option<ImageData> {
         if self.total >= self.limit {
             warnings.add(Warning::PictureLimit);

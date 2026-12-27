@@ -3,11 +3,23 @@
 
 use super::*;
 use gpui_kit::AppContext as _;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+use kernova_document::photo::{Effects, Frame, Mask};
+#[cfg(test)]
 use std::io::Cursor;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PictureOperation {
+    Reset,
+    ResetCrop,
+    Angle(f32),
+    Brightness(i16),
+    Contrast(i16),
+    Saturation(i16),
+    Sharpen(u8),
+    Shape(Mask),
+    Style(Frame),
+    CropRatio(f32),
+    Compress(u32),
     RotateLeft,
     RotateRight,
     FlipHorizontal,
@@ -22,80 +34,88 @@ pub enum PictureOperation {
 }
 
 impl PictureOperation {
-    fn apply(self, image: DynamicImage, picture: &mut InlineImage) -> Option<DynamicImage> {
-        Some(match self {
-            Self::RotateLeft | Self::RotateRight => {
-                std::mem::swap(&mut picture.width, &mut picture.height);
-                if self == Self::RotateRight {
-                    image.rotate90()
-                } else {
-                    image.rotate270()
-                }
+    fn render(
+        self,
+        data: &ImageData,
+        mut picture: InlineImage,
+    ) -> Option<(InlineImage, ImageData)> {
+        if let Self::Compress(limit) = self {
+            return Some((picture, data.compressed(limit)?));
+        }
+        let old = data.effects();
+        let mut fx = old;
+        let source = data.original();
+        let (mut w, mut h) = (picture.width, picture.height);
+        if old.turned() {
+            std::mem::swap(&mut w, &mut h)
+        }
+        let [l, t, r, b] = old.trim;
+        let (rw, rh) = (1. - l - r, 1. - t - b);
+        match self {
+            Self::Reset => fx = Effects::default(),
+            Self::ResetCrop => {
+                fx.trim = [0.; 4];
+                fx.mask = Mask::Rectangle
             }
-            Self::FlipHorizontal => image.fliph(),
-            Self::FlipVertical => image.flipv(),
+            Self::RotateLeft => fx.degrees -= 90.,
+            Self::RotateRight => fx.degrees += 90.,
+            Self::Angle(v) => fx.degrees = v,
+            Self::FlipHorizontal if old.turned() => fx.flip_v ^= true,
+            Self::FlipVertical if old.turned() => fx.flip_h ^= true,
+            Self::FlipHorizontal => fx.flip_h ^= true,
+            Self::FlipVertical => fx.flip_v ^= true,
+            Self::Brightness(v) => fx.brightness = v,
+            Self::Contrast(v) => fx.contrast = v,
+            Self::Saturation(v) => fx.saturation = v,
+            Self::Sharpen(v) => fx.sharpen = v,
+            Self::Shape(v) => fx.mask = v,
+            Self::Style(v) => fx.frame = v,
+            Self::CropRatio(ratio) => {
+                if ratio <= 0. || !ratio.is_finite() {
+                    return None;
+                }
+                let ratio = if old.turned() { ratio.recip() } else { ratio };
+                let target = ratio * (h / rh) / (w / rw);
+                let dx = (1. - target.min(1.)) * 0.5;
+                let dy = (1. - target.recip().min(1.)) * 0.5;
+                fx.trim = [dx, dy, dx, dy];
+            }
             Self::Crop {
                 left,
                 top,
                 right,
                 bottom,
             } => {
-                let (w, h) = (image.width(), image.height());
-                let x = (w as f32 * left).round() as u32;
-                let y = (h as f32 * top).round() as u32;
-                let width = ((w as f32 * right).round() as u32).min(w).checked_sub(x)?;
-                let height = ((h as f32 * bottom).round() as u32).min(h).checked_sub(y)?;
-                if width == 0 || height == 0 {
-                    return None;
+                // Undo the view transform before composing a second crop.
+                let mut sides = [left, top, 1. - right, 1. - bottom];
+                sides.rotate_left((old.degrees.rem_euclid(360.) / 90.).round() as usize % 4);
+                if old.flip_h {
+                    sides.swap(0, 2)
                 }
-                picture.width *= width as f32 / w as f32;
-                picture.height *= height as f32 / h as f32;
-                image.crop_imm(x, y, width, height)
+                if old.flip_v {
+                    sides.swap(1, 3)
+                }
+                fx.trim = [
+                    l + sides[0] * rw,
+                    t + sides[1] * rh,
+                    r + sides[2] * rw,
+                    b + sides[3] * rh,
+                ];
             }
-        })
+            Self::Compress(_) => unreachable!(),
+        }
+        let edited = data.with_effects(fx)?;
+        w *= (1. - fx.trim[0] - fx.trim[2]) / rw;
+        h *= (1. - fx.trim[1] - fx.trim[3]) / rh;
+        if fx.turned() {
+            std::mem::swap(&mut w, &mut h)
+        }
+        if self == Self::Reset {
+            (w, h) = source.natural_size();
+        }
+        (picture.width, picture.height) = (w, h);
+        Some((picture, edited))
     }
-
-    fn render(
-        self,
-        data: &ImageData,
-        mut picture: InlineImage,
-    ) -> Option<(InlineImage, ImageData)> {
-        let mut limits = Limits::default();
-        limits.max_alloc = Some(128 * 1024 * 1024);
-        limits.max_image_width = Some(16384);
-        limits.max_image_height = Some(16384);
-        let bytes = Cursor::new(&*data.bytes);
-        let image = if data.format == ImageFormat::Png {
-            let decoder = image::codecs::png::PngDecoder::with_limits(bytes, limits).ok()?;
-            if decoder.is_apng().ok()? {
-                return None;
-            }
-            decode(decoder)?
-        } else {
-            let mut reader = ImageReader::new(bytes).with_guessed_format().ok()?;
-            reader.limits(limits);
-            decode(reader.into_decoder().ok()?)?
-        };
-        let image = self.apply(image, &mut picture)?;
-        let mut bytes = Cursor::new(Vec::new());
-        image.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
-        Some((
-            picture,
-            ImageData::new(ImageFormat::Png, bytes.into_inner()),
-        ))
-    }
-}
-
-/// GPUI applies EXIF orientation before displaying a photo. Use the same
-/// coordinates here so a crop always takes the part the user selected.
-fn decode(mut decoder: impl ImageDecoder) -> Option<DynamicImage> {
-    if decoder.total_bytes() > 128 * 1024 * 1024 {
-        return None;
-    }
-    let orientation = decoder.orientation().ok()?;
-    let mut image = DynamicImage::from_decoder(decoder).ok()?;
-    image.apply_orientation(orientation);
-    Some(image)
 }
 
 impl Editor {

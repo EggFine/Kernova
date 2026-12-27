@@ -4295,6 +4295,7 @@ dependencies = [
 name = "kernova-document"
 version = "0.3.4"
 dependencies = [
+ "image",
  "kernova-history",
  "kernova-review",
  "kernova-theme",

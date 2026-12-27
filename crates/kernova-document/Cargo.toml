@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
 kernova-history.workspace = true
 kernova-review.workspace = true
 kernova-theme.workspace = true

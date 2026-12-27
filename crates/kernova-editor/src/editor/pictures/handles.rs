@@ -261,7 +261,7 @@ impl Editor {
         })
     }
 
-    fn hit_picture(&self, at: Point<Pixels>) -> Option<Position> {
+    pub(super) fn hit_picture(&self, at: Point<Pixels>) -> Option<Position> {
         let layout = self.layout.as_ref()?;
         let (page, pos) = self.on_page(layout, self.to_content(at));
         let text = self.text_view()?;
@@ -310,6 +310,12 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(pos) = self.hit_picture(at)
+            && !self.extra_pictures.is_empty()
+            && (self.extra_pictures.contains(&pos) || pos == self.ordered_selection().0)
+        {
+            return true;
+        }
         if let Some(pos) = self.hit_picture(at)
             && self.select_picture(pos, window, cx)
         {

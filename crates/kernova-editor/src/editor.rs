@@ -179,6 +179,7 @@ pub struct Editor {
     autoscroll: bool,
     drag: Option<Drag>,
     cropping: bool,
+    extra_pictures: Vec<Position>,
     picture_cursor: Option<gpui_kit::CursorStyle>,
     /// The column edge under the pointer, which a press would drag.
     column_hover: Option<ColumnBorder>,
@@ -252,6 +253,7 @@ impl Editor {
             autoscroll: true,
             drag: None,
             cropping: false,
+            extra_pictures: vec![],
             picture_cursor: None,
             column_hover: None,
             selected_hover: false,
@@ -289,6 +291,7 @@ impl Editor {
     /// undo history.
     pub fn set_document(&mut self, doc: Document, cx: &mut Context<Self>) {
         self.cropping = false;
+        self.extra_pictures.clear();
         self.drag = None;
         self.picture_cursor = None;
         self.selection = Selection::collapsed(doc.start());
@@ -401,6 +404,7 @@ impl Editor {
 
     fn select(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
         self.cropping = false;
+        self.extra_pictures.clear();
         self.picture_cursor = None;
         self.selection = selection;
         self.pending = None;
@@ -482,6 +486,9 @@ impl Editor {
             }
         }
         self.cropping = false;
+        if before != after {
+            self.extra_pictures.clear();
+        }
         self.selection = after;
         self.last_typing = (kind == EditKind::Typing).then(|| (after.head, Instant::now()));
         self.last_formatting =

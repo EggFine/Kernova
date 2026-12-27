@@ -119,6 +119,11 @@ impl Editor {
             self.autoscroll = false;
             return;
         }
+        if (event.modifiers.secondary(cx) || event.modifiers.shift)
+            && self.toggle_picture(event.position, cx)
+        {
+            return;
+        }
         if let Some(drag) = self.picture_drag(event.position) {
             self.drag = Some(Drag::Picture(drag));
             return;

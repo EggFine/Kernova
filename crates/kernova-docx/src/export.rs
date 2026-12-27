@@ -64,7 +64,10 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
         }
     }
     for part in pictures.parts.values() {
-        package.add_stored(&format!("word/{}", part.path), &part.bytes)?;
+        package.add_stored(
+            &format!("word/{}", part.path),
+            &part.data.word_source().0.bytes,
+        )?;
     }
     package.add("word/styles.xml", &styles_part(doc, !comments.is_empty()))?;
     package.add("word/settings.xml", &settings_part(doc))?;
@@ -143,7 +146,7 @@ impl Links {
 struct PicturePart {
     rel: String,
     path: String,
-    bytes: std::sync::Arc<[u8]>,
+    data: kernova_document::ImageData,
 }
 
 /// The pictures the document shows, each a part of the package.
@@ -162,13 +165,16 @@ impl Pictures {
             .filter_map(|id| Some((id, doc.image(id)?)))
             .zip(1..)
             .map(|((id, image), n)| {
-                let part = format!("media/image{n}.{}", image.format.extension());
+                let part = format!(
+                    "media/image{n}.{}",
+                    image.word_source().0.format.extension()
+                );
                 (
                     id,
                     PicturePart {
                         rel: format!("rIdImage{n}"),
                         path: part,
-                        bytes: image.bytes.clone(),
+                        data: image.clone(),
                     },
                 )
             })
@@ -184,7 +190,8 @@ impl Pictures {
         self.parts
             .keys()
             .filter_map(|id| doc.image(*id))
-            .map(|image| (image.format.extension(), image.format.mime_type()))
+            .map(|image| image.word_source().0.format)
+            .map(|format| (format.extension(), format.mime_type()))
             .collect()
     }
 }
@@ -995,7 +1002,7 @@ fn write_drawing(
         &part.rel,
         file,
         pictures.last_drawing,
-        Some(&part.bytes),
+        Some(&part.data),
         outline,
     );
 }
@@ -1008,9 +1015,12 @@ pub(crate) fn write_picture(
     rel: &str,
     file: &str,
     id: u32,
-    bytes: Option<&std::sync::Arc<[u8]>>,
+    data: Option<&kernova_document::ImageData>,
     outline: Option<&kernova_document::WrapPolygon>,
 ) {
+    use kernova_document::photo::Mask;
+    let fx = data.map(|d| d.word_source().1).unwrap_or_default();
+    let bytes = data.map(|d| &d.bytes);
     let id = id.to_string();
     // DrawingML extents run from 0 to 27 273 042 316 900; Word refuses the
     // file over anything else, NaN and infinity included.
@@ -1020,7 +1030,10 @@ pub(crate) fn write_picture(
         (emu.clamp(0.0, MAX_EXTENT_EMU as f64) as u64).to_string()
     };
     let (cx, cy) = (emu(image.width), emu(image.height));
-    let name = format!("图片 {id}");
+    let mut name = format!("图片 {id}");
+    if let Some(group) = image.placement.map(|p| p.group).filter(|g| *g != 0) {
+        name.push_str(&format!(" [Kernova-group-{group}]"));
+    }
     w.open("w:drawing", &[]);
     let frame = crate::anchor::open(w, image.placement, bytes, outline, &cx, &cy);
     w.empty("wp:docPr", &[("id", &id), ("name", &name)]);
@@ -1035,17 +1048,51 @@ pub(crate) fn write_picture(
     w.empty("pic:cNvPicPr", &[]);
     w.close("pic:nvPicPr");
     w.open("pic:blipFill", &[]);
-    w.empty("a:blip", &[("r:embed", rel)]);
+    if fx.brightness != 0 || fx.contrast != 0 {
+        w.open("a:blip", &[("r:embed", rel)]);
+        w.empty(
+            "a:lum",
+            &[
+                ("bright", &(i32::from(fx.brightness) * 1000).to_string()),
+                ("contrast", &(i32::from(fx.contrast) * 1000).to_string()),
+            ],
+        );
+        w.close("a:blip");
+    } else {
+        w.empty("a:blip", &[("r:embed", rel)]);
+    }
+    if fx.trim != [0.; 4] {
+        let [l, t, r, b] = fx.trim.map(|v| ((v * 100000.).round() as u32).to_string());
+        w.empty("a:srcRect", &[("l", &l), ("t", &t), ("r", &r), ("b", &b)]);
+    }
     w.open("a:stretch", &[]);
     w.empty("a:fillRect", &[]);
     w.close("a:stretch");
     w.close("pic:blipFill");
     w.open("pic:spPr", &[]);
-    w.open("a:xfrm", &[]);
+    let rotation = ((fx.degrees * 60000.).round() as i32).to_string();
+    let mut attrs = Vec::new();
+    if fx.degrees != 0. {
+        attrs.push(("rot", rotation.as_str()))
+    }
+    if fx.flip_h {
+        attrs.push(("flipH", "1"))
+    }
+    if fx.flip_v {
+        attrs.push(("flipV", "1"))
+    }
+    w.open("a:xfrm", &attrs);
     w.empty("a:off", &[("x", "0"), ("y", "0")]);
-    w.empty("a:ext", &[("cx", &cx), ("cy", &cy)]);
+    let (sx, sy) = if fx.turned() { (&cy, &cx) } else { (&cx, &cy) };
+    w.empty("a:ext", &[("cx", sx), ("cy", sy)]);
     w.close("a:xfrm");
-    w.open("a:prstGeom", &[("prst", "rect")]);
+    let geom = match fx.mask {
+        Mask::Rectangle => "rect",
+        Mask::Ellipse => "ellipse",
+        Mask::RoundRect => "roundRect",
+        Mask::Diamond => "diamond",
+    };
+    w.open("a:prstGeom", &[("prst", geom)]);
     w.empty("a:avLst", &[]);
     w.close("a:prstGeom");
     w.close("pic:spPr");

@@ -179,6 +179,12 @@ impl Element for DocumentElement {
         window.paint_quad(fill(bounds, desk_color(cx)));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             paint_pages(&state.frame, bounds, focused, window, cx);
+            for &bounds in &state.frame.other_pictures {
+                window.paint_quad(
+                    gpui_kit::outline(bounds, gpui_kit::rgb(0x008a91), Default::default())
+                        .border_widths(px(1.5)),
+                );
+            }
             if let Some(picture) = state.frame.picture {
                 if let Some(image) = picture.moving {
                     paint_image(&state.frame, image, picture.bounds, window, cx);

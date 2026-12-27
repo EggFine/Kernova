@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 pub(super) struct PictureControls {
     // Width, height, page x/y, then clearances in document order (L,T,R,B).
-    pub(super) fields: [Entity<InputState>; 8],
+    pub(super) fields: [Entity<InputState>; 13],
     position: Option<(f32, f32)>,
     locked: bool,
     shown: Option<(Selection, InlineImage)>,
@@ -122,6 +122,12 @@ impl Workspace {
             .find(|(_, mode)| *mode == wrap)
             .map_or("嵌入型", |&(label, _)| label);
         let cropping = editor.cropping();
+        let fx = editor
+            .picture_data()
+            .map(ImageData::effects)
+            .unwrap_or_default();
+        let adjustments = effect_values(fx);
+        let effects_editor = self.editor.downgrade();
         let selection = editor.selection();
         let edit = |id, icon, label, command, cx: &mut Context<Self>| {
             let tooltip = if enabled {
@@ -246,6 +252,8 @@ impl Workspace {
         let menu_editor = self.editor.downgrade();
         let positions = self.editor.downgrade();
         let layers = self.editor.downgrade();
+        let editors = self.editor.downgrade();
+        let count = editor.picture_count();
         let arrange = group("picture-arrange", "排列", IconName::TextWrap)
             .child(
                 RibbonButton::new("picture-wrap", IconName::TextWrap, "文字环绕")
@@ -260,6 +268,48 @@ impl Workspace {
                     .disabled(!can_float)
                     .tooltip("以页边距为基准定位，浮动图片可用方向键微调")
                     .dropdown_menu(move |menu, _, cx| position_menu(menu, &positions, cx)),
+            )
+            .child(
+                RibbonButton::new("picture-group", IconName::Grid3x3, "多选排列")
+                    .caret()
+                    .disabled(!floating)
+                    .tooltip("按 Ctrl 或 Shift 单击同页浮动图片进行多选")
+                    .dropdown_menu(move |menu, _, _| {
+                        use kernova_editor::Arrange::*;
+                        [
+                            ("组合", Group),
+                            ("取消组合", Ungroup),
+                            ("左对齐", Left),
+                            ("左右居中", Center),
+                            ("右对齐", Right),
+                            ("顶端对齐", Top),
+                            ("上下居中", Middle),
+                            ("底端对齐", Bottom),
+                            ("横向分布", Horizontal),
+                            ("纵向分布", Vertical),
+                        ]
+                        .into_iter()
+                        .fold(menu, |m, (label, op)| {
+                            let e = editors.clone();
+                            m.item(
+                                neo_ui::MenuItem::new(label)
+                                    .disabled(
+                                        count
+                                            < if matches!(op, Horizontal | Vertical) {
+                                                3
+                                            } else {
+                                                2
+                                            },
+                                    )
+                                    .on_click(move |_, w, cx| {
+                                        let _ = e.update(cx, |e, cx| {
+                                            e.arrange_pictures(op, w, cx);
+                                            w.focus(&e.focus_handle(cx), cx);
+                                        });
+                                    }),
+                            )
+                        })
+                    }),
             )
             .child(
                 RibbonButton::new("picture-layers", IconName::Layers, "图层顺序")
@@ -277,6 +327,9 @@ impl Workspace {
             controls.position = position;
             let (x, y) = position.unwrap_or_default();
             let distances = picture.placement.map_or([0.; 4], |p| p.distances);
+            for (field, value) in controls.fields[8..].iter().zip(&adjustments) {
+                field.update(cx, |input, cx| input.set_value(value.clone(), window, cx))
+            }
             for (field, points) in controls.fields.iter().zip(
                 [picture.width, picture.height, x, y]
                     .into_iter()
@@ -293,7 +346,11 @@ impl Workspace {
                             .small()
                             .h(rems(1.6))
                             .accessibility_label(label)
-                            .suffix("厘米"),
+                            .suffix(match index {
+                                8 => "°",
+                                9.. => "%",
+                                _ => "厘米",
+                            }),
                     ),
                 ),
             )
@@ -333,11 +390,30 @@ impl Workspace {
                     cx,
                     Self::change_picture,
                 ))
-                .child(crop),
+                .child(crop)
+                .child(
+                    RibbonButton::new("picture-effects", IconName::Image, "样式和裁剪")
+                        .caret()
+                        .disabled(!enabled)
+                        .tooltip("裁剪比例、形状、边框、压缩或恢复原图")
+                        .dropdown_menu(move |menu, _, _| effects_menu(menu, &effects_editor)),
+                ),
             group("picture-orientation", "旋转和翻转", IconName::RotateCw)
                 .child(rotate)
                 .child(flip),
             arrange,
+            group("picture-tone", "校正", IconName::Image)
+                .child(
+                    ribbon_rows()
+                        .child(row(8, "角度"))
+                        .child(row(9, "亮度"))
+                        .child(row(10, "对比度")),
+                )
+                .child(
+                    ribbon_rows()
+                        .child(row(11, "饱和度"))
+                        .child(row(12, "锐化")),
+                ),
             alignment,
             group("picture-size", "大小", IconName::Ratio)
                 .child(sizes)
@@ -371,6 +447,36 @@ impl Workspace {
         }
         let mut points = [picture.width, picture.height];
         let typed = controls.fields[index].read(cx).value();
+        if index >= 8 {
+            let Some(data) = editor.picture_data() else {
+                return;
+            };
+            if typed == effect_values(data.effects())[index - 8] {
+                return;
+            }
+            controls.shown = None;
+            let value = typed
+                .trim()
+                .trim_end_matches(['°', '%'])
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite());
+            if let Some(v) = value {
+                let signed = v.round().clamp(-100., 100.) as i16;
+                let op = match index {
+                    8 => Op::Angle(v.rem_euclid(360.)),
+                    9 => Op::Brightness(signed),
+                    10 => Op::Contrast(signed),
+                    11 => Op::Saturation(signed),
+                    _ => Op::Sharpen(signed.max(0) as u8),
+                };
+                self.editor
+                    .update(cx, |e, cx| e.transform_picture(op, window, cx));
+            }
+            cx.notify();
+            return;
+        }
         if index >= 4 {
             let Some(mut distances) = picture.placement.map(|pos| pos.distances) else {
                 return;
@@ -473,4 +579,44 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+fn effect_values(fx: kernova_document::photo::Effects) -> [String; 5] {
+    [
+        fx.degrees.to_string(),
+        fx.brightness.to_string(),
+        fx.contrast.to_string(),
+        fx.saturation.to_string(),
+        fx.sharpen.to_string(),
+    ]
+}
+fn effects_menu(menu: neo_ui::Menu, editor: &WeakEntity<Editor>) -> neo_ui::Menu {
+    use kernova_document::photo::{Frame, Mask};
+    let item = |label: &'static str, op| {
+        let editor = editor.clone();
+        neo_ui::MenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = editor.update(cx, |e, cx| {
+                e.transform_picture(op, window, cx);
+                window.focus(&e.focus_handle(cx), cx);
+            });
+        })
+    };
+    menu.item(item("正方形 1∶1", Op::CropRatio(1.)))
+        .item(item("横向 4∶3", Op::CropRatio(4. / 3.)))
+        .item(item("宽屏 16∶9", Op::CropRatio(16. / 9.)))
+        .item(item("纵向 3∶4", Op::CropRatio(0.75)))
+        .item(item("取消裁剪", Op::ResetCrop))
+        .separator()
+        .item(item("裁剪为椭圆", Op::Shape(Mask::Ellipse)))
+        .item(item("裁剪为圆角矩形", Op::Shape(Mask::RoundRect)))
+        .item(item("裁剪为菱形", Op::Shape(Mask::Diamond)))
+        .separator()
+        .item(item("墨色相框", Op::Style(Frame::Ink)))
+        .item(item("白色相框", Op::Style(Frame::White)))
+        .item(item("青色相框", Op::Style(Frame::Teal)))
+        .item(item("无相框", Op::Style(Frame::None)))
+        .separator()
+        .item(item("压缩至 1920 像素并丢弃原图", Op::Compress(1920)))
+        .item(item("压缩至 960 像素并丢弃原图", Op::Compress(960)))
+        .item(item("恢复原图及原始大小", Op::Reset))
 }

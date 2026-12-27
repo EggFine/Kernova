@@ -841,11 +841,9 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             if placement.is_some_and(|pos| pos.wrap.uses_contour()) {
                 drawing_props.wrap_polygon = crate::anchor::edited_outline(frame).map(Arc::new);
             }
-            let shown = picture
-                .and_then(|id| self.show_picture(id, size, placement, out, &drawing_props, link));
-            if shown.is_some() && descendant(frame, "a:srcRect").is_some_and(cropped) {
-                self.warnings.add(Warning::CroppedPictures);
-            }
+            let shown = picture.and_then(|id| {
+                self.show_picture(id, size, placement, out, &drawing_props, link, Some(frame))
+            });
             match shown {
                 Some(()) if floating && placement.is_none() => {
                     self.warnings.add(Warning::FloatingImages)
@@ -870,7 +868,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         let size = shape.and_then(|shape| vml_size(shape.attr("style")?));
         let shown = data
             .and_then(|data| data.attr("r:id"))
-            .and_then(|id| self.show_picture(id, size, None, out, props, link));
+            .and_then(|id| self.show_picture(id, size, None, out, props, link, None));
         if shown.is_none() {
             let shape = (pict.elements()).find(|shape| shape.attr("style").is_some());
             // A definition that nothing uses is not to be seen.
@@ -890,6 +888,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
 
     /// Adds an image of the picture related as `id` at `size` in points, or
     /// its natural size. `None` if there is no such picture.
+    #[allow(clippy::too_many_arguments)]
     fn show_picture(
         &mut self,
         id: &str,
@@ -898,15 +897,33 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         out: &mut Paragraph,
         props: &RunProps,
         link: Option<&str>,
+        frame: Option<&Element>,
     ) -> Option<()> {
         let data = self.pictures.get(&self.rels, id, self.warnings)?;
+        let fx = frame.map(drawing_effects).unwrap_or_default();
         let part = picture_part(&self.rels, id)?;
-        let image = match self.picture_ids.get(part) {
-            Some(image) => *image,
-            None => {
-                let image = self.builder.add_image(data.clone());
-                self.picture_ids.insert(part.to_owned(), image);
-                image
+        let edited = if fx != Default::default() {
+            self.pictures.preview(&data, fx)
+        } else {
+            None
+        };
+        if edited.is_none()
+            && frame
+                .and_then(|f| descendant(f, "a:srcRect"))
+                .is_some_and(cropped)
+        {
+            self.warnings.add(Warning::CroppedPictures);
+        }
+        let image = if let Some(edited) = edited {
+            self.builder.add_image(edited)
+        } else {
+            match self.picture_ids.get(part) {
+                Some(image) => *image,
+                None => {
+                    let image = self.builder.add_image(data.clone());
+                    self.picture_ids.insert(part.to_owned(), image);
+                    image
+                }
             }
         };
         let (width, height) = size
@@ -1246,6 +1263,32 @@ const EMU_PER_POINT: f64 = 12_700.0;
 
 /// The largest extent DrawingML allows, 27 273 042 316 900 EMU, in points.
 const MAX_EXTENT: f64 = 27_273_042_316_900.0 / EMU_PER_POINT;
+
+fn drawing_effects(frame: &Element) -> kernova_document::photo::Effects {
+    use kernova_document::photo::{Effects, Mask};
+    let attr = |name, field| descendant(frame, name).and_then(|elem| elem.attr(field));
+    let number = |name, field| {
+        attr(name, field)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(0.)
+    };
+    let percent = |field| (number("a:lum", field) / 1000.).round().clamp(-100., 100.) as i16;
+    Effects {
+        trim: ["l", "t", "r", "b"].map(|s| number("a:srcRect", s) / 100000.),
+        degrees: number("a:xfrm", "rot") / 60000.,
+        flip_h: matches!(attr("a:xfrm", "flipH"), Some("1" | "true")),
+        flip_v: matches!(attr("a:xfrm", "flipV"), Some("1" | "true")),
+        brightness: percent("bright"),
+        contrast: percent("contrast"),
+        mask: match attr("a:prstGeom", "prst") {
+            Some("ellipse") => Mask::Ellipse,
+            Some("roundRect") => Mask::RoundRect,
+            Some("diamond") => Mask::Diamond,
+            _ => Mask::Rectangle,
+        },
+        ..Default::default()
+    }
+}
 
 /// Whether an `a:srcRect` cuts anything off its picture.
 fn cropped(rect: &Element) -> bool {

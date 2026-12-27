@@ -96,6 +96,7 @@ fn placed(mut picture: InlineImage, rect: Bounds<Pixels>) -> InlineImage {
         pos.distances = old.distances;
         pos.layer = old.layer;
         pos.side = old.side;
+        pos.group = old.group;
     }
     picture.width = points(rect.size.width);
     picture.height = points(rect.size.height);
@@ -326,6 +327,9 @@ impl Editor {
             return;
         };
         let at = Bounds::new(point(pt(x), pt(y)), rect.size);
+        if self.translate_set(at.origin - rect.origin, window, cx) {
+            return;
+        }
         let follow = picture.placement.is_some_and(|p| p.moves_with_text());
         let picture = self.place_picture(
             picture,
@@ -476,12 +480,26 @@ impl PictureMove {
         let Some((page, rect, _)) = self.destination(editor) else {
             return;
         };
+        if !self.copies
+            && let Some((_, start)) = editor.picture_rect()
+            && editor.picture_count() > 1
+        {
+            if page == self.source {
+                editor.translate_set(rect.origin - start.origin, window, cx);
+            }
+            return;
+        }
         let follow = page == self.source
             && self
                 .picture
                 .placement
                 .is_some_and(|pos| pos.moves_with_text());
-        let picture = editor.place_picture(self.picture, page, rect, follow);
+        let mut picture = editor.place_picture(self.picture, page, rect, follow);
+        if self.copies
+            && let Some(p) = picture.placement.as_mut()
+        {
+            p.group = 0
+        }
         if page == self.source && !self.copies {
             editor.update_picture(picture, None, window, cx);
             return;

@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod arrange;
+pub use arrange::Arrange;
 mod handles;
 mod layers;
 pub mod options;

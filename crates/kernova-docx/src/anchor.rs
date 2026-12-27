@@ -84,6 +84,13 @@ pub(crate) fn read(frame: &Element) -> Option<PicturePlacement> {
             *distance = n.max(0.);
         }
     }
+    pos.group = frame
+        .child("wp:docPr")
+        .and_then(|e| e.attr("name"))
+        .and_then(|v| v.rsplit_once(" [Kernova-group-"))
+        .and_then(|(_, v)| v.strip_suffix(']'))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     Some(pos)
 }
 

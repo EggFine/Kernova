@@ -114,6 +114,10 @@ impl ImageFormat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageData {
+    /// Original and recipe for this preview. A copy of the picture can be
+    /// edited independently without changing other uses of the same image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editing: Option<Arc<crate::photo::Photo>>,
     pub format: ImageFormat,
     /// Width in pixels, or 0 if the data does not say.
     pub width: u32,
@@ -131,6 +135,7 @@ impl ImageData {
         let bytes = bytes.into();
         let (width, height) = pixel_size(format, &bytes).unwrap_or((0, 0));
         ImageData {
+            editing: None,
             format,
             width,
             height,
@@ -262,6 +267,9 @@ pub struct PicturePlacement {
     /// DrawingML relativeHeight. Equal values are ordered by anchor.
     #[serde(default = "PicturePlacement::default_layer")]
     pub layer: u32,
+    /// A nonzero id joins floating pictures on the same page.
+    #[serde(default)]
+    pub group: u64,
     /// Clearances on the left, top, right and bottom, respectively.
     pub distances: [f32; 4],
 }
@@ -285,6 +293,7 @@ impl PicturePlacement {
             wrap,
             side: WrapSide::Both,
             layer: Self::default_layer(),
+            group: 0,
             distances: [9., 0., 9., 0.],
         }
     }

@@ -42,6 +42,7 @@ pub(crate) struct Frame {
     /// The pictures images show, ready for GPUI to decode and draw.
     pub images: Rc<HashMap<ImageId, Arc<gpui_kit::Image>>>,
     pub picture: Option<super::pictures::PictureFrame>,
+    pub other_pictures: Vec<Bounds<Pixels>>,
     pub picture_cursor: Option<gpui_kit::CursorStyle>,
     /// The header or footer being edited, and the page it is edited on.
     pub editing: Option<(usize, PageEdge)>,
@@ -440,6 +441,7 @@ impl Editor {
             caret_metrics,
             images: self.gpui_images(),
             picture: self.picture_frame(),
+            other_pictures: self.other_picture_frames(),
             picture_cursor: match self.drag {
                 Some(Drag::MovePicture(drag)) if drag.copies => {
                     Some(gpui_kit::CursorStyle::DragCopy)

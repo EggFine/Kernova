@@ -85,6 +85,7 @@ fn gradient() -> ImageData {
         bytes.extend(std::iter::repeat_n(0, (row - width * 3) as usize));
     }
     ImageData {
+        editing: None,
         format: ImageFormat::Bmp,
         width,
         height,
