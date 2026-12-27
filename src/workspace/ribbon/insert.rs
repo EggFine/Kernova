@@ -50,6 +50,7 @@ impl Workspace {
                 |this, window, cx| this.insert_link(&InsertLink, window, cx),
             )),
             self.page_text_group(cx),
+            self.academic_group(),
         ]
     }
 
@@ -128,5 +129,108 @@ impl Workspace {
                     .child(div().pb_1().text_sm().child(title))
                     .children(squares),
             )
+    }
+}
+
+impl Workspace {
+    fn academic_group(&self) -> RibbonGroup {
+        use kernova_document::scholar::{Content, NoteSpan};
+        use neo_ui::{DropdownMenu as _, MenuItem};
+        let mut g = group("academic", "公式和引用", IconName::FileText);
+        for (id, title, options) in [
+            ("formula-menu", "公式", &["分式", "根式", "上标幂"][..]),
+            (
+                "source-menu",
+                "引用",
+                &["插入引文", "生成参考文献", "脚注", "尾注"][..],
+            ),
+        ] {
+            let weak = self.editor.downgrade();
+            g = g.child(
+                RibbonButton::new(id, IconName::FileText, title)
+                    .caret()
+                    .dropdown_menu(move |m, _, _| {
+                        options.iter().copied().fold(m, |menu, option| {
+                            let editor = weak.clone();
+                            menu.item(MenuItem::new(option).on_click(move |_, w, cx| {
+                                let Some(ed) = editor.upgrade() else { return };
+                                if option == "生成参考文献" {
+                                    ed.update(cx, |e, cx| e.bibliography(w, cx));
+                                    return;
+                                }
+                                let add = move |values: &[String], w: &mut Window, cx: &mut App| {
+                                    if values.iter().any(|s| s.trim().is_empty()) {
+                                        return Err("请填写所有内容。".into());
+                                    }
+                                    let first = values[0].clone();
+                                    let item = match option {
+                                        "分式" => Content::Fraction {
+                                            top: first,
+                                            bottom: values[1].clone(),
+                                        },
+                                        "上标幂" => Content::Power {
+                                            base: first,
+                                            exponent: values[1].clone(),
+                                        },
+                                        "根式" => Content::Radical(first),
+                                        "插入引文" => Content::Reference {
+                                            author: first,
+                                            title: values[1].clone(),
+                                            year: values[2].clone(),
+                                        },
+                                        _ => {
+                                            let spans = NoteSpan::parse(&first);
+                                            if spans.is_empty() {
+                                                return Err("请填写注释正文。".into());
+                                            }
+                                            Content::Note {
+                                                end: option == "尾注",
+                                                spans,
+                                            }
+                                        }
+                                    };
+                                    ed.update(cx, |ed, cx| ed.insert_scholar(item, w, cx));
+                                    Ok(())
+                                };
+                                let field = |label| (label, String::new());
+                                match option {
+                                    "分式" => crate::entry::open(
+                                        option,
+                                        [field("分子"), field("分母")],
+                                        w,
+                                        cx,
+                                        add,
+                                    ),
+                                    "上标幂" => crate::entry::open(
+                                        option,
+                                        [field("底数"), field("指数")],
+                                        w,
+                                        cx,
+                                        add,
+                                    ),
+                                    "根式" => {
+                                        crate::entry::open(option, [field("被开方数")], w, cx, add)
+                                    }
+                                    "插入引文" => crate::entry::open(
+                                        option,
+                                        [field("作者"), field("标题"), field("年份")],
+                                        w,
+                                        cx,
+                                        add,
+                                    ),
+                                    _ => crate::entry::open(
+                                        option,
+                                        [field("注释正文，可用 **粗体**、*斜体*、__下划线__")],
+                                        w,
+                                        cx,
+                                        add,
+                                    ),
+                                }
+                            }))
+                        })
+                    }),
+            );
+        }
+        g
     }
 }

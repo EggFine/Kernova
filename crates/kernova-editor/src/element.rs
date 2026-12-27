@@ -370,7 +370,45 @@ fn paint_pages(
             Bounds::new(view.origin + point(px(1.), px(2.)), page_size),
             shadow_color(),
         ));
-        window.paint_quad(fill(page_bounds, page_color()));
+        let design = frame.paper;
+        window.paint_quad(fill(
+            page_bounds,
+            design.background.map_or_else(page_color, |v| rgb(v).into()),
+        ));
+        if let Some(color) = design.border {
+            let d = px(24.) * frame.zoom;
+            if page_size.width > d * 2. && page_size.height > d * 2. {
+                let rect = Bounds::new(view.origin + point(d, d), page_size - size(d * 2., d * 2.));
+                window.paint_quad(
+                    gpui_kit::outline(rect, rgb(color), Default::default())
+                        .border_widths((px(1.33) * frame.zoom).max(px(1.))),
+                );
+            }
+        }
+        if let Some(mark) = design.watermark {
+            let text = mark.label();
+            let run = TextRun {
+                len: text.len(),
+                font: window.text_style().font(),
+                color: rgb(0xdbe2e5).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(text.into(), px(86.) * frame.zoom, &[run], None);
+            let h = shaped.ascent + shaped.descent;
+            let _ = shaped.paint(
+                page_bounds.center() - point(shaped.width() / 2., h / 2.),
+                h,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
 
         let on_page = |rects: &[(usize, Bounds<Pixels>)]| -> Vec<Bounds<Pixels>> {
             let rects = rects.iter().filter(|(page, _)| *page == index);

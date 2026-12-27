@@ -222,6 +222,13 @@ fn an_untouched_file_is_the_same_file() {
 #[test]
 fn what_the_file_holds_is_told() {
     let imported = import(&rich()).unwrap();
+    assert!(
+        imported
+            .document
+            .images()
+            .values()
+            .any(|data| data.effects().trim == [0.1, 0., 0.1, 0.])
+    );
     assert_eq!(
         imported.kept,
         [
@@ -235,10 +242,7 @@ fn what_the_file_holds_is_told() {
     );
     assert_eq!(
         imported.warnings,
-        [
-            "裁剪过的图片先显示成完整的原图。",
-            "暂不支持不等宽分栏、分隔线、页面边框、行号和竖排。",
-        ]
+        ["暂不支持不等宽分栏、分隔线、页面边框、行号和竖排。",]
     );
 }
 

@@ -16,7 +16,7 @@ attributes! {
     /// A setting of text.
     RunAttribute of RunProps, all RunProps {
         style, bold, italic, underline, strikethrough, vertical_align, font_family,
-        font_family_east_asia, font_size, color, highlight, link, image, wrap_polygon, field, comments, tracked,
+        font_family_east_asia, font_size, typography, color, highlight, link, image, wrap_polygon, field, comments, tracked,
     } =>
     Style(Option<StyleId>) = style;
     Bold(Option<bool>) = bold;
@@ -27,6 +27,7 @@ attributes! {
     FontFamily(Option<String>) = font_family;
     FontFamilyEastAsia(Option<String>) = font_family_east_asia;
     FontSize(Option<f32>) = font_size;
+    Typography(Option<std::sync::Arc<crate::Typography>>)=typography;
     Color(Option<Color>) = color;
     Highlight(Option<Color>) = highlight;
     Link(Option<String>) = link;
@@ -150,8 +151,9 @@ attributes! {
 attributes! {
     /// A setting of the document as a whole.
     SettingsAttribute of Settings, all Settings {
-        different_even_pages, track_changes, remove_personal_information,
+        different_even_pages, track_changes, remove_personal_information, paper,
     } =>
+    Paper(crate::PaperDesign)=paper;
     DifferentEvenPages(bool) = different_even_pages;
     TrackChanges(bool) = track_changes;
     RemovePersonalInformation(bool) = remove_personal_information;

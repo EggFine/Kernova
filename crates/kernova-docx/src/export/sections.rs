@@ -10,6 +10,8 @@ use kernova_document::{
 
 /// The headers and footers of a document, each a part of the package.
 pub(super) struct PageTexts {
+    border: Option<u32>,
+    pub mark: Option<SidePart>,
     pub parts: Vec<PageTextPart>,
 }
 
@@ -48,7 +50,22 @@ impl PageTexts {
                 }
             }
         }
-        PageTexts { parts }
+        let paper = doc.settings().paper;
+        let mark = paper.watermark.map(|_| {
+            page_text(
+                doc,
+                &[],
+                PageEdge::Header,
+                parts.len() + 1,
+                (numbering, tracked),
+                pictures,
+            )
+        });
+        PageTexts {
+            parts,
+            mark,
+            border: paper.border,
+        }
     }
 
     fn id(&self, story: StoryId, edge: PageEdge) -> Option<&str> {
@@ -76,6 +93,26 @@ fn page_text(
     let mut links = Links::default();
     let mut w = Writer::new();
     w.open(root, &tracked.namespaces());
+    if edge == PageEdge::Header
+        && let Some(mark) = doc.settings().paper.watermark
+    {
+        w.open("w:p", &[]);
+        w.open("w:r", &[]);
+        w.open("w:pict", &[]);
+        w.open("v:shape",&[("xmlns:v","urn:schemas-microsoft-com:vml"),("id","KernovaWatermark"),("type","#_x0000_t136"),("fillcolor","#e1e7eb"),("stroked","f"),("style","position:absolute;width:250pt;height:92pt;z-index:-251654144;mso-position-horizontal:center;mso-position-horizontal-relative:page;mso-position-vertical:center;mso-position-vertical-relative:page")]);
+        w.empty(
+            "v:textpath",
+            &[
+                ("on", "t"),
+                ("style", "font-family:SimSun;font-size:64pt"),
+                ("string", mark.label()),
+            ],
+        );
+        w.close("v:shape");
+        w.close("w:pict");
+        w.close("w:r");
+        w.close("w:p");
+    }
     let mut context = beside_the_body(doc, numbering, tracked, &mut links, pictures);
     write_paragraphs(&mut w, &paragraphs, &mut context);
     w.close(root);
@@ -108,17 +145,25 @@ pub(super) fn write_section(w: &mut Writer, section: &Section, pages: &PageTexts
             (PageKind::First, "first"),
         ] {
             let story = section.stories(edge).get(kind);
-            if let Some(id) = story.and_then(|story| pages.id(story, edge)) {
+            let fallback = pages
+                .mark
+                .as_ref()
+                .filter(|_| edge == PageEdge::Header && kind == PageKind::Usual)
+                .map(|p| p.id.as_str());
+            if let Some(id) = story.and_then(|story| pages.id(story, edge)).or(fallback) {
                 w.empty(name, &[("w:type", which), ("r:id", id)]);
             }
         }
     }
-    write_section_settings(w, section);
+    write_with_border(w, section, pages.border);
     w.close("w:sectPr");
 }
 
 /// What a `w:sectPr` says besides its headers and footers.
 pub(crate) fn write_section_settings(w: &mut Writer, section: &Section) {
+    write_with_border(w, section, None)
+}
+fn write_with_border(w: &mut Writer, section: &Section, border: Option<u32>) {
     let start = match section.start {
         SectionStart::NextPage => None,
         SectionStart::Continuous => Some("continuous"),
@@ -149,6 +194,22 @@ pub(crate) fn write_section_settings(w: &mut Writer, section: &Section) {
     .map(|(name, value)| (name, value.to_string()));
     let margins: Vec<(&str, &str)> = margins.iter().map(|(k, v)| (*k, v.as_str())).collect();
     w.empty("w:pgMar", &margins);
+    if let Some(border) = border {
+        w.open("w:pgBorders", &[("w:offsetFrom", "page")]);
+        let color = format!("{:06X}", border & 0xffffff);
+        for side in ["w:top", "w:left", "w:bottom", "w:right"] {
+            w.empty(
+                side,
+                &[
+                    ("w:val", "single"),
+                    ("w:color", &color),
+                    ("w:space", "18"),
+                    ("w:sz", "8"),
+                ],
+            );
+        }
+        w.close("w:pgBorders");
+    }
     let first = section.first_page_number.map(|first| first.to_string());
     let mut numbers = Vec::new();
     if section.page_number_format != Default::default() {

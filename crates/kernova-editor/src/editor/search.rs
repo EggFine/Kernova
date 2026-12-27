@@ -255,3 +255,49 @@ fn replace_range(tx: &mut Tx<'_>, range: Range, replacement: &str) -> Result<Pos
     let at = tx.delete(range)?;
     tx.insert_text_with(past_deleted(tx, at), replacement, props)
 }
+
+impl Editor {
+    pub fn search_results(&self) -> Rc<Vec<Range>> {
+        self.search
+            .as_ref()
+            .map(|s| s.matches.clone())
+            .unwrap_or_default()
+    }
+    pub fn visit_range(&mut self, range: Range, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .doc
+            .paragraph(range.start.block)
+            .is_none_or(|p| !p.is_char_boundary(range.start.offset))
+            || self
+                .doc
+                .paragraph(range.end.block)
+                .is_none_or(|p| !p.is_char_boundary(range.end.offset))
+        {
+            return;
+        }
+        if self.page_text.is_some() {
+            self.end_page_text_edit(window, cx);
+        }
+        self.goal_x = None;
+        self.select(Selection::from_range(range), window, cx);
+    }
+    pub fn merge_comparison(
+        &mut self,
+        plan: &kernova_document::compare::Comparison,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditError> {
+        let stamp = self.writer(cx);
+        self.make_edit(
+            kernova_document::Origin::User,
+            None,
+            Some(super::EditBy {
+                stamp,
+                always: true,
+            }),
+            window,
+            cx,
+            |tx| plan.apply(tx),
+        )
+    }
+}

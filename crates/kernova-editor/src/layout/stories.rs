@@ -183,7 +183,110 @@ impl DocumentLayout {
                 layout,
             });
         }
+        if let Some(notes) = self.notes(page, doc, fonts, text_system, &stories) {
+            stories.push(notes);
+        }
         stories
+    }
+
+    // Reuse the normal paragraph shaper for both print and screen. Anchors
+    // determine the sheet of a footnote. Endnotes follow the final page.
+    fn notes(
+        &self,
+        page: usize,
+        doc: &Document,
+        fonts: &FontBook,
+        system: &WindowTextSystem,
+        other: &[PageStory],
+    ) -> Option<PageStory> {
+        use kernova_document::{DocumentBuilder, NumberFormat, Run, RunProps, scholar::Content};
+        let geometry = self.pages[page].geometry;
+        let mut paragraphs = Vec::new();
+        let mut foot = 0;
+        let mut tail = 0;
+        let mut push = |run: &Run, end: bool| {
+            let Some(Content::Note { end: kind, spans }) = run.props.content() else {
+                return;
+            };
+            if *kind != end {
+                return;
+            }
+            let label = if end {
+                tail += 1;
+                NumberFormat::LowerRoman.write(tail)
+            } else {
+                foot += 1;
+                foot.to_string()
+            };
+            let mut p = Paragraph::new();
+            p.push(Run::styled(
+                format!("{label}  "),
+                RunProps {
+                    font_size: Some(8.),
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            ));
+            for span in spans {
+                p.push(Run::styled(
+                    &span.text,
+                    RunProps {
+                        bold: Some(span.bold),
+                        italic: Some(span.italic),
+                        underline: Some(span.underline),
+                        font_size: Some(9.),
+                        ..Default::default()
+                    },
+                ));
+            }
+            paragraphs.push(p);
+        };
+        let mut seen = std::collections::HashSet::new();
+        for line in &self.pages[page].lines {
+            if !seen.insert(line.block) {
+                continue;
+            }
+            if let Some(p) = doc.paragraph(line.block) {
+                let mut offset = 0;
+                for run in &p.runs {
+                    if matches!(run.props.content(), Some(Content::Note { end: false, .. }))
+                        && self.page_of(kernova_document::Position::new(line.block, offset))
+                            == Some(page)
+                    {
+                        push(run, false);
+                    }
+                    offset += run.text.len();
+                }
+            }
+        }
+        if page + 1 == self.pages.len() {
+            for (_, p) in doc.paragraphs() {
+                for run in &p.runs {
+                    push(run, true)
+                }
+            }
+        }
+        if paragraphs.is_empty() {
+            return None;
+        }
+        let notes = DocumentBuilder {
+            paragraphs,
+            ..Default::default()
+        }
+        .build();
+        let layout = Rc::new(Self::of_body(&notes, geometry.content_width, fonts, system));
+        let end = other
+            .iter()
+            .find(|s| s.edge == PageEdge::Footer)
+            .map_or(geometry.height - px(15.), |s| s.at.y - px(5.));
+        let top =
+            (geometry.margin_top + geometry.content_height + px(4.)).min(end - layout.height());
+        Some(PageStory {
+            story: StoryId::BODY,
+            edge: PageEdge::Footer,
+            at: point(geometry.margin_left, top),
+            layout,
+        })
     }
 
     /// Whether any page has a header or a footer.

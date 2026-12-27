@@ -239,6 +239,7 @@ pub struct Workspace {
     format: FormatControls,
     ribbon: RibbonState,
     find_bar: FindBar,
+    navigation: Option<usize>,
     sidebar: Sidebar,
     comments: Entity<comments::CommentCards>,
     change_card: Entity<revisions::ChangeCard>,
@@ -338,6 +339,7 @@ impl Workspace {
             format,
             ribbon: RibbonState::new(window, cx),
             find_bar,
+            navigation: None,
             sidebar: Sidebar::new(cx),
             comments,
             change_card,
@@ -1096,26 +1098,33 @@ impl Render for Workspace {
                     .child(self.ribbon(window, cx))
                     .children(self.find_bar(cx))
                     .child(
-                        div().flex_1().min_h_0().child(
-                            self.sidebar.beside(
-                                self.beside_styles(
-                                    div()
-                                        .id("document-area")
-                                        .relative()
-                                        .size_full()
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(Self::document_right_click),
-                                        )
-                                        .child(self.editor.clone())
-                                        .child(self.comments.clone())
-                                        .child(self.change_card.clone())
-                                        .test_support()
-                                        .into_any_element(),
-                                    cx,
+                        h_flex()
+                            .size_full()
+                            .flex_1()
+                            .min_h_0()
+                            .children(self.navigation_pane(cx))
+                            .child(
+                                div().min_w_0().flex_1().h_full().child(
+                                    self.sidebar.beside(
+                                        self.beside_styles(
+                                            div()
+                                                .id("document-area")
+                                                .relative()
+                                                .size_full()
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener(Self::document_right_click),
+                                                )
+                                                .child(self.editor.clone())
+                                                .child(self.comments.clone())
+                                                .child(self.change_card.clone())
+                                                .test_support()
+                                                .into_any_element(),
+                                            cx,
+                                        ),
+                                    ),
                                 ),
                             ),
-                        ),
                     )
                     .child(self.status_bar(window, cx))
                     .children(self.context_menu_layer()),

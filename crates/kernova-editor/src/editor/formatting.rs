@@ -234,3 +234,86 @@ impl Editor {
         self.toggle_run_flag(|p| p.strikethrough, |p, v| p.strikethrough = v, window, cx);
     }
 }
+
+/// Character effects that require knowing the selected text or the beginning
+/// of its paragraph. All the changes are one undoable formatting operation.
+impl Editor {
+    pub fn annotate_pinyin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use kernova_document::{Position, Range};
+        use pinyin::ToPinyin;
+        let (start, end) = self.ordered_selection();
+        if start == end {
+            return;
+        }
+        let mut readings = vec![];
+        for block in self.blocks_between(start.block, end.block) {
+            let Some(p) = block.as_paragraph() else {
+                continue;
+            };
+            for (offset, ch) in p.text().char_indices() {
+                if (block.id == start.block && offset < start.offset)
+                    || (block.id == end.block && offset >= end.offset)
+                {
+                    continue;
+                }
+                if let Some(py) = ch.to_pinyin() {
+                    readings.push((
+                        Range::new(
+                            Position::new(block.id, offset),
+                            Position::new(block.id, offset + ch.len_utf8()),
+                        ),
+                        py.with_tone().to_owned(),
+                    ));
+                }
+            }
+        }
+        self.edit(EditKind::Formatting, window, cx, |tx, s| {
+            for (range, text) in readings {
+                tx.format_text(range, |p| p.typography_mut().ruby = Some(text.clone()))?;
+            }
+            Ok(s)
+        });
+    }
+    pub fn paragraph_initial(
+        &mut self,
+        vertical: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use kernova_document::{Position, Range};
+        let block = self.selection.head.block;
+        let Some(p) = self.doc.paragraph(block) else {
+            return;
+        };
+        let text = p.text();
+        if text.is_empty() || p.images().next().is_some() {
+            return;
+        }
+        let at = Position::new(block, 0);
+        let first = Range::new(at, Position::new(block, next_grapheme(&text, 0)));
+        self.edit(EditKind::Formatting, window, cx, |tx, s| {
+            tx.format_text(first, |p| {
+                let t = p.typography_mut();
+                if vertical {
+                    t.vertical = !t.vertical;
+                    t.drop_cap = false
+                } else {
+                    t.drop_cap = !t.drop_cap;
+                    t.vertical = false
+                }
+            })?;
+            Ok(s)
+        });
+    }
+    pub fn design_paper(
+        &mut self,
+        change: impl FnOnce(&mut kernova_document::PaperDesign),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(EditKind::Other, window, cx, |tx, s| {
+            tx.update_settings(|settings| change(&mut settings.paper))?;
+            Ok(s)
+        });
+    }
+}

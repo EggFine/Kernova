@@ -1,0 +1,68 @@
+use kernova_document::{
+    DocumentBuilder, Paragraph, Run, RunProps, Watermark,
+    scholar::{Content, NoteSpan},
+};
+use kernova_docx::{export, import};
+
+#[test]
+fn native_math_notes_citation_ruby_and_paper_survive_repeated_docx_writes() {
+    let mut b = DocumentBuilder::default();
+    b.settings.paper.background = Some(0xfff8e8);
+    b.settings.paper.border = Some(0x007c80);
+    b.settings.paper.watermark = Some(Watermark::Draft);
+    let mut p = Paragraph::new();
+    let mut props = RunProps::default();
+    let t = props.typography_mut();
+    t.width = Some(120);
+    t.spacing_twips = 15;
+    t.rise_half_points = -3;
+    t.ruby = Some("hàn".into());
+    p.push(Run::styled("汉", props));
+    let content = [
+        Content::Fraction {
+            top: "x+1".into(),
+            bottom: "2".into(),
+        },
+        Content::Power {
+            base: "a".into(),
+            exponent: "3".into(),
+        },
+        Content::Radical("x".into()),
+        Content::Note {
+            end: false,
+            spans: NoteSpan::parse("出处 **标题** *副标题*"),
+        },
+        Content::Note {
+            end: true,
+            spans: NoteSpan::parse("参见 __附录__"),
+        },
+        Content::Reference {
+            title: "自然科学".into(),
+            author: "李晨".into(),
+            year: "2026".into(),
+        },
+    ];
+    for item in &content {
+        let mut props = RunProps::default();
+        props.typography_mut().content = Some(item.clone());
+        p.push(Run::styled(item.label(1), props));
+    }
+    b.paragraphs.push(p);
+    let mut doc = b.build();
+    let paper = doc.settings().paper;
+    for _ in 0..3 {
+        doc = import(&export(&doc).unwrap()).unwrap().document;
+        let actual: Vec<_> = doc
+            .paragraphs()
+            .flat_map(|(_, p)| p.runs.iter())
+            .filter_map(|r| r.props.content().cloned())
+            .collect();
+        assert_eq!(actual, content);
+        assert_eq!(doc.settings().paper, paper);
+        let run = &doc.paragraphs().next().unwrap().1.runs[0];
+        assert_eq!(
+            run.props.typography.as_ref().unwrap().ruby.as_deref(),
+            Some("hàn")
+        );
+    }
+}

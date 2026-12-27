@@ -379,6 +379,7 @@ pub(super) struct Context<'a> {
 /// Resolved character formatting, ready for shaping.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextStyle {
+    typography: Option<std::sync::Arc<kernova_document::Typography>>,
     size: Pixels,
     latin: Font,
     east_asian: Font,
@@ -503,7 +504,15 @@ impl Context<'_> {
             |edit: Option<&TrackedEdit>| edit.is_some_and(|edit| self.look.is_moved(edit));
         let color = tracked.unwrap_or(color);
         let line = |is_set: Option<bool>| (is_set == Some(true)).then_some(color);
+        let extra = props.typography.as_deref();
+        let rise = pt(extra.map_or(0., |e| e.rise_half_points as f32 / 2.));
+        let (size, baseline_shift) = if extra.is_some_and(|e| e.drop_cap) {
+            (size * 2., baseline_shift - size)
+        } else {
+            (size, baseline_shift + rise)
+        };
         TextStyle {
+            typography: props.typography.clone(),
             size,
             latin: font(self.fonts.latin(props.font_family.as_deref())),
             east_asian: font(
@@ -551,12 +560,17 @@ impl Context<'_> {
         body: bool,
     ) -> ParagraphLayout {
         let mut props = self.doc.effective_paragraph_props(paragraph);
-        let vertical = paragraph
-            .cell
-            .and_then(|cell| self.doc.table(cell.table))
-            .is_some_and(|grid| grid.margin.is_some() && grid.columns.len() == 1)
-            && fields.is_empty()
-            && paragraph.images().next().is_none();
+        let first_detail = paragraph
+            .runs
+            .first()
+            .and_then(|r| r.props.typography.as_deref());
+        let vertical = first_detail.is_some_and(|t| t.vertical)
+            || paragraph
+                .cell
+                .and_then(|cell| self.doc.table(cell.table))
+                .is_some_and(|grid| grid.margin.is_some() && grid.columns.len() == 1)
+                && fields.is_empty()
+                && paragraph.images().next().is_none();
         if vertical {
             props.indent_left = None;
             props.indent_right = None;
@@ -684,7 +698,12 @@ impl Context<'_> {
                 }
                 let advance = segment_xs[segment_char + 1] - segment_xs[segment_char];
                 segment_char += 1;
-                advance
+                if let Some(t) = segment.last_style.typography.as_deref() {
+                    let scaled = advance * t.width.unwrap_or(100).clamp(1, 600) as f32 / 100.;
+                    (scaled + f32::from(pt(t.spacing_twips as f32 / 20.))).max(0.)
+                } else {
+                    advance
+                }
             } else if let Some(field) = field_at(offset) {
                 // Lines break around it as around the text it shows.
                 items.push(Item {
@@ -708,6 +727,15 @@ impl Context<'_> {
         // A narrow margin note runs down the page. Keep the byte offsets
         // of the original text for selection and editing.
         let mut splits = Vec::new();
+        let mut initial = Spans::default();
+        let drop_cap = first_detail.is_some_and(|t| t.drop_cap) && !vertical && !items.is_empty();
+        let spans = if drop_cap && spans.is_none() {
+            let start = (left + px(items[0].advance) + pt(2.)).min(self.width - right - px(1.));
+            initial.rows.insert(1, vec![start..self.width - right]);
+            Some(&initial)
+        } else {
+            spans
+        };
         let broken = if vertical && !items.is_empty() {
             items
                 .iter()
@@ -834,7 +862,111 @@ impl Context<'_> {
                         .filter(|&&gap| gap > from && gap < to)
                         .map(|gap| gap - from)
                         .collect();
-                    piece.spread(&inside, px(per_gap));
+                    let style = &segment.last_style;
+                    use kernova_document::scholar::Content;
+                    if let Some(formula) =
+                        style.typography.as_deref().and_then(|t| t.content.as_ref())
+                        && from == segment.range.start
+                        && to == segment.range.end
+                        && text[from..to] == formula.label(0)
+                    {
+                        let term =
+                            |label: &str, ratio: f32, x: Pixels, shift: Pixels, center: bool| {
+                                let runs = vec![style.run(&style.latin, label.len())];
+                                let shown: SharedString = label.to_owned().into();
+                                let shape = self.text_system.shape_line(
+                                    shown.clone(),
+                                    style.size * ratio,
+                                    &runs,
+                                    None,
+                                );
+                                let x = if center { x - shape.width() / 2. } else { x };
+                                TextPiece {
+                                    range: from..to,
+                                    shown: Some(shown),
+                                    baseline_shift: shift,
+                                    ..TextPiece::new(x, &shape, runs)
+                                }
+                            };
+                        match formula {
+                            Content::Fraction { top, bottom } => {
+                                let center = piece.x + piece.glyphs.width / 2.;
+                                let num = term(top, 0.83, center, style.size * 0.64, true);
+                                let den = term(bottom, 0.83, center, -style.size * 0.43, true);
+                                let bar_width =
+                                    num.glyphs.width.max(den.glyphs.width) + style.size * 0.22;
+                                let n = (bar_width / style.size).ceil().clamp(1., 128.) as usize;
+                                let bar = term(&"─".repeat(n), 1., center, px(0.), true);
+                                pieces.extend([num, bar, den]);
+                                from = to;
+                                continue;
+                            }
+                            Content::Power { base, exponent } => {
+                                let base = term(base, 1., piece.x, px(0.), false);
+                                let sup = term(
+                                    exponent,
+                                    0.65,
+                                    base.x + base.glyphs.width,
+                                    style.size * 0.45,
+                                    false,
+                                );
+                                pieces.extend([base, sup]);
+                                from = to;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(t) = style.typography.as_deref()
+                        && (t.width.is_some() || t.spacing_twips != 0)
+                    {
+                        for run in &mut piece.glyphs.runs {
+                            let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                            for g in &mut glyphs {
+                                g.position.x = x_at(from + g.index) - x_at(from);
+                            }
+                            run.glyphs = ShapedGlyphs::from_vec(glyphs);
+                        }
+                        piece.glyphs.width = x_at(to) - x_at(from);
+                    } else {
+                        piece.spread(&inside, px(per_gap));
+                    }
+                    if let Some(ruby) = style
+                        .typography
+                        .as_deref()
+                        .and_then(|t| t.ruby.as_ref())
+                        .filter(|text| !text.is_empty() && from == segment.range.start)
+                    {
+                        let runs = vec![style.run(&style.latin, ruby.len())];
+                        let text = SharedString::from(ruby.clone());
+                        let mut label = self.text_system.shape_line(
+                            text.clone(),
+                            style.size * 0.48,
+                            &runs,
+                            None,
+                        );
+                        let limit = piece.glyphs.width * 1.15;
+                        if label.width > limit && limit > px(0.) {
+                            label = self.text_system.shape_line(
+                                text.clone(),
+                                (style.size * 0.48 * (limit / label.width)).max(px(3.)),
+                                &runs,
+                                None,
+                            );
+                        }
+                        pieces.push(TextPiece {
+                            range: from..to,
+                            baseline_shift: piece.baseline_shift
+                                + piece.glyphs.ascent
+                                + label.descent,
+                            shown: Some(text),
+                            ..TextPiece::new(
+                                piece.x + (piece.glyphs.width - label.width) / 2.,
+                                &label,
+                                runs,
+                            )
+                        });
+                    }
                     pieces.push(piece);
                     from = to;
                 }
@@ -874,6 +1006,12 @@ impl Context<'_> {
                 pieces
                     .iter()
                     .fold((px(0.), px(0.)), |(ascent, descent), piece| {
+                        if drop_cap && piece.range.start == 0 {
+                            return (
+                                ascent.max(piece.glyphs.ascent / 2.),
+                                descent.max(piece.glyphs.descent / 2.),
+                            );
+                        }
                         let shift = piece.baseline_shift;
                         (
                             ascent.max(piece.glyphs.ascent + shift.max(px(0.))),
@@ -967,6 +1105,7 @@ impl Context<'_> {
                     segment.range.end == at
                         && segment.size == style.size
                         && segment.baseline_shift == style.baseline_shift
+                        && segment.last_style.typography == style.typography
                 });
                 if joins {
                     let segment = segments.last_mut().expect("checked above");

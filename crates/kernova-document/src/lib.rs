@@ -21,6 +21,7 @@ pub mod base64;
 mod blocks;
 mod changes;
 mod comment;
+pub mod compare;
 mod diff;
 mod document;
 mod error;
@@ -36,6 +37,7 @@ mod number;
 mod page;
 mod paragraph;
 pub mod photo;
+pub mod scholar;
 mod search;
 mod section;
 mod settle;
@@ -78,12 +80,13 @@ pub use page::{Margins, PageSetup, PaperSize};
 pub use paragraph::{Paragraph, Run};
 pub use search::find_in_text;
 pub use section::{
-    PageEdge, PageKind, PageStories, Section, SectionId, SectionSpan, SectionStart, Settings,
-    TextColumns,
+    PageEdge, PageKind, PageStories, PaperDesign, Section, SectionId, SectionSpan, SectionStart,
+    Settings, TextColumns, Watermark,
 };
 pub use source::SourceFile;
 pub use step::{Lines, Part, Setting, Step, Stretch};
 pub use story::{StoryId, StoryKind};
+pub use style::Typography;
 pub use style::{
     Alignment, LineSpacing, ParagraphProps, ResolvedParagraphStyle, RunProps, Style, StyleKind,
     StyleListing, Styles, VerticalAlign,

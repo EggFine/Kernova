@@ -20,6 +20,7 @@ use std::sync::Arc;
 /// Everything the element needs to paint a frame. Places on pages are at
 /// 100%, as in the layout.
 pub(crate) struct Frame {
+    pub paper: kernova_document::PaperDesign,
     pub layout: Rc<DocumentLayout>,
     pub zoom: f32,
     pub scroll: Point<Pixels>,
@@ -427,6 +428,7 @@ impl Editor {
         let matches = self.matches_on(&layout, visible.clone());
         let comments = self.comment_tints(&layout, &visible);
         Frame {
+            paper: self.doc.settings().paper,
             zoom: self.zoom,
             content_size: self.content_size(&layout),
             layout,
@@ -587,6 +589,18 @@ impl Editor {
         }
     }
 
+    pub fn zoom_to_spread(&mut self, cx: &mut Context<Self>) {
+        let page = self.page_size_here();
+        let width = self.viewport.size.width - PAGE_GAP * 3. - SCROLLBAR_WIDTH;
+        let height = self.viewport.size.height - PAGE_GAP * 2.;
+        if width > px(0.) && height > px(0.) {
+            self.fit_zoom(
+                (width / (page.width * 2.)).min(height / page.height),
+                false,
+                cx,
+            );
+        }
+    }
     /// The size of the paper the cursor is on.
     fn page_size_here(&self) -> gpui_kit::Size<Pixels> {
         let section = self.doc.section(self.section_here());

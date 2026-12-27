@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tracked::Tracked;
 
 pub(crate) mod comments;
+mod scholar;
 pub(crate) mod sections;
 pub(crate) mod tracked;
 
@@ -34,8 +35,13 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
         comments: &comments,
     };
     let document_xml = document_part(doc, &numbering, &tracked, &mut links, &mut pictures, body);
-    let pages = page_texts.parts.iter().map(|page| &page.part);
-    let parts: Vec<&SidePart> = pages.chain(&comments.parts).collect();
+    let pages = page_texts
+        .parts
+        .iter()
+        .map(|page| &page.part)
+        .chain(page_texts.mark.as_ref());
+    let notes = pictures.notes.parts();
+    let parts: Vec<&SidePart> = pages.chain(&comments.parts).chain(&notes).collect();
     let has_numbering = !numbering.ids.is_empty();
     let has_theme = theme::is_needed(doc);
 
@@ -155,6 +161,7 @@ struct Pictures {
     parts: BTreeMap<ImageId, PicturePart>,
     /// The last `wp:docPr` id given; each drawing needs its own.
     last_drawing: u32,
+    notes: scholar::Notes,
 }
 
 impl Pictures {
@@ -182,6 +189,7 @@ impl Pictures {
         Pictures {
             parts,
             last_drawing: 0,
+            notes: Default::default(),
         }
     }
 
@@ -428,6 +436,12 @@ fn document_part(
 ) -> String {
     let mut w = Writer::new();
     w.open("w:document", &tracked.namespaces());
+    if let Some(bg) = doc.settings().paper.background {
+        w.empty(
+            "w:background",
+            &[("w:color", &format!("{:06X}", bg & 0xffffff))],
+        );
+    }
     w.open("w:body", &[]);
     let paragraphs: Vec<(BlockId, &Paragraph)> = doc.paragraphs().collect();
     let mut context = Context {
@@ -791,6 +805,9 @@ pub(crate) fn write_field(
 }
 
 fn write_run(w: &mut Writer, run: &Run, tracked: &Tracked, pictures: &mut Pictures) {
+    if pictures.notes.write(w, run) {
+        return;
+    }
     if let Some(field) = run.props.field {
         for _ in run.text.chars() {
             let look = |w: &mut Writer| write_run_props(w, &run.props, true, Some(tracked));
@@ -808,6 +825,39 @@ fn write_run(w: &mut Writer, run: &Run, tracked: &Tracked, pictures: &mut Pictur
         for _ in run.text.chars() {
             write_drawing(w, image, run.props.wrap_polygon.as_deref(), pictures);
         }
+        w.close("w:r");
+        return;
+    }
+    if let Some(ruby) = run
+        .props
+        .typography
+        .as_deref()
+        .and_then(|t| t.ruby.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        w.open("w:ruby", &[]);
+        w.open("w:rubyPr", &[]);
+        for (key, value) in [
+            ("w:rubyAlign", "center"),
+            ("w:hps", "11"),
+            ("w:hpsRaise", "21"),
+            ("w:hpsBaseText", "21"),
+            ("w:lid", "zh-CN"),
+        ] {
+            w.empty(key, &[("w:val", value)]);
+        }
+        w.close("w:rubyPr");
+        for (tag, label) in [("w:rt", ruby), ("w:rubyBase", run.text.as_str())] {
+            w.open(tag, &[]);
+            w.open("w:r", &[]);
+            if tag == "w:rubyBase" {
+                write_run_props(w, &run.props, true, Some(tracked));
+            }
+            w.text_element(text_name, &[("xml:space", "preserve")], label);
+            w.close("w:r");
+            w.close(tag);
+        }
+        w.close("w:ruby");
         w.close("w:r");
         return;
     }
@@ -1142,6 +1192,20 @@ pub(crate) fn write_run_props(
         let mut color = vec![("w:val", look.as_str())];
         color.extend(names.iter().map(|(name, value)| (*name, value.as_str())));
         r.empty("w:color", &color);
+    }
+    if let Some(extra) = props.typography.as_deref() {
+        if extra.spacing_twips != 0 {
+            r.empty("w:spacing", &[("w:val", &extra.spacing_twips.to_string())]);
+        }
+        if let Some(scale) = extra.width {
+            r.empty("w:w", &[("w:val", &scale.to_string())]);
+        }
+        if extra.rise_half_points != 0 {
+            r.empty(
+                "w:position",
+                &[("w:val", &extra.rise_half_points.to_string())],
+            );
+        }
     }
     if let Some(size) = props.font_size {
         let size = half_points(size).to_string();

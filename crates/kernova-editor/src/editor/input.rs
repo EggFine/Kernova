@@ -490,3 +490,61 @@ mod tests {
         assert_eq!(utf16_to_byte(text, 99), text.len());
     }
 }
+
+impl Editor {
+    /// Replace the selection as one undoable operation, keeping rich data
+    /// attached to the run even when two notes show the same text.
+    pub fn insert_scholar(
+        &mut self,
+        content: kernova_document::scholar::Content,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use kernova_document::scholar::Content;
+        let ordinal = if let Content::Note { end, .. } = &content {
+            1 + self
+                .doc
+                .paragraphs()
+                .flat_map(|(_, p)| &p.runs)
+                .filter(|r| matches!(r.props.content(),Some(Content::Note{end:e,..}) if e==end))
+                .count()
+        } else {
+            0
+        };
+        let text = content.label(ordinal);
+        self.edit(EditKind::Other, window, cx, |tx, s| {
+            let at = delete_selection(tx, s)?;
+            let mut props = props_at(tx.doc(), at);
+            if matches!(content, Content::Note { .. }) {
+                props.vertical_align = Some(kernova_document::VerticalAlign::Superscript)
+            }
+            props.typography_mut().content = Some(content);
+            let end = tx.insert_text_with(at, &text, props)?;
+            Ok(Selection::collapsed(end))
+        });
+        self.pending = Some(RunProps::default());
+    }
+
+    pub fn bibliography(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut entries = vec![];
+        for line in self
+            .doc
+            .paragraphs()
+            .flat_map(|(_, p)| &p.runs)
+            .filter_map(|r| r.props.content()?.reference())
+        {
+            if !entries.contains(&line) {
+                entries.push(line);
+            }
+        }
+        if entries.is_empty() {
+            return false;
+        }
+        let mut text = String::from("参考文献");
+        for (n, entry) in entries.into_iter().enumerate() {
+            text.push_str(&format!("\n[{}] {entry}", n + 1));
+        }
+        self.insert(&text, window, cx);
+        true
+    }
+}

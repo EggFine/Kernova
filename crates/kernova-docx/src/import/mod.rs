@@ -291,7 +291,22 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
         let setting = settings.as_ref().and_then(|settings| settings.child(name));
         setting.and_then(props::on_off).unwrap_or(false)
     };
+    let hex = |e: &crate::xml::Element| {
+        e.attr("w:color")
+            .and_then(|v| u32::from_str_radix(v, 16).ok())
+            .filter(|v| *v <= 0xffffff)
+    };
+    let border = body
+        .child("w:sectPr")
+        .and_then(|e| e.child("w:pgBorders"))
+        .and_then(|e| e.child("w:top"))
+        .and_then(hex);
     builder.settings = Settings {
+        paper: kernova_document::PaperDesign {
+            background: root.child("w:background").and_then(hex),
+            border,
+            watermark: None,
+        },
         different_even_pages: is_on("w:evenAndOddHeaders"),
         track_changes: is_on("w:trackRevisions"),
         remove_personal_information: is_on("w:removePersonalInformation"),

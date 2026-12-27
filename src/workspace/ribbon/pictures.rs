@@ -121,6 +121,7 @@ impl Workspace {
             .iter()
             .find(|(_, mode)| *mode == wrap)
             .map_or("嵌入型", |&(label, _)| label);
+        let count = editor.picture_count();
         let cropping = editor.cropping();
         let fx = editor
             .picture_data()
@@ -253,7 +254,6 @@ impl Workspace {
         let positions = self.editor.downgrade();
         let layers = self.editor.downgrade();
         let editors = self.editor.downgrade();
-        let count = editor.picture_count();
         let arrange = group("picture-arrange", "排列", IconName::TextWrap)
             .child(
                 RibbonButton::new("picture-wrap", IconName::TextWrap, "文字环绕")

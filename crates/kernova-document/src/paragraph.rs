@@ -195,6 +195,17 @@ impl Paragraph {
             let end = start + run.text.len();
             if offset <= end && (offset > start || start == 0) && !run.text.is_empty() {
                 let mut props = run.props.clone().without_object();
+                if let Some(t) = props.typography.as_deref()
+                    && (t.content.is_some() || t.drop_cap || t.ruby.is_some())
+                {
+                    let t = props.typography_mut();
+                    t.content = None;
+                    t.drop_cap = false;
+                    t.ruby = None;
+                    if t == &Default::default() {
+                        props.typography = None
+                    }
+                }
                 if offset == end {
                     let next = self.runs[index + 1..]
                         .iter()

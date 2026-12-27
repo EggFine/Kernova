@@ -36,10 +36,25 @@ pub enum LineSpacing {
     AtLeast(f32),
 }
 
+/// Additional typography, in Word's native units. Share the optional data
+/// so that an ordinary typed character does not allocate it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Typography {
+    pub content: Option<crate::scholar::Content>,
+    pub width: Option<u16>,
+    pub spacing_twips: i16,
+    pub rise_half_points: i16,
+    pub ruby: Option<String>,
+    pub drop_cap: bool,
+    pub vertical: bool,
+}
 /// Character formatting. `None` inherits the value from the styles below it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RunProps {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typography: Option<std::sync::Arc<Typography>>,
     /// A character style, such as [`StyleId::INLINE_CODE`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<StyleId>,
@@ -96,6 +111,9 @@ pub struct RunProps {
 }
 
 impl RunProps {
+    pub fn typography_mut(&mut self) -> &mut Typography {
+        std::sync::Arc::make_mut(self.typography.get_or_insert_with(Default::default))
+    }
     pub fn is_empty(&self) -> bool {
         *self == RunProps::default()
     }
@@ -168,6 +186,7 @@ impl RunProps {
         merge_field(&mut self.font_family, &over.font_family);
         merge_field(&mut self.font_family_east_asia, &over.font_family_east_asia);
         merge_field(&mut self.font_size, &over.font_size);
+        merge_field(&mut self.typography, &over.typography);
         merge_field(&mut self.color, &over.color);
         merge_field(&mut self.highlight, &over.highlight);
         merge_field(&mut self.link, &over.link);

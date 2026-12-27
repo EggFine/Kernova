@@ -276,6 +276,71 @@ impl Workspace {
                 .child(orientation)
                 .child(size)
                 .child(breaks),
+            design(self.editor.downgrade()),
         ]
     }
+}
+
+fn design(editor: WeakEntity<Editor>) -> RibbonGroup {
+    use kernova_document::Watermark;
+    let mut group = group("paper-design", "页面背景", IconName::Proportions);
+    for (index, (id, label)) in [
+        ("mark", "水印"),
+        ("background", "页面颜色"),
+        ("frame", "页面边框"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let editor = editor.clone();
+        group = group.child(
+            RibbonButton::new(id, IconName::Proportions, label)
+                .caret()
+                .dropdown_menu(move |menu, _, _| {
+                    let labels = match index {
+                        0 => ["无水印", "草稿", "机密", "样本"],
+                        1 => ["无颜色", "浅米色", "浅绿色", "浅蓝色"],
+                        _ => ["无边框", "墨黑色", "青绿色", "深蓝色"],
+                    };
+                    labels.into_iter().enumerate().fold(menu, |m, (n, text)| {
+                        let e = editor.clone();
+                        m.item(MenuItem::new(text).on_click(move |_, w, cx| {
+                            let _ = e.update(cx, |e, cx| {
+                                e.design_paper(
+                                    |p| match index {
+                                        0 => {
+                                            p.watermark = [
+                                                None,
+                                                Some(Watermark::Draft),
+                                                Some(Watermark::Confidential),
+                                                Some(Watermark::Sample),
+                                            ][n]
+                                        }
+                                        1 => {
+                                            p.background = [
+                                                None,
+                                                Some(0xfff8e8),
+                                                Some(0xe9f6ec),
+                                                Some(0xeaf4ff),
+                                            ][n]
+                                        }
+                                        _ => {
+                                            p.border = [
+                                                None,
+                                                Some(0x21262d),
+                                                Some(0x007c80),
+                                                Some(0x173468),
+                                            ][n]
+                                        }
+                                    },
+                                    w,
+                                    cx,
+                                )
+                            });
+                        }))
+                    })
+                }),
+        );
+    }
+    group
 }

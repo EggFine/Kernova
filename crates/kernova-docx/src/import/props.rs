@@ -309,6 +309,25 @@ impl RawRun {
                     let themed = theme.color(child, TEXT_COLOR);
                     props.color = themed.or_else(|| child.attr("w:val").and_then(parse_color));
                 }
+                "w:spacing" | "w:position" | "w:w" => {
+                    if let Some(n) = child
+                        .attr("w:val")
+                        .and_then(|v| v.trim_end_matches('%').parse::<i16>().ok())
+                    {
+                        match child.name.as_str() {
+                            "w:spacing" if n != 0 => {
+                                props.typography_mut().spacing_twips = n.clamp(-2000, 2000)
+                            }
+                            "w:position" if n != 0 => {
+                                props.typography_mut().rise_half_points = n.clamp(-3168, 3168)
+                            }
+                            "w:w" if n > 0 && n != 100 => {
+                                props.typography_mut().width = Some(n.min(600) as u16)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 "w:sz" => {
                     props.font_size = child
                         .attr("w:val")

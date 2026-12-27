@@ -9,6 +9,7 @@ mod assistant;
 mod author;
 mod charts;
 mod colours;
+mod entry;
 mod file_window;
 mod frame_edit;
 mod looks;

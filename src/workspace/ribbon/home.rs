@@ -85,7 +85,14 @@ pub(crate) fn font_options(fonts: &FontBook, chinese: bool) -> Rc<[SelectOption<
             let title = fonts::display_name(&family).to_owned();
             let aliases = std::iter::once(family.clone())
                 .chain(fonts::alias(&family).map(SharedString::from));
-            SelectOption::new(family, title).search_aliases(aliases)
+            SelectOption::new(family.clone(), title.clone())
+                .search_aliases(aliases)
+                .preview(move |_, _| {
+                    div()
+                        .font_family(family.clone())
+                        .truncate()
+                        .child(title.clone())
+                })
         })
         .collect()
 }
@@ -346,6 +353,7 @@ impl Workspace {
             self.paragraph_group(formatting, cx),
             self.styles_group(formatting, window, cx),
             self.editing_group(cx),
+            self.typography_group(),
         ]
     }
 
@@ -1060,4 +1068,124 @@ pub(super) fn workspace_button(
     RibbonButton::new(id, icon, label)
         .tooltip(tooltip)
         .on_click(cx.listener(move |this, _, window, cx| command(this, window, cx)))
+}
+
+impl Workspace {
+    fn typography_group(&self) -> RibbonGroup {
+        let editor = self.editor.downgrade();
+        let chinese = editor.clone();
+        group("advanced-type", "中文排版", IconName::TextAlignCenter)
+            .child(
+                RibbonButton::new("advanced-size", IconName::Ratio, "字符间距")
+                    .tooltip("设置精确字号、缩放、间距和位置")
+                    .on_click(move |_, w, cx| {
+                        let Some(e) = editor.upgrade() else { return };
+                        let ed = e.read(cx);
+                        let at = ed.selection().head;
+                        let t = ed
+                            .document()
+                            .paragraph(at.block)
+                            .and_then(|p| p.props_at(at.offset).typography)
+                            .unwrap_or_default();
+                        let values = [
+                            ("字号（磅，1–1638）", ed.formatting().font_size.to_string()),
+                            ("字符宽度（%，1–600）", t.width.unwrap_or(100).to_string()),
+                            (
+                                "间距（磅，负数为紧缩）",
+                                (t.spacing_twips as f32 / 20.).to_string(),
+                            ),
+                            (
+                                "位置（磅，负数为降低）",
+                                (t.rise_half_points as f32 / 2.).to_string(),
+                            ),
+                        ];
+                        crate::entry::open(
+                            "字体和字符间距",
+                            values,
+                            w,
+                            cx,
+                            move |values, w, cx| {
+                                let number = |i: usize, low: f32, high: f32| {
+                                    values[i]
+                                        .trim()
+                                        .parse::<f32>()
+                                        .ok()
+                                        .filter(|v| (low..=high).contains(v))
+                                        .ok_or_else(|| {
+                                            format!("第 {} 项应在 {low} 和 {high} 之间。", i + 1)
+                                        })
+                                };
+                                let size = (number(0, 1., 1638.)? * 2.).round() / 2.;
+                                let scale = number(1, 1., 600.)?.round() as u16;
+                                let spacing = (number(2, -100., 100.)? * 20.).round() as i16;
+                                let position = (number(3, -1584., 1584.)? * 2.).round() as i16;
+                                e.update(cx, |ed, cx| {
+                                    ed.format_selection(w, cx, |props| {
+                                        props.font_size = Some(size);
+                                        let t = props.typography_mut();
+                                        t.width = (scale != 100).then_some(scale);
+                                        t.spacing_twips = spacing;
+                                        t.rise_half_points = position;
+                                        if t == &Default::default() {
+                                            props.typography = None
+                                        }
+                                    })
+                                });
+                                Ok(())
+                            },
+                        );
+                    }),
+            )
+            .child(
+                RibbonButton::new("east-asian-layout", IconName::TextAlignCenter, "拼音指南")
+                    .caret()
+                    .dropdown_menu(move |menu, _, _| {
+                        [
+                            "为选中文本标注拼音",
+                            "手动输入读音…",
+                            "去除拼音",
+                            "首字下沉两行",
+                            "竖排当前段落",
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .fold(menu, |m, (index, label)| {
+                            let weak = chinese.clone();
+                            m.item(MenuItem::new(label).on_click(move |_, w, cx| {
+                                let Some(editor) = weak.upgrade() else { return };
+                                if index == 1 {
+                                    crate::entry::open(
+                                        "拼音指南",
+                                        [("选中文字的读音", String::new())],
+                                        w,
+                                        cx,
+                                        move |values, w, cx| {
+                                            let ruby = values[0].trim();
+                                            if ruby.is_empty() || ruby.chars().count() > 120 {
+                                                return Err("请填写 1 到 120 个字符。".into());
+                                            }
+                                            editor.update(cx, |ed, cx| {
+                                                ed.format_selection(w, cx, |p| {
+                                                    p.typography_mut().ruby = Some(ruby.to_owned())
+                                                })
+                                            });
+                                            Ok(())
+                                        },
+                                    );
+                                } else {
+                                    editor.update(cx, |ed, cx| match index {
+                                        0 => ed.annotate_pinyin(w, cx),
+                                        2 => ed.format_selection(w, cx, |p| {
+                                            if p.typography.is_some() {
+                                                p.typography_mut().ruby = None;
+                                            }
+                                        }),
+                                        _ => ed.paragraph_initial(index == 4, w, cx),
+                                    });
+                                }
+                            }))
+                        })
+                    }),
+            )
+    }
 }

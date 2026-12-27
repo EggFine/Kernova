@@ -118,6 +118,14 @@ impl Workspace {
                 ),
             self.tracking_group(cx),
             self.changes_group(cx),
+            group("compare-documents", "比较", IconName::FileText).child(workspace_button(
+                "compare-and-merge",
+                IconName::FileText,
+                "比较并合并",
+                "比较正文，将差异作为修订插入",
+                cx,
+                Self::compare_file,
+            )),
         ]
     }
 
@@ -144,5 +152,61 @@ impl Workspace {
         self.editor
             .update(cx, |editor, cx| editor.remove_all_comments(window, cx));
         self.focus_editor(window, cx);
+    }
+}
+
+impl Workspace {
+    fn compare_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reader = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择修订后的文档".into()),
+        });
+        let original = self.editor.read(cx).document().clone();
+        let revision = self.editor.read(cx).revision();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = reader.await else {
+                return;
+            };
+            let Some(path) = paths.first().cloned() else {
+                return;
+            };
+            let baseline = original.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let (_, file) = kernova_format::open(&path).map_err(|e| e.to_string())?;
+                    kernova_document::compare::Comparison::between(&baseline, &file.document)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                let notice = match result {
+                    Err(e) => Toast::warning(e),
+                    Ok(_)
+                        if this.editor.read(cx).revision() != revision
+                            || this.editor.read(cx).document() != &original =>
+                    {
+                        Toast::warning("当前文档已改变，请重新比较。")
+                    }
+                    Ok(plan) if plan.count() == 0 => Toast::info(format!(
+                        "未发现可合并的正文差异。已跳过 {} 处对象或表格结构。",
+                        plan.protected
+                    )),
+                    Ok(plan) => match this
+                        .editor
+                        .update(cx, |ed, cx| ed.merge_comparison(&plan, w, cx))
+                    {
+                        Ok(()) => Toast::info(format!(
+                            "已生成 {} 处正文修订，可逐条接受或拒绝。跳过 {} 处对象或表格结构。",
+                            plan.count(),
+                            plan.protected
+                        )),
+                        Err(error) => Toast::error(error.to_string()),
+                    },
+                };
+                this.notify(notice, w, cx);
+            });
+        })
+        .detach();
     }
 }

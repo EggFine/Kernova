@@ -13,6 +13,21 @@ impl Workspace {
         let one_page: EditorCommand = |e, _, cx| e.zoom_to_whole_page(cx);
         let page_width: EditorCommand = |e, _, cx| e.zoom_to_page_width(cx);
         vec![
+            group("outline", "导航", IconName::FileText).child(super::home::workspace_button(
+                "outline-pane",
+                IconName::FileText,
+                "导航窗格",
+                "按标题或查找结果跳转",
+                cx,
+                |this, _, cx| {
+                    this.navigation = if this.navigation.is_some() {
+                        None
+                    } else {
+                        Some(0)
+                    };
+                    cx.notify();
+                },
+            )),
             group("zoom", "缩放", IconName::ZoomIn)
                 .child(self.large_button(
                     Small {
@@ -32,6 +47,16 @@ impl Workspace {
                         tooltip: "单页：在窗口中查看整个页面",
                     },
                     one_page,
+                    cx,
+                ))
+                .child(self.large_button(
+                    Small {
+                        id: "zoom-spread",
+                        icon: IconName::Grid3x3,
+                        label: "双页",
+                        tooltip: "并排显示同尺寸的两页",
+                    },
+                    |e, _, cx| e.zoom_to_spread(cx),
                     cx,
                 ))
                 .child(self.large_button(

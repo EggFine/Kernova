@@ -89,6 +89,7 @@ pub(crate) struct BodyReader<'a, 'b> {
     cards: usize,
     /// The numbers of footnotes and endnotes given out so far.
     notes: [usize; 2],
+    note_text: HashMap<(bool, i64), Vec<kernova_document::scholar::NoteSpan>>,
     /// Says where everything stands, if that is asked for.
     pub trace: Option<Trace>,
     /// The element being read that shows something.
@@ -144,6 +145,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             table_style: None,
             cards: 0,
             notes: [0; 2],
+            note_text: HashMap::new(),
             trace: None,
             at: None,
             is_whole: false,
@@ -156,6 +158,25 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     /// Reads the body. `final_section` is its last `w:sectPr`, which holds
     /// the settings of the last section.
     pub fn read(mut self, body: &Element, final_section: Option<&Element>) -> Found {
+        for (end, rel) in [(false, "/footnotes"), (true, "/endnotes")] {
+            if let Some(part) = self.rels.part_of_type(rel)
+                && let Ok(Some(notes)) = self.pictures.package.read_xml(part)
+            {
+                for note in notes.elements() {
+                    if let Some(id) = note
+                        .attr("w:id")
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .filter(|v| *v > 0)
+                    {
+                        let mut spans = vec![];
+                        read_note(note, &mut spans);
+                        if !spans.is_empty() {
+                            self.note_text.insert((end, id), spans);
+                        }
+                    }
+                }
+            }
+        }
         self.comments = self.comments(body);
         self.blocks(body);
         let comments = std::mem::take(&mut self.comments);
@@ -227,7 +248,23 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             return None;
         }
         let rels = self.pictures.package.relationships(part);
-        let paragraphs = self.beside_the_body(rels.unwrap_or_default(), &root);
+        use kernova_document::Watermark;
+        let mark = descendant(&root, "v:shape")
+            .filter(|s| s.attr("id") == Some("KernovaWatermark"))
+            .and_then(|s| s.child("v:textpath"))
+            .and_then(|p| p.attr("string"))
+            .and_then(|v| {
+                [Watermark::Draft, Watermark::Confidential, Watermark::Sample]
+                    .into_iter()
+                    .find(|m| m.label() == v)
+            });
+        let mut paragraphs = self.beside_the_body(rels.unwrap_or_default(), &root);
+        if let Some(mark) = mark {
+            self.builder.settings.paper.watermark = Some(mark);
+            if !paragraphs.is_empty() {
+                paragraphs.remove(0);
+            }
+        }
         if let Some(trace) = &mut self.trace {
             trace.end();
         }
@@ -783,6 +820,16 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             }
         };
         self.cards += 1;
+        let mut annotated = props.clone();
+        if let Some(id) = element.attr("w:id").and_then(|v| v.parse::<i64>().ok())
+            && let Some(spans) = self.note_text.remove(&(is_endnote, id))
+        {
+            annotated.typography_mut().content = Some(kernova_document::scholar::Content::Note {
+                end: is_endnote,
+                spans,
+            });
+        }
+        let props = &annotated;
         let picture = cards::draw_note(&label, &self.cards.to_string());
         let Some(data) = ImageData::from_bytes(picture) else {
             return;
@@ -973,6 +1020,13 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     }
                 }
                 "w:fldSimple" => {
+                    if let Some(reference) = citation(child) {
+                        let mut p = base.clone();
+                        let text = reference.label(0);
+                        p.typography_mut().content = Some(reference);
+                        self.as_whole(child, |reader| reader.emit(out, &text, &p, link));
+                        continue;
+                    }
                     let mut field = Field {
                         phase: Phase::Instruction,
                         instruction: child.attr("w:instr").unwrap_or_default().to_owned(),
@@ -1002,8 +1056,14 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     self.warnings.keep(Kept::Formulas, 1);
                     self.warnings.keep(Kept::Revisions, changes_in(child));
                     let mut text = String::new();
-                    math_text(child, &mut text);
-                    self.as_whole(child, |reader| reader.emit(out, &text, base, link));
+                    let mut p = base.clone();
+                    if let Some(formula) = simple_math(child) {
+                        text = formula.label(0);
+                        p.typography_mut().content = Some(formula);
+                    } else {
+                        math_text(child, &mut text);
+                    }
+                    self.as_whole(child, |reader| reader.emit(out, &text, &p, link));
                 }
                 "w:commentRangeStart" | "w:commentRangeEnd" => self.comment_mark(child, out.len()),
                 _ => {}
@@ -1137,7 +1197,15 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             "w:commentReference" => self.comment_mark(child, out.len()),
             "w:ruby" => {
                 if let Some(base) = child.child("w:rubyBase") {
-                    self.as_whole(child, |reader| reader.inline(base, out, props, link));
+                    if let Some(rt) = child.child("w:rt").and_then(|rt| descendant(rt, "w:t")) {
+                        let mut props = props.clone();
+                        props.typography_mut().ruby = Some(rt.text());
+                        for r in base.elements().filter(|e| e.is("w:r")) {
+                            self.run_content(r, out, &props, link, hidden);
+                        }
+                    } else {
+                        self.as_whole(child, |reader| reader.inline(base, out, props, link));
+                    }
                 }
             }
             "mc:AlternateContent" => {
@@ -1427,4 +1495,80 @@ mod tests {
     fn cleans_text() {
         assert_eq!(clean_text("a\nb\tc\u{1}d"), "a b\tcd");
     }
+}
+
+fn read_note(element: &Element, out: &mut Vec<kernova_document::scholar::NoteSpan>) {
+    use kernova_document::scholar::NoteSpan;
+    if element.is("w:r") {
+        let props = element.child("w:rPr");
+        let on = |tag| {
+            props
+                .and_then(|p| p.child(tag))
+                .is_some_and(|v| !matches!(v.attr("w:val"), Some("none" | "0" | "false" | "off")))
+        };
+        for text in element.elements().filter(|e| e.is("w:t")) {
+            out.push(NoteSpan {
+                text: text.text(),
+                bold: on("w:b"),
+                italic: on("w:i"),
+                underline: on("w:u"),
+            });
+        }
+    } else {
+        if element.is("w:p") && !out.is_empty() {
+            out.push(NoteSpan {
+                text: "\n".into(),
+                ..Default::default()
+            })
+        }
+        for child in element.elements() {
+            read_note(child, out)
+        }
+    }
+}
+
+fn simple_math(element: &Element) -> Option<kernova_document::scholar::Content> {
+    use kernova_document::scholar::Content;
+    let root = element.child("m:oMath").unwrap_or(element);
+    let mut parts = root.elements();
+    let term = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let text = |tag| {
+        let mut text = String::new();
+        math_text(term.child(tag)?, &mut text);
+        Some(text)
+    };
+    Some(match term.name.as_str() {
+        "m:f" => Content::Fraction {
+            top: text("m:num")?,
+            bottom: text("m:den")?,
+        },
+        "m:sSup" => Content::Power {
+            base: text("m:e")?,
+            exponent: text("m:sup")?,
+        },
+        "m:rad"
+            if term
+                .child("m:deg")
+                .is_none_or(|d| descendant(d, "m:t").is_none()) =>
+        {
+            Content::Radical(text("m:e")?)
+        }
+        _ => return None,
+    })
+}
+fn citation(element: &Element) -> Option<kernova_document::scholar::Content> {
+    let encoded = element
+        .attr("w:instr")?
+        .trim()
+        .strip_prefix("CITATION K_")?;
+    let mut parts = encoded.split('.');
+    let mut next = || String::from_utf8(kernova_document::base64::decode(parts.next()?)?).ok();
+    Some(kernova_document::scholar::Content::Reference {
+        author: next()?,
+        title: next()?,
+        year: next()?,
+    })
 }

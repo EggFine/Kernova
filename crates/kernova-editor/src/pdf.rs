@@ -94,6 +94,57 @@ pub fn export_pdf(
         pages += 1;
         let mut pdf_page = pdf.start_page_with(settings(page)?);
         let mut surface = pdf_page.surface();
+        let design = doc.settings().paper;
+        let (width, height) = (page.geometry.width, page.geometry.height);
+        if let Some(bg) = design.background {
+            rect(
+                &mut surface,
+                0.,
+                0.,
+                pt(width),
+                pt(height),
+                fill(gpui_kit::rgb(bg).into()),
+            );
+        }
+        if let Some(border) = design.border {
+            let (w, h) = (pt(width) - 36., pt(height) - 36.);
+            if w > 1. && h > 1. {
+                for (x, y, sx, sy) in [
+                    (18., 18., w, 1.),
+                    (18., 17. + h, w, 1.),
+                    (18., 18., 1., h),
+                    (17. + w, 18., 1., h),
+                ] {
+                    rect(
+                        &mut surface,
+                        x,
+                        y,
+                        sx,
+                        sy,
+                        fill(gpui_kit::rgb(border).into()),
+                    );
+                }
+            }
+        }
+        if let Some(mark) = design.watermark {
+            let text = mark.label();
+            let runs = [TextRun {
+                len: text.len(),
+                font: gpui_kit::font(fonts.east_asian(None)),
+                color: gpui_kit::rgb(0xdbe2e5).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }];
+            let shaped = text_system.shape_line(text.into(), px(86.), &runs, None);
+            writer.glyphs.shaped(
+                &mut surface,
+                &shaped,
+                &runs,
+                (width - shaped.width()) / 2.,
+                (height + shaped.ascent - shaped.descent) / 2.,
+            );
+        }
         if let Some(comments) = &comments {
             comments.begin_page(&mut surface, index, &page.geometry);
         }

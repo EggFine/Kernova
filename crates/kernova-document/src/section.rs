@@ -166,10 +166,35 @@ impl Section {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PaperDesign {
+    pub background: Option<u32>,
+    pub border: Option<u32>,
+    pub watermark: Option<Watermark>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Watermark {
+    Draft,
+    Confidential,
+    Sample,
+}
+impl Watermark {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "草稿",
+            Self::Confidential => "机密",
+            Self::Sample => "样本",
+        }
+    }
+}
+
 /// What holds for a document as a whole, whatever the section.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(skip_serializing_if = "is_default")]
+    pub paper: PaperDesign,
     /// Whether pages with an even number have headers and footers of their
     /// own.
     #[serde(skip_serializing_if = "is_default")]
