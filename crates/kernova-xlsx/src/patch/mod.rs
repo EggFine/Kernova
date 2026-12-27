@@ -537,6 +537,11 @@ impl Patch<'_, '_> {
         for work in works.iter_mut() {
             let blank = SheetProps::default();
             let base = follow.base_sheet(work.id).map_or(&blank, Sheet::props);
+            if let Some(sheet) = now.sheet(work.id)
+                && base.highlights != sheet.props().highlights
+            {
+                sheet::highlights(&mut work.tree.root, base, sheet.props(), &mut styles);
+            }
             lines.push(Lines {
                 columns: match now.sheet(work.id) {
                     Some(sheet) if follow.base_sheet(work.id).is_some() => sheet::update_columns(

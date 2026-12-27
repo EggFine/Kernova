@@ -69,7 +69,10 @@ pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>
         &workbook_rels(sheets.len(), spills),
     )?;
     let styles = Styles::new(workbook.styles());
-    package.add("xl/styles.xml", &styles.write())?;
+    package.add(
+        "xl/styles.xml",
+        &styles.write_with_highlights(&highlight_colors(workbook)),
+    )?;
     if spills {
         package.add("xl/metadata.xml", METADATA)?;
     }
@@ -604,6 +607,9 @@ impl Styles {
     }
 
     fn write(&self) -> String {
+        self.write_with_highlights(&[])
+    }
+    fn write_with_highlights(&self, colors: &[u32]) -> String {
         let mut w = Writer::new();
         w.open("styleSheet", &[("xmlns", MAIN_NS)]);
         if !self.formats.is_empty() {
@@ -752,7 +758,21 @@ impl Styles {
             &[("name", "Normal"), ("xfId", "0"), ("builtinId", "0")],
         );
         w.close("cellStyles");
-        w.empty("dxfs", &[("count", "0")]);
+        if colors.is_empty() {
+            w.empty("dxfs", &[("count", "0")]);
+        } else {
+            w.open("dxfs", &[("count", &colors.len().to_string())]);
+            for c in colors {
+                w.open("dxf", &[]);
+                w.open("fill", &[]);
+                w.open("patternFill", &[]);
+                w.empty("bgColor", &[("rgb", &format!("FF{c:06X}"))]);
+                w.close("patternFill");
+                w.close("fill");
+                w.close("dxf");
+            }
+            w.close("dxfs");
+        }
         w.empty(
             "tableStyles",
             &[
@@ -941,6 +961,28 @@ fn worksheet(
             );
         }
         w.close("mergeCells");
+    }
+    if !props.highlights.is_empty() {
+        let colors = highlight_colors(workbook);
+        for (i, rule) in props.highlights.iter().enumerate() {
+            let id = colors.binary_search(&rule.rgb).unwrap();
+            w.open(
+                "conditionalFormatting",
+                &[("sqref", &format!("{}:{}", rule.range.start, rule.range.end))],
+            );
+            w.open(
+                "cfRule",
+                &[
+                    ("type", "cellIs"),
+                    ("operator", rule.comparison.operator()),
+                    ("dxfId", &id.to_string()),
+                    ("priority", &(i + 1).to_string()),
+                ],
+            );
+            w.text_element("formula", &[], &rule.threshold.to_string());
+            w.close("cfRule");
+            w.close("conditionalFormatting");
+        }
     }
     if props.page.gridlines {
         w.empty("printOptions", &[("gridLines", "1")]);
@@ -1178,4 +1220,15 @@ pub(crate) fn error_text(error: CellError) -> &'static str {
         CellError::Circular => "#VALUE!",
         other => other.as_str(),
     }
+}
+
+fn highlight_colors(book: &Workbook) -> Vec<u32> {
+    let mut colors = book
+        .sheets()
+        .iter()
+        .flat_map(|s| s.props().highlights.iter().map(|h| h.rgb))
+        .collect::<Vec<_>>();
+    colors.sort_unstable();
+    colors.dedup();
+    colors
 }

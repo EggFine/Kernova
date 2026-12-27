@@ -200,6 +200,8 @@ pub struct SheetProps {
     /// and the rows they hide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<AutoFilter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<crate::analysis::Highlight>,
     /// 批注: what people say about cells and reply to that.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub comments: BTreeMap<CommentId, Comment<CellRef>>,

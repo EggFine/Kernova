@@ -97,7 +97,19 @@ impl WorkbookWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<RibbonGroup> {
-        vec![charts::group(self, window, cx)]
+        let quick = RibbonGroup::new("quick-chart", "推荐图表")
+            .icon(IconName::ChartNoAxesCombined)
+            .child(
+                RibbonButton::new("suggest-chart", IconName::ChartNoAxesCombined, "智能选图")
+                    .tooltip("根据选区的数据类型选择散点图、折线图、条形图或柱形图")
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        let area = this.chart_cells(cx);
+                        let book = this.sheet_grid(cx);
+                        let kind = recommended(&book.workbook, book.sheet, area);
+                        charts::put(this, Purpose::Insert, &Choice::of(kind), w, cx);
+                    })),
+            );
+        vec![charts::group(self, window, cx), quick]
     }
 
     /// The groups of 图表设计.
@@ -259,5 +271,40 @@ impl WorkbookWindow {
     fn new_chart_frame(&self) -> Frame {
         let (width, height) = NEW_CHART;
         self.in_view((f64::from(width), f64::from(height)))
+    }
+}
+
+fn recommended(
+    book: &kernova_sheet::Workbook,
+    sheet: kernova_sheet::SheetId,
+    area: CellRange,
+) -> ChartKind {
+    use kernova_sheet::{CellRef, Value};
+    let mut numeric = 0;
+    let mut lengthy = 0;
+    let mut count = 0;
+    for row in area.start.row.saturating_add(1)..=area.end.row.min(area.start.row + 64) {
+        match book.value(sheet, CellRef::new(row, area.start.col)) {
+            Value::Number(_) => {
+                count += 1;
+                numeric += 1;
+            }
+            Value::Text(text) => {
+                count += 1;
+                if text.chars().count() > 7 {
+                    lengthy += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if count > 1 && numeric == count && area.cols() == 2 {
+        ChartKind::Scatter
+    } else if lengthy > 1 {
+        ChartKind::BarClustered
+    } else if count > 7 {
+        ChartKind::LineMarkers
+    } else {
+        ChartKind::ColumnClustered
     }
 }

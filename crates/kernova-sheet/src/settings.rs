@@ -30,6 +30,7 @@ pub enum SheetSetting {
     HeadingsHidden(bool),
     Zoom(Option<u16>),
     Filter(Option<Box<AutoFilter>>),
+    Highlights(Vec<crate::analysis::Highlight>),
     /// A comment on a cell or a reply, `None` where there is none.
     Comment(CommentId, Option<Box<CellComment>>),
     /// The note on a cell.
@@ -63,6 +64,7 @@ impl SheetSetting {
             GridlinesHidden(_) => GridlinesHidden(props.gridlines_hidden),
             HeadingsHidden(_) => HeadingsHidden(props.headings_hidden),
             Zoom(_) => Zoom(props.zoom),
+            Highlights(_) => Highlights(props.highlights.clone()),
             Filter(_) => Filter(props.filter.clone().map(Box::new)),
             Comment(id, _) => Comment(*id, props.comments.get(id).cloned().map(Box::new)),
             Note(at, _) => Note(*at, props.notes.get(at).cloned().map(Box::new)),
@@ -93,6 +95,7 @@ impl SheetSetting {
             GridlinesHidden(hidden) => props.gridlines_hidden = *hidden,
             HeadingsHidden(hidden) => props.headings_hidden = *hidden,
             Zoom(zoom) => props.zoom = *zoom,
+            Highlights(rules) => props.highlights = rules.clone(),
             Filter(filter) => props.filter = filter.as_deref().cloned(),
             Comment(id, Some(comment)) => {
                 props.comments.insert(*id, (**comment).clone());
@@ -132,6 +135,17 @@ impl SheetSetting {
                 Some((sheet, Note(now, note)))
             }
             Page(page) => here(Page(Box::new(follow_page(change, sheet, page)))),
+            Highlights(rules) => here(Highlights(
+                rules
+                    .iter()
+                    .filter_map(|rule| {
+                        Some(crate::analysis::Highlight {
+                            range: follow_range(change, sheet, rule.range)?,
+                            ..*rule
+                        })
+                    })
+                    .collect(),
+            )),
             Filter(Some(filter)) => {
                 here(Filter(follow_filter(change, sheet, filter).map(Box::new)))
             }
@@ -237,6 +251,7 @@ impl SheetProps {
             headings_hidden,
             zoom,
             filter,
+            highlights,
             comments,
             notes,
         } = self;
@@ -275,6 +290,7 @@ impl SheetProps {
         );
         note(*zoom != new.zoom, Zoom(None));
         note(*filter != new.filter, Filter(None));
+        note(*highlights != new.highlights, Highlights(Vec::new()));
         // A reply goes before what it is to, and comes after that.
         let is_reply = |id: &CommentId, comments: &BTreeMap<CommentId, CellComment>| {
             let comment = comments.get(id);

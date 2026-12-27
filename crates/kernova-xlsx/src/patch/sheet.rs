@@ -1063,3 +1063,65 @@ pub(super) fn follow_extension_formulas(elem: &mut Elem, follow: &Follow<'_>, ow
         }
     });
 }
+
+pub(super) fn highlights(
+    root: &mut Elem,
+    base: &SheetProps,
+    now: &SheetProps,
+    styles: &mut super::styles::Styles<'_>,
+) {
+    let scope = root.scope().clone();
+    // Retain unsupported Excel rules (data bars, icon sets and formulas)
+    // even if their target range overlaps one of our numeric rules.
+    for cf in root
+        .elements_mut()
+        .filter(|e| e.is("x:conditionalFormatting"))
+    {
+        let Some(range) = cf.attr("sqref").and_then(|s| s.parse::<CellRange>().ok()) else {
+            continue;
+        };
+        cf.items_mut().retain(|item| {
+            let Some(rule) = item
+                .as_elem()
+                .filter(|r| r.is("x:cfRule") && r.attr("type") == Some("cellIs"))
+            else {
+                return true;
+            };
+            let number = rule
+                .child("x:formula")
+                .and_then(|f| f.text().trim().parse::<f64>().ok());
+            !base.highlights.iter().any(|h| {
+                h.range == range
+                    && Some(h.threshold) == number
+                    && Some(h.comparison.operator()) == rule.attr("operator")
+            })
+        });
+    }
+    root.items_mut().retain(|i| {
+        i.as_elem()
+            .is_none_or(|e| !e.is("x:conditionalFormatting") || e.child("x:cfRule").is_some())
+    });
+    let priority = root
+        .children_named("x:conditionalFormatting")
+        .flat_map(|e| e.children_named("x:cfRule"))
+        .filter_map(|e| e.attr("priority")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    for (i, h) in now.highlights.iter().enumerate() {
+        let id = styles.highlight(h.rgb);
+        let mut formula = Elem::new(&scope, "x:formula");
+        formula.set_text(&h.threshold.to_string());
+        let rule = Elem::new(&scope, "x:cfRule")
+            .with("type", "cellIs")
+            .with("operator", h.comparison.operator())
+            .with("dxfId", id.to_string())
+            .with("priority", (u64::from(priority) + i as u64 + 1).to_string())
+            .holding(formula);
+        root.insert_ordered(
+            Elem::new(&scope, "x:conditionalFormatting")
+                .with("sqref", a1(h.range))
+                .holding(rule),
+            WORKSHEET,
+        );
+    }
+}

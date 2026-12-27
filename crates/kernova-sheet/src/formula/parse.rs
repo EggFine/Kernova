@@ -381,8 +381,8 @@ impl Parser {
                 }
             }
             c if c.is_ascii_digit() || c == '.' => {
-                if let Some(area) = self.area() {
-                    return Ok(Expr::Ref(Reference::new(None, area)));
+                if let Some((area, trim)) = self.area() {
+                    return Ok(trim_ref(Reference::new(None, area), trim));
                 }
                 self.number()
             }
@@ -569,12 +569,15 @@ impl Parser {
     }
 
     fn sheet_reference(&mut self, sheet: String, last: Option<String>) -> Result<Expr, ParseError> {
-        if let Some(area) = self.area() {
-            return Ok(Expr::Ref(Reference {
-                sheet: Some(sheet),
-                last,
-                area,
-            }));
+        if let Some((area, trim)) = self.area() {
+            return Ok(trim_ref(
+                Reference {
+                    sheet: Some(sheet),
+                    last,
+                    area,
+                },
+                trim,
+            ));
         }
         if self.peek() == Some('#')
             && let Ok(Expr::Error(CellError::Ref)) = self.error_literal()
@@ -585,8 +588,8 @@ impl Parser {
     }
 
     fn word(&mut self) -> Result<Expr, ParseError> {
-        if let Some(area) = self.area() {
-            return Ok(Expr::Ref(Reference::new(None, area)));
+        if let Some((area, trim)) = self.area() {
+            return Ok(trim_ref(Reference::new(None, area), trim));
         }
         let start = self.pos;
         while self.peek().is_some_and(is_word_char) {
@@ -719,7 +722,7 @@ impl Parser {
 
     /// A cell, a range, whole columns or whole rows at the current place,
     /// or `None` (with the place unchanged) if there is none.
-    fn area(&mut self) -> Option<Area> {
+    fn area(&mut self) -> Option<(Area, u8)> {
         let start = self.pos;
         let area = self.area_inner();
         // A reference is not followed by more of a word, a call or a sheet
@@ -736,41 +739,50 @@ impl Parser {
         }
     }
 
-    fn area_inner(&mut self) -> Option<Area> {
+    fn area_inner(&mut self) -> Option<(Area, u8)> {
         let start = self.pos;
         if let Some(a) = self.addr() {
             let after_first = self.pos;
-            if self.peek() == Some(':') {
-                self.pos += 1;
+            if let Some(trim) = self.range_operator() {
                 if let Some(b) = self.addr() {
-                    return Some(Area::Range(a, b));
+                    return Some((Area::Range(a, b), trim));
                 }
             }
             self.pos = after_first;
-            return Some(Area::Cell(a));
+            return Some((Area::Cell(a), 0));
         }
         self.pos = start;
         if let Some(a) = self.line(true)
-            && self.peek() == Some(':')
+            && let Some(trim) = self.range_operator()
         {
-            self.pos += 1;
             if let Some(b) = self.line(true) {
-                return Some(Area::Cols(a, b));
+                return Some((Area::Cols(a, b), trim));
             }
         }
         self.pos = start;
         if let Some(a) = self.line(false)
-            && self.peek() == Some(':')
+            && let Some(trim) = self.range_operator()
         {
-            self.pos += 1;
             if let Some(b) = self.line(false) {
-                return Some(Area::Rows(a, b));
+                return Some((Area::Rows(a, b), trim));
             }
         }
         self.pos = start;
         None
     }
 
+    // A1.:A9, A1:.A9 and A1.:.A9 trim leading, trailing or both
+    // empty edges. Keep the ordinary range a single expression.
+    fn range_operator(&mut self) -> Option<u8> {
+        let first = self.peek() == Some('.');
+        if self.chars.get(self.pos + usize::from(first)) != Some(&':') {
+            return None;
+        }
+        self.pos += 1 + usize::from(first);
+        let last = self.peek() == Some('.');
+        self.pos += usize::from(last);
+        Some(u8::from(first) + u8::from(last) * 2)
+    }
     fn addr(&mut self) -> Option<Addr> {
         let start = self.pos;
         let col_abs = self.peek() == Some('$');
@@ -842,4 +854,33 @@ impl Parser {
             }
         }
     }
+}
+
+fn trim_ref(reference: Reference, trim: u8) -> Expr {
+    let expr = Expr::Ref(reference);
+    if trim == 0 {
+        expr
+    } else {
+        Expr::Call(
+            "TRIMRANGE".into(),
+            vec![expr, Expr::Number(trim.into()), Expr::Number(trim.into())],
+        )
+    }
+}
+#[cfg(test)]
+#[test]
+fn trim_operators_work_with_ranges_and_quoted_sheets() {
+    for (input, explicit) in [
+        ("A1.:A8", "TRIMRANGE(A1:A8,1,1)"),
+        ("A:.A", "TRIMRANGE(A:A,2,2)"),
+        (
+            "SUM('abc def'!A1.:.B8)",
+            "SUM(TRIMRANGE('abc def'!A1:B8,3,3))",
+        ),
+        ("1.:.4", "TRIMRANGE(1:4,3,3)"),
+    ] {
+        assert_eq!(parse(input).unwrap(), parse(explicit).unwrap());
+    }
+    assert!(parse("A1.:.").is_err());
+    assert!(parse("SUM(1.5,0.25)").is_ok());
 }

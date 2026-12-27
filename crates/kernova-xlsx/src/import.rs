@@ -335,7 +335,22 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         }
     }
     let text_left = AtomicI64::new(MAX_CELL_TEXT);
+    let highlight_colors: Vec<Option<u32>> = styles_xml
+        .as_ref()
+        .and_then(|s| s.child("x:dxfs"))
+        .into_iter()
+        .flat_map(|dxfs| dxfs.children_named("x:dxf"))
+        .map(|dxf| {
+            let p = dxf.child("x:fill")?.child("x:patternFill")?;
+            let color = p
+                .child("x:bgColor")
+                .or_else(|| p.child("x:fgColor"))?
+                .attr("rgb")?;
+            u32::from_str_radix(color, 16).ok().map(|v| v & 0xffffff)
+        })
+        .collect();
     let shared = Shared {
+        highlight_colors: &highlight_colors,
         strings: &strings,
         formats: &formats,
         colors: &colors,
@@ -961,7 +976,7 @@ fn condition_of(operator: Option<&str>, val: &str) -> Condition {
 }
 
 /// Counts what a worksheet part holds that Kernova does not show.
-fn note_unshown(xml: &Element, warnings: &mut Warnings) {
+fn note_unshown(xml: &Element, warnings: &mut Warnings, handled: usize) {
     fn count(elem: &Element, names: &[&str]) -> usize {
         usize::from(names.contains(&&*elem.name))
             + elem
@@ -989,7 +1004,7 @@ fn note_unshown(xml: &Element, warnings: &mut Warnings) {
             open.extend(elem.elements());
         }
     }
-    warnings.keep("条件格式", "条", rules + own_rules);
+    warnings.keep("条件格式", "条", rules.saturating_sub(handled) + own_rules);
     warnings.keep(
         "数据验证",
         "条",
@@ -1032,6 +1047,7 @@ struct Line {
 /// What reading the sheets of a workbook takes, the same for all.
 #[derive(Clone, Copy)]
 struct Shared<'a> {
+    highlight_colors: &'a [Option<u32>],
     strings: &'a [String],
     formats: &'a Formats,
     colors: &'a Colors,
@@ -1372,7 +1388,47 @@ fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead,
             }
         }
     }
-    note_unshown(xml, warnings);
+    let mut recognized = vec![];
+    for cf in xml.children_named("x:conditionalFormatting") {
+        let Some(range) = cf.attr("sqref").and_then(|s| s.parse::<CellRange>().ok()) else {
+            continue;
+        };
+        for rule in cf.children_named("x:cfRule") {
+            use kernova_sheet::analysis::{Comparison, Highlight};
+            if rule.attr("type") == Some("cellIs")
+                && let Some(comparison) = Comparison::ALL
+                    .into_iter()
+                    .find(|c| rule.attr("operator") == Some(c.operator()))
+                && let Some(threshold) = rule
+                    .child("x:formula")
+                    .and_then(|v| v.text().trim().parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
+                && let Some(rgb) = rule
+                    .attr("dxfId")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .and_then(|n| shared.highlight_colors.get(n))
+                    .copied()
+                    .flatten()
+            {
+                let priority = rule
+                    .attr("priority")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(usize::MAX);
+                recognized.push((
+                    priority,
+                    Highlight {
+                        range,
+                        comparison,
+                        threshold,
+                        rgb,
+                    },
+                ));
+            }
+        }
+    }
+    recognized.sort_by_key(|v| v.0);
+    props.highlights = recognized.into_iter().map(|v| v.1).collect();
+    note_unshown(xml, warnings, props.highlights.len());
     props.filter = filter;
     Ok(SheetRead {
         props,

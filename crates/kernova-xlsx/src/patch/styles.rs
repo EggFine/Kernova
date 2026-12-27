@@ -182,6 +182,13 @@ impl<'a> Styles<'a> {
         index
     }
 
+    pub(super) fn highlight(&mut self, c: u32) -> usize {
+        let scope = self.tree.root.scope().clone();
+        let color = Elem::new(&scope, "x:bgColor").with("rgb", format!("FF{c:06X}"));
+        let fill =
+            Elem::new(&scope, "x:fill").holding(Elem::new(&scope, "x:patternFill").holding(color));
+        self.add("x:dxfs", Elem::new(&scope, "x:dxf").holding(fill))
+    }
     /// Adds an item to one of the lists, or finds the same one there.
     fn add(&mut self, list: &str, item: Elem) -> usize {
         let wanted = item.to_xml();

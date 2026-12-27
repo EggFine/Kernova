@@ -690,7 +690,19 @@ impl WorkbookWindow {
                             ),
                     ),
             );
-        vec![group]
+        let analysis = RibbonGroup::new("analysis", "数据分析")
+            .icon(IconName::Grid3x3)
+            .child(
+                neo_ui::ribbon::RibbonButton::new("pivot-table", IconName::Grid3x3, "数据透视表")
+                    .tooltip("按所选区域中的行字段、列字段和值汇总到新工作表")
+                    .on_click(cx.listener(|this, _, w, cx| this.ask_pivot(w, cx))),
+            )
+            .child(
+                neo_ui::ribbon::RibbonButton::new("conditional", IconName::ListFilter, "条件格式")
+                    .tooltip("按单元格值自动突出显示，或清除选区中的规则")
+                    .on_click(cx.listener(|this, _, w, cx| this.ask_highlight(w, cx))),
+            );
+        vec![group, analysis]
     }
 
     /// 开始's 排序和筛选 menu.
@@ -1308,5 +1320,148 @@ mod rules {
         .unwrap();
         assert!(guess_headings(&wb, sheet, "D1:D3".parse().unwrap()));
         assert!(!guess_headings(&wb, sheet, "B2:B2".parse().unwrap()));
+    }
+}
+
+impl WorkbookWindow {
+    fn ask_pivot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use kernova_sheet::analysis::{Aggregate, Pivot};
+        self.before_dialog(window, cx);
+        let (source, area, _) = self.sort_target(cx);
+        if area.rows() < 2 || area.cols() < 2 {
+            self.notify(
+                Toast::warning("请选择包含标题的至少两行两列数据。"),
+                window,
+                cx,
+            );
+            return;
+        }
+        let weak = cx.weak_entity();
+        let default_col = if area.cols() > 2 {
+            column_name(area.start.col + 1)
+        } else {
+            String::new()
+        };
+        crate::entry::open(
+            "数据透视表",
+            [
+                ("行字段（列字母）", column_name(area.start.col)),
+                ("列字段（可留空）", default_col),
+                ("值字段", column_name(area.end.col)),
+                (
+                    "汇总方式（求和、计数、平均值、最大值、最小值）",
+                    "求和".into(),
+                ),
+            ],
+            window,
+            cx,
+            move |v, w, cx| {
+                let index = |s: &str| {
+                    kernova_sheet::parse_column(s.trim())
+                        .filter(|c| (area.start.col..=area.end.col).contains(c))
+                        .ok_or_else(|| {
+                            format!(
+                                "请输入 {} 到 {} 的列字母。",
+                                column_name(area.start.col),
+                                column_name(area.end.col)
+                            )
+                        })
+                };
+                let row = index(&v[0])?;
+                let column = (!v[1].trim().is_empty())
+                    .then(|| index(&v[1]))
+                    .transpose()?;
+                let value = index(&v[2])?;
+                let aggregate = match v[3].trim().to_uppercase().as_str() {
+                    "求和" | "SUM" => Aggregate::Sum,
+                    "计数" | "COUNT" | "COUNTA" => Aggregate::Count,
+                    "平均值" | "AVERAGE" => Aggregate::Average,
+                    "最大值" | "MAX" => Aggregate::Max,
+                    "最小值" | "MIN" => Aggregate::Min,
+                    _ => return Err("请选择列出的汇总方式。".into()),
+                };
+                let pivot = Pivot {
+                    source,
+                    area,
+                    row,
+                    column,
+                    value,
+                    aggregate,
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    this.edit_sheets("无法生成数据透视表", w, cx, |tx| {
+                        tx.pivot(pivot).map(Some)
+                    })
+                });
+                Ok(())
+            },
+        );
+    }
+
+    fn ask_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use kernova_sheet::analysis::{Comparison, Highlight};
+        self.before_dialog(window, cx);
+        let sheet = self.sheet_grid(cx).sheet;
+        let range = to_cell_range(self.grid.read(cx).selection().last());
+        let weak = cx.weak_entity();
+        crate::entry::open(
+            "突出显示单元格",
+            [
+                ("条件（>、<、=、>=、<= 或 清除）", ">".into()),
+                ("比较值", "0".into()),
+                ("填充色（六位十六进制）", "#BEE9D7".into()),
+            ],
+            window,
+            cx,
+            move |v, w, cx| {
+                let op = v[0].trim();
+                let rule = if op == "清除" {
+                    None
+                } else {
+                    let comparison = match op {
+                        ">" => Comparison::Greater,
+                        "<" => Comparison::Less,
+                        "=" => Comparison::Equal,
+                        ">=" | "≥" => Comparison::AtLeast,
+                        "<=" | "≤" => Comparison::AtMost,
+                        _ => return Err("请输入有效的比较符号或“清除”。".into()),
+                    };
+                    let threshold = v[1]
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or("请输入有效数字。")?;
+                    let hex = v[2].trim().trim_start_matches('#');
+                    let rgb = u32::from_str_radix(hex, 16)
+                        .ok()
+                        .filter(|_| hex.len() == 6)
+                        .ok_or("请填写六位色值。")?;
+                    Some(Highlight {
+                        range,
+                        comparison,
+                        threshold,
+                        rgb,
+                    })
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    let mut rules = this
+                        .sheet_grid(cx)
+                        .current_sheet()
+                        .props()
+                        .highlights
+                        .clone();
+                    if let Some(rule) = rule {
+                        rules.insert(0, rule)
+                    } else {
+                        rules.retain(|r| !r.range.intersects(&range))
+                    }
+                    this.edit_sheets("无法修改条件格式", w, cx, |tx| {
+                        tx.highlights(sheet, rules).map(|_| None)
+                    });
+                });
+                Ok(())
+            },
+        )
     }
 }

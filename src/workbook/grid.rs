@@ -939,6 +939,11 @@ impl GridDelegate for SheetGrid {
         let look = looks.map(|looks| looks.for_text(&text));
         let mut view = CellView::text(text).kind(kind);
         view.look = look;
+        if let Some(bg) = self.workbook.highlight(self.sheet, place, &value) {
+            let mut look = view.look.as_deref().cloned().unwrap_or_default();
+            look.fill = Some(colour(bg));
+            view.look = Some(Arc::new(look));
+        }
         if let Some(spill) = outlined {
             let mut look = view.look.as_deref().cloned().unwrap_or_default();
             outline(&mut look.borders, spill, place, self.spill_colour);
