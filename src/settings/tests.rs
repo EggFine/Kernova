@@ -248,6 +248,21 @@ async fn choices_on_appearance_go_on_every_window_and_are_kept(cx: &mut TestAppC
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[gpui_kit::test]
+async fn tab_reaches_the_custom_accent_and_returns_to_the_last_preset(cx: &mut TestAppContext) {
+    let dir = init(cx);
+    let window = open_settings(Some(SettingsPage::Appearance), cx);
+    click(window, segment("neo-look-accent", "6"), cx);
+    press(window, "tab", cx);
+    assert_eq!(cx.update(|cx| neo_look::chosen(cx).accent()), Accent::Rose);
+    press(window, "space", cx);
+    assert_eq!(state(cx).look.expect("saved look").accent, "custom");
+    press(window, "shift-tab", cx);
+    press(window, "enter", cx);
+    assert_eq!(state(cx).look.expect("saved look").accent, "rose");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn said(window: AnyWindowHandle, cx: &mut TestAppContext) -> String {
     cx.update_window(window, |_, window, _| {
         window

@@ -166,7 +166,7 @@ kernova convert "报告.docx" "兼容版.doc"
 
 ## 从源码构建
 
-界面使用 [GPUI Kit](https://gpui-kit.com) 和 [neo-ui](https://github.com/EggFine/neo-ui)。安装 [rustup](https://rustup.rs/) 后，项目会按 `rust-toolchain.toml` 选用 Rust 1.100。Linux 请先安装下方依赖。
+界面使用 [GPUI Kit 1.2.0](https://gpui-kit.com) 和 [neo-ui](https://github.com/EggFine/neo-ui)。安装 [rustup](https://rustup.rs/) 后，项目会按 `rust-toolchain.toml` 选用 Rust 1.100。Linux 请先安装下方依赖。
 
 ```sh
 git clone https://github.com/EggFine/Kernova.git
