@@ -10,15 +10,18 @@ mod author;
 mod charts;
 mod colours;
 mod entry;
+mod extensions;
 mod file_window;
 mod frame_edit;
 mod looks;
 mod recovery;
 mod settings;
+mod shortcuts;
 mod side_pane;
 mod slides;
 mod start;
 mod state;
+mod templates;
 mod workbook;
 mod workspace;
 

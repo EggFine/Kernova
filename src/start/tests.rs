@@ -390,14 +390,18 @@ async fn tab_and_the_arrow_keys_go_through_the_start_page(cx: &mut TestAppContex
         ("right", "空白演示文稿".to_owned()),
         ("down", "打开其他文件".to_owned()),
         ("down", row("规划.knp")),
+        ("right", "固定到顶部".to_owned()),
         ("right", "从列表中删除".to_owned()),
         ("down", row("报表.kns")),
         ("home", "空白文档".to_owned()),
         // 设置 comes last, after the files.
         ("up", "设置".to_owned()),
+        ("left", "模板中心".to_owned()),
         ("left", "从列表中删除".to_owned()),
+        ("left", "固定到顶部".to_owned()),
         ("left", gone.clone()),
         ("end", "设置".to_owned()),
+        ("left", "模板中心".to_owned()),
         ("left", "从列表中删除".to_owned()),
     ] {
         press(window, keys, cx);

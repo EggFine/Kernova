@@ -134,6 +134,9 @@ impl SavedWindow {
 #[serde(default, rename_all = "camelCase")]
 pub struct AppState {
     pub recent: RecentFiles,
+    pub pinned: RecentFiles,
+    pub shortcuts: [String; 3],
+    pub extensions: Vec<crate::extensions::Extension>,
     pub window: Option<SavedWindow>,
     /// The look chosen in 设置; none until one is.
     pub look: Option<crate::settings::SavedLook>,
@@ -151,6 +154,38 @@ pub struct AppState {
     pub typing: crate::workbook::TypingPrefs,
     /// How the pane of a document's styles shows them.
     pub styles: crate::workspace::StylePaneLook,
+}
+
+impl AppState {
+    pub fn is_pinned(&self, path: &Path) -> bool {
+        self.pinned.paths().iter().any(|p| same_path(p, path))
+    }
+    pub fn toggle_pin(&mut self, path: &Path) {
+        if self.is_pinned(path) {
+            self.pinned.remove(path);
+            if !self.recent.paths().iter().any(|p| same_path(p, path)) {
+                self.recent.add(path);
+            }
+        } else {
+            self.pinned.add(path);
+        }
+    }
+    pub fn forget(&mut self, path: &Path) {
+        self.pinned.remove(path);
+        self.recent.remove(path);
+    }
+    pub fn listed(&self) -> impl Iterator<Item = &PathBuf> {
+        self.pinned.paths().iter().chain(
+            self.recent
+                .paths()
+                .iter()
+                .filter(|path| !self.is_pinned(path)),
+        )
+    }
+}
+pub fn pinned(path: &Path, cx: &App) -> bool {
+    cx.try_global::<StateStore>()
+        .is_some_and(|store| store.state().is_pinned(path))
 }
 
 /// The file the state is kept in, and the state as last read or changed.
@@ -253,6 +288,25 @@ mod tests {
         dir.join("state.json")
     }
 
+    #[test]
+    fn pins_survive_eviction_and_unpin_restores_recent() {
+        let path = at("方案.doc");
+        let mut state: AppState = serde_json::from_str(r#"{"recent":[]}"#).unwrap();
+        state.recent.add(&path);
+        state.toggle_pin(&path);
+        assert_eq!(state.listed().count(), 1);
+        for n in 0..MAX_RECENT + 2 {
+            state.recent.add(&at(&format!("项目{n}.knd")));
+        }
+        let mut copy: AppState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(copy.listed().next(), Some(&path));
+        copy.toggle_pin(&path);
+        assert_eq!(copy.recent.paths()[0], path);
+        copy.toggle_pin(&path);
+        copy.forget(&path);
+        assert!(!copy.listed().any(|p| p == &path));
+    }
     fn paths(recent: &RecentFiles) -> Vec<String> {
         recent
             .paths()

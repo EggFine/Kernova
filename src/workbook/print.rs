@@ -451,12 +451,13 @@ impl WorkbookWindow {
                     shown,
                     (muted, ink),
                     false,
+                    crate::start::pin_button(shown, cx, |_, _| {}),
                     cx.listener(move |this, _, window, cx| {
                         this.close_backstage(window, cx);
                         super::open_file(open.clone(), cx);
                     }),
                     cx.listener(move |_, _, _, cx| {
-                        crate::state::update(cx, |state| state.recent.remove(&remove));
+                        crate::state::update(cx, |state| state.forget(&remove));
                         cx.notify();
                     }),
                 )

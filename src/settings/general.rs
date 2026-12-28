@@ -105,6 +105,19 @@ impl Render for GeneralForm {
                     .wide(wide),
             )
             .child(separator(cx))
+            .child(SettingRow::new("文件快捷键")
+                .note("自定义新建、保存和另存为。可填 Ctrl+Alt+S 或 F8，重启后生效。")
+                .control(neo_ui::Button::new("custom-keys").outline().label("自定义").on_click(|_,w,cx|crate::shortcuts::edit(w,cx))).wide(wide))
+            .child(SettingRow::new("内容插件")
+                .note("从本地 JSON 添加文档模板和文字片段。不会运行脚本。")
+                .control(neo_ui::Button::new("install-extension").outline().label("安装插件").on_click(|_,w,cx|crate::extensions::install(w,cx))).wide(wide))
+            .children(state::current(cx).extensions.into_iter().enumerate().map(|(i,ext)|{
+                let name=ext.name.clone();
+                SettingRow::new(ext.name).note(format!("{} 个模板，{} 条文字片段",ext.templates.len(),ext.snippets.len()))
+                    .control(neo_ui::Button::new(format!("remove-addon-{i}")).ghost().label("移除").on_click(move|_,_,cx|{
+                        state::update(cx,|s|s.extensions.retain(|e|e.name!=name));cx.refresh_windows();
+                    })).wide(wide)
+            }))
             .child(
                 SettingRow::new("表格接着往下带格式和公式")
                     .note("在表格下面或右边接着输入时，格式跟前面几格一样；这一行填齐以后，自动补上同一列的公式。")

@@ -136,7 +136,7 @@ impl PresentationWindow {
     }
 
     fn forget_recent(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        crate::state::update(cx, |state| state.recent.remove(path));
+        crate::state::update(cx, |state| state.forget(path));
         self.recent.retain(|shown| shown.path != path);
         cx.notify();
     }
@@ -272,6 +272,7 @@ impl PresentationWindow {
                     shown,
                     (muted, ink),
                     false,
+                    crate::start::pin_button(shown, cx, |this, cx| this.refresh_recent(cx)),
                     cx.listener(move |this, _, window, cx| {
                         this.open_recent(open.clone(), window, cx)
                     }),

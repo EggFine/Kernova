@@ -50,7 +50,7 @@ impl Workspace {
                 |this, window, cx| this.insert_link(&InsertLink, window, cx),
             )),
             self.page_text_group(cx),
-            self.academic_group(),
+            self.academic_group(cx),
         ]
     }
 
@@ -133,10 +133,60 @@ impl Workspace {
 }
 
 impl Workspace {
-    fn academic_group(&self) -> RibbonGroup {
+    fn academic_group(&self, cx: &App) -> RibbonGroup {
         use kernova_document::scholar::{Content, NoteSpan};
         use neo_ui::{DropdownMenu as _, MenuItem};
         let mut g = group("academic", "公式和引用", IconName::FileText);
+        let weak = self.editor.downgrade();
+        let plugins = crate::state::current(cx).extensions;
+        if plugins.iter().any(|p| !p.snippets.is_empty()) {
+            g = g.child(
+                RibbonButton::new("plugin-snippets", IconName::BookOpen, "片段")
+                    .caret()
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for ext in &plugins {
+                            for (name, content) in &ext.snippets {
+                                let content = content.clone();
+                                let weak = weak.clone();
+                                menu = menu.item(
+                                    MenuItem::new(format!("{} · {name}", ext.name)).on_click(
+                                        move |_, window, cx| {
+                                            let _ = weak.update(cx, |editor, cx| {
+                                                if editor.selected_picture().is_some() {
+                                                    return;
+                                                }
+                                                let selection = editor.selection();
+                                                let selected = if selection.anchor == selection.head
+                                                {
+                                                    String::new()
+                                                } else {
+                                                    let Ok(fragment) = editor
+                                                        .document()
+                                                        .copy_fragment(selection.range())
+                                                    else {
+                                                        return;
+                                                    };
+                                                    fragment
+                                                        .iter()
+                                                        .map(|p| p.text())
+                                                        .collect::<Vec<_>>()
+                                                        .join("\n")
+                                                };
+                                                editor.insert(
+                                                    &crate::extensions::expand(&content, &selected),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                        }
+                        menu
+                    }),
+            );
+        }
         for (id, title, options) in [
             ("formula-menu", "公式", &["分式", "根式", "上标幂"][..]),
             (

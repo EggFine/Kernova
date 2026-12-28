@@ -38,7 +38,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         }
     };
     cx.bind_keys([
-        KeyBinding::new(key("cmd-n", "ctrl-n"), StartNewDocument, Some(CONTEXT)),
+        crate::shortcuts::binding(0, StartNewDocument, CONTEXT, cx),
         KeyBinding::new(key("cmd-o", "ctrl-o"), StartOpenOther, Some(CONTEXT)),
         // As in Word, Escape on the start page is a blank document.
         KeyBinding::new("escape", StartBlankDocument, Some(CONTEXT)),
@@ -90,6 +90,36 @@ pub(crate) fn open_new(kind: NewKind, cx: &mut App) {
         NewKind::Workbook => crate::workbook::open_window(cx).detach_and_log_err(cx),
         NewKind::Presentation => crate::slides::open_window(cx).detach_and_log_err(cx),
     }
+}
+
+pub(crate) fn pin_button<T: 'static>(
+    shown: &RecentShown,
+    cx: &Context<T>,
+    refresh: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> Button {
+    let path = shown.path.clone();
+    let selected = state::pinned(&path, cx);
+    let tip = if selected {
+        "取消固定"
+    } else {
+        "固定到顶部"
+    };
+    Button::new(shown.id("pin"))
+        .small()
+        .ghost()
+        .icon(if selected {
+            IconName::PinOff
+        } else {
+            IconName::Pin
+        })
+        .selected(selected)
+        .tooltip(tip)
+        .accessibility_label(tip)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            state::update(cx, |state| state.toggle_pin(&path));
+            refresh(this, cx);
+            cx.notify();
+        }))
 }
 
 /// 新建's three buttons, in the same order everywhere: a blank document,
@@ -175,9 +205,7 @@ impl RecentShown {
     /// Each file used lately, before it is looked at.
     pub(crate) fn listed(cx: &App) -> Vec<RecentShown> {
         state::current(cx)
-            .recent
-            .paths()
-            .iter()
+            .listed()
             .map(|path| RecentShown {
                 path: path.clone(),
                 modified: None,
@@ -269,6 +297,7 @@ pub(crate) fn recent_row(
     shown: &RecentShown,
     colors: (Hsla, Hsla),
     strong: bool,
+    pin: Button,
     open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -341,6 +370,7 @@ pub(crate) fn recent_row(
                 )
                 .on_click(open),
         )
+        .child(pin)
         .child(
             Button::new(shown.id("remove"))
                 .ghost()
@@ -488,7 +518,7 @@ impl StartPage {
     }
 
     fn forget(&mut self, path: &Path, cx: &mut Context<Self>) {
-        state::update(cx, |state| state.recent.remove(path));
+        state::update(cx, |state| state.forget(path));
         self.recent.retain(|shown| shown.path != path);
         self.row_focus.remove(path);
         cx.notify();
@@ -677,6 +707,7 @@ impl Render for StartPage {
                     shown,
                     (muted, foreground),
                     strong,
+                    pin_button(shown, cx, |this, cx| this.refresh_recent(cx)),
                     cx.listener(move |this, _, window, cx| {
                         this.open_path(open.clone(), window, cx)
                     }),
@@ -693,6 +724,26 @@ impl Render for StartPage {
                 }
             })
             .collect();
+        use neo_ui::{DropdownMenu as _, MenuItem};
+        let templates = Button::new("templates")
+            .ghost()
+            .icon(IconName::LayoutGrid)
+            .label("模板中心")
+            .dropdown_menu(move |menu, _, cx| {
+                crate::templates::list(cx)
+                    .into_iter()
+                    .fold(menu, |menu, (name, template)| {
+                        let page = page.clone();
+                        menu.item(MenuItem::new(name).on_click(move |_, w, cx| {
+                            let _ = page.update(cx, |this, cx| {
+                                if !this.leaving {
+                                    template.open(cx);
+                                    this.leave(w, cx);
+                                }
+                            });
+                        }))
+                    })
+            });
         let settings = Button::new("start-settings")
             .ghost()
             .icon(IconName::Settings)
@@ -766,7 +817,7 @@ impl Render for StartPage {
                                             .tab_index(1)
                                             .tab_group()
                                             .tab_stop(false)
-                                            .child(settings),
+                                            .child(h_flex().gap_2().child(templates).child(settings)),
                                     ),
                             )
                             .child(new),

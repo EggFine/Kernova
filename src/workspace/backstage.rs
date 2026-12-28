@@ -138,7 +138,7 @@ impl Workspace {
     }
 
     fn forget_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
-        state::update(cx, |state| state.recent.remove(path));
+        state::update(cx, |state| state.forget(path));
         self.recent.retain(|shown| shown.path != path);
         cx.notify();
     }
@@ -364,6 +364,7 @@ impl Workspace {
             shown,
             (muted, cx.theme().foreground),
             false,
+            crate::start::pin_button(shown, cx, |this, cx| this.refresh_recent(cx)),
             cx.listener(move |this, _, window, cx| this.open_recent(open.clone(), window, cx)),
             cx.listener(move |this, _, _, cx| this.forget_recent(&remove, cx)),
         )

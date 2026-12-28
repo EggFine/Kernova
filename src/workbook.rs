@@ -83,11 +83,11 @@ pub fn bind_keys(cx: &mut App) {
     };
     cx.bind_keys([
         // Ctrl+N makes another blank workbook, as in Excel.
-        KeyBinding::new(key("cmd-n", "ctrl-n"), NewWorkbook, Some(CONTEXT)),
+        crate::shortcuts::binding(0, NewWorkbook, CONTEXT, cx),
         KeyBinding::new(key("cmd-o", "ctrl-f12"), OpenFile, Some(CONTEXT)),
-        KeyBinding::new(key("cmd-s", "ctrl-s"), SaveWorkbook, Some(CONTEXT)),
+        crate::shortcuts::binding(1, SaveWorkbook, CONTEXT, cx),
         // Excel's, as Word's: F12 saves as, Shift+F12 saves.
-        KeyBinding::new(key("cmd-shift-s", "f12"), SaveWorkbookAs, Some(CONTEXT)),
+        crate::shortcuts::binding(2, SaveWorkbookAs, CONTEXT, cx),
         KeyBinding::new(key("cmd-s", "shift-f12"), SaveWorkbook, Some(CONTEXT)),
         KeyBinding::new(key("cmd-w", "ctrl-w"), CloseWorkbook, Some(CONTEXT)),
         KeyBinding::new("ctrl-f4", CloseWorkbook, Some(CONTEXT)),
@@ -633,6 +633,10 @@ impl WorkbookWindow {
         .detach();
     }
 
+    pub(crate) fn apply_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_sheets("无法创建预算表", window, cx, crate::templates::budget);
+        self.update_title(window, cx);
+    }
     /// Reads a workbook into this window.
     pub(crate) fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;

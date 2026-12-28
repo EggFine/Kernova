@@ -96,16 +96,16 @@ pub fn bind_keys(cx: &mut App) {
     };
     cx.bind_keys([
         // Ctrl+N makes another blank presentation, as in PowerPoint.
-        KeyBinding::new(key("cmd-n", "ctrl-n"), NewPresentation, Some(CONTEXT)),
+        crate::shortcuts::binding(0, NewPresentation, CONTEXT, cx),
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenFile, Some(CONTEXT)),
         KeyBinding::new(
             key("cmd-shift-o", "ctrl-f12"),
             backstage::BrowsePresentation,
             Some(CONTEXT),
         ),
-        KeyBinding::new(key("cmd-s", "ctrl-s"), SavePresentation, Some(CONTEXT)),
+        crate::shortcuts::binding(1, SavePresentation, CONTEXT, cx),
         // PowerPoint's, as Word's: F12 saves as, Shift+F12 saves.
-        KeyBinding::new(key("cmd-shift-s", "f12"), SavePresentationAs, Some(CONTEXT)),
+        crate::shortcuts::binding(2, SavePresentationAs, CONTEXT, cx),
         KeyBinding::new(key("cmd-s", "shift-f12"), SavePresentation, Some(CONTEXT)),
         KeyBinding::new(key("cmd-w", "ctrl-w"), ClosePresentation, Some(CONTEXT)),
         KeyBinding::new("ctrl-f4", ClosePresentation, Some(CONTEXT)),
@@ -462,8 +462,18 @@ impl PresentationWindow {
         window.push_notification(toast, cx);
     }
 
-    /// Puts a presentation in the window, as opened: the first slide shown,
-    /// nothing to undo.
+    pub(crate) fn apply_template(
+        &mut self,
+        deck: Presentation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace(deck, cx);
+        self.saved_revision = None;
+        self.update_title(window, cx);
+        cx.notify();
+    }
+    /// Shows the first slide, with a fresh history.
     fn replace(&mut self, presentation: Presentation, cx: &mut Context<Self>) {
         self.presentation = Rc::new(presentation);
         self.objects.tables_unfitted = true;

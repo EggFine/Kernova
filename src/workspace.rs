@@ -128,7 +128,7 @@ pub fn bind_keys(cx: &mut App) {
         }
     };
     cx.bind_keys([
-        KeyBinding::new(key("cmd-n", "ctrl-n"), NewDocument, Some(CONTEXT)),
+        crate::shortcuts::binding(0, NewDocument, CONTEXT, cx),
         // As in Word: Ctrl+O opens the backstage at 打开, Ctrl+F12 a
         // document from a folder at once, Ctrl+P the backstage at 打印.
         KeyBinding::new(key("cmd-o", "ctrl-o"), OpenDocument, Some(CONTEXT)),
@@ -137,11 +137,11 @@ pub fn bind_keys(cx: &mut App) {
             BrowseDocument,
             Some(CONTEXT),
         ),
-        KeyBinding::new(key("cmd-s", "ctrl-s"), SaveDocument, Some(CONTEXT)),
+        crate::shortcuts::binding(1, SaveDocument, CONTEXT, cx),
         // Word's: F12 saves as, Shift+F12 saves. Ctrl+Shift+S is Word's
         // 应用样式, which Kernova does not have.
         // On macOS, Cmd+Shift+S is Save As, as every Mac app has it.
-        KeyBinding::new(key("cmd-shift-s", "f12"), SaveDocumentAs, Some(CONTEXT)),
+        crate::shortcuts::binding(2, SaveDocumentAs, CONTEXT, cx),
         KeyBinding::new(key("cmd-s", "shift-f12"), SaveDocument, Some(CONTEXT)),
         KeyBinding::new(key("cmd-w", "ctrl-w"), CloseDocument, Some(CONTEXT)),
         KeyBinding::new("ctrl-f4", CloseDocument, Some(CONTEXT)),
@@ -499,9 +499,21 @@ impl Workspace {
         self.confirm_discard(AfterSave::NewDocument, window, cx);
     }
 
-    /// Opens a file, asking first about unsaved changes. A workbook or a
-    /// presentation opens in a window of its own, leaving the document as
-    /// it is.
+    pub(crate) fn apply_template(
+        &mut self,
+        doc: Document,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.update(cx, |e, cx| {
+            e.set_document(doc, cx);
+            e.mark_modified(cx)
+        });
+        self.focus_editor(window, cx);
+        self.update_title(window, cx);
+        cx.notify();
+    }
+    /// Opens a file, asking first about unsaved changes.
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if crate::slides::open_in_own_window(&path, cx) {
             return;
