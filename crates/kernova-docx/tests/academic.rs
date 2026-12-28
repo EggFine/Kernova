@@ -114,3 +114,50 @@ fn new_semantic_runs_in_an_existing_docx_keep_their_parts() {
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn changing_then_removing_paper_preserves_existing_headers() {
+    use kernova_document::{Document, Origin, PageEdge, PageKind, SectionId};
+    for has_header in [false, true] {
+        let mut doc = Document::new();
+        if has_header {
+            doc.edit(Origin::User, |tx| {
+                tx.add_page_story(
+                    SectionId::LAST,
+                    PageEdge::Header,
+                    PageKind::Usual,
+                    vec![Paragraph::with_text("章节页眉")],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        doc = import(&export(&doc).unwrap()).unwrap().document;
+        for mark in [Some(Watermark::Draft), Some(Watermark::Sample), None] {
+            doc.edit(Origin::User, |tx| {
+                tx.update_settings(|s| {
+                    s.paper.watermark = mark;
+                    s.paper.background = mark.map(|_| 0xfefefe);
+                    s.paper.border = mark.map(|_| 0x00867a);
+                })
+            })
+            .unwrap();
+            let expected = doc.settings().paper;
+            let bytes = kernova_docx::export_source(&doc).unwrap().unwrap().0.bytes;
+            doc = import(&bytes).unwrap().document;
+            assert_eq!(doc.settings().paper, expected);
+            let story = doc
+                .section(SectionId::LAST)
+                .unwrap()
+                .stories(PageEdge::Header)
+                .get(PageKind::Usual);
+            assert_eq!(story.is_some(), has_header);
+            if let Some(story) = story {
+                assert_eq!(
+                    doc.story(story).unwrap()[0].as_paragraph().unwrap().runs[0].text,
+                    "章节页眉"
+                );
+            }
+        }
+    }
+}

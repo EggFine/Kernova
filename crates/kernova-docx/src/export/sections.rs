@@ -96,22 +96,7 @@ fn page_text(
     if edge == PageEdge::Header
         && let Some(mark) = doc.settings().paper.watermark
     {
-        w.open("w:p", &[]);
-        w.open("w:r", &[]);
-        w.open("w:pict", &[]);
-        w.open("v:shape",&[("xmlns:v","urn:schemas-microsoft-com:vml"),("id","KernovaWatermark"),("type","#_x0000_t136"),("fillcolor","#e1e7eb"),("stroked","f"),("style","position:absolute;width:250pt;height:92pt;z-index:-251654144;mso-position-horizontal:center;mso-position-horizontal-relative:page;mso-position-vertical:center;mso-position-vertical-relative:page")]);
-        w.empty(
-            "v:textpath",
-            &[
-                ("on", "t"),
-                ("style", "font-family:SimSun;font-size:64pt"),
-                ("string", mark.label()),
-            ],
-        );
-        w.close("v:shape");
-        w.close("w:pict");
-        w.close("w:r");
-        w.close("w:p");
+        write_watermark(&mut w, mark);
     }
     let mut context = beside_the_body(doc, numbering, tracked, &mut links, pictures);
     write_paragraphs(&mut w, &paragraphs, &mut context);
@@ -195,20 +180,7 @@ fn write_with_border(w: &mut Writer, section: &Section, border: Option<u32>) {
     let margins: Vec<(&str, &str)> = margins.iter().map(|(k, v)| (*k, v.as_str())).collect();
     w.empty("w:pgMar", &margins);
     if let Some(border) = border {
-        w.open("w:pgBorders", &[("w:offsetFrom", "page")]);
-        let color = format!("{:06X}", border & 0xffffff);
-        for side in ["w:top", "w:left", "w:bottom", "w:right"] {
-            w.empty(
-                side,
-                &[
-                    ("w:val", "single"),
-                    ("w:color", &color),
-                    ("w:space", "18"),
-                    ("w:sz", "8"),
-                ],
-            );
-        }
-        w.close("w:pgBorders");
+        write_border(w, border);
     }
     let first = section.first_page_number.map(|first| first.to_string());
     let mut numbers = Vec::new();
@@ -233,4 +205,40 @@ fn write_with_border(w: &mut Writer, section: &Section, border: Option<u32>) {
     if section.different_first_page {
         w.empty("w:titlePg", &[]);
     }
+}
+
+pub(crate) fn write_watermark(w: &mut Writer, mark: kernova_document::Watermark) {
+    w.open("w:p", &[]);
+    w.open("w:r", &[]);
+    w.open("w:pict", &[]);
+    w.open("v:shape",&[("xmlns:v","urn:schemas-microsoft-com:vml"),("id","KernovaWatermark"),("type","#_x0000_t136"),("fillcolor","#e1e7eb"),("stroked","f"),("style","position:absolute;width:250pt;height:92pt;z-index:-251654144;mso-position-horizontal:center;mso-position-horizontal-relative:page;mso-position-vertical:center;mso-position-vertical-relative:page")]);
+    w.empty(
+        "v:textpath",
+        &[
+            ("on", "t"),
+            ("style", "font-family:SimSun;font-size:64pt"),
+            ("string", mark.label()),
+        ],
+    );
+    w.close("v:shape");
+    w.close("w:pict");
+    w.close("w:r");
+    w.close("w:p");
+}
+
+pub(crate) fn write_border(w: &mut Writer, border: u32) {
+    w.open("w:pgBorders", &[("w:offsetFrom", "page")]);
+    let color = format!("{:06X}", border & 0xffffff);
+    for side in ["w:top", "w:left", "w:bottom", "w:right"] {
+        w.empty(
+            side,
+            &[
+                ("w:val", "single"),
+                ("w:color", &color),
+                ("w:space", "18"),
+                ("w:sz", "8"),
+            ],
+        );
+    }
+    w.close("w:pgBorders");
 }

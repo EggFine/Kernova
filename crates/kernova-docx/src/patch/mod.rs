@@ -212,6 +212,7 @@ impl<'p> Patch<'p, '_> {
             is_changed |= self.text(text)?;
         }
         if is_changed {
+            self.paper_design()?;
             self.notes()?;
             self.shared.added.put(
                 &mut self.shared.editor,

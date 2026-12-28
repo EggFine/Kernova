@@ -249,7 +249,11 @@ impl<'a, 'b> BodyReader<'a, 'b> {
         }
         let rels = self.pictures.package.relationships(part);
         use kernova_document::Watermark;
-        let mark = descendant(&root, "v:shape")
+        let mark = root
+            .elements()
+            .next()
+            .filter(|p| is_watermark_paragraph(p))
+            .and_then(|p| descendant(p, "v:shape"))
             .filter(|s| s.attr("id") == Some("KernovaWatermark"))
             .and_then(|s| s.child("v:textpath"))
             .and_then(|p| p.attr("string"))
@@ -258,13 +262,16 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     .into_iter()
                     .find(|m| m.label() == v)
             });
-        let mut paragraphs = self.beside_the_body(rels.unwrap_or_default(), &root);
         if let Some(mark) = mark {
             self.builder.settings.paper.watermark = Some(mark);
-            if !paragraphs.is_empty() {
-                paragraphs.remove(0);
+            if root.elements().count() == 1 {
+                if let Some(trace) = &mut self.trace {
+                    trace.cancel();
+                }
+                return None;
             }
         }
+        let paragraphs = self.beside_the_body(rels.unwrap_or_default(), &root);
         if let Some(trace) = &mut self.trace {
             trace.end();
         }
@@ -300,6 +307,7 @@ impl<'a, 'b> BodyReader<'a, 'b> {
     fn blocks(&mut self, parent: &Element) {
         for child in parent.elements() {
             match child.name.as_str() {
+                "w:p" if parent.name == "w:hdr" && is_watermark_paragraph(child) => (),
                 "w:p" => self.paragraph(child),
                 "w:tbl" => self.table(child),
                 "w:sdt" => {
@@ -1571,4 +1579,17 @@ fn citation(element: &Element) -> Option<kernova_document::scholar::Content> {
         title: next()?,
         year: next()?,
     })
+}
+
+fn is_watermark_paragraph(p: &Element) -> bool {
+    p.name == "w:p"
+        && p.elements().count() == 1
+        && p.child("w:r").is_some_and(|r| {
+            r.elements().count() == 1
+                && r.child("w:pict")
+                    .and_then(|e| e.child("v:shape"))
+                    .is_some_and(|s| {
+                        s.attr("id") == Some("KernovaWatermark") && s.child("v:textpath").is_some()
+                    })
+        })
 }

@@ -360,3 +360,140 @@ fn is_same(was: &BaseSection<'_>, now: &Section) -> bool {
         .collect();
     was.def == settings && was.stories == stories
 }
+
+// Page decoration is document-wide. Apply it after normal section and
+// header edits, so a new mark cannot overwrite a header edited at the same time.
+impl Patch<'_, '_> {
+    pub(super) fn paper_design(&mut self) -> Result<(), DocxError> {
+        use crate::export::sections::{write_border, write_watermark};
+        use kernova_ooxml::tree::Tree;
+        let old = self.base.read.document.settings().paper;
+        let paper = self.now.settings().paper;
+        if old == paper {
+            return Ok(());
+        }
+        let kind = self.shared.kind(REL_HEADER);
+        let editor = &mut self.shared.editor;
+        let main = &self.shared.main;
+        let Some(mut tree) = editor.tree(main, &[])? else {
+            return Ok(());
+        };
+        if old.background != paper.background {
+            tree.root.remove("w:background");
+            if let Some(color) = paper.background {
+                let mut bg = Elem::new(tree.root.scope(), "w:background");
+                bg.set_attr("w:color", format!("{:06X}", color & 0xffffff));
+                tree.root.items_mut().insert(0, bg.into());
+            }
+        }
+        let Some(body) = tree.root.child_mut("w:body") else {
+            return Ok(());
+        };
+        if body.child("w:sectPr").is_none()
+            && !body
+                .elements()
+                .next_back()
+                .is_some_and(|e| e.at(&["w:pPr", "w:sectPr"]).is_some())
+        {
+            body.push(Elem::new(body.scope(), "w:sectPr"));
+        }
+        let mut sections: Vec<_> = body
+            .elements_mut()
+            .filter_map(|node| {
+                if node.is("w:sectPr") {
+                    Some(node)
+                } else if node.is("w:p") {
+                    node.at_mut(&["w:pPr", "w:sectPr"])
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if old.border != paper.border {
+            for sect in &mut sections {
+                sect.remove("w:pgBorders");
+                if let Some(color) = paper.border {
+                    let elem = made(sect.scope(), "w:pgBorders", |w| write_border(w, color));
+                    sect.insert_ordered(elem, order_in("w:sectPr"));
+                }
+            }
+        }
+        if old.watermark != paper.watermark {
+            let mut empty = std::collections::HashSet::new();
+            for rel in editor
+                .relationships(main)?
+                .into_iter()
+                .filter(|rel| !rel.external && rel.kind.ends_with("/header"))
+            {
+                let Some(mut header) = editor.tree(&rel.target, &[])? else {
+                    continue;
+                };
+                let root = &mut header.root;
+                if !root.is("w:hdr") {
+                    continue;
+                }
+                let was = root.elements().next().is_some_and(|p| {
+                    p.is("w:p")
+                        && p.elements().count() == 1
+                        && p.child("w:r").is_some_and(|r| r.elements().count() == 1)
+                        && p.at(&["w:r", "w:pict", "v:shape"])
+                            .is_some_and(|s| s.attr("id") == Some("KernovaWatermark"))
+                });
+                if was && let Some(i) = root.items().iter().position(|item| item.is("w:p")) {
+                    root.items_mut().remove(i);
+                }
+                if let Some(mark) = paper.watermark {
+                    let p = made(root.scope(), "w:p", |w| write_watermark(w, mark));
+                    root.items_mut().insert(0, p.into());
+                } else if was && root.elements().next().is_none() {
+                    empty.insert(rel.id);
+                    continue;
+                } else if !was {
+                    continue;
+                }
+                editor.put_tree(&rel.target, &header)?;
+            }
+            if !empty.is_empty() {
+                for sect in &mut sections {
+                    sect.items_mut().retain(|item| {
+                        !item.as_elem().is_some_and(|e| {
+                            e.is("w:headerReference")
+                                && e.attr("r:id").is_some_and(|id| empty.contains(id))
+                        })
+                    });
+                }
+                editor.unrelate(main, |r| empty.contains(&r.id))?;
+            }
+            // Missing headers inherit from the preceding section. A single
+            // fallback on the first one keeps that inheritance intact.
+            if let Some(mark) = paper.watermark
+                && let Some(sect) = sections.first_mut()
+                && !sect
+                    .children_named("w:headerReference")
+                    .any(|e| e.attr("w:type").unwrap_or("default") == "default")
+            {
+                let scope = if self.shared.strict {
+                    sect.scope().clone()
+                } else {
+                    Scope::of(&["w", "r"])
+                };
+                let mut root = Elem::new(&scope, "w:hdr");
+                root.push(made(&scope, "w:p", |w| write_watermark(w, mark)));
+                let content =
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+                let path = editor.add(
+                    "word/header1.xml",
+                    content,
+                    Tree::new(root).write().into_bytes(),
+                )?;
+                let id = editor.relate(main, &kind, &path, false)?;
+                let mut reference = Elem::new(sect.scope(), "w:headerReference");
+                reference.set_attr("w:type", "default");
+                reference.set_attr("r:id", id);
+                sect.insert_ordered(reference, order_in("w:sectPr"));
+            }
+        }
+        editor.put_tree(main, &tree)?;
+        Ok(())
+    }
+}
