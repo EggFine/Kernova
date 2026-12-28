@@ -41,6 +41,7 @@ mod export;
 mod front_matter;
 mod import;
 mod inline;
+pub mod writing;
 
 use kernova_document::{Document, ImageData, Imported, InlineImage};
 

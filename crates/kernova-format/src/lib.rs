@@ -345,6 +345,17 @@ fn markdown(doc: &Document) -> String {
 /// A format judged by content comes with a warning that saving writes the
 /// file in that format, which may not be what it was.
 pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
+    open_impl(path, false).map(|(format, file, _)| (format, file))
+}
+
+/// Open a document and retain the exact UTF-8 source for the Markdown
+/// editor. Both views come from one read, even if the file changes on disk.
+/// Invalid UTF-8 retains the usual lossy-import warning and overwrite guard.
+pub fn open_with_source(path: &Path) -> Result<(Format, Imported, Option<String>), FormatError> {
+    open_impl(path, true)
+}
+
+fn open_impl(path: &Path, source: bool) -> Result<(Format, Imported, Option<String>), FormatError> {
     let extension = Format::from_path(path);
     if extension == Some(Format::Doc) {
         legacy_word::check_size(fs::metadata(path)?.len())?;
@@ -371,10 +382,21 @@ pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
                 warnings: Vec::new(),
                 kept: Vec::new(),
             },
+            None,
         ));
     }
     // Markdown names its pictures by paths from its own folder.
-    let mut imported = if format == Format::Markdown {
+    let mut imported = if format == Format::Markdown && !source {
+        // Keep the path semantics of standalone document conversions,
+        // including explicit file URLs and images in sibling folders.
+        markdown_with_images(&bytes, |destination| {
+            if destination.contains("://") && !destination.starts_with("file://") {
+                return None;
+            }
+            let name = destination.strip_prefix("file://").unwrap_or(destination);
+            picture_file(&path.parent()?.join(percent_decode(name)))
+        })
+    } else if format == Format::Markdown {
         import_markdown(&bytes, path.parent())
     } else {
         import(format, &bytes)?
@@ -388,7 +410,16 @@ pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
             ),
         );
     }
-    Ok((format, imported))
+    let original = (source && !guessed && format == Format::Markdown)
+        .then(|| String::from_utf8(bytes).ok())
+        .flatten();
+    Ok((format, imported, original))
+}
+
+/// Save source verbatim through the same atomic replacement as other files.
+pub fn save_markdown_source(path: &Path, source: &str) -> Result<Saved, FormatError> {
+    save_with(path, || Ok(source.as_bytes().to_vec()))?;
+    Ok(Saved::default())
 }
 
 /// What there is to tell about a file that was saved.
@@ -535,9 +566,14 @@ fn save_target(path: &Path) -> PathBuf {
 
 /// Reads Markdown, finding the pictures it names by relative paths in
 /// `folder`.
-fn import_markdown(bytes: &[u8], folder: Option<&Path>) -> Imported {
+pub fn import_markdown(bytes: &[u8], folder: Option<&Path>) -> Imported {
+    markdown_with_images(bytes, |destination| {
+        picture_file(&local_markdown_file(folder?, destination)?)
+    })
+}
+
+fn markdown_with_images(bytes: &[u8], load: impl Fn(&str) -> Option<Vec<u8>>) -> Imported {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let load = |destination: &str| picture_file(folder?, destination);
     match std::str::from_utf8(bytes) {
         Ok(text) => kernova_markdown::import_with(text, &load),
         Err(_) => {
@@ -553,22 +589,53 @@ fn import_markdown(bytes: &[u8], folder: Option<&Path>) -> Imported {
 }
 
 /// The bytes of a picture a Markdown file names, if it is a local file.
-fn picture_file(folder: &Path, destination: &str) -> Option<Vec<u8>> {
-    /// Pictures larger than this are left out rather than read.
-    const MAX_PICTURE: u64 = 64 * 1024 * 1024;
-    if destination.contains("://") && !destination.starts_with("file://") {
+const MAX_PICTURE: u64 = 64 * 1024 * 1024;
+fn picture_file(path: &Path) -> Option<Vec<u8>> {
+    let info = fs::metadata(path).ok()?;
+    if !info.is_file() || info.len() > MAX_PICTURE {
         return None;
     }
-    let destination = destination.strip_prefix("file://").unwrap_or(destination);
-    let path = folder.join(percent_decode(destination));
-    if fs::metadata(&path).ok()?.len() > MAX_PICTURE {
+    let file = fs::File::open(path).ok()?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(MAX_PICTURE + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_PICTURE).then_some(bytes)
+}
+
+/// Resolve a local image or linked note for the Markdown editor. Never
+/// contact a server or follow a symlink outside the document tree.
+pub fn local_markdown_file(folder: &Path, destination: &str) -> Option<PathBuf> {
+    let destination = percent_decode(destination.split(['?', '#']).next()?);
+    if destination.is_empty()
+        || destination.contains([':', '\0'])
+        || destination.starts_with(['/', '\\'])
+    {
         return None;
     }
-    fs::read(path).ok()
+    let root = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    }
+    .canonicalize()
+    .ok()?;
+    let relative = Path::new(&destination);
+    if relative
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let path = root.join(relative).canonicalize().ok()?;
+    if !path.starts_with(&root) {
+        return None;
+    }
+    let info = fs::metadata(&path).ok()?;
+    (info.is_file() && info.len() <= MAX_PICTURE).then_some(path)
 }
 
 /// Undoes the `%20`-style escapes of a URL path.
-fn percent_decode(text: &str) -> String {
+pub fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -919,6 +986,52 @@ mod tests {
         .unwrap();
         let text = export(Format::Markdown, &doc).unwrap();
         assert_eq!(String::from_utf8(text).unwrap().trim(), "二三四");
+    }
+
+    #[test]
+    fn markdown_source_is_only_used_for_explicit_utf8_markdown() {
+        let dir = std::env::temp_dir().join(format!("kernova-md-source-{}", std::process::id()));
+        fs::create_dir_all(dir.join("子目录")).unwrap();
+        let path = dir.join("标题.markdown");
+        let raw = "\u{feff}# 测试\r\n\r\n<!-- 注释 -->\r\n";
+        save_markdown_source(&path, raw).unwrap();
+        assert_eq!(open_with_source(&path).unwrap().2.as_deref(), Some(raw));
+        let guessed = path.with_extension("other");
+        fs::write(&guessed, raw).unwrap();
+        assert!(open_with_source(&guessed).unwrap().2.is_none());
+        fs::write(&path, b"# test\xff").unwrap();
+        let (_, imported, source) = open_with_source(&path).unwrap();
+        assert!(source.is_none());
+        assert!(
+            imported
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("UTF-8"))
+        );
+        let img = dir.join("子目录/a b.png");
+        fs::write(&img, b"sample").unwrap();
+        assert_eq!(
+            local_markdown_file(&dir, "子目录/a%20b.png?raw=1#fragment"),
+            img.canonicalize().ok()
+        );
+        for value in [
+            "https://example.org/logo.png",
+            "file:///tmp/a.png",
+            "%2f%2fhost/a.png",
+            r"\\host\a.png",
+            "%2E%2e/标题.markdown",
+            "C:/a.png",
+            "子目录",
+        ] {
+            assert!(local_markdown_file(&dir, value).is_none(), "{value}");
+        }
+        assert!(local_markdown_file(&dir.join("子目录"), "%2E%2e/标题.markdown").is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&path, dir.join("子目录/跳出")).unwrap();
+            assert!(local_markdown_file(&dir.join("子目录"), "跳出").is_none());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
