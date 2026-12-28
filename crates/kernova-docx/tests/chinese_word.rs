@@ -416,13 +416,24 @@ fn hyperlinks_and_fields() {
 
 #[test]
 fn lists_from_numbering_and_styles() {
+    use kernova_document::{ListLevel, NumberFormat};
+
     let doc = import().document;
     let list_of = |text: &str| paragraph(&doc, text).list;
     let def = |text: &str| doc.list(list_of(text).unwrap().list).unwrap().clone();
 
     let bullet = list_of("项目一").unwrap();
     assert_eq!(bullet.level, 0);
-    assert_eq!(def("项目一"), ListDef::bullet());
+    // Both levels explicitly set an empty marker. Retain that distinction
+    // from a missing lvlText, which uses the default bullet.
+    let blank = ListLevel {
+        format: None,
+        text: String::new(),
+        start: 1,
+    };
+    let mut bullets = ListDef::bullet();
+    bullets.levels = [(0, blank.clone()), (1, blank)].into();
+    assert_eq!(def("项目一"), bullets);
     let nested = list_of("子项目").unwrap();
     assert_eq!((nested.list, nested.level), (bullet.list, 1));
     assert_eq!(
@@ -432,10 +443,33 @@ fn lists_from_numbering_and_styles() {
 
     // numId 2 and 5 share an abstract definition and so one sequence;
     // numId 3 restarts at 3.
-    assert_eq!(def("第一条"), ListDef::ordered(1));
+    let chinese = |start, second: &str| ListDef {
+        kind: ListKind::Ordered,
+        start,
+        levels: [
+            (
+                0,
+                ListLevel {
+                    format: Some(NumberFormat::ChineseCounting),
+                    text: "%1、".into(),
+                    start,
+                },
+            ),
+            (
+                1,
+                ListLevel {
+                    format: Some(NumberFormat::Decimal),
+                    text: second.into(),
+                    start: 1,
+                },
+            ),
+        ]
+        .into(),
+    };
+    assert_eq!(def("第一条"), chinese(1, "(%2)"));
     assert_eq!(list_of("第一条"), list_of("第二条"));
     assert_eq!(paragraph(&doc, "第一条").style, StyleId::new("a7"));
-    assert_eq!(def("从三开始"), ListDef::ordered(3));
+    assert_eq!(def("从三开始"), chinese(3, "(%2)"));
     assert_ne!(
         list_of("从三开始").unwrap().list,
         list_of("第一条").unwrap().list
@@ -446,7 +480,7 @@ fn lists_from_numbering_and_styles() {
     // Headings numbered through their styles, with levels from w:pStyle.
     let h1 = list_of("总体要求").unwrap();
     assert_eq!(h1.level, 0);
-    assert_eq!(doc.list(h1.list).unwrap().kind, ListKind::Ordered);
+    assert_eq!(def("总体要求"), chinese(1, "%1.%2"));
     let h2 = list_of("具体措施").unwrap();
     assert_eq!((h2.list, h2.level), (h1.list, 1));
     assert_eq!(list_of("不编号的标题"), None);

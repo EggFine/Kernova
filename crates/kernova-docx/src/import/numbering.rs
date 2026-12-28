@@ -257,6 +257,7 @@ impl Numbering {
 mod tests {
     use super::*;
     use crate::xml::parse;
+    use kernova_document::{ListLevel, NumberFormat};
 
     fn numbering(xml: &str) -> Numbering {
         let xml = format!(
@@ -283,12 +284,32 @@ mod tests {
             n.list(1),
             Some((ListKey::Abstract("0".into()), ListDef::bullet()))
         );
-        assert_eq!(
-            n.list(2),
-            Some((ListKey::Abstract("1".into()), ListDef::ordered(1)))
-        );
+        let chinese = |start| ListDef {
+            kind: ListKind::Ordered,
+            start,
+            levels: [
+                (
+                    0,
+                    ListLevel {
+                        format: Some(NumberFormat::ChineseCounting),
+                        text: "%1.".into(),
+                        start,
+                    },
+                ),
+                (
+                    1,
+                    ListLevel {
+                        format: Some(NumberFormat::Decimal),
+                        text: "%2.".into(),
+                        start: 1,
+                    },
+                ),
+            ]
+            .into(),
+        };
+        assert_eq!(n.list(2), Some((ListKey::Abstract("1".into()), chinese(1))));
         assert_eq!(n.list(3).unwrap().0, n.list(2).unwrap().0);
-        assert_eq!(n.list(4), Some((ListKey::Num(4), ListDef::ordered(5))));
+        assert_eq!(n.list(4), Some((ListKey::Num(4), chinese(5))));
         assert_eq!(n.list(0), None);
         assert_eq!(n.list(9), None);
         assert_eq!(n.level_for_style(2, |s| s == "2"), Some(1));
@@ -303,9 +324,15 @@ mod tests {
                <w:abstractNum w:abstractNumId="8"><w:numStyleLink w:val="MyList"/></w:abstractNum>
                <w:num w:numId="1"><w:abstractNumId w:val="8"/></w:num>"#,
         );
-        assert_eq!(
-            n.list(1),
-            Some((ListKey::Abstract("7".into()), ListDef::ordered(0)))
+        let mut linked = ListDef::ordered(0);
+        linked.levels.insert(
+            0,
+            ListLevel {
+                format: Some(NumberFormat::LowerLetter),
+                text: "%1.".into(),
+                start: 0,
+            },
         );
+        assert_eq!(n.list(1), Some((ListKey::Abstract("7".into()), linked)));
     }
 }
