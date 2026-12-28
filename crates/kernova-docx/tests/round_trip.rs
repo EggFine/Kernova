@@ -876,3 +876,84 @@ fn landscape_columns_and_a_vertical_margin_table_round_trip() {
         .is_none()
     );
 }
+
+/// Exercise the same document transaction as the editor: replace the
+/// displayed media id, keep the picture position in the text, save in place.
+#[test]
+fn existing_photo_keeps_its_original_across_multiple_native_adjustments() {
+    use kernova_document::{
+        InlineImage, Origin, Range,
+        photo::{Effects, Mask},
+    };
+    // Minimal 8 by 4, 24 bpp BMP with padded rows.
+    let mut bytes = vec![0; 54 + 8 * 4 * 3];
+    bytes[..2].copy_from_slice(b"BM");
+    for (at, value) in [
+        (2, 150u32),
+        (10, 54),
+        (14, 40),
+        (18, 8),
+        (22, 4),
+        (26, 0x00180001),
+        (34, 96),
+    ] {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for (i, b) in bytes[54..].iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let original = ImageData::from_bytes(bytes).unwrap();
+    let mut doc = Document::new();
+    doc.edit(Origin::User, |tx| {
+        let id = tx.add_image(original.clone())?;
+        tx.insert_image(
+            tx.doc().start(),
+            InlineImage {
+                image: id,
+                width: 80.,
+                height: 40.,
+                placement: None,
+            },
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    doc = kernova_docx::import(&kernova_docx::export(&doc).unwrap())
+        .unwrap()
+        .document;
+    for degrees in [45., 132., 270.] {
+        let fx = Effects {
+            trim: [0.25, 0., 0., 0.],
+            degrees,
+            mask: Mask::Ellipse,
+            flip_h: true,
+            brightness: 20,
+            contrast: -10,
+            ..Default::default()
+        };
+        let display = original.with_effects(fx).unwrap();
+        let (width, height) = fx.bounds(60., 40.);
+        doc.edit(Origin::User, |tx| {
+            let id = tx.add_image(display.clone())?;
+            tx.format_text(Range::new(tx.doc().start(), tx.doc().end()), |p| {
+                p.image = Some(Box::new(InlineImage {
+                    image: id,
+                    width,
+                    height,
+                    placement: None,
+                }))
+            })
+        })
+        .unwrap();
+        let saved = kernova_docx::export_source(&doc).unwrap().unwrap().0.bytes;
+        doc = kernova_docx::import(&saved).unwrap().document;
+        let picture = doc.paragraphs().next().unwrap().1.runs[0]
+            .props
+            .picture()
+            .unwrap();
+        let data = doc.image(picture.image).unwrap();
+        assert_eq!(data.effects(), fx);
+        assert_eq!(data.original().bytes, original.bytes);
+        assert!((picture.width - width).abs() < 0.01 && (picture.height - height).abs() < 0.01);
+    }
+}
