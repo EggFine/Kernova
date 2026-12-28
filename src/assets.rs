@@ -15,6 +15,13 @@ gpui_kit::assets::icon_assets!(
         ArrowUp,
         ArrowUpLeft,
         ArrowUpRight,
+        // Markdown writing tools and view switcher.
+        Heading,
+        FileCode,
+        Columns2,
+        Quote,
+        Code,
+        CodeXml,
         // 图表.
         ChartGantt,
         ChartCandlestick,

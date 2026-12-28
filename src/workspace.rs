@@ -14,6 +14,7 @@ mod export;
 mod find_bar;
 mod font_dialog;
 mod link_dialog;
+pub(crate) mod markdown;
 mod outline;
 mod page_numbers;
 mod page_setup;
@@ -176,6 +177,7 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("escape", LeaveComment, Some(comments::CONTEXT)),
     ]);
+    markdown::bind_keys(cx);
     crate::assistant::bind_keys(CONTEXT, cx);
     if cfg!(target_os = "macos") {
         // Cmd+G and Cmd+Shift+G find, as every Mac app does.
@@ -215,6 +217,7 @@ enum AfterSave {
 }
 
 pub struct Workspace {
+    markdown: Option<markdown::Markdown>,
     editor: Entity<Editor>,
     file: Option<FileInfo>,
     /// Set once the user agreed to close, so the next close goes through.
@@ -326,6 +329,7 @@ impl Workspace {
         });
         window.focus(&editor.focus_handle(cx), cx);
         let mut this = Workspace {
+            markdown: None,
             editor,
             file: None,
             closing: false,
@@ -345,6 +349,19 @@ impl Workspace {
             navigation: None,
             sidebar: Sidebar::new(cx),
             desk: crate::desk::Desk::register(window, cx, |this, cx, q| {
+                if let Some(md) = &this.markdown {
+                    return md
+                        .input
+                        .read(cx)
+                        .value()
+                        .lines()
+                        .enumerate()
+                        .filter_map(|(i, s)| {
+                            Some(format!("行 {} · {}", i + 1, crate::desk::excerpt(s, q)?))
+                        })
+                        .take(20)
+                        .collect();
+                }
                 this.editor
                     .read(cx)
                     .document()
@@ -399,15 +416,17 @@ impl Workspace {
     }
 
     fn display_name(&self) -> String {
-        self.file_name().unwrap_or_else(|| "未命名文档".to_owned())
+        self.file_name().unwrap_or_else(|| {
+            if self.markdown.is_some() {
+                "未命名.md".into()
+            } else {
+                "未命名文档".into()
+            }
+        })
     }
 
     fn update_title(&self, window: &mut Window, cx: &App) {
-        let modified = if self.editor.read(cx).is_modified() {
-            "*"
-        } else {
-            ""
-        };
+        let modified = if self.modified(cx) { "*" } else { "" };
         self.desk
             .read(cx)
             .label(format!("{}{}", self.display_name(), modified));
@@ -415,7 +434,11 @@ impl Workspace {
     }
 
     fn focus_editor(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.editor.focus_handle(cx), cx);
+        if let Some(md) = &self.markdown {
+            md.focus(window, cx);
+        } else {
+            window.focus(&self.editor.focus_handle(cx), cx);
+        }
     }
 
     fn notify(&self, toast: Toast, window: &mut Window, cx: &mut App) {
@@ -450,7 +473,7 @@ impl Workspace {
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.closing || !self.editor.read(cx).is_modified() {
+        if self.closing || !self.modified(cx) {
             self.end_autosave();
             self.remember_window(window, cx);
             return true;
@@ -461,7 +484,7 @@ impl Workspace {
 
     /// Asks whether to save unsaved changes, then carries on with `next`.
     fn confirm_discard(&mut self, next: AfterSave, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editor.read(cx).is_modified() {
+        if !self.modified(cx) {
             self.carry_on(next, window, cx);
             return;
         }
@@ -512,6 +535,7 @@ impl Workspace {
     /// and the assistant know only the old one.
     fn document_replaced(&mut self, cx: &mut Context<Self>) {
         self.macros_agreed = None;
+        self.markdown = None;
         crate::agents::file_replaced(cx);
         self.sidebar.file_replaced(cx);
     }
@@ -519,6 +543,10 @@ impl Workspace {
     // ----- Opening ---------------------------------------------------------
 
     fn new_document(&mut self, _: &NewDocument, window: &mut Window, cx: &mut Context<Self>) {
+        if self.markdown.is_some() {
+            markdown::open_new(cx);
+            return;
+        }
         self.confirm_discard(AfterSave::NewDocument, window, cx);
     }
 
@@ -568,13 +596,27 @@ impl Workspace {
     }
 
     fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_at(path, None, window, cx)
+    }
+
+    fn load_at(
+        &mut self,
+        path: PathBuf,
+        anchor: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
         self.busy = true;
         cx.notify();
         let task = cx.background_spawn({
             let path = path.clone();
             async move {
                 let stamp = FileStamp::of(&path);
-                kernova_format::open(&path).map(|(format, imported)| (format, imported, stamp))
+                kernova_format::open_with_source(&path)
+                    .map(|(format, imported, source)| (format, imported, stamp, source))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -582,17 +624,28 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok((format, imported, stamp)) => {
+                    Ok((format, imported, stamp, source)) => {
                         this.remember_recent(&path, cx);
                         this.file = Some(FileInfo {
                             path,
                             format,
-                            dropped: format.lost_on_saving(&imported.warnings),
+                            dropped: if source.is_some() {
+                                Vec::new()
+                            } else {
+                                format.lost_on_saving(&imported.warnings)
+                            },
                             stamp,
                         });
                         this.document_replaced(cx);
                         this.editor
                             .update(cx, |editor, cx| editor.set_document(imported.document, cx));
+                        if let Some(raw) = source {
+                            this.start_markdown(&raw, false, window, cx);
+                            if let Some(md) = &mut this.markdown {
+                                md.initial_anchor = anchor;
+                            }
+                            return;
+                        }
                         this.update_title(window, cx);
                         this.focus_editor(window, cx);
                         let told = if matches!(format, Format::Doc | Format::Docx) {
@@ -652,7 +705,13 @@ impl Workspace {
             .as_ref()
             .and_then(|file| file.path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "未命名文档.knd".to_owned());
+            .unwrap_or_else(|| {
+                if self.markdown.is_some() {
+                    "未命名.md".into()
+                } else {
+                    "未命名文档.knd".into()
+                }
+            });
         self.choose_save_path_as(&name, next, window, cx);
     }
 
@@ -669,14 +728,19 @@ impl Workspace {
             .as_ref()
             .and_then(|file| file.path.parent().map(Path::to_path_buf))
             .unwrap_or_else(default_directory);
+        let fallback = if self.markdown.is_some() {
+            Format::Markdown
+        } else {
+            Format::Native
+        };
         let path = cx.prompt_for_new_path(&directory, Some(name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut path))) = path.await else {
                 return;
             };
             let format = Format::from_path(&path).unwrap_or_else(|| {
-                path.set_extension(Format::Native.extension());
-                Format::Native
+                path.set_extension(fallback.extension());
+                fallback
             });
             let _ = this.update_in(cx, |this, window, cx| {
                 let file = FileInfo {
@@ -850,8 +914,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.busy {
+            return;
+        }
         // Once written, the file holds what Kernova wrote.
         file.dropped.clear();
+        let raw = self.markdown.as_ref().map(|md| md.snapshot(cx));
+        if file.format != Format::Markdown {
+            self.project_markdown(cx);
+        }
         let editor = self.editor.read(cx);
         let (doc, revision) = (editor.document().clone(), editor.revision());
         self.busy = true;
@@ -862,8 +933,13 @@ impl Workspace {
                 let Some(previous) = crate::versions::prepare(&path, known.as_ref())? else {
                     return Ok(None);
                 };
-                let saved = kernova_format::save(&path, file.format, &doc)?;
-                Ok(Some((saved, FileStamp::of(&path), previous.finish())))
+                let saved = match &raw {
+                    Some(text) if file.format == Format::Markdown => {
+                        kernova_format::save_markdown_source(&path, text)?
+                    }
+                    _ => kernova_format::save(&path, file.format, &doc)?,
+                };
+                Ok(Some((saved, FileStamp::of(&path), previous.finish(), raw)))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -872,19 +948,37 @@ impl Workspace {
                 this.busy = false;
                 match result {
                     Ok(None) => this.ask_about_other_changes(file, next, window, cx),
-                    Ok(Some((saved, stamp,warning))) => {
-                        if let Some(message)=warning{this.notify(neo_ui::Toast::warning(message),window,cx);}
+                    Ok(Some((saved, stamp, warning, raw))) => {
+                        if let Some(message) = warning {
+                            this.notify(Toast::warning(message), window, cx);
+                        }
                         this.remember_recent(&file.path, cx);
                         file.stamp = stamp;
-                        let lossy = !file.format.is_lossless();
                         let format = file.format;
+                        // A conversion produces a separate document. Keep the
+                        // Markdown buffer (and its pending edits) authoritative.
+                        if raw.is_some() && format != Format::Markdown {
+                            cx.notify();
+                            let message = format!("已导出 {} 副本，Markdown 源文件仍在编辑。", format.name());
+                            this.notify(Toast::info(message), window, cx);
+                            return;
+                        }
+                        let lossy = raw.is_none() && !format.is_lossless();
+                        let moved = this.file.as_ref().is_none_or(|old| old.path.parent() != file.path.parent());
                         this.file = Some(file.clone());
-                        this.editor
-                            .update(cx, |editor, cx| editor.mark_saved(revision, cx));
+                        if let (Some(text), Some(md)) = (raw, &mut this.markdown) {
+                            md.mark_saved(&text, cx);
+                            this.unsaved_edits = true;
+                            if moved {
+                                this.markdown_moved(cx);
+                            }
+                        } else {
+                            this.editor.update(cx, |editor, cx| editor.mark_saved(revision, cx));
+                        }
                         this.update_title(window, cx);
                         // Changed meanwhile, as by the assistant: that is to
                         // be saved too before the document goes.
-                        if next.is_some() && this.editor.read(cx).is_modified() {
+                        if next.is_some() && this.modified(cx) {
                             let known = file.stamp.clone();
                             return this.write_now(file, known, next, window, cx);
                         }
@@ -945,7 +1039,9 @@ impl Workspace {
             .filter(|path| is_picture(path))
             .cloned()
             .collect();
-        if !pictures.is_empty() {
+        if !pictures.is_empty() && self.markdown.is_some() {
+            self.picture_links(&pictures, window, cx);
+        } else if !pictures.is_empty() {
             self.insert_pictures(pictures, window, cx);
         } else if let Some(path) = paths.paths().first() {
             self.open_path(path.clone(), window, cx);
@@ -1088,7 +1184,11 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = self.title_bar(cx);
         v_flex()
-            .key_context(CONTEXT)
+            .key_context(if self.markdown.is_some() {
+                markdown::CONTEXT
+            } else {
+                CONTEXT
+            })
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -1132,6 +1232,7 @@ impl Render for Workspace {
                         .min_h_0()
                         .child(self.backstage_view(page, window, cx)),
                 ),
+                None if self.markdown.is_some() => this.child(self.markdown_view(window, cx)),
                 None => this
                     .child(self.ribbon(window, cx))
                     .children(self.find_bar(cx))

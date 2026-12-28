@@ -21,6 +21,7 @@ kernova-document.workspace = true
 kernova-drawing.workspace = true
 kernova-editor.workspace = true
 kernova-format.workspace = true
+kernova-markdown.workspace = true
 kernova-mcp.workspace = true
 # The workbooks and presentations `kernova export-pdf` and `kernova
 # convert` work on.

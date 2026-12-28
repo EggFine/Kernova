@@ -92,6 +92,7 @@ impl Workspace {
     ) {
         self.context_menu = None;
         self.change_card.update(cx, |card, cx| card.hold(false, cx));
+        self.project_markdown(cx);
         self.backstage = Some(page);
         self.pdf_marks = PdfMarks::default();
         window.focus(&self.backstage_focus, cx);
@@ -351,9 +352,14 @@ impl Workspace {
     /// a window of its own.
     fn new_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = cx.entity().downgrade();
-        crate::start::new_buttons(Some(NewKind::Document), move |kind, window, cx| {
+        let own = if self.markdown.is_some() {
+            NewKind::Markdown
+        } else {
+            NewKind::Document
+        };
+        crate::start::new_buttons(Some(own), move |kind, window, cx| {
             let _ = workspace.update(cx, |this, cx| match kind {
-                NewKind::Document => this.run_from_backstage(
+                NewKind::Document if this.markdown.is_none() => this.run_from_backstage(
                     |this, window, cx| this.new_document(&NewDocument, window, cx),
                     window,
                     cx,

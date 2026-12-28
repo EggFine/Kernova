@@ -25,7 +25,7 @@ impl Workspace {
     pub(super) fn title_bar(&self, cx: &mut Context<Self>) -> Titlebar {
         let theme = cx.theme();
         let (foreground, muted) = (theme.foreground, theme.muted_foreground);
-        let modified = self.editor.read(cx).is_modified();
+        let modified = self.modified(cx);
         let name = h_flex_center()
             .id("document-title")
             .min_w_0()
@@ -47,9 +47,19 @@ impl Workspace {
             .icon(IconName::Search)
             .accessibility_label("查找")
             .tooltip("查找和替换 (Ctrl+F / Ctrl+H)")
-            .on_click(cx.listener(|this, _, window, cx| this.find(&Find, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.markdown.is_some() {
+                    this.search_source(false, window, cx);
+                } else {
+                    this.find(&Find, window, cx)
+                }
+            }));
         let editor = self.editor.read(cx);
-        let (can_undo, can_redo) = (editor.can_undo(), editor.can_redo());
+        let (can_undo, can_redo) = if self.markdown.is_some() {
+            (true, true)
+        } else {
+            (editor.can_undo(), editor.can_redo())
+        };
         let undo_tooltip = undo_tooltip(editor.undo_origin());
         let save = Button::new("quick-save")
             .ghost()
@@ -67,6 +77,10 @@ impl Workspace {
             .tooltip(undo_tooltip)
             .disabled(!can_undo)
             .on_click(cx.listener(|this, _, window, cx| {
+                if this.markdown.is_some() {
+                    this.markdown_history(true, window, cx);
+                    return;
+                }
                 this.editor
                     .update(cx, |editor, cx| editor.undo_action(window, cx));
                 this.focus_editor(window, cx);
@@ -78,6 +92,10 @@ impl Workspace {
             .tooltip("重做 (Ctrl+Y)")
             .disabled(!can_redo)
             .on_click(cx.listener(|this, _, window, cx| {
+                if this.markdown.is_some() {
+                    this.markdown_history(false, window, cx);
+                    return;
+                }
                 this.editor
                     .update(cx, |editor, cx| editor.redo_action(window, cx));
                 this.focus_editor(window, cx);
@@ -91,7 +109,7 @@ impl Workspace {
             .push_left(redo)
             .center(name)
             .push_right(find)
-            .push_right(assistant);
+            .when(self.markdown.is_none(), |bar| bar.push_right(assistant));
         window_buttons(titlebar, cx)
     }
 }

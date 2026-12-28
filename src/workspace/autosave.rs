@@ -21,7 +21,7 @@ impl Workspace {
             return;
         }
         let editor = self.editor.read(cx);
-        if !editor.is_modified() {
+        if !self.modified(cx) {
             cx.background_spawn(async move { session.clear() }).detach();
             return;
         }
@@ -37,8 +37,13 @@ impl Workspace {
                 .unwrap_or_default(),
             saved_at: recovery::now(),
         };
+        let markdown = self.markdown.as_ref().map(|md| md.snapshot(cx));
         cx.background_spawn(async move {
-            if let Err(error) = session.save(&doc, &info) {
+            let result = match markdown {
+                Some(source) => session.save_markdown(&source, &info),
+                None => session.save(&doc, &info),
+            };
+            if let Err(error) = result {
                 log::warn!("could not keep a recovery copy: {error}");
             }
         })
@@ -90,11 +95,12 @@ impl Workspace {
     fn recover(&mut self, orphans: Vec<Orphan>, window: &mut Window, cx: &mut Context<Self>) {
         let mut orphans: Vec<Orphan> = orphans;
         let pristine = self.file.is_none()
-            && !self.editor.read(cx).is_modified()
+            && self.markdown.is_none()
+            && !self.modified(cx)
             && self.editor.read(cx).document().plain_text().is_empty();
-        let first = orphans
-            .iter()
-            .position(|orphan| orphan.info().kind == CopyKind::Document);
+        let first = orphans.iter().position(|orphan| {
+            matches!(orphan.info().kind, CopyKind::Document | CopyKind::Markdown)
+        });
         if pristine && let Some(at) = first {
             let orphan = orphans.remove(at);
             self.recover_one(orphan, window, cx);
@@ -110,15 +116,34 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let doc = match orphan.load() {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notify(
-                    neo_ui::Toast::error(error.to_string()).title("无法恢复文档"),
-                    window,
-                    cx,
-                );
-                return;
+        let raw = if orphan.info().kind == CopyKind::Markdown {
+            match orphan.load_markdown() {
+                Ok(raw) => Some(raw),
+                Err(error) => {
+                    self.notify(
+                        neo_ui::Toast::error(error.to_string()).title("无法恢复 Markdown"),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let doc = if raw.is_some() {
+            kernova_document::Document::new()
+        } else {
+            match orphan.load() {
+                Ok(doc) => doc,
+                Err(error) => {
+                    self.notify(
+                        neo_ui::Toast::error(error.to_string()).title("无法恢复文档"),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
             }
         };
         let info = orphan.info().clone();
@@ -135,6 +160,9 @@ impl Workspace {
             editor.set_document(doc, cx);
             editor.mark_modified(cx);
         });
+        if let Some(raw) = raw {
+            self.start_markdown(&raw, true, window, cx);
+        }
         // The copy becomes this window's, so it stays safe until the next one.
         match &self.recovery {
             Some(session) => {

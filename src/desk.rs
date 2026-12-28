@@ -99,12 +99,13 @@ impl Desk {
         self.preview.update(cx, |p, cx| p.load(data, side, cx));
         cx.notify();
     }
-    pub fn beside(&self, content: AnyElement, window: &Window, cx: &App) -> AnyElement {
-        if self
-            .other
+    pub fn comparing(&self, cx: &App) -> bool {
+        self.other
             .as_ref()
-            .is_none_or(|tab| !cx.windows().contains(&tab.handle))
-        {
+            .is_some_and(|tab| cx.windows().contains(&tab.handle))
+    }
+    pub fn beside(&self, content: AnyElement, window: &Window, cx: &App) -> AnyElement {
+        if !self.comparing(cx) {
             return content;
         }
         let main = div().flex_1().min_w_0().min_h_0().child(content);

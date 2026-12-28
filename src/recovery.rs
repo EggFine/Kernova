@@ -31,12 +31,14 @@ pub enum CopyKind {
     /// documents.
     #[default]
     Document,
+    Markdown,
     Workbook,
     Presentation,
 }
 
 impl CopyKind {
-    const ALL: [CopyKind; 3] = [
+    const ALL: [CopyKind; 4] = [
+        CopyKind::Markdown,
         CopyKind::Document,
         CopyKind::Workbook,
         CopyKind::Presentation,
@@ -45,6 +47,7 @@ impl CopyKind {
     fn extension(self) -> &'static str {
         match self {
             CopyKind::Document => "knd",
+            CopyKind::Markdown => "md",
             CopyKind::Workbook => "kns",
             CopyKind::Presentation => "knp",
         }
@@ -170,6 +173,19 @@ impl RecoverySession {
         })
     }
 
+    /// Keep the editable syntax, even for an untitled Markdown buffer.
+    pub fn save_markdown(&self, source: &str, info: &RecoveryInfo) -> io::Result<()> {
+        kernova_format::save_markdown_source(
+            &self.dir.path(&self.id, CopyKind::Markdown.extension()),
+            source,
+        )
+        .map_err(io::Error::other)?;
+        self.note(&RecoveryInfo {
+            kind: CopyKind::Markdown,
+            ..info.clone()
+        })
+    }
+
     /// Writes a copy of a workbook, replacing the last one.
     pub fn save_workbook(&self, workbook: &Workbook, info: &RecoveryInfo) -> io::Result<()> {
         kernova_format::workbook::save_copy(
@@ -260,6 +276,10 @@ impl Orphan {
         &self.info
     }
 
+    pub fn load_markdown(&self) -> io::Result<String> {
+        fs::read_to_string(self.dir.path(&self.id, CopyKind::Markdown.extension()))
+    }
+
     /// The document as it was last copied.
     pub fn load(&self) -> Result<Document, kernova_format::FormatError> {
         let bytes = fs::read(self.dir.path(&self.id, "knd"))?;
@@ -286,7 +306,7 @@ impl Orphan {
 }
 
 fn remove_files(dir: &RecoveryDir, id: &str) {
-    for extension in ["knd", "kns", "knp", "json", "lock"] {
+    for extension in ["knd", "md", "kns", "knp", "json", "lock"] {
         let _ = fs::remove_file(dir.path(id, extension));
     }
 }
@@ -379,7 +399,7 @@ pub fn question(orphans: &[Orphan]) -> (String, Vec<String>) {
 pub fn open_in_new_window(orphan: Orphan, cx: &mut gpui_kit::App) {
     use gpui_kit::*;
     match orphan.info.kind {
-        CopyKind::Document => {
+        CopyKind::Markdown | CopyKind::Document => {
             let opening = crate::workspace::open_window(cx);
             cx.spawn(async move |cx| {
                 let (handle, workspace) = opening.await?;
@@ -514,6 +534,34 @@ mod tests {
     }
 
     #[test]
+    fn markdown_recovery_keeps_the_raw_buffer_even_when_untitled() {
+        let dir = temp_dir("markdown");
+        let source = "\u{feff}---\r\na: b\r\n---\r\n# 原稿\r\n<!-- 留下 -->";
+        let session = dir.start_session().unwrap();
+        session
+            .save_markdown(
+                source,
+                &RecoveryInfo {
+                    name: "未命名.md".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        session.abandon();
+        let copy = dir.orphans().pop().unwrap();
+        assert_eq!(copy.info().kind, CopyKind::Markdown);
+        assert!(copy.info().file.is_none());
+        assert_eq!(copy.load_markdown().unwrap(), source);
+        let next = dir.start_session().unwrap();
+        next.adopt(copy).unwrap();
+        next.abandon();
+        let copy = dir.orphans().pop().unwrap();
+        assert_eq!(copy.load_markdown().unwrap(), source);
+        copy.discard();
+        assert!(dir.orphans().is_empty());
+    }
+
+    #[test]
     fn closing_or_saving_removes_the_copy() {
         let dir = temp_dir("close");
         let session = dir.start_session().unwrap();
@@ -573,7 +621,7 @@ mod tests {
                     let first = book.sheets()[0].id();
                     assert_eq!(book.display(first, "A1".parse().unwrap()), "苹果");
                 }
-                CopyKind::Document => panic!("no document was copied"),
+                CopyKind::Markdown | CopyKind::Document => panic!("no document was copied"),
             }
         }
         // Taken over, a presentation's copy keeps its own kind.

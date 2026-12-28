@@ -15,7 +15,7 @@ impl FileWindow for Workspace {
     type File = Document;
 
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        !self.editor.read(cx).is_composing(window)
+        self.markdown.is_none() && !self.editor.read(cx).is_composing(window)
     }
 
     fn file_revision(&self, cx: &App) -> kernova_document::Revision {
@@ -25,7 +25,7 @@ impl FileWindow for Workspace {
         let editor = self.editor.read(cx);
         Open::new(editor.document(), editor.selection().range())
             .file_name(self.file_name())
-            .modified(editor.is_modified())
+            .modified(self.modified(cx))
     }
 
     fn make_edit(
@@ -84,6 +84,7 @@ impl FileWindow for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<PdfFile, String> {
+        self.project_markdown(cx);
         self.editor
             .update(cx, |editor, _| document_pdf(editor, marks, window))
             .map_err(|error| error.to_string())

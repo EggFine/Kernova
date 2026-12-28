@@ -1,11 +1,11 @@
 //! The start page, as Word, Excel and PowerPoint show one: Kernova opened
 //! without a file shows it in place of a blank document. At the top a blank
-//! document, workbook or presentation; below, the files used lately, of all
-//! three kinds, newest first, each with its kind's icon; and 打开其他文件,
+//! document, workbook, presentation or Markdown file; below, recent files of all
+//! kinds, newest first, each with its kind's icon; and 打开其他文件,
 //! or a file dropped on the page. Choosing one opens its window and closes
 //! the start page; closing the start page quits.
 //!
-//! The pieces the windows' 文件 pages share are here too: the three 新建
+//! The pieces the windows' 文件 pages share are here too: the 新建
 //! buttons, and the list of files used lately.
 
 use crate::state;
@@ -45,7 +45,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-// ----- The three kinds of file ----------------------------------------------------
+// ----- The kinds of file ----------------------------------------------------
 
 /// What 新建 makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,16 +53,23 @@ pub(crate) enum NewKind {
     Document,
     Workbook,
     Presentation,
+    Markdown,
 }
 
 impl NewKind {
-    pub(crate) const ALL: [NewKind; 3] = [Self::Document, Self::Workbook, Self::Presentation];
+    pub(crate) const ALL: [NewKind; 4] = [
+        Self::Document,
+        Self::Workbook,
+        Self::Presentation,
+        Self::Markdown,
+    ];
 
     fn id(self) -> &'static str {
         match self {
             Self::Document => "new-blank",
             Self::Workbook => "new-workbook",
             Self::Presentation => "new-presentation",
+            Self::Markdown => "new-markdown",
         }
     }
 
@@ -71,6 +78,7 @@ impl NewKind {
             Self::Document => "空白文档",
             Self::Workbook => "空白工作簿",
             Self::Presentation => "空白演示文稿",
+            Self::Markdown => "Markdown",
         }
     }
 
@@ -79,6 +87,7 @@ impl NewKind {
             Self::Document => IconName::File,
             Self::Workbook => IconName::FileSpreadsheet,
             Self::Presentation => IconName::Presentation,
+            Self::Markdown => IconName::FileCode,
         }
     }
 }
@@ -87,6 +96,7 @@ impl NewKind {
 pub(crate) fn open_new(kind: NewKind, cx: &mut App) {
     match kind {
         NewKind::Document => crate::workspace::open_window(cx).detach_and_log_err(cx),
+        NewKind::Markdown => crate::workspace::markdown::open_new(cx),
         NewKind::Workbook => crate::workbook::open_window(cx).detach_and_log_err(cx),
         NewKind::Presentation => crate::slides::open_window(cx).detach_and_log_err(cx),
     }
@@ -122,8 +132,8 @@ pub(crate) fn pin_button<T: 'static>(
         }))
 }
 
-/// 新建's three buttons, in the same order everywhere: a blank document,
-/// workbook and presentation. `own` is the kind of the window they are in,
+/// 新建's buttons, in the same order everywhere: a blank document,
+/// workbook, presentation and Markdown file. `own` is the kind of the window they are in,
 /// which Ctrl+N makes; the others open in a window of their own.
 pub(crate) fn new_buttons(
     own: Option<NewKind>,
@@ -178,6 +188,9 @@ fn new_tile(
 /// The icon of a file's kind, by its name.
 fn kind_icon(path: &Path) -> IconName {
     match FileKind::from_path(path) {
+        _ if kernova_format::Format::from_path(path) == Some(kernova_format::Format::Markdown) => {
+            IconName::FileCode
+        }
         Some(FileKind::Workbook) => IconName::FileSpreadsheet,
         Some(FileKind::Presentation) => IconName::Presentation,
         _ => IconName::FileText,

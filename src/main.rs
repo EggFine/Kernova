@@ -100,7 +100,7 @@ fn main() {
                 let newest = recovery::RecoveryDir::for_user()
                     .and_then(|dir| dir.orphans().first().map(|orphan| orphan.info().kind));
                 match newest {
-                    Some(recovery::CopyKind::Document) => {
+                    Some(recovery::CopyKind::Document | recovery::CopyKind::Markdown) => {
                         workspace::open_window(cx).detach_and_log_err(cx)
                     }
                     Some(recovery::CopyKind::Workbook) => {

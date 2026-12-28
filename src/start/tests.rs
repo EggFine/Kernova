@@ -1,4 +1,4 @@
-//! The start page, driven as a person drives it: its three blank files, the
+//! The start page, driven as a person drives it: its blank files, the
 //! files used lately, and that it closes once the window chosen is open.
 
 use super::{StartPage, open_start_window};
@@ -133,15 +133,20 @@ async fn new_files_and_recent_rows_share_the_width_when_resized(cx: &mut TestApp
         cx.simulate_window_resize(window, size(px(width), px(height)));
         settle(cx);
         cx.update_window(window, |_, window, _| {
-            let tiles = ["new-blank", "new-workbook", "new-presentation"]
-                .map(|id| window.find(id).bounds());
+            let tiles = [
+                "new-blank",
+                "new-workbook",
+                "new-presentation",
+                "new-markdown",
+            ]
+            .map(|id| window.find(id).bounds());
             let recent = window.find(row.clone()).bounds();
             let near = |a: gpui_kit::Pixels, b: gpui_kit::Pixels| {
                 assert!((a - b).abs() < px(2.), "{a:?} vs {b:?} at {width}");
             };
             near(recent.center().x, window.viewport_size().width / 2.);
             near(tiles[0].left(), recent.left());
-            near(tiles[2].right(), recent.right());
+            near(tiles[3].right(), recent.right());
             for pair in tiles.windows(2) {
                 near(pair[0].size.width, pair[1].size.width);
                 near(pair[0].top(), pair[1].top());
@@ -185,6 +190,7 @@ async fn the_start_page_shows_new_and_the_files_used_lately_newest_first(cx: &mu
             "new-blank",
             "new-workbook",
             "new-presentation",
+            "new-markdown",
             "open-other",
         ] {
             assert!(window.try_find(id).is_some(), "no {id}");
@@ -219,6 +225,33 @@ async fn the_start_page_shows_new_and_the_files_used_lately_newest_first(cx: &mu
         let listed = crate::state::current(cx).recent.paths().to_vec();
         assert!(!listed.contains(&dir.join("不见了.knd")), "out of the list");
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui_kit::test]
+async fn new_markdown_opens_a_source_editor_and_saves_without_an_extension(
+    cx: &mut TestAppContext,
+) {
+    let dir = folder("markdown", &[], cx);
+    let (window, _) = open_start(cx).await;
+    click_id(window, "new-markdown", cx);
+    wait(cx);
+    assert!(!is_open(window, cx));
+    let (window, _) = windows_of::<Workspace>(cx).pop().unwrap();
+    cx.update_window(window, |_, w, cx| {
+        assert!(w.try_find("markdown-source-pane").is_some());
+        w.input("# 新建笔记\n\n- [ ] 待办", cx);
+    })
+    .unwrap();
+    settle(cx);
+    press(window, "ctrl-s", cx);
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(dir.join("笔记")));
+    wait(cx);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("笔记.md")).unwrap(),
+        "# 新建笔记\n\n- [ ] 待办"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -388,6 +421,7 @@ async fn tab_and_the_arrow_keys_go_through_the_start_page(cx: &mut TestAppContex
     for (keys, to) in [
         ("right", "空白工作簿".to_owned()),
         ("right", "空白演示文稿".to_owned()),
+        ("right", "Markdown".to_owned()),
         ("down", "打开其他文件".to_owned()),
         ("down", row("规划.knp")),
         ("right", "固定到顶部".to_owned()),

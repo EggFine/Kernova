@@ -113,6 +113,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.project_markdown(cx);
         let bytes = self
             .editor
             .update(cx, |editor, _| document_pdf(editor, marks, window));

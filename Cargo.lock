@@ -4316,6 +4316,7 @@ dependencies = [
  "kernova-drawing",
  "kernova-editor",
  "kernova-format",
+ "kernova-markdown",
  "kernova-mcp",
  "kernova-ooxml",
  "kernova-sheet",
