@@ -5,7 +5,7 @@ use gpui_kit::{
     component::{WindowExt as _, v_flex},
     *,
 };
-use kernova_format::FileStamp;
+use kernova_format::{FileStamp, FormatError};
 use neo_ui::{Button, Dialog, DialogFooter};
 use std::{
     fs::{self, File},
@@ -181,13 +181,35 @@ fn previous(path: &Path) -> io::Result<Option<Pending>> {
     Pending::start(&root, path).map(Some)
 }
 
+/// A successful write and any non-fatal problem keeping its previous version.
+pub(crate) struct Written<T> {
+    pub value: T,
+    pub stamp: Option<FileStamp>,
+    pub warning: Option<String>,
+}
+
+/// Shared by the three editors. Keep the guard through the write and
+/// fingerprint. A conflict returns `None` without invoking the writer;
+/// a failed writer drops the pending copy without rotating history.
+pub(crate) fn save<T>(
+    path: &Path,
+    known: Option<&FileStamp>,
+    write: impl FnOnce() -> Result<T, FormatError>,
+) -> Result<Option<Written<T>>, FormatError> {
+    let Some(previous) = prepare_with(path, known, || previous(path))? else {
+        return Ok(None);
+    };
+    let value = write()?;
+    Ok(Some(Written {
+        value,
+        stamp: FileStamp::of(path),
+        warning: previous.finish(),
+    }))
+}
+
 /// A contended writer lock must never degrade to an unprotected save.
 /// A new or oversized file can still be saved without a snapshot.
-pub(crate) struct Guard(io::Result<Option<Pending>>);
-
-pub(crate) fn prepare(path: &Path, known: Option<&FileStamp>) -> io::Result<Option<Guard>> {
-    prepare_with(path, known, || previous(path))
-}
+struct Guard(io::Result<Option<Pending>>);
 
 fn prepare_with(
     path: &Path,
@@ -218,7 +240,7 @@ fn prepare_with(
 }
 
 impl Guard {
-    pub(crate) fn finish(self) -> Option<String> {
+    fn finish(self) -> Option<String> {
         self.0
             .and_then(|pending| pending.map_or(Ok(()), Pending::commit))
             .err()
@@ -327,6 +349,24 @@ pub(crate) fn show(path: PathBuf, w: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{KEEP, Pending, SystemTime, UNIX_EPOCH, copy_new, fs, list, store};
+    #[test]
+    fn a_conflict_skips_the_writer_and_success_stamps_the_written_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        let saved = super::save(&path, None, || {
+            fs::write(&path, "one")?;
+            Ok(42)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(saved.value, 42);
+        assert_eq!(saved.stamp, super::FileStamp::of(&path));
+        fs::write(&path, "changed elsewhere").unwrap();
+        let conflict =
+            super::save::<()>(&path, saved.stamp.as_ref(), || panic!("must not overwrite"));
+        assert!(matches!(conflict, Ok(None)));
+    }
+
     #[test]
     fn a_second_writer_and_external_changes_during_backup_stop_the_save() {
         let dir = tempfile::tempdir().unwrap();

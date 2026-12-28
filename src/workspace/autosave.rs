@@ -1,7 +1,7 @@
 //! Keeping a copy of the unsaved document for after a crash, and offering
 //! the copies a crash left behind.
 
-use super::{FileInfo, Workspace};
+use super::{FileInfo, Workspace, saving::Snapshot};
 use crate::recovery::{self, CopyKind, Orphan, RecoveryDir, RecoveryInfo};
 use gpui_kit::*;
 use kernova_format::Format;
@@ -20,12 +20,11 @@ impl Workspace {
         if !std::mem::take(&mut self.unsaved_edits) {
             return;
         }
-        let editor = self.editor.read(cx);
         if !self.modified(cx) {
             cx.background_spawn(async move { session.clear() }).detach();
             return;
         }
-        let doc = editor.document().clone();
+        let snapshot = self.save_snapshot(cx);
         let info = RecoveryInfo {
             kind: CopyKind::Document,
             name: self.display_name(),
@@ -37,11 +36,12 @@ impl Workspace {
                 .unwrap_or_default(),
             saved_at: recovery::now(),
         };
-        let markdown = self.markdown.as_ref().map(|md| md.snapshot(cx));
         cx.background_spawn(async move {
-            let result = match markdown {
-                Some(source) => session.save_markdown(&source, &info),
-                None => session.save(&doc, &info),
+            let result = match snapshot {
+                Snapshot::Markdown(source) => session.save_markdown(&source.encode(), &info),
+                Snapshot::Document(doc, _) | Snapshot::ConvertedCopy(doc) => {
+                    session.save(&doc, &info)
+                }
             };
             if let Err(error) = result {
                 log::warn!("could not keep a recovery copy: {error}");
@@ -161,7 +161,12 @@ impl Workspace {
             editor.mark_modified(cx);
         });
         if let Some(raw) = raw {
-            self.start_markdown(&raw, true, window, cx);
+            self.start_markdown(
+                kernova_markdown::writing::Source::new(&raw),
+                true,
+                window,
+                cx,
+            );
         }
         // The copy becomes this window's, so it stays safe until the next one.
         match &self.recovery {

@@ -55,7 +55,15 @@ async fn markdown_source_undo_save_and_converted_copy(cx: &mut TestAppContext) {
     assert!(!cx.read(|cx| workspace.read(cx).modified(cx)));
     press(w, "ctrl-b", cx);
     assert!(cx.read(|cx| input.read(cx).value().contains("**")));
-    let expected = cx.read(|cx| workspace.read(cx).markdown.as_ref().unwrap().snapshot(cx));
+    let expected = cx.read(|cx| {
+        workspace
+            .read(cx)
+            .markdown
+            .as_ref()
+            .unwrap()
+            .snapshot(cx)
+            .encode()
+    });
     press(w, "ctrl-s", cx);
     assert_eq!(fs::read_to_string(&path).unwrap(), expected);
     assert!(expected.starts_with("\u{feff}---\r\ntitle: 原文\r\n"));
@@ -78,6 +86,47 @@ async fn markdown_source_undo_save_and_converted_copy(cx: &mut TestAppContext) {
         Some("原稿.MD")
     );
     assert_eq!(fs::read_to_string(path).unwrap(), expected);
+}
+
+#[gpui_kit::test]
+async fn edits_during_a_markdown_write_and_conversion_stay_dirty(cx: &mut TestAppContext) {
+    let (dir, w, workspace) = note(1120., cx).await;
+    let path = dir.path().join("原稿.MD");
+    cx.update_window(w, |_, w, cx| {
+        workspace.update(cx, |this, cx| {
+            this.save(None, w, cx);
+            assert!(this.busy);
+            let md = this.markdown.as_ref().unwrap();
+            let end = md.input.read(cx).text().len();
+            md.input.update(cx, |e, cx| {
+                e.replace_ranges([(end..end, "\n后写入".to_owned())], w, cx)
+            });
+        });
+    })
+    .unwrap();
+    settle(w, cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), NOTE);
+    assert!(cx.read(|cx| workspace.read(cx).modified(cx)));
+    press(w, "f12", cx);
+    let copy = dir.path().join("副本.knd");
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    settle(w, cx);
+    assert!(
+        kernova_format::open(&copy)
+            .unwrap()
+            .1
+            .document
+            .plain_text()
+            .contains("后写入")
+    );
+    assert!(cx.read(|cx| workspace.read(cx).modified(cx)));
+    assert_eq!(fs::read_to_string(&path).unwrap(), NOTE);
+    press(w, "ctrl-s", cx);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{NOTE}\r\n后写入")
+    );
+    assert!(!cx.read(|cx| workspace.read(cx).modified(cx)));
 }
 
 #[gpui_kit::test]
@@ -274,7 +323,9 @@ async fn a_long_markdown_outline_follows_the_active_section(cx: &mut TestAppCont
         .map(|n| format!("## 第{n}节\n\n正文\n\n"))
         .collect::<String>();
     cx.update_window(w, |_, w, cx| {
-        workspace.update(cx, |this, cx| this.start_markdown(&text, false, w, cx))
+        workspace.update(cx, |this, cx| {
+            this.start_markdown(super::Source::new(&text), false, w, cx)
+        })
     })
     .unwrap();
     settle(w, cx);

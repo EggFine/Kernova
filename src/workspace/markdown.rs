@@ -58,13 +58,29 @@ pub(super) struct Markdown {
     pending_history: Option<bool>,
 }
 
+/// A cheap, immutable version of the buffer. Flatten and encode it on
+/// the writer thread, including for recovery copies.
+pub(super) struct Snapshot {
+    text: input::Rope,
+    saved: Source,
+}
+
+impl Snapshot {
+    pub(super) fn encode(self) -> String {
+        self.saved.encode_owned(self.text.to_string())
+    }
+}
+
 impl Markdown {
-    pub fn snapshot(&self, cx: &App) -> String {
-        self.saved.encode(&self.input.read(cx).value())
+    pub(super) fn snapshot(&self, cx: &App) -> Snapshot {
+        Snapshot {
+            text: self.input.read(cx).text().clone(),
+            saved: self.saved.clone(),
+        }
     }
 
-    pub fn mark_saved(&mut self, written: &str, cx: &App) {
-        self.saved = Source::new(written);
+    pub(super) fn mark_saved(&mut self, saved: Source, cx: &App) {
+        self.saved = saved;
         self.recovered = false;
         self.dirty = self.input.read(cx).text() != self.saved.text.as_ref();
     }
@@ -190,7 +206,7 @@ pub(crate) fn open_new(cx: &mut App) {
         let (handle, workspace) = task.await?;
         handle.update(cx, |_, w, cx| {
             workspace.update(cx, |this, cx| {
-                this.start_markdown("", false, w, cx);
+                this.start_markdown(Source::new(""), false, w, cx);
             })
         })
     })
@@ -206,12 +222,11 @@ impl Workspace {
 
     pub(super) fn start_markdown(
         &mut self,
-        raw: &str,
+        saved: Source,
         recovered: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let saved = Source::new(raw);
         let input = cx.new(|cx| {
             EditorState::new(w, cx)
                 .language("markdown")
@@ -456,7 +471,7 @@ impl Workspace {
             return;
         }
         let buffer = md.input.read(cx);
-        let change = edit::change(&buffer.value(), buffer.selected_range(), mark);
+        let change = edit::change_in(buffer.text(), buffer.selected_range(), mark);
         md.replace(change, w, cx);
         md.focus(w, cx);
     }
@@ -485,7 +500,7 @@ impl Workspace {
             if md.revision == md.indexed {
                 md.index.literal_at(offset)
             } else {
-                Index::parse(&e.value()).literal_at(offset)
+                Index::source_literal_at(&e.value(), offset)
             }
         }) {
             md.replace(edit, w, cx);
@@ -556,10 +571,14 @@ impl Workspace {
         let input = md.input.read(cx);
         // TextView may still be showing the previous parse even though
         // set_text has received the current revision.
-        let source = input.value();
-        if source.get(md.index.body..) != Some(md.preview.read(cx).rendered_text().source())
-            || !matches!(source.get(at.clone()), Some("[ ]" | "[x]" | "[X]"))
-            || input.is_composing()
+        let rendered = md.preview.read(cx).rendered_text();
+        let source = rendered.source();
+        if input.is_composing()
+            || !matches!(source.get(range), Some("[ ]" | "[x]" | "[X]"))
+            || !input
+                .text()
+                .try_slice(md.index.body..)
+                .is_ok_and(|body| body == source)
         {
             return;
         }

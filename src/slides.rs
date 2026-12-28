@@ -810,11 +810,7 @@ impl PresentationWindow {
         cx.notify();
         let task = cx.background_spawn({
             let path = path.clone();
-            async move {
-                let stamp = FileStamp::of(&path);
-                kernova_format::presentation::open(&path)
-                    .map(|(format, imported)| (format, imported, stamp))
-            }
+            async move { kernova_format::presentation::open_for_editing(&path) }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -827,7 +823,7 @@ impl PresentationWindow {
                             path,
                             format,
                             dropped: Vec::new(),
-                            stamp,
+                            stamp: Some(stamp),
                         });
                         this.replace(imported.presentation, cx);
                         this.fit_to_window(cx);
@@ -1060,7 +1056,7 @@ impl PresentationWindow {
         cx: &mut Context<Self>,
     ) {
         file.dropped.clear();
-        let presentation = self.presentation.clone();
+        let presentation = (*self.presentation).clone();
         let revision = self.history.revision();
         // What is typed after the save is an edit of its own.
         self.last_edit = None;
@@ -1068,23 +1064,22 @@ impl PresentationWindow {
         cx.notify();
         let task = cx.background_spawn({
             let path = file.path.clone();
-            let presentation = (*presentation).clone();
             async move {
-                let Some(previous) = crate::versions::prepare(&path, known.as_ref())? else {
-                    return Ok(None);
-                };
-                let saved = kernova_format::presentation::save(&path, file.format, &presentation)?;
-                Ok(Some((saved, FileStamp::of(&path), previous.finish())))
+                crate::versions::save(&path, known.as_ref(), || {
+                    kernova_format::presentation::save(&path, file.format, &presentation)
+                })
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result: Result<_, kernova_format::FormatError> = task.await;
+            let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
                     Ok(None) => this.ask_about_other_changes(file, then_close, window, cx),
-                    Ok(Some((saved, stamp,warning))) => {
-                        if let Some(message)=warning{this.notify(neo_ui::Toast::warning(message),window,cx);}
+                    Ok(Some(crate::versions::Written { value: saved, stamp, warning })) => {
+                        if let Some(message) = warning {
+                            this.notify(Toast::warning(message), window, cx);
+                        }
                         crate::state::update(cx, |state| state.recent.add(&file.path));
                         file.stamp = stamp;
                         this.file = Some(file);

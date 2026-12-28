@@ -17,12 +17,24 @@
 | `kernova-slides` | 演示文稿模型：幻灯片、形状、文字、图片、表格，可撤销的修改 |
 | `kernova-pptx` | PPTX 导入导出 |
 | `kernova-pdf` | 读入 PDF 的文字，变成 Kernova 文档 |
-| `kernova-markdown` | Markdown 导入导出 |
+| `kernova-markdown` | Markdown 导入导出、源码换行处理、大纲和语法索引 |
 | `kernova-editor` | 编辑器：断行、排版分页、绘制、光标选区、输入法；文档、表格和演示文稿的 PDF 导出 |
 | `kernova-ai` | 和 AI 服务商对话：Claude、OpenAI 和兼容 OpenAI 接口的地址，边生成边收，调用工具 |
 | `kernova-connect` | 连接用户自己加的 MCP 服务器：网上的服务和这台电脑上的程序，检查工具说明与返回内容 |
 | `kernova-mcp` | 三种文件的 AI 工具（AI 助手和 MCP 共用）、`Kernova mcp` 命令，以及它和 Kernova 窗口之间的本地通道 |
 | `kernova`（根目录） | 应用窗口：工具栏、状态栏、文件操作、AI 助手，回答 MCP 智能体的调用 |
+
+## 打开和保存
+
+三个编辑窗口都通过 `kernova-format` 的 `open_for_editing` 打开文件。解析和计算 `FileStamp` 使用同一份字节，保存前据此检查外部修改。命令行转换仍可使用 `open`，无需计算指纹。
+
+`src/versions.rs` 的 `save` 负责检查冲突、暂存旧版本、调用写入函数和提交历史记录。检测到冲突时不会调用写入函数。写入失败会丢弃暂存副本，保留已有历史。写入成功后若历史记录提交失败，界面会单独提示。
+
+文档窗口在 `src/workspace/saving.rs` 中捕获保存时的内容。普通文档记住保存时的修订号。Markdown 编辑器把源码缓冲区的快照交给后台线程，写入时恢复 BOM 和原有换行方式，崩溃恢复也使用这份源码。转换为其他格式时使用分页文档生成副本，继续编辑原 Markdown 文件。保存完成时只确认已写入的内容，保存期间输入的文字仍算未保存。
+
+## 编辑器的段落缓存
+
+`kernova-editor/src/editor/per_block.rs` 为字数、查找、批注和修订缓存每个正文块的结果。单个区间内的等量替换只更新该区间，同时从总字数中减去旧值、加上新值。复合事务中的索引对应不同的中间状态，必须先按顺序对齐缓存，再根据最终文档补齐缺项并汇总字数。
 
 ## 正文图片排版
 

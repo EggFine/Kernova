@@ -21,6 +21,7 @@ mod page_setup;
 mod paragraph;
 mod revisions;
 mod ribbon;
+mod saving;
 #[cfg(test)]
 mod saving_tests;
 mod style_names;
@@ -613,18 +614,19 @@ impl Workspace {
         cx.notify();
         let task = cx.background_spawn({
             let path = path.clone();
-            async move {
-                let stamp = FileStamp::of(&path);
-                kernova_format::open_with_source(&path)
-                    .map(|(format, imported, source)| (format, imported, stamp, source))
-            }
+            async move { kernova_format::open_for_editing(&path) }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok((format, imported, stamp, source)) => {
+                    Ok(kernova_format::OpenedDocument {
+                        format,
+                        imported,
+                        stamp,
+                        source,
+                    }) => {
                         this.remember_recent(&path, cx);
                         this.file = Some(FileInfo {
                             path,
@@ -634,13 +636,13 @@ impl Workspace {
                             } else {
                                 format.lost_on_saving(&imported.warnings)
                             },
-                            stamp,
+                            stamp: Some(stamp),
                         });
                         this.document_replaced(cx);
                         this.editor
                             .update(cx, |editor, cx| editor.set_document(imported.document, cx));
-                        if let Some(raw) = source {
-                            this.start_markdown(&raw, false, window, cx);
+                        if let Some(source) = source {
+                            this.start_markdown(source, false, window, cx);
                             if let Some(md) = &mut this.markdown {
                                 md.initial_anchor = anchor;
                             }
@@ -902,127 +904,6 @@ impl Workspace {
                 _ => {}
             },
         );
-    }
-
-    /// Saves without asking, unless the file is not what `known` says any
-    /// more.
-    fn write_now(
-        &mut self,
-        mut file: FileInfo,
-        known: Option<FileStamp>,
-        next: Option<AfterSave>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.busy {
-            return;
-        }
-        // Once written, the file holds what Kernova wrote.
-        file.dropped.clear();
-        let raw = self.markdown.as_ref().map(|md| md.snapshot(cx));
-        if file.format != Format::Markdown {
-            self.project_markdown(cx);
-        }
-        let editor = self.editor.read(cx);
-        let (doc, revision) = (editor.document().clone(), editor.revision());
-        self.busy = true;
-        cx.notify();
-        let task = cx.background_spawn({
-            let path = file.path.clone();
-            async move {
-                let Some(previous) = crate::versions::prepare(&path, known.as_ref())? else {
-                    return Ok(None);
-                };
-                let saved = match &raw {
-                    Some(text) if file.format == Format::Markdown => {
-                        kernova_format::save_markdown_source(&path, text)?
-                    }
-                    _ => kernova_format::save(&path, file.format, &doc)?,
-                };
-                Ok(Some((saved, FileStamp::of(&path), previous.finish(), raw)))
-            }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result: Result<_, kernova_format::FormatError> = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match result {
-                    Ok(None) => this.ask_about_other_changes(file, next, window, cx),
-                    Ok(Some((saved, stamp, warning, raw))) => {
-                        if let Some(message) = warning {
-                            this.notify(Toast::warning(message), window, cx);
-                        }
-                        this.remember_recent(&file.path, cx);
-                        file.stamp = stamp;
-                        let format = file.format;
-                        // A conversion produces a separate document. Keep the
-                        // Markdown buffer (and its pending edits) authoritative.
-                        if raw.is_some() && format != Format::Markdown {
-                            cx.notify();
-                            let message = format!("已导出 {} 副本，Markdown 源文件仍在编辑。", format.name());
-                            this.notify(Toast::info(message), window, cx);
-                            return;
-                        }
-                        let lossy = raw.is_none() && !format.is_lossless();
-                        let moved = this.file.as_ref().is_none_or(|old| old.path.parent() != file.path.parent());
-                        this.file = Some(file.clone());
-                        if let (Some(text), Some(md)) = (raw, &mut this.markdown) {
-                            md.mark_saved(&text, cx);
-                            this.unsaved_edits = true;
-                            if moved {
-                                this.markdown_moved(cx);
-                            }
-                        } else {
-                            this.editor.update(cx, |editor, cx| editor.mark_saved(revision, cx));
-                        }
-                        this.update_title(window, cx);
-                        // Changed meanwhile, as by the assistant: that is to
-                        // be saved too before the document goes.
-                        if next.is_some() && this.modified(cx) {
-                            let known = file.stamp.clone();
-                            return this.write_now(file, known, next, window, cx);
-                        }
-                        if lossy {
-                            this.notify(
-                                Toast::info(format!(
-                                    "已保存为“{}”格式。该格式无法保留 Kernova 文档的全部格式，如需完整保留，请另存为 .knd 文件。",
-                                    format_label(format)
-                                )),
-                                window,
-                                cx,
-                            );
-                        }
-                        if saved.signature_removed {
-                            this.notify(
-                                Toast::info(
-                                    "这个文件有过数字签名。签名是给改动以前的内容签的，改了就不再有效，已经去掉。",
-                                ),
-                                window,
-                                cx,
-                            );
-                        }
-                        // The document stays open for them to decide.
-                        if let Some(message) = saved.look_message("knd") {
-                            this.notify(Toast::warning(message), window, cx);
-                        } else if let Some(next) = next {
-                            this.carry_on(next, window, cx);
-                        }
-                    }
-                    Err(error) => {
-                        this.notify(
-                            Toast::error(error.to_string()).title("保存失败"),
-                            window,
-                            cx,
-                        );
-                        // What could not be saved is not to wait for a copy.
-                        this.unsaved_edits = true;
-                        this.autosave(cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// Opens a dropped document, or inserts dropped pictures at the cursor.

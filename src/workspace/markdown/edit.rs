@@ -1,5 +1,6 @@
 //! Toolbar edits are byte ranges in the original buffer. Each replacement
 //! is one undo operation and leaves the intended text selected.
+use gpui_kit::component::input::{Rope, RopeExt as _};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +101,21 @@ fn tick_count(s: &str) -> usize {
     s.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1
 }
 
-pub(super) fn change(text: &str, mut at: Range<usize>, mark: Mark) -> Change {
+/// A command can inspect full selected lines, inline delimiters and up to
+/// two preceding line breaks. Keep offsets absolute for replace and undo.
+pub(super) fn change_in(text: &Rope, at: Range<usize>, mark: Mark) -> Change {
+    let first = text.offset_to_point(at.start).row;
+    let last = text.offset_to_point(at.end).row;
+    let start = text.line_start_offset(first.saturating_sub(2));
+    let end = text.line_start_offset(last + 1);
+    let lines = text.slice(start..end).to_string();
+    let mut edit = change(&lines, at.start - start..at.end - start, mark);
+    edit.at = edit.at.start + start..edit.at.end + start;
+    edit.select = edit.select.start + start..edit.select.end + start;
+    edit
+}
+
+fn change(text: &str, mut at: Range<usize>, mark: Mark) -> Change {
     let selected = &text[at.clone()];
     match mark {
         Mark::Bold | Mark::Italic | Mark::Strike | Mark::Inline => {
@@ -313,6 +328,33 @@ mod tests {
         out.replace_range(c.at, &c.value);
         assert!(out.get(c.select.clone()).is_some());
         (out, c.select)
+    }
+    #[test]
+    fn local_commands_match_full_source_and_caret_offsets() {
+        let text = "前\n一\n\n**甲**\n- 乙\n\n`丙`\n";
+        let rope = Rope::from(text);
+        let boundaries = text.char_indices().map(|(i, _)| i).chain([text.len()]);
+        for start in boundaries.clone() {
+            for end in boundaries.clone().filter(|i| *i >= start) {
+                for mark in [
+                    Mark::Bold,
+                    Mark::Italic,
+                    Mark::Inline,
+                    Mark::Task,
+                    Mark::Heading(2),
+                    Mark::Fence,
+                    Mark::Table,
+                    Mark::Rule,
+                ] {
+                    let expected = apply(text, change(text, start..end, mark));
+                    assert_eq!(
+                        apply(text, change_in(&rope, start..end, mark)),
+                        expected,
+                        "{mark:?} {start}..{end}"
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn inline_marks_toggle_without_eating_the_surrounding_text() {
