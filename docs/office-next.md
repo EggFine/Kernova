@@ -155,6 +155,14 @@ python3 tools/office-check/large.py target/debug/kernova
 
 [实验笔记示例源码](../crates/kernova-docx/examples/lab.rs)使用模拟数据。运行 `cargo run --locked -p kernova-docx --example lab -- sample.docx` 可生成带拼音、公式、脚注、引文和页框的测试文件。指定未占用的文件名。
 
+使用[原生对象检查脚本](../tools/office-check/objects.py)复测可信的小型 DOCX、XLSX 或 PPTX 样例。脚本按文件类型转成 KND、KNS 或 KNP，再转回 Office 格式，默认重复三轮。每轮都会按 XML 命名空间核对公式、编号、图表、透视表、动画等元素的数量。没有识别到可检查对象的文件会报错。数量相同仍需另行核对数值、排版和编辑行为。
+
+```sh
+python3 tools/office-check/objects.py target/debug/kernova sample.docx /tmp/kernova-templates/月度预算.xlsx /tmp/kernova-templates/项目周报.pptx
+```
+
+默认在结束时删除中间文件。添加 `--keep 新目录` 可保留每一轮副本，供上面的 Open XML 验证脚本检查。每个输入文件对应一个按命令行顺序编号的子目录。
+
 [Word 对照脚本](../tools/office-check/roundtrip.ps1)需要 Windows、PowerShell 7 和桌面版 Word。在本机选择可信的测试文档，原件以只读方式打开。脚本会关闭宏，在临时目录为每一版文档分别保留 Word 与 Kernova 导出的 PDF 和一份汇总 CSV，比较页数、字数、分节、分栏、表格、图片数和页面尺寸。最后仍要对照每页图片分布、字体和换行。含有私人内容的测试产物请勿提交到仓库。
 
 ```powershell
