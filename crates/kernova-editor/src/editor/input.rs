@@ -474,23 +474,6 @@ fn byte_to_utf16(text: &str, byte: usize) -> usize {
         .sum()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn utf16_offsets() {
-        let text = "a中😀b";
-        assert_eq!(byte_to_utf16(text, 0), 0);
-        assert_eq!(byte_to_utf16(text, 1), 1);
-        assert_eq!(byte_to_utf16(text, 4), 2);
-        assert_eq!(byte_to_utf16(text, 8), 4);
-        assert_eq!(utf16_to_byte(text, 4), 8);
-        assert_eq!(utf16_to_byte(text, 2), 4);
-        assert_eq!(utf16_to_byte(text, 99), text.len());
-    }
-}
-
 impl Editor {
     /// Replace the selection as one undoable operation, keeping rich data
     /// attached to the run even when two notes show the same text.
@@ -598,5 +581,22 @@ impl Editor {
             })?;
             Ok(s)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_offsets() {
+        let text = "a中😀b";
+        assert_eq!(byte_to_utf16(text, 0), 0);
+        assert_eq!(byte_to_utf16(text, 1), 1);
+        assert_eq!(byte_to_utf16(text, 4), 2);
+        assert_eq!(byte_to_utf16(text, 8), 4);
+        assert_eq!(utf16_to_byte(text, 4), 8);
+        assert_eq!(utf16_to_byte(text, 2), 4);
+        assert_eq!(utf16_to_byte(text, 99), text.len());
     }
 }

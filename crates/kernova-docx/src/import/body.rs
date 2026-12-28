@@ -1497,16 +1497,6 @@ fn math_text(element: &Element, out: &mut String) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cleans_text() {
-        assert_eq!(clean_text("a\nb\tc\u{1}d"), "a b\tcd");
-    }
-}
-
 fn read_note(element: &Element, out: &mut Vec<kernova_document::scholar::NoteSpan>) {
     use kernova_document::scholar::NoteSpan;
     if element.is("w:r") {
@@ -1594,4 +1584,14 @@ fn is_watermark_paragraph(p: &Element) -> bool {
                         s.attr("id") == Some("KernovaWatermark") && s.child("v:textpath").is_some()
                     })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_text() {
+        assert_eq!(clean_text("a\nb\tc\u{1}d"), "a b\tcd");
+    }
 }

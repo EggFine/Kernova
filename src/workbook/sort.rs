@@ -1281,48 +1281,6 @@ pub(super) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-#[cfg(test)]
-mod rules {
-    use super::*;
-    use kernova_sheet::Origin;
-
-    #[::core::prelude::v1::test]
-    fn headings_are_text_over_numbers_or_set_apart() {
-        let mut wb = Workbook::new();
-        let sheet = wb.sheets()[0].id();
-        wb.edit(Origin::User, |tx| {
-            for (place, text) in [
-                ("A1", "产品"),
-                ("B1", "一月"),
-                ("A2", "苹果"),
-                ("B2", "1200"),
-            ] {
-                tx.set_input(sheet, place.parse().unwrap(), text)?;
-            }
-            for (place, text) in [("D1", "甲"), ("D2", "乙"), ("D3", "丙")] {
-                tx.set_input(sheet, place.parse().unwrap(), text)?;
-            }
-            Ok(())
-        })
-        .unwrap();
-        assert!(guess_headings(&wb, sheet, "A1:B2".parse().unwrap()));
-        assert!(!guess_headings(&wb, sheet, "D1:D3".parse().unwrap()));
-        wb.edit(Origin::User, |tx| {
-            tx.set_style(
-                sheet,
-                "D1".parse().unwrap(),
-                kernova_sheet::CellStyle {
-                    bold: true,
-                    ..Default::default()
-                },
-            )
-        })
-        .unwrap();
-        assert!(guess_headings(&wb, sheet, "D1:D3".parse().unwrap()));
-        assert!(!guess_headings(&wb, sheet, "B2:B2".parse().unwrap()));
-    }
-}
-
 impl WorkbookWindow {
     fn ask_pivot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use kernova_sheet::analysis::{Aggregate, Pivot};
@@ -1463,5 +1421,47 @@ impl WorkbookWindow {
                 Ok(())
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod rules {
+    use super::*;
+    use kernova_sheet::Origin;
+
+    #[::core::prelude::v1::test]
+    fn headings_are_text_over_numbers_or_set_apart() {
+        let mut wb = Workbook::new();
+        let sheet = wb.sheets()[0].id();
+        wb.edit(Origin::User, |tx| {
+            for (place, text) in [
+                ("A1", "产品"),
+                ("B1", "一月"),
+                ("A2", "苹果"),
+                ("B2", "1200"),
+            ] {
+                tx.set_input(sheet, place.parse().unwrap(), text)?;
+            }
+            for (place, text) in [("D1", "甲"), ("D2", "乙"), ("D3", "丙")] {
+                tx.set_input(sheet, place.parse().unwrap(), text)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(guess_headings(&wb, sheet, "A1:B2".parse().unwrap()));
+        assert!(!guess_headings(&wb, sheet, "D1:D3".parse().unwrap()));
+        wb.edit(Origin::User, |tx| {
+            tx.set_style(
+                sheet,
+                "D1".parse().unwrap(),
+                kernova_sheet::CellStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+        assert!(guess_headings(&wb, sheet, "D1:D3".parse().unwrap()));
+        assert!(!guess_headings(&wb, sheet, "B2:B2".parse().unwrap()));
     }
 }

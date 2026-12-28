@@ -230,7 +230,7 @@ fn arrange(items: &mut [Item], op: Arrange) {
             item.bounds.size.height
         }
     };
-    items.sort_by(|a, b| start(a).cmp(&start(b)));
+    items.sort_by_key(start);
     let Some(first) = items.first() else { return };
     let left = start(first);
     let right = items.iter().map(|i| start(i) + length(i)).max().unwrap();
