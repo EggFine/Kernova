@@ -1208,9 +1208,11 @@ impl<'a, 'b> BodyReader<'a, 'b> {
                     if let Some(rt) = child.child("w:rt").and_then(|rt| descendant(rt, "w:t")) {
                         let mut props = props.clone();
                         props.typography_mut().ruby = Some(rt.text());
-                        for r in base.elements().filter(|e| e.is("w:r")) {
-                            self.run_content(r, out, &props, link, hidden);
-                        }
+                        self.as_whole(child, |reader| {
+                            for r in base.elements().filter(|e| e.is("w:r")) {
+                                reader.run_content(r, out, &props, link, hidden);
+                            }
+                        });
                     } else {
                         self.as_whole(child, |reader| reader.inline(base, out, props, link));
                     }

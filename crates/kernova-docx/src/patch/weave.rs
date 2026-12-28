@@ -1153,6 +1153,35 @@ impl<'w, 't> Weaver<'w, 't> {
         let symbol = self.symbol(letter, props, found.or(origin));
         let chain = self.chain_of(props, found, origin, n, symbol != Symbol::Other);
         let own = found.map(|(b, letter)| (b, letter, self.source(b)));
+        // A change to a phonetic guide replaces just the ruby child. Keep
+        // the enclosing run, so unknown attributes, links and changes survive.
+        if let Letter::Char(ch) = letter {
+            fn ruby(properties: &RunProps) -> Option<&str> {
+                properties
+                    .typography
+                    .as_ref()?
+                    .ruby
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+            }
+            let last = own.as_ref().and_then(|(_, at, s)| ruby(s.props(*at)));
+            if ruby(props) != last {
+                if let Some(reading) = ruby(props) {
+                    self.finish(text, leaves);
+                    let elem = super::props::made(self.text.scope(), "w:ruby", |w| {
+                        crate::export::write_ruby(w, reading, &ch.to_string(), props, None)
+                    });
+                    leaves.push(Leaf {
+                        chain,
+                        item: elem.into(),
+                        atom: None,
+                    });
+                } else {
+                    self.write(text, leaves, chain, ch, None);
+                }
+                return Ok(());
+            }
+        }
         if let Some((b, at, source)) = &own {
             let index = source.atom_of[*at];
             match &source.atoms[index].part {

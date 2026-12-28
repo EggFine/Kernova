@@ -804,6 +804,39 @@ pub(crate) fn write_field(
     run(&mark("end"));
 }
 
+pub(crate) fn write_ruby(
+    w: &mut Writer,
+    ruby: &str,
+    text: &str,
+    props: &RunProps,
+    tracked: Option<&Tracked>,
+) {
+    let text_name = if is_cut(props) { "w:delText" } else { "w:t" };
+    w.open("w:ruby", &[]);
+    w.open("w:rubyPr", &[]);
+    for (key, value) in [
+        ("w:rubyAlign", "center"),
+        ("w:hps", "11"),
+        ("w:hpsRaise", "21"),
+        ("w:hpsBaseText", "21"),
+        ("w:lid", "zh-CN"),
+    ] {
+        w.empty(key, &[("w:val", value)]);
+    }
+    w.close("w:rubyPr");
+    for (tag, label) in [("w:rt", ruby), ("w:rubyBase", text)] {
+        w.open(tag, &[]);
+        w.open("w:r", &[]);
+        if tag == "w:rubyBase" {
+            write_run_props(w, props, true, tracked);
+        }
+        w.text_element(text_name, &[("xml:space", "preserve")], label);
+        w.close("w:r");
+        w.close(tag);
+    }
+    w.close("w:ruby");
+}
+
 fn write_run(w: &mut Writer, run: &Run, tracked: &Tracked, pictures: &mut Pictures) {
     if pictures.notes.write(w, run) {
         return;
@@ -835,29 +868,7 @@ fn write_run(w: &mut Writer, run: &Run, tracked: &Tracked, pictures: &mut Pictur
         .and_then(|t| t.ruby.as_deref())
         .filter(|s| !s.is_empty())
     {
-        w.open("w:ruby", &[]);
-        w.open("w:rubyPr", &[]);
-        for (key, value) in [
-            ("w:rubyAlign", "center"),
-            ("w:hps", "11"),
-            ("w:hpsRaise", "21"),
-            ("w:hpsBaseText", "21"),
-            ("w:lid", "zh-CN"),
-        ] {
-            w.empty(key, &[("w:val", value)]);
-        }
-        w.close("w:rubyPr");
-        for (tag, label) in [("w:rt", ruby), ("w:rubyBase", run.text.as_str())] {
-            w.open(tag, &[]);
-            w.open("w:r", &[]);
-            if tag == "w:rubyBase" {
-                write_run_props(w, &run.props, true, Some(tracked));
-            }
-            w.text_element(text_name, &[("xml:space", "preserve")], label);
-            w.close("w:r");
-            w.close(tag);
-        }
-        w.close("w:ruby");
+        write_ruby(w, ruby, &run.text, &run.props, Some(tracked));
         w.close("w:r");
         return;
     }

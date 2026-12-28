@@ -161,3 +161,34 @@ fn changing_then_removing_paper_preserves_existing_headers() {
         }
     }
 }
+
+#[test]
+fn changing_guide_and_spacing_preserves_base_text_and_font() {
+    use kernova_document::{Origin, Range};
+    let mut b = DocumentBuilder::default();
+    b.paragraphs.push(Paragraph::with_text("音"));
+    let mut doc = import(&export(&b.build()).unwrap()).unwrap().document;
+    for guide in [Some("yīn"), Some("yin"), None] {
+        doc.edit(Origin::User, |tx| {
+            tx.format_text(Range::new(tx.doc().start(), tx.doc().end()), |p| {
+                p.bold = Some(true);
+                let t = p.typography_mut();
+                t.spacing_twips = 30;
+                t.width = Some(115);
+                t.rise_half_points = 4;
+                t.ruby = guide.map(str::to_owned);
+            })
+        })
+        .unwrap();
+        let bytes = kernova_docx::export_source(&doc).unwrap().unwrap().0.bytes;
+        doc = import(&bytes).unwrap().document;
+        assert_eq!(doc.plain_text(), "音");
+        let run = &doc.paragraphs().next().unwrap().1.runs[0];
+        let props = run.props.typography.as_ref().unwrap();
+        assert_eq!(props.ruby.as_deref(), guide);
+        assert_eq!(props.spacing_twips, 30);
+        assert_eq!(props.width, Some(115));
+        assert_eq!(props.rise_half_points, 4);
+        assert_eq!(run.props.bold, Some(true));
+    }
+}

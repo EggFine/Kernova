@@ -743,10 +743,10 @@ impl Parser {
         let start = self.pos;
         if let Some(a) = self.addr() {
             let after_first = self.pos;
-            if let Some(trim) = self.range_operator() {
-                if let Some(b) = self.addr() {
-                    return Some((Area::Range(a, b), trim));
-                }
+            if let Some(trim) = self.range_operator()
+                && let Some(b) = self.addr()
+            {
+                return Some((Area::Range(a, b), trim));
             }
             self.pos = after_first;
             return Some((Area::Cell(a), 0));
@@ -754,18 +754,16 @@ impl Parser {
         self.pos = start;
         if let Some(a) = self.line(true)
             && let Some(trim) = self.range_operator()
+            && let Some(b) = self.line(true)
         {
-            if let Some(b) = self.line(true) {
-                return Some((Area::Cols(a, b), trim));
-            }
+            return Some((Area::Cols(a, b), trim));
         }
         self.pos = start;
         if let Some(a) = self.line(false)
             && let Some(trim) = self.range_operator()
+            && let Some(b) = self.line(false)
         {
-            if let Some(b) = self.line(false) {
-                return Some((Area::Rows(a, b), trim));
-            }
+            return Some((Area::Rows(a, b), trim));
         }
         self.pos = start;
         None
