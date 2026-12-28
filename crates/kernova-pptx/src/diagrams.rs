@@ -216,7 +216,7 @@ pub fn write(
 const DSP: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram";
 const DRAW: &str = "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
 
-fn drawing(labels: &[&str], s: &Shape, owner:&str) -> String {
+fn drawing(labels: &[&str], s: &Shape, owner: &str) -> String {
     let mut w = Writer::new();
     let n = labels.len().max(1) as i64;
     let width = (s.frame.width / n).max(1);
@@ -224,7 +224,7 @@ fn drawing(labels: &[&str], s: &Shape, owner:&str) -> String {
     w.open("dsp:drawing", &[("xmlns:dsp", DSP), ("xmlns:a", NS_A)]);
     w.open("dsp:spTree", &[]);
     // Some readers resolve diagram ids in the slide-wide object table.
-    let base=1_000_000+(owner.parse::<u32>().unwrap_or(0)%50_000)*65_536;
+    let base = 1_000_000 + (owner.parse::<u32>().unwrap_or(0) % 50_000) * 65_536;
     w.open("dsp:nvGrpSpPr", &[]);
     w.empty("dsp:cNvPr", &[("id", &base.to_string()), ("name", "")]);
     w.empty("dsp:cNvGrpSpPr", &[]);
