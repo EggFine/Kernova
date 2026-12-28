@@ -12,6 +12,7 @@ use gpui_kit::*;
 use kernova_sheet::{Cell, CellContent, CellRange, CellRef, Sheet, SheetId, Value, Workbook};
 use neo_ui::grid::GridSelection;
 use neo_ui::{Button, Dialog, DialogFooter, Input, Segmented, Toast, field, fields};
+use std::borrow::Cow;
 
 actions!(
     kernova_workbook_find,
@@ -67,8 +68,23 @@ pub(super) struct FindBar {
     /// The cells that match, in the order Excel steps through them.
     pub(super) found: Vec<Found>,
     /// What 查找全部 listed, until the query changes.
-    pub(super) listed: Option<Vec<Found>>,
+    pub(super) listed: Option<Listed>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A snapshot of the visible rows, independent of later navigation.
+pub(super) struct Listed {
+    pub(super) total: usize,
+    rows: Vec<Found>,
+}
+
+impl Listed {
+    fn new(found: &[Found]) -> Self {
+        Self {
+            total: found.len(),
+            rows: found[..found.len().min(MOST_LISTED)].to_vec(),
+        }
+    }
 }
 
 impl FindBar {
@@ -100,19 +116,19 @@ impl FindBar {
 
 /// What a cell is to a search: what was typed into it, a formula with its
 /// `=`, or what it shows.
-fn searched_text(
+fn searched_text<'a>(
     workbook: &Workbook,
     sheet: SheetId,
     at: CellRef,
-    cell: &Cell,
+    cell: &'a Cell,
     values: bool,
-) -> String {
+) -> Cow<'a, str> {
     if values {
-        return workbook.display(sheet, at);
+        return Cow::Owned(workbook.display(sheet, at));
     }
     match &cell.content {
-        CellContent::Value(Value::Text(text)) => text.clone(),
-        _ => workbook.typed(sheet, at),
+        CellContent::Value(Value::Text(text)) => Cow::Borrowed(text),
+        _ => Cow::Owned(workbook.typed(sheet, at)),
     }
 }
 
@@ -128,80 +144,104 @@ fn retyped(workbook: &Workbook, sheet: SheetId, at: CellRef, cell: &Cell, new: S
     }
 }
 
-/// Whether `text` holds what `query` looks for.
-pub(super) fn matches(text: &str, query: &Query) -> bool {
-    if query.text.is_empty() {
-        return false;
-    }
-    match (query.match_case, query.whole_cell) {
-        (true, true) => text == query.text,
-        (true, false) => text.contains(&query.text),
-        (false, true) => text.to_lowercase() == query.text.to_lowercase(),
-        (false, false) => text.to_lowercase().contains(&query.text.to_lowercase()),
+/// Prepare the case-insensitive needle once for the entire search or
+/// replacement. Retain the original spelling for Unicode fallback.
+struct Pattern<'a> {
+    query: &'a Query,
+    needle: Cow<'a, str>,
+}
+
+impl Query {
+    fn pattern(&self) -> Pattern<'_> {
+        let needle = if self.match_case {
+            Cow::Borrowed(self.text.as_str())
+        } else {
+            Cow::Owned(self.text.to_lowercase())
+        };
+        Pattern {
+            query: self,
+            needle,
+        }
     }
 }
 
-/// `text` with what `query` looks for replaced by `with`.
-pub(super) fn replaced(text: &str, query: &Query, with: &str) -> String {
-    if query.whole_cell {
-        return with.to_owned();
+impl Pattern<'_> {
+    fn matches(&self, text: &str) -> bool {
+        if self.needle.is_empty() {
+            return false;
+        }
+        let lower;
+        let haystack = if self.query.match_case {
+            text
+        } else {
+            lower = text.to_lowercase();
+            &lower
+        };
+        if self.query.whole_cell {
+            haystack == self.needle
+        } else {
+            haystack.contains(self.needle.as_ref())
+        }
     }
-    if query.match_case {
-        return text.replace(&query.text, with);
+
+    fn replaced(&self, text: &str, with: &str) -> String {
+        if self.query.whole_cell {
+            return with.to_owned();
+        }
+        let exact = || text.replace(&self.query.text, with);
+        if self.query.match_case {
+            return exact();
+        }
+        let lower = text.to_lowercase();
+        // A change of byte length or boundaries makes offsets in the
+        // lowercase string unsafe to apply to the original.
+        if lower.len() != text.len() {
+            return exact();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for (start, matched) in lower.match_indices(self.needle.as_ref()) {
+            let end = start + matched.len();
+            if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                return exact();
+            }
+            out.push_str(&text[last..start]);
+            out.push_str(with);
+            last = end;
+        }
+        out.push_str(&text[last..]);
+        out
     }
-    let lower = text.to_lowercase();
-    let needle = query.text.to_lowercase();
-    let starts: Vec<usize> = lower.match_indices(&needle).map(|(i, _)| i).collect();
-    // Lower case can change a letter's length; then only the same case is
-    // replaced.
-    if lower.len() != text.len()
-        || starts
-            .iter()
-            .any(|i| !text.is_char_boundary(*i) || !text.is_char_boundary(i + needle.len()))
-    {
-        return text.replace(&query.text, with);
-    }
-    let mut out = String::new();
-    let mut last = 0;
-    for start in starts {
-        out.push_str(&text[last..start]);
-        out.push_str(with);
-        last = start + needle.len();
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 /// The cells that match, sheet by sheet and row by row, as Excel's 按行
 /// search steps through them.
 pub(super) fn find_all(workbook: &Workbook, shown: SheetId, query: &Query) -> Vec<Found> {
+    let mut found = Vec::new();
     if query.text.is_empty() {
-        return Vec::new();
+        return found;
     }
-    let sheets: Vec<&Sheet> = if query.workbook {
-        workbook.sheets().iter().filter(|s| !s.hidden()).collect()
-    } else {
-        workbook.sheet(shown).into_iter().collect()
-    };
-    sheets
-        .into_iter()
-        .flat_map(|sheet| {
-            sheet
-                .cells()
-                .filter(|(_, cell)| cell.content != CellContent::Value(Value::Empty))
-                .filter(|(at, cell)| {
-                    matches(
-                        &searched_text(workbook, sheet.id(), *at, cell, query.values),
-                        query,
-                    )
-                })
-                .map(|(at, _)| Found {
+    let pattern = query.pattern();
+    let mut search = |sheet: &Sheet| {
+        for (at, cell) in sheet.cells() {
+            if cell.content != CellContent::Value(Value::Empty)
+                && pattern.matches(&searched_text(workbook, sheet.id(), at, cell, query.values))
+            {
+                found.push(Found {
                     sheet: sheet.id(),
                     at,
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
+                });
+            }
+        }
+    };
+    if query.workbook {
+        for sheet in workbook.sheets().iter().filter(|s| !s.hidden()) {
+            search(sheet);
+        }
+    } else if let Some(sheet) = workbook.sheet(shown) {
+        search(sheet);
+    }
+    found
 }
 
 /// The match after (or before) the cell `from` on `sheet`, going round.
@@ -507,13 +547,14 @@ impl WorkbookWindow {
     /// 查找全部: lists every cell that matches.
     fn list_found(&mut self, cx: &mut Context<Self>) {
         self.refresh_found(cx);
-        self.find.listed = Some(self.find.found.clone());
+        self.find.listed = Some(Listed::new(&self.find.found));
         cx.notify();
     }
 
     /// 替换: the active cell, if it matches, then the next match.
     pub(super) fn replace_one(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query(cx);
+        let pattern = query.pattern();
         let with = self.find.replacement.read(cx).value().to_string();
         let (sheet, active) = self.active_place(cx);
         let book = self.sheet_grid(cx);
@@ -523,7 +564,9 @@ impl WorkbookWindow {
             .and_then(|s| s.cell(active))
             .and_then(|cell| {
                 let text = searched_text(&book.workbook, sheet, active, cell, false);
-                let new = matches(&text, &query).then(|| replaced(&text, &query, &with))?;
+                let new = pattern
+                    .matches(&text)
+                    .then(|| pattern.replaced(&text, &with))?;
                 Some(retyped(&book.workbook, sheet, active, cell, new))
             });
         if let Some(new) = typed {
@@ -549,6 +592,7 @@ impl WorkbookWindow {
     /// 全部替换: every cell that matches, in one edit.
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query(cx);
+        let pattern = query.pattern();
         let with = self.find.replacement.read(cx).value().to_string();
         self.refresh_found(cx);
         let book = self.sheet_grid(cx);
@@ -559,7 +603,7 @@ impl WorkbookWindow {
             .filter_map(|found| {
                 let cell = book.workbook.sheet(found.sheet)?.cell(found.at)?;
                 let text = searched_text(&book.workbook, found.sheet, found.at, cell, false);
-                let new = replaced(&text, &query, &with);
+                let new = pattern.replaced(&text, &with);
                 let new = retyped(&book.workbook, found.sheet, found.at, cell, new);
                 Some((found.sheet, found.at, new))
             })
@@ -1020,16 +1064,16 @@ impl WorkbookWindow {
 
     /// 查找全部's list: each cell's sheet, place, value and formula; a
     /// click goes to it.
-    fn found_list(&self, listed: &[Found], cx: &mut Context<Self>) -> AnyElement {
+    fn found_list(&self, listed: &Listed, cx: &mut Context<Self>) -> AnyElement {
         let book = self.sheet_grid(cx);
         let muted = cx.theme().muted_foreground;
-        let mut said = format!("{} 个单元格被找到", listed.len());
-        if listed.len() > MOST_LISTED {
+        let mut said = format!("{} 个单元格被找到", listed.total);
+        if listed.total > MOST_LISTED {
             said.push_str(&format!("，只列出前 {MOST_LISTED} 个"));
         }
         let rows: Vec<AnyElement> = listed
+            .rows
             .iter()
-            .take(MOST_LISTED)
             .enumerate()
             .map(|(i, found)| {
                 let sheet = book
@@ -1180,37 +1224,71 @@ mod rules {
 
     #[::core::prelude::v1::test]
     fn matches_follow_case_and_whole_cell() {
-        assert!(matches("Apple pie", &query("apple")));
+        assert!(query("apple").pattern().matches("Apple pie"));
         let cased = Query {
             match_case: true,
             ..query("apple")
         };
-        assert!(!matches("Apple pie", &cased));
+        assert!(!cased.pattern().matches("Apple pie"));
         let whole = Query {
             whole_cell: true,
             ..query("apple")
         };
-        assert!(!matches("Apple pie", &whole));
-        assert!(matches("APPLE", &whole));
-        assert!(!matches("anything", &query("")));
+        assert!(!whole.pattern().matches("Apple pie"));
+        assert!(whole.pattern().matches("APPLE"));
+        assert!(!query("").pattern().matches("anything"));
     }
 
     #[::core::prelude::v1::test]
     fn replacing_keeps_what_does_not_match() {
         assert_eq!(
-            replaced("苹果 apple APPLE", &query("apple"), "梨"),
+            query("apple").pattern().replaced("苹果 apple APPLE", "梨"),
             "苹果 梨 梨"
         );
         let cased = Query {
             match_case: true,
             ..query("apple")
         };
-        assert_eq!(replaced("apple APPLE", &cased, "pear"), "pear APPLE");
+        assert_eq!(
+            cased.pattern().replaced("apple APPLE", "pear"),
+            "pear APPLE"
+        );
         let whole = Query {
             whole_cell: true,
             ..query("x")
         };
-        assert_eq!(replaced("X", &whole, "y"), "y");
+        assert_eq!(whole.pattern().replaced("X", "y"), "y");
+    }
+
+    #[::core::prelude::v1::test]
+    fn listing_is_bounded_but_navigation_and_replacement_keep_all_matches() {
+        let mut wb = Workbook::new();
+        let id = wb.active();
+        wb.edit(Origin::User, |tx| {
+            for row in 0..MOST_LISTED as u32 + 3 {
+                tx.set_input(id, CellRef::new(row, 0), "'001")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let found = find_all(&wb, id, &query("00"));
+        let listed = Listed::new(&found);
+        assert_eq!(listed.total, MOST_LISTED + 3);
+        assert_eq!(listed.rows, found[..MOST_LISTED]);
+        let end = found.last().unwrap().at;
+        let cell = wb.sheet(id).unwrap().cell(end).unwrap();
+        let text = searched_text(&wb, id, end, cell, false);
+        assert!(matches!(text, Cow::Borrowed("001")));
+        let new = query("00").pattern().replaced(&text, "02");
+        assert_eq!(retyped(&wb, id, end, cell, new), "'021");
+    }
+
+    #[::core::prelude::v1::test]
+    fn replacement_falls_back_to_original_case_if_lowercase_offsets_change() {
+        let query = query("i");
+        let pattern = query.pattern();
+        assert!(pattern.matches("İ"));
+        assert_eq!(pattern.replaced("İ i I", "x"), "İ x I");
     }
 
     fn workbook() -> (Workbook, SheetId, SheetId) {

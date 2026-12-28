@@ -1560,7 +1560,7 @@ async fn ctrl_f_finds_cells_steps_round_and_lists_them_all(cx: &mut TestAppConte
     );
     click_id(window, gpui_kit::ElementId::from("find-all"), cx);
     assert_eq!(
-        cx.update(|cx| book.read(cx).find.listed.as_ref().map(Vec::len)),
+        cx.update(|cx| book.read(cx).find.listed.as_ref().map(|list| list.total)),
         Some(8)
     );
     // 单元格匹配 and 值: only a cell that shows exactly 苹果.
