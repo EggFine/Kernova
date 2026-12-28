@@ -1448,6 +1448,11 @@ fn define_name_names_ranges_and_deletes_names() {
 fn working_calls() -> BTreeMap<&'static str, Value> {
     BTreeMap::from([
         ("get_workbook", json!({})),
+        ("analyze_range", json!({"range":"A1:D4","header":true})),
+        (
+            "create_chart",
+            json!({"range":"A1:B4","kind":"column","anchor":"F1"}),
+        ),
         ("read_cells", json!({ "range": "A1:D4" })),
         ("find_cells", json!({ "query": "笔" })),
         ("get_selected_cells", json!({})),
@@ -1591,4 +1596,41 @@ fn no_argument_breaks_a_tool() {
         }
     }
     assert!(worked > 100, "{worked}");
+}
+
+#[test]
+fn summarize_mixed_cells_and_make_a_linked_chart() {
+    let mut b = book(&[
+        &["月", "金额", "备注"],
+        &["一", "10", "=1/0"],
+        &["二", "20", ""],
+        &["三", "30", "已报销"],
+    ]);
+    let stats = read(&b, "analyze_range", json!({"range":"A1:C4","header":true}));
+    let numbers = &stats["columns"][1];
+    assert_eq!(numbers["sum"], 60.);
+    assert_eq!(numbers["mean"], 20.);
+    assert_eq!(numbers["sample_stddev"], 10.);
+    assert_eq!(stats["columns"][2]["blank"], 1);
+    assert_eq!(stats["columns"][2]["errors"], 1);
+    let made = edit(
+        &mut b,
+        "create_chart",
+        json!({"range":"A1:B4","kind":"line","anchor":"E2"}),
+    );
+    assert_eq!(made["kind"], "line");
+    assert!(b.sheets()[0].objects()[0].chart().is_some());
+}
+
+#[test]
+fn chart_ranges_trim_the_sheet_tail_and_refuse_off_grid_objects() {
+    let mut book = sales();
+    for anchor in ["XFD1048576", "XFD1", "A1048576"] {
+        let args = json!({"range":"A1:D4","kind":"column","anchor":anchor});
+        assert!(prepare("create_chart", &args, &open(&book)).is_err());
+    }
+    let args = json!({"range":"A:B","kind":"column","anchor":"F1"});
+    let reply = edit(&mut book, "create_chart", args);
+    assert_eq!(reply["range"], "A1:B4");
+    assert_saves(&book, "linked chart from two columns");
 }

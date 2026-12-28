@@ -11,6 +11,7 @@ async-channel.workspace = true
 interprocess.workspace = true
 # The local time, for when an agent wrote a comment.
 jiff = "1"
+kernova-chart.workspace = true
 kernova-document.workspace = true
 kernova-format.workspace = true
 kernova-history.workspace = true

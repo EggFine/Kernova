@@ -173,6 +173,11 @@ impl Surface for WorkbookSurface {
     fn starters(&self, cx: &App) -> &'static [Starter] {
         const SELECTED: &[Starter] = &[
             Starter {
+                icon: IconName::List,
+                label: "分析并制图",
+                prompt: "统计选区各列的数值、空白和错误，说明趋势，选择合适的可编辑图表放在数据右侧空白区。若选区权限不足，请提示我。",
+            },
+            Starter {
                 icon: IconName::Sigma,
                 label: "算出合计",
                 prompt: "给选中的单元格算合计，用公式写在下面的空格里。",
@@ -349,6 +354,9 @@ impl Surface for WorkbookSurface {
         self.0.forget();
     }
 
+    fn proposal(&self, call: &ToolCall, cx: &App) -> Option<super::review::Proposal> {
+        self.0.proposal(call, &TALK, cx)
+    }
     fn run(
         &mut self,
         call: &ToolCall,
@@ -424,6 +432,10 @@ fn split(address: &Value) -> (Value, &str) {
 fn read_said(tool: &str, args: &Value, answer: &Value, workbook: &Workbook) -> String {
     match tool {
         "get_workbook" => "看了有哪些工作表".into(),
+        "analyze_range" => format!(
+            "分析了 {} 的数值、空白与错误",
+            answer["range"].as_str().unwrap_or_default()
+        ),
         "read_cells" => match answer["range"].as_str() {
             Some(range) => format!("读了{}", place(&answer["sheet"], range, workbook)),
             None => "读了一张空表".into(),
@@ -482,6 +494,10 @@ fn edit_said(done: &Done<'_, Workbook>) -> String {
         "edit_sheets" => sheets_said(done),
         "set_sheet_view" => format!("调整了{}的显示", named("sheet")),
         "set_sheet_page_setup" => format!("改了{}的页面设置", named("sheet")),
+        "create_chart" => format!(
+            "在 {} 插入了关联源数据的图表",
+            answer["anchor"].as_str().unwrap_or_default()
+        ),
         "sort_cells" => format!(
             "给{} 排了序",
             at(answer["sorted"].as_str().unwrap_or_default())

@@ -168,6 +168,8 @@ pub(crate) trait Surface {
     /// the next question.
     fn forget(&mut self);
 
+    fn proposal(&self, call: &ToolCall, cx: &App) -> Option<super::review::Proposal>;
+
     /// Runs a call. `may_edit` is false when the user wants an answer only.
     fn run(
         &mut self,

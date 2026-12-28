@@ -81,6 +81,7 @@ pub(crate) struct Assistant {
     bring: Option<Bring>,
     /// The user wants answers only, and no changes.
     answers_only: bool,
+    review_changes: bool,
     /// The tools from outside the conversation has.
     outside: Outside,
     next_id: u64,
@@ -238,6 +239,7 @@ impl Assistant {
             running: None,
             bring: None,
             answers_only: false,
+            review_changes: true,
             outside: Outside::default(),
             next_id: 0,
             _subscriptions: vec![heard],
@@ -446,7 +448,66 @@ impl Assistant {
                     {
                         cx.background_executor().timer(AFTER_YOU).await;
                     }
-                    let ran = this.update_in(cx, |this, window, cx| this.call(&call, window, cx));
+                    // Keep the preview and its answer local. Never retry an
+                    // unpreviewable call with write permission. Running it
+                    // read-only still gives the model the precise scope or
+                    // argument error instead of a misleading denial.
+                    let Ok((direct, review)) = this.update_in(cx, |this, w, cx| {
+                        let direct = !this.review_changes;
+                        if direct
+                            || !this.last().is_some_and(|a| a.may_edit)
+                            || kernova_mcp::tools::is_read(&call.name)
+                        {
+                            return (direct, None);
+                        }
+                        let review = this.surface.proposal(&call, cx).map(|proposal| {
+                            let answer = w.prompt(
+                                gpui_kit::PromptLevel::Info,
+                                "应用这项修改？",
+                                Some(&proposal.body),
+                                &["应用", "跳过"],
+                                cx,
+                            );
+                            (proposal, answer)
+                        });
+                        (direct, review)
+                    }) else {
+                        return;
+                    };
+                    let approval = if let Some((proposal, answer)) = review {
+                        if !matches!(answer.await, Ok(0)) {
+                            if this
+                                .update(cx, |this, _| {
+                                    this.give(
+                                        call.id.clone(),
+                                        Err("The user skipped this change. Do not repeat it."
+                                            .into()),
+                                    );
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                            continue;
+                        }
+                        Some(proposal)
+                    } else {
+                        None
+                    };
+                    let ran = this.update_in(cx, |this, window, cx| {
+                        if approval.is_some()
+                            && (!this.surface.settle(window, cx)
+                                || this.surface.proposal(&call, cx) != approval)
+                        {
+                            this.give(
+                                call.id.clone(),
+                                Err("The file changed during review. This edit was not applied."
+                                    .into()),
+                            );
+                        } else {
+                            this.call(&call, direct || approval.is_some(), window, cx);
+                        }
+                    });
                     if ran.is_err() {
                         return;
                     }
@@ -587,11 +648,19 @@ impl Assistant {
     }
 
     /// Runs one call of the last answer.
-    fn call(&mut self, call: &ToolCall, window: &mut Window, cx: &mut Context<Self>) {
+    fn call(
+        &mut self,
+        call: &ToolCall,
+        approved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((request, may_edit)) = self.last().map(|it| (it.request, it.may_edit)) else {
             return;
         };
-        let Ran { outcome, step } = self.surface.run(call, may_edit, request, window, cx);
+        let Ran { outcome, step } =
+            self.surface
+                .run(call, approved && may_edit, request, window, cx);
         if let Ok(given) = &outcome {
             self.outside.given(given);
         }

@@ -19,6 +19,7 @@ mod keys;
 mod outside;
 mod panel;
 mod prefs;
+mod review;
 mod side;
 mod sidebar;
 mod slides;

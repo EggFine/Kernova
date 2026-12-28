@@ -18,6 +18,9 @@ impl FileWindow for Workspace {
         !self.editor.read(cx).is_composing(window)
     }
 
+    fn file_revision(&self, cx: &App) -> kernova_document::Revision {
+        self.editor.read(cx).revision()
+    }
     fn open_file<'a>(&'a self, cx: &'a App) -> Open<'a, Document> {
         let editor = self.editor.read(cx);
         Open::new(editor.document(), editor.selection().range())

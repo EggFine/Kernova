@@ -8,6 +8,7 @@ mod cells;
 mod copy;
 mod data;
 mod format;
+mod insights;
 mod lines;
 pub mod part;
 #[cfg(test)]
@@ -42,6 +43,7 @@ impl File for Workbook {
         lines::TOOLS,
         sheets::TOOLS,
         data::TOOLS,
+        insights::TOOLS,
         Files::<Self>::TOOLS,
         Files::<Self>::HEADLESS,
     ];

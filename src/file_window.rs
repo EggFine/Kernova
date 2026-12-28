@@ -46,6 +46,9 @@ pub(crate) trait FileWindow: Sized + 'static {
         true
     }
 
+    /// Reject an approval if the file changed while the review was visible.
+    fn file_revision(&self, cx: &App) -> kernova_document::Revision;
+
     /// The file, and what the user has selected in it.
     fn open_file<'a>(&'a self, cx: &'a App) -> Open<'a, Self::File>;
 

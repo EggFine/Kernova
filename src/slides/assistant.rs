@@ -21,6 +21,9 @@ impl FileWindow for PresentationWindow {
         !self.is_composing(window)
     }
 
+    fn file_revision(&self, _: &App) -> kernova_document::Revision {
+        self.history.revision()
+    }
     fn open_file<'a>(&'a self, cx: &'a App) -> Open<'a, Presentation> {
         let shown = self.shown_slide().map(|slide| slide.id);
         let selection = PresentationSelection::new(shown, self.selected_shapes())

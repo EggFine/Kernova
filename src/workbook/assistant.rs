@@ -37,6 +37,9 @@ impl FileWindow for WorkbookWindow {
         kept
     }
 
+    fn file_revision(&self, cx: &App) -> kernova_document::Revision {
+        self.grid.read(cx).delegate().revision()
+    }
     fn open_file<'a>(&'a self, cx: &'a App) -> Open<'a, Workbook> {
         let shown = self.grid.read(cx);
         let book = shown.delegate();

@@ -594,6 +594,7 @@ impl Assistant {
         let prefs = prefs::current(cx);
         let can_edit = prefs.service() != Service::Custom || prefs.custom_edits();
         let answers_only = self.answers_only || !can_edit;
+        let review = self.review_changes;
         let label = match now {
             Bring::Nothing => what,
             _ if answers_only => format!("{what}，只回答").into(),
@@ -630,18 +631,31 @@ impl Assistant {
                         None => item,
                     })
                 });
-                menu.separator().item(
-                    MenuItem::new(format!("可以改{noun}"))
-                        .checked(!answers_only)
-                        .disabled(!can_edit)
-                        .on_click(move |_, window, cx| {
-                            let _ = toggle.update(cx, |this, cx| {
-                                this.answers_only = !this.answers_only;
-                                this.enter(window, cx);
-                                cx.notify();
-                            });
-                        }),
-                )
+                let review_toggle = this.clone();
+                menu.separator()
+                    .item(
+                        MenuItem::new("逐项确认修改")
+                            .checked(review)
+                            .disabled(answers_only)
+                            .on_click(move |_, _, cx| {
+                                let _ = review_toggle.update(cx, |this, cx| {
+                                    this.review_changes = !this.review_changes;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .item(
+                        MenuItem::new(format!("可以改{noun}"))
+                            .checked(!answers_only)
+                            .disabled(!can_edit)
+                            .on_click(move |_, window, cx| {
+                                let _ = toggle.update(cx, |this, cx| {
+                                    this.answers_only = !this.answers_only;
+                                    this.enter(window, cx);
+                                    cx.notify();
+                                });
+                            }),
+                    )
             })
             // Over the box, at the bottom of the window as it is.
             .anchor(Anchor::BottomLeft);

@@ -4409,6 +4409,7 @@ dependencies = [
  "async-channel",
  "interprocess",
  "jiff 1.1.1",
+ "kernova-chart",
  "kernova-document",
  "kernova-format",
  "kernova-history",

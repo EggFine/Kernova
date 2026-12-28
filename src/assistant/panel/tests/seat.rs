@@ -311,6 +311,15 @@ impl Seat {
         let start = Instant::now();
         loop {
             cx.run_until_parked();
+            // Existing scripts expect the person to accept each local edit.
+            // Only answer this specific prompt, never an outside-tool request.
+            if cx
+                .pending_prompt()
+                .is_some_and(|(msg, _)| msg == "应用这项修改？")
+            {
+                cx.simulate_prompt_answer("应用");
+                continue;
+            }
             if cx.update(|cx| met(assistant.read(cx), cx)) {
                 return;
             }

@@ -302,6 +302,9 @@ impl Surface for PresentationSurface {
         self.0.forget();
     }
 
+    fn proposal(&self, call: &ToolCall, cx: &App) -> Option<super::review::Proposal> {
+        self.0.proposal(call, &TALK, cx)
+    }
     fn run(
         &mut self,
         call: &ToolCall,

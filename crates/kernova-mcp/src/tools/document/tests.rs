@@ -1353,3 +1353,37 @@ fn styles_that_cannot_be_are_refused() {
     assert!(refused(character).contains("character style"));
     assert!(refused(json!({ "style": "Heading1", "kind": "character" })).contains("kind"));
 }
+
+#[test]
+fn academic_sections_use_existing_headings_and_unique_citations() {
+    let mut d = doc("# 开始\n\n## 试验\n\n正文");
+    let tool = "insert_academic_section";
+    assert!(refusal(&d, tool, json!({"section":"references"})).contains("No embedded"));
+    let id = d.blocks()[2].id;
+    let source = kernova_document::scholar::Content::Reference {
+        author: "作者".into(),
+        title: "[题名](本地)".into(),
+        year: "2025".into(),
+    };
+    d.edit(Origin::User, |tx| {
+        tx.update_paragraph(id, |p| {
+            for _ in 0..2 {
+                let mut run = kernova_document::Run::new("（作者）");
+                run.props.typography_mut().content = Some(source.clone());
+                p.runs.push(run);
+            }
+        })
+    })
+    .unwrap();
+    edit(&mut d, tool, json!({"section":"contents"}));
+    assert_eq!(texts(&d)[..3], ["目录", "开始", "　试验"]);
+    edit(
+        &mut d,
+        tool,
+        json!({"section":"abstract","abstract":"**原文**"}),
+    );
+    assert_eq!(texts(&d)[..2], ["摘要", "**原文**"]);
+    let (reply, _) = edit(&mut d, tool, json!({"section":"references"}));
+    assert_eq!(reply["inserted"].as_array().unwrap().len(), 2);
+    assert!(texts(&d).last().unwrap().contains("[题名](本地)"));
+}

@@ -101,6 +101,47 @@ impl<W: FileWindow, P: Scope<W::File>> Side<W, P> {
         self.shown = None;
     }
 
+    pub fn proposal(
+        &self,
+        call: &ToolCall,
+        talk: &Talk<W::File>,
+        cx: &App,
+    ) -> Option<super::review::Proposal>
+    where
+        W::File: super::review::Difference,
+    {
+        let args = arguments::<W::File>(call).ok()?;
+        let host = self.window.upgrade()?;
+        let source = host.read(cx);
+        let open = source.open_file(cx);
+        let open = match &self.selection {
+            Some(s) => open.selecting(s.clone()),
+            None => open,
+        };
+        let Prepared::Edit(edit) =
+            prepare_within(self.part.as_ref()?, &call.name, &args, &open).ok()?
+        else {
+            return None;
+        };
+        let before = open.content();
+        let mut after = before.clone();
+        let mut answer = after.make(edit).ok()?;
+        (talk.mend)(&mut answer, &after);
+        let text = (talk.edit)(&Done {
+            tool: &call.name,
+            args: &args,
+            answer: &answer,
+            before,
+            after: &after,
+        });
+        Some(super::review::Proposal::new(
+            source.file_revision(cx),
+            &text,
+            &args,
+            before,
+            &after,
+        ))
+    }
     pub fn run(
         &mut self,
         call: &ToolCall,

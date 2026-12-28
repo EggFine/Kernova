@@ -763,3 +763,60 @@ async fn without_a_key_it_is_a_form_for_one(cx: &mut TestAppContext) {
     let kept = files_in(&desk.dir);
     assert!(!kept.contains("你好") && !kept.contains("好。"), "{kept}");
 }
+
+fn review_prompt(cx: &mut TestAppContext) -> String {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if let Some((title, body)) = cx.pending_prompt() {
+            assert_eq!(title, "应用这项修改？");
+            return body;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no proposal was shown"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        cx.executor().advance_clock(Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+async fn skip_and_edits_during_review_leave_the_proposal_unapplied(cx: &mut TestAppContext) {
+    let model = Model::new(vec![
+        Does::Calls(
+            "",
+            vec![
+                ("replace_text", json!({"find":"第一段","replace":"不采用"})),
+                (
+                    "replace_text",
+                    json!({"find":"第二段","replace":"版本过期"}),
+                ),
+                ("replace_text", json!({"find":"第三段","replace":"采纳"})),
+            ],
+        ),
+        Does::Says("完成"),
+    ]);
+    let desk = desk(&model, cx);
+    desk.send("修改正文", cx);
+    let first = review_prompt(cx);
+    assert!(first.contains("第一段") && first.contains("不采用"));
+    assert_eq!(desk.texts(cx), TEXTS);
+    cx.simulate_prompt_answer("跳过");
+    assert!(review_prompt(cx).contains("版本过期"));
+    desk.write_at((0, 0), "我改的", cx);
+    cx.simulate_prompt_answer("应用");
+    assert!(review_prompt(cx).contains("采纳"));
+    cx.simulate_prompt_answer("应用");
+    desk.done(cx);
+    assert_eq!(
+        desk.texts(cx),
+        ["我改的标题", "第一段", "第二段", "采纳", "尾巴"]
+    );
+    model.asked();
+    let sent = model.asked();
+    let replies = results(&sent);
+    assert!(replies[0].contains("skipped") && replies[1].contains("changed during review"));
+    assert!(!sent.to_string().contains("应用这项修改"));
+}

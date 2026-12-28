@@ -336,6 +336,21 @@ impl Surface for DocumentSurface {
         ];
         const WHOLE: &[Starter] = &[
             Starter {
+                icon: IconName::List,
+                label: "整理目录和参考文献",
+                prompt: "按现有标题样式插入不含页码的目录，按文中已有引文生成参考文献。已有同名章节时先告诉我，缺少来源时不要编造。",
+            },
+            Starter {
+                icon: IconName::Pencil,
+                label: "撰写摘要",
+                prompt: "只根据本文，在文首插入约 200 字的摘要，说明研究目的、方法和结论，缺少的内容不要补造。",
+            },
+            Starter {
+                icon: IconName::ListFilter,
+                label: "统一正文格式",
+                prompt: "批量设置正文段落两端对齐、首行缩进两字符、1.5 倍行距。保留标题、列表、表格、引文和题注的格式，文字不变。",
+            },
+            Starter {
                 icon: IconName::BookOpen,
                 label: "总结这篇文档",
                 prompt: "用几句话总结这篇文档，再列出要点。",
@@ -420,6 +435,34 @@ impl Surface for DocumentSurface {
         self.shown = None;
     }
 
+    fn proposal(&self, call: &ToolCall, cx: &App) -> Option<super::review::Proposal> {
+        let args = arguments::<Document>(call).ok()?;
+        let view = self.view(cx).ok()?;
+        let editor = self.editor.read(cx);
+        let before = editor.document();
+        let doc = view.document(before);
+        let open = Open::new(doc, Range::collapsed(doc.start()))
+            .file_name(self.file_name(&view, cx))
+            .modified(editor.is_modified());
+        let Prepared::Edit(edit) = tools::prepare(&call.name, &args, &open).ok()? else {
+            return None;
+        };
+        let mut after = before.clone();
+        let answer = after.make(edit).ok()?;
+        if let Allowed::Part(part) = &self.allowed
+            && !part.holds(before, &after)
+        {
+            return None;
+        }
+        let text = edit_said(&call.name, &args, &answer, before, &after);
+        Some(super::review::Proposal::new(
+            editor.revision(),
+            &text,
+            &args,
+            before,
+            &after,
+        ))
+    }
     fn run(
         &mut self,
         call: &ToolCall,
@@ -587,6 +630,9 @@ fn edit_said(
     let one = |id: &Value, doc| places(named(id), doc);
     let some = |list: &Value, doc| places(listed(list), doc);
     match tool {
+        "insert_academic_section" => {
+            format!("插入{}", answer["title"].as_str().unwrap_or("学术段落"))
+        }
         "insert_paragraphs" => match some(&answer["inserted"], after) {
             Some(places) => format!("新加了{places}"),
             None => "新加了内容".into(),

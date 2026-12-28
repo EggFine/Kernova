@@ -3,6 +3,7 @@
 //! Paragraphs are addressed by their stable [`BlockId`], written `b12`.
 //! Offsets shown to agents count characters, not bytes.
 
+mod academic;
 mod changes;
 mod characters;
 mod comments;
@@ -38,6 +39,7 @@ impl File for Document {
 
     const GROUPS: &'static [&'static [Tool<Self>]] = &[
         read::TOOLS,
+        academic::TOOLS,
         paragraphs::TOOLS,
         characters::TOOLS,
         styles::TOOLS,
