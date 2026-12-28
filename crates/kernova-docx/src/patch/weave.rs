@@ -1196,6 +1196,13 @@ impl<'w, 't> Weaver<'w, 't> {
                     }
                     let mut leaf = self.kept_leaf((*b, index)).within(chain);
                     self.restyle_leaf(&mut leaf, source.props(*at), props);
+                    if source.props(*at).content() != props.content()
+                        && let Some(kernova_document::scholar::Content::Note { end, spans }) =
+                            props.content()
+                        && let Item::Elem(elem) = &leaf.item
+                    {
+                        out.revise_note(elem, *end, spans)?;
+                    }
                     if let (Some(was), Some(now)) = (source.props(*at).picture(), props.picture())
                         && let Item::Elem(elem) = &mut leaf.item
                         && (!is_same_size(&was, &now)

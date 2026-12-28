@@ -374,9 +374,12 @@ fn paragraph_difference(
                 } else if matches!(
                     new.content(),
                     Some(kernova_document::scholar::Content::Note { .. })
-                ) && old.content() == new.content()
-                {
-                    // The imported mark is a small drawing of the number.
+                ) {
+                    // Imported marks are small pictures. The note text and
+                    // formatting must still be identical.
+                    if old.content() != new.content() {
+                        found.lost = Some("note text");
+                    }
                 } else if old.image.is_some() != new.image.is_some() || old.field != new.field {
                     found.lost = Some("w:drawing");
                 } else if old.inserted().is_some() != new.inserted().is_some() {

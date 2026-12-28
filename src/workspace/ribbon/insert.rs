@@ -192,18 +192,34 @@ impl Workspace {
             (
                 "source-menu",
                 "引用",
-                &["插入引文", "生成参考文献", "脚注", "尾注"][..],
+                &["插入引文", "生成参考文献", "脚注", "尾注", "编辑选中注释"][..],
             ),
         ] {
             let weak = self.editor.downgrade();
             g = g.child(
                 RibbonButton::new(id, IconName::FileText, title)
                     .caret()
-                    .dropdown_menu(move |m, _, _| {
+                    .dropdown_menu(move |m, _, cx| {
+                        let has_note=weak.upgrade().is_some_and(|e|e.read(cx).selected_note().is_some());
                         options.iter().copied().fold(m, |menu, option| {
                             let editor = weak.clone();
-                            menu.item(MenuItem::new(option).on_click(move |_, w, cx| {
+                            menu.item(MenuItem::new(option).disabled(option=="编辑选中注释"&&!has_note).on_click(move |_, w, cx| {
                                 let Some(ed) = editor.upgrade() else { return };
+                                if option=="编辑选中注释"{
+                                    let Some((range,end,text))=ed.read(cx).selected_note() else{return;};
+                                    let revision=ed.read(cx).revision();
+                                    crate::entry::open(if end{"编辑尾注"}else{"编辑脚注"},[("注释正文，可用 **粗体**、*斜体*、__下划线__",text.clone())],w,cx,move|v,w,cx|{
+                                        if v[0]==text{return Ok(());}
+                                        let spans=NoteSpan::parse(&v[0]);
+                                        if spans.iter().all(|s|s.text.trim().is_empty()){return Err("请填写注释正文。".into())}
+                                        if ed.read(cx).revision()!=revision||ed.read(cx).selected_note()!=Some((range,end,text.clone())){
+                                            return Err("文档已改变，请重新选择注释。".into());
+                                        }
+                                        if !ed.update(cx,|e,cx|e.revise_note(range,end,spans,w,cx)){return Err("无法修改此注释。".into());}
+                                        Ok(())
+                                    });
+                                    return;
+                                }
                                 if option == "生成参考文献" {
                                     ed.update(cx, |e, cx| e.bibliography(w, cx));
                                     return;

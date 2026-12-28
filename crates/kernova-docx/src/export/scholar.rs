@@ -121,22 +121,7 @@ impl Notes {
                 w.empty(reference, &[]);
                 w.empty("w:tab", &[]);
                 w.close("w:r");
-                for span in spans {
-                    w.open("w:r", &[]);
-                    w.open("w:rPr", &[]);
-                    if span.bold {
-                        w.empty("w:b", &[])
-                    }
-                    if span.italic {
-                        w.empty("w:i", &[])
-                    }
-                    if span.underline {
-                        w.empty("w:u", &[("w:val", "single")])
-                    }
-                    w.close("w:rPr");
-                    w.text_element("w:t", &[("xml:space", "preserve")], &span.text);
-                    w.close("w:r");
-                }
+                write_spans(&mut w, spans);
                 w.close("w:p");
                 w.close(tag);
             }
@@ -203,5 +188,24 @@ impl Notes {
             }
         }
         Ok(())
+    }
+}
+
+pub(crate) fn write_spans(w: &mut Writer, spans: &[NoteSpan]) {
+    for span in spans {
+        w.open("w:r", &[]);
+        w.open("w:rPr", &[]);
+        if span.bold {
+            w.empty("w:b", &[])
+        }
+        if span.italic {
+            w.empty("w:i", &[])
+        }
+        if span.underline {
+            w.empty("w:u", &[("w:val", "single")])
+        }
+        w.close("w:rPr");
+        w.text_element("w:t", &[("xml:space", "preserve")], &span.text);
+        w.close("w:r");
     }
 }

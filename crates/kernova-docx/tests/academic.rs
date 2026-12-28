@@ -192,3 +192,37 @@ fn changing_guide_and_spacing_preserves_base_text_and_font() {
         assert_eq!(run.props.bold, Some(true));
     }
 }
+
+#[test]
+fn updating_an_imported_note_changes_just_its_text() {
+    use kernova_document::{Origin, Range};
+    for end in [false, true] {
+        let mut b = DocumentBuilder::default();
+        let mut props = RunProps::default();
+        props.typography_mut().content = Some(Content::Note {
+            end,
+            spans: NoteSpan::parse("旧文"),
+        });
+        b.paragraphs
+            .push(Paragraph::new().with_run(Run::styled("1", props)));
+        let mut doc = import(&export(&b.build()).unwrap()).unwrap().document;
+        for text in ["新文 **重点**", "*再改* __下划线__"] {
+            let next = Content::Note {
+                end,
+                spans: NoteSpan::parse(text),
+            };
+            doc.edit(Origin::User, |tx| {
+                tx.format_text(Range::new(tx.doc().start(), tx.doc().end()), |p| {
+                    p.typography_mut().content = Some(next.clone())
+                })
+            })
+            .unwrap();
+            let bytes = kernova_docx::export_source(&doc).unwrap().unwrap().0.bytes;
+            doc = import(&bytes).unwrap().document;
+            assert_eq!(
+                doc.paragraphs().next().unwrap().1.runs[0].props.content(),
+                Some(&next)
+            );
+        }
+    }
+}

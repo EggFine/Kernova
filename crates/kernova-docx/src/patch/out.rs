@@ -261,3 +261,62 @@ impl Out<'_, '_> {
         Ok(Some(elem))
     }
 }
+
+impl Out<'_, '_> {
+    /// Change text in a single-paragraph note without changing its reference,
+    /// numbering, paragraph style, or sibling notes. Embedded objects and
+    /// multi-paragraph notes cannot be safely replaced by this editor.
+    pub(super) fn revise_note(
+        &mut self,
+        mark: &Elem,
+        end: bool,
+        spans: &[kernova_document::scholar::NoteSpan],
+    ) -> Result<(), DocxError> {
+        let unsupported =
+            || DocxError::Check("注释含多段、修订或其他对象，请保留原注释或另存为 KND。".into());
+        let (suffix, name, reference) = if end {
+            ("/endnotes", "w:endnote", "w:endnoteRef")
+        } else {
+            ("/footnotes", "w:footnote", "w:footnoteRef")
+        };
+        let id = mark.attr("w:id").ok_or_else(unsupported)?;
+        let editor = &mut self.shared.editor;
+        let part = editor
+            .related(&self.shared.main, suffix)?
+            .ok_or_else(unsupported)?;
+        let mut tree = editor.tree(&part, &[])?.ok_or_else(unsupported)?;
+        let note = tree
+            .root
+            .elements_mut()
+            .find(|n| n.is(name) && n.attr("w:id") == Some(id))
+            .ok_or_else(unsupported)?;
+        if note.elements().count() != 1 {
+            return Err(unsupported());
+        }
+        let p = note.child_mut("w:p").ok_or_else(unsupported)?;
+        if p.elements().any(|item| {
+            if item.is("w:pPr") {
+                return false;
+            }
+            !item.is("w:r")
+                || item
+                    .elements()
+                    .any(|e| !e.is("w:rPr") && !e.is("w:t") && !e.is(reference) && !e.is("w:tab"))
+                || (item.child(reference).is_some() && item.child("w:t").is_some())
+        }) {
+            return Err(unsupported());
+        }
+        let mut revised = made(p.scope(), "w:p", |w| {
+            w.open("w:p", &[]);
+            crate::export::scholar::write_spans(w, spans);
+            w.close("w:p");
+        });
+        p.items_mut().retain(|item| {
+            item.as_elem()
+                .is_none_or(|e| e.is("w:pPr") || e.child(reference).is_some())
+        });
+        p.items_mut().append(revised.items_mut());
+        editor.put_tree(&part, &tree)?;
+        Ok(())
+    }
+}

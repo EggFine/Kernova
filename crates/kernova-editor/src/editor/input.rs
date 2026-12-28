@@ -548,3 +548,55 @@ impl Editor {
         true
     }
 }
+
+impl Editor {
+    /// A note mark may be superscript text or a numbered drawing imported
+    /// from Word. Include a caret on either edge as well as a selection.
+    pub fn selected_note(&self) -> Option<(Range, bool, String)> {
+        use kernova_document::scholar::{Content, NoteSpan};
+        let (a, b) = self.ordered_selection();
+        if a.block != b.block {
+            return None;
+        }
+        let mut start = 0;
+        let mut previous = None;
+        for r in &self.doc.paragraph(a.block)?.runs {
+            let stop = start + r.text.len();
+            if let Some(Content::Note { end, spans }) = r.props.content()
+                && a.offset >= start
+                && b.offset <= stop
+                && !spans.iter().any(|s| s.text.contains(['\r', '\n']))
+            {
+                let range = Range::new(Position::new(a.block, start), Position::new(a.block, stop));
+                let value = (range, *end, spans.iter().map(NoteSpan::markup).collect());
+                if a.offset < stop {
+                    return Some(value);
+                }
+                previous = Some(value);
+            }
+            if start > a.offset {
+                break;
+            }
+            start = stop;
+        }
+        previous
+    }
+    pub fn revise_note(
+        &mut self,
+        range: Range,
+        end: bool,
+        spans: Vec<kernova_document::scholar::NoteSpan>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.edit(EditKind::Other, window, cx, |tx, s| {
+            tx.format_text(range, |p| {
+                p.typography_mut().content = Some(kernova_document::scholar::Content::Note {
+                    end,
+                    spans: spans.clone(),
+                });
+            })?;
+            Ok(s)
+        })
+    }
+}
