@@ -597,7 +597,7 @@ pub(crate) fn fresh(book: &Workbook, bytes: Vec<u8>) -> Result<Vec<u8>, XlsxErro
     if book
         .sheets()
         .iter()
-        .all(|s| same(None, s) && s.props().pivot.is_none())
+        .all(|s| same(None, s) && s.props().pivot.is_none() && s.props().tables.is_empty())
     {
         return Ok(bytes);
     }
@@ -613,5 +613,6 @@ pub(crate) fn fresh(book: &Workbook, bytes: Vec<u8>) -> Result<Vec<u8>, XlsxErro
         }
     }
     crate::pivots::write(&mut editor, book, "xl/workbook.xml")?;
+    crate::table_objects::write(&mut editor, book, "xl/workbook.xml")?;
     Ok(editor.finish()?.bytes)
 }

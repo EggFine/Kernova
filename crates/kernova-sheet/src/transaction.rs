@@ -306,6 +306,9 @@ impl Tx<'_> {
         let style = self.wb.style(style_id);
         match parse_input_in(text, style.format_code()) {
             Input::Formula(formula) => {
+                if formula.contains('[') {
+                    return self.set_formula(sheet, at, &formula);
+                }
                 let expr = read_formula(&formula)?;
                 let usual = style.number_format.is_none();
                 let taken = usual.then(|| self.wb.format_for(sheet, &expr)).flatten();
@@ -372,8 +375,29 @@ impl Tx<'_> {
         at: CellRef,
         text: &str,
     ) -> Result<(), EditError> {
-        let expr = read_formula(text)?;
         let style = self.style_of(sheet, at)?;
+        if text.contains('[') {
+            let index = crate::structured::Index::new(self.wb.sheets());
+            let expanded = index
+                .expand(
+                    text,
+                    self.wb
+                        .sheet_index(sheet)
+                        .ok_or(EditError::Invalid("工作表不存在。"))?,
+                    at,
+                )
+                .ok_or(EditError::Invalid("请检查表格名称、列名与引用范围。"))?;
+            read_formula(&expanded)?;
+            return self.set_cell(
+                sheet,
+                at,
+                Cell {
+                    style,
+                    ..Cell::formula(text)
+                },
+            );
+        }
+        let expr = read_formula(text)?;
         self.put_formula(sheet, at, &expr, style)
     }
 

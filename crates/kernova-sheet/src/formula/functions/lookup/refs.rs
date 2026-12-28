@@ -206,7 +206,10 @@ pub(super) fn indirect(calc: &mut Calc, args: &[Val]) -> Res<Val> {
     if text.trim_start().starts_with('=') {
         return Err(CellError::Ref);
     }
-    let node = calc.book.compile(&text, calc.own).ok_or(CellError::Ref)?;
+    let node = calc
+        .book
+        .compile(&text, calc.own, calc.sheet)
+        .ok_or(CellError::Ref)?;
     let is_reference = match &node {
         Node::Ref(area) => !matches!(area.sheet, SheetRef::Span(..)),
         Node::Spilled(_) => true,

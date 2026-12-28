@@ -34,6 +34,7 @@ mod cell;
 mod cells;
 mod changes;
 mod chart;
+pub mod cleanup;
 mod comments;
 pub mod csv;
 mod error;
@@ -53,6 +54,7 @@ mod settings;
 mod sheet;
 mod sort;
 mod step;
+pub mod structured;
 mod style;
 #[cfg(test)]
 mod testing;

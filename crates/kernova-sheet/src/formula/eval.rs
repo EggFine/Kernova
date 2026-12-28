@@ -49,6 +49,7 @@ pub(crate) fn evaluable(text: &str) -> Option<super::Expr> {
 /// What the formulas of a workbook are looked up in.
 #[derive(Debug)]
 pub(crate) struct Book {
+    tables: crate::structured::Index,
     /// The places of the sheets, by name in lower case.
     pub sheets: HashMap<String, usize>,
     /// The workbook's defined names, by the name in upper case; `None` for
@@ -62,6 +63,7 @@ pub(crate) struct Book {
 impl Book {
     pub fn new(sheets: &[Sheet], defined: &BTreeMap<String, DefinedName>) -> Book {
         let mut book = Book {
+            tables: crate::structured::Index::new(sheets),
             sheets: sheets
                 .iter()
                 .enumerate()
@@ -92,7 +94,14 @@ impl Book {
             .collect();
     }
 
-    pub fn compile(&self, text: &str, own: CellRef) -> Option<Node> {
+    pub fn compile(&self, text: &str, own: CellRef, sheet: usize) -> Option<Node> {
+        let expanded;
+        let text = if text.contains('[') {
+            expanded = self.tables.expand(text, sheet, own)?;
+            &expanded
+        } else {
+            text
+        };
         let names = Names {
             sheets: &self.sheets,
             defined: &|name| self.defined.contains_key(name),
@@ -1753,7 +1762,7 @@ pub(crate) fn evaluate(
     formula: &str,
 ) -> Option<Vec<Vec<Value>>> {
     let book = Book::new(sheets, defined);
-    let node = book.compile(formula, own)?;
+    let node = book.compile(formula, own, sheet)?;
     let circular = QuickSet::default();
     let calc = Calc::new(sheets, &book, styles)
         .with_spills(spills.clone(), &circular)

@@ -255,6 +255,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         ..Theme::default()
     };
     let mut builder = Workbook::builder();
+    let mut pending_pivots = Vec::new();
     let styles_part = rels.part_of_type(rel_type::STYLES).map(str::to_owned);
     let styles_xml = match &styles_part {
         Some(part) => reader.xml(part)?,
@@ -408,8 +409,8 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             };
             let SheetRead {
                 mut props,
-                mut cells,
-                mut several,
+                cells,
+                several,
                 results,
                 warnings: noted,
             } = read?;
@@ -425,6 +426,17 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             props.name = entry.attr("name").unwrap_or("").to_owned();
             props.hidden = matches!(entry.attr("state"), Some("hidden" | "veryHidden"));
             let mut sheet_rels = sheet_rels;
+            for rel in sheet_rels
+                .list
+                .iter()
+                .filter(|r| !r.external && r.kind.ends_with("/table"))
+            {
+                if let Ok(Some(xml)) = reader.xml(&rel.target)
+                    && let Some(table) = crate::table_objects::parse(&xml)
+                {
+                    props.tables.push(table);
+                }
+            }
             let links: Vec<_> = sheet_rels
                 .list
                 .iter()
@@ -441,10 +453,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
                     .iter()
                     .any(|(at, c)| area.contains(*at) && c.formula_text().is_some())
             {
-                props.pivot = Some(p);
-                cells.retain(|at, _| !area.contains(*at));
-                cells.insert(area.start, Cell::formula(formula));
-                several.push(area.start);
+                pending_pivots.push((builder.sheet_count(), p, area, formula));
                 sheet_rels.list.retain(|r| !r.kind.ends_with("/pivotTable"));
             }
             let index = builder.sheet(props, cells);
@@ -468,8 +477,15 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
         ));
     }
     builder.active(active);
+    let mut workbook = builder.build();
+    for (index, p, area, formula) in pending_pivots {
+        let out = workbook.sheets()[index].id();
+        if !crate::pivots::restore(&mut workbook, out, p, area, &formula)? {
+            warnings.keep("数据透视表", "个", 1);
+        }
+    }
     Ok(Read {
-        workbook: builder.build(),
+        workbook,
         kept: warnings.kept(),
         warnings: warnings.list.into_iter().map(|(_, text)| text).collect(),
         main,

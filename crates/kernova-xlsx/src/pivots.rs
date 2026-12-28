@@ -59,7 +59,7 @@ impl Field {
         let kind = match v {
             Value::Bool(b) => return ("b", u8::from(b).to_string()),
             Value::Empty => "m",
-            Value::Number(_) => "n",
+            Value::Number(n) => return ("n", n.to_string()),
             Value::Text(_) => "s",
             Value::Error(_) => "e",
         };
@@ -413,7 +413,7 @@ pub(crate) fn write(editor: &mut Editor, book: &Workbook, main: &str) -> Result<
             || !bounded(output)
             || !bounded(p.area)
             || p.source == sheet.id()
-            || p.formula(book).is_err()
+            || !matches!(p.formula(book).ok().and_then(|text|kernova_sheet::normalize_formula(&text)),Some(expected) if sheet.cell(ORIGIN).and_then(|c|c.formula_text())==Some(expected.as_str()))
         {
             continue;
         }
@@ -495,4 +495,43 @@ pub(crate) fn write(editor: &mut Editor, book: &Workbook, main: &str) -> Result<
         editor.put_tree(main, &tree)?;
     }
     Ok(())
+}
+
+// A name prefix is not sufficient evidence of ownership. Keep the native
+// table and its cells if today's result differs in any value or dimension.
+pub(crate) fn restore(
+    book: &mut Workbook,
+    output: SheetId,
+    p: Pivot,
+    area: CellRange,
+    formula: &str,
+) -> Result<bool, XlsxError> {
+    use kernova_sheet::Origin;
+    if p.formula(book).ok().as_deref() != Some(formula)
+        || book.spills(output).any(|r| r.intersects(&area))
+    {
+        return Ok(false);
+    }
+    let snapshot = |book: &Workbook| {
+        book.filled_in(output, area)
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(at, v)| (at, v.into_owned()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = snapshot(book);
+    if before.is_empty() {
+        return Ok(false);
+    }
+    let Ok((_, edit)) = book.edit(Origin::User, |tx| {
+        tx.clear_contents(output, area)?;
+        tx.place_pivot(output, p)
+    }) else {
+        return Ok(false);
+    };
+    if book.spill_at(output, ORIGIN) == Some(area) && snapshot(book) == before {
+        return Ok(true);
+    }
+    book.apply(&edit.inverted())
+        .map_err(|e| XlsxError::Invalid(e.to_string()))?;
+    Ok(false)
 }

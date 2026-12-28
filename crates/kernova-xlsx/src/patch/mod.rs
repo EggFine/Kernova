@@ -82,6 +82,7 @@ pub(crate) fn patch(
         formats = used;
         headings = Some(tables);
         crate::pivots::write(&mut editor, now, &base.main)?;
+        crate::table_objects::write(&mut editor, now, &base.main)?;
     }
     let edited = editor.finish()?;
     let (checked, unsettled) = match headings {

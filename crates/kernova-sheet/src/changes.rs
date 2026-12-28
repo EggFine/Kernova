@@ -26,6 +26,7 @@ pub struct Changes {
     pub sheets: SheetChanges,
     /// Whether a defined name came, went or stands for something else.
     pub names: bool,
+    pub tables: bool,
     /// The sheets with a row that is hidden or shown now and was not.
     pub rows_shown: Vec<SheetId>,
     /// The sheets with other merged cells, which arrays cannot spill over.
@@ -70,6 +71,7 @@ impl Changes {
     }
 
     pub(crate) fn set(&mut self, sheet: SheetId, old: &SheetSetting, new: &SheetSetting) {
+        self.tables |= matches!(new, SheetSetting::Tables(_));
         let flat = |setting: &SheetSetting| match setting {
             SheetSetting::RowHeight(_, height) => *height == Some(0.0),
             _ => false,

@@ -208,6 +208,8 @@ pub struct SheetProps {
     /// dynamic formula at A1; native XLSX stores a real pivot cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pivot: Option<crate::analysis::Pivot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<crate::structured::Table>,
     /// 批注: what people say about cells and reply to that.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub comments: BTreeMap<CommentId, Comment<CellRef>>,

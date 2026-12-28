@@ -136,11 +136,25 @@ impl Workbook {
 
 impl Tx<'_> {
     pub fn pivot(&mut self, pivot: Pivot) -> Result<SheetId, EditError> {
-        let formula = pivot.formula(self.workbook())?;
         let output = self.add_sheet(None, None)?;
-        self.set_formula(output, CellRef::new(0, 0), &formula)?;
-        self.set(output, crate::settings::SheetSetting::Pivot(Some(pivot)))?;
+        self.place_pivot(output, pivot)?;
         Ok(output)
+    }
+    /// Attach an imported pivot to its original sheet, at an empty A1.
+    pub fn place_pivot(&mut self, output: SheetId, pivot: Pivot) -> Result<(), EditError> {
+        let formula = pivot.formula(self.workbook())?;
+        let at = CellRef::new(0, 0);
+        if pivot.source == output
+            || self
+                .workbook()
+                .sheet(output)
+                .and_then(|s| s.cell(at))
+                .is_some_and(|c| !matches!(c.content, crate::CellContent::Value(Value::Empty)))
+        {
+            return Err(EditError::Invalid("目标必须是另一张表的空白区域。"));
+        }
+        self.set_formula(output, at, &formula)?;
+        self.set(output, crate::settings::SheetSetting::Pivot(Some(pivot)))
     }
     pub fn update_pivot(&mut self, output: SheetId, pivot: Pivot) -> Result<(), EditError> {
         let formula = pivot.formula(self.workbook())?;

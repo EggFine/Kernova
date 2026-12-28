@@ -218,7 +218,7 @@ fn formula(
     };
     let at = range.start.offset(row as i64, col as i64)?;
     let text = calc.sheets.get(*sheet)?.cell(at)?.formula_text()?;
-    Some((Arc::new(calc.book.compile(text, at)?), *sheet, at))
+    Some((Arc::new(calc.book.compile(text, at, *sheet)?), *sheet, at))
 }
 
 /// What a criteria formula says of the record `down` rows below the first.

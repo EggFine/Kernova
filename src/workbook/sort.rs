@@ -702,7 +702,19 @@ impl WorkbookWindow {
                     .tooltip("按单元格值自动突出显示，或清除选区中的规则")
                     .on_click(cx.listener(|this, _, w, cx| this.ask_highlight(w, cx))),
             );
-        vec![group, analysis]
+        let tools = RibbonGroup::new("data-tools", "数据工具")
+            .icon(IconName::Grid3x3)
+            .child(
+                neo_ui::ribbon::RibbonButton::new("create-table", IconName::Grid3x3, "创建表格")
+                    .tooltip("将带标题的区域转换为可按列名引用的表格")
+                    .on_click(cx.listener(|this, _, w, cx| this.ask_table(w, cx))),
+            )
+            .child(
+                neo_ui::ribbon::RibbonButton::new("cleanup", IconName::ListFilter, "清洗数据")
+                    .tooltip("去除空格、转数字、分列或删除重复行")
+                    .on_click(cx.listener(|this, _, w, cx| this.ask_cleanup(w, cx))),
+            );
+        vec![group, analysis, tools]
     }
 
     /// 开始's 排序和筛选 menu.
@@ -1282,6 +1294,60 @@ pub(super) fn bind_keys(cx: &mut App) {
 }
 
 impl WorkbookWindow {
+    fn ask_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.before_dialog(window, cx);
+        let (sheet, range, _) = self.sort_target(cx);
+        let weak = cx.weak_entity();
+        crate::entry::open(
+            "创建表格",
+            [("名称（选区首行作为列名）", String::new())],
+            window,
+            cx,
+            move |v, w, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.edit_sheets("无法创建表格", w, cx, |tx| {
+                        tx.create_table(sheet, range, v[0].trim()).map(|_| None)
+                    })
+                });
+                Ok(())
+            },
+        );
+    }
+    fn ask_cleanup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use kernova_sheet::cleanup::Cleanup;
+        self.before_dialog(window, cx);
+        let sheet = self.sheet_grid(cx).sheet;
+        let range = to_cell_range(self.grid.read(cx).selection().last());
+        let weak = cx.weak_entity();
+        crate::entry::open(
+            "清洗所选数据",
+            [
+                ("操作（去空格、转数字、去重或分列）", "去空格".into()),
+                ("分列符（单个字符，去重保留首行标题）", ",".into()),
+            ],
+            window,
+            cx,
+            move |v, w, cx| {
+                let op = match v[0].trim() {
+                    "去空格" => Cleanup::Trim,
+                    "转数字" => Cleanup::Numbers,
+                    "去重" => Cleanup::Distinct,
+                    "分列" if v[1].chars().count() == 1 => {
+                        Cleanup::Split(v[1].chars().next().unwrap())
+                    }
+                    "分列" => return Err("请输入一个分列字符。".into()),
+                    _ => return Err("请选择列出的操作。".into()),
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    this.edit_sheets("无法清洗数据", w, cx, |tx| {
+                        tx.cleanup(sheet, range, op).map(|_| None)
+                    })
+                });
+                Ok(())
+            },
+        );
+    }
+
     fn ask_pivot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use kernova_sheet::analysis::{Aggregate, Pivot};
         self.before_dialog(window, cx);

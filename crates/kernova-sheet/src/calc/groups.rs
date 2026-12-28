@@ -22,8 +22,8 @@ pub(crate) struct Code {
 
 impl Code {
     /// Reads the formula of a cell; `None` if Kernova cannot evaluate it.
-    pub fn read(text: &str, at: CellRef, book: &Book) -> Option<Code> {
-        let node = Arc::new(book.compile(text, at)?);
+    pub fn read(text: &str, at: CellRef, book: &Book, sheet: usize) -> Option<Code> {
+        let node = Arc::new(book.compile(text, at, sheet)?);
         let reads = reads(&node, book);
         Some(Code {
             node,
@@ -357,7 +357,7 @@ impl Groups {
                 group.last = at.row;
                 continue;
             }
-            if let Some(code) = Code::read(text, at, book) {
+            if let Some(code) = Code::read(text, at, book, sheet) {
                 let id = self.add(Group {
                     sheet,
                     col: at.col,
@@ -502,7 +502,7 @@ impl Groups {
             note(fresh, run);
             return;
         }
-        if let Some(code) = Code::read(text, CellRef::new(row, col), book) {
+        if let Some(code) = Code::read(text, CellRef::new(row, col), book, sheet) {
             let id = self.add(Group {
                 sheet,
                 col,

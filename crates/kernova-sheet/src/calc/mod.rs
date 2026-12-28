@@ -286,7 +286,7 @@ impl Engine {
             _ => false,
         };
         let shifted = shifted || changes.moves.iter().any(sorted);
-        if shifted || !changes.sheets.is_empty() || (self.circular && !manual) {
+        if shifted || changes.tables || !changes.sheets.is_empty() || (self.circular && !manual) {
             if manual {
                 self.load(parts);
                 self.stale = true;

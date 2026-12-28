@@ -17,6 +17,7 @@ mod export;
 mod import;
 mod patch;
 mod pivots;
+mod table_objects;
 mod visuals;
 mod vocab;
 mod xstring;

@@ -285,3 +285,46 @@ fn a_million_cells_sorted() {
     }
     println!("everything: {:.1} ms", everything(&mut wb));
 }
+
+#[test]
+#[ignore = "allocates a million rows; run on a development machine with --ignored --nocapture"]
+fn a_million_rows_with_structured_references() {
+    use kernova_sheet::{Cell, SheetProps, Value};
+    let start = Instant::now();
+    let mut builder = Workbook::builder();
+    let rows = (0..=1_000_000).map(|row| {
+        (
+            CellRef::new(row, 0),
+            Cell::value(if row == 0 {
+                Value::Text("金额".into())
+            } else {
+                Value::Number(1.)
+            }),
+        )
+    });
+    builder.sheet(
+        SheetProps {
+            name: "销售".into(),
+            ..Default::default()
+        },
+        rows,
+    );
+    let mut book = builder.build();
+    let sheet = book.active();
+    let loaded = start.elapsed();
+    book.edit(Origin::User, |tx| {
+        tx.create_table(sheet, "A1:A1000001".parse().unwrap(), "订单")?;
+        tx.set_formula(sheet, at("B1"), "SUM(订单[金额])")
+    })
+    .unwrap();
+    assert_eq!(book.value(sheet, at("B1")), Value::Number(1_000_000.));
+    let calculated = start.elapsed();
+    book.edit(Origin::User, |tx| tx.set_input(sheet, at("A1000001"), "3"))
+        .unwrap();
+    assert_eq!(book.value(sheet, at("B1")), Value::Number(1_000_002.));
+    eprintln!(
+        "1M rows, load {loaded:?}, SUM {:?}, change last row {:?}",
+        calculated - loaded,
+        start.elapsed() - calculated
+    );
+}

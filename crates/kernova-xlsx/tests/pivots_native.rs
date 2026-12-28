@@ -203,3 +203,41 @@ fn combo_secondary_trendline_and_visual_rules_keep_excel_markup() {
     let doc = import(&bytes).unwrap();
     assert_eq!(doc.workbook.sheet(id).unwrap().props().visuals, changed);
 }
+
+#[test]
+fn table_formulas_recalculate_after_open_and_patch() {
+    let mut b = Workbook::new();
+    let id = b.active();
+    let at = |s: &str| s.parse::<CellRef>().unwrap();
+    b.edit(Origin::User, |tx| {
+        for (addr, input) in [("A1", "数量"), ("B1", "小计"), ("A2", "3"), ("A3", "6")] {
+            tx.set_input(id, at(addr), input)?;
+        }
+        tx.create_table(id, "A1:B3".parse().unwrap(), "订单")?;
+        for a in ["B2", "B3"] {
+            tx.set_input(id, at(a), "=订单[[#This Row],[数量]]*10")?;
+        }
+        tx.set_input(id, at("C1"), "=SUM(订单[小计])")
+    })
+    .unwrap();
+    let bytes = export(&b).unwrap();
+    if let Ok(dir) = std::env::var("KERNOVA_TEST_PIVOTS") {
+        std::fs::write(format!("{dir}/table.xlsx"), &bytes).unwrap();
+    }
+    assert!(part(&bytes, "xl/tables/table1.xml").contains("订单"));
+    let mut b = import(&bytes).unwrap().workbook;
+    assert_eq!(b.sheet(id).unwrap().props().tables.len(), 1);
+    assert_eq!(b.value(id, at("C1")), Value::Number(90.));
+    b.edit(Origin::User, |tx| tx.set_input(id, at("A2"), "5"))
+        .unwrap();
+    assert_eq!(b.value(id, at("C1")), Value::Number(110.));
+    let bytes = export(&b).unwrap();
+    assert_eq!(
+        part(&bytes, "xl/worksheets/sheet1.xml")
+            .matches("<tablePart ")
+            .count(),
+        1
+    );
+    let back = import(&bytes).unwrap().workbook;
+    assert_eq!(back.value(id, at("C1")), Value::Number(110.));
+}

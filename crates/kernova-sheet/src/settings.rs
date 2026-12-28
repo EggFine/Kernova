@@ -33,6 +33,7 @@ pub enum SheetSetting {
     Highlights(Vec<crate::analysis::Highlight>),
     Visuals(Vec<crate::analysis::VisualRule>),
     Pivot(Option<crate::analysis::Pivot>),
+    Tables(Vec<crate::structured::Table>),
     /// A comment on a cell or a reply, `None` where there is none.
     Comment(CommentId, Option<Box<CellComment>>),
     /// The note on a cell.
@@ -66,6 +67,7 @@ impl SheetSetting {
             GridlinesHidden(_) => GridlinesHidden(props.gridlines_hidden),
             HeadingsHidden(_) => HeadingsHidden(props.headings_hidden),
             Zoom(_) => Zoom(props.zoom),
+            Tables(_) => Tables(props.tables.clone()),
             Pivot(_) => Pivot(props.pivot),
             Visuals(_) => Visuals(props.visuals.clone()),
             Highlights(_) => Highlights(props.highlights.clone()),
@@ -99,6 +101,7 @@ impl SheetSetting {
             GridlinesHidden(hidden) => props.gridlines_hidden = *hidden,
             HeadingsHidden(hidden) => props.headings_hidden = *hidden,
             Zoom(zoom) => props.zoom = *zoom,
+            Tables(tables) => props.tables = tables.clone(),
             Pivot(p) => props.pivot = *p,
             Visuals(rules) => props.visuals = rules.clone(),
             Highlights(rules) => props.highlights = rules.clone(),
@@ -166,6 +169,36 @@ impl SheetSetting {
             Filter(Some(filter)) => {
                 here(Filter(follow_filter(change, sheet, filter).map(Box::new)))
             }
+            Tables(items) => here(Tables(
+                items
+                    .iter()
+                    .filter_map(|t| {
+                        let range = follow_range(change, sheet, t.range)?;
+                        let mut columns = vec![String::new(); range.cols() as usize];
+                        for (i, name) in t.columns.iter().enumerate() {
+                            if let Some((s, after)) = change.cell(
+                                sheet,
+                                CellRef::new(t.range.start.row, t.range.start.col + i as u32),
+                            ) && s == sheet
+                                && (range.start.col..=range.end.col).contains(&after.col)
+                            {
+                                columns[(after.col - range.start.col) as usize] = name.clone();
+                            }
+                        }
+                        for (n, name) in columns.iter_mut().enumerate() {
+                            if name.is_empty() {
+                                *name = format!("Column{}", n + 1);
+                            }
+                        }
+                        let table = crate::structured::Table {
+                            columns,
+                            range,
+                            ..t.clone()
+                        };
+                        table.valid().then_some(table)
+                    })
+                    .collect(),
+            )),
             Pivot(Some(p)) => {
                 let range = follow_range(change, p.source, p.area);
                 let column = |col| {
@@ -294,6 +327,7 @@ impl SheetProps {
             highlights,
             visuals,
             pivot,
+            tables,
             comments,
             notes,
         } = self;
@@ -332,6 +366,7 @@ impl SheetProps {
         );
         note(*zoom != new.zoom, Zoom(None));
         note(*filter != new.filter, Filter(None));
+        note(*tables != new.tables, Tables(Vec::new()));
         note(*pivot != new.pivot, Pivot(None));
         note(*visuals != new.visuals, Visuals(Vec::new()));
         note(*highlights != new.highlights, Highlights(Vec::new()));
