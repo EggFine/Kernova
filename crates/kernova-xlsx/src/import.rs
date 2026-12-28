@@ -344,6 +344,10 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             found.push((tab, entry, rel.target.clone()));
         }
     }
+    let sheet_names: Vec<_> = found
+        .iter()
+        .map(|(_, entry, _)| entry.attr("name").unwrap_or("").to_owned())
+        .collect();
     let text_left = AtomicI64::new(MAX_CELL_TEXT);
     let highlight_colors: Vec<Option<u32>> = styles_xml
         .as_ref()
@@ -404,8 +408,8 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             };
             let SheetRead {
                 mut props,
-                cells,
-                several,
+                mut cells,
+                mut several,
                 results,
                 warnings: noted,
             } = read?;
@@ -420,6 +424,29 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
             let sheet_rels = reader.package.relationships(part)?;
             props.name = entry.attr("name").unwrap_or("").to_owned();
             props.hidden = matches!(entry.attr("state"), Some("hidden" | "veryHidden"));
+            let mut sheet_rels = sheet_rels;
+            let links: Vec<_> = sheet_rels
+                .list
+                .iter()
+                .filter(|r| !r.external && r.kind.ends_with("/pivotTable"))
+                .collect();
+            if links.len() == 1
+                && let Ok(Some(t)) = reader.xml(&links[0].target)
+                && let Ok(rels) = reader.package.relationships(&links[0].target)
+                && let Some(cache) = rels.part_of_type("/pivotCacheDefinition")
+                && let Ok(Some(def)) = reader.xml(cache)
+                && let Some((p, area, formula)) = crate::pivots::parse(&t, &def, &sheet_names)
+                && p.source.0 != builder.sheet_count() as u64 + 1
+                && !cells
+                    .iter()
+                    .any(|(at, c)| area.contains(*at) && c.formula_text().is_some())
+            {
+                props.pivot = Some(p);
+                cells.retain(|at, _| !area.contains(*at));
+                cells.insert(area.start, Cell::formula(formula));
+                several.push(area.start);
+                sheet_rels.list.retain(|r| !r.kind.ends_with("/pivotTable"));
+            }
             let index = builder.sheet(props, cells);
             reader.note_parts(&sheet_rels.list, &mut warnings, &mut builder, index);
             builder.several(index, several);
@@ -1405,6 +1432,12 @@ fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead,
         };
         for rule in cf.children_named("x:cfRule") {
             use kernova_sheet::analysis::{Comparison, Highlight};
+            if let Some(visual) = crate::visuals::read(rule) {
+                props
+                    .visuals
+                    .push(kernova_sheet::analysis::VisualRule { range, visual });
+                continue;
+            }
             if rule.attr("type") == Some("cellIs")
                 && let Some(comparison) = Comparison::ALL
                     .into_iter()
@@ -1438,7 +1471,7 @@ fn read_sheet(part: &str, bytes: &[u8], shared: Shared<'_>) -> Result<SheetRead,
     }
     recognized.sort_by_key(|v| v.0);
     props.highlights = recognized.into_iter().map(|v| v.1).collect();
-    note_unshown(xml, warnings, props.highlights.len());
+    note_unshown(xml, warnings, props.highlights.len() + props.visuals.len());
     props.filter = filter;
     Ok(SheetRead {
         props,

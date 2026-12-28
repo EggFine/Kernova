@@ -1071,7 +1071,7 @@ pub(super) fn highlights(
     styles: &mut super::styles::Styles<'_>,
 ) {
     let scope = root.scope().clone();
-    // Retain unsupported Excel rules (data bars, icon sets and formulas)
+    // Retain unsupported Excel rules (custom thresholds and formulas)
     // even if their target range overlaps one of our numeric rules.
     for cf in root
         .elements_mut()
@@ -1081,6 +1081,14 @@ pub(super) fn highlights(
             continue;
         };
         cf.items_mut().retain(|item| {
+            if let Some(rule) = item.as_elem().filter(|i| i.is("x:cfRule"))
+                && let Some(visual) = crate::visuals::read(&rule.to_xml())
+            {
+                return !base
+                    .visuals
+                    .iter()
+                    .any(|v| v.range == range && v.visual == visual);
+            }
             let Some(rule) = item
                 .as_elem()
                 .filter(|r| r.is("x:cfRule") && r.attr("type") == Some("cellIs"))
@@ -1123,5 +1131,17 @@ pub(super) fn highlights(
                 .holding(rule),
             WORKSHEET,
         );
+    }
+    for (i, v) in now.visuals.iter().enumerate() {
+        let mut xml = kernova_ooxml::xml::Writer::fragment();
+        crate::visuals::write(
+            &mut xml,
+            v.visual,
+            u64::from(priority) + (now.highlights.len() + i + 1) as u64,
+        );
+        let mut cf = Elem::new(&scope, "x:conditionalFormatting").with("sqref", a1(v.range));
+        cf.items_mut()
+            .extend(kernova_ooxml::tree::fragment(&xml.finish(), "x", &scope));
+        root.insert_ordered(cf, WORKSHEET);
     }
 }

@@ -1050,8 +1050,13 @@ impl PresentationWindow {
                 if known.is_some_and(|known| known.is_outdated(&path)) {
                     return Ok(None);
                 }
+                let previous = crate::versions::prepare(&path);
                 let saved = kernova_format::presentation::save(&path, file.format, &presentation)?;
-                Ok(Some((saved, FileStamp::of(&path))))
+                Ok(Some((
+                    saved,
+                    FileStamp::of(&path),
+                    crate::versions::finish(previous),
+                )))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1060,7 +1065,8 @@ impl PresentationWindow {
                 this.busy = false;
                 match result {
                     Ok(None) => this.ask_about_other_changes(file, then_close, window, cx),
-                    Ok(Some((saved, stamp))) => {
+                    Ok(Some((saved, stamp,warning))) => {
+                        if let Some(message)=warning{this.notify(neo_ui::Toast::warning(message),window,cx);}
                         crate::state::update(cx, |state| state.recent.add(&file.path));
                         file.stamp = stamp;
                         this.file = Some(file);

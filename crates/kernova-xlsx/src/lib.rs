@@ -16,6 +16,8 @@ mod colors;
 mod export;
 mod import;
 mod patch;
+mod pivots;
+mod visuals;
 mod vocab;
 mod xstring;
 

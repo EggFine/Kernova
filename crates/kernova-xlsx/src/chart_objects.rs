@@ -45,11 +45,12 @@ fn supported(object: &Object) -> bool {
     let Some(chart) = object.chart() else {
         return false;
     };
-    chart.groups.len() == 1
-        && matches!(
-            chart.groups[0].kind,
-            Kind::Bar(_) | Kind::Line(_) | Kind::Scatter | Kind::Pie(_)
-        )
+    (chart.groups.len() > 1 && chart.parts().is_some())
+        || chart.groups.len() == 1
+            && matches!(
+                chart.groups[0].kind,
+                Kind::Bar(_) | Kind::Line(_) | Kind::Area(_) | Kind::Scatter | Kind::Pie(_)
+            )
 }
 fn val(w: &mut Writer, tag: &str, value: &str) {
     w.empty(tag, &[("val", value)])
@@ -143,130 +144,188 @@ fn xml(chart: &Chart, palette: &kernova_sheet::Palette) -> Vec<u8> {
         }
     }
     w.open("c:plotArea", &[]);
-    let group = &chart.groups[0];
-    let scatter = matches!(group.kind, Kind::Scatter);
-    let pie = matches!(group.kind, Kind::Pie(_));
-    let horizontal = matches!(&group.kind,Kind::Bar(b) if b.sideways);
-    let grouping = |g: Grouping, standard| match g {
-        Grouping::Standard => standard,
-        Grouping::Stacked => "stacked",
-        Grouping::Percent => "percentStacked",
-    };
-    let tag = match &group.kind {
-        Kind::Bar(b) => {
-            w.open("c:barChart", &[]);
-            val(&mut w, "c:barDir", if horizontal { "bar" } else { "col" });
-            val(&mut w, "c:grouping", grouping(b.grouping, "clustered"));
-            "c:barChart"
-        }
-        Kind::Line(l) => {
-            w.open("c:lineChart", &[]);
-            val(&mut w, "c:grouping", grouping(l.grouping, "standard"));
-            "c:lineChart"
-        }
-        Kind::Pie(_) => {
-            w.open("c:pieChart", &[]);
-            "c:pieChart"
-        }
-        _ => {
-            w.open("c:scatterChart", &[]);
-            val(&mut w, "c:scatterStyle", "marker");
-            "c:scatterChart"
-        }
-    };
-    val(
-        &mut w,
-        "c:varyColors",
-        if group.vary_colors || pie { "1" } else { "0" },
-    );
-    for (i, s) in group.series.iter().enumerate() {
-        w.open("c:ser", &[]);
-        val(&mut w, "c:idx", &i.to_string());
-        val(&mut w, "c:order", &i.to_string());
-        if !s.name.source.is_empty() || !s.name.text.is_empty() {
-            w.open("c:tx", &[]);
-            if s.name.source.is_empty() {
-                text(&mut w, "c:v", &s.name.text);
-            } else {
-                data(
-                    &mut w,
-                    &s.name.source,
-                    None,
-                    std::iter::once(Some(s.name.text.clone())),
-                );
+    let primary = chart.groups[0].axes.clone();
+    let mut planes = Vec::new();
+    let mut index = 0usize;
+    for group in &chart.groups {
+        let secondary = !group.axes.is_empty() && group.axes != primary;
+        let (category, value) = if secondary { ("3", "4") } else { ("1", "2") };
+        let scatter = matches!(group.kind, Kind::Scatter);
+        let pie = matches!(group.kind, Kind::Pie(_));
+        let horizontal = matches!(&group.kind,Kind::Bar(b) if b.sideways);
+        let grouping = |g: Grouping, standard| match g {
+            Grouping::Standard => standard,
+            Grouping::Stacked => "stacked",
+            Grouping::Percent => "percentStacked",
+        };
+        let tag = match &group.kind {
+            Kind::Bar(b) => {
+                w.open("c:barChart", &[]);
+                val(&mut w, "c:barDir", if horizontal { "bar" } else { "col" });
+                val(&mut w, "c:grouping", grouping(b.grouping, "clustered"));
+                "c:barChart"
             }
-            w.close("c:tx");
-        }
-        // A new workbook need not have a theme part. Depending on a
-        // reader's default accents can produce a white plot and legend.
-        let color = |point| chart.series_ink(group, s, point).resolved(palette).to_hex();
-        let ink = color(None);
-        let linear = scatter || matches!(group.kind, Kind::Line(_));
-        w.open("c:spPr", &[]);
-        if linear {
-            w.open("a:ln", &[("w", "28575")]);
-            if scatter {
-                w.empty("a:noFill", &[]);
+            Kind::Line(l) => {
+                w.open("c:lineChart", &[]);
+                val(&mut w, "c:grouping", grouping(l.grouping, "standard"));
+                "c:lineChart"
+            }
+            Kind::Area(area) => {
+                w.open("c:areaChart", &[]);
+                val(&mut w, "c:grouping", grouping(area.grouping, "standard"));
+                "c:areaChart"
+            }
+            Kind::Pie(_) => {
+                w.open("c:pieChart", &[]);
+                "c:pieChart"
+            }
+            _ => {
+                w.open("c:scatterChart", &[]);
+                val(&mut w, "c:scatterStyle", "marker");
+                "c:scatterChart"
+            }
+        };
+        val(
+            &mut w,
+            "c:varyColors",
+            if group.vary_colors || pie { "1" } else { "0" },
+        );
+        for s in &group.series {
+            let i = index;
+            index += 1;
+            w.open("c:ser", &[]);
+            val(&mut w, "c:idx", &i.to_string());
+            val(&mut w, "c:order", &i.to_string());
+            if !s.name.source.is_empty() || !s.name.text.is_empty() {
+                w.open("c:tx", &[]);
+                if s.name.source.is_empty() {
+                    text(&mut w, "c:v", &s.name.text);
+                } else {
+                    data(
+                        &mut w,
+                        &s.name.source,
+                        None,
+                        std::iter::once(Some(s.name.text.clone())),
+                    );
+                }
+                w.close("c:tx");
+            }
+            // A new workbook need not have a theme part. Depending on a
+            // reader's default accents can produce a white plot and legend.
+            let color = |point| chart.series_ink(group, s, point).resolved(palette).to_hex();
+            let ink = color(None);
+            let linear = scatter || matches!(group.kind, Kind::Line(_));
+            w.open("c:spPr", &[]);
+            if linear {
+                w.open("a:ln", &[("w", "28575")]);
+                if scatter {
+                    w.empty("a:noFill", &[]);
+                } else {
+                    solid(&mut w, &ink);
+                }
+                w.close("a:ln");
             } else {
                 solid(&mut w, &ink);
             }
-            w.close("a:ln");
-        } else {
-            solid(&mut w, &ink);
-        }
-        w.close("c:spPr");
-        if linear {
-            w.open("c:marker", &[]);
-            val(&mut w, "c:symbol", "circle");
-            w.open("c:spPr", &[]);
-            solid(&mut w, &ink);
             w.close("c:spPr");
-            w.close("c:marker");
-        } else if group.vary_colors || !s.points.is_empty() {
-            for n in 0..s.values.values.len() {
-                if !group.vary_colors && !s.points.contains_key(&(n as u32)) {
-                    continue;
-                }
-                w.open("c:dPt", &[]);
-                val(&mut w, "c:idx", &n.to_string());
+            if linear {
+                w.open("c:marker", &[]);
+                val(&mut w, "c:symbol", "circle");
                 w.open("c:spPr", &[]);
-                solid(&mut w, &color(Some(n)));
+                solid(&mut w, &ink);
                 w.close("c:spPr");
-                w.close("c:dPt");
+                w.close("c:marker");
+            } else if group.vary_colors || !s.points.is_empty() {
+                for n in 0..s.values.values.len() {
+                    if !group.vary_colors && !s.points.contains_key(&(n as u32)) {
+                        continue;
+                    }
+                    w.open("c:dPt", &[]);
+                    val(&mut w, "c:idx", &n.to_string());
+                    w.open("c:spPr", &[]);
+                    solid(&mut w, &color(Some(n)));
+                    w.close("c:spPr");
+                    w.close("c:dPt");
+                }
+            }
+            if !pie {
+                for line in &s.trendlines {
+                    use kernova_chart::model::Trend;
+                    w.open("c:trendline", &[]);
+                    if let Some(name) = &line.name {
+                        text(&mut w, "c:name", name);
+                    }
+                    let kind = match line.trend {
+                        Trend::Linear => "linear",
+                        Trend::Exponential => "exp",
+                        Trend::Logarithmic => "log",
+                        Trend::Power => "power",
+                        Trend::Polynomial(_) => "poly",
+                        Trend::MovingAverage(_) => "movingAvg",
+                    };
+                    val(&mut w, "c:trendlineType", kind);
+                    match line.trend {
+                        Trend::Polynomial(order) => {
+                            val(&mut w, "c:order", &order.clamp(2, 6).to_string())
+                        }
+                        Trend::MovingAverage(period) => {
+                            val(&mut w, "c:period", &period.clamp(2, 255).to_string())
+                        }
+                        _ => {}
+                    }
+                    for (key, n) in [("c:forward", line.forward), ("c:backward", line.backward)] {
+                        if n > 0. && n.is_finite() {
+                            val(&mut w, key, &n.to_string());
+                        }
+                    }
+                    if let Some(n) = line.intercept.filter(|n| n.is_finite()) {
+                        val(&mut w, "c:intercept", &n.to_string());
+                    }
+                    if line.show_r_squared {
+                        val(&mut w, "c:dispRSqr", "1");
+                    }
+                    if line.show_equation {
+                        val(&mut w, "c:dispEq", "1");
+                    }
+                    w.close("c:trendline");
+                }
+            }
+            let (x, y) = if scatter {
+                ("c:xVal", "c:yVal")
+            } else {
+                ("c:cat", "c:val")
+            };
+            match &s.categories {
+                Categories::Names { source, levels } if !scatter && !levels.is_empty() => {
+                    w.open(x, &[]);
+                    data(&mut w, source, None, levels[0].iter().cloned());
+                    w.close(x);
+                }
+                Categories::Numbers(n) => {
+                    w.open(x, &[]);
+                    numbers(&mut w, n);
+                    w.close(x);
+                }
+                _ => {}
+            }
+            w.open(y, &[]);
+            numbers(&mut w, &s.values);
+            w.close(y);
+            w.close("c:ser");
+        }
+        if !pie {
+            val(&mut w, "c:axId", category);
+            val(&mut w, "c:axId", value);
+            if !planes.iter().any(|&(id, _, _, _, _)| id == category) {
+                planes.push((category, value, horizontal, scatter, secondary));
             }
         }
-        let (x, y) = if scatter {
-            ("c:xVal", "c:yVal")
-        } else {
-            ("c:cat", "c:val")
-        };
-        match &s.categories {
-            Categories::Names { source, levels } if !scatter && !levels.is_empty() => {
-                w.open(x, &[]);
-                data(&mut w, source, None, levels[0].iter().cloned());
-                w.close(x);
-            }
-            Categories::Numbers(n) => {
-                w.open(x, &[]);
-                numbers(&mut w, n);
-                w.close(x);
-            }
-            _ => {}
-        }
-        w.open(y, &[]);
-        numbers(&mut w, &s.values);
-        w.close(y);
-        w.close("c:ser");
+        w.close(tag);
     }
-    if !pie {
-        val(&mut w, "c:axId", "1");
-        val(&mut w, "c:axId", "2");
-    }
-    w.close(tag);
-    if !pie {
+    for (category, value, horizontal, scatter, secondary) in planes {
         for (cat, id, other, on_left) in [
-            (!scatter, "1", "2", horizontal),
-            (false, "2", "1", !horizontal),
+            (!scatter, category, value, horizontal),
+            (false, value, category, !horizontal),
         ] {
             let tag = if cat { "c:catAx" } else { "c:valAx" };
             w.open(tag, &[]);
@@ -274,13 +333,26 @@ fn xml(chart: &Chart, palette: &kernova_sheet::Palette) -> Vec<u8> {
             w.open("c:scaling", &[]);
             val(&mut w, "c:orientation", "minMax");
             w.close("c:scaling");
-            val(&mut w, "c:delete", "0");
-            val(&mut w, "c:axPos", if on_left { "l" } else { "b" });
+            val(&mut w, "c:delete", if secondary && cat { "1" } else { "0" });
+            val(
+                &mut w,
+                "c:axPos",
+                match (on_left, secondary) {
+                    (true, false) => "l",
+                    (false, false) => "b",
+                    (true, true) => "r",
+                    (false, true) => "t",
+                },
+            );
             if id == "2" {
                 w.empty("c:majorGridlines", &[]);
             }
             val(&mut w, "c:crossAx", other);
-            val(&mut w, "c:crosses", "autoZero");
+            val(
+                &mut w,
+                "c:crosses",
+                if secondary { "max" } else { "autoZero" },
+            );
             w.close(tag);
         }
     }
@@ -522,7 +594,11 @@ pub(crate) fn attach(
     Ok(())
 }
 pub(crate) fn fresh(book: &Workbook, bytes: Vec<u8>) -> Result<Vec<u8>, XlsxError> {
-    if book.sheets().iter().all(|s| same(None, s)) {
+    if book
+        .sheets()
+        .iter()
+        .all(|s| same(None, s) && s.props().pivot.is_none())
+    {
         return Ok(bytes);
     }
     let mut editor = Editor::open(&bytes)?;
@@ -536,5 +612,6 @@ pub(crate) fn fresh(book: &Workbook, bytes: Vec<u8>) -> Result<Vec<u8>, XlsxErro
             editor.put_tree(&part, &t)?;
         }
     }
+    crate::pivots::write(&mut editor, book, "xl/workbook.xml")?;
     Ok(editor.finish()?.bytes)
 }

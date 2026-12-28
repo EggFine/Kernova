@@ -992,6 +992,14 @@ fn worksheet(
             w.close("conditionalFormatting");
         }
     }
+    for (i, rule) in props.visuals.iter().enumerate() {
+        w.open(
+            "conditionalFormatting",
+            &[("sqref", &format!("{}:{}", rule.range.start, rule.range.end))],
+        );
+        crate::visuals::write(&mut w, rule.visual, (i + 1 + props.highlights.len()) as u64);
+        w.close("conditionalFormatting");
+    }
     if props.page.gridlines {
         w.empty("printOptions", &[("gridLines", "1")]);
     }

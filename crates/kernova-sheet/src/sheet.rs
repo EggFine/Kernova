@@ -202,6 +202,12 @@ pub struct SheetProps {
     pub filter: Option<AutoFilter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub highlights: Vec<crate::analysis::Highlight>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visuals: Vec<crate::analysis::VisualRule>,
+    /// A pivot owned by this result sheet. Its visible values come from the
+    /// dynamic formula at A1; native XLSX stores a real pivot cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<crate::analysis::Pivot>,
     /// 批注: what people say about cells and reply to that.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub comments: BTreeMap<CommentId, Comment<CellRef>>,

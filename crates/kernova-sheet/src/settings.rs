@@ -31,6 +31,8 @@ pub enum SheetSetting {
     Zoom(Option<u16>),
     Filter(Option<Box<AutoFilter>>),
     Highlights(Vec<crate::analysis::Highlight>),
+    Visuals(Vec<crate::analysis::VisualRule>),
+    Pivot(Option<crate::analysis::Pivot>),
     /// A comment on a cell or a reply, `None` where there is none.
     Comment(CommentId, Option<Box<CellComment>>),
     /// The note on a cell.
@@ -64,6 +66,8 @@ impl SheetSetting {
             GridlinesHidden(_) => GridlinesHidden(props.gridlines_hidden),
             HeadingsHidden(_) => HeadingsHidden(props.headings_hidden),
             Zoom(_) => Zoom(props.zoom),
+            Pivot(_) => Pivot(props.pivot),
+            Visuals(_) => Visuals(props.visuals.clone()),
             Highlights(_) => Highlights(props.highlights.clone()),
             Filter(_) => Filter(props.filter.clone().map(Box::new)),
             Comment(id, _) => Comment(*id, props.comments.get(id).cloned().map(Box::new)),
@@ -95,6 +99,8 @@ impl SheetSetting {
             GridlinesHidden(hidden) => props.gridlines_hidden = *hidden,
             HeadingsHidden(hidden) => props.headings_hidden = *hidden,
             Zoom(zoom) => props.zoom = *zoom,
+            Pivot(p) => props.pivot = *p,
+            Visuals(rules) => props.visuals = rules.clone(),
             Highlights(rules) => props.highlights = rules.clone(),
             Filter(filter) => props.filter = filter.as_deref().cloned(),
             Comment(id, Some(comment)) => {
@@ -135,6 +141,17 @@ impl SheetSetting {
                 Some((sheet, Note(now, note)))
             }
             Page(page) => here(Page(Box::new(follow_page(change, sheet, page)))),
+            Visuals(rules) => here(Visuals(
+                rules
+                    .iter()
+                    .filter_map(|r| {
+                        Some(crate::analysis::VisualRule {
+                            range: follow_range(change, sheet, r.range)?,
+                            ..*r
+                        })
+                    })
+                    .collect(),
+            )),
             Highlights(rules) => here(Highlights(
                 rules
                     .iter()
@@ -149,7 +166,30 @@ impl SheetSetting {
             Filter(Some(filter)) => {
                 here(Filter(follow_filter(change, sheet, filter).map(Box::new)))
             }
-            Frozen(_)
+            Pivot(Some(p)) => {
+                let range = follow_range(change, p.source, p.area);
+                let column = |col| {
+                    change
+                        .cell(p.source, CellRef::new(p.area.start.row, col))
+                        .filter(|(s, _)| *s == p.source)
+                        .map(|(_, a)| a.col)
+                };
+                let next = range.and_then(|area| {
+                    Some(crate::analysis::Pivot {
+                        area,
+                        row: column(p.row)?,
+                        value: column(p.value)?,
+                        column: match p.column {
+                            Some(c) => Some(column(c)?),
+                            None => None,
+                        },
+                        ..*p
+                    })
+                });
+                here(Pivot(next))
+            }
+            Pivot(None)
+            | Frozen(_)
             | Hidden(_)
             | TabColor(_)
             | GridlinesHidden(_)
@@ -252,6 +292,8 @@ impl SheetProps {
             zoom,
             filter,
             highlights,
+            visuals,
+            pivot,
             comments,
             notes,
         } = self;
@@ -290,6 +332,8 @@ impl SheetProps {
         );
         note(*zoom != new.zoom, Zoom(None));
         note(*filter != new.filter, Filter(None));
+        note(*pivot != new.pivot, Pivot(None));
+        note(*visuals != new.visuals, Visuals(Vec::new()));
         note(*highlights != new.highlights, Highlights(Vec::new()));
         // A reply goes before what it is to, and comes after that.
         let is_reply = |id: &CommentId, comments: &BTreeMap<CommentId, CellComment>| {

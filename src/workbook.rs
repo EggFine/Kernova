@@ -849,7 +849,7 @@ impl WorkbookWindow {
                     ),
                     "要保留全部内容，请另存为 Kernova 表格（.kns）或 Excel 工作簿（.xlsx）。"
                         .into(),
-                ],
+                ].into_iter().chain(crate::preflight::sheet(&self.sheet_grid(cx).workbook,true).summary()).collect(),
                     answers: &[
                     ("另存为…", Answer::Primary),
                     ("仍然保存为 CSV", Answer::Danger),
@@ -977,8 +977,13 @@ impl WorkbookWindow {
                 if known.is_some_and(|known| known.is_outdated(&path)) {
                     return Ok(None);
                 }
+                let previous = crate::versions::prepare(&path);
                 let saved = kernova_format::workbook::save(&path, file.format, &workbook)?;
-                Ok(Some((saved, FileStamp::of(&path))))
+                Ok(Some((
+                    saved,
+                    FileStamp::of(&path),
+                    crate::versions::finish(previous),
+                )))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -987,7 +992,8 @@ impl WorkbookWindow {
                 this.busy = false;
                 match result {
                     Ok(None) => this.ask_about_other_changes(file, then_close, window, cx),
-                    Ok(Some((saved, stamp))) => {
+                    Ok(Some((saved, stamp,warning))) => {
+                        if let Some(message)=warning{this.notify(neo_ui::Toast::warning(message),window,cx);}
                         crate::state::update(cx, |state| state.recent.add(&file.path));
                         file.stamp = stamp;
                         this.file = Some(file);
@@ -1485,6 +1491,7 @@ impl WorkbookWindow {
                 }
             }))
             .child(self.grid.clone())
+            .child(SheetGrid::data_bars(self.grid.clone()))
             .child(self.object_layer(cx))
             .child({
                 let bounds = self.sheet_bounds.clone();

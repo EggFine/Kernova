@@ -839,8 +839,13 @@ impl Workspace {
                 if known.is_some_and(|known| known.is_outdated(&path)) {
                     return Ok(None);
                 }
+                let previous = crate::versions::prepare(&path);
                 let saved = kernova_format::save(&path, file.format, &doc)?;
-                Ok(Some((saved, FileStamp::of(&path))))
+                Ok(Some((
+                    saved,
+                    FileStamp::of(&path),
+                    crate::versions::finish(previous),
+                )))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -849,7 +854,8 @@ impl Workspace {
                 this.busy = false;
                 match result {
                     Ok(None) => this.ask_about_other_changes(file, next, window, cx),
-                    Ok(Some((saved, stamp))) => {
+                    Ok(Some((saved, stamp,warning))) => {
+                        if let Some(message)=warning{this.notify(neo_ui::Toast::warning(message),window,cx);}
                         this.remember_recent(&file.path, cx);
                         file.stamp = stamp;
                         let lossy = !file.format.is_lossless();

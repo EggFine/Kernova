@@ -30,7 +30,15 @@ pub(super) const MOST_CELLS: u64 = 200_000;
 const UNDO_LIMIT: usize = 1000;
 
 /// The grid's delegate: the workbook, its history, and the sheet shown.
+#[derive(Default)]
+struct VisualCache {
+    key: Option<(SheetId, u64)>,
+    ranges: HashMap<CellRange, Option<(f64, f64)>>,
+    bars: HashMap<CellRef, (u32, f32, f32)>,
+}
+
 pub(crate) struct SheetGrid {
+    visuals: RefCell<VisualCache>,
     pub(super) workbook: Workbook,
     history: History,
     /// The sheet the grid shows.
@@ -88,6 +96,7 @@ impl SheetGrid {
         let history = History::new(UNDO_LIMIT);
         let saved = Some(history.revision());
         let mut grid = SheetGrid {
+            visuals: RefCell::default(),
             workbook,
             history,
             sheet,
@@ -939,6 +948,11 @@ impl GridDelegate for SheetGrid {
         let look = looks.map(|looks| looks.for_text(&text));
         let mut view = CellView::text(text).kind(kind);
         view.look = look;
+        if let Value::Number(n) = &value
+            && !self.show_formulas
+        {
+            self.visual_style(place, *n, &mut view);
+        }
         if let Some(bg) = self.workbook.highlight(self.sheet, place, &value) {
             let mut look = view.look.as_deref().cloned().unwrap_or_default();
             look.fill = Some(colour(bg));
@@ -1201,5 +1215,99 @@ impl GridDelegate for SheetGrid {
                     .is_none_or(|sheet| kernova_sheet::same_sheet_name(sheet, own)),
             })
             .collect()
+    }
+}
+
+impl SheetGrid {
+    fn visual_style(&self, at: CellRef, n: f64, view: &mut CellView) {
+        use kernova_sheet::analysis::Visual;
+        for rule in self
+            .current_sheet()
+            .props()
+            .visuals
+            .iter()
+            .filter(|r| r.range.contains(at))
+        {
+            let mut cache = self.visuals.borrow_mut();
+            let key = (self.sheet, self.changes);
+            if cache.key != Some(key) {
+                cache.ranges.clear();
+                cache.bars.clear();
+                cache.key = Some(key);
+            }
+            let Some((lo, hi)) = *cache
+                .ranges
+                .entry(rule.range)
+                .or_insert_with(|| rule.limits(&self.workbook, self.sheet))
+            else {
+                continue;
+            };
+            let ratio = |value: f64, low: f64, high: f64| {
+                if low == high {
+                    0.5
+                } else {
+                    ((value - low) / (high - low)).clamp(0., 1.) as f32
+                }
+            };
+            let fraction = ratio(n, lo, hi);
+            match rule.visual {
+                Visual::Scale { .. } => {
+                    let mut look = view.look.as_deref().cloned().unwrap_or_default();
+                    look.fill = rule.shade(fraction).map(|color| rgb(color).into());
+                    view.look = Some(Arc::new(look));
+                }
+                Visual::Bar(color) => {
+                    let (lo, hi) = (lo.min(0.), hi.max(0.));
+                    if lo != hi {
+                        cache
+                            .bars
+                            .insert(at, (color, ratio(0., lo, hi), ratio(n, lo, hi)));
+                    }
+                }
+                Visual::Arrows => {
+                    let arrow = if fraction < 0.33 {
+                        "↓"
+                    } else if fraction < 0.67 {
+                        "→"
+                    } else {
+                        "↑"
+                    };
+                    view.text = format!("{arrow}  {}", view.text).into();
+                }
+            }
+        }
+    }
+
+    pub(super) fn data_bars(grid: Entity<DataGrid<Self>>) -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let grid = grid.read(cx);
+                let mut cache = grid.delegate().visuals.borrow_mut();
+                for (at, (color, zero, end)) in cache.bars.drain() {
+                    let Some(rect) = grid.cell_bounds(to_cell(at)) else {
+                        continue;
+                    };
+                    let w = (rect.size.width - px(4.)).max(px(0.));
+                    let h = (rect.size.height - px(6.)).max(px(0.));
+                    let bar = Bounds::new(
+                        point(
+                            rect.left() + px(2.) + w * end.min(zero),
+                            rect.top() + px(3.),
+                        ),
+                        size(w * (end - zero).abs(), h),
+                    )
+                    .intersect(&bounds);
+                    if bar.size.width > px(0.) && bar.size.height > px(0.) {
+                        let tint: Hsla = rgb(color).into();
+                        window.paint_quad(fill(bar, tint.opacity(0.38)));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 }

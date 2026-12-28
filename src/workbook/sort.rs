@@ -1285,7 +1285,15 @@ impl WorkbookWindow {
     fn ask_pivot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use kernova_sheet::analysis::{Aggregate, Pivot};
         self.before_dialog(window, cx);
-        let (source, area, _) = self.sort_target(cx);
+        let current = self.sheet_grid(cx).current_sheet();
+        let current_id = current.id();
+        let existing = current.props().pivot;
+        let (source, area) = if let Some(p) = existing {
+            (p.source, p.area)
+        } else {
+            let (s, a, _) = self.sort_target(cx);
+            (s, a)
+        };
         if area.rows() < 2 || area.cols() < 2 {
             self.notify(
                 Toast::warning("请选择包含标题的至少两行两列数据。"),
@@ -1295,20 +1303,32 @@ impl WorkbookWindow {
             return;
         }
         let weak = cx.weak_entity();
-        let default_col = if area.cols() > 2 {
+        let default_col = if let Some(p) = existing {
+            p.column.map(column_name).unwrap_or_default()
+        } else if area.cols() > 2 {
             column_name(area.start.col + 1)
         } else {
             String::new()
         };
         crate::entry::open(
-            "数据透视表",
+            if existing.is_some() {
+                "编辑数据透视表"
+            } else {
+                "数据透视表"
+            },
             [
-                ("行字段（列字母）", column_name(area.start.col)),
+                (
+                    "行字段（列字母）",
+                    column_name(existing.map_or(area.start.col, |p| p.row)),
+                ),
                 ("列字段（可留空）", default_col),
-                ("值字段", column_name(area.end.col)),
+                (
+                    "值字段",
+                    column_name(existing.map_or(area.end.col, |p| p.value)),
+                ),
                 (
                     "汇总方式（求和、计数、平均值、最大值、最小值）",
-                    "求和".into(),
+                    existing.map_or("求和", |p| p.aggregate.name()).into(),
                 ),
             ],
             window,
@@ -1348,7 +1368,11 @@ impl WorkbookWindow {
                 };
                 let _ = weak.update(cx, |this, cx| {
                     this.edit_sheets("无法生成数据透视表", w, cx, |tx| {
-                        tx.pivot(pivot).map(Some)
+                        if existing.is_some() {
+                            tx.update_pivot(current_id, pivot).map(|_| Some(current_id))
+                        } else {
+                            tx.pivot(pivot).map(Some)
+                        }
                     })
                 });
                 Ok(())
@@ -1357,23 +1381,43 @@ impl WorkbookWindow {
     }
 
     fn ask_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use kernova_sheet::analysis::{Comparison, Highlight};
+        use kernova_sheet::analysis::{Comparison, Highlight, Visual, VisualRule};
         self.before_dialog(window, cx);
         let sheet = self.sheet_grid(cx).sheet;
         let range = to_cell_range(self.grid.read(cx).selection().last());
         let weak = cx.weak_entity();
         crate::entry::open(
-            "突出显示单元格",
+            "条件格式",
             [
-                ("条件（>、<、=、>=、<= 或 清除）", ">".into()),
-                ("比较值", "0".into()),
+                ("比较符、数据条、色阶、图标集或清除", ">".into()),
+                ("比较值或色阶起始色（默认白色）", "0".into()),
                 ("填充色（六位十六进制）", "#BEE9D7".into()),
             ],
             window,
             cx,
             move |v, w, cx| {
                 let op = v[0].trim();
-                let rule = if op == "清除" {
+                let color = |input: &str| {
+                    let s = input.trim().trim_start_matches('#');
+                    u32::from_str_radix(s, 16)
+                        .ok()
+                        .filter(|_| s.len() == 6)
+                        .ok_or("请填写六位色值。")
+                };
+                let visual = match op {
+                    "数据条" => Some(Visual::Bar(color(&v[2])?)),
+                    "色阶" => Some(Visual::Scale {
+                        low: if v[1].trim() == "0" || v[1].is_empty() {
+                            0xffffff
+                        } else {
+                            color(&v[1])?
+                        },
+                        high: color(&v[2])?,
+                    }),
+                    "图标集" | "箭头" => Some(Visual::Arrows),
+                    _ => None,
+                };
+                let rule = if op == "清除" || visual.is_some() {
                     None
                 } else {
                     let comparison = match op {
@@ -1382,7 +1426,11 @@ impl WorkbookWindow {
                         "=" => Comparison::Equal,
                         ">=" | "≥" => Comparison::AtLeast,
                         "<=" | "≤" => Comparison::AtMost,
-                        _ => return Err("请输入有效的比较符号或“清除”。".into()),
+                        _ => {
+                            return Err(
+                                "请填写 >、<、=、>=、<=、数据条、色阶、图标集或清除。".into()
+                            );
+                        }
                     };
                     let threshold = v[1]
                         .trim()
@@ -1409,12 +1457,22 @@ impl WorkbookWindow {
                         .props()
                         .highlights
                         .clone();
-                    if let Some(rule) = rule {
+                    let mut visuals = this.sheet_grid(cx).current_sheet().props().visuals.clone();
+                    if let Some(visual) = visual {
+                        visuals.retain(|r| {
+                            r.range != range
+                                || std::mem::discriminant(&r.visual)
+                                    != std::mem::discriminant(&visual)
+                        });
+                        visuals.push(VisualRule { range, visual });
+                    } else if let Some(rule) = rule {
                         rules.insert(0, rule)
                     } else {
+                        visuals.retain(|r| !r.range.intersects(&range));
                         rules.retain(|r| !r.range.intersects(&range))
                     }
                     this.edit_sheets("无法修改条件格式", w, cx, |tx| {
+                        tx.visuals(sheet, visuals)?;
                         tx.highlights(sheet, rules).map(|_| None)
                     });
                 });

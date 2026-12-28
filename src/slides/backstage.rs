@@ -208,6 +208,35 @@ impl PresentationWindow {
                 .disabled(busy),
             )
             .item(
+                BackstageItem::command(
+                    "history",
+                    "版本历史",
+                    command(cx, |this, window, cx| {
+                        if let Some(file) = &this.file {
+                            crate::versions::show(file.path.clone(), window, cx);
+                        }
+                    }),
+                )
+                .icon(IconName::BookOpen)
+                .disabled(busy || self.file.is_none()),
+            )
+            .item(
+                BackstageItem::command(
+                    "preflight",
+                    "兼容性检查",
+                    command(cx, |this, window, cx| {
+                        crate::preflight::slides(&this.presentation).show(
+                            "PowerPoint 文件交换检查",
+                            this.file.as_ref().map(|f| f.dropped.as_slice()),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .icon(IconName::FileText)
+                .disabled(busy),
+            )
+            .item(
                 BackstageItem::page("print", "打印")
                     .icon(IconName::Printer)
                     .tooltip("打印 (Ctrl+P)"),

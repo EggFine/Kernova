@@ -241,7 +241,7 @@ impl RecentShown {
 
 /// When a file was last changed, as Word lists it: `2026/12/21 7:13`, in
 /// the local time.
-fn modified_text(at: SystemTime) -> Option<String> {
+pub(crate) fn modified_text(at: SystemTime) -> Option<String> {
     let at = jiff::Timestamp::try_from(at).ok()?;
     let zoned = at.to_zoned_datetime(jiff::tz::TimeZone::system());
     Some(zoned.strftime("%Y/%-m/%-d %-H:%M").to_string())

@@ -14,6 +14,7 @@ mod extensions;
 mod file_window;
 mod frame_edit;
 mod looks;
+mod preflight;
 mod recovery;
 mod settings;
 mod shortcuts;
@@ -22,6 +23,7 @@ mod slides;
 mod start;
 mod state;
 mod templates;
+mod versions;
 mod workbook;
 mod workspace;
 

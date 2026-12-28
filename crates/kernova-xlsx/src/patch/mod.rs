@@ -81,6 +81,7 @@ pub(crate) fn patch(
         let (used, tables) = patch.run(kind)?;
         formats = used;
         headings = Some(tables);
+        crate::pivots::write(&mut editor, now, &base.main)?;
     }
     let edited = editor.finish()?;
     let (checked, unsettled) = match headings {
@@ -555,7 +556,8 @@ impl Patch<'_, '_> {
             let blank = SheetProps::default();
             let base = follow.base_sheet(work.id).map_or(&blank, Sheet::props);
             if let Some(sheet) = now.sheet(work.id)
-                && base.highlights != sheet.props().highlights
+                && (base.highlights != sheet.props().highlights
+                    || base.visuals != sheet.props().visuals)
             {
                 sheet::highlights(&mut work.tree.root, base, sheet.props(), &mut styles);
             }

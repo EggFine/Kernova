@@ -1,10 +1,10 @@
-//! Live cross-tabs are ordinary dynamic arrays. There is no separate pivot
-//! cache to go stale or to discard on export. The formula remains editable.
+//! Pivot definitions and the live dynamic arrays used to calculate them.
+//! The file writer creates Excel caches from the current source values.
 use crate::{CellRange, CellRef, EditError, SheetId, Tx, Value, Workbook, column_name};
 use kernova_theme::Color;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Aggregate {
     Sum,
     Count,
@@ -23,7 +23,7 @@ impl Aggregate {
         }
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pivot {
     pub source: SheetId,
     pub area: CellRange,
@@ -38,7 +38,10 @@ impl Pivot {
         let source = workbook
             .sheet(self.source)
             .ok_or(EditError::Invalid("找不到源工作表。"))?;
-        let name = source.name().replace('\'', "''");
+        self.formula_for(source.name())
+    }
+    pub fn formula_for(&self, source_name: &str) -> Result<String, EditError> {
+        let name = source_name.replace('\'', "''");
         let area = self.area;
         let column = |index| {
             if !(area.start.col..=area.end.col).contains(&index) || area.rows() < 2 {
@@ -136,7 +139,25 @@ impl Tx<'_> {
         let formula = pivot.formula(self.workbook())?;
         let output = self.add_sheet(None, None)?;
         self.set_formula(output, CellRef::new(0, 0), &formula)?;
+        self.set(output, crate::settings::SheetSetting::Pivot(Some(pivot)))?;
         Ok(output)
+    }
+    pub fn update_pivot(&mut self, output: SheetId, pivot: Pivot) -> Result<(), EditError> {
+        let formula = pivot.formula(self.workbook())?;
+        let Some(sheet) = self.workbook().sheet(output) else {
+            return Err(EditError::Invalid("找不到汇总表。"));
+        };
+        if pivot.source == output
+            || sheet.props().pivot.is_none()
+            || sheet
+                .cell(CellRef::new(0, 0))
+                .and_then(|c| c.formula_text())
+                .is_none()
+        {
+            return Err(EditError::Invalid("当前工作表没有可更新的数据透视表。"));
+        }
+        self.set_formula(output, CellRef::new(0, 0), &formula)?;
+        self.set(output, crate::settings::SheetSetting::Pivot(Some(pivot)))
     }
     pub fn highlights(&mut self, sheet: SheetId, rules: Vec<Highlight>) -> Result<(), EditError> {
         if rules
@@ -211,5 +232,80 @@ mod tests {
         book.apply(&edit.inverted()).unwrap();
         assert!(book.highlight(sheet, at, &book.value(sheet, at)).is_some());
         assert!(has(&book, 120.));
+    }
+}
+
+/// Numeric display rules. The underlying value, clipboard and formulas
+/// never contain the visual representation of the cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Visual {
+    Bar(u32),
+    Scale { low: u32, high: u32 },
+    Arrows,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualRule {
+    pub range: CellRange,
+    pub visual: Visual,
+}
+
+impl VisualRule {
+    pub fn limits(self, book: &Workbook, sheet: SheetId) -> Option<(f64, f64)> {
+        let sheet = book.sheet(sheet)?;
+        // Include dynamic array results that have no separate stored cell.
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        let mut include = |v: &Value| {
+            if let Value::Number(n) = v
+                && n.is_finite()
+            {
+                min = min.min(*n);
+                max = max.max(*n);
+            }
+        };
+        for (_, cell) in sheet.cells_in(self.range) {
+            include(cell.computed());
+        }
+        for spill in book.spills(sheet.id()) {
+            if spill.intersects(&self.range) {
+                for row in spill.start.row.max(self.range.start.row)
+                    ..=spill.end.row.min(self.range.end.row)
+                {
+                    for col in spill.start.col.max(self.range.start.col)
+                        ..=spill.end.col.min(self.range.end.col)
+                    {
+                        include(&book.value(sheet.id(), CellRef::new(row, col)));
+                    }
+                }
+            }
+        }
+        (min <= max).then_some((min, max))
+    }
+    pub fn shade(self, ratio: f32) -> Option<u32> {
+        let Visual::Scale { low, high } = self.visual else {
+            return None;
+        };
+        let channel = |s: u32| {
+            let v = |rgb: u32| ((rgb >> s) & 255) as f32;
+            ((v(low) + (v(high) - v(low)) * ratio.clamp(0., 1.)).round() as u32) << s
+        };
+        Some(channel(16) | channel(8) | channel(0))
+    }
+}
+
+impl Tx<'_> {
+    pub fn visuals(&mut self, sheet: SheetId, rules: Vec<VisualRule>) -> Result<(), EditError> {
+        if rules.iter().any(|r| {
+            !r.range.start.is_valid()
+                || !r.range.end.is_valid()
+                || match r.visual {
+                    Visual::Bar(rgb) => rgb > 0xffffff,
+                    Visual::Scale { low, high } => low > 0xffffff || high > 0xffffff,
+                    Visual::Arrows => false,
+                }
+        }) {
+            return Err(EditError::Invalid("请检查格式范围与颜色。"));
+        }
+        self.set(sheet, crate::settings::SheetSetting::Visuals(rules))
     }
 }
