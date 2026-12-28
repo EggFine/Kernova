@@ -44,7 +44,7 @@ pub(super) fn document_pdf(
 
 impl Workspace {
     /// The document's file name without its extension, for the PDF's.
-    fn pdf_stem(&self) -> String {
+    pub(super) fn pdf_stem(&self) -> String {
         self.file
             .as_ref()
             .and_then(|file| file.path.file_stem())

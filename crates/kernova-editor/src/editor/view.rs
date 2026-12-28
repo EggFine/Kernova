@@ -21,6 +21,7 @@ use std::sync::Arc;
 /// 100%, as in the layout.
 pub(crate) struct Frame {
     pub paper: kernova_document::PaperDesign,
+    pub dark_paper: bool,
     pub layout: Rc<DocumentLayout>,
     pub zoom: f32,
     pub scroll: Point<Pixels>,
@@ -94,6 +95,13 @@ pub struct ParagraphMarks {
 }
 
 impl Editor {
+    pub fn dark_paper(&self) -> bool {
+        self.dark_paper
+    }
+    pub fn toggle_paper(&mut self, cx: &mut Context<Self>) {
+        self.dark_paper = !self.dark_paper;
+        cx.notify();
+    }
     pub fn zoom(&self) -> f32 {
         self.zoom
     }
@@ -429,6 +437,7 @@ impl Editor {
         let comments = self.comment_tints(&layout, &visible);
         Frame {
             paper: self.doc.settings().paper,
+            dark_paper: self.dark_paper && self.doc.settings().paper.background.is_none(),
             zoom: self.zoom,
             content_size: self.content_size(&layout),
             layout,

@@ -185,7 +185,7 @@ pub(super) fn colour_menu(
 const LINE_SPACINGS: [f32; 6] = [1.0, 1.5, 2.0, 2.5, 3.0, 0.9];
 
 impl PresentationWindow {
-    pub(super) fn ribbon(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ribbon(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         use super::picture_format::PICTURE_FORMAT;
         use super::shape_format::SHAPE_FORMAT;
         // 形状格式 goes with the shapes it is for, and 图片格式 with the
@@ -257,14 +257,16 @@ impl PresentationWindow {
                     PICTURE_FORMAT => PICTURE_FORMAT,
                     _ => HOME,
                 };
-                window.focus(&this.focus, cx);
+                if !this.ribbon_collapsed.folded(window) {
+                    window.focus(&this.focus, cx);
+                }
                 cx.notify();
             }))
-            .collapsed(self.ribbon_collapsed)
+            .collapsed(self.ribbon_collapsed.folded(window))
             .collapse_shortcut("Ctrl+F1")
             .content_focus(&self.focus)
             .on_collapse(cx.listener(|this, collapsed: &bool, window, cx| {
-                this.ribbon_collapsed = *collapsed;
+                this.ribbon_collapsed.set(*collapsed, window);
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))

@@ -393,7 +393,7 @@ pub(crate) fn open_start_window(
     cx: &mut App,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<StartPage>)>> {
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(980.), px(680.)), cx)),
+        window_bounds: Some(crate::state::centered(size(px(980.), px(680.)), cx)),
         titlebar: Some(crate::workspace::titlebar_options()),
         app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(560.), px(420.))),

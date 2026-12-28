@@ -4,7 +4,7 @@
 use crate::editor::{EdgeMark, Editor, Frame, MarkLook, ParagraphMarks, SCROLLBAR_WIDTH, thumb};
 use crate::layout::{CellBox, ImageMark, Markup, Page, PlacedLine, TextPiece};
 use crate::legible::{ink_on, legible};
-use crate::paint_text::{hairline, paint_highlights, paint_piece};
+use crate::paint_text::{hairline, paint_highlights, paint_piece_on};
 use gpui_kit::accesskit::Action;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -44,6 +44,9 @@ fn desk_color(cx: &App) -> Hsla {
     }
 }
 
+fn dark_ground() -> Hsla {
+    rgb(0x202627).into()
+}
 fn page_color() -> Hsla {
     rgb(0xFFFFFF).into()
 }
@@ -373,7 +376,11 @@ fn paint_pages(
         let design = frame.paper;
         window.paint_quad(fill(
             page_bounds,
-            design.background.map_or_else(page_color, |v| rgb(v).into()),
+            if frame.dark_paper {
+                dark_ground()
+            } else {
+                design.background.map_or_else(page_color, |v| rgb(v).into())
+            },
         ));
         if let Some(color) = design.border {
             let d = px(24.) * frame.zoom;
@@ -466,7 +473,14 @@ fn paint_pages(
                 point(rect.left(), rect.bottom() - px(2.)),
                 size(rect.size.width, px(1.5)),
             );
-            window.paint_quad(fill(underline, caret_color()));
+            window.paint_quad(fill(
+                underline,
+                if frame.dark_paper {
+                    gpui_kit::white()
+                } else {
+                    caret_color()
+                },
+            ));
         }
 
         if let Some((_, x, top, bottom)) = frame.column_guide.filter(|guide| guide.0 == index) {
@@ -483,7 +497,11 @@ fn paint_pages(
                     view.at(caret.x, caret.top),
                     size(width, caret.height * frame.zoom),
                 ),
-                caret_color(),
+                if frame.dark_paper {
+                    gpui_kit::white()
+                } else {
+                    caret_color()
+                },
             ));
         }
     }
@@ -579,7 +597,12 @@ impl<'a> Painted<'a> {
             .map(|cell| cell.table);
         for cell in self.page.cells.iter().chain(repeated) {
             if cell.borders || frame.marks.is_some() || editing == Some(cell.table) {
-                paint_cell_edges(cell, self.view.bounds(cell.bounds), window);
+                paint_cell_edges(
+                    cell,
+                    self.view.bounds(cell.bounds),
+                    frame.dark_paper,
+                    window,
+                );
             }
         }
         self.paint_change_bars(frame.layout.look().markup, window);
@@ -604,7 +627,14 @@ impl<'a> Painted<'a> {
         // one for each line, as nothing is between them.
         window.paint_layer(page, |window| {
             for line in &self.lines {
-                line.paint_text(window, cx);
+                let ground = frame.dark_paper.then(|| {
+                    line.placed
+                        .cell
+                        .and_then(|c| self.page.cells.get(c))
+                        .and_then(|cell| cell.tint)
+                        .unwrap_or_else(dark_ground)
+                });
+                line.paint_text(ground, window, cx);
             }
         });
         pictures(false, window, cx);
@@ -683,14 +713,15 @@ impl<'a> Line<'a> {
     }
 
     /// Its text, and the list marker or the rule of a paragraph it starts.
-    fn paint_text(&self, window: &mut Window, cx: &mut App) {
+    fn paint_text(&self, ground: Option<Hsla>, window: &mut Window, cx: &mut App) {
         let line = self.placed.layout();
         for piece in &line.pieces {
-            paint_piece(
+            paint_piece_on(
                 piece,
                 &self.placed.paragraph.text,
                 self.start_of(piece),
                 self.zoom,
+                ground,
                 window,
                 cx,
             );
@@ -701,7 +732,15 @@ impl<'a> Line<'a> {
         let paragraph = &self.placed.paragraph;
         if let Some(marker) = &paragraph.marker {
             let at = point(self.at.x + marker.piece.x * self.zoom, self.baseline);
-            paint_piece(&marker.piece, &marker.text, at, self.zoom, window, cx);
+            paint_piece_on(
+                &marker.piece,
+                &marker.text,
+                at,
+                self.zoom,
+                ground,
+                window,
+                cx,
+            );
         }
         if let Some(rule) = &paragraph.rule {
             let at = self.at + point(rule.start, line.height / 2.) * self.zoom;
@@ -907,9 +946,13 @@ fn paint_edge_mark(
 /// left ones, and its right and bottom ones
 /// where no neighbour draws them, each one screen pixel wide and on whole
 /// screen pixels, so that every line looks the same.
-fn paint_cell_edges(cell: &CellBox, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_cell_edges(cell: &CellBox, bounds: Bounds<Pixels>, dark: bool, window: &mut Window) {
     let color = if cell.borders {
-        border_color()
+        if dark && cell.tint.is_none() {
+            rgb(0xa1afb0).into()
+        } else {
+            border_color()
+        }
     } else {
         gridline_color()
     };

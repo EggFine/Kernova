@@ -99,7 +99,7 @@ impl RibbonTabId {
 /// Which tab shows, and whether the ribbon is folded to its tabs.
 pub(super) struct RibbonState {
     pub(super) tab: RibbonTabId,
-    pub(super) collapsed: bool,
+    pub(super) collapsed: crate::state::RibbonVisibility,
     /// The tab that showed before a header was gone into.
     pub(super) before_page_text: Option<RibbonTabId>,
     /// 位置 on 页眉和页脚.
@@ -112,7 +112,7 @@ impl RibbonState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         RibbonState {
             tab: RibbonTabId::Home,
-            collapsed: false,
+            collapsed: Default::default(),
             before_page_text: None,
             position: PageTextPosition::new(window, cx),
             picture: pictures::PictureControls::new(window, cx),
@@ -147,10 +147,10 @@ impl Workspace {
     pub(super) fn toggle_ribbon(
         &mut self,
         _: &ToggleRibbon,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ribbon.collapsed = !self.ribbon.collapsed;
+        self.ribbon.collapsed.toggle(window);
         cx.notify();
     }
 
@@ -196,7 +196,7 @@ impl Workspace {
                 }),
             )
             .selected(self.ribbon.tab.id())
-            .collapsed(self.ribbon.collapsed)
+            .collapsed(self.ribbon.collapsed.folded(window))
             .collapse_shortcut("Ctrl+F1")
             // 文件 opens the backstage, at 打开.
             .on_app(move |_, window, cx| {
@@ -211,13 +211,13 @@ impl Workspace {
                 if let Some(tab) = RibbonTabId::from_id(id) {
                     this.ribbon.tab = tab;
                 }
-                if !this.ribbon.collapsed {
+                if !this.ribbon.collapsed.folded(window) {
                     this.focus_editor(window, cx);
                 }
                 cx.notify();
             }))
             .on_collapse(cx.listener(|this, collapsed: &bool, window, cx| {
-                this.ribbon.collapsed = *collapsed;
+                this.ribbon.collapsed.set(*collapsed, window);
                 this.focus_editor(window, cx);
                 cx.notify();
             }))

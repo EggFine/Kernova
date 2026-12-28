@@ -311,3 +311,83 @@ async fn closing_the_window_remembers_where_it_was(cx: &mut TestAppContext) {
     assert_eq!(again.state().window, Some(saved));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui_kit::test]
+async fn preview_uses_print_pages_and_dark_paper_is_display_only(cx: &mut TestAppContext) {
+    use crate::file_window::FileWindow;
+    let (window, workspace) = open(1100., cx).await;
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |this, cx| {
+            let revision = this.file_revision(cx);
+            let dirty = this.editor.read(cx).is_modified();
+            this.editor.update(cx, |editor, cx| editor.toggle_paper(cx));
+            assert!(this.editor.read(cx).dark_paper());
+            assert_eq!(this.file_revision(cx), revision);
+            assert_eq!(this.editor.read(cx).is_modified(), dirty);
+            let file = this.pdf(w, cx).unwrap();
+            let blob = std::sync::Arc::new(file.bytes);
+            let png = crate::preview::raster(blob.clone(), 0, 512).unwrap();
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+            let h = u32::from_be_bytes(png[20..24].try_into().unwrap());
+            assert!((511..=513).contains(&h));
+            assert!(crate::preview::raster(blob, file.pages, 512).is_err());
+        });
+    })
+    .unwrap();
+    settle(window, cx);
+}
+
+#[gpui_kit::test]
+async fn two_windows_share_tabs_and_local_search_but_not_edits(cx: &mut TestAppContext) {
+    use super::Workspace;
+    use crate::file_window::FileWindow;
+    let (window, first) = open(1080., cx).await;
+    let (other, second) = cx
+        .update(|cx| {
+            gpui_kit::open_window(Default::default(), cx, |w, cx| {
+                cx.new(|cx| Workspace::detached(w, cx))
+            })
+        })
+        .await
+        .unwrap();
+    let rev = cx.update(|cx| {
+        let mut b = kernova_document::Document::builder();
+        b.push(kernova_document::Paragraph::with_text("项目里程碑"));
+        let doc = b.build();
+        second
+            .read(cx)
+            .editor
+            .clone()
+            .update(cx, |e, cx| e.set_document(doc, cx));
+        let hits = crate::desk::search("里程碑", cx);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].1.contains("段落 1") && hits[0].1.contains("项目里程碑"));
+        (
+            first.read(cx).file_revision(cx),
+            second.read(cx).file_revision(cx),
+        )
+    });
+    settle(other, cx);
+    settle(window, cx);
+    cx.update_window(window, |_, w, cx| {
+        assert!(w.try_find("file-tabs").is_some());
+        w.click(("split", 1usize), cx);
+    })
+    .unwrap();
+    settle(window, cx);
+    cx.update_window(window, |_, w, cx| {
+        w.click("refresh-split", cx);
+        w.click("close-split", cx);
+    })
+    .unwrap();
+    settle(window, cx);
+    cx.update(|cx| {
+        assert_eq!(
+            rev,
+            (
+                first.read(cx).file_revision(cx),
+                second.read(cx).file_revision(cx)
+            )
+        );
+    });
+}

@@ -144,6 +144,7 @@ impl WorkbookWindow {
 
     /// Back to the sheet.
     pub(super) fn close_backstage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.print_preview.update(cx, |view, _| view.reset());
         if self.print.backstage.take().is_some() {
             self.focus_grid(window, cx);
             cx.notify();
@@ -332,6 +333,7 @@ impl WorkbookWindow {
     pub(super) fn backstage_view(
         &mut self,
         page: BackstagePage,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         fn command(
@@ -349,7 +351,27 @@ impl WorkbookWindow {
         let content = match page {
             BackstagePage::New => self.new_page(cx),
             BackstagePage::Open => self.open_page(cx),
-            BackstagePage::Print => self.print_page(cx),
+            BackstagePage::Print => {
+                let options = self.print_options(cx);
+                let key = format!("{:?} {options:?}", self.sheet_grid(cx).revision());
+                crate::preview::Preview::start(
+                    &self.print_preview,
+                    key,
+                    window,
+                    cx,
+                    move |this, window, cx| {
+                        let fonts = FontBook::new(window.text_system().all_font_names());
+                        export_workbook_pdf_with(
+                            &this.sheet_grid(cx).workbook,
+                            &options,
+                            &fonts,
+                            window.text_system(),
+                        )
+                        .map_err(|e| e.to_string())
+                    },
+                );
+                crate::preview::with_settings(self.print_page(cx), &self.print_preview, window)
+            }
             BackstagePage::Export => self.export_page(cx),
         };
         Backstage::new("backstage")

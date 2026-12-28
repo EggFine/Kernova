@@ -36,11 +36,25 @@ pub(crate) fn paint_piece(
     window: &mut Window,
     cx: &mut App,
 ) {
+    paint_piece_on(piece, paragraph, at, zoom, None, window, cx);
+}
+pub(crate) fn paint_piece_on(
+    piece: &TextPiece,
+    paragraph: &str,
+    at: Point<Pixels>,
+    zoom: f32,
+    ground: Option<Hsla>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if piece.width_scale != 1. {
         // Reuse the exact glyphs chosen by the layout engine, including
         // fallback faces and justification. GPUI supplies the color spans.
         let mut runs = piece.runs.clone();
         for r in &mut runs {
+            if let Some(bg) = ground {
+                r.color = crate::legible::legible(r.color, r.background_color.unwrap_or(bg));
+            }
             r.underline = None;
             r.strikethrough = None;
         }
@@ -66,12 +80,18 @@ pub(crate) fn paint_piece(
             cx,
         );
     } else {
-        paint_glyphs(piece, at, zoom, window);
+        paint_glyphs(piece, at, zoom, ground, window);
     }
-    paint_lines(piece, at, zoom, window);
+    paint_lines(piece, at, zoom, ground, window);
 }
 
-fn paint_glyphs(piece: &TextPiece, at: Point<Pixels>, zoom: f32, window: &mut Window) {
+fn paint_glyphs(
+    piece: &TextPiece,
+    at: Point<Pixels>,
+    zoom: f32,
+    ground: Option<Hsla>,
+    window: &mut Window,
+) {
     let font_size = piece.glyphs.font_size * zoom;
     let mut colors = Colors {
         piece,
@@ -85,14 +105,28 @@ fn paint_glyphs(piece: &TextPiece, at: Point<Pixels>, zoom: f32, window: &mut Wi
             let _ = if glyph.is_emoji {
                 window.paint_emoji(origin, run.font_id, glyph.id, font_size)
             } else {
-                let color = colors.of(glyph.index);
+                let mut color = colors.of(glyph.index);
+                if let Some(bg) = ground {
+                    let paper = piece
+                        .runs
+                        .get(colors.run)
+                        .and_then(|r| r.background_color)
+                        .unwrap_or(bg);
+                    color = crate::legible::legible(color, paper);
+                }
                 window.paint_glyph(origin, run.font_id, glyph.id, font_size, color)
             };
         }
     }
 }
 
-fn paint_lines(piece: &TextPiece, at: Point<Pixels>, zoom: f32, window: &mut Window) {
+fn paint_lines(
+    piece: &TextPiece,
+    at: Point<Pixels>,
+    zoom: f32,
+    ground: Option<Hsla>,
+    window: &mut Window,
+) {
     let lined = |run: &gpui_kit::TextRun| run.underline.is_some() || run.strikethrough.is_some();
     if !piece.runs.iter().any(lined) {
         return;
@@ -101,6 +135,9 @@ fn paint_lines(piece: &TextPiece, at: Point<Pixels>, zoom: f32, window: &mut Win
     for (x, style) in piece.stretches(|run| run.underline) {
         let y = at.y + piece.glyphs.descent * zoom * 0.618;
         let style = UnderlineStyle {
+            color: style
+                .color
+                .map(|ink| ground.map_or(ink, |bg| crate::legible::legible(ink, bg))),
             thickness: thickness(style.thickness),
             ..style
         };
@@ -112,8 +149,10 @@ fn paint_lines(piece: &TextPiece, at: Point<Pixels>, zoom: f32, window: &mut Win
     for (x, style) in piece.stretches(|run| run.strikethrough) {
         let y = at.y - piece.glyphs.ascent * zoom * 0.25;
         let style = StrikethroughStyle {
+            color: style
+                .color
+                .map(|ink| ground.map_or(ink, |bg| crate::legible::legible(ink, bg))),
             thickness: thickness(style.thickness),
-            ..style
         };
         for (x, down) in lines_along(piece, x) {
             let start = point(at.x + x.start * zoom, y + down * zoom);

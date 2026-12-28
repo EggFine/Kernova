@@ -233,6 +233,15 @@ async fn groups_fold_from_the_right_as_the_window_narrows_and_still_work(cx: &mu
     let (window, workspace) = open(1100., cx).await;
     for width in [800., 480.] {
         resize(window, width, cx);
+        if width < 680. {
+            // Pin the compact ribbon, then exercise the same commands.
+            cx.update_window(window, |_, w, cx| {
+                assert!(w.try_find("ribbon-panel").is_none());
+                w.press("ctrl-f1", cx);
+            })
+            .unwrap();
+            settle(window, cx);
+        }
         cx.update_window(window, |_, window, _| {
             let layout = home_layout(window);
             assert!(
@@ -463,7 +472,7 @@ async fn ctrl_f1_and_a_double_click_fold_the_ribbon(cx: &mut TestAppContext) {
     })
     .expect("window is open");
     settle(window, cx);
-    cx.update(|cx| assert!(workspace.read(cx).ribbon.collapsed));
+    cx.update(|cx| assert!(workspace.read(cx).ribbon.collapsed.wide));
     cx.update_window(window, |_, window, _| {
         assert!(window.try_find("ribbon-panel").is_none());
     })
@@ -1327,7 +1336,7 @@ async fn a_folded_ribbons_panel_closes_after_a_command(cx: &mut TestAppContext) 
     cx.update(|cx| {
         let this = workspace.read(cx);
         assert!(this.editor.read(cx).formatting().bold);
-        assert!(this.ribbon.collapsed);
+        assert!(this.ribbon.collapsed.wide);
     });
 }
 
@@ -1693,4 +1702,19 @@ async fn ctrl_w_closes_the_window_and_asks_first_about_changes(cx: &mut TestAppC
         cx.update_window(other, |_, _, _| ()).is_err(),
         "Ctrl+F4 closes it too"
     );
+}
+
+#[gpui_kit::test]
+async fn a_small_window_can_pin_its_ribbon(cx: &mut TestAppContext) {
+    let (window, _) = open(580., cx).await;
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.try_find("ribbon-panel").is_none());
+        window.press("ctrl-f1", cx);
+    })
+    .unwrap();
+    settle(window, cx);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("ribbon-panel").is_some())
+    })
+    .unwrap();
 }

@@ -158,7 +158,7 @@ pub fn open_window(
     cx: &mut App,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<WorkbookWindow>)>> {
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(760.)), cx)),
+        window_bounds: Some(crate::state::centered(size(px(1100.), px(760.)), cx)),
         titlebar: Some(workspace::titlebar_options()),
         app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(480.), px(320.))),
@@ -221,6 +221,8 @@ pub struct WorkbookWindow {
     sheet_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The AI assistant beside the sheet.
     sidebar: Sidebar,
+    desk: Entity<crate::desk::Desk>,
+    print_preview: Entity<crate::preview::Preview>,
     /// The copy kept for after a crash.
     autosave: Option<crate::recovery::Autosave<Revision>>,
     _subscriptions: Vec<Subscription>,
@@ -311,6 +313,23 @@ impl WorkbookWindow {
             formula_bar_shown: true,
             sheet_bounds: Rc::default(),
             sidebar: Sidebar::new(cx),
+            desk: crate::desk::Desk::register(window, cx, |this, cx, q| {
+                let book = &this.grid.read(cx).delegate().workbook;
+                book.sheets()
+                    .iter()
+                    .flat_map(|s| {
+                        book.filled(s.id()).filter_map(move |(at, v)| {
+                            Some(format!(
+                                "{}!{at} · {}",
+                                s.name(),
+                                crate::desk::excerpt(&v.display(), q)?
+                            ))
+                        })
+                    })
+                    .take(20)
+                    .collect()
+            }),
+            print_preview: cx.new(|_| crate::preview::Preview::default()),
             autosave: None,
             _subscriptions: vec![heard, changed, typed, appearance],
         };
@@ -338,6 +357,9 @@ impl WorkbookWindow {
 
     fn update_title(&self, window: &mut Window, cx: &App) {
         let modified = if self.is_modified(cx) { "*" } else { "" };
+        self.desk
+            .read(cx)
+            .label(format!("{}{}", self.display_name(), modified));
         window.set_window_title(&format!("{}{} - Kernova", self.display_name(), modified));
     }
 
@@ -974,16 +996,11 @@ impl WorkbookWindow {
         let task = cx.background_spawn({
             let path = file.path.clone();
             async move {
-                if known.is_some_and(|known| known.is_outdated(&path)) {
+                let Some(previous) = crate::versions::prepare(&path, known.as_ref())? else {
                     return Ok(None);
-                }
-                let previous = crate::versions::prepare(&path);
+                };
                 let saved = kernova_format::workbook::save(&path, file.format, &workbook)?;
-                Ok(Some((
-                    saved,
-                    FileStamp::of(&path),
-                    crate::versions::finish(previous),
-                )))
+                Ok(Some((saved, FileStamp::of(&path), previous.finish())))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1387,7 +1404,7 @@ impl Render for WorkbookWindow {
         let backstage = self
             .print
             .backstage
-            .map(|page| self.backstage_view(page, cx));
+            .map(|page| self.backstage_view(page, window, cx));
         let root = Self::name_actions(
             Self::formula_actions(
                 Self::sort_actions(
@@ -1432,16 +1449,19 @@ impl Render for WorkbookWindow {
                     cx.notify();
                 }
             }))
+            .on_key_down(crate::desk::Desk::cycle)
             .child(title_bar)
+            .children(crate::desk::Desk::bar(&self.desk, cx))
             .map(|root| match backstage {
                 // 文件's backstage covers the ribbon, the sheet and the
                 // status bar, as Excel's does.
                 Some(backstage) => root.child(div().flex_1().min_h_0().child(backstage)),
                 None => root
                     .child(ribbon)
-                    .child(
-                        div().flex_1().min_h_0().child(
-                            self.sidebar.beside(
+                    .child(div().flex_1().min_h_0().child({
+                        let main = self
+                            .sidebar
+                            .beside(
                                 v_flex()
                                     .size_full()
                                     .min_w_0()
@@ -1457,9 +1477,10 @@ impl Render for WorkbookWindow {
                                     )
                                     .child(tabs)
                                     .into_any_element(),
-                            ),
-                        ),
-                    )
+                            )
+                            .into_any_element();
+                        self.desk.read(cx).beside(main, window, cx)
+                    }))
                     .child(status),
             })
             .children(self.context_menu.as_ref().map(neo_ui::PointMenu::render))

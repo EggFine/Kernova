@@ -8,7 +8,7 @@
 //! that cannot be written is left as it was, since neither is worth an
 //! error to the person.
 
-use gpui_kit::{App, Bounds, Global, Pixels, WindowBounds, point, px, size};
+use gpui_kit::{App, Bounds, Global, Pixels, Size, Window, WindowBounds, point, px, size};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,61 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Both platform displays and GPUI's viewport use logical pixels. Applying
+/// the scale factor again would make the window too small at 150–200% DPI.
+pub fn centered(preferred: Size<Pixels>, cx: &App) -> WindowBounds {
+    let Some(display) = cx.active_display().or_else(|| cx.primary_display()) else {
+        return WindowBounds::centered(None, preferred, cx);
+    };
+    let usable = display.bounds().size;
+    let fit = size(
+        preferred
+            .width
+            .min((usable.width - px(32.)).max(px(LEAST_WIDTH))),
+        preferred
+            .height
+            .min((usable.height - px(64.)).max(px(LEAST_HEIGHT))),
+    );
+    WindowBounds::centered(Some(display.id()), fit, cx)
+}
+
+/// Keep the user's choices independent on narrow and regular windows.
+#[derive(Debug, Clone, Copy)]
+pub struct RibbonVisibility {
+    pub wide: bool,
+    narrow: bool,
+}
+impl Default for RibbonVisibility {
+    fn default() -> Self {
+        Self {
+            wide: false,
+            narrow: true,
+        }
+    }
+}
+impl RibbonVisibility {
+    fn compact(size: Size<Pixels>) -> bool {
+        size.width < px(680.) || size.height < px(460.)
+    }
+    pub fn folded(&self, window: &Window) -> bool {
+        if Self::compact(window.viewport_size()) {
+            self.narrow
+        } else {
+            self.wide
+        }
+    }
+    pub fn set(&mut self, folded: bool, window: &Window) {
+        if Self::compact(window.viewport_size()) {
+            self.narrow = folded;
+        } else {
+            self.wide = folded;
+        }
+    }
+    pub fn toggle(&mut self, window: &Window) {
+        self.set(!self.folded(window), window);
+    }
+}
+
 /// Where the window was and how large, in the screen's logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,14 +168,22 @@ impl SavedWindow {
         }
         // The top strip of the window, where it is dragged from.
         let grip = Bounds::new(point(px(self.x), px(self.y)), size(px(width), px(32.)));
-        let shown = displays.iter().any(|display| {
-            let overlap = display.intersect(&grip);
-            overlap.size.width >= px(64.) && overlap.size.height > px(0.)
-        });
-        if !shown {
-            return None;
-        }
-        let bounds = Bounds::new(point(px(self.x), px(self.y)), size(px(width), px(height)));
+        // Prefer the display holding most of the title bar. After a DPI
+        // change or docking transition the old extent may no longer fit.
+        let screen = displays
+            .iter()
+            .filter_map(|display| {
+                let overlap = display.intersect(&grip);
+                (overlap.size.width >= px(64.) && overlap.size.height > px(0.))
+                    .then_some((display, overlap.size.width))
+            })
+            .max_by(|a, b| f32::from(a.1).total_cmp(&f32::from(b.1)))?
+            .0;
+        let width = px(width).min(screen.size.width.max(px(LEAST_WIDTH)));
+        let height = px(height).min(screen.size.height.max(px(LEAST_HEIGHT)));
+        let x = px(self.x).min(screen.right() - width).max(screen.left());
+        let y = px(self.y).min(screen.bottom() - height).max(screen.top());
+        let bounds = Bounds::new(point(x, y), size(width, height));
         Some(if self.maximized {
             WindowBounds::Maximized(bounds)
         } else {
@@ -431,6 +494,28 @@ mod tests {
         assert_eq!(state.recent.paths().len(), 1);
         assert_eq!(state.window, None);
         let _ = fs::remove_dir_all(file.parent().expect("a directory"));
+    }
+
+    #[test]
+    fn logical_window_size_after_monitor_or_dpi_change() {
+        let screens = [
+            Bounds::new(point(px(-960.), px(0.)), size(px(960.), px(600.))),
+            Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.))),
+        ];
+        let window = SavedWindow {
+            x: -930.,
+            y: 90.,
+            width: 1300.,
+            height: 820.,
+            maximized: false,
+        };
+        assert_eq!(
+            window.restore(&screens),
+            Some(WindowBounds::Windowed(screens[0]))
+        );
+        assert!(RibbonVisibility::compact(size(px(520.), px(600.))));
+        assert!(RibbonVisibility::compact(size(px(1260.), px(432.))));
+        assert!(!RibbonVisibility::compact(size(px(800.), px(640.))));
     }
 
     #[test]

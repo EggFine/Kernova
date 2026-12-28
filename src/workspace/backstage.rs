@@ -101,6 +101,7 @@ impl Workspace {
 
     /// Back to the document.
     pub(super) fn close_backstage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.print_preview.update(cx, |view, _| view.reset());
         if self.backstage.take().is_some() {
             self.focus_editor(window, cx);
             cx.notify();
@@ -214,7 +215,27 @@ impl Workspace {
         let content = match page {
             BackstagePage::New => self.new_page(cx).into_any_element(),
             BackstagePage::Open => self.open_page(window, cx).into_any_element(),
-            BackstagePage::Print => self.print_page(busy, cx).into_any_element(),
+            BackstagePage::Print => {
+                let marks = self.pdf_marks;
+                let key = format!(
+                    "{:?} {:?} {:?}",
+                    self.editor.read(cx).revision(),
+                    marks.comments,
+                    marks.changes
+                );
+                crate::preview::Preview::start(
+                    &self.print_preview,
+                    key,
+                    window,
+                    cx,
+                    move |this, w, cx| crate::file_window::FileWindow::pdf_with(this, marks, w, cx),
+                );
+                crate::preview::with_settings(
+                    self.print_page(busy, cx).into_any_element(),
+                    &self.print_preview,
+                    window,
+                )
+            }
             BackstagePage::Export => self.export_page(busy, cx).into_any_element(),
         };
         Backstage::new("backstage")
@@ -528,5 +549,12 @@ impl Workspace {
                         )
                     })),
             )
+            .child(div().text_size(HEADING).child("从大纲创建演示文稿"))
+            .child(div().text_color(muted).child("按标题分节，正文提炼为要点，原段落放进演讲者备注。图片单独成页。采用接受修订后的内容，原文保持不变。"))
+            .child(Button::new("outline-slides").icon(IconName::FileOutput)
+                .label("创建演示文稿").disabled(busy)
+                .on_click(cx.listener(|this,_,window,cx|{
+                    this.run_from_backstage(Self::outline_slides,window,cx)
+                })))
     }
 }

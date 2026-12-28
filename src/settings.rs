@@ -355,7 +355,7 @@ pub(crate) fn open_settings(page: Option<SettingsPage>, cx: &mut App) {
         return;
     }
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(700.)), cx)),
+        window_bounds: Some(crate::state::centered(size(px(960.), px(700.)), cx)),
         titlebar: Some(crate::workspace::titlebar_options()),
         app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(640.), px(480.))),

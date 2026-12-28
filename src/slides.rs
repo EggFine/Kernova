@@ -63,6 +63,7 @@ actions!(
         ClosePresentation,
         UndoEdit,
         RedoEdit,
+        ToggleRibbon,
         NextSlide,
         PreviousSlide,
         FirstSlide,
@@ -109,6 +110,7 @@ pub fn bind_keys(cx: &mut App) {
         crate::shortcuts::binding(2, SavePresentationAs, CONTEXT, cx),
         KeyBinding::new(key("cmd-s", "shift-f12"), SavePresentation, Some(CONTEXT)),
         KeyBinding::new(key("cmd-w", "ctrl-w"), ClosePresentation, Some(CONTEXT)),
+        KeyBinding::new("ctrl-f1", ToggleRibbon, Some(CONTEXT)),
         KeyBinding::new("ctrl-f4", ClosePresentation, Some(CONTEXT)),
         KeyBinding::new(key("cmd-z", "ctrl-z"), UndoEdit, Some(CONTEXT)),
         KeyBinding::new(key("cmd-shift-z", "ctrl-y"), RedoEdit, Some(CONTEXT)),
@@ -195,7 +197,7 @@ pub fn open_window(
     cx: &mut App,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<PresentationWindow>)>> {
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(1100.), px(760.)), cx)),
+        window_bounds: Some(crate::state::centered(size(px(1100.), px(760.)), cx)),
         titlebar: Some(workspace::titlebar_options()),
         app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(480.), px(320.))),
@@ -328,7 +330,7 @@ pub struct PresentationWindow {
     /// The right-click menu, while it is open.
     context_menu: Option<neo_ui::PointMenu>,
     notes: notes::NotesPane,
-    ribbon_collapsed: bool,
+    ribbon_collapsed: crate::state::RibbonVisibility,
     /// 使用演示者视图: with two screens, the show goes on the other one and
     /// 演示者视图 on this one.
     use_presenter_view: bool,
@@ -354,6 +356,7 @@ pub struct PresentationWindow {
     drawing: Option<(crate::frame_edit::Pt, crate::frame_edit::Pt)>,
     /// The AI assistant beside the slides.
     sidebar: Sidebar,
+    desk: Entity<crate::desk::Desk>,
     /// A file the user agreed to save without macros.
     macros_agreed: Option<PathBuf>,
     /// The copy kept for after a crash.
@@ -415,7 +418,7 @@ impl PresentationWindow {
             scroll: ScrollHandle::new(),
             context_menu: None,
             notes,
-            ribbon_collapsed: false,
+            ribbon_collapsed: Default::default(),
             use_presenter_view: true,
             backstage: None,
             backstage_focus: cx.focus_handle(),
@@ -429,6 +432,22 @@ impl PresentationWindow {
             placing: None,
             drawing: None,
             sidebar: Sidebar::new(cx),
+            desk: crate::desk::Desk::register(window, cx, |this, cx, q| {
+                let _ = cx;
+                this.presentation
+                    .slides()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| {
+                        Some(format!(
+                            "第 {} 张 · {}",
+                            i + 1,
+                            crate::desk::excerpt(&s.plain_text(), q)?
+                        ))
+                    })
+                    .take(20)
+                    .collect()
+            }),
             macros_agreed: None,
             autosave: None,
             _subscriptions: vec![picked, appearance, typed],
@@ -454,8 +473,11 @@ impl PresentationWindow {
             .unwrap_or_else(|| "未命名演示文稿".to_owned())
     }
 
-    fn update_title(&self, window: &mut Window, _: &App) {
+    fn update_title(&self, window: &mut Window, cx: &App) {
         let modified = if self.is_modified() { "*" } else { "" };
+        self.desk
+            .read(cx)
+            .label(format!("{}{}", self.display_name(), modified));
         window.set_window_title(&format!("{}{} - Kernova", self.display_name(), modified));
     }
 
@@ -1048,16 +1070,11 @@ impl PresentationWindow {
             let path = file.path.clone();
             let presentation = (*presentation).clone();
             async move {
-                if known.is_some_and(|known| known.is_outdated(&path)) {
+                let Some(previous) = crate::versions::prepare(&path, known.as_ref())? else {
                     return Ok(None);
-                }
-                let previous = crate::versions::prepare(&path);
+                };
                 let saved = kernova_format::presentation::save(&path, file.format, &presentation)?;
-                Ok(Some((
-                    saved,
-                    FileStamp::of(&path),
-                    crate::versions::finish(previous),
-                )))
+                Ok(Some((saved, FileStamp::of(&path), previous.finish())))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1611,7 +1628,7 @@ impl Render for PresentationWindow {
         self.fit_tables(window);
         let title_bar = self.title_bar(cx);
         let backstage = self.backstage.map(|page| self.backstage_view(page, cx));
-        let ribbon = self.ribbon(cx);
+        let ribbon = self.ribbon(window, cx);
         let mode = self.view.mode;
         // Where the window is too narrow for 设置形状格式 and the assistant
         // both, the one brought up later covers the other.
@@ -1692,6 +1709,10 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::assistant_button))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(|this, _: &ToggleRibbon, w, cx| {
+                this.ribbon_collapsed.toggle(w);
+                cx.notify();
+            }))
             .on_action(cx.listener(Self::start_from_beginning))
             .on_action(cx.listener(Self::start_from_current))
             .on_action(cx.listener(Self::start_presenter_view))
@@ -1768,7 +1789,9 @@ impl Render for PresentationWindow {
             .on_action(cx.listener(Self::align_right))
             .on_action(cx.listener(Self::justify))
             .on_action(cx.listener(Self::clear_formatting))
+            .on_key_down(crate::desk::Desk::cycle)
             .child(title_bar)
+            .children(crate::desk::Desk::bar(&self.desk, cx))
             .map(|root| match backstage {
                 // 文件's backstage covers the ribbon, the slides and the
                 // status bar, as in PowerPoint.
@@ -1782,11 +1805,12 @@ impl Render for PresentationWindow {
                             .children(find_bar)
                             .child(work)
                             .into_any_element();
-                        if sidebar_shown {
+                        let main = if sidebar_shown {
                             self.sidebar.beside(file)
                         } else {
                             file
-                        }
+                        };
+                        self.desk.read(cx).beside(main, window, cx)
                     }))
                     .child(status),
             })

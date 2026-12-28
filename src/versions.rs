@@ -5,6 +5,7 @@ use gpui_kit::{
     component::{WindowExt as _, v_flex},
     *,
 };
+use kernova_format::FileStamp;
 use neo_ui::{Button, Dialog, DialogFooter};
 use std::{
     fs::{self, File},
@@ -98,7 +99,10 @@ fn copy_new(src: &Path, dest: &Path) -> io::Result<()> {
         output.sync_all()?;
         let end = input.metadata()?;
         if n != meta.len() || end.len() != n || meta.modified().ok() != end.modified().ok() {
-            return Err(io::Error::other("复制期间文件已改变。"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "复制期间文件已改变。",
+            ));
         }
         Ok(())
     })();
@@ -167,7 +171,7 @@ impl Drop for Pending {
     }
 }
 
-pub(crate) fn prepare(path: &Path) -> io::Result<Option<Pending>> {
+fn previous(path: &Path) -> io::Result<Option<Pending>> {
     let Some(root) = user_root() else {
         return Ok(None);
     };
@@ -177,11 +181,49 @@ pub(crate) fn prepare(path: &Path) -> io::Result<Option<Pending>> {
     Pending::start(&root, path).map(Some)
 }
 
-pub(crate) fn finish(version: io::Result<Option<Pending>>) -> Option<String> {
-    version
-        .and_then(|pending| pending.map_or(Ok(()), Pending::commit))
-        .err()
-        .map(|e| format!("文件已保存，但本地版本历史未能完整更新。{e}"))
+/// A contended writer lock must never degrade to an unprotected save.
+/// A new or oversized file can still be saved without a snapshot.
+pub(crate) struct Guard(io::Result<Option<Pending>>);
+
+pub(crate) fn prepare(path: &Path, known: Option<&FileStamp>) -> io::Result<Option<Guard>> {
+    prepare_with(path, known, || previous(path))
+}
+
+fn prepare_with(
+    path: &Path,
+    known: Option<&FileStamp>,
+    capture: impl FnOnce() -> io::Result<Option<Pending>>,
+) -> io::Result<Option<Guard>> {
+    let changed = || known.is_some_and(|stamp| stamp.is_outdated(path));
+    if changed() {
+        return Ok(None);
+    }
+    let snapshot = capture();
+    if let Err(e) = &snapshot {
+        match e.kind() {
+            io::ErrorKind::WouldBlock => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    "另一个窗口正在保存此文件，请稍后重试。",
+                ));
+            }
+            io::ErrorKind::Interrupted => return Ok(None),
+            _ => {}
+        }
+    }
+    if changed() {
+        return Ok(None);
+    }
+    Ok(Some(Guard(snapshot)))
+}
+
+impl Guard {
+    pub(crate) fn finish(self) -> Option<String> {
+        self.0
+            .and_then(|pending| pending.map_or(Ok(()), Pending::commit))
+            .err()
+            .map(|e| format!("文件已保存，但本地版本历史未能完整更新。{e}"))
+    }
 }
 
 fn message(text: String, w: &mut Window, cx: &mut App) {
@@ -285,6 +327,30 @@ pub(crate) fn show(path: PathBuf, w: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{KEEP, Pending, SystemTime, UNIX_EPOCH, copy_new, fs, list, store};
+    #[test]
+    fn a_second_writer_and_external_changes_during_backup_stop_the_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("current.doc");
+        fs::write(&file, b"first").unwrap();
+        let root = dir.path().join("versions");
+        let stamp = super::FileStamp::of(&file);
+        let begin = || Pending::start(&root, &file).map(Some);
+        let first = super::prepare_with(&file, stamp.as_ref(), begin)
+            .unwrap()
+            .unwrap();
+        let second = super::prepare_with(&file, stamp.as_ref(), begin);
+        assert!(matches!(second,Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+        drop(first);
+        let res = super::prepare_with(&file, stamp.as_ref(), || {
+            let copy = begin()?;
+            fs::write(&file, b"external edits")?;
+            Ok(copy)
+        });
+        assert!(matches!(res, Ok(None)));
+        assert!(list(&store(&root, &file).unwrap()).unwrap().is_empty());
+        assert_eq!(fs::read(file).unwrap(), b"external edits");
+    }
+
     #[test]
     fn successful_overwrites_rotate_and_failed_saves_do_not() {
         let base = std::env::temp_dir().join(format!(

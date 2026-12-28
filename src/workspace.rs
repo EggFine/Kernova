@@ -14,6 +14,7 @@ mod export;
 mod find_bar;
 mod font_dialog;
 mod link_dialog;
+mod outline;
 mod page_numbers;
 mod page_setup;
 mod paragraph;
@@ -92,7 +93,7 @@ pub fn open_window(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity
         .and_then(|saved| saved.restore(&displays));
     let options = WindowOptions {
         window_bounds: Some(
-            restored.unwrap_or_else(|| WindowBounds::centered(None, size(px(1100.), px(820.)), cx)),
+            restored.unwrap_or_else(|| crate::state::centered(size(px(1100.), px(820.)), cx)),
         ),
         // The window draws its own title bar, neo-ui's.
         titlebar: Some(title_bar::titlebar_options()),
@@ -241,6 +242,8 @@ pub struct Workspace {
     find_bar: FindBar,
     navigation: Option<usize>,
     sidebar: Sidebar,
+    desk: Entity<crate::desk::Desk>,
+    print_preview: Entity<crate::preview::Preview>,
     comments: Entity<comments::CommentCards>,
     change_card: Entity<revisions::ChangeCard>,
     /// Set while the status bar says that the last step is no tracked change.
@@ -341,6 +344,23 @@ impl Workspace {
             find_bar,
             navigation: None,
             sidebar: Sidebar::new(cx),
+            desk: crate::desk::Desk::register(window, cx, |this, cx, q| {
+                this.editor
+                    .read(cx)
+                    .document()
+                    .all_paragraphs()
+                    .enumerate()
+                    .filter_map(|(i, (_, p))| {
+                        Some(format!(
+                            "段落 {} · {}",
+                            i + 1,
+                            crate::desk::excerpt(&p.text(), q)?
+                        ))
+                    })
+                    .take(20)
+                    .collect()
+            }),
+            print_preview: cx.new(|_| crate::preview::Preview::default()),
             comments,
             change_card,
             untracked: None,
@@ -388,6 +408,9 @@ impl Workspace {
         } else {
             ""
         };
+        self.desk
+            .read(cx)
+            .label(format!("{}{}", self.display_name(), modified));
         window.set_window_title(&format!("{}{} - Kernova", self.display_name(), modified));
     }
 
@@ -836,16 +859,11 @@ impl Workspace {
         let task = cx.background_spawn({
             let path = file.path.clone();
             async move {
-                if known.is_some_and(|known| known.is_outdated(&path)) {
+                let Some(previous) = crate::versions::prepare(&path, known.as_ref())? else {
                     return Ok(None);
-                }
-                let previous = crate::versions::prepare(&path);
+                };
                 let saved = kernova_format::save(&path, file.format, &doc)?;
-                Ok(Some((
-                    saved,
-                    FileStamp::of(&path),
-                    crate::versions::finish(previous),
-                )))
+                Ok(Some((saved, FileStamp::of(&path), previous.finish())))
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1102,7 +1120,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_comment))
             .on_action(cx.listener(Self::track_changes))
             .on_drop(cx.listener(Self::on_drop))
+            .on_key_down(crate::desk::Desk::cycle)
             .child(title_bar)
+            .children(crate::desk::Desk::bar(&self.desk, cx))
             .map(|this| match self.backstage {
                 // 文件's backstage covers the ribbon, the document and the
                 // status bar, as Word's does.
@@ -1121,9 +1141,10 @@ impl Render for Workspace {
                             .flex_1()
                             .min_h_0()
                             .children(self.navigation_pane(cx))
-                            .child(
-                                div().min_w_0().flex_1().h_full().child(
-                                    self.sidebar.beside(
+                            .child(div().min_w_0().flex_1().h_full().child({
+                                let main = self
+                                    .sidebar
+                                    .beside(
                                         self.beside_styles(
                                             div()
                                                 .id("document-area")
@@ -1140,9 +1161,10 @@ impl Render for Workspace {
                                                 .into_any_element(),
                                             cx,
                                         ),
-                                    ),
-                                ),
-                            ),
+                                    )
+                                    .into_any_element();
+                                self.desk.read(cx).beside(main, window, cx)
+                            })),
                     )
                     .child(self.status_bar(window, cx))
                     .children(self.context_menu_layer()),

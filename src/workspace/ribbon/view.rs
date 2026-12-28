@@ -12,7 +12,19 @@ impl Workspace {
             |e, w, cx| e.zoom_reset(&kernova_editor::actions::ZoomReset, w, cx);
         let one_page: EditorCommand = |e, _, cx| e.zoom_to_whole_page(cx);
         let page_width: EditorCommand = |e, _, cx| e.zoom_to_page_width(cx);
+        let dark = self.editor.read(cx).dark_paper();
         vec![
+            group("paper-screen", "阅读", IconName::FileText).child(super::home::workspace_button(
+                "paper-contrast",
+                IconName::FileText,
+                if dark { "浅色纸张" } else { "深色纸张" },
+                "仅切换屏幕上的默认纸色，不影响文档中的自定义底色和打印",
+                cx,
+                |this, _, cx| {
+                    this.editor.update(cx, |e, cx| e.toggle_paper(cx));
+                    cx.notify();
+                },
+            )),
             group("outline", "导航", IconName::FileText).child(super::home::workspace_button(
                 "outline-pane",
                 IconName::FileText,

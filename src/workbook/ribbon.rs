@@ -127,7 +127,7 @@ pub(super) struct Painter {
 pub(super) struct HomeTab {
     /// The ribbon's tab shown: 开始 or 页面布局.
     pub(super) tab: &'static str,
-    pub(super) collapsed: bool,
+    pub(super) collapsed: crate::state::RibbonVisibility,
     font_options: Rc<[SelectOption<SharedString>]>,
     size_options: Rc<[SelectOption<usize>]>,
     number_options: Rc<[SelectOption<usize>]>,
@@ -148,7 +148,7 @@ impl HomeTab {
     pub(super) fn new(window: &Window) -> Self {
         let fonts = FontBook::new(window.text_system().all_font_names());
         HomeTab {
-            collapsed: false,
+            collapsed: Default::default(),
             font_options: crate::workspace::font_options(&fonts, false),
             size_options: SIZES
                 .iter()
@@ -406,8 +406,8 @@ impl WorkbookWindow {
         self.restyle(window, cx, move |style| style.strike = on);
     }
 
-    fn toggle_ribbon(&mut self, _: &ToggleRibbon, _: &mut Window, cx: &mut Context<Self>) {
-        self.home.collapsed = !self.home.collapsed;
+    fn toggle_ribbon(&mut self, _: &ToggleRibbon, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.collapsed.toggle(window);
         cx.notify();
     }
 
@@ -771,7 +771,7 @@ impl WorkbookWindow {
                     .hidden(!on_chart),
             )
             .selected(self.home.tab)
-            .collapsed(self.home.collapsed)
+            .collapsed(self.home.collapsed.folded(window))
             .collapse_shortcut("Ctrl+F1")
             .content_focus(&self.grid.focus_handle(cx))
             // 文件 opens the backstage, at 打开.
@@ -785,13 +785,13 @@ impl WorkbookWindow {
                     .into_iter()
                     .find(|tab| *tab == id.as_ref())
                     .unwrap_or(HOME);
-                if !this.home.collapsed {
+                if !this.home.collapsed.folded(window) {
                     this.focus_sheet(window, cx);
                 }
                 cx.notify();
             }))
             .on_collapse(cx.listener(|this, collapsed: &bool, window, cx| {
-                this.home.collapsed = *collapsed;
+                this.home.collapsed.set(*collapsed, window);
                 this.focus_grid(window, cx);
                 cx.notify();
             }))
