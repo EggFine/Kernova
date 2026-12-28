@@ -242,7 +242,7 @@ fn what_the_file_holds_is_told() {
     );
     assert_eq!(
         imported.warnings,
-        ["暂不支持不等宽分栏、分隔线、页面边框、行号和竖排。",]
+        ["不等宽分栏、分隔线、复杂页面边框、行号或整节竖排可能会简化显示。",]
     );
 }
 

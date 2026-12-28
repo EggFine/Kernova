@@ -38,11 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut reading = RunProps::default();
     reading.typography_mut().ruby = Some("jù lí".into());
     lines.push(
-        Paragraph::with_text("小车两次通过光电门，两门之间的")
+        Paragraph::with_text("小车通过两道光电门，门间")
             .with_run(Run::styled("距离", reading))
-            .with_run(Run::new(
-                "为 1.20 m。如何从三次计时得到这段路程的平均速度？",
-            )),
+            .with_run(Run::new("为 1.20 m。如何根据三次计时求平均速度？")),
     );
     lines.push(heading("一、测量记录", 2));
     lines.push(

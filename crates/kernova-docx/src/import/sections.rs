@@ -76,6 +76,29 @@ pub(crate) fn page_texts(
     })
 }
 
+/// A thin, uniform single-line frame can be rendered without approximation.
+pub(super) fn uniform_border(borders: &Element) -> Option<u32> {
+    if borders.attr("w:offsetFrom").is_some_and(|s| s != "page")
+        || borders.attr("w:display").is_some_and(|s| s != "allPages")
+    {
+        return None;
+    }
+    let color = borders.child("w:top")?.attr("w:color")?;
+    for edge in ["w:top", "w:left", "w:bottom", "w:right"] {
+        let line = borders.child(edge)?;
+        if line.attr("w:val") != Some("single")
+            || line.attr("w:color") != Some(color)
+            || line.attr("w:space").is_some_and(|s| s != "18")
+            || line.attr("w:sz").is_some_and(|s| s != "8")
+        {
+            return None;
+        }
+    }
+    u32::from_str_radix(color, 16)
+        .ok()
+        .filter(|v| *v <= 0xffffff)
+}
+
 /// Whether the pages have more to them than Kernova shows.
 fn has_unknown_layout(element: &Element) -> bool {
     let separator = element
@@ -85,9 +108,9 @@ fn has_unknown_layout(element: &Element) -> bool {
         .child("w:textDirection")
         .and_then(|direction| direction.attr("w:val"))
         .is_some_and(|direction| !matches!(direction.trim(), "lrTb" | "tb"));
-    let borders = (element.child("w:pgBorders"))
-        .and_then(super::styles::borders_drawn)
-        .unwrap_or(false);
+    let borders = element.child("w:pgBorders").is_some_and(|borders| {
+        super::styles::borders_drawn(borders).unwrap_or(false) && uniform_border(borders).is_none()
+    });
     separator || turned || borders || element.child("w:lnNumType").is_some()
 }
 

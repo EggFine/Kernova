@@ -59,7 +59,9 @@ impl Warning {
             Warning::MergedCells => "有的合并单元格互相重叠，显示成拆开的。",
             Warning::NestedTables => "表格里的表格先显示成它所在格子里的段落。",
             Warning::FloatingImages => "部分图片使用了特殊定位，已按嵌入型近似显示。",
-            Warning::PageLayout => "暂不支持不等宽分栏、分隔线、页面边框、行号和竖排。",
+            Warning::PageLayout => {
+                "不等宽分栏、分隔线、复杂页面边框、行号或整节竖排可能会简化显示。"
+            }
             Warning::UnreadablePageTexts => "有的页眉或页脚无法读取，先不显示。",
             Warning::UnreadableComments => "无法读取批注，先不显示。",
             Warning::HiddenText => "隐藏文字在这里看得见。",
@@ -299,8 +301,7 @@ pub(crate) fn read(bytes: &[u8], traced: bool) -> Result<Read, DocxError> {
     let border = body
         .child("w:sectPr")
         .and_then(|e| e.child("w:pgBorders"))
-        .and_then(|e| e.child("w:top"))
-        .and_then(hex);
+        .and_then(sections::uniform_border);
     builder.settings = Settings {
         paper: kernova_document::PaperDesign {
             background: root.child("w:background").and_then(hex),

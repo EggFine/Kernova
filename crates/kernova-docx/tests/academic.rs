@@ -59,6 +59,13 @@ fn native_math_notes_citation_ruby_and_paper_survive_repeated_docx_writes() {
             .collect();
         assert_eq!(actual, content);
         assert_eq!(doc.settings().paper, paper);
+        assert!(
+            import(&export(&doc).unwrap())
+                .unwrap()
+                .warnings
+                .iter()
+                .all(|s| !s.contains("页面边框"))
+        );
         let run = &doc.paragraphs().next().unwrap().1.runs[0];
         assert_eq!(
             run.props.typography.as_ref().unwrap().ruby.as_deref(),
