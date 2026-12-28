@@ -141,6 +141,7 @@ fn bmp() -> ImageData {
         bytes.extend([0, 0]);
     }
     ImageData {
+        figure: None,
         editing: None,
         format: ImageFormat::Bmp,
         width: 2,

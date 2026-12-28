@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+kernova-drawing = { workspace = true, features = ["fonts"] }
 similar = "2.7"
 image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
 kernova-history.workspace = true

@@ -274,3 +274,80 @@ fn editable_nested_equations_keep_office_math_structure_and_order() {
         assert_eq!(actual, contents);
     }
 }
+
+#[test]
+fn native_figures_remain_editable_after_source_edits() {
+    use kernova_document::{
+        Document, InlineImage, Origin, PicturePlacement, PictureWrap, Position, Range,
+        figure::{Figure, Geometry, Plot},
+    };
+    let mut doc = Document::new();
+    let start = doc.start();
+    let original = Figure::shape(Geometry::Rounded, "A&B\n测试 <1>".into());
+    let (at, _) = doc
+        .edit(Origin::User, |tx| {
+            let image = tx.add_image(original.picture(140., 80.).unwrap())?;
+            tx.insert_image(
+                start,
+                InlineImage {
+                    image,
+                    width: 140.,
+                    height: 80.,
+                    placement: Some(PicturePlacement::on_page(80., 80., PictureWrap::Front)),
+                },
+            )
+        })
+        .unwrap();
+    let mut doc = import(&export(&doc).unwrap()).unwrap().document;
+    let figures = |doc: &Document| {
+        doc.paragraphs()
+            .flat_map(|(_, p)| &p.runs)
+            .filter_map(|r| {
+                doc.image(r.props.image.as_ref()?.image)?
+                    .figure
+                    .as_deref()
+                    .cloned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(figures(&doc), vec![original]);
+    let changed = Figure::shape(Geometry::Ellipse, "新文本".into());
+    let mut expected = vec![changed.clone()];
+    let first = doc.start();
+    let end = Position::new(first.block, at.offset);
+    doc.edit(Origin::User, |tx| {
+        let id = tx.add_image(changed.picture(140., 80.).unwrap())?;
+        tx.format_text(Range::new(first, end), |r| {
+            r.image.as_mut().unwrap().image = id
+        })?;
+        let mut at = end;
+        for kind in [Plot::Columns, Plot::Line, Plot::Pie] {
+            let chart = Figure::Chart {
+                kind,
+                title: "产量".into(),
+                values: vec![("周一".into(), 1.25), ("周二".into(), 2.)],
+            };
+            let image = tx.add_image(chart.picture(250., 120.).unwrap())?;
+            at = tx.insert_image(
+                at,
+                InlineImage {
+                    image,
+                    width: 250.,
+                    height: 120.,
+                    placement: None,
+                },
+            )?;
+            expected.push(chart);
+        }
+        Ok(at)
+    })
+    .unwrap();
+    for _ in 0..2 {
+        let bytes = export(&doc).unwrap();
+        doc = import(&bytes).unwrap().document;
+        assert_eq!(figures(&doc), expected);
+        let p = doc.start();
+        doc.edit(Origin::User, |tx| tx.insert_text(p, "图"))
+            .unwrap();
+    }
+}

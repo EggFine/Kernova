@@ -10,6 +10,7 @@
 mod anchor;
 mod equation;
 mod export;
+mod figures;
 mod groups;
 mod import;
 mod patch;

@@ -33,14 +33,16 @@ impl Workspace {
                 cx,
             )),
             group("tables", "表格", IconName::Table).child(self.table_picker(formatting, cx)),
-            group("illustrations", "插图", IconName::Image).child(workspace_button(
-                "insert-picture",
-                IconName::ImagePlus,
-                "图片",
-                "插入图片…",
-                cx,
-                |this, window, cx| this.choose_picture(&InsertPicture, window, cx),
-            )),
+            group("illustrations", "插图", IconName::Image)
+                .child(workspace_button(
+                    "insert-picture",
+                    IconName::ImagePlus,
+                    "图片",
+                    "插入图片…",
+                    cx,
+                    |this, window, cx| this.choose_picture(&InsertPicture, window, cx),
+                ))
+                .child(self.figure_menu()),
             group("links", "链接", IconName::Link).child(workspace_button(
                 "insert-link",
                 IconName::Link,

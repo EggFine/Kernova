@@ -114,6 +114,8 @@ impl ImageFormat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure: Option<Arc<crate::figure::Figure>>,
     /// Original and recipe for this preview. A copy of the picture can be
     /// edited independently without changing other uses of the same image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,6 +137,7 @@ impl ImageData {
         let bytes = bytes.into();
         let (width, height) = pixel_size(format, &bytes).unwrap_or((0, 0));
         ImageData {
+            figure: None,
             editing: None,
             format,
             width,
@@ -153,6 +156,9 @@ impl ImageData {
     /// The size to show the picture at when nothing else says, in points:
     /// its pixels at 96 per inch, as Word places a picture.
     pub fn natural_size(&self) -> (f32, f32) {
+        if let Some(figure) = &self.figure {
+            return figure.size();
+        }
         if self.width == 0 || self.height == 0 {
             return (144.0, 108.0);
         }

@@ -896,6 +896,24 @@ impl<'a, 'b> BodyReader<'a, 'b> {
             if placement.is_some_and(|pos| pos.wrap.uses_contour()) {
                 drawing_props.wrap_polygon = crate::anchor::edited_outline(frame).map(Arc::new);
             }
+            if picture.is_none()
+                && let Some((width, height)) = size
+                && let Some(graphic) = frame
+                    .child("a:graphic")
+                    .and_then(|g| g.child("a:graphicData"))
+                && let Some(data) =
+                    self.pictures
+                        .figure(graphic, &self.rels, width as f32, height as f32)
+            {
+                drawing_props.image = Some(Box::new(InlineImage {
+                    placement,
+                    image: self.builder.add_image(data),
+                    width: width.min(MAX_EXTENT) as f32,
+                    height: height.min(MAX_EXTENT) as f32,
+                }));
+                self.emit(out, &IMAGE_CHAR.to_string(), &drawing_props, link);
+                continue;
+            }
             let shown = picture.and_then(|id| {
                 self.show_picture(id, size, placement, out, &drawing_props, link, Some(frame))
             });

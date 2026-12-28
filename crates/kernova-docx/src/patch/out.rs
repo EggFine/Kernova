@@ -68,6 +68,20 @@ impl Out<'_, '_> {
         let Some(image) = self.now.image(id) else {
             return Ok(None);
         };
+        if let Some(chart) = crate::figures::chart(image) {
+            let part = self.shared.editor.add(
+                "word/charts/chart1.xml",
+                crate::figures::MIME,
+                crate::figures::part(chart).into_bytes(),
+            )?;
+            let kind = self.shared.kind(crate::figures::REL);
+            return Ok(Some(
+                self.shared.editor.relate(&self.part, &kind, &part, false)?,
+            ));
+        }
+        if image.figure.as_deref().is_some_and(|f| f.valid()) {
+            return Ok(Some(String::new()));
+        }
         let (image, _) = image.word_source();
         let known = self
             .shared

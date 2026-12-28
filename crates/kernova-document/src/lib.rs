@@ -27,6 +27,7 @@ mod document;
 mod error;
 mod excerpt;
 mod field;
+pub mod figure;
 mod header_footer;
 mod history;
 mod id;

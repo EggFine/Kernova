@@ -48,6 +48,35 @@ impl<'p, 'b> Pictures<'p, 'b> {
         }
     }
 
+    pub fn figure(
+        &mut self,
+        data: &crate::xml::Element,
+        rels: &Relationships,
+        width: f32,
+        height: f32,
+    ) -> Option<ImageData> {
+        if self.preview_pixels >= 64_000_000 {
+            return None;
+        }
+        let figure = if let Some(shape) = data.child("wps:wsp") {
+            crate::figures::shape(shape)?
+        } else {
+            let rel = rels.by_id(data.child("c:chart")?.attr("r:id")?)?;
+            if rel.external || !rel.kind.ends_with("/chart") {
+                return None;
+            }
+            let chart = self.package.read_xml(&rel.target).ok()??;
+            crate::figures::read_chart(&chart)?
+        };
+        let scale = 2.5f32.min(1536. / width.max(height));
+        let pixels = ((width * scale).ceil() * (height * scale).ceil()) as u64;
+        self.preview_pixels = self.preview_pixels.saturating_add(pixels.max(16384));
+        if self.preview_pixels > 64_000_000 {
+            return None;
+        }
+        figure.picture(width, height)
+    }
+
     /// The picture a part relates to as `id`, read the first time it is asked
     /// for. `None` if there is no such picture, it cannot be read, or the
     /// pictures read so far already reach the limit.

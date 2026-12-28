@@ -53,6 +53,7 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
             kind,
             (has_numbering, has_theme),
             &pictures.formats(doc),
+            &pictures,
             &parts,
         ),
     )?;
@@ -71,6 +72,10 @@ pub(crate) fn export(doc: &Document, kind: FileKind) -> Result<Vec<u8>, DocxErro
         }
     }
     for part in pictures.parts.values() {
+        if let Some(chart) = crate::figures::chart(&part.data) {
+            package.add(&format!("word/{}", part.path), &crate::figures::part(chart))?;
+            continue;
+        }
         package.add_stored(
             &format!("word/{}", part.path),
             &part.data.word_source().0.bytes,
@@ -143,7 +148,12 @@ impl Links {
             .map(|(id, kind, target, external)| (*id, *kind, target.as_str(), *external));
         let images = images.iter().filter_map(|image| {
             let part = pictures.parts.get(image)?;
-            Some((part.rel.as_str(), REL_IMAGE, part.path.as_str(), false))
+            Some((
+                part.rel.as_str(),
+                part.relation(),
+                part.path.as_str(),
+                false,
+            ))
         });
         let rels: Vec<_> = links.chain(images).collect();
         (!rels.is_empty()).then(|| relationships(rels))
@@ -154,6 +164,16 @@ struct PicturePart {
     rel: String,
     path: String,
     data: kernova_document::ImageData,
+}
+
+impl PicturePart {
+    fn relation(&self) -> &'static str {
+        if crate::figures::chart(&self.data).is_some() {
+            crate::figures::REL
+        } else {
+            REL_IMAGE
+        }
+    }
 }
 
 /// The pictures the document shows, each a part of the package.
@@ -181,7 +201,11 @@ impl Pictures {
                     id,
                     PicturePart {
                         rel: format!("rIdImage{n}"),
-                        path: part,
+                        path: if crate::figures::chart(image).is_some() {
+                            format!("charts/chart{n}.xml")
+                        } else {
+                            part
+                        },
                         data: image.clone(),
                     },
                 )
@@ -226,6 +250,7 @@ fn content_types(
     kind: FileKind,
     (has_numbering, has_theme): (bool, bool),
     pictures: &BTreeMap<&str, &str>,
+    media: &Pictures,
     parts: &[&SidePart],
 ) -> String {
     const MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
@@ -261,6 +286,19 @@ fn content_types(
     }
     if has_theme {
         named.push(("/word/theme/theme1.xml", theme::CONTENT_TYPE.to_owned()));
+    }
+    for part in media
+        .parts
+        .values()
+        .filter(|p| p.relation() == crate::figures::REL)
+    {
+        w.empty(
+            "Override",
+            &[
+                ("PartName", &format!("/word/{}", part.path)),
+                ("ContentType", crate::figures::MIME),
+            ],
+        );
     }
     let names: Vec<String> = parts.iter().map(|p| format!("/word/{}", p.name)).collect();
     for (part, name) in parts.iter().zip(&names) {
@@ -329,7 +367,7 @@ fn document_rels(
             .map(|(id, kind, target, external)| (*id, *kind, target.as_str(), *external)),
     );
     for part in pictures.parts.values() {
-        rels.push((&part.rel, REL_IMAGE, &part.path, false));
+        rels.push((&part.rel, part.relation(), &part.path, false));
     }
     for part in parts {
         rels.push((&part.id, part.relation, &part.name, false));
@@ -1103,6 +1141,13 @@ pub(crate) fn write_picture(
     w.empty("a:graphicFrameLocks", &[("noChangeAspect", "1")]);
     w.close("wp:cNvGraphicFramePr");
     w.open("a:graphic", &[]);
+    if let Some(figure) = data.and_then(|d| d.figure.as_deref()).filter(|f| f.valid()) {
+        crate::figures::write(w, figure, rel, &cx, &cy);
+        w.close("a:graphic");
+        w.close(frame);
+        w.close("w:drawing");
+        return;
+    }
     w.open("a:graphicData", &[("uri", NS_PIC)]);
     w.open("pic:pic", &[]);
     w.open("pic:nvPicPr", &[]);

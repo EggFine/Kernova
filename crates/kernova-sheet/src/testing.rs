@@ -373,6 +373,7 @@ fn random_object(tx: &mut Tx<'_>, sheet: SheetId, rng: &mut Rng) -> Result<(), E
             0 => {
                 let data = vec![rng.below(3) as u8; 9];
                 let image = ImageData {
+                    figure: None,
                     editing: None,
                     format: ImageFormat::Png,
                     width: 1,

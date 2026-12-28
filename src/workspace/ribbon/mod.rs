@@ -3,6 +3,7 @@
 //! or a double-click on a tab folds it to the tabs alone. The tabs' names
 //! and groups are the ones the local Chinese Word shows.
 
+mod figures;
 mod home;
 mod insert;
 mod layout;
