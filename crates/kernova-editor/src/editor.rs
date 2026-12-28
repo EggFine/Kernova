@@ -52,7 +52,7 @@ use hyperlinks::HoveredLink;
 use input::Composition;
 use mouse::Drag;
 use page_text::PageTextEdit;
-use per_block::{PerBlock, words};
+use per_block::WordCount;
 pub use pictures::PictureOperation;
 use search::Search;
 use tables::ColumnBorder;
@@ -207,7 +207,7 @@ pub struct Editor {
     /// The page count and cursor page last reported.
     pages_reported: (usize, usize),
     /// The words of each block.
-    words: PerBlock<usize>,
+    words: WordCount,
     /// The styles something is in, once they were asked for.
     styles_used: RefCell<Option<Rc<BTreeSet<StyleId>>>>,
     search: Option<Search>,
@@ -239,7 +239,7 @@ impl Editor {
         let history = History::default();
         let mut editor = Editor {
             focus_handle: cx.focus_handle(),
-            words: PerBlock::new(&doc, words),
+            words: WordCount::new(&doc),
             doc,
             saved: Some(history.revision()),
             history,
@@ -308,7 +308,7 @@ impl Editor {
         self.saved = Some(self.history.revision());
         self.layout = None;
         self.not_laid_out = Changes::default();
-        self.words = PerBlock::new(&self.doc, words);
+        self.words = WordCount::new(&self.doc);
         self.styles_used.take();
         self.look.authors.forget();
         // Everyone sees at first what others changed.
@@ -364,7 +364,7 @@ impl Editor {
 
     /// How many words the document has; see [`crate::count_words`].
     pub fn word_count(&self) -> usize {
-        self.words.iter().sum()
+        self.words.total()
     }
 
     fn ordered_selection(&self) -> (Position, Position) {
@@ -577,7 +577,7 @@ impl Editor {
     /// layout, when it is next shown, the word count and the search matches.
     fn follow(&mut self, changes: Changes) {
         if !changes.blocks.is_empty() {
-            self.words.update(&self.doc, &changes, words);
+            self.words.update(&self.doc, &changes);
             self.styles_used.take();
             self.follow_matches(&changes);
         }

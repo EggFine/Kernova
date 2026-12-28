@@ -19,6 +19,39 @@ impl<T> PerBlock<T> {
 
     /// Follows changes that led to `doc`.
     pub fn update(&mut self, doc: &Document, changes: &Changes, work_out: impl Fn(&Block) -> T) {
+        if !self.update_in_place(doc, changes, |_, block| work_out(block)) {
+            self.realign(doc, changes, work_out);
+        }
+    }
+
+    /// Typing and formatting normally replace a single run of blocks in
+    /// place. There are no holes to fill or later indices to shift.
+    fn update_in_place(
+        &mut self,
+        doc: &Document,
+        changes: &Changes,
+        mut replace: impl FnMut(&T, &Block) -> T,
+    ) -> bool {
+        let [change] = changes.blocks.as_slice() else {
+            return false;
+        };
+        if change.removed != change.inserted || self.0.len() != doc.blocks().len() {
+            return false;
+        }
+        let range = change.index..change.index.saturating_add(change.inserted);
+        let Some(slots) = self.0.get_mut(range.clone()) else {
+            return false;
+        };
+        for (slot, block) in slots.iter_mut().zip(&doc.blocks()[range]) {
+            let old = slot.as_ref().expect("aligned block cache");
+            *slot = Some(replace(old, block));
+        }
+        true
+    }
+
+    /// Indices in compound edits refer to intermediate documents. Align
+    /// all entries first, then compute missing values in the final document.
+    fn realign(&mut self, doc: &Document, changes: &Changes, work_out: impl Fn(&Block) -> T) {
         for replaced in &changes.blocks {
             let end = self.0.len();
             let range = replaced.index.min(end)..(replaced.index + replaced.removed).min(end);
@@ -37,6 +70,35 @@ impl<T> PerBlock<T> {
 
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.0.iter().flatten()
+    }
+}
+
+/// The status bar reads this on every frame, even when only the caret moved.
+pub(super) struct WordCount {
+    by_block: PerBlock<usize>,
+    total: usize,
+}
+
+impl WordCount {
+    pub fn new(doc: &Document) -> Self {
+        let by_block = PerBlock::new(doc, words);
+        let total = by_block.iter().sum();
+        Self { by_block, total }
+    }
+
+    pub fn total(&self) -> usize {
+        self.total
+    }
+
+    pub fn update(&mut self, doc: &Document, changes: &Changes) {
+        if !self.by_block.update_in_place(doc, changes, |old, block| {
+            let new = words(block);
+            self.total = self.total - old + new;
+            new
+        }) {
+            self.by_block.realign(doc, changes, words);
+            self.total = self.by_block.iter().sum();
+        }
     }
 }
 
@@ -76,6 +138,46 @@ pub(super) fn words(block: &Block) -> usize {
 mod tests {
     use super::*;
     use kernova_document::{Origin, Position};
+
+    #[test]
+    fn cached_total_tracks_typing_splits_compound_edits_undo_and_redo() {
+        let mut builder = Document::builder();
+        for text in ["第一段", "two words", "2027 年，Kernova"] {
+            builder.push(Paragraph::with_text(text));
+        }
+        let mut doc = builder.build();
+        let mut count = WordCount::new(&doc);
+        assert_eq!(count.total(), count_words(&doc));
+        let second = doc.blocks()[1].id;
+        let first = doc.blocks()[0].id;
+        let mut transactions = Vec::new();
+        for step in 0..4 {
+            let (_, tx) = doc
+                .edit(Origin::User, |tx| match step {
+                    0 => tx.insert_text(Position::new(second, 0), "又一"),
+                    1 => {
+                        tx.insert_text(Position::new(first, 0), "一")?;
+                        tx.insert_text(Position::new(second, 0), "word ")
+                    }
+                    2 => tx.split_block(Position::new(second, 5)),
+                    _ => tx.insert_text(Position::new(second, 0), "终"),
+                })
+                .unwrap();
+            count.update(&doc, &tx.changes(&doc));
+            assert_eq!(count.total(), count_words(&doc));
+            transactions.push(tx);
+        }
+        for tx in transactions
+            .iter()
+            .rev()
+            .map(|tx| tx.inverted())
+            .chain(transactions.iter().cloned())
+        {
+            doc.apply(&tx).unwrap();
+            count.update(&doc, &tx.changes(&doc));
+            assert_eq!(count.total(), count_words(&doc));
+        }
+    }
 
     #[test]
     fn counts_follow_edits() {
