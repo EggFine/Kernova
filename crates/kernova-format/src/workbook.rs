@@ -1,7 +1,7 @@
 //! Reading and writing spreadsheets: Kernova's own `.kns`, Excel's XLSX and
 //! CSV.
 
-use crate::{FormatError, ImportedWorkbook, PackageKind, Saved, native, save_with};
+use crate::{FileStamp, FormatError, ImportedWorkbook, PackageKind, Saved, native, save_with};
 use kernova_ooxml::OfficeKind;
 use kernova_sheet::Workbook;
 use kernova_sheet::csv::{export_csv, import_csv};
@@ -143,10 +143,25 @@ pub fn export(format: WorkbookFormat, workbook: &Workbook) -> Result<Vec<u8>, Fo
 /// when the extension is not one Kernova knows. A format judged by content
 /// comes with a warning, as documents' do.
 pub fn open(path: &Path) -> Result<(WorkbookFormat, ImportedWorkbook), FormatError> {
-    let bytes = fs::read(path)?;
+    open_bytes(path, &fs::read(path)?)
+}
+
+/// As `open`, also retaining the fingerprint of the imported file.
+pub fn open_for_editing(
+    path: &Path,
+) -> Result<(WorkbookFormat, ImportedWorkbook, FileStamp), FormatError> {
+    let (stamp, bytes) = FileStamp::read(path)?;
+    let (format, imported) = open_bytes(path, &bytes)?;
+    Ok((format, imported, stamp))
+}
+
+fn open_bytes(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(WorkbookFormat, ImportedWorkbook), FormatError> {
     let (format, guessed) = match WorkbookFormat::from_path(path) {
         Some(format) => (format, false),
-        None => match WorkbookFormat::sniff(&bytes) {
+        None => match WorkbookFormat::sniff(bytes) {
             Some(format) => (format, true),
             None => return Err(FormatError::NotAWorkbook(path.to_owned())),
         },
@@ -166,7 +181,7 @@ pub fn open(path: &Path) -> Result<(WorkbookFormat, ImportedWorkbook), FormatErr
             },
         ));
     }
-    let mut imported = import(format, &bytes, &name)?;
+    let mut imported = import(format, bytes, &name)?;
     if guessed {
         imported.warnings.insert(
             0,

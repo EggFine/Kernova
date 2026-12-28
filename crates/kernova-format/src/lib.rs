@@ -345,22 +345,55 @@ fn markdown(doc: &Document) -> String {
 /// A format judged by content comes with a warning that saving writes the
 /// file in that format, which may not be what it was.
 pub fn open(path: &Path) -> Result<(Format, Imported), FormatError> {
-    open_impl(path, false).map(|(format, file, _)| (format, file))
+    check_document_size(path)?;
+    open_impl(path, fs::read(path)?, false).map(|(format, file, _)| (format, file))
 }
 
 /// Open a document and retain the exact UTF-8 source for the Markdown
 /// editor. Both views come from one read, even if the file changes on disk.
 /// Invalid UTF-8 retains the usual lossy-import warning and overwrite guard.
 pub fn open_with_source(path: &Path) -> Result<(Format, Imported, Option<String>), FormatError> {
-    open_impl(path, true)
+    check_document_size(path)?;
+    open_impl(path, fs::read(path)?, true)
 }
 
-fn open_impl(path: &Path, source: bool) -> Result<(Format, Imported, Option<String>), FormatError> {
-    let extension = Format::from_path(path);
-    if extension == Some(Format::Doc) {
+/// The two views of an editor document and the version to check before
+/// overwriting it. Source normalization also runs on the loading thread.
+pub struct OpenedDocument {
+    pub format: Format,
+    pub imported: Imported,
+    pub source: Option<kernova_markdown::writing::Source>,
+    pub stamp: FileStamp,
+}
+
+pub fn open_for_editing(path: &Path) -> Result<OpenedDocument, FormatError> {
+    check_document_size(path)?;
+    let (stamp, bytes) = FileStamp::read(path)?;
+    let (format, imported, original) = open_impl(path, bytes, true)?;
+    let source = original
+        .as_deref()
+        .map(kernova_markdown::writing::Source::new);
+    Ok(OpenedDocument {
+        format,
+        imported,
+        source,
+        stamp,
+    })
+}
+
+fn check_document_size(path: &Path) -> Result<(), FormatError> {
+    if Format::from_path(path) == Some(Format::Doc) {
         legacy_word::check_size(fs::metadata(path)?.len())?;
     }
-    let bytes = fs::read(path)?;
+    Ok(())
+}
+
+fn open_impl(
+    path: &Path,
+    bytes: Vec<u8>,
+    source: bool,
+) -> Result<(Format, Imported, Option<String>), FormatError> {
+    let extension = Format::from_path(path);
     let (format, guessed) = match extension {
         Some(format) => (format, false),
         None => match Format::sniff(&bytes) {
@@ -418,7 +451,7 @@ fn open_impl(path: &Path, source: bool) -> Result<(Format, Imported, Option<Stri
 
 /// Save source verbatim through the same atomic replacement as other files.
 pub fn save_markdown_source(path: &Path, source: &str) -> Result<Saved, FormatError> {
-    save_with(path, || Ok(source.as_bytes().to_vec()))?;
+    save_with(path, || Ok(source.as_bytes()))?;
     Ok(Saved::default())
 }
 
@@ -511,7 +544,7 @@ pub fn save_pdf(path: &Path, bytes: Vec<u8>) -> Result<(), FormatError> {
 
 /// Save an embedded picture without re-encoding its original bytes.
 pub fn save_picture(path: &Path, picture: &kernova_document::ImageData) -> Result<(), FormatError> {
-    save_with(path, || Ok(picture.bytes.to_vec()))
+    save_with(path, || Ok(picture.bytes.as_ref()))
 }
 
 /// The kind of Word file a name says a file is.
@@ -527,17 +560,17 @@ fn word_kind(path: &Path) -> kernova_docx::FileKind {
 
 /// Saves the bytes `export` makes to `path` the way [`save`] does; shared
 /// by documents, workbooks and presentations.
-pub(crate) fn save_with(
+pub(crate) fn save_with<B: AsRef<[u8]>>(
     path: &Path,
-    export: impl FnOnce() -> Result<Vec<u8>, FormatError>,
+    export: impl FnOnce() -> Result<B, FormatError>,
 ) -> Result<(), FormatError> {
     save_as(path, false, export)
 }
 
-fn save_as(
+fn save_as<B: AsRef<[u8]>>(
     path: &Path,
     binary_word: bool,
-    export: impl FnOnce() -> Result<Vec<u8>, FormatError>,
+    export: impl FnOnce() -> Result<B, FormatError>,
 ) -> Result<(), FormatError> {
     let target = save_target(path);
     // The name and the link's destination must both match the bytes.
@@ -550,7 +583,7 @@ fn save_as(
         return Err(FormatError::ReadOnly(path.to_owned()));
     }
     let bytes = export()?;
-    write_atomically(&target, &bytes)?;
+    write_atomically(&target, bytes.as_ref())?;
     Ok(())
 }
 

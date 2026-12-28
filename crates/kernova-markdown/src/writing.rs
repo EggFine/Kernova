@@ -2,7 +2,7 @@
 //! paginated document format cannot represent. All ranges are UTF-8 bytes.
 use crate::{front_matter, import};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// The editor uses LF. Remember the convention of each original line so
 /// that saving an untouched, even mixed-ending, file is byte-exact.
@@ -24,26 +24,45 @@ enum Ending {
 impl Source {
     pub fn new(value: &str) -> Self {
         let body = value.strip_prefix('\u{feff}').unwrap_or(value);
-        let mut lines = Vec::new();
-        let mut chars = body.chars().peekable();
-        let mut text = String::with_capacity(body.len());
-        while let Some(c) = chars.next() {
-            match c {
-                '\r' if chars.next_if_eq(&'\n').is_some() => lines.push(Ending::CrLf),
-                '\r' => lines.push(Ending::Cr),
-                '\n' => lines.push(Ending::Lf),
-                _ => {
-                    text.push(c);
-                    continue;
-                }
-            }
-            text.push('\n');
+        let bom = body.len() != value.len();
+        // A uniform file only needs its convention, not one entry per
+        // line. LF already has the editor's representation.
+        if !body.contains('\r') {
+            return Self {
+                text: body.into(),
+                bom,
+                endings: Arc::default(),
+                usual: Ending::Lf,
+            };
         }
-        let usual = lines.first().copied().unwrap_or(Ending::Lf);
+        let mut lines = Vec::new();
+        let mut text = String::with_capacity(body.len());
+        let mut rest = body;
+        while let Some(at) = rest.find(['\r', '\n']) {
+            text.push_str(&rest[..at]);
+            text.push('\n');
+            rest = &rest[at..];
+            let (ending, len) = if rest.starts_with("\r\n") {
+                (Ending::CrLf, 2)
+            } else if rest.starts_with('\r') {
+                (Ending::Cr, 1)
+            } else {
+                (Ending::Lf, 1)
+            };
+            lines.push(ending);
+            rest = &rest[len..];
+        }
+        text.push_str(rest);
+        let usual = lines[0];
+        let endings = if lines.iter().all(|e| *e == usual) {
+            Arc::default()
+        } else {
+            lines.into()
+        };
         Self {
             text: text.into(),
-            bom: body.len() != value.len(),
-            endings: lines.into(),
+            bom,
+            endings,
             usual,
         }
     }
@@ -56,7 +75,27 @@ impl Source {
         }
     }
 
+    /// Reuse the editor's flattened buffer when it already has disk form.
+    pub fn encode_owned(&self, text: String) -> String {
+        if !self.bom && self.endings.is_empty() && self.usual == Ending::Lf {
+            text
+        } else {
+            self.encode(&text)
+        }
+    }
+
     pub fn encode(&self, text: &str) -> String {
+        if self.endings.is_empty() {
+            let mut out = match self.usual {
+                Ending::Lf => text.to_owned(),
+                Ending::CrLf => text.replace('\n', "\r\n"),
+                Ending::Cr => text.replace('\n', "\r"),
+            };
+            if self.bom {
+                out.insert(0, '\u{feff}');
+            }
+            return out;
+        }
         let mut out = String::with_capacity(text.len());
         if self.bom {
             out.push('\u{feff}');
@@ -138,6 +177,21 @@ impl Index {
             .any(|(range, ink)| matches!(ink, Ink::Code | Ink::Metadata) && range.contains(&offset))
     }
 
+    /// A keypress can arrive before the background index catches up.
+    /// Consult the same parser, without building headings, anchors,
+    /// statistics or highlights just to decide whether to continue a list.
+    pub fn source_literal_at(text: &str, offset: usize) -> bool {
+        let (_, body) = front_matter::split(text);
+        let Some(at) = offset.checked_sub(text.len() - body.len()) else {
+            return true;
+        };
+        Parser::new_ext(body, import::options())
+            .into_offset_iter()
+            .filter(|(event, _)| matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))))
+            .take_while(|(_, range)| range.start <= at)
+            .any(|(_, range)| range.contains(&at))
+    }
+
     pub fn parse(text: &str) -> Self {
         let (_, body) = front_matter::split(text);
         let skip = text.len() - body.len();
@@ -151,8 +205,8 @@ impl Index {
             index.spans.push((0..skip, Ink::Metadata));
         }
         let mut active = None;
-        let mut anchors = HashSet::new();
-        let mut duplicates = std::collections::HashMap::new();
+        // Each allocated anchor is also a possible base for later duplicates.
+        let mut anchors = HashMap::<String, usize>::new();
         for (event, range) in Parser::new_ext(body, import::options()).into_offset_iter() {
             let range = range.start + skip..range.end + skip;
             let ink = match event {
@@ -175,12 +229,20 @@ impl Index {
                             .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
                             .map(|c| if c == ' ' { '-' } else { c })
                             .collect::<String>();
-                        h.anchor = slug.clone();
-                        let i = duplicates.entry(slug.clone()).or_insert(0);
-                        while !anchors.insert(h.anchor.clone()) {
-                            *i += 1;
-                            h.anchor = format!("{slug}-{i}");
-                        }
+                        h.anchor = if let Some(&last) = anchors.get(&slug) {
+                            let mut n = last;
+                            loop {
+                                n += 1;
+                                let candidate = format!("{slug}-{n}");
+                                if !anchors.contains_key(&candidate) {
+                                    anchors.insert(slug, n);
+                                    break candidate;
+                                }
+                            }
+                        } else {
+                            slug
+                        };
+                        anchors.insert(h.anchor.clone(), 0);
                         index.headings.push(h);
                     }
                     continue;
@@ -249,6 +311,50 @@ mod tests {
             "\u{feff}一\r\n甲\r\n二\n三\r\n"
         );
         assert_eq!(file.encode("二\n三\n"), "\u{feff}二\n三\r\n");
+    }
+
+    #[test]
+    fn uniform_endings_apply_to_new_lines_with_or_without_bom() {
+        for bom in ["", "\u{feff}"] {
+            for ending in ["\n", "\r\n", "\r"] {
+                let source = Source::new(&format!("{bom}一{ending}二{ending}"));
+                assert_eq!(&*source.text, "一\n二\n");
+                for edit in ["", "一", "新\n\n行\n", "\n一\n二\n三"] {
+                    let expected = format!("{bom}{}", edit.replace('\n', ending));
+                    assert_eq!(source.encode_owned(edit.to_owned()), expected);
+                    assert_eq!(source.encode(edit), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pending_index_agrees_with_highlights_at_every_offset() {
+        for text in [
+            "---\n- 例子\n...\n\n- [x] 文本\n\n`- code`\n",
+            "> ~~~rust\n> - 示例\n> ~~~\n\n    - 缩进\n\n- 结束",
+            "# 标题 `code`\n\n[`链接`](url)\n\n```\n- unfinished",
+            "---\n\n> `a` and `b`\n\n- `hello`\n\n  `c`",
+        ] {
+            let index = Index::parse(text);
+            for at in 0..=text.len() {
+                assert_eq!(
+                    Index::source_literal_at(text, at),
+                    index.literal_at(at),
+                    "{text} at {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_numbered_anchors_and_generated_ones_share_the_namespace() {
+        let index = Index::parse("# A\n# A-1\n# A\n# A\n# A-2\n# A-1\n# A-1-1");
+        let anchors: Vec<_> = index.headings.iter().map(|h| h.anchor.as_str()).collect();
+        assert_eq!(
+            anchors,
+            ["a", "a-1", "a-2", "a-3", "a-2-1", "a-1-1", "a-1-1-1"]
+        );
     }
 
     #[test]

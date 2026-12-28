@@ -1,7 +1,7 @@
 //! Reading and writing presentations: Kernova's own `.knp` and
 //! PowerPoint's PPTX.
 
-use crate::{FormatError, ImportedPresentation, PackageKind, Saved, native, save_with};
+use crate::{FileStamp, FormatError, ImportedPresentation, PackageKind, Saved, native, save_with};
 use kernova_ooxml::OfficeKind;
 use kernova_pptx::FileKind;
 use kernova_slides::Presentation;
@@ -133,10 +133,25 @@ pub fn export(
 /// Opens a presentation, choosing the format by extension, or by content
 /// when the extension is not one Kernova knows.
 pub fn open(path: &Path) -> Result<(PresentationFormat, ImportedPresentation), FormatError> {
-    let bytes = fs::read(path)?;
+    open_bytes(path, &fs::read(path)?)
+}
+
+/// As `open`, also retaining the fingerprint of the imported file.
+pub fn open_for_editing(
+    path: &Path,
+) -> Result<(PresentationFormat, ImportedPresentation, FileStamp), FormatError> {
+    let (stamp, bytes) = FileStamp::read(path)?;
+    let (format, imported) = open_bytes(path, &bytes)?;
+    Ok((format, imported, stamp))
+}
+
+fn open_bytes(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(PresentationFormat, ImportedPresentation), FormatError> {
     let (format, guessed) = match PresentationFormat::from_path(path) {
         Some(format) => (format, false),
-        None => match PresentationFormat::sniff(&bytes) {
+        None => match PresentationFormat::sniff(bytes) {
             Some(format) => (format, true),
             None => return Err(FormatError::NotAPresentation(path.to_owned())),
         },
@@ -153,7 +168,7 @@ pub fn open(path: &Path) -> Result<(PresentationFormat, ImportedPresentation), F
             },
         ));
     }
-    let mut imported = import(format, &bytes)?;
+    let mut imported = import(format, bytes)?;
     if guessed {
         imported.warnings.insert(
             0,
