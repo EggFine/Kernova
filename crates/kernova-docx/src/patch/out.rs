@@ -28,6 +28,9 @@ pub(super) struct Shared<'a> {
     /// Notes that are in the text once more: the mark that names one, its
     /// number and that of the copy.
     pub notes: Vec<(String, i64, i64)>,
+    pub added: crate::export::scholar::Notes,
+    pub added_ids: [Vec<i64>; 2],
+    pub last_note: [Option<i64>; 2],
     /// The part of the body, the only one that can have notes.
     pub main: String,
 }
@@ -132,18 +135,9 @@ impl Out<'_, '_> {
         let Some(part) = source.related(main, suffix)? else {
             return Ok(None);
         };
-        let notes = source.read_xml(&part)?;
-        let ids = notes.iter().flat_map(|notes| notes.elements());
-        let last = ids
-            .filter_map(|note| note.attr("w:id")?.trim().parse::<i64>().ok())
-            .max();
-        let copies = self
+        let copy = self
             .shared
-            .notes
-            .iter()
-            .filter(|(name, _, _)| name == mark.name())
-            .count();
-        let copy = last.unwrap_or(0).max(id) + 1 + copies as i64;
+            .next_note(suffix == "/endnotes", Some(&part), id)?;
         self.shared.notes.push((mark.name().to_owned(), id, copy));
         Ok(Some(mark.clone().with("w:id", copy.to_string())))
     }
@@ -206,5 +200,64 @@ impl Out<'_, '_> {
             objects::renumber(&mut copy, &mut next);
         }
         Ok(Some(copy))
+    }
+}
+
+impl Shared<'_> {
+    fn next_note(&mut self, end: bool, part: Option<&str>, minimum: i64) -> Result<i64, DocxError> {
+        let last = &mut self.last_note[usize::from(end)];
+        if last.is_none() {
+            let source = match part {
+                Some(part) => self.source.read_xml(part)?,
+                None => None,
+            };
+            *last = source
+                .iter()
+                .flat_map(|root| root.elements())
+                .filter_map(|n| n.attr("w:id")?.parse::<i64>().ok())
+                .max();
+        }
+        let id = last
+            .unwrap_or(0)
+            .max(minimum)
+            .checked_add(1)
+            .ok_or_else(|| DocxError::Invalid("脚注编号过大。".into()))?;
+        *last = Some(id);
+        Ok(id)
+    }
+}
+impl Out<'_, '_> {
+    pub fn scholar(
+        &mut self,
+        run: &kernova_document::Run,
+        scope: &Arc<Scope>,
+    ) -> Result<Option<Elem>, DocxError> {
+        use kernova_document::scholar::Content;
+        let Some(content) = run.props.content() else {
+            return Ok(None);
+        };
+        let tag = match content {
+            Content::Note { .. } => "w:r",
+            Content::Reference { .. } => "w:fldSimple",
+            _ if run.text != content.label(0) => return Ok(None),
+            _ => "m:oMath",
+        };
+        let mut elem = made(scope, tag, |w| {
+            self.shared.added.write(w, run);
+        });
+        if let Content::Note { end, .. } = content {
+            let suffix = if *end { "/endnotes" } else { "/footnotes" };
+            let part = self.shared.source.related(&self.shared.main, suffix)?;
+            let id = self.shared.next_note(*end, part.as_deref(), 0)?;
+            self.shared.added_ids[usize::from(*end)].push(id);
+            if let Some(mark) = elem.child_mut(if *end {
+                "w:endnoteReference"
+            } else {
+                "w:footnoteReference"
+            }) {
+                mark.set_attr("w:id", id.to_string());
+            }
+        }
+        Ok(Some(elem))
     }
 }

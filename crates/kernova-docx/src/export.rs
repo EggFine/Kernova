@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tracked::Tracked;
 
 pub(crate) mod comments;
-mod scholar;
+pub(crate) mod scholar;
 pub(crate) mod sections;
 pub(crate) mod tracked;
 

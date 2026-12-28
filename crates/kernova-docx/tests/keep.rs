@@ -1284,3 +1284,33 @@ fn styles_that_are_only_named_are_not_made_up() {
         "{own}"
     );
 }
+
+#[test]
+fn changing_group_keeps_the_original_picture_metadata() {
+    use kernova_document::{PicturePlacement, PictureWrap};
+    let mut file = Changed::new();
+    for group in [41, 97, 0] {
+        let at = file.before("图片");
+        let range = Range::new(Position::new(at.block, 0), at);
+        let mut pos = PicturePlacement::on_page(24., 18., PictureWrap::Square);
+        pos.group = group;
+        file.edit(|tx| tx.format_text(range, |p| p.image.as_mut().unwrap().placement = Some(pos)));
+        let (next, _) = export_source(&file.doc).unwrap().unwrap();
+        file = Changed::from(next.bytes);
+        let drawing = paragraph(&file.before[BODY], "图片</w:t>");
+        assert!(drawing.contains(r#"descr="说明 2""#));
+        assert_eq!(
+            drawing.matches("[Kernova-group-").count(),
+            usize::from(group != 0)
+        );
+        let reloaded = file
+            .doc
+            .paragraph(at.block)
+            .unwrap()
+            .runs
+            .iter()
+            .find_map(|r| r.props.image.as_ref())
+            .unwrap();
+        assert_eq!(reloaded.placement.unwrap().group, group);
+    }
+}

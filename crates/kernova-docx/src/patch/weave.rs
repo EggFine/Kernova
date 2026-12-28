@@ -824,6 +824,7 @@ impl<'w, 't> Weaver<'w, 't> {
         // What stands after the last letter that stayed, until the next.
         let mut waiting: Vec<(Place, usize)> = Vec::new();
         let first_kept = found[..letters.len()].iter().position(Option::is_some);
+        let mut emitted = 0;
         for (i, (letter, props)) in letters.iter().enumerate() {
             let is_new = found[i].is_none();
             if is_new {
@@ -872,16 +873,54 @@ impl<'w, 't> Weaver<'w, 't> {
                 let is_inside = link.is_some() && link == props.link.as_ref();
                 self.flush_marks(Spot::Before((n, first)), is_inside, &mut leaves);
             }
-            self.letter(
-                n,
-                *letter,
-                props,
-                found[i],
-                origins[i],
-                &mut text,
-                &mut leaves,
-                out,
-            )?;
+            // A newly inserted equation, citation or note is one object.
+            // An unchanged one takes the original XML path below.
+            if i >= emitted
+                && is_new
+                && props.content().is_some()
+                && props.image.is_none()
+                && (i == 0 || !std::ptr::eq(letters[i - 1].1, *props))
+            {
+                let count = letters[i..]
+                    .iter()
+                    .take_while(|(_, p)| std::ptr::eq(*p, *props))
+                    .count();
+                if found[i..i + count].iter().all(Option::is_none) {
+                    let label: String = letters[i..i + count]
+                        .iter()
+                        .filter_map(|(letter, _)| {
+                            if let Letter::Char(c) = letter {
+                                Some(*c)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    let run = kernova_document::Run::styled(label, (*props).clone());
+                    if let Some(elem) = out.scholar(&run, self.text.scope())? {
+                        self.finish(&mut text, &mut leaves);
+                        let chain = self.around(props, found[i], origins[i], n);
+                        leaves.push(Leaf {
+                            chain,
+                            item: elem.into(),
+                            atom: None,
+                        });
+                        emitted = i + count;
+                    }
+                }
+            }
+            if i >= emitted {
+                self.letter(
+                    n,
+                    *letter,
+                    props,
+                    found[i],
+                    origins[i],
+                    &mut text,
+                    &mut leaves,
+                    out,
+                )?;
+            }
             if !is_new {
                 waiting = self.spots.remove(&Spot::After((n, i))).unwrap_or_default();
                 // The rest of a field follows at once.

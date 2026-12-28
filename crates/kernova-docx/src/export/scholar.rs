@@ -5,9 +5,9 @@ const FOOT: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relati
 const END: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
 
 #[derive(Default)]
-pub(super) struct Notes([Vec<Vec<NoteSpan>>; 2]);
+pub(crate) struct Notes([Vec<Vec<NoteSpan>>; 2]);
 impl Notes {
-    pub(super) fn write(&mut self, w: &mut Writer, run: &Run) -> bool {
+    pub(crate) fn write(&mut self, w: &mut Writer, run: &Run) -> bool {
         let Some(content) = run.props.content() else {
             return false;
         };
@@ -151,5 +151,57 @@ impl Notes {
             });
         }
         parts
+    }
+}
+
+impl Notes {
+    /// Add to an existing part without rewriting any old note content or
+    /// relationships. New marks share an id allocator with copied marks.
+    pub(crate) fn put(
+        &self,
+        editor: &mut kernova_ooxml::edit::Editor<'_>,
+        main: &str,
+        ids: &[Vec<i64>; 2],
+        strict: bool,
+    ) -> Result<(), DocxError> {
+        use kernova_ooxml::tree::Tree;
+        for part in self.parts() {
+            let end = part.content == "endnotes";
+            let ids = &ids[usize::from(end)];
+            let suffix = format!("/{}", part.content);
+            let mut tree = Tree::parse(part.xml.as_bytes(), &[]).map_err(DocxError::Invalid)?;
+            for (note, id) in tree.root.elements_mut().skip(2).zip(ids) {
+                note.set_attr("w:id", id.to_string());
+            }
+            if let Some(path) = editor.related(main, &suffix)?
+                && let Some(mut base) = editor.tree(&path, &[])?
+            {
+                for node in tree.root.elements().skip(2) {
+                    let item = node.portable(base.root.scope());
+                    base.root.push(item);
+                }
+                editor.put_tree(&path, &base)?;
+            } else {
+                let mut markup = tree.write();
+                let mut relation = part.relation.to_owned();
+                if strict {
+                    markup =
+                        markup.replace(NS_W, "http://purl.oclc.org/ooxml/wordprocessingml/main");
+                    relation =
+                        format!("http://purl.oclc.org/ooxml/officeDocument/relationships{suffix}");
+                }
+                let content = format!(
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.{}+xml",
+                    part.content
+                );
+                let path = editor.add(
+                    &format!("word/{}", part.name),
+                    &content,
+                    markup.into_bytes(),
+                )?;
+                editor.relate(main, &relation, &path, false)?;
+            }
+        }
+        Ok(())
     }
 }

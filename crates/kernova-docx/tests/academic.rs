@@ -66,3 +66,51 @@ fn native_math_notes_citation_ruby_and_paper_survive_repeated_docx_writes() {
         );
     }
 }
+
+#[test]
+fn new_semantic_runs_in_an_existing_docx_keep_their_parts() {
+    use kernova_document::{Document, Origin};
+    let mut doc = import(&export(&Document::new()).unwrap()).unwrap().document;
+    let mut expected = vec![];
+    for n in 1..=2 {
+        let mut additions = vec![
+            Content::Fraction {
+                top: format!("x+{n}"),
+                bottom: "2".into(),
+            },
+            Content::Reference {
+                author: "林".into(),
+                title: format!("研究{n}"),
+                year: "2026".into(),
+            },
+            Content::Note {
+                end: false,
+                spans: NoteSpan::parse(&format!("注释 **重点{n}**")),
+            },
+            Content::Note {
+                end: true,
+                spans: NoteSpan::parse(&format!("附录 *内容{n}*")),
+            },
+        ];
+        doc.edit(Origin::User, |tx| {
+            let mut at = tx.doc().end();
+            for item in &additions {
+                let mut props = RunProps::default();
+                props.typography_mut().content = Some(item.clone());
+                at = tx.insert_text(at, " ")?;
+                at = tx.insert_text_with(at, &item.label(n), props)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        expected.append(&mut additions);
+        let bytes = kernova_docx::export_source(&doc).unwrap().unwrap().0.bytes;
+        doc = import(&bytes).unwrap().document;
+        let actual: Vec<_> = doc
+            .paragraphs()
+            .flat_map(|(_, p)| &p.runs)
+            .filter_map(|r| r.props.content().cloned())
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}

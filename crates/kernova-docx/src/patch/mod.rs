@@ -98,6 +98,9 @@ pub(crate) fn patch(
             media: HashMap::new(),
             last_drawing: 0,
             notes: Vec::new(),
+            added: Default::default(),
+            added_ids: Default::default(),
+            last_note: [None; 2],
             main: read.main.clone(),
         },
         pictures: base.pictures(),
@@ -210,6 +213,12 @@ impl<'p> Patch<'p, '_> {
         }
         if is_changed {
             self.notes()?;
+            self.shared.added.put(
+                &mut self.shared.editor,
+                &self.shared.main,
+                &self.shared.added_ids,
+                self.shared.strict,
+            )?;
         }
         Ok(is_changed)
     }

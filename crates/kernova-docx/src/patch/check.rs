@@ -371,6 +371,12 @@ fn paragraph_difference(
             (Some((one, old)), Some((other, new))) => {
                 if one != other {
                     found.lost = Some("w:t");
+                } else if matches!(
+                    new.content(),
+                    Some(kernova_document::scholar::Content::Note { .. })
+                ) && old.content() == new.content()
+                {
+                    // The imported mark is a small drawing of the number.
                 } else if old.image.is_some() != new.image.is_some() || old.field != new.field {
                     found.lost = Some("w:drawing");
                 } else if old.inserted().is_some() != new.inserted().is_some() {
@@ -420,7 +426,15 @@ fn without_empty_ends(doc: &Document, on: Range) -> Range {
 /// The letters of a paragraph that a file can hold, with their formatting.
 fn letters(paragraph: &Paragraph) -> impl Iterator<Item = (char, &RunProps)> {
     paragraph.runs.iter().flat_map(|run| {
-        let letters = run.text.chars().filter(is_kept);
+        let text = if matches!(
+            run.props.content(),
+            Some(kernova_document::scholar::Content::Note { .. })
+        ) {
+            "\u{fffc}"
+        } else {
+            run.text.as_str()
+        };
+        let letters = text.chars().filter(is_kept);
         // A picture without data cannot be written.
         letters.map(|ch| {
             (
