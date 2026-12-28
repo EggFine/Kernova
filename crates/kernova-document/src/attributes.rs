@@ -3,11 +3,11 @@
 
 use crate::{
     Alignment, CellRef, Color, Comment, CommentMark, Field, InlineImage, LineSpacing, ListDef,
-    ListKind, ListRef, MarginTable, Margins, Metadata, NumberFormat, PageSetup, PageStories,
-    Paragraph, ParagraphProps, RareAttribute, RunProps, Section, SectionId, SectionStart, Settings,
-    Stamp, StoryId, Style, StyleId, StyleKind, StyleListing, TableColumn, TableDef, TableRow,
-    TextColumns, TrackedParagraphAttribute, TrackedRowAttribute, TrackedTextAttribute,
-    VerticalAlign,
+    ListKind, ListLevel, ListRef, MarginTable, Margins, Metadata, NumberFormat, PageSetup,
+    PageStories, Paragraph, ParagraphProps, RareAttribute, RunProps, Section, SectionId,
+    SectionStart, Settings, Stamp, StoryId, Style, StyleId, StyleKind, StyleListing, TableColumn,
+    TableDef, TableRow, TextColumns, TrackedParagraphAttribute, TrackedRowAttribute,
+    TrackedTextAttribute, VerticalAlign,
 };
 use kernova_history::attributes;
 use kernova_theme::{FontPair, Theme, ThemeColors, ThemeFonts};
@@ -170,9 +170,10 @@ attributes! {
 
 attributes! {
     /// A setting of a list.
-    ListAttribute of ListDef, all ListDef { kind, start } =>
+    ListAttribute of ListDef, all ListDef { kind, start, levels } =>
     Kind(ListKind) = kind;
     Start(u32) = start;
+    Levels(std::collections::BTreeMap<u8,ListLevel>) = levels;
 }
 
 attributes! {

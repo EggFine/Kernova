@@ -35,6 +35,14 @@ pub fn picture_drawing(
     writer.finish()
 }
 
+/// Emit a native numbering definition in the namespace of the caller's
+/// numbering part. Used when repairing a converted Word binary document.
+pub fn list_definition(list: &kernova_document::ListDef, id: usize) -> String {
+    let mut w = xml::Writer::fragment();
+    export::write_list(&mut w, list, id, 0x4B4E_0000 + (id & 0xffff));
+    w.finish()
+}
+
 /// Why a DOCX file could not be read or written.
 ///
 /// The messages are written for the person using Kernova, in Chinese like

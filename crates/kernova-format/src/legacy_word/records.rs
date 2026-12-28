@@ -5,12 +5,16 @@
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 mod floating;
+pub(super) mod lists;
 mod review;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Faces {
     pub latin: Option<u16>,
     pub east_asia: Option<u16>,
+    pub width: Option<u16>,
+    pub spacing: Option<i16>,
+    pub position: Option<i16>,
 }
 
 #[derive(Default)]
@@ -23,7 +27,7 @@ pub(super) struct Records {
     pub note_counts: [usize; 2],
     pub main: Vec<Part>,
     pub margin: Option<Margin>,
-    pub labels: HashMap<String, String>,
+    pub lists: lists::Lists,
     pub fonts: Vec<String>,
     pub default_faces: Faces,
     pub runs: HashMap<String, Option<Faces>>,
@@ -121,6 +125,7 @@ impl Records {
                 .map(|style| Faces {
                     latin: short(style, 14),
                     east_asia: short(style, 16),
+                    ..Faces::default()
                 })
                 .unwrap_or_default(),
             data: stream("/Data").unwrap_or_default(),
@@ -160,13 +165,13 @@ impl Records {
                 .zip(part(56))
                 .and_then(|(anchors, boxes)| margin_box(&word, clx, anchors, boxes));
         }
-        let mut lists = part(73)
+        records.lists = part(73)
             .zip(part(74))
             .and_then(|(defs, overrides)| {
                 let levels = table
                     .get(offset(&word, 154 + 8 * 73)?..)?
                     .get(defs.len()..)?;
-                chinese_lists(defs, levels, overrides)
+                lists::Lists::read(defs, levels, overrides)
             })
             .unwrap_or_default();
         let blanks: HashMap<usize, usize> = records
@@ -191,6 +196,7 @@ impl Records {
         }
         if let Some(bins) = part(13) {
             formatting(&word, bins, true, |at, text, props| {
+                records.lists.observe(text, props);
                 let mut row = None;
                 let mut height = 0;
                 let mut anchors = None;
@@ -205,16 +211,6 @@ impl Records {
                                 && let Part::Blank { multiple, .. } = &mut records.main[i]
                             {
                                 *multiple = short(value, 0).unwrap_or_default();
-                            }
-                        }
-                        0x460b if !lists.is_empty() => {
-                            if let Some(counter) = short(value, 0).and_then(|id| lists.get_mut(&id))
-                                && let Some(text) = text.strip_suffix(&[13, 0]).and_then(utf16)
-                            {
-                                let label =
-                                    kernova_document::NumberFormat::ChineseCounting.write(*counter);
-                                *counter = counter.saturating_add(1);
-                                records.labels.insert(text, format!("{label}、"));
                             }
                         }
                         0x9407 => height = (short(value, 0).unwrap_or(0) as i16).unsigned_abs(),
@@ -256,6 +252,17 @@ impl Records {
                 0x0800 | 0x0801 if value == [1] => self.has_review = true,
                 0x4a4f => faces.latin = short(value, 0),
                 0x4a50 => faces.east_asia = short(value, 0),
+                0x4852 => faces.width = short(value, 0).filter(|x| (1..=600).contains(x)),
+                0x8840 => {
+                    faces.spacing = short(value, 0)
+                        .map(|v| v as i16)
+                        .filter(|v| (-2000..=2000).contains(v))
+                }
+                0x4845 => {
+                    faces.position = short(value, 0)
+                        .map(|v| v as i16)
+                        .filter(|v| (-3168..=3168).contains(v))
+                }
                 0x6a03 if !text.starts_with(&[8, 0]) => {
                     if let Some(picture) = offset(value, 0).and_then(|at| picture(&self.data, at)) {
                         self.pictures.push(picture);
@@ -266,11 +273,7 @@ impl Records {
         }
         // Only whole, unambiguous Unicode runs. Avoid guessing positions
         // when the converter has split fields or coalesced adjacent runs.
-        if text.is_empty()
-            || text.len() > 4096
-            || !text.len().is_multiple_of(2)
-            || self.fonts.is_empty()
-        {
+        if text.is_empty() || text.len() > 4096 || !text.len().is_multiple_of(2) {
             return;
         }
         let Some(text) = utf16(text) else { return };
@@ -624,43 +627,6 @@ fn margin_box(word: &[u8], clx: &[u8], anchors: &[u8], boxes: &[u8]) -> Option<M
         height: bottom.abs_diff(y),
         text,
     })
-}
-
-/// Resolve the common level-zero Chinese counting template through
-/// PlfLst and PlfLfo. rwml otherwise folds it into the decimal list.
-fn chinese_lists(defs: &[u8], mut levels: &[u8], overrides: &[u8]) -> Option<HashMap<u16, u32>> {
-    let mut starts = HashMap::new();
-    let count = usize::from(short(defs, 0)?);
-    for def in defs.get(2..)?.get(..count * 28)?.as_chunks::<28>().0 {
-        let n = if def[26] & 1 == 0 { 9 } else { 1 };
-        for index in 0..n {
-            let header = levels.get(..28)?;
-            levels = levels.get(28 + usize::from(header[24]) + usize::from(header[25])..)?;
-            let len = usize::from(short(levels, 0)?) * 2;
-            let (label, rest) = levels.get(2..)?.split_at_checked(len)?;
-            if index == 0 && header[4] == 11 && label == [0, 0, 1, 0x30] {
-                starts.insert(offset(def, 0)?, offset(header, 0)? as u32);
-            }
-            levels = rest;
-        }
-    }
-    let mut lists = HashMap::new();
-    let size = offset(overrides, 0)?.checked_mul(16)?;
-    for (i, lfo) in overrides
-        .get(4..)?
-        .get(..size)?
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        if lfo[12] == 0
-            && let Some(start) = starts.get(&offset(lfo, 0)?)
-        {
-            lists.insert(u16::try_from(i + 1).ok()?, *start);
-        }
-    }
-    Some(lists)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ const LEVELS: usize = 9;
 #[derive(Clone, Debug, Default)]
 struct Level {
     format: Option<String>,
+    text: Option<String>,
     start: Option<u32>,
     /// The paragraph style that puts a paragraph on this level, as written.
     style: Option<String>,
@@ -23,6 +24,10 @@ impl Level {
         };
         Level {
             format: value("w:numFmt"),
+            text: lvl
+                .child("w:lvlText")
+                .and_then(|e| e.attr("w:val"))
+                .map(str::to_owned),
             start: value("w:start")
                 .and_then(|v| v.parse::<i64>().ok())
                 .map(|v| v.clamp(0, u32::MAX.into()) as u32),
@@ -33,6 +38,7 @@ impl Level {
     /// Fills what this level leaves unset from `base`.
     fn over(&self, base: &Level) -> Level {
         Level {
+            text: self.text.clone().or_else(|| base.text.clone()),
             format: self.format.clone().or_else(|| base.format.clone()),
             start: self.start.or(base.start),
             style: self.style.clone().or_else(|| base.style.clone()),
@@ -196,7 +202,39 @@ impl Numbering {
         } else {
             ListKey::Abstract(abstract_id.to_owned())
         };
-        Some((key, ListDef { kind, start }))
+        let mut list = ListDef {
+            kind,
+            start,
+            levels: Default::default(),
+        };
+        for index in 0..LEVELS {
+            let record = self.level(num, definition, index);
+            if record.text.is_none() && record.format.is_none() && record.start.is_none() {
+                continue;
+            }
+            let i = index as u8;
+            let base = list.level(i);
+            let mut level = base.clone();
+            if let Some(name) = record.format {
+                level.format = match name.as_str() {
+                    "bullet" | "none" => None,
+                    _ => Some(crate::vocab::number_format(&name)),
+                };
+                if name == "none" {
+                    level.text.clear();
+                }
+            }
+            if let Some(text) = record.text.filter(|s| s.len() <= 1024) {
+                level.text = text;
+            }
+            if let Some(value) = record.start {
+                level.start = value;
+            }
+            if level != base {
+                list.levels.insert(i, level);
+            }
+        }
+        Some((key, list))
     }
 
     /// The level whose `w:pStyle` matches, for paragraphs numbered through

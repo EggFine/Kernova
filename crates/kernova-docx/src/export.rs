@@ -9,8 +9,8 @@ use crate::{DocxError, FileKind};
 use comments::{Comments, ParagraphNames};
 use kernova_document::{
     Alignment, BlockId, Color, Document, Field, ImageId, InlineImage, LineSpacing, ListDef, ListId,
-    ListKind, ListRef, Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style,
-    StyleId, StyleKind, StyleListing, TableDef, VerticalAlign,
+    ListRef, Paragraph, ParagraphProps, Position, Run, RunProps, SectionId, Style, StyleId,
+    StyleKind, StyleListing, TableDef, VerticalAlign,
 };
 use sections::{PageTexts, write_section};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1457,24 +1457,24 @@ fn numbering_part(doc: &Document, numbering: &NumberingIds) -> String {
 
 /// The `w:abstractNum` of a list. `nsid` tells it from those of others.
 pub(crate) fn write_list(w: &mut Writer, list: &ListDef, id: usize, nsid: usize) {
-    const BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
-    const FORMATS: [&str; 3] = ["decimal", "lowerLetter", "lowerRoman"];
     w.open("w:abstractNum", &[("w:abstractNumId", &id.to_string())]);
     w.empty("w:nsid", &[("w:val", &format!("{nsid:08X}"))]);
     w.empty("w:multiLevelType", &[("w:val", "hybridMultilevel")]);
     for level in 0..9usize {
         let ilvl = level.to_string();
         w.open("w:lvl", &[("w:ilvl", &ilvl)]);
-        // The list's start number is that of its top level; nested
-        // levels count from 1, as nested Markdown and HTML lists do.
-        let start = if level == 0 { list.start } else { 1 };
-        w.empty("w:start", &[("w:val", &start.to_string())]);
-        let (format, text) = match list.kind {
-            ListKind::Bullet => ("bullet", BULLETS[level % 3].to_owned()),
-            ListKind::Ordered => (FORMATS[level % 3], format!("%{}.", level + 1)),
-        };
+        let definition = list.level(level as u8);
+        w.empty("w:start", &[("w:val", &definition.start.to_string())]);
+        let format = definition
+            .format
+            .map(crate::vocab::number_format_name)
+            .unwrap_or(if definition.text.is_empty() {
+                "none"
+            } else {
+                "bullet"
+            });
         w.empty("w:numFmt", &[("w:val", format)]);
-        w.empty("w:lvlText", &[("w:val", &text)]);
+        w.empty("w:lvlText", &[("w:val", &definition.text)]);
         w.empty("w:lvlJc", &[("w:val", "left")]);
         w.open("w:pPr", &[]);
         let left = (420 * (level + 1)).to_string();

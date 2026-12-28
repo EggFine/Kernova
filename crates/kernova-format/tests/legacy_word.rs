@@ -704,3 +704,76 @@ fn doc97_equal_length_edit_keeps_the_original_table_stream_and_formatting() {
     };
     assert_eq!(table(&bytes), table(WORD));
 }
+
+#[test]
+fn office_lists_and_character_geometry_do_not_rely_on_private_streams() {
+    use kernova_document::{Document, ListDef, ListLevel, ListRef, NumberFormat, Paragraph};
+    let mut b = Document::builder();
+    let mut def = ListDef::ordered(3);
+    def.levels.insert(
+        0,
+        ListLevel {
+            start: 3,
+            text: "第%1章".into(),
+            format: Some(NumberFormat::ChineseCounting),
+        },
+    );
+    def.levels.insert(
+        1,
+        ListLevel {
+            start: 2,
+            text: "%1.%2）".into(),
+            format: Some(NumberFormat::UpperRoman),
+        },
+    );
+    let list = b.add_list(def);
+    for (text, level) in [
+        ("第一节", 0),
+        ("压缩部分", 1),
+        ("下一节", 0),
+        ("展开部分", 1),
+    ] {
+        let mut p = Paragraph::with_text(text).with_list(ListRef { list, level });
+        if level == 1 {
+            let t = p.runs[0].props.typography_mut();
+            t.width = Some(if text == "压缩部分" { 50 } else { 180 });
+            t.spacing_twips = 41;
+            t.rise_half_points = -7;
+        }
+        b.push(p);
+    }
+    let doc = b.build();
+    for format in [Format::Doc, Format::Docx] {
+        let mut bytes = export(format, &doc).unwrap();
+        if format == Format::Doc {
+            bytes = standard_streams(bytes);
+        }
+        if let Some(dir) = std::env::var_os("KERNOVA_TEST_NUMBERING") {
+            let path = std::path::PathBuf::from(dir).join(if format == Format::Doc {
+                "list.doc"
+            } else {
+                "list.docx"
+            });
+            std::fs::File::create_new(path)
+                .unwrap()
+                .write_all(&bytes)
+                .unwrap();
+        }
+        let read = import(format, &bytes).unwrap().document;
+        let paras: Vec<_> = read.paragraphs().map(|(_, p)| p).collect();
+        assert_eq!(paras.len(), 4, "{format:?}");
+        let first = paras[0].list.unwrap();
+        let def = read.list(first.list).unwrap();
+        assert_eq!(def.level(0).text, "第%1章", "{format:?}");
+        assert_eq!(def.level(0).start, 3);
+        assert_eq!(def.level(0).format, Some(NumberFormat::ChineseCounting));
+        assert_eq!(def.level(1).text, "%1.%2）");
+        assert_eq!(def.level(1).start, 2);
+        for (n, width) in [(1, 50), (3, 180)] {
+            assert_eq!(paras[n].list, Some(ListRef { level: 1, ..first }));
+            let t = paras[n].runs[0].props.typography.as_ref().unwrap();
+            assert_eq!(t.width, Some(width), "{format:?}");
+            assert_eq!((t.spacing_twips, t.rise_half_points), (41, -7));
+        }
+    }
+}

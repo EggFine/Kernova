@@ -152,6 +152,7 @@ fn repair(
         if marked && !records.edge_drawings.restore_edges(&mut editor)? {
             warnings.push("部分页眉或页脚图片无法恢复，请保留原文件。".into());
         }
+        records.lists.repair(&mut editor, body)?;
         restore_body(body, &records);
         if records.note_counts != [0, 0] {
             let mut marks = [0, 0];
@@ -262,7 +263,6 @@ fn position_table(props: &mut Elem, x: i32, y: i32) {
 fn restore_runs(elem: &mut Elem, records: &Records, sizes: &HashMap<String, (u32, u32)>) {
     if elem.is("w:r")
         && let Some(text) = elem.child("w:t")
-        && !records.fonts.is_empty()
     {
         let faces = records
             .runs
@@ -270,6 +270,9 @@ fn restore_runs(elem: &mut Elem, records: &Records, sizes: &HashMap<String, (u32
             .copied()
             .flatten()
             .unwrap_or_default();
+        if records.fonts.is_empty() && faces == records::Faces::default() {
+            return;
+        }
         let defaults = records.default_faces;
         let font = |id: u16| records.fonts.get(usize::from(id));
         let props = elem.child_or_insert("w:rPr", &["w:rPr", "w:t"]);
@@ -298,6 +301,32 @@ fn restore_runs(elem: &mut Elem, records: &Records, sizes: &HashMap<String, (u32
             && let Some(name) = faces.east_asia.or(defaults.east_asia).and_then(font)
         {
             fonts.set_attr("w:eastAsia", name);
+        }
+        let order = [
+            "w:rStyle",
+            "w:rFonts",
+            "w:b",
+            "w:i",
+            "w:strike",
+            "w:color",
+            "w:spacing",
+            "w:w",
+            "w:position",
+            "w:sz",
+            "w:highlight",
+            "w:u",
+            "w:vertAlign",
+        ];
+        for (name, value) in [
+            ("w:w", faces.width.map(i32::from)),
+            ("w:spacing", faces.spacing.map(i32::from)),
+            ("w:position", faces.position.map(i32::from)),
+        ] {
+            if let Some(value) = value {
+                props
+                    .child_or_insert(name, &order)
+                    .set_attr("w:val", value.to_string());
+            }
         }
     }
     if elem.is("wp:inline")
@@ -343,19 +372,6 @@ fn contents(elem: &Elem) -> String {
 
 fn restore_body(body: &mut Elem, records: &Records) {
     use records::Part;
-    for p in body.elements_mut().filter(|p| p.is("w:p")) {
-        if p.at(&["w:pPr", "w:numPr"]).is_some()
-            && let Some(label) = records.labels.get(&contents(p))
-            && let Some(text) = p.at_mut(&["w:r", "w:t"])
-        {
-            // The intermediate writer puts all ordered lists into a single
-            // decimal sequence. Keep unsupported Chinese headings as text.
-            text.set_text(&format!("{label}{}", text.text()));
-            if let Some(props) = p.child_mut("w:pPr") {
-                props.remove("w:numPr");
-            }
-        }
-    }
     let mut blocks = body.elements().filter(|e| e.is("w:p") || e.is("w:tbl"));
     for part in &records.main {
         let ok = match part {
@@ -516,7 +532,7 @@ mod tests {
                 height: 1200,
                 text: note.into(),
             });
-            data.labels.insert("Section".into(), "三、".into());
+
             let mut tree = Tree::parse(xml.as_bytes(), &[]).unwrap();
             let body = &mut tree.root;
             restore_tables(body, &data.rows);
@@ -524,7 +540,7 @@ mod tests {
             let table = body.child("w:tbl").unwrap();
             assert!(table.at(&["w:tblPr", "w:tblBorders"]).is_none());
             assert_eq!(table.at(&["w:tblPr", "w:tblpPr"]).is_some(), matches);
-            assert!(contents(body).contains("三、Section"));
+            assert!(contents(body).contains("Section"));
             if matches {
                 assert!(body.elements().nth(1).unwrap().is("w:tbl"));
                 let blank = body.children_named("w:p").nth(1).unwrap();

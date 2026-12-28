@@ -75,7 +75,7 @@ pub use image::{
     IMAGE_CHAR, ImageData, ImageFormat, ImageId, InlineImage, PictureOffset, PicturePlacement,
     PictureReference, PictureWrap, WrapPolygon, WrapSide,
 };
-pub use list::{ListDef, ListKind, ListRef, MAX_LIST_LEVEL};
+pub use list::{ListDef, ListKind, ListLevel, ListRef, MAX_LIST_LEVEL};
 pub use number::NumberFormat;
 pub use page::{Margins, PageSetup, PaperSize};
 pub use paragraph::{Paragraph, Run};

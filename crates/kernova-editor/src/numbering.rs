@@ -15,6 +15,7 @@ const LEVELS: usize = MAX_LIST_LEVEL as usize + 1;
 pub struct Item {
     pub list: ListRef,
     pub number: u32,
+    counters: [u32; LEVELS],
 }
 
 /// Counts list items, going through a document from its start.
@@ -33,6 +34,7 @@ impl Counter {
         Item {
             list,
             number: count[level],
+            counters: *count,
         }
     }
 }
@@ -40,6 +42,31 @@ impl Counter {
 /// The marker text of an item of the list `def`.
 pub fn marker(def: &ListDef, item: Item) -> String {
     let level = usize::from(item.list.level.min(MAX_LIST_LEVEL));
+    if let Some(pattern) = def.levels.get(&(level as u8)) {
+        if pattern.format.is_none() {
+            return pattern.text.clone();
+        }
+        let mut out = String::new();
+        let mut chars = pattern.text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '%'
+                && let Some(digit @ '1'..='9') = chars.peek().copied()
+            {
+                let index = digit as u8 - b'1';
+                if usize::from(index) <= level {
+                    chars.next();
+                    let style = def.level(index);
+                    let number = style
+                        .start
+                        .saturating_add(item.counters[usize::from(index)].saturating_sub(1));
+                    out.push_str(&style.format.unwrap_or_default().write(number));
+                    continue;
+                }
+            }
+            out.push(c);
+        }
+        return out;
+    }
     match def.kind {
         ListKind::Bullet => ["•", "◦", "▪"][level % 3].to_owned(),
         ListKind::Ordered => {
@@ -149,4 +176,41 @@ mod tests {
             .collect();
         assert_eq!(in_order, ["3.", "a.", "b.", "4.", "a.", "5.", "◦"]);
     }
+}
+
+#[test]
+fn custom_levels_expand_their_ancestors_and_reset() {
+    use kernova_document::{ListLevel, NumberFormat, Paragraph};
+    let mut b = Document::builder();
+    let mut def = ListDef::ordered(3);
+    def.levels.insert(
+        0,
+        ListLevel {
+            start: 3,
+            text: "第%1章".into(),
+            format: Some(NumberFormat::ChineseCounting),
+        },
+    );
+    def.levels.insert(
+        1,
+        ListLevel {
+            start: 2,
+            text: "%1.%2）".into(),
+            format: Some(NumberFormat::UpperRoman),
+        },
+    );
+    let list = b.add_list(def);
+    for level in [0, 1, 1, 0, 1] {
+        b.push(Paragraph::with_text("段落").with_list(ListRef { list, level }));
+    }
+    let doc = b.build();
+    let labels = list_markers(&doc);
+    let texts: Vec<_> = doc
+        .paragraphs()
+        .map(|(id, _)| labels[&id].as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        ["第三章", "三.II）", "三.III）", "第四章", "四.II）"]
+    );
 }

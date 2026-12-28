@@ -4,8 +4,8 @@ use super::{
     binary::{Bytes, LIMIT},
 };
 use kernova_document::{
-    Alignment, Color, LineSpacing, ListKind, NumberFormat, Paragraph, RunProps, Section,
-    SectionStart, TableDef, VerticalAlign,
+    Alignment, Color, LineSpacing, NumberFormat, Paragraph, RunProps, Section, SectionStart,
+    TableDef, VerticalAlign,
 };
 
 pub(super) fn twips(n: f32) -> u16 {
@@ -40,6 +40,20 @@ impl Writer<'_> {
         ] {
             if let Some(v) = flag {
                 out.property(op, [u8::from(v)]);
+            }
+        }
+        if let Some(extra) = &props.typography {
+            if let Some(width) = extra.width {
+                out.property(0x4852, width.clamp(1, 600).to_le_bytes());
+            }
+            if extra.spacing_twips != 0 {
+                out.property(0x8840, extra.spacing_twips.clamp(-2000, 2000).to_le_bytes());
+            }
+            if extra.rise_half_points != 0 {
+                out.property(
+                    0x4845,
+                    extra.rise_half_points.clamp(-3168, 3168).to_le_bytes(),
+                );
             }
         }
         if let Some(align) = props.vertical_align {
@@ -159,28 +173,40 @@ impl Writer<'_> {
             overrides.long(n);
             overrides.extend([0; 12]);
             for level in 0..9u8 {
-                let bullet = list.kind == ListKind::Bullet;
+                let style = list.level(level);
                 let mut props = Vec::new();
                 props.property(0x845e, signed(18. * f32::from(level + 1)));
                 props.property(0x8460, signed(-18.));
                 let mut lvlf = [0u8; 28];
-                super::binary::put32(&mut lvlf, 0, if level == 0 { list.start } else { 1 });
-                if bullet {
-                    lvlf[4] = 23;
-                } else {
-                    lvlf[6] = 1;
+                super::binary::put32(&mut lvlf, 0, style.start);
+                lvlf[4] = super::super::records::lists::code(style.format);
+                let mut units = Vec::new();
+                let mut chars = style.text.chars().peekable();
+                let mut marker = 0;
+                while let Some(c) = chars.next() {
+                    if c == '%'
+                        && style.format.is_some()
+                        && let Some(d @ '1'..='9') = chars.peek().copied()
+                        && marker < 9
+                    {
+                        chars.next();
+                        lvlf[6 + marker] = u8::try_from(units.len() + 1).map_err(|_| LIMIT)?;
+                        marker += 1;
+                        units.push(u16::from(d as u8 - b'1'));
+                    } else {
+                        units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+                    }
+                    if units.len() > 255 {
+                        return Err(LIMIT);
+                    }
                 }
                 lvlf[15] = 1;
                 lvlf[25] = props.len() as u8;
                 levels.extend(lvlf);
                 levels.extend(props);
-                if bullet {
-                    levels.word(1);
-                    levels.word('•' as u16);
-                } else {
-                    levels.word(2);
-                    levels.word(u16::from(level));
-                    levels.word(b'.' as u16);
+                levels.word(units.len() as u16);
+                for unit in units {
+                    levels.word(unit);
                 }
             }
         }
