@@ -13,7 +13,40 @@ import openpyxl
 import pptx
 
 
-def check(folder):
+def check_chart_pdf(path, series):
+    """Check the actual vector bars, including their order and relative heights."""
+    import fitz
+
+    with fitz.open(path) as pdf:
+        assert len(pdf) == 1
+        drawings = pdf[0].get_drawings()
+    bars = []
+    for data in series:
+        ink = data.graphicalProperties.solidFill.srgbClr
+        values = [point.v for point in data.val.numRef.numCache.pt]
+        shapes = []
+        for item in drawings:
+            fill = item["fill"]
+            if not fill or "".join(f"{round(v * 255):02X}" for v in fill) != ink:
+                continue
+            shapes.append(item["rect"])
+        # The legend swatch is smaller than any of the four data bars.
+        shapes.sort(key=lambda r: r.width * r.height, reverse=True)
+        assert len(shapes) >= len(values), (ink, shapes)
+        for r, value in zip(sorted(shapes[:len(values)], key=lambda r: r.x0), values):
+            bars.append((r.x0, r.y1, r.height, value, ink))
+    bars.sort()
+    assert len(bars) == 8
+    reference = bars[0][2] / bars[0][3]
+    for i, (x, baseline, height, value, ink) in enumerate(bars):
+        assert i == 0 or x > bars[i - 1][0]
+        assert ink == bars[i % 2][-1] and ink != bars[i - 1][-1]
+        assert abs(baseline - bars[0][1]) < 1
+        assert abs(height - value * reference) < 1, (height, value, reference)
+    print("Budget PDF shows all eight bars at the expected relative heights")
+
+
+def check(folder, budget_pdf=None):
     for name in ("实验报告", "会议纪要"):
         document = docx.Document(folder / f"{name}.docx")
         assert name in document.paragraphs[0].text
@@ -30,6 +63,8 @@ def check(folder):
     assert len(sheet._charts) == 1
     chart = sheet._charts[0]
     assert len(chart.series) == 2
+    inks = {s.graphicalProperties.solidFill.srgbClr for s in chart.series}
+    assert len(inks) == 2 and not inks.intersection({None, "FFFFFF"}), inks
     for series, column in zip(chart.series, "BC"):
         ref = series.val.numRef
         assert ref.f.endswith(f"${column}$2:${column}$5")
@@ -38,6 +73,8 @@ def check(folder):
     cached = openpyxl.load_workbook(path, data_only=True).active
     assert cached["D6"].value == 1100 and cached["E3"].value == 1.2
     print("Budget chart, ranges, cached values and conditional formats agree")
+    if budget_pdf:
+        check_chart_pdf(budget_pdf, chart.series)
 
     path = folder / "项目周报.pptx"
     slides = pptx.Presentation(path).slides
@@ -58,4 +95,6 @@ def check(folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
-    check(parser.parse_args().folder)
+    parser.add_argument("--budget-pdf", type=Path, help="Optional LibreOffice PDF (requires PyMuPDF)")
+    args = parser.parse_args()
+    check(args.folder, args.budget_pdf)

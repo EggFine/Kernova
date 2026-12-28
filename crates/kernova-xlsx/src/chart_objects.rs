@@ -108,7 +108,12 @@ fn numbers(w: &mut Writer, n: &Numbers) {
             .map(|v| v.filter(|x| x.is_finite()).map(|x| x.to_string())),
     );
 }
-fn xml(chart: &Chart) -> Vec<u8> {
+fn solid(w: &mut Writer, color: &str) {
+    w.open("a:solidFill", &[]);
+    val(w, "a:srgbClr", color);
+    w.close("a:solidFill");
+}
+fn xml(chart: &Chart, palette: &kernova_sheet::Palette) -> Vec<u8> {
     let mut w = Writer::new();
     w.open(
         "c:chartSpace",
@@ -192,10 +197,43 @@ fn xml(chart: &Chart) -> Vec<u8> {
             }
             w.close("c:tx");
         }
-        if scatter || matches!(group.kind, Kind::Line(_)) {
+        // A new workbook need not have a theme part. Depending on a
+        // reader's default accents can produce a white plot and legend.
+        let color = |point| chart.series_ink(group, s, point).resolved(palette).to_hex();
+        let ink = color(None);
+        let linear = scatter || matches!(group.kind, Kind::Line(_));
+        w.open("c:spPr", &[]);
+        if linear {
+            w.open("a:ln", &[("w", "28575")]);
+            if scatter {
+                w.empty("a:noFill", &[]);
+            } else {
+                solid(&mut w, &ink);
+            }
+            w.close("a:ln");
+        } else {
+            solid(&mut w, &ink);
+        }
+        w.close("c:spPr");
+        if linear {
             w.open("c:marker", &[]);
             val(&mut w, "c:symbol", "circle");
+            w.open("c:spPr", &[]);
+            solid(&mut w, &ink);
+            w.close("c:spPr");
             w.close("c:marker");
+        } else if group.vary_colors || !s.points.is_empty() {
+            for n in 0..s.values.values.len() {
+                if !group.vary_colors && !s.points.contains_key(&(n as u32)) {
+                    continue;
+                }
+                w.open("c:dPt", &[]);
+                val(&mut w, "c:idx", &n.to_string());
+                w.open("c:spPr", &[]);
+                solid(&mut w, &color(Some(n)));
+                w.close("c:spPr");
+                w.close("c:dPt");
+            }
         }
         let (x, y) = if scatter {
             ("c:xVal", "c:yVal")
@@ -467,7 +505,7 @@ pub(crate) fn attach(
         let target = editor.add(
             "xl/charts/chart1.xml",
             "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
-            xml(&chart),
+            xml(&chart, &book.theme().palette()),
         )?;
         let link = editor.relate(&path, &format!("{REL}/chart"), &target, false)?;
         id = id

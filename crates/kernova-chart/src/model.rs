@@ -63,6 +63,23 @@ pub struct Chart {
 }
 
 impl Chart {
+    /// The principal solid colour to use when exporting without the source
+    /// theme. Prefer an explicit point or series style over the chart palette.
+    pub fn series_ink(&self, group: &Group, series: &Series, point: Option<usize>) -> Color {
+        let ink = |look: &Look| {
+            if crate::look::is_linear(&group.kind) {
+                look.line.as_ref()?.ink.color()
+            } else {
+                look.fill.as_ref()?.color()
+            }
+        };
+        point
+            .and_then(|i| series.points.get(&(i as u32)))
+            .and_then(|p| ink(&p.look))
+            .or_else(|| ink(&series.look))
+            .unwrap_or_else(|| crate::look::own_color(self, group, series, point))
+    }
+
     /// Every series with the group it is in, in the order they are drawn.
     pub fn series(&self) -> impl Iterator<Item = (&Group, &Series)> {
         self.groups

@@ -1421,6 +1421,12 @@ fn a_new_workbook_has_editable_excel_series_and_live_caches() {
         assert_sound(&parts);
         let chart = xml(&parts, "xl/charts/chart1.xml");
         assert_eq!(all(&chart, name).len(), 1);
+        let colors = attrs(&chart, "a:srgbClr", "val");
+        assert!(
+            !colors.is_empty(),
+            "A reader without a theme needs the series colour"
+        );
+        assert!(colors.iter().all(|v| v.len() == 6 && v != "FFFFFF"));
         assert!(texts(&chart, "c:f").iter().any(|s| s.contains("$T$2:$T$4")));
         let mut doc = Book::open(bytes);
         let id = doc.wb.active();

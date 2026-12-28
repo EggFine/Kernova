@@ -830,7 +830,15 @@ impl SharedStrings {
         );
         for text in &self.list {
             w.open("si", &[]);
-            w.text_element("t", &[("xml:space", "preserve")], &encode(text));
+            let preserve = text.starts_with(char::is_whitespace)
+                || text.ends_with(char::is_whitespace)
+                || text.contains('\n');
+            let attrs = if preserve {
+                &[("xml:space", "preserve")][..]
+            } else {
+                &[]
+            };
+            w.text_element("t", attrs, &encode(text));
             w.close("si");
         }
         w.close("sst");
