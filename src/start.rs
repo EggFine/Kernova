@@ -524,7 +524,7 @@ impl StartPage {
         cx.notify();
     }
 
-    /// The file whose row has the focus, on its open or its remove button.
+    /// The file whose row has the focus, on its open, pin or remove button.
     fn focused_row(&self, window: &Window, cx: &App) -> Option<PathBuf> {
         self.recent
             .iter()

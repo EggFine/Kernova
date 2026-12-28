@@ -426,8 +426,19 @@ async fn tab_and_the_arrow_keys_go_through_the_start_page(cx: &mut TestAppContex
         );
     })
     .expect("window is open");
-    // Enter opens the file chosen, and the start page closes.
+    // Step back through remove and pin. Enter on the pin toggles only
+    // that file and leaves focus on the same button.
     press(window, "up", cx);
+    assert_eq!(focused(window, cx).as_deref(), Some("从列表中删除"));
+    press(window, "left", cx);
+    assert_eq!(focused(window, cx).as_deref(), Some("固定到顶部"));
+    press(window, "enter", cx);
+    assert_eq!(focused(window, cx).as_deref(), Some("取消固定"));
+    cx.update(|cx| assert!(crate::state::pinned(&plan, cx)));
+    press(window, "enter", cx);
+    assert_eq!(focused(window, cx).as_deref(), Some("固定到顶部"));
+    cx.update(|cx| assert!(!crate::state::pinned(&plan, cx)));
+    // Enter opens the file chosen, and the start page closes.
     press(window, "left", cx);
     assert_eq!(focused(window, cx), Some(row("规划.knp")));
     press(window, "enter", cx);
