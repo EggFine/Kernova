@@ -67,6 +67,34 @@ fn sample() -> Workbook {
 }
 
 #[test]
+fn shared_strings_keep_first_occurrence_order_across_sheets() {
+    let mut workbook = Workbook::new();
+    let first = workbook.active();
+    workbook
+        .edit(Origin::User, |tx| {
+            tx.set_input(first, at("A1"), " 中文 ")?;
+            tx.set_input(first, at("A2"), "_x0041_")?;
+            let second = tx.add_sheet(Some("下一页"), None)?;
+            tx.set_input(second, at("B1"), "_x0041_")?;
+            tx.set_input(second, at("B2"), " 中文 ")?;
+            tx.set_input(second, at("B3"), "末行")
+        })
+        .unwrap();
+    let bytes = kernova_xlsx::export(&workbook).unwrap();
+    let mut zip = kernova_ooxml::Package::open(&bytes).unwrap();
+    let mut xml = |name| String::from_utf8(zip.read(name).unwrap().unwrap()).unwrap();
+    let strings = xml("xl/sharedStrings.xml");
+    assert!(strings.contains("count=\"5\""));
+    assert!(strings.contains("uniqueCount=\"3\""));
+    assert!(strings.contains("xml:space=\"preserve\"> 中文 "));
+    let second = xml("xl/worksheets/sheet2.xml");
+    for (cell, index) in [("B1", 1), ("B2", 0), ("B3", 2)] {
+        assert!(second.contains(&format!("r=\"{cell}\" t=\"s\"><v>{index}</v>")));
+    }
+    assert_eq!(kernova_xlsx::import(&bytes).unwrap().workbook, workbook);
+}
+
+#[test]
 fn export_then_import_gives_the_workbook_back() {
     let wb = sample();
     let bytes = kernova_xlsx::export(&wb).unwrap();

@@ -40,7 +40,6 @@ pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>
     };
     let mut strings = SharedStrings::default();
     let active = workbook.sheet_index(workbook.active()).unwrap_or(0);
-    let mut parts = Vec::new();
     let mut spills = false;
     for (index, sheet) in sheets.iter().enumerate() {
         let mut cells = CellWriter {
@@ -48,12 +47,10 @@ pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>
             strings: &mut strings,
             spills: false,
         };
-        parts.push(worksheet(
-            workbook,
-            sheet,
-            index == active,
-            Some(&mut cells),
-        ));
+        // Compress each part before building the next sheet. The package
+        // relationships and content types depend on spills found here.
+        let part = worksheet(workbook, sheet, index == active, Some(&mut cells));
+        package.add(&format!("xl/worksheets/sheet{}.xml", index + 1), &part)?;
         spills |= cells.spills;
     }
     package.add(
@@ -77,9 +74,6 @@ pub(crate) fn export(workbook: &Workbook, macro_enabled: bool) -> Result<Vec<u8>
         package.add("xl/metadata.xml", METADATA)?;
     }
     package.add("xl/sharedStrings.xml", &strings.write())?;
-    for (index, part) in parts.iter().enumerate() {
-        package.add(&format!("xl/worksheets/sheet{}.xml", index + 1), part)?;
-    }
     Ok(package.finish()?)
 }
 
@@ -801,21 +795,19 @@ fn border_side(w: &mut Writer, name: &str, side: Option<BorderLine>) {
 }
 
 #[derive(Default)]
-struct SharedStrings {
-    list: Vec<String>,
-    index: HashMap<String, usize>,
+struct SharedStrings<'book> {
+    list: Vec<&'book str>,
+    index: HashMap<&'book str, usize>,
     count: usize,
 }
 
-impl SharedStrings {
-    fn add(&mut self, text: &str) -> usize {
+impl<'book> SharedStrings<'book> {
+    fn add(&mut self, text: &'book str) -> usize {
         self.count += 1;
-        if let Some(i) = self.index.get(text) {
-            return *i;
-        }
-        self.list.push(text.to_owned());
-        self.index.insert(text.to_owned(), self.list.len() - 1);
-        self.list.len() - 1
+        *self.index.entry(text).or_insert_with(|| {
+            self.list.push(text);
+            self.list.len() - 1
+        })
     }
 
     fn write(&self) -> String {
@@ -858,11 +850,11 @@ pub(crate) fn number(n: f64) -> String {
 
 /// A sheet's part. Without `strings`, its cells and rows are left out, for
 /// one that is put into a file with others.
-fn worksheet(
-    workbook: &Workbook,
-    sheet: &Sheet,
+fn worksheet<'book>(
+    workbook: &'book Workbook,
+    sheet: &'book Sheet,
     active: bool,
-    cells: Option<&mut CellWriter<'_>>,
+    cells: Option<&mut CellWriter<'book, '_>>,
 ) -> String {
     let props = sheet.props();
     let mut w = Writer::new();
@@ -1050,14 +1042,14 @@ pub(crate) fn blank_styles() -> String {
 }
 
 /// Writes the cells of a sheet.
-struct CellWriter<'a> {
-    workbook: &'a Workbook,
-    strings: &'a mut SharedStrings,
+struct CellWriter<'book, 'writer> {
+    workbook: &'book Workbook,
+    strings: &'writer mut SharedStrings<'book>,
     /// Whether one of them has a formula marked as one that may spill.
     spills: bool,
 }
 
-fn write_cells(w: &mut Writer, sheet: &Sheet, cells: &mut CellWriter<'_>) {
+fn write_cells<'book>(w: &mut Writer, sheet: &'book Sheet, cells: &mut CellWriter<'book, '_>) {
     let props = sheet.props();
     w.open("sheetData", &[]);
     let mut spilled = spilled(cells.workbook, sheet).into_iter().peekable();
@@ -1125,36 +1117,38 @@ pub(crate) fn spilled(workbook: &Workbook, sheet: &Sheet) -> BTreeMap<CellRef, V
     found
 }
 
-impl CellWriter<'_> {
+impl<'book> CellWriter<'book, '_> {
     fn write(
         &mut self,
         w: &mut Writer,
         sheet: &Sheet,
         at: CellRef,
-        cell: Option<&Cell>,
+        cell: Option<&'book Cell>,
         spilled: Option<Value>,
     ) {
-        let blank = Cell::default();
-        let cell = cell.unwrap_or(&blank);
         let place = format!("{}{}", column_name(at.col), at.row + 1);
-        let style = cell.style.0.to_string();
+        let style = cell
+            .filter(|c| !c.style.is_default())
+            .map(|c| c.style.0.to_string());
         let mut attrs = vec![("r", place.as_str())];
-        if !cell.style.is_default() {
-            attrs.push(("s", style.as_str()));
+        if let Some(style) = &style {
+            attrs.push(("s", style));
         }
-        let (formula, value) = match (&cell.content, &spilled) {
-            (CellContent::Formula { cached, .. }, _) => {
+        let (formula, value) = match cell.map(|cell| &cell.content) {
+            Some(CellContent::Formula { cached, .. }) => {
                 (self.workbook.file_formula(sheet.id(), at), cached)
             }
-            (CellContent::Value(Value::Empty), Some(value)) => (None, value),
-            (CellContent::Value(Value::Text(text)), _) => {
+            None | Some(CellContent::Value(Value::Empty)) => {
+                (None, spilled.as_ref().unwrap_or(&Value::Empty))
+            }
+            Some(CellContent::Value(Value::Text(text))) => {
                 attrs.push(("t", "s"));
                 w.open("c", &attrs);
                 w.text_element("v", &[], &self.strings.add(text).to_string());
                 w.close("c");
                 return;
             }
-            (CellContent::Value(value), _) => (None, value),
+            Some(CellContent::Value(value)) => (None, value),
         };
         let (kind, value) = file_value(value, formula.is_some());
         if let Some(kind) = kind {
