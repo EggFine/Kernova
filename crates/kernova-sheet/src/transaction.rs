@@ -306,7 +306,7 @@ impl Tx<'_> {
         let style = self.wb.style(style_id);
         match parse_input_in(text, style.format_code()) {
             Input::Formula(formula) => {
-                if formula.contains('[') {
+                if formula.contains('[') && read_formula(&formula).is_err() {
                     return self.set_formula(sheet, at, &formula);
                 }
                 let expr = read_formula(&formula)?;
@@ -376,7 +376,8 @@ impl Tx<'_> {
         text: &str,
     ) -> Result<(), EditError> {
         let style = self.style_of(sheet, at)?;
-        if text.contains('[') {
+        if text.contains('[') && read_formula(text).is_err() {
+            let text = text.strip_prefix('=').unwrap_or(text);
             let index = crate::structured::Index::new(self.wb.sheets());
             let expanded = index
                 .expand(

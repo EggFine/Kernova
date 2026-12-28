@@ -95,18 +95,18 @@ impl Book {
     }
 
     pub fn compile(&self, text: &str, own: CellRef, sheet: usize) -> Option<Node> {
-        let expanded;
-        let text = if text.contains('[') {
-            expanded = self.tables.expand(text, sheet, own)?;
-            &expanded
-        } else {
-            text
+        // Brackets can also declare optional LAMBDA arguments. Let
+        // ordinary formulas keep the parser's native scope and spelling.
+        let expr = match parse(text) {
+            Ok(expr) => expr,
+            Err(_) if text.contains('[') => parse(&self.tables.expand(text, sheet, own)?).ok()?,
+            Err(_) => return None,
         };
         let names = Names {
             sheets: &self.sheets,
             defined: &|name| self.defined.contains_key(name),
         };
-        compile(&parse(text).ok()?, own, &names)
+        compile(&expr, own, &names)
     }
 }
 

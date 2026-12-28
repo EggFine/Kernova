@@ -155,13 +155,29 @@ impl Index {
             let key = prefix
                 .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\'));
             let target = prefix[key.len()..].to_lowercase();
-            let (s, name, table) = self.0.iter().find(|(s, _, t)| {
+            let found = self.0.iter().find(|(s, _, t)| {
                 if target.is_empty() {
                     *s == sheet && t.range.contains(at)
                 } else {
                     t.name.to_lowercase() == target
                 }
-            })?;
+            });
+            let spec = &formula[i + 1..j];
+            if target.is_empty()
+                && crate::workbook::is_valid_name(spec)
+                && (found.is_none()
+                    || key
+                        .to_ascii_uppercase()
+                        .rsplit_once("LAMBDA(")
+                        .is_some_and(|(_, args)| {
+                            !args.contains(['(', ')'])
+                                && formula[j + 1..].trim_start().starts_with(',')
+                        }))
+            {
+                // A parameter declaration can share a formula with a table.
+                continue;
+            }
+            let (s, name, table) = found?;
             out.push_str(key);
             out.push_str(&table.resolve(name, &formula[i + 1..j], at, *s == sheet)?);
             if out.len() > 131072 {
@@ -264,5 +280,22 @@ mod tests {
                 .formula_text(),
             Some("SUM(销售[总价])")
         );
+    }
+    #[test]
+    fn optional_parameters_and_tables_can_share_a_formula() {
+        let mut b = Workbook::new();
+        let id = b.active();
+        b.edit(Origin::User, |tx| {
+            tx.set_input(id, CellRef::new(0, 0), "数量")?;
+            tx.set_input(id, CellRef::new(1, 0), "12")?;
+            tx.create_table(id, "A1:A2".parse().unwrap(), "订单")?;
+            tx.set_input(
+                id,
+                CellRef::new(0, 1),
+                "=LAMBDA(x,[y],IF(ISOMITTED(y),x+SUM(订单[数量]),y))(4)",
+            )
+        })
+        .unwrap();
+        assert_eq!(b.value(id, CellRef::new(0, 1)), Value::Number(16.));
     }
 }
