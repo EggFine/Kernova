@@ -201,6 +201,15 @@ async fn home_shows_every_group_at_the_default_width(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, _| {
         let layout = home_layout(window);
         assert!(layout.iter().all(|(_, folded)| !folded), "{layout:?}");
+        let bold = window.find("bold").bounds();
+        for id in ["advanced-size", "east-asian-layout"] {
+            let bounds = window.find(id).bounds();
+            assert!(
+                bounds.top() + px(0.5) >= bold.bottom(),
+                "{id} overlaps the font row"
+            );
+            assert!(bounds.right() <= window.viewport_size().width);
+        }
         // One row of tabs, in Word's order, with 开始 selected.
         let tabs = ["file", "home", "insert", "layout", "view"]
             .map(|id| window.find(format!("ribbon-tab-{id}")).bounds());

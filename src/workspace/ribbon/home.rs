@@ -353,7 +353,6 @@ impl Workspace {
             self.paragraph_group(formatting, cx),
             self.styles_group(formatting, window, cx),
             self.editing_group(cx),
-            self.typography_group(),
         ]
     }
 
@@ -609,7 +608,12 @@ impl Workspace {
                     this.edit_font(&super::super::EditFont, window, cx)
                 }),
             )
-            .child(ribbon_rows().child(first_row).child(second_row))
+            .child(
+                ribbon_rows()
+                    .child(first_row)
+                    .child(second_row)
+                    .child(self.typography_row()),
+            )
     }
 
     /// 更改大小写, with Word's choices.
@@ -1071,12 +1075,16 @@ pub(super) fn workspace_button(
 }
 
 impl Workspace {
-    fn typography_group(&self) -> RibbonGroup {
+    fn typography_row(&self) -> impl IntoElement {
         let editor = self.editor.downgrade();
         let chinese = editor.clone();
-        group("advanced-type", "中文排版", IconName::TextAlignCenter)
+        ribbon_row()
             .child(
-                RibbonButton::new("advanced-size", IconName::Ratio, "字符间距")
+                Button::new("advanced-size")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::Ratio)
+                    .label("字符间距")
                     .tooltip("设置精确字号、缩放、间距和位置")
                     .on_click(move |_, w, cx| {
                         let Some(e) = editor.upgrade() else { return };
@@ -1137,8 +1145,12 @@ impl Workspace {
                     }),
             )
             .child(
-                RibbonButton::new("east-asian-layout", IconName::TextAlignCenter, "拼音指南")
-                    .caret()
+                Button::new("east-asian-layout")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::TextAlignCenter)
+                    .label("拼音指南")
+                    .child(gpui_kit::component::Icon::new(IconName::ChevronDown).size(rems(0.75)))
                     .dropdown_menu(move |menu, _, _| {
                         [
                             "为选中文本标注拼音",

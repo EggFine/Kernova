@@ -12,7 +12,7 @@ use kernova_document::{ImageData, InlineImage, PictureWrap};
 use kernova_editor::picture_menu::{WRAPS, layer_menu, position_menu, wrap_menu};
 use kernova_editor::{Editor, PictureOperation as Op, Selection, actions};
 use neo_ui::ribbon::{RibbonButton, RibbonGroup, ribbon_row, ribbon_rows};
-use neo_ui::{Checkbox, DropdownMenu as _, Input, Toast};
+use neo_ui::{Button, Checkbox, DropdownMenu as _, Input, Toast};
 use std::sync::Arc;
 
 pub(super) struct PictureControls {
@@ -254,6 +254,14 @@ impl Workspace {
         let positions = self.editor.downgrade();
         let layers = self.editor.downgrade();
         let editors = self.editor.downgrade();
+        let menu_button = |id: &'static str, icon, label: &'static str| {
+            Button::new(id)
+                .ghost()
+                .compact()
+                .icon(icon)
+                .label(label)
+                .child(gpui_kit::component::Icon::new(IconName::ChevronDown).size(rems(0.75)))
+        };
         let arrange = group("picture-arrange", "排列", IconName::TextWrap)
             .child(
                 RibbonButton::new("picture-wrap", IconName::TextWrap, "文字环绕")
@@ -270,53 +278,62 @@ impl Workspace {
                     .dropdown_menu(move |menu, _, cx| position_menu(menu, &positions, cx)),
             )
             .child(
-                RibbonButton::new("picture-group", IconName::Grid3x3, "多选排列")
-                    .caret()
-                    .disabled(!floating)
-                    .tooltip("按 Ctrl 或 Shift 单击同页浮动图片进行多选")
-                    .dropdown_menu(move |menu, _, _| {
-                        use kernova_editor::Arrange::*;
-                        [
-                            ("组合", Group),
-                            ("取消组合", Ungroup),
-                            ("左对齐", Left),
-                            ("左右居中", Center),
-                            ("右对齐", Right),
-                            ("顶端对齐", Top),
-                            ("上下居中", Middle),
-                            ("底端对齐", Bottom),
-                            ("横向分布", Horizontal),
-                            ("纵向分布", Vertical),
-                        ]
-                        .into_iter()
-                        .fold(menu, |m, (label, op)| {
-                            let e = editors.clone();
-                            m.item(
-                                neo_ui::MenuItem::new(label)
-                                    .disabled(
-                                        count
-                                            < if matches!(op, Horizontal | Vertical) {
-                                                3
-                                            } else {
-                                                2
-                                            },
+                ribbon_rows()
+                    .child(
+                        ribbon_row().child(
+                            menu_button("picture-group", IconName::Grid3x3, "多选排列")
+                                .disabled(!floating)
+                                .tooltip("按 Ctrl 或 Shift 单击同页浮动图片进行多选")
+                                .dropdown_menu(move |menu, _, _| {
+                                    use kernova_editor::Arrange::*;
+                                    [
+                                        ("组合", Group),
+                                        ("取消组合", Ungroup),
+                                        ("左对齐", Left),
+                                        ("左右居中", Center),
+                                        ("右对齐", Right),
+                                        ("顶端对齐", Top),
+                                        ("上下居中", Middle),
+                                        ("底端对齐", Bottom),
+                                        ("横向分布", Horizontal),
+                                        ("纵向分布", Vertical),
+                                    ]
+                                    .into_iter()
+                                    .fold(
+                                        menu,
+                                        |m, (label, op)| {
+                                            let e = editors.clone();
+                                            m.item(
+                                                neo_ui::MenuItem::new(label)
+                                                    .disabled(
+                                                        count
+                                                            < if matches!(op, Horizontal | Vertical)
+                                                            {
+                                                                3
+                                                            } else {
+                                                                2
+                                                            },
+                                                    )
+                                                    .on_click(move |_, w, cx| {
+                                                        let _ = e.update(cx, |e, cx| {
+                                                            e.arrange_pictures(op, w, cx);
+                                                            w.focus(&e.focus_handle(cx), cx);
+                                                        });
+                                                    }),
+                                            )
+                                        },
                                     )
-                                    .on_click(move |_, w, cx| {
-                                        let _ = e.update(cx, |e, cx| {
-                                            e.arrange_pictures(op, w, cx);
-                                            w.focus(&e.focus_handle(cx), cx);
-                                        });
-                                    }),
-                            )
-                        })
-                    }),
-            )
-            .child(
-                RibbonButton::new("picture-layers", IconName::Layers, "图层顺序")
-                    .caret()
-                    .disabled(!floating)
-                    .tooltip("调整同页浮动图片的前后顺序，或选中被遮挡的图片")
-                    .dropdown_menu(move |menu, _, cx| layer_menu(menu, &layers, cx)),
+                                }),
+                        ),
+                    )
+                    .child(
+                        ribbon_row().child(
+                            menu_button("picture-layers", IconName::Layers, "图层顺序")
+                                .disabled(!floating)
+                                .tooltip("调整同页浮动图片的前后顺序，或选中被遮挡的图片")
+                                .dropdown_menu(move |menu, _, cx| layer_menu(menu, &layers, cx)),
+                        ),
+                    ),
             );
         let position = floating
             .then(|| self.editor.update(cx, |e, _| e.picture_position_in(window)))
@@ -380,6 +397,8 @@ impl Workspace {
                         })),
                 ),
             );
+        // Keep the size fields and (for wrapped pictures) the text
+        // clearances reachable while the less frequent commands fold.
         let mut groups = vec![
             group("picture-adjust", "调整", IconName::Image)
                 .child(workspace_button(
@@ -399,10 +418,12 @@ impl Workspace {
                         .dropdown_menu(move |menu, _, _| effects_menu(menu, &effects_editor)),
                 ),
             group("picture-orientation", "旋转和翻转", IconName::RotateCw)
+                .fold_order(1)
                 .child(rotate)
                 .child(flip),
             arrange,
             group("picture-tone", "校正", IconName::Image)
+                .fold_order(0)
                 .child(
                     ribbon_rows()
                         .child(row(8, "角度"))
@@ -414,13 +435,15 @@ impl Workspace {
                         .child(row(11, "饱和度"))
                         .child(row(12, "锐化")),
                 ),
-            alignment,
+            alignment.fold_order(2),
             group("picture-size", "大小", IconName::Ratio)
+                .fold_order(3)
                 .child(sizes)
                 .child(fields),
         ];
         if floating && wrap.is_some_and(PictureWrap::wraps_text) {
             let mut spacing = group("picture-spacing", "与文字的距离", IconName::TextWrap)
+                .fold_order(4)
                 .child(ribbon_rows().child(row(5, "上方")).child(row(7, "下方")));
             if wrap != Some(PictureWrap::TopBottom) {
                 spacing = spacing.child(ribbon_rows().child(row(4, "左侧")).child(row(6, "右侧")));
