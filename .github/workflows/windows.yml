@@ -78,6 +78,9 @@ jobs:
           $readme.Replace('(LICENSE)', '(LICENSE.txt)').Replace('href="LICENSE"', 'href="LICENSE.txt"').Replace('(NOTICE)', '(NOTICE.txt)') |
             Set-Content -NoNewline -Encoding utf8 "dist/$name/README.md"
           Copy-Item docs "dist/$name/docs" -Recurse
+          Copy-Item examples "dist/$name/examples" -Recurse
+          New-Item -ItemType Directory -Path "dist/$name/tools" | Out-Null
+          Copy-Item tools/office-check "dist/$name/tools/office-check" -Recurse
           Copy-Item CONTRIBUTING.md,CLA.md "dist/$name/"
           # The licence goes with the program: GPL-3.0, and the commercial
           # licence on offer.

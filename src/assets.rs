@@ -115,6 +115,7 @@ gpui_kit::assets::icon_assets!(
         ChevronDown,
         ChevronUp,
         Pin,
+        PinOff,
         SquareArrowOutDownRight,
         LayoutGrid,
         FilePlus,

@@ -81,7 +81,7 @@ impl PresentationWindow {
         let gallery = RibbonGallery::new("transition-gallery", "切换到此幻灯片")
             .items(items)
             .selected(selected)
-            .visible(6)
+            .visible(5)
             .on_select(move |id, window, cx| {
                 let Some(at) = id.parse::<usize>().ok() else {
                     return;

@@ -20,6 +20,9 @@ See licenses/rwml-MIT.txt, licenses/cfb-MIT.txt, licenses/uuid-MIT.txt
 and licenses/md-5-MIT.txt. Windows builds use embed-resource under the
 MIT license (licenses/embed-resource-MIT.txt).
 
+Phonetic guides use pinyin, Copyright (c) 2016 mozillazg, under the MIT
+license (licenses/pinyin-MIT.txt).
+
 Parts of the worksheet functions are ported from IronCalc
 (https://github.com/ironcalc/IronCalc), Copyright 2023 EqualTo GmbH,
 2023 - Present IronCalc contributors and 2026 - Present IronCalc GmbH,
