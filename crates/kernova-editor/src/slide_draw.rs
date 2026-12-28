@@ -206,7 +206,17 @@ impl SlidePainter<'_> {
         number: usize,
         step: usize,
     ) {
-        for shape in slide.visible_at(step) {
+        for (shape, paragraphs) in slide.frame_at(step) {
+            let mut subset;
+            let shape = if paragraphs != usize::MAX {
+                subset = shape.clone();
+                if let Some(body) = subset.text_mut() {
+                    body.paragraphs.truncate(paragraphs);
+                }
+                &subset
+            } else {
+                shape
+            };
             let moved = self
                 .moved
                 .and_then(|moved| moved.get(&shape.id))
@@ -236,6 +246,40 @@ impl SlidePainter<'_> {
         geometry: &Geometry,
         number: usize,
     ) {
+        if matches!(shape.binding, Some(kernova_slides::Binding::Process))
+            && self.editing != Some(shape.id)
+            && !geometry.text.is_empty()
+        {
+            let width = shape.frame.width / geometry.text.paragraphs.len().max(1) as i64;
+            for (index, row) in geometry.text.paragraphs.iter().enumerate() {
+                let mut text = geometry.text.clone();
+                text.anchor = Some(VerticalAnchor::Middle);
+                let mut p = row.clone();
+                p.alignment = Some(Alignment::Center);
+                for run in &mut p.runs {
+                    run.format.size = Some(18.);
+                    run.format.color = Some(Color::rgb(255, 255, 255));
+                }
+                text.paragraphs = vec![p];
+                let geom = Geometry {
+                    preset: "chevron".into(),
+                    fill: Color::rgb(18, 111, 130).into(),
+                    text,
+                    ..Default::default()
+                };
+                let f = Frame::new(
+                    shape.frame.x + index as i64 * width,
+                    shape.frame.y,
+                    width * 97 / 100,
+                    shape.frame.height,
+                );
+                let card = Shape::new(shape.id, "", f, ShapeKind::Geometry(geom));
+                if let ShapeKind::Geometry(g) = &card.kind {
+                    self.geometry(canvas, slide, &card, g, number);
+                }
+            }
+            return;
+        }
         self.painter().shape(canvas, geometry, &place(&shape.frame));
         let editing = self.editing == Some(shape.id);
         if geometry.text.is_empty() && !editing {

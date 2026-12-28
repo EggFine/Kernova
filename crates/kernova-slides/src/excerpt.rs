@@ -33,6 +33,7 @@ impl Presentation {
             transition: slide.transition,
             advance: slide.advance,
             entrance: slide.entrance,
+            timeline: slide.timeline,
             layout_master: false,
             comments: BTreeMap::new(),
             origin: slide.origin.clone(),

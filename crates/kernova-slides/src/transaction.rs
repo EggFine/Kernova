@@ -204,6 +204,7 @@ impl Tx<'_> {
             let id = self.pres.alloc_shape_id();
             shapes.insert(std::mem::replace(&mut shape.id, id), id);
         }
+        slide.remap_connectors(&shapes);
         slide.take_over_comments(&shapes, |id| self.pres.comment(id).is_some());
         let id = slide.id;
         self.put_slide(index, slide)?;
@@ -520,6 +521,8 @@ impl Tx<'_> {
         let (slide_index, index) = self.locate(id)?;
         let on = &self.pres.slides()[slide_index];
         let slide = on.id;
+        self.reconnect(slide, id, true)?;
+        let on = &self.pres.slides()[slide_index];
         for change in on.comments_left_by(&on.shapes[index]) {
             self.push(Step::Comment { slide, change })?;
         }
@@ -563,8 +566,13 @@ impl Tx<'_> {
         }
         self.pres.check_shape(&shape)?;
         let slide = self.pres.slides()[slide_index].id;
+        let moved = shape.frame != current.frame
+            && !matches!(shape.binding, Some(crate::Binding::Connector { .. }));
         for step in self.pres.slides()[slide_index].shapes[index].steps_to(slide, &shape) {
             self.push(step)?;
+        }
+        if moved {
+            self.reconnect(slide, id, false)?;
         }
         Ok(())
     }

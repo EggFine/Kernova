@@ -496,6 +496,12 @@ impl<'a> Patch<'_, 'a> {
             .filter_map(|(_, source)| frames::at(shapes, &source.path).and_then(shape::id_of))
             .collect::<Vec<_>>();
         let changed = !in_place
+            || (now.timeline.paragraphs
+                && was
+                    .shapes
+                    .iter()
+                    .map(|s| was.timeline.count(s))
+                    .ne(now.shapes.iter().map(|s| now.timeline.count(s))))
             || was
                 .shapes
                 .iter()

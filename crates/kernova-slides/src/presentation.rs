@@ -526,6 +526,13 @@ impl PresentationBuilder {
                 ShapeKind::Picture(picture) => self.images.contains_key(&picture.image),
                 _ => true,
             });
+            let ids = slide
+                .shapes
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.id, ShapeId(next_shape + i as u64)))
+                .collect();
+            slide.remap_connectors(&ids);
             for shape in &mut slide.shapes {
                 shape.id = ShapeId(next_shape);
                 next_shape += 1;

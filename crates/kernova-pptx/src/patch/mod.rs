@@ -49,6 +49,7 @@ pub(crate) fn patch(
     kind: Option<FileKind>,
 ) -> Result<Exported, PptxError> {
     let base = import(source)?;
+    let main = base.main.clone();
     let mut editor = Editor::open(source.bytes())?;
     let convert =
         kind.is_some_and(|kind| editor.content_type(&base.main) != Some(kind.content_type()));
@@ -67,6 +68,7 @@ pub(crate) fn patch(
         }
         if is_changed {
             patch.run()?;
+            crate::native::write(patch.editor, now, &main)?;
         }
         patch.editor.sweep()?;
     }
@@ -130,6 +132,7 @@ fn is_same_slide(was: &Slide, now: &Slide, source: &SourceFile, pictures: &Pictu
         && was.notes == now.notes
         && was.transition == now.transition
         && was.entrance == now.entrance
+        && was.timeline == now.timeline
         && was.layout_master == now.layout_master
         && was.advance == now.advance
         && looks_same(was, now, source, pictures)

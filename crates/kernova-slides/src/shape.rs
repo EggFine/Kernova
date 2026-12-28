@@ -379,6 +379,8 @@ pub struct Shape {
     pub placeholder: Option<Placeholder>,
     #[serde(flatten)]
     pub kind: ShapeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<crate::Binding>,
     /// The shape of a PowerPoint file it was read from.
     #[serde(skip)]
     pub origin: FileOrigin,
@@ -391,6 +393,7 @@ impl Shape {
         Shape {
             id,
             name: name.into(),
+            binding: None,
             frame,
             placeholder: None,
             kind,

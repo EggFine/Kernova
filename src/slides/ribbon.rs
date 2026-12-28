@@ -877,11 +877,47 @@ impl PresentationWindow {
             RibbonGroup::new("insert-images", "图像")
                 .icon(IconName::Image)
                 .fold_order(2)
-                .child(picture),
+                .child(picture)
+                .child(
+                    large(
+                        "embed-media",
+                        IconName::Presentation,
+                        "音视频",
+                        "把 MP4、MP3、M4A 或 WAV 嵌入选中图片，最大 32 MiB",
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.media_for_picture(w, cx))),
+                ),
             RibbonGroup::new("insert-illustrations", "插图")
                 .icon(IconName::Shapes)
                 .fold_order(2)
-                .child(self.shapes_button(cx)),
+                .child(self.shapes_button(cx))
+                .child(
+                    large(
+                        "process",
+                        IconName::Shapes,
+                        "SmartArt",
+                        "新建流程图或编辑选中流程图的步骤",
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.smart_art(w, cx))),
+                )
+                .child(
+                    large(
+                        "connect-objects",
+                        IconName::Link,
+                        "连接对象",
+                        "连接两个选中的对象，移动对象时自动跟随",
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.join_objects(w, cx))),
+                )
+                .child(
+                    large(
+                        "cubic",
+                        IconName::Shapes,
+                        "曲线",
+                        "用两个控制点创建贝塞尔曲线",
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.curve(w, cx))),
+                ),
             RibbonGroup::new("insert-links", "链接")
                 .icon(IconName::Link)
                 .fold_order(1)

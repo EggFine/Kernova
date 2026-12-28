@@ -413,11 +413,12 @@ pub fn link_at_step(
     step: usize,
 ) -> Option<String> {
     let slide = presentation.slides().get(index)?;
-    slide.visible_at(step).rev().find_map(|shape| {
+    slide.frame_at(step).rev().find_map(|(shape, count)| {
         let body = shape.text()?;
         let linked = body
             .paragraphs
             .iter()
+            .take(count)
             .any(|paragraph| paragraph.runs.iter().any(|run| run.format.link.is_some()));
         if !linked {
             return None;
@@ -425,6 +426,7 @@ pub fn link_at_step(
         let text = shape_text(presentation, index, shape.id, fonts, PX_PER_PT, window)?;
         body.paragraphs
             .iter()
+            .take(count)
             .enumerate()
             .find_map(|(at, paragraph)| {
                 let mut start = 0;
@@ -435,6 +437,7 @@ pub fn link_at_step(
                     let link = run.format.link.as_ref()?;
                     text.highlight(range.0, range.1)
                         .iter()
+                        .take(count)
                         .any(|quad| inside(quad, (x, y)))
                         .then(|| link.clone())
                 })

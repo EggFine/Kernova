@@ -181,6 +181,129 @@ fn path(w: &mut Writer, path: &CustomPath) {
     w.close("a:path");
 }
 
+/// Read a DrawingML freeform, validating all guide references and dimensions
+/// through the same bounded compiler as the drawing engine.
+pub fn read_custom(root: &crate::xml::Element) -> Option<kernova_drawing::custom::Freeform> {
+    use crate::xml::Element;
+    use kernova_drawing::custom::{Freeform, Travel};
+    fn v(e: &Element, k: &str) -> Option<Value> {
+        Some(Value::parse(e.attr(k)?))
+    }
+    fn points<const N: usize>(e: &Element) -> Option<[Value; N]> {
+        let mut items = vec![];
+        for p in e.children_named("a:pt") {
+            if items.len() >= N {
+                return None;
+            }
+            items.extend([v(p, "x")?, v(p, "y")?]);
+        }
+        items.try_into().ok()
+    }
+    let read_guides = |name: &str| {
+        root.child(name)
+            .into_iter()
+            .flat_map(|list| list.children_named("a:gd"))
+            .map(|e| {
+                Some(Guide {
+                    name: e.attr("name")?.into(),
+                    formula: e.attr("fmla")?.into(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let mut result = CustomGeometry {
+        adjustments: read_guides("a:avLst")?,
+        guides: read_guides("a:gdLst")?,
+        ..Default::default()
+    };
+    if let Some(rect) = root.child("a:rect") {
+        result.text = Some([v(rect, "l")?, v(rect, "t")?, v(rect, "r")?, v(rect, "b")?]);
+    }
+    if let Some(list) = root.child("a:cxnLst") {
+        for site in list.children_named("a:cxn") {
+            let p = site.child("a:pos")?;
+            result.sites.push(CustomSite {
+                angle: v(site, "ang")?,
+                x: v(p, "x")?,
+                y: v(p, "y")?,
+            });
+        }
+    }
+    if let Some(list) = root.child("a:ahLst") {
+        for h in list.elements() {
+            let pos = h.child("a:pos")?;
+            let polar = h.is("a:ahPolar");
+            let travel = |a, b, c| {
+                Some(Travel {
+                    adjustment: h.attr(a)?.into(),
+                    low: v(h, b)?,
+                    high: v(h, c)?,
+                })
+            };
+            let (first, second) = if polar {
+                (
+                    travel("gdRefR", "minR", "maxR"),
+                    travel("gdRefAng", "minAng", "maxAng"),
+                )
+            } else {
+                (
+                    travel("gdRefX", "minX", "maxX"),
+                    travel("gdRefY", "minY", "maxY"),
+                )
+            };
+            result.handles.push(CustomHandle {
+                polar,
+                first,
+                second,
+                x: v(pos, "x")?,
+                y: v(pos, "y")?,
+            });
+        }
+    }
+    let mut left = 60_000usize;
+    for p in root.child("a:pathLst")?.children_named("a:path") {
+        left = left.checked_sub(1)?;
+        let mut steps = vec![];
+        for step in p.elements() {
+            left = left.checked_sub(1)?;
+            steps.push(match step.name.as_str() {
+                "a:moveTo" => Step::MoveTo(points(step)?),
+                "a:lnTo" => Step::LineTo(points(step)?),
+                "a:quadBezTo" => Step::QuadTo(points(step)?),
+                "a:cubicBezTo" => Step::CubicTo(points(step)?),
+                "a:arcTo" => Step::ArcTo([
+                    v(step, "wR")?,
+                    v(step, "hR")?,
+                    v(step, "stAng")?,
+                    v(step, "swAng")?,
+                ]),
+                "a:close" => Step::Close,
+                _ => return None,
+            });
+        }
+        let fill = match p.attr("fill").unwrap_or("norm") {
+            "none" => Shade::None,
+            "norm" => Shade::Normal,
+            "lighten" => Shade::Lighten,
+            "darken" => Shade::Darken,
+            "lightenLess" => Shade::LightenLess,
+            "darkenLess" => Shade::DarkenLess,
+            _ => return None,
+        };
+        result.paths.push(CustomPath {
+            width: p.attr("w").unwrap_or("0").parse().ok()?,
+            height: p.attr("h").unwrap_or("0").parse().ok()?,
+            fill,
+            outlined: !matches!(p.attr("stroke"), Some("0" | "false" | "off")),
+            steps,
+        });
+    }
+    if result.paths.is_empty() {
+        return None;
+    }
+    Freeform::new(result).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

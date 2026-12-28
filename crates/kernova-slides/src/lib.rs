@@ -23,7 +23,9 @@
 
 mod attribute;
 mod builds;
-pub use builds::Entrance;
+mod objects;
+pub use builds::{Entrance, Timeline};
+pub use objects::{Binding, MAX_CLIP, clip_format, connected_frame};
 mod comments;
 mod error;
 mod excerpt;

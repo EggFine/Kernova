@@ -49,7 +49,8 @@ pub(super) struct Patched {
 
 /// Whether two shapes are the same but for their ids.
 pub(super) fn is_same(was: &Shape, now: &Shape, pictures: &Pictures<'_>) -> bool {
-    was.name == now.name
+    was.binding == now.binding
+        && was.name == now.name
         && was.frame == now.frame
         && was.placeholder == now.placeholder
         && is_same_kind(&was.kind, &now.kind, pictures)
@@ -109,7 +110,7 @@ pub(super) fn patch(
     let Some(elem) = frames::at_mut(tree, &path) else {
         return Ok(patched);
     };
-    if same_kind {
+    if same_kind || matches!(now.binding, Some(kernova_slides::Binding::Process)) {
         return Ok(patched);
     }
     match (&*was_kind, &now.kind) {

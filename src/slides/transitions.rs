@@ -49,6 +49,65 @@ fn icon(effect: Option<Effect>) -> IconName {
 }
 
 impl PresentationWindow {
+    fn edit_timeline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.presentation.slides().get(self.current) else {
+            return;
+        };
+        let t = page.timeline;
+        let chosen = self.chosen_slides(cx);
+        let weak = cx.weak_entity();
+        crate::entry::open(
+            "动画时间线",
+            [
+                (
+                    "单击显示（段落或对象）",
+                    if t.paragraphs { "段落" } else { "对象" }.to_string(),
+                ),
+                (
+                    "对象顺序（正序或倒序）",
+                    if t.reverse { "倒序" } else { "正序" }.to_string(),
+                ),
+                ("淡入或擦入时长（毫秒）", t.duration().to_string()),
+            ],
+            window,
+            cx,
+            move |v, w, cx| {
+                let paragraphs = match v[0].trim() {
+                    "段落" => true,
+                    "对象" => false,
+                    _ => return Err("请输入段落或对象。".into()),
+                };
+                let reverse = match v[1].trim() {
+                    "倒序" => true,
+                    "正序" => false,
+                    _ => return Err("请输入正序或倒序。".into()),
+                };
+                let Some(duration_ms) = v[2]
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|n| (50..=30000).contains(n))
+                else {
+                    return Err("请输入 50 到 30000 毫秒。".into());
+                };
+                let timeline = kernova_slides::Timeline {
+                    paragraphs,
+                    reverse,
+                    duration_ms,
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    this.try_edit(w, cx, |tx| {
+                        for &id in &chosen {
+                            tx.set_timeline(id, timeline)?;
+                        }
+                        Ok(())
+                    })
+                });
+                Ok(())
+            },
+        );
+    }
+
     /// The transition of the slide shown, which 切换 shows.
     fn transition_shown(&self) -> (Option<Transition>, Advance) {
         self.presentation
@@ -172,7 +231,15 @@ impl PresentationWindow {
                 .child(options),
             RibbonGroup::new("entrances", "动画")
                 .icon(IconName::Zap)
-                .child(entrance),
+                .child(entrance)
+                .child(
+                    RibbonButton::new("timeline", IconName::Zap, "时间线")
+                        .disabled(!any)
+                        .tooltip(
+                            "按对象或段落放映，调整对象顺序和时长。设置后将替换选中页的原动画。",
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.edit_timeline(w, cx))),
+                ),
             self.timing_group(transition, advance, any, cx),
         ]
     }

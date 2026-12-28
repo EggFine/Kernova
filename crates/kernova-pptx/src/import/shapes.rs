@@ -280,6 +280,7 @@ impl<'s> ShapeReader<'s> {
             self.warnings.keep(Kept::Hidden, 1);
             return;
         }
+        let before = self.shapes.len();
         match element.name.as_str() {
             "p:sp" => self.geometry(element, false),
             "p:cxnSp" => self.geometry(element, true),
@@ -309,6 +310,62 @@ impl<'s> ShapeReader<'s> {
                 self.card(Card::Ink, name, None, frame);
             }
             _ => {}
+        }
+        if self.shapes.len() == before + 1
+            && let Some(nv) = element.elements().find(|e| e.child("p:cNvPr").is_some())
+        {
+            let s = &mut self.shapes[before];
+            if let Some(id) = nv
+                .child("p:cNvPr")
+                .and_then(|n| n.attr("id"))
+                .and_then(|s| s.parse::<u32>().ok())
+            {
+                s.id = ShapeId(u64::from(id));
+            }
+            if let Some(c) = nv.child("p:cNvCxnSpPr") {
+                let end = |key| c.child(key)?.attr("id")?.parse().ok().map(ShapeId);
+                // Only take ownership of our two supported midpoint sites.
+                if let (Some(from), Some(to)) = (end("a:stCxn"), end("a:endCxn"))
+                    && from != to
+                    && c.child("a:stCxn")
+                        .and_then(|e| e.attr("idx"))
+                        .is_some_and(|i| matches!(i, "1" | "3"))
+                    && c.child("a:endCxn")
+                        .and_then(|e| e.attr("idx"))
+                        .is_some_and(|i| matches!(i, "1" | "3"))
+                {
+                    s.binding = Some(kernova_slides::Binding::Connector { from, to });
+                }
+            }
+            if let Some(props) = nv.child("p:nvPr")
+                && matches!(s.kind, ShapeKind::Picture(_))
+            {
+                let link = props
+                    .child("a:videoFile")
+                    .or_else(|| props.child("a:audioFile"))
+                    .and_then(|e| e.attr("r:link"))
+                    .or_else(|| props.child("a:wavAudioFile")?.attr("r:embed"))
+                    .or_else(|| {
+                        props
+                            .child("p:extLst")?
+                            .elements()
+                            .find_map(|e| e.child("p14:media")?.attr("r:embed"))
+                    });
+                if let Some(r) = link.and_then(|id| self.rels.by_id(id))
+                    && !r.external
+                    && ["/audio", "/video", "/media"]
+                        .iter()
+                        .any(|s| r.kind.ends_with(s))
+                    && self.budget.left > 0
+                    && let Ok(Some(data)) = self.package.read(&r.target)
+                {
+                    let enough = self.budget.left >= data.len() as u64;
+                    self.budget.left = self.budget.left.saturating_sub(data.len() as u64);
+                    if enough && kernova_slides::clip_format(&data).is_some() {
+                        s.binding = Some(kernova_slides::Binding::Clip { data: data.into() });
+                    }
+                }
+            }
         }
     }
 
@@ -404,7 +461,14 @@ impl<'s> ShapeReader<'s> {
         let style = element.child("p:style");
         let colors = self.colors();
         let style_of = |name: &str| style.and_then(|style| style.child(name));
-        let (preset, adjustments) = self.preset(props);
+        let custom = props
+            .and_then(|p| p.child("a:custGeom"))
+            .and_then(kernova_ooxml::shapes::form::read_custom);
+        let (preset, adjustments) = if custom.is_some() {
+            ("rect".into(), vec![])
+        } else {
+            self.preset(props)
+        };
         let fill = match props.and_then(|p| self.fill(p)) {
             Some(fill) => fill,
             None if connector => Fill::None,
@@ -419,6 +483,7 @@ impl<'s> ShapeReader<'s> {
         // A rectangle that shows a picture and nothing else is a picture.
         if let Some(blip) = props.and_then(|p| p.child("a:blipFill"))
             && preset == "rect"
+            && custom.is_none()
             && outline.is_none()
             && effects.is_none()
             && is_plain_picture(&fill)
@@ -443,7 +508,7 @@ impl<'s> ShapeReader<'s> {
         let geometry = Geometry {
             preset,
             adjustments,
-            custom: None,
+            custom,
             fill,
             outline,
             effects,
@@ -587,6 +652,28 @@ impl<'s> ShapeReader<'s> {
         let uri = data.attr("uri").unwrap_or_default();
         let nv = element.child("p:nvGraphicFramePr");
         let (name, placeholder, mut frame) = self.common(nv, element.child("p:xfrm"));
+        if uri == URI_DIAGRAM
+            && let Some(r) = data
+                .child("dgm:relIds")
+                .and_then(|ids| ids.attr("r:dm"))
+                .and_then(|id| self.rels.by_id(id))
+            && !r.external
+            && r.kind.ends_with("/diagramData")
+            && let Ok(Some(model)) = super::read_xml(self.package, &r.target, self.budget)
+            && let Some(text) = crate::diagrams::read(&model)
+        {
+            self.push(
+                name,
+                placeholder,
+                frame,
+                ShapeKind::Geometry(Geometry {
+                    text: TextBody::from_text(&text),
+                    ..Default::default()
+                }),
+            );
+            self.shapes.last_mut().unwrap().binding = Some(kernova_slides::Binding::Process);
+            return;
+        }
         if uri == URI_TABLE
             && let Some(table) = data.child("a:tbl")
         {

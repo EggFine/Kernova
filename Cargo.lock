@@ -4257,6 +4257,7 @@ dependencies = [
  "neo-ui",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

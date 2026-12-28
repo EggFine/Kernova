@@ -6,6 +6,7 @@
 //! 打开, or Ctrl+O here, each in its own window, and are saved in the
 //! format they came in, or as `.knp` or `.pptx`.
 
+mod advanced;
 mod assistant;
 mod autosave;
 mod backstage;

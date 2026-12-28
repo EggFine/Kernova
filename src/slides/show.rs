@@ -232,6 +232,7 @@ pub(super) struct SlideShow {
     advancing: Option<Task<()>>,
     pub(super) pages: Pages,
     pub(super) step: usize,
+    clips: Vec<tempfile::NamedTempFile>,
     /// The presenter's window, which closes with the show.
     pub(super) presenter: Option<AnyWindowHandle>,
 }
@@ -278,7 +279,8 @@ impl SlideShow {
                     from: Some(index),
                     effect,
                     started: cx.background_executor().now(),
-                    seconds: 0.4,
+                    seconds: f32::from(self.presentation.slides()[index].timeline.duration())
+                        / 1000.,
                 });
             }
             return;
@@ -547,6 +549,54 @@ impl SlideShow {
     }
 
     fn click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Place::Slide(index), None) = (self.run.at, self.blank) {
+            let drawn = self.drawn.get();
+            let width = f32::from(drawn.size.width);
+            if width > 0. && drawn.contains(&event.position) {
+                let scale = 12700. * slide_points(&self.presentation).0 / width;
+                let x = (f32::from(event.position.x - drawn.origin.x) * scale) as i64;
+                let y = (f32::from(event.position.y - drawn.origin.y) * scale) as i64;
+                if let Some((_, _, data)) = self.presentation.slides()[index]
+                    .visible_at(self.step)
+                    .rev()
+                    .find(|s| {
+                        let f = s.frame;
+                        (f.x..=f.x + f.width).contains(&x) && (f.y..=f.y + f.height).contains(&y)
+                    })
+                    .and_then(|s| s.clip())
+                {
+                    let confirm = window.prompt(
+                        PromptLevel::Info,
+                        "使用系统播放器打开嵌入的媒体？",
+                        Some("请仅播放可信文件中的音视频。"),
+                        &["播放", "取消"],
+                        cx,
+                    );
+                    cx.spawn_in(window, async move |this, cx| {
+                        if !matches!(confirm.await, Ok(0)) {
+                            return;
+                        }
+                        let result = cx
+                            .background_spawn(async move { super::advanced::play(&data) })
+                            .await;
+                        let _ = this.update_in(cx, |this, w, cx| match result {
+                            Ok(file) => this.clips.push(file),
+                            Err(e) => {
+                                let _response = w.prompt(
+                                    PromptLevel::Warning,
+                                    "无法播放媒体",
+                                    Some(&e.to_string()),
+                                    &["确定"],
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+            }
+        }
         if let Some(address) = self.link_under(event.position, window) {
             cx.open_url(&address);
             return;
@@ -1051,6 +1101,7 @@ impl PresentationWindow {
                     advancing: None,
                     pages: Pages::default(),
                     step: 0,
+                    clips: vec![],
                     presenter: None,
                 }
             })

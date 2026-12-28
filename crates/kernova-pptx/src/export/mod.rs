@@ -185,7 +185,13 @@ pub(crate) fn export(pres: &Presentation, kind: FileKind) -> Result<Vec<u8>, Ppt
             package.add_stored(&format!("ppt/{part}"), &image.bytes)?;
         }
     }
-    Ok(package.finish()?)
+    let bytes = package.finish()?;
+    if !crate::native::needed(&pres) {
+        return Ok(bytes);
+    }
+    let mut editor = kernova_ooxml::edit::Editor::open(&bytes)?;
+    crate::native::write(&mut editor, &pres, "ppt/presentation.xml")?;
+    Ok(editor.finish()?.bytes)
 }
 
 fn relationships(rels: &[(String, &str, String, bool)]) -> String {

@@ -162,6 +162,8 @@ pub struct Slide {
     /// Reveal the slide's content, in stacking order, on successive clicks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entrance: Option<crate::Entrance>,
+    #[serde(default, skip_serializing_if = "crate::Timeline::is_default")]
+    pub timeline: crate::Timeline,
     /// Use this slide's background and placeholder frames for this layout.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layout_master: bool,
@@ -184,6 +186,7 @@ pub struct SlideProps {
     pub transition: Option<Transition>,
     pub advance: Advance,
     pub entrance: Option<crate::Entrance>,
+    pub timeline: crate::Timeline,
     pub layout_master: bool,
 }
 
@@ -200,6 +203,7 @@ impl Slide {
             transition: None,
             advance: Advance::default(),
             entrance: None,
+            timeline: Default::default(),
             layout_master: false,
             comments: BTreeMap::new(),
             origin: FileOrigin::default(),
@@ -215,6 +219,7 @@ impl Slide {
             transition: self.transition,
             advance: self.advance,
             entrance: self.entrance,
+            timeline: self.timeline,
             layout_master: self.layout_master,
         }
     }
@@ -227,6 +232,7 @@ impl Slide {
         self.transition = props.transition;
         self.advance = props.advance;
         self.entrance = props.entrance;
+        self.timeline = props.timeline;
         self.layout_master = props.layout_master;
     }
 

@@ -19,8 +19,10 @@
 //! unchanged.
 
 mod builds;
+mod diagrams;
 mod export;
 mod import;
+mod native;
 mod patch;
 mod transition;
 mod units;

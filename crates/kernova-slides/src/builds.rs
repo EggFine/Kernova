@@ -46,42 +46,90 @@ impl Shape {
         })
     }
 }
+
+/// The order affects animation only. Z-order and hit testing stay unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Timeline {
+    pub paragraphs: bool,
+    pub reverse: bool,
+    pub duration_ms: u16,
+}
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            paragraphs: false,
+            reverse: false,
+            duration_ms: 400,
+        }
+    }
+}
+impl Timeline {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn duration(self) -> u16 {
+        self.duration_ms.clamp(50, 30000)
+    }
+    pub fn count(self, s: &Shape) -> usize {
+        if !s.builds() {
+            0
+        } else if self.paragraphs {
+            s.text().map_or(1, |body| body.paragraphs.len().max(1))
+        } else {
+            1
+        }
+    }
+}
 impl Slide {
     pub fn steps(&self) -> usize {
         if self.entrance.is_none() {
             0
         } else {
-            self.shapes.iter().filter(|s| s.builds()).count()
+            self.shapes.iter().map(|s| self.timeline.count(s)).sum()
         }
     }
-    pub fn visible_at(&self, mut step: usize) -> impl DoubleEndedIterator<Item = &Shape> {
-        // Keep an ordinary slice for the common non-animated case. For
-        // reverse hit testing the order of evaluation must not affect which
-        // shapes are visible.
-        let boundary = if self.entrance.is_none() || step == usize::MAX {
-            self.shapes.len()
-        } else {
-            self.shapes
-                .iter()
-                .position(|s| {
-                    if !s.builds() {
-                        false
-                    } else if step == 0 {
-                        true
-                    } else {
-                        step -= 1;
-                        false
-                    }
-                })
-                .unwrap_or(self.shapes.len())
-        };
-        self.shapes
-            .iter()
-            .enumerate()
-            .filter_map(move |(at, s)| (at < boundary || !s.builds()).then_some(s))
+
+    // Only one shape can be part way through its build. Compute a boundary
+    // once per frame rather than rescanning every paragraph for every shape.
+    fn boundary(&self, mut step: usize) -> Option<(usize, usize)> {
+        if self.entrance.is_none() || step == usize::MAX {
+            return None;
+        }
+        for i in 0..self.shapes.len() {
+            let index = if self.timeline.reverse {
+                self.shapes.len() - 1 - i
+            } else {
+                i
+            };
+            let n = self.timeline.count(&self.shapes[index]);
+            if step < n {
+                return Some((index, step));
+            }
+            step -= n;
+        }
+        None
+    }
+    pub fn frame_at(&self, step: usize) -> impl DoubleEndedIterator<Item = (&Shape, usize)> {
+        let boundary = self.boundary(step);
+        self.shapes.iter().enumerate().filter_map(move |(i, s)| {
+            if let Some((index, count)) = boundary
+                && s.builds()
+            {
+                if i == index {
+                    return (count != 0).then_some((s, count));
+                }
+                if (i > index) != self.timeline.reverse {
+                    return None;
+                }
+            }
+            Some((s, usize::MAX))
+        })
+    }
+    pub fn visible_at(&self, step: usize) -> impl DoubleEndedIterator<Item = &Shape> {
+        self.frame_at(step).map(|(s, _)| s)
     }
 }
-
 /// Do not transfer text, links, attached media or id to the destination.
 pub(crate) fn apply_style(master: &Shape, shape: &mut Shape) {
     shape.frame = master.frame;
@@ -95,8 +143,22 @@ pub(crate) fn apply_style(master: &Shape, shape: &mut Shape) {
 }
 
 impl Tx<'_> {
+    pub fn set_timeline(&mut self, id: SlideId, timeline: Timeline) -> Result<(), EditError> {
+        self.update_props(id, |p| {
+            p.timeline = Timeline {
+                duration_ms: timeline.duration(),
+                ..timeline
+            };
+            p.entrance.get_or_insert(Entrance::Fade);
+        })
+    }
     pub fn set_entrance(&mut self, id: SlideId, effect: Option<Entrance>) -> Result<(), EditError> {
-        self.update_props(id, |p| p.entrance = effect)
+        self.update_props(id, |p| {
+            p.entrance = effect;
+            if effect.is_none() {
+                p.timeline = Timeline::default();
+            }
+        })
     }
     /// Snapshot into existing slides when requested. The source slide stays
     /// editable and supplies defaults to future slides of the same layout.

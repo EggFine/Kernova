@@ -461,11 +461,29 @@ impl PresentationWindow {
     pub(super) fn moved_frames(&self) -> Option<HashMap<ShapeId, Frame>> {
         let preview = self.objects.preview.as_ref()?;
         (!preview.frames.is_empty()).then(|| {
-            preview
+            let mut frames: HashMap<_, _> = preview
                 .frames
                 .iter()
                 .map(|(key, frame)| (ShapeId(*key), slide_frame(frame)))
-                .collect()
+                .collect();
+            if let Some(page) = self.presentation.slides().get(self.current) {
+                for s in &page.shapes {
+                    if let Some(kernova_slides::Binding::Connector { from, to }) = s.binding
+                        && (frames.contains_key(&from) || frames.contains_key(&to))
+                    {
+                        let at = |id| {
+                            frames
+                                .get(&id)
+                                .copied()
+                                .or_else(|| page.shape(id).map(|s| s.frame))
+                        };
+                        if let (Some(a), Some(b)) = (at(from), at(to)) {
+                            frames.insert(s.id, kernova_slides::connected_frame(a, b));
+                        }
+                    }
+                }
+            }
+            frames
         })
     }
 

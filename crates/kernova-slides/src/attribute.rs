@@ -13,7 +13,7 @@ attributes! {
     /// A setting of a slide. Its shapes and notes are recorded by
     /// themselves.
     SlideAttribute of Slide, all Slide {
-        id: _, origin: _, layout, shapes: _, notes: _, background, hidden, transition, advance, entrance,layout_master,
+        id: _, origin: _, layout, shapes: _, notes: _, background, hidden, transition, advance, entrance,timeline,layout_master,
         comments: _,
     } =>
     Layout(Layout) = layout;
@@ -22,6 +22,7 @@ attributes! {
     Transition(Option<Transition>) = transition;
     Advance(Advance) = advance;
     Entrance(Option<crate::Entrance>) = entrance;
+    Timeline(crate::Timeline)=timeline;
     LayoutMaster(bool) = layout_master;
 }
 
@@ -51,6 +52,7 @@ attributes! {
 /// A setting of a shape. Its text is recorded by itself.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeAttribute {
+    Binding(Option<crate::Binding>),
     Name(String),
     Placeholder(Option<Placeholder>),
     Frame(FrameAttribute),
@@ -87,7 +89,10 @@ impl ShapeAttribute {
     /// Whether it is about what the shape shows, so that [`A::Kind`]
     /// comprises it.
     pub(crate) fn is_of_kind(&self) -> bool {
-        !matches!(self, A::Name(_) | A::Placeholder(_) | A::Frame(_))
+        !matches!(
+            self,
+            A::Binding(_) | A::Name(_) | A::Placeholder(_) | A::Frame(_)
+        )
     }
 
     /// Where it is in a table, if it is of a part of one.
@@ -179,12 +184,14 @@ impl Attribute for ShapeAttribute {
         let Shape {
             id: _,
             origin: _,
+            binding,
             name,
             frame,
             placeholder,
             kind,
         } = old;
         note(name.clone(), new.name.clone(), A::Name, changes);
+        note(binding.clone(), new.binding.clone(), A::Binding, changes);
         note(*placeholder, new.placeholder, A::Placeholder, changes);
         // A table cannot be turned: a shape is turned back before it becomes
         // one, and turned after it was one.
@@ -217,6 +224,7 @@ impl Attribute for ShapeAttribute {
         let cell = |row: usize, column: usize| table.and_then(|table| table.cell(row, column));
         let found = match (self, &shape.kind) {
             (A::Name(_), _) => Some(A::Name(shape.name.clone())),
+            (A::Binding(_), _) => Some(A::Binding(shape.binding.clone())),
             (A::Placeholder(_), _) => Some(A::Placeholder(shape.placeholder)),
             (A::Frame(frame), _) => Some(A::Frame(frame.of(&shape.frame))),
             (A::Geometry(part), ShapeKind::Geometry(geometry)) => {
@@ -252,6 +260,7 @@ impl Attribute for ShapeAttribute {
     fn put(&self, shape: &mut Shape) {
         match (self, &mut shape.kind) {
             (A::Name(name), _) => shape.name.clone_from(name),
+            (A::Binding(binding), _) => shape.binding.clone_from(binding),
             (A::Placeholder(placeholder), _) => shape.placeholder = *placeholder,
             (A::Frame(frame), _) => frame.put(&mut shape.frame),
             (A::Kind(new), kind) => kind.clone_from(new),
