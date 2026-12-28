@@ -9,7 +9,7 @@ use super::{CopySlides, CutSlides, DuplicateSlides, NewSlide, PasteSlides, Prese
 use gpui_kit::*;
 use kernova_slides::{ImageData, ImageId, Layout, ShapeKind, Slide, SlideId, SlideSize};
 use neo_ui::{MenuItem, PointMenu};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Slides cut or copied, with the pictures they show, for any
 /// presentation window to paste.
@@ -49,23 +49,21 @@ fn next_layout(layout: Option<Layout>) -> Layout {
 impl PresentationWindow {
     /// The slides the slide pane has chosen, in their order; the one shown
     /// when it has chosen none.
-    pub(super) fn chosen_slides(&self, cx: &App) -> Vec<SlideId> {
+    pub(super) fn chosen(&self, cx: &App) -> impl Iterator<Item = &Slide> {
         let (keys, _) = self.thumbnails.read(cx).selection();
-        let chosen: Vec<SlideId> = self
-            .presentation
-            .slides()
-            .iter()
-            .filter(|slide| keys.contains(&slide.id.0))
-            .map(|slide| slide.id)
-            .collect();
-        if !chosen.is_empty() {
-            return chosen;
-        }
-        self.presentation
-            .slides()
-            .get(self.current)
-            .map(|slide| vec![slide.id])
-            .unwrap_or_default()
+        let first = keys.first().copied();
+        let multiple = (keys.len() > 1).then(|| keys.iter().copied().collect::<HashSet<_>>());
+        let slides = self.presentation.slides();
+        let mut matches = slides.iter().filter(move |slide| match &multiple {
+            Some(keys) => keys.contains(&slide.id.0),
+            None => Some(slide.id.0) == first,
+        });
+        let first = matches.next().or_else(|| slides.get(self.current));
+        first.into_iter().chain(matches)
+    }
+
+    pub(super) fn chosen_slides(&self, cx: &App) -> Vec<SlideId> {
+        self.chosen(cx).map(|slide| slide.id).collect()
     }
 
     /// Chooses `slides` in the slide pane and shows `shown`.
@@ -126,17 +124,13 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let chosen = self.chosen_slides(cx);
-        let Some(last) = chosen
+        let copies: Vec<Slide> = self.chosen(cx).cloned().collect();
+        let Some(last) = copies
             .last()
-            .and_then(|slide| self.presentation.slide_index(*slide))
+            .and_then(|slide| self.presentation.slide_index(slide.id))
         else {
             return;
         };
-        let copies: Vec<Slide> = chosen
-            .iter()
-            .filter_map(|id| self.presentation.slide(*id).cloned())
-            .collect();
         let added = self.try_edit(window, cx, |tx| {
             copies
                 .into_iter()
@@ -184,25 +178,18 @@ impl PresentationWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let moved: Vec<SlideId> = self
+        // Partition in presentation order even when the drag keys arrive
+        // out of order. Ignore keys of slides that no longer exist.
+        let selected: HashSet<_> = keys.iter().copied().collect();
+        let (moved, mut order): (Vec<_>, Vec<_>) = self
             .presentation
             .slides()
             .iter()
-            .filter(|slide| keys.contains(&slide.id.0))
             .map(|slide| slide.id)
-            .collect();
+            .partition(|id| selected.contains(&id.0));
         if moved.is_empty() {
             return;
         }
-        // The order they end in: the others as they were, the moved ones
-        // together before `before`.
-        let mut order: Vec<SlideId> = self
-            .presentation
-            .slides()
-            .iter()
-            .map(|slide| slide.id)
-            .filter(|id| !moved.contains(id))
-            .collect();
         let at = before
             .and_then(|key| order.iter().position(|id| id.0 == key))
             .unwrap_or(order.len());
@@ -223,12 +210,8 @@ impl PresentationWindow {
     /// Hides the chosen slides from the show, or shows them again when they
     /// are all hidden, as PowerPoint's 隐藏幻灯片 does.
     pub(super) fn toggle_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hide = !self.chosen(cx).all(|slide| slide.hidden);
         let chosen = self.chosen_slides(cx);
-        let hide = !chosen.iter().all(|id| {
-            self.presentation
-                .slide(*id)
-                .is_some_and(|slide| slide.hidden)
-        });
         self.try_edit(window, cx, |tx| {
             chosen.iter().try_for_each(|id| tx.set_hidden(*id, hide))
         });
@@ -236,13 +219,8 @@ impl PresentationWindow {
 
     /// Whether the chosen slides are all hidden.
     pub(super) fn chosen_hidden(&self, cx: &App) -> bool {
-        let chosen = self.chosen_slides(cx);
-        !chosen.is_empty()
-            && chosen.iter().all(|id| {
-                self.presentation
-                    .slide(*id)
-                    .is_some_and(|slide| slide.hidden)
-            })
+        let mut chosen = self.chosen(cx).peekable();
+        chosen.peek().is_some() && chosen.all(|slide| slide.hidden)
     }
 
     /// 版式: the chosen slides take `layout`.
@@ -264,9 +242,8 @@ impl PresentationWindow {
     /// places.
     pub(super) fn reset_slides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen: Vec<(SlideId, Layout)> = self
-            .chosen_slides(cx)
-            .into_iter()
-            .filter_map(|id| Some((id, self.presentation.slide(id)?.layout)))
+            .chosen(cx)
+            .map(|slide| (slide.id, slide.layout))
             .collect();
         self.try_edit(window, cx, |tx| {
             chosen
@@ -304,11 +281,7 @@ impl PresentationWindow {
     /// Puts the chosen slides on the clipboard: the slides themselves for
     /// Kernova's windows, their text for other programs.
     fn put_on_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
-        let slides: Vec<Slide> = self
-            .chosen_slides(cx)
-            .iter()
-            .filter_map(|id| self.presentation.slide(*id).cloned())
-            .collect();
+        let slides: Vec<Slide> = self.chosen(cx).cloned().collect();
         if slides.is_empty() {
             return false;
         }

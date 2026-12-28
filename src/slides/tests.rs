@@ -3061,13 +3061,32 @@ async fn the_sorter_picks_moves_and_deletes_slides_and_opens_one(cx: &mut TestAp
     let titles_before = titles(&shown, cx);
     let fifth = cx.update(|cx| shown.read(cx).presentation.slides()[4].id.0);
     act(window, &shown, cx, move |this, window, cx| {
-        this.sorter_drop(&SorterDrag { keys: vec![fifth] }, 1, window, cx)
+        this.sorter_drop(&SorterDrag::Single(fifth), 1, window, cx)
     });
     let after = titles(&shown, cx);
     assert_eq!(after[1], titles_before[4]);
     assert_eq!(after[2], titles_before[1]);
     press(window, "ctrl-z", cx);
     assert_eq!(titles(&shown, cx), titles_before);
+    // Non-adjacent selections stay in presentation order. A drop onto
+    // the selection is inert, and a move is still a single undo step.
+    act(window, &shown, cx, |this, window, cx| {
+        let slides = this.presentation.slides();
+        let (first, third) = (slides[0].id, slides[2].id);
+        this.choose_slides(&[third, first], third, cx);
+        assert_eq!(this.chosen_slides(cx), [first, third]);
+        let drag = SorterDrag::Selection(vec![first.0, third.0].into());
+        this.sorter_drop(&drag, 2, window, cx);
+        assert_eq!(this.presentation.slides()[0].id, first);
+        this.sorter_drop(&drag, 4, window, cx);
+    });
+    let moved = titles(&shown, cx);
+    assert_eq!(moved[3], titles_before[0]);
+    assert_eq!(moved[4], titles_before[2]);
+    press(window, "ctrl-z", cx);
+    assert_eq!(titles(&shown, cx), titles_before);
+    press(window, "ctrl-a", cx);
+    assert_eq!(chosen_places(&shown, cx), (0..6).collect::<Vec<_>>());
     // Delete deletes the chosen ones.
     click_id(window, ("sorter-slide", 2usize), cx);
     press(window, "delete", cx);
@@ -3371,14 +3390,7 @@ async fn a_new_deck_through_the_nine_steps_saves_and_reopens_as_knp_and_pptx(
     click_id(window, "ribbon-tab-view", cx);
     click_id(window, "view-sorter", cx);
     act(window, &shown, cx, move |this, window, cx| {
-        this.sorter_drop(
-            &SorterDrag {
-                keys: vec![numbers.0],
-            },
-            1,
-            window,
-            cx,
-        )
+        this.sorter_drop(&SorterDrag::Single(numbers.0), 1, window, cx)
     });
     press(window, "enter", cx);
     assert_eq!(mode(&shown, cx), ViewMode::Normal);

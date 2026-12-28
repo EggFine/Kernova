@@ -124,8 +124,18 @@ impl ViewState {
 
 /// What a drag in 幻灯片浏览 carries: the slides it moves.
 #[derive(Clone)]
-pub(super) struct SorterDrag {
-    pub(super) keys: Vec<u64>,
+pub(super) enum SorterDrag {
+    Single(u64),
+    Selection(Rc<[u64]>),
+}
+
+impl SorterDrag {
+    fn keys(&self) -> &[u64] {
+        match self {
+            Self::Single(key) => std::slice::from_ref(key),
+            Self::Selection(keys) => keys,
+        }
+    }
 }
 
 /// What follows the pointer while slides are dragged.
@@ -507,7 +517,7 @@ impl PresentationWindow {
 
     /// The slides chosen in 幻灯片浏览, by key: those of the slide pane.
     fn sorter_chosen(&self, cx: &App) -> Vec<u64> {
-        self.chosen_slides(cx).into_iter().map(|id| id.0).collect()
+        self.chosen(cx).map(|slide| slide.id.0).collect()
     }
 
     /// Chooses the slides from `from` to `to` and shows `to`.
@@ -578,20 +588,20 @@ impl PresentationWindow {
         let Some(target) = slides.get(index).map(|slide| slide.id.0) else {
             return;
         };
-        if drag.keys.contains(&target) {
+        let keys = drag.keys();
+        if keys.contains(&target) {
             return;
         }
-        let first = slides
-            .iter()
-            .position(|slide| drag.keys.contains(&slide.id.0))
+        let first = keys
+            .first()
+            .and_then(|id| self.presentation.slide_index(SlideId(*id)))
             .unwrap_or(0);
         let before = if first < index {
             slides.get(index + 1).map(|slide| slide.id.0)
         } else {
             Some(target)
         };
-        let keys = drag.keys.clone();
-        self.move_slides(&keys, before, window, cx);
+        self.move_slides(keys, before, window, cx);
         window.focus(&self.view.sorter_focus, cx);
     }
 
@@ -704,7 +714,10 @@ impl PresentationWindow {
             theme.primary,
             theme.foreground,
         );
-        let chosen = self.sorter_chosen(cx);
+        // Both sequences are in slide order. Walk them once and share
+        // the same immutable selection across all selected drag handles.
+        let chosen: Rc<[u64]> = self.sorter_chosen(cx).into();
+        let mut remaining = chosen.iter().copied().peekable();
         let (width, height) = slide_points(&self.presentation);
         let cell = self.sorter_cell_width();
         let cell_height = cell * height / width.max(1.);
@@ -716,7 +729,7 @@ impl PresentationWindow {
             .enumerate()
             .map(|(index, slide)| {
                 let key = slide.id.0;
-                let picked = chosen.contains(&key);
+                let picked = remaining.next_if_eq(&key).is_some();
                 let current = index == self.current;
                 let hidden = slide.hidden;
                 let (presentation, fonts, pictures) = (
@@ -724,7 +737,11 @@ impl PresentationWindow {
                     self.fonts.clone(),
                     self.pictures.clone(),
                 );
-                let dragged = if picked { chosen.clone() } else { vec![key] };
+                let dragged = if picked {
+                    SorterDrag::Selection(chosen.clone())
+                } else {
+                    SorterDrag::Single(key)
+                };
                 let label = format!("幻灯片 {}", index + 1);
                 v_flex()
                     .id(("sorter-slide", index))
@@ -799,8 +816,8 @@ impl PresentationWindow {
                             });
                         }),
                     )
-                    .on_drag(SorterDrag { keys: dragged }, |drag, _, _, cx| {
-                        let count = drag.keys.len();
+                    .on_drag(dragged, |drag, _, _, cx| {
+                        let count = drag.keys().len();
                         cx.new(|_| SorterDragView { count })
                     })
                     .on_drop(cx.listener(move |this, drag: &SorterDrag, window, cx| {
