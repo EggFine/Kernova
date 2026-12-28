@@ -4524,11 +4524,13 @@ dependencies = [
 name = "kernova-xlsx"
 version = "0.3.4"
 dependencies = [
+ "kernova-chart",
  "kernova-document",
  "kernova-ooxml",
  "kernova-sheet",
  "log",
  "quick-xml 0.42.0",
+ "serde_json",
  "thiserror 2.0.21",
  "zip",
 ]

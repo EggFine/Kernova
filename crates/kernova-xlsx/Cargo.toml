@@ -8,7 +8,9 @@ license.workspace = true
 
 [dependencies]
 log = "0.4"
+kernova-chart.workspace = true
 kernova-document.workspace = true
+serde_json.workspace = true
 kernova-ooxml.workspace = true
 kernova-sheet.workspace = true
 quick-xml.workspace = true

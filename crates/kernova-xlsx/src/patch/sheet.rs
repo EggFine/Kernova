@@ -12,7 +12,7 @@ use kernova_sheet::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The order of what a worksheet holds.
-pub(super) const WORKSHEET: &[&str] = &[
+pub(crate) const WORKSHEET: &[&str] = &[
     "x:sheetPr",
     "x:dimension",
     "x:sheetViews",

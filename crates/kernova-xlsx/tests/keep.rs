@@ -1364,3 +1364,107 @@ fn any_edits_leave_a_sound_file_and_can_be_undone() {
         assert!(result.is_ok(), "seed {seed} after {steps:#?}");
     }
 }
+
+fn insert_chart(
+    tx: &mut Tx,
+    sheet: SheetId,
+    kind: kernova_chart::ChartKind,
+) -> Result<(), kernova_sheet::EditError> {
+    use kernova_sheet::{Anchor, Corner, Object, ObjectKind};
+    for (address, text) in [
+        ("S1", "项目"),
+        ("T1", "金额"),
+        ("S2", "10"),
+        ("T2", "180"),
+        ("S3", "20"),
+        ("T3", "150"),
+        ("S4", "30"),
+        ("T4", "90"),
+    ] {
+        tx.set_input(sheet, at(address), text)?;
+    }
+    let source = tx
+        .workbook()
+        .chart_range(sheet, area("S1:T4"), kind)
+        .unwrap();
+    let chart = tx.workbook().new_chart(&source, kind, 10.).unwrap();
+    let corner = |address: &str| Corner {
+        cell: at(address),
+        ..Default::default()
+    };
+    let anchor = Anchor::Cells {
+        from: corner("V1"),
+        to: corner("AC20"),
+    };
+    tx.add_object(
+        sheet,
+        Object::new("实验 & 预算", anchor, ObjectKind::Chart(Box::new(chart))),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_new_workbook_has_editable_excel_series_and_live_caches() {
+    use kernova_chart::ChartKind::*;
+    for (kind, name) in [
+        (ColumnClustered, "c:barChart"),
+        (BarClustered, "c:barChart"),
+        (LineMarkers, "c:lineChart"),
+        (Scatter, "c:scatterChart"),
+    ] {
+        let mut wb = Workbook::new();
+        let sheet = wb.active();
+        wb.edit(Origin::User, |tx| insert_chart(tx, sheet, kind))
+            .unwrap();
+        let bytes = export(&wb).unwrap();
+        let parts = unpack(&bytes);
+        assert_sound(&parts);
+        let chart = xml(&parts, "xl/charts/chart1.xml");
+        assert_eq!(all(&chart, name).len(), 1);
+        assert!(texts(&chart, "c:f").iter().any(|s| s.contains("$T$2:$T$4")));
+        let mut doc = Book::open(bytes);
+        let id = doc.wb.active();
+        let objects = doc.wb.sheet(id).unwrap().objects();
+        assert_eq!(objects.len(), 1);
+        let chart = objects[0].id;
+        assert_eq!(objects[0].name, "实验 & 预算");
+        assert_eq!(export(&doc.wb).unwrap(), doc.source);
+        doc.edit(|tx| tx.set_input(id, at("T3"), "389"));
+        let saved = doc.save();
+        assert!(
+            texts(&xml(&saved, "xl/charts/chart1.xml"), "c:v")
+                .iter()
+                .any(|v| v == "389")
+        );
+        let read = import(&export(&doc.wb).unwrap()).unwrap().workbook;
+        assert_eq!(
+            read.chart(chart).unwrap().groups[0]
+                .series
+                .last()
+                .unwrap()
+                .values
+                .get(1),
+            Some(389.)
+        );
+        doc.edit(|tx| tx.remove_object(chart));
+        let without = doc.save();
+        assert!(!without.keys().any(|p| p.starts_with("xl/charts/")));
+    }
+}
+#[test]
+fn a_chart_added_to_an_existing_drawing_leaves_foreign_charts_alone() {
+    let mut book = Book::rich();
+    let id = book.sheet("销售");
+    let first = unpack(&book.source);
+    book.edit(|tx| insert_chart(tx, id, kernova_chart::ChartKind::ColumnClustered));
+    let after = book.save();
+    assert_eq!(after["xl/charts/chart1.xml"], first["xl/charts/chart1.xml"]);
+    assert_eq!(after["xl/charts/chart2.xml"], first["xl/charts/chart2.xml"]);
+    let mut again = Book::open(export(&book.wb).unwrap());
+    let id = again.sheet("销售");
+    let obj = again.wb.sheet(id).unwrap().objects()[0].id;
+    again.edit(|tx| tx.remove_object(obj));
+    let saved = again.save();
+    assert_eq!(saved["xl/charts/chart1.xml"], first["xl/charts/chart1.xml"]);
+    assert_eq!(saved["xl/charts/chart2.xml"], first["xl/charts/chart2.xml"]);
+}

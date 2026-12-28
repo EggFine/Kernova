@@ -128,7 +128,13 @@ impl Reader<'_> {
 impl Reader<'_> {
     /// Counts what the parts of a sheet hold that Kernova does not show. One
     /// that cannot be read is no reason not to open the workbook.
-    fn note_parts(&mut self, rels: &[Relationship], warnings: &mut Warnings) {
+    fn note_parts(
+        &mut self,
+        rels: &[Relationship],
+        warnings: &mut Warnings,
+        builder: &mut WorkbookBuilder,
+        index: usize,
+    ) {
         for rel in rels.iter().filter(|rel| !rel.external) {
             let kind = rel.kind.rsplit('/').next().unwrap_or_default();
             if kind == "pivotTable" {
@@ -148,6 +154,10 @@ impl Reader<'_> {
                 continue;
             }
             for anchor in part.elements() {
+                if let Some(o) = crate::chart_objects::read(anchor) {
+                    builder.object(index, o);
+                    continue;
+                }
                 let (name, unit) = drawn(anchor);
                 warnings.keep(name, unit, 1);
             }
@@ -408,10 +418,10 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Read, XlsxError> {
                 return Err(XlsxError::TooLarge(part.clone()));
             }
             let sheet_rels = reader.package.relationships(part)?;
-            reader.note_parts(&sheet_rels.list, &mut warnings);
             props.name = entry.attr("name").unwrap_or("").to_owned();
             props.hidden = matches!(entry.attr("state"), Some("hidden" | "veryHidden"));
             let index = builder.sheet(props, cells);
+            reader.note_parts(&sheet_rels.list, &mut warnings, &mut builder, index);
             builder.several(index, several);
             if keep {
                 builder.results(index, results);

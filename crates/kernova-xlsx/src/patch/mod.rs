@@ -13,7 +13,7 @@ mod check;
 mod drawings;
 mod follow;
 mod notes;
-mod sheet;
+pub(crate) mod sheet;
 mod slicers;
 mod strings;
 mod styles;
@@ -168,6 +168,7 @@ fn is_same(follow: &Follow<'_>) -> bool {
         .all(|((was, id), now)| {
             *id == now.id()
                 && was.props() == now.props()
+                && crate::chart_objects::same(Some(was), now)
                 && was.cell_count() == now.cell_count()
                 && was.cells().zip(now.cells()).all(|((at, a), (at2, b))| {
                     at == at2
@@ -393,8 +394,24 @@ impl Patch<'_, '_> {
         let unnamed = self.slicers(&mut works, &pivots)?;
         self.charts()?;
         self.show_active(&mut works)?;
-        for work in works {
+        for mut work in works {
             if work.alive {
+                let before = follow
+                    .ids()
+                    .iter()
+                    .position(|id| *id == work.id)
+                    .and_then(|i| self.base.workbook.sheets().get(i));
+                if let Some(sheet) = now.sheet(work.id)
+                    && !crate::chart_objects::same(before, sheet)
+                {
+                    crate::chart_objects::attach(
+                        self.editor,
+                        now,
+                        sheet,
+                        &work.part,
+                        &mut work.tree.root,
+                    )?;
+                }
                 self.editor.put_tree(&work.part, &work.tree)?;
             } else {
                 self.editor

@@ -11,6 +11,7 @@
 //! loss. A workbook Kernova wrote reads back unchanged.
 
 mod arrays;
+mod chart_objects;
 mod colors;
 mod export;
 mod import;
@@ -161,7 +162,10 @@ pub fn export_as(workbook: &Workbook, kind: FileKind) -> Result<Exported, XlsxEr
         return patch::patch(workbook, source, Some(kind));
     }
     Ok(Exported {
-        bytes: export::export(workbook, kind == FileKind::MacroWorkbook)?,
+        bytes: chart_objects::fresh(
+            workbook,
+            export::export(workbook, kind == FileKind::MacroWorkbook)?,
+        )?,
         ids: workbook.sheets().iter().map(|sheet| sheet.id()).collect(),
         formats: HashMap::new(),
         cells: Vec::new(),
