@@ -22,6 +22,8 @@
 //! presentation's text, for search and for AI tools.
 
 mod attribute;
+mod builds;
+pub use builds::Entrance;
 mod comments;
 mod error;
 mod excerpt;

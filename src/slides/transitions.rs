@@ -128,12 +128,51 @@ impl PresentationWindow {
             })
         });
 
+        use kernova_slides::Entrance;
+        let picked = self
+            .presentation
+            .slides()
+            .get(self.current)
+            .and_then(|s| s.entrance);
+        let target = cx.entity().downgrade();
+        let entrance = RibbonButton::new("object-animation", IconName::Zap, "对象动画")
+            .caret()
+            .tooltip("按堆叠顺序逐个显示正文对象，标题和页脚始终显示。设置后会替换本页的现有动画。")
+            .disabled(!any)
+            .dropdown_menu(move |menu, _, _| {
+                [
+                    ("无", None),
+                    ("单击出现", Some(Entrance::Appear)),
+                    ("逐个淡入", Some(Entrance::Fade)),
+                    ("逐个擦入", Some(Entrance::Wipe)),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (label, effect)| {
+                    let target = target.clone();
+                    menu.item(MenuItem::new(label).checked(effect == picked).on_click(
+                        move |_, window, cx| {
+                            let _ = target.update(cx, |this, cx| {
+                                let chosen = this.chosen_slides(cx);
+                                this.try_edit(window, cx, move |tx| {
+                                    for id in chosen {
+                                        tx.set_entrance(id, effect)?;
+                                    }
+                                    Ok(())
+                                })
+                            });
+                        },
+                    ))
+                })
+            });
         vec![
             RibbonGroup::new("transition-effects", "切换到此幻灯片")
                 .icon(IconName::Blend)
                 .fold_order(2)
                 .child(gallery)
                 .child(options),
+            RibbonGroup::new("entrances", "动画")
+                .icon(IconName::Zap)
+                .child(entrance),
             self.timing_group(transition, advance, any, cx),
         ]
     }

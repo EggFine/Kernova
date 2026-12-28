@@ -349,6 +349,7 @@ impl Reader {
             let usual = masters.theme().slide_background();
             (!backgrounds::looks_alike(&shown, &usual)).then_some(shown)
         });
+        crate::builds::read(root, &mut slide);
         let shown = transition::read(root);
         (slide.transition, slide.advance) = (shown.transition, shown.advance);
         if shown.has_more {

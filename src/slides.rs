@@ -1279,6 +1279,7 @@ impl PresentationWindow {
                                 &pictures,
                                 SlideOptions {
                                     moved: moved.as_ref(),
+                                    step: None,
                                     prompts: true,
                                     editing,
                                 },

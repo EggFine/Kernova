@@ -367,6 +367,42 @@ impl PresentationWindow {
                     )
                 })
             });
+        let page = self
+            .presentation
+            .slides()
+            .get(self.current)
+            .map(|s| (s.id, s.layout_master));
+        let target = cx.entity().downgrade();
+        let master = RibbonButton::new("layout-master", IconName::PanelTop, "版式母版")
+            .caret()
+            .tooltip("沿用当前页的背景、占位符位置和外观。同步到已有幻灯片后可撤销。")
+            .disabled(page.is_none())
+            .dropdown_menu(move |menu, _, _| {
+                let Some((id, active)) = page else {
+                    return menu;
+                };
+                [
+                    ("将此页设为同版式新页的母版", true, false),
+                    ("设为母版并同步到同版式页面", true, true),
+                    ("取消此页的母版身份", false, false),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (label, enabled, apply)| {
+                    let target = target.clone();
+                    menu.item(
+                        MenuItem::new(label)
+                            .checked(enabled && !apply && active)
+                            .disabled(!enabled && !active)
+                            .on_click(move |_, window, cx| {
+                                let _ = target.update(cx, |this, cx| {
+                                    this.try_edit(window, cx, move |tx| {
+                                        tx.layout_master(id, enabled, apply)
+                                    })
+                                });
+                            }),
+                    )
+                })
+            });
         vec![
             RibbonGroup::new("design-theme-gallery", "主题")
                 .icon(IconName::Palette)
@@ -377,6 +413,9 @@ impl PresentationWindow {
                 .fold_order(3)
                 .child(colours)
                 .child(fonts),
+            RibbonGroup::new("master", "母版")
+                .icon(IconName::PanelTop)
+                .child(master),
         ]
     }
 

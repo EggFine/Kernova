@@ -20,7 +20,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kernova_editor::drawing::page::{SlideDrawing, SlideImage};
 use kernova_editor::fonts::FontBook;
-use kernova_editor::slide_view::{SlidePictures, link_at, paint_slide, slide_points};
+use kernova_editor::slide_view::{
+    SlideOptions, SlidePictures, link_at_step, paint_slide_with, slide_points,
+};
 use kernova_slides::{Effect, Presentation, Side, Way};
 use neo_ui::ribbon::{RibbonButton, RibbonGroup};
 use std::cell::Cell;
@@ -229,6 +231,7 @@ pub(super) struct SlideShow {
     /// Goes on by itself when the slide shown is set to.
     advancing: Option<Task<()>>,
     pub(super) pages: Pages,
+    pub(super) step: usize,
     /// The presenter's window, which closes with the show.
     pub(super) presenter: Option<AnyWindowHandle>,
 }
@@ -262,6 +265,24 @@ impl SlideShow {
             return;
         }
         let before = self.run.at;
+        if let Place::Slide(index) = before
+            && self.step < self.presentation.slides()[index].steps()
+        {
+            self.step += 1;
+            self.arrived(before, true, window, cx);
+            if let Some(effect) = self.presentation.slides()[index]
+                .entrance
+                .and_then(|e| e.effect())
+            {
+                self.playing = Some(Playing {
+                    from: Some(index),
+                    effect,
+                    started: cx.background_executor().now(),
+                    seconds: 0.4,
+                });
+            }
+            return;
+        }
         if self.run.next() {
             self.arrived(before, true, window, cx);
         } else {
@@ -277,7 +298,11 @@ impl SlideShow {
     ) {
         if !self.unblank(cx) {
             let before = self.run.at;
-            self.run.previous();
+            if self.step > 0 {
+                self.step -= 1;
+            } else {
+                self.run.previous();
+            }
             self.arrived(before, false, window, cx);
         }
     }
@@ -308,6 +333,9 @@ impl SlideShow {
         cx: &mut Context<Self>,
     ) {
         let before = before.into();
+        if before != Some(self.run.at) {
+            self.step = 0;
+        }
         self.advancing = None;
         self.playing = None;
         let Place::Slide(index) = self.run.at else {
@@ -318,6 +346,9 @@ impl SlideShow {
             return;
         };
         let moved = before != Some(self.run.at);
+        if !forward && moved {
+            self.step = slide.steps();
+        }
         if forward
             && moved
             && let Some(transition) = slide.transition
@@ -504,8 +535,15 @@ impl SlideShow {
             f32::from(position.x - drawn.origin.x) * per_pixel,
             f32::from(position.y - drawn.origin.y) * per_pixel,
         );
-        link_at(&self.presentation, index, at, &self.fonts, window)
-            .filter(|address| kernova_editor::links::opens(address))
+        link_at_step(
+            &self.presentation,
+            index,
+            at,
+            &self.fonts,
+            window,
+            self.step,
+        )
+        .filter(|address| kernova_editor::links::opens(address))
     }
 
     fn click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -597,8 +635,22 @@ impl Render for SlideShow {
                 self.draw_ahead(slide.size, window, cx);
                 // A page as its picture where it is drawn, else drawn live.
                 let pages = &self.pages.drawn;
+                let previous = if playing.from == Some(index) {
+                    Some(usize::MAX)
+                } else {
+                    playing.from
+                };
                 let layer = |at: usize| {
-                    if let Some(page) = pages.get(&at) {
+                    let (at, step) = if at == usize::MAX {
+                        (index, self.step.saturating_sub(1))
+                    } else if at == index {
+                        (at, self.step)
+                    } else {
+                        (at, usize::MAX)
+                    };
+                    if let Some(page) = pages.get(&at)
+                        && step >= self.presentation.slides()[at].steps()
+                    {
                         return img(page.image.clone()).size_full().into_any_element();
                     }
                     let (presentation, fonts, pictures) = (
@@ -609,7 +661,19 @@ impl Render for SlideShow {
                     canvas(
                         |_, _, _| (),
                         move |bounds, _, window, cx| {
-                            paint_slide(&presentation, at, bounds, &fonts, &pictures, window, cx);
+                            paint_slide_with(
+                                &presentation,
+                                at,
+                                bounds,
+                                &fonts,
+                                &pictures,
+                                SlideOptions {
+                                    step: Some(step),
+                                    ..Default::default()
+                                },
+                                window,
+                                cx,
+                            );
                         },
                     )
                     .size_full()
@@ -619,7 +683,7 @@ impl Render for SlideShow {
                     playing.effect,
                     playing.progress(cx),
                     slide,
-                    playing.from,
+                    previous,
                     index,
                     &layer,
                 )
@@ -643,6 +707,7 @@ impl Render for SlideShow {
                     slide_points(&self.presentation),
                 );
                 self.draw_ahead(slide.size, window, cx);
+                let step = self.step;
                 let (presentation, fonts, pictures, drawn) = (
                     self.presentation.clone(),
                     self.fonts.clone(),
@@ -654,7 +719,19 @@ impl Render for SlideShow {
                     move |bounds, _, window, cx| {
                         let slide = fitted(bounds, slide_points(&presentation));
                         drawn.set(slide);
-                        paint_slide(&presentation, index, slide, &fonts, &pictures, window, cx);
+                        paint_slide_with(
+                            &presentation,
+                            index,
+                            slide,
+                            &fonts,
+                            &pictures,
+                            SlideOptions {
+                                step: Some(step),
+                                ..Default::default()
+                            },
+                            window,
+                            cx,
+                        );
                     },
                 )
                 .size_full()
@@ -973,6 +1050,7 @@ impl PresentationWindow {
                     playing: None,
                     advancing: None,
                     pages: Pages::default(),
+                    step: 0,
                     presenter: None,
                 }
             })

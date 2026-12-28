@@ -68,6 +68,7 @@ pub struct SlideOptions<'a> {
     pub prompts: bool,
     /// The shape whose text is being edited, which shows no prompt.
     pub editing: Option<ShapeId>,
+    pub step: Option<usize>,
 }
 
 /// [`paint_slide`], as `options` say.
@@ -102,7 +103,19 @@ pub fn paint_slide_with(
     };
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         let mut canvas = ShapeScreen::new(bounds.origin, scale, fonts, pictures, window, cx);
-        painter.slide(&mut canvas, slide, index + 1, (width, height));
+        match options.step {
+            Some(step) => {
+                crate::slide_draw::draw_background(
+                    presentation,
+                    &mut canvas,
+                    &presentation.background_of(slide),
+                    (width, height),
+                    painter.kept,
+                );
+                painter.visible_shapes(&mut canvas, slide, index + 1, step);
+            }
+            None => painter.slide(&mut canvas, slide, index + 1, (width, height)),
+        }
     });
 }
 
@@ -389,8 +402,18 @@ pub fn link_at(
     fonts: &FontBook,
     window: &Window,
 ) -> Option<String> {
+    link_at_step(presentation, index, (x, y), fonts, window, usize::MAX)
+}
+pub fn link_at_step(
+    presentation: &Presentation,
+    index: usize,
+    (x, y): (f32, f32),
+    fonts: &FontBook,
+    window: &Window,
+    step: usize,
+) -> Option<String> {
     let slide = presentation.slides().get(index)?;
-    slide.shapes.iter().rev().find_map(|shape| {
+    slide.visible_at(step).rev().find_map(|shape| {
         let body = shape.text()?;
         let linked = body
             .paragraphs

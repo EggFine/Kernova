@@ -32,6 +32,8 @@ impl Presentation {
             hidden: slide.hidden,
             transition: slide.transition,
             advance: slide.advance,
+            entrance: slide.entrance,
+            layout_master: false,
             comments: BTreeMap::new(),
             origin: slide.origin.clone(),
         }]))

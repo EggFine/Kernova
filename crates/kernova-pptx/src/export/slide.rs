@@ -116,6 +116,7 @@ pub(crate) fn slide_part(pres: &Presentation, slide: &Slide, rels: &mut SlideRel
     w.empty("a:masterClrMapping", &[]);
     w.close("p:clrMapOvr");
     transition::write(&mut w, slide.transition.as_ref(), &slide.advance);
+    crate::builds::write(&mut w, slide);
     w.close("p:sld");
     w.finish()
 }

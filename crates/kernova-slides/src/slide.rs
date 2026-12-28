@@ -159,6 +159,12 @@ pub struct Slide {
     /// When the show goes on from the slide.
     #[serde(default, skip_serializing_if = "Advance::is_default")]
     pub advance: Advance,
+    /// Reveal the slide's content, in stacking order, on successive clicks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrance: Option<crate::Entrance>,
+    /// Use this slide's background and placeholder frames for this layout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layout_master: bool,
     /// What people say about the slide and reply to that.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub comments: BTreeMap<CommentId, Comment<CommentPlace>>,
@@ -177,6 +183,8 @@ pub struct SlideProps {
     pub hidden: bool,
     pub transition: Option<Transition>,
     pub advance: Advance,
+    pub entrance: Option<crate::Entrance>,
+    pub layout_master: bool,
 }
 
 impl Slide {
@@ -191,6 +199,8 @@ impl Slide {
             hidden: false,
             transition: None,
             advance: Advance::default(),
+            entrance: None,
+            layout_master: false,
             comments: BTreeMap::new(),
             origin: FileOrigin::default(),
         }
@@ -204,6 +214,8 @@ impl Slide {
             hidden: self.hidden,
             transition: self.transition,
             advance: self.advance,
+            entrance: self.entrance,
+            layout_master: self.layout_master,
         }
     }
 
@@ -214,6 +226,8 @@ impl Slide {
         self.hidden = props.hidden;
         self.transition = props.transition;
         self.advance = props.advance;
+        self.entrance = props.entrance;
+        self.layout_master = props.layout_master;
     }
 
     pub fn shape(&self, id: ShapeId) -> Option<&Shape> {

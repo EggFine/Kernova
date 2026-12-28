@@ -17,7 +17,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use kernova_editor::fonts::FontBook;
-use kernova_editor::slide_view::{SlidePictures, paint_slide, slide_points};
+use kernova_editor::slide_view::{SlideOptions, SlidePictures, paint_slide_with, slide_points};
 use kernova_slides::Presentation;
 use neo_ui::Button;
 use std::rc::Rc;
@@ -230,7 +230,7 @@ impl PresenterView {
     /// A slide filling `bounds` as far as its shape lets it, framed by a
     /// hairline just outside it so a white slide stands out from a light
     /// window.
-    fn slide(&self, index: usize, frame: Hsla) -> AnyElement {
+    fn slide(&self, index: usize, step: usize, frame: Hsla) -> AnyElement {
         let (presentation, fonts, pictures) = (
             self.presentation.clone(),
             self.fonts.clone(),
@@ -241,7 +241,19 @@ impl PresenterView {
             move |bounds, _, window, cx| {
                 let slide = fitted(bounds, slide_points(&presentation));
                 window.paint_quad(fill(slide, gpui_kit::white()));
-                paint_slide(&presentation, index, slide, &fonts, &pictures, window, cx);
+                paint_slide_with(
+                    &presentation,
+                    index,
+                    slide,
+                    &fonts,
+                    &pictures,
+                    SlideOptions {
+                        step: Some(step),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
                 window.paint_quad(outline(slide.dilate(px(1.)), frame, BorderStyle::Solid));
             },
         )
@@ -262,15 +274,21 @@ impl Render for PresenterView {
             Place::Slide(index) => index + 1,
             Place::End => last_shown + 1,
         };
+        let step = self.show.upgrade().map_or(0, |s| s.read(cx).step);
+        let steps = match at {
+            Place::Slide(i) => self.presentation.slides()[i].steps(),
+            Place::End => 0,
+        };
         let current: AnyElement = match (at, blank) {
             (_, Some(Blank::Black)) | (Place::End, _) => {
                 div().size_full().bg(gpui_kit::black()).into_any_element()
             }
             (_, Some(Blank::White)) => div().size_full().bg(gpui_kit::white()).into_any_element(),
-            (Place::Slide(index), None) => self.slide(index, border),
+            (Place::Slide(index), None) => self.slide(index, step, border),
         };
         let upcoming: AnyElement = match (at, next) {
-            (Place::Slide(_), Some(index)) => self.slide(index, border),
+            (Place::Slide(index), _) if step < steps => self.slide(index, step + 1, border),
+            (Place::Slide(_), Some(index)) => self.slide(index, 0, border),
             _ => div()
                 .size_full()
                 .flex()
@@ -342,6 +360,7 @@ impl Render for PresenterView {
                         cx.notify();
                     })),
             )
+            .children((steps > 0).then(|| format!("对象 {step} / {steps}")))
             .child(div().flex_1())
             .child(
                 div()

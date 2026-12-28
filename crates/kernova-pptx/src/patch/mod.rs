@@ -129,6 +129,8 @@ fn is_same_slide(was: &Slide, now: &Slide, source: &SourceFile, pictures: &Pictu
     was.hidden == now.hidden
         && was.notes == now.notes
         && was.transition == now.transition
+        && was.entrance == now.entrance
+        && was.layout_master == now.layout_master
         && was.advance == now.advance
         && looks_same(was, now, source, pictures)
 }

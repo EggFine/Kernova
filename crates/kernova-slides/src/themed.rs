@@ -133,6 +133,8 @@ impl Presentation {
             || backgrounds.any(|background| background.color().is_none())
             || self.slides().iter().any(|slide| {
                 slide.transition.is_some()
+                    || slide.entrance.is_some()
+                    || slide.layout_master
                     || slide.advance != Advance::default()
                     || !slide.comments.is_empty()
             })

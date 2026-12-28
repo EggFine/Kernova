@@ -488,6 +488,20 @@ impl<'a> Patch<'_, 'a> {
             }
         }
         frames::refit(shapes, &changed_groups);
+        let targets = now
+            .shapes
+            .iter()
+            .zip(&sources)
+            .filter(|(s, _)| s.builds())
+            .filter_map(|(_, source)| frames::at(shapes, &source.path).and_then(shape::id_of))
+            .collect::<Vec<_>>();
+        let changed = !in_place
+            || was
+                .shapes
+                .iter()
+                .map(Shape::builds)
+                .ne(now.shapes.iter().map(Shape::builds));
+        crate::builds::patch(root, &was, now, &targets, changed);
 
         // What is around them.
         if read.slide.hidden != now.hidden {

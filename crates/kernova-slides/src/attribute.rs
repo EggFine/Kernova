@@ -13,7 +13,7 @@ attributes! {
     /// A setting of a slide. Its shapes and notes are recorded by
     /// themselves.
     SlideAttribute of Slide, all Slide {
-        id: _, origin: _, layout, shapes: _, notes: _, background, hidden, transition, advance,
+        id: _, origin: _, layout, shapes: _, notes: _, background, hidden, transition, advance, entrance,layout_master,
         comments: _,
     } =>
     Layout(Layout) = layout;
@@ -21,6 +21,8 @@ attributes! {
     Hidden(bool) = hidden;
     Transition(Option<Transition>) = transition;
     Advance(Advance) = advance;
+    Entrance(Option<crate::Entrance>) = entrance;
+    LayoutMaster(bool) = layout_master;
 }
 
 attributes! {

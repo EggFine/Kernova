@@ -197,7 +197,16 @@ impl SlidePainter<'_> {
     /// Draws `slide`'s shapes, from the back to the front, without its
     /// background: as a printed page draws what it adds over its slides.
     pub(crate) fn shapes(&self, canvas: &mut impl ShapeCanvas, slide: &Slide, number: usize) {
-        for shape in &slide.shapes {
+        self.visible_shapes(canvas, slide, number, usize::MAX);
+    }
+    pub(crate) fn visible_shapes(
+        &self,
+        canvas: &mut impl ShapeCanvas,
+        slide: &Slide,
+        number: usize,
+        step: usize,
+    ) {
+        for shape in slide.visible_at(step) {
             let moved = self
                 .moved
                 .and_then(|moved| moved.get(&shape.id))

@@ -167,7 +167,23 @@ impl Tx<'_> {
         let id = self.pres.alloc_slide_id();
         let size = self.pres.slide_size();
         let pres = &mut *self.pres;
-        let slide = Slide::from_layout(id, layout, size, || pres.alloc_shape_id());
+        let mut slide = Slide::from_layout(id, layout, size, || pres.alloc_shape_id());
+        if let Some(master) = pres
+            .slides()
+            .iter()
+            .find(|s| s.layout == layout && s.layout_master)
+        {
+            slide.background.clone_from(&master.background);
+            for shape in &mut slide.shapes {
+                if let Some(original) = master
+                    .shapes
+                    .iter()
+                    .find(|s| s.placeholder.is_some() && s.placeholder == shape.placeholder)
+                {
+                    crate::builds::apply_style(original, shape);
+                }
+            }
+        }
         self.put_slide(index, slide)?;
         Ok(id)
     }
@@ -182,6 +198,7 @@ impl Tx<'_> {
         slide.normalize();
         self.pres.check_slide(&slide)?;
         slide.id = self.pres.alloc_slide_id();
+        slide.layout_master = false;
         let mut shapes = HashMap::new();
         for shape in &mut slide.shapes {
             let id = self.pres.alloc_shape_id();
@@ -765,7 +782,7 @@ impl Tx<'_> {
         })
     }
 
-    fn slide_index(&self, id: SlideId) -> Result<usize, EditError> {
+    pub(crate) fn slide_index(&self, id: SlideId) -> Result<usize, EditError> {
         self.pres
             .slide_index(id)
             .ok_or(EditError::SlideNotFound(id))
