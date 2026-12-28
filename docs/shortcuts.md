@@ -42,6 +42,18 @@ macOS 上通常用 Cmd 代替 Ctrl。
 | 折叠 / 展开功能区 | Ctrl+F1，或双击选项卡 |
 | 放大 / 缩小 / 缩放到 100% | Ctrl+= / Ctrl+- / Ctrl+0，和本机 Word 一致；也可以用 Ctrl+滚轮、状态栏的缩放滑块（10%–500%） |
 
+## Markdown
+
+[Markdown 写作指南](markdown.md)介绍了大纲、列表续写、图片和格式转换。以下快捷键仅在 Markdown 编辑器中生效。
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 源码 / 分栏 / 预览 | Ctrl+1 / Ctrl+2 / Ctrl+3 |
+| 粗体 / 斜体 / 链接 | Ctrl+B / Ctrl+I / Ctrl+K |
+| 行内代码 / 代码块 | Ctrl+E / Ctrl+Shift+K |
+| 查找 / 替换源码 | Ctrl+F / Ctrl+H（macOS 上为 Cmd+Option+F） |
+| 另存为 | Ctrl+Shift+S 或 F12 |
+
 ## 表格
 
 | 操作 | 快捷键 |
