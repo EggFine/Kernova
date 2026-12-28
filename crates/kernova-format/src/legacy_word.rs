@@ -126,8 +126,9 @@ fn repair(
     let mut editor = Editor::open(package)?;
     list_starts(&mut editor)?;
     let mut warnings = Vec::new();
+    let mut document = editor.tree(PART, &[])?;
     if let Some(records) = records
-        && let Some(mut tree) = editor.tree(PART, &[])?
+        && let Some(tree) = document.as_mut()
         && let Some(body) = tree.root.child_mut("w:body")
     {
         // Bind each PICF to the actual image in the generated package.
@@ -189,9 +190,41 @@ fn repair(
                     .push("部分批注或修订可能作为普通文字显示，保存会改变其原有标记。".into()),
             }
         }
+    }
+    if let Some(mut tree) = document {
+        order_sections(&mut tree.root);
         editor.put_tree(PART, &tree)?;
     }
     Ok((editor.finish()?.bytes, warnings))
+}
+
+// rwml emits titlePg before pgSz and pgNumType after textDirection.
+// Only normalize the converter's own output. An unedited DOCX can be
+// saved straight from this package, without running the DOCX writer.
+fn order_sections(node: &mut Elem) {
+    if node.is("w:sectPr") {
+        // CT_SectPr, restricted to the properties emitted by rwml. Preserve
+        // the relative order of references of each kind (first/even/default).
+        node.items_mut()
+            .sort_by_key(|item| match item.as_elem().map(Elem::name) {
+                Some("w:headerReference") => 0,
+                Some("w:footerReference") => 1,
+                Some("w:type") => 2,
+                Some("w:pgSz") => 3,
+                Some("w:pgMar") => 4,
+                Some("w:pgNumType") => 5,
+                Some("w:cols") => 6,
+                Some("w:titlePg") => 7,
+                Some("w:textDirection") => 8,
+                Some("w:bidi") => 9,
+                Some("w:docGrid") => 10,
+                _ => 11,
+            });
+    } else {
+        for child in node.elements_mut() {
+            order_sections(child);
+        }
+    }
 }
 
 /// rwml supplies a grid by default. Remove it only where the original
@@ -499,6 +532,47 @@ mod tests {
     use super::*;
     use kernova_ooxml::tree::Tree;
     use records::{Margin, Part, Row};
+
+    #[test]
+    fn conversion_orders_the_last_and_intermediate_sections() {
+        let section = r#"<w:sectPr><w:type/><w:headerReference w:type="even"/><w:footerReference/>
+            <w:headerReference w:type="default"/><w:titlePg/><w:pgSz/><w:pgMar/>
+            <w:textDirection/><w:bidi/><w:pgNumType/><w:cols/><w:docGrid/></w:sectPr>"#;
+        let xml = format!(
+            r#"<w:body xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:p><w:pPr>{section}</w:pPr></w:p>{section}</w:body>"#
+        );
+        let mut tree = Tree::parse(xml.as_bytes(), &[]).unwrap();
+        order_sections(&mut tree.root);
+        for sect in [
+            tree.root.at(&["w:p", "w:pPr", "w:sectPr"]).unwrap(),
+            tree.root.child("w:sectPr").unwrap(),
+        ] {
+            assert_eq!(
+                sect.elements().map(Elem::name).collect::<Vec<_>>(),
+                [
+                    "w:headerReference",
+                    "w:headerReference",
+                    "w:footerReference",
+                    "w:type",
+                    "w:pgSz",
+                    "w:pgMar",
+                    "w:pgNumType",
+                    "w:cols",
+                    "w:titlePg",
+                    "w:textDirection",
+                    "w:bidi",
+                    "w:docGrid"
+                ]
+            );
+            assert_eq!(
+                sect.children_named("w:headerReference")
+                    .filter_map(|reference| reference.attr("w:type"))
+                    .collect::<Vec<_>>(),
+                ["even", "default"]
+            );
+        }
+    }
 
     #[test]
     fn moves_only_a_matching_margin_story_and_keeps_the_blank_line() {

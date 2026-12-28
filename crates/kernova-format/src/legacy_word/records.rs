@@ -184,6 +184,7 @@ impl Records {
             })
             .collect();
         if let Some(bins) = part(12) {
+            let mut span = TextSpan::default();
             formatting(&word, bins, false, |at, text, props| {
                 if let Some(&i) = blanks.get(&at)
                     && let Part::Blank { size, .. } = &mut records.main[i]
@@ -191,8 +192,10 @@ impl Records {
                 {
                     *size = short(value, 0).unwrap_or_default();
                 }
-                records.characters(text, props)
+                let faces = records.read_sprms(text, props);
+                span.feed(&word, at..at + text.len(), props, faces, &mut records);
             });
+            span.flush(&word, &mut records);
         }
         if let Some(bins) = part(13) {
             formatting(&word, bins, true, |at, text, props| {
@@ -245,7 +248,7 @@ impl Records {
         Some(records)
     }
 
-    fn characters(&mut self, text: &[u8], props: &[u8]) {
+    fn read_sprms(&mut self, text: &[u8], props: &[u8]) -> Faces {
         let mut faces = Faces::default();
         for (op, value) in properties(props) {
             match op {
@@ -271,28 +274,80 @@ impl Records {
                 _ => {}
             }
         }
-        // Only whole, unambiguous Unicode runs. Avoid guessing positions
-        // when the converter has split fields or coalesced adjacent runs.
-        if text.is_empty() || text.len() > 4096 || !text.len().is_multiple_of(2) {
+        faces
+    }
+
+    fn remember(&mut self, text: &[u8], faces: Faces) {
+        // Bound each individual run and split on paragraph/cell marks,
+        // which may be included at either end of a CHPX.
+        if !text.len().is_multiple_of(2) {
             return;
         }
-        let Some(text) = utf16(text) else { return };
-        // End-of-paragraph and end-of-cell marks can share the previous
-        // character's CHPX. They aren't part of the corresponding w:t.
-        let text = text.trim_end_matches(['\r', '\x07']);
-        if text.is_empty() || text.chars().any(char::is_control) {
-            return;
+        for units in text
+            .as_chunks::<2>()
+            .0
+            .split(|unit| matches!(*unit, [13, 0] | [7, 0]))
+        {
+            if units.is_empty() || units.len() > 2048 {
+                continue;
+            }
+            let Some(text) = utf16(units.as_flattened()) else {
+                continue;
+            };
+            if text.chars().any(char::is_control) {
+                continue;
+            }
+            // Conflicting occurrences are ambiguous regardless of order.
+            let seen = self.runs.entry(text).or_insert(Some(faces));
+            if *seen != Some(faces) {
+                *seen = None;
+            }
         }
-        // Remember default runs too. A conflicting occurrence is ambiguous
-        // regardless of which one appeared first.
-        let seen = self.runs.entry(text.to_owned()).or_insert(Some(faces));
-        if *seen != Some(faces) {
-            *seen = None;
-        }
+    }
+
+    #[cfg(test)]
+    fn characters(&mut self, text: &[u8], props: &[u8]) {
+        let faces = self.read_sprms(text, props);
+        self.remember(text, faces);
     }
 
     pub fn matches(&self, picture: &Picture, image: &[u8]) -> bool {
         !image.is_empty() && self.data[picture.range.clone()].ends_with(image)
+    }
+}
+
+/// LibreOffice starts a new CHPX at changes of script even if every
+/// property is identical. The DOCX converter rejoins these into one w:t.
+/// Keep byte offsets into WordDocument, never concatenate arbitrary strings.
+#[derive(Default)]
+struct TextSpan {
+    range: std::ops::Range<usize>,
+    properties: Vec<u8>,
+    faces: Faces,
+}
+impl TextSpan {
+    fn feed(
+        &mut self,
+        word: &[u8],
+        range: std::ops::Range<usize>,
+        props: &[u8],
+        faces: Faces,
+        records: &mut Records,
+    ) {
+        if self.range.end == range.start && self.properties == props && self.faces == faces {
+            self.range.end = range.end;
+        } else {
+            self.flush(word, records);
+            self.range = range;
+            self.properties.clear();
+            self.properties.extend_from_slice(props);
+            self.faces = faces;
+        }
+    }
+    fn flush(&self, word: &[u8], records: &mut Records) {
+        if let Some(text) = word.get(self.range.clone()) {
+            records.remember(text, self.faces);
+        }
     }
 }
 
@@ -632,6 +687,35 @@ fn margin_box(word: &[u8], clx: &[u8], anchors: &[u8], boxes: &[u8]) -> Option<M
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacent_chinese_and_number_chpx_match_the_converted_text() {
+        let word: Vec<u8> = "字号50\r字号180\r"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let mut records = Records::default();
+        let mut span = TextSpan::default();
+        for (range, width) in [
+            (0..4, 50),
+            (4..8, 50),
+            (8..14, 180),
+            (14..20, 180),
+            (20..22, 180),
+        ] {
+            let props = [0x45, 0x48, 7, 0, 0x40, 0x88, 41, 0, 0x52, 0x48, width, 0];
+            let faces = records.read_sprms(&word[range.clone()], &props);
+            span.feed(&word, range, &props, faces, &mut records);
+        }
+        span.flush(&word, &mut records);
+        for (key, width) in [("字号50", 50), ("字号180", 180)] {
+            let face = records.runs[key].unwrap();
+            assert_eq!(
+                (face.width, face.position, face.spacing),
+                (Some(width), Some(7), Some(41))
+            );
+        }
+    }
 
     #[test]
     fn formatting_at_paragraph_and_cell_ends_is_only_used_for_unambiguous_text() {
