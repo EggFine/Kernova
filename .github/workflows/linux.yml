@@ -59,3 +59,12 @@ jobs:
           PY
             exit "$result"
           }
+      - name: Compare printed pages on synthetic documents
+        shell: bash
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth fonts-dejavu-core
+          python3 -m venv "$RUNNER_TEMP/office-check"
+          python="$RUNNER_TEMP/office-check/bin/python"
+          "$python" -m pip install PyMuPDF==1.26.6 python-docx==1.2.0 Pillow==13.0.0
+          cargo build --locked -p kernova
+          xvfb-run -a "$python" -B tools/office-check/pages.py target/debug/kernova
